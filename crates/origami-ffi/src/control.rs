@@ -2203,6 +2203,12 @@ impl OrigamiMachine {
         Ok(report_lines(self.0.apply_change(&change.into())?))
     }
 
+    /// How pictures reach the GPU, such as "imported, gpu (iosurface)", or
+    /// why they are copied; None before the first picture.
+    pub fn display_backend(&self) -> Option<String> {
+        self.0.display_backend()
+    }
+
     pub fn screendump(&self, head: u32, path: String) -> Res<()> {
         Ok(self
             .0

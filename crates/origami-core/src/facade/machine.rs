@@ -806,6 +806,12 @@ impl Machine {
         Ok(self.inner.frames()?.cursor(head, known_gen))
     }
 
+    /// How the machine's pictures reach the GPU, in a few words, or None
+    /// before the first one.
+    pub fn display_backend(&self) -> Option<String> {
+        self.inner.frames().ok()?.backend_name()
+    }
+
     /// Frame counters of the display client, for tests of zero copy.
     pub fn frame_stats(&self) -> Option<FrameStats> {
         self.inner.frames().ok()?.stats()

@@ -68,6 +68,12 @@ pub trait FrameSource: Send + Sync {
     /// The host GPU failed to draw a picture; a source lending GPU slots
     /// stops the machine, since it has no copying path. Others ignore it.
     fn gpu_fault(&self, _why: &str) {}
+
+    /// A few words naming how pictures reach the GPU, such as "imported, gpu
+    /// (iosurface)" or why they are copied; None before the first picture.
+    fn backend_name(&self) -> Option<String> {
+        None
+    }
 }
 
 /// A serial line of the machine.

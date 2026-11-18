@@ -12,6 +12,7 @@ func diagnosticsReport(_ model: MachineModel) -> String {
         return "Machine: \(model.name)\nStatus: \(model.word)\nThe machine has not been opened by this app."
     }
     var report = s.machine.diagnosticsReport(status: model.word, updates: UInt64(s.wakes), shown: UInt64(model.view?.presented ?? 0))
+    report += "Display backend: \(s.machine.displayBackend() ?? "none yet")\n"
     var n = origami_frame_counters()
     n.size = UInt32(MemoryLayout<origami_frame_counters>.size)
     if origami_frame_stats(s.handle, &n) == 0, n.counted != 0 {

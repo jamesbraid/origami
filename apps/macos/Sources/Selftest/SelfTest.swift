@@ -838,6 +838,9 @@ func runSelfTest(library: String, out: String) {
                 model.refresh()
                 return origami_frame_stats(session.handle, &n) == 0 && n.imported_lines > 0
             }
+            let backend = session.machine.displayBackend() ?? "none"
+            check("qemu-gpu-backend-says-iosurface", backend == "imported, gpu (iosurface)", ["backend": backend])
+            check("diagnostics-shows-the-backend", diagnosticsReport(model).contains("Display backend: " + backend), [:])
             check("qemu-gpu-frames-are-imported-without-a-cpu-copy", got && n.copied_bytes == 0,
                   ["frames": n.frames, "lines": n.lines, "imported_lines": n.imported_lines, "copied_bytes": n.copied_bytes])
         }

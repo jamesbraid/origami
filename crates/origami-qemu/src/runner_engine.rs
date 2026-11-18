@@ -814,6 +814,10 @@ impl FrameSource for Shown {
         }
     }
 
+    fn backend_name(&self) -> Option<String> {
+        Shown::backend_name(self)
+    }
+
     fn stats(&self) -> Option<origami_engine::FrameStats> {
         let s = Shown::stats(self);
         Some(origami_engine::FrameStats {
