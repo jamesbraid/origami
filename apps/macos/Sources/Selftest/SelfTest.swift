@@ -830,6 +830,17 @@ func runSelfTest(library: String, out: String) {
         stageWindow.contentView = NSView()
         // Pixel compare: what the core's renderer drew into our layer, read back from the
         // GPU, against QEMU's own screendump once the guest holds still.
+        // With ORIGAMI_EXPECT_GPU set, the picture must reach the GPU without a CPU copy.
+        if ProcessInfo.processInfo.environment["ORIGAMI_EXPECT_GPU"] != nil, picture {
+            var n = origami_frame_counters()
+            n.size = UInt32(MemoryLayout<origami_frame_counters>.size)
+            let got = waitFor(30) {
+                model.refresh()
+                return origami_frame_stats(session.handle, &n) == 0 && n.imported_lines > 0
+            }
+            check("qemu-gpu-frames-are-imported-without-a-cpu-copy", got && n.copied_bytes == 0,
+                  ["frames": n.frames, "lines": n.lines, "imported_lines": n.imported_lines, "copied_bytes": n.copied_bytes])
+        }
         if let h = session.head, picture {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: h.width, height: h.height),
                                   styleMask: [.titled, .resizable], backing: .buffered, defer: false)
