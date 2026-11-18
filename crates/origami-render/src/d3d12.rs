@@ -3,9 +3,12 @@
 
 use crate::ImportedBuffer;
 use origami_display::proto::Region;
-use origami_display::Handle;
+use origami_display::v4::regions::{GpuPlane, GpuSlot};
+use origami_display::v4::wire::import_reason;
+use origami_display::{GpuImportError, Handle};
 use std::ffi::c_void;
 use std::io;
+use std::os::windows::io::AsRawHandle;
 use wgpu::hal::api::Dx12;
 use windows::core::Interface;
 use windows::Win32::Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
@@ -161,6 +164,79 @@ pub fn open(device: &wgpu::Device, region: &Region, handle: &Handle) -> io::Resu
         buffer,
         keep: Some(Box::new(section)),
     })
+}
+
+/// Open the shared D3D12 buffer a producer lent (`win32.handle`) and wrap it
+/// in place. Nothing waits: the producer's GPU is done before `FRAME`.
+pub fn open_shared(
+    device: &wgpu::Device,
+    slot: &GpuSlot,
+) -> Result<ImportedBuffer, GpuImportError> {
+    let GpuPlane::Win32(plane) = slot.plane else {
+        return Err(GpuImportError::new(
+            import_reason::CLASS,
+            "not a shared D3D12 buffer",
+        ));
+    };
+    let fail = |reason, why: String| GpuImportError::new(reason, why);
+    let raw = device_of(device)
+        .ok_or_else(|| fail(import_reason::CLASS, "not a Direct3D 12 device".into()))?;
+    // SAFETY: a plain query of the device.
+    let luid = unsafe { raw.GetAdapterLuid() };
+    let mine = (u64::from(luid.HighPart as u32) << 32) | u64::from(luid.LowPart);
+    if mine != plane.adapter_luid {
+        return Err(fail(
+            import_reason::ADAPTER,
+            format!(
+                "producer drew on adapter {:#x}, this viewer on {mine:#x}",
+                plane.adapter_luid
+            ),
+        ));
+    }
+    let handle = HANDLE(
+        slot.handle
+            .as_ref()
+            .ok_or_else(|| fail(import_reason::CLASS, "no NT handle".into()))?
+            .as_raw_handle(),
+    );
+    // SAFETY: the slot's NT handle is live; opening it adds a reference and
+    // leaves the handle the slot's.
+    let mut opened: Option<ID3D12Resource> = None;
+    unsafe { raw.OpenSharedHandle(handle, &mut opened) }.map_err(|e| {
+        fail(
+            import_reason::REPRESENTATION,
+            format!("OpenSharedHandle: {e}"),
+        )
+    })?;
+    let resource = opened.ok_or_else(|| {
+        fail(
+            import_reason::REPRESENTATION,
+            "OpenSharedHandle returned nothing".into(),
+        )
+    })?;
+    // SAFETY: a plain query of the resource just opened.
+    let desc = unsafe { resource.GetDesc() };
+    if desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || desc.Width < slot.size {
+        return Err(fail(
+            import_reason::REPRESENTATION,
+            format!("shared resource is not a buffer of {} bytes", slot.size),
+        ));
+    }
+    // SAFETY: the resource is a buffer of `desc.Width` bytes on this device.
+    let hal = unsafe { wgpu::hal::dx12::Device::buffer_from_raw(resource, desc.Width) };
+    // SAFETY: as above; wgpu owns the resource from here.
+    let buffer = unsafe {
+        device.create_buffer_from_hal::<Dx12>(
+            hal,
+            &wgpu::BufferDescriptor {
+                label: Some("producer slot"),
+                size: desc.Width,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            },
+        )
+    };
+    Ok(ImportedBuffer { buffer, keep: None })
 }
 
 /// A section handle with the producer's writable-grant rights opens as a heap.

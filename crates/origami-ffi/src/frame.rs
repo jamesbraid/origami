@@ -1675,7 +1675,23 @@ pub(crate) mod present {
             if let (Some(rows), Some(frame), Some(texture)) =
                 (rows, &pending, self.texture.as_mut())
             {
-                texture.note_imported(gpu, rows, frame);
+                if !texture.note_imported(gpu, rows, frame) {
+                    self.machine
+                        .machine
+                        .report_gpu_fault("a lent picture cannot be drawn from its GPU memory");
+                }
+            }
+            // A lost device draws nothing more: the machine stops rather than show a stale picture.
+            if gpu.errors.lost.load(std::sync::atomic::Ordering::Relaxed) {
+                let first = gpu
+                    .errors
+                    .first
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                self.machine
+                    .machine
+                    .report_gpu_fault(&first.unwrap_or_else(|| "the GPU device was lost".into()));
             }
             // An occluded window is drawn offscreen at its real size, which is what a runner's window gets.
             #[cfg(feature = "fake")]

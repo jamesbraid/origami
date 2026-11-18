@@ -100,9 +100,9 @@ impl HeadTexture {
         compose.encode(gpu, enc, &self.texture, frame)
     }
 
-    /// Count an update [`HeadTexture::encode_imported`] recorded. None means
+    /// Count an update [`HeadTexture::encode_imported`] recorded. False means
     /// the frame named memory this device cannot read: the texture is as it was.
-    pub fn note_imported(&mut self, gpu: &Gpu, rows: Option<u32>, frame: &ImportedUpdate) {
+    pub fn note_imported(&mut self, gpu: &Gpu, rows: Option<u32>, frame: &ImportedUpdate) -> bool {
         let u = &frame.update;
         if let Some(hold) = &frame.hold {
             gpu.release_when_idle(hold.clone());
@@ -110,6 +110,7 @@ impl HeadTexture {
         if let Some(rows) = rows {
             self.rows_imported += u64::from(rows);
             self.seq = u.seq;
+            true
         } else {
             static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -118,6 +119,7 @@ impl HeadTexture {
                     u.width, u.height, frame.stride, frame.offset
                 );
             }
+            false
         }
     }
 

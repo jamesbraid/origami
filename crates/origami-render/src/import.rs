@@ -16,7 +16,8 @@ use origami_display::proto::Region;
 use origami_display::proto::CAP_METAL;
 #[cfg(any(target_os = "linux", windows))]
 use origami_display::proto::CAP_VULKAN;
-use origami_display::{Handle, Importer, Memory};
+use origami_display::v4::regions::GpuSlot;
+use origami_display::{GpuImportError, Handle, Importer, Memory};
 use origami_engine::GpuMemory;
 use std::any::Any;
 use std::io;
@@ -268,6 +269,26 @@ impl Importer for GpuImporter {
             )),
         };
         Ok(Arc::new(ImportedBuffer::new(buffer?)))
+    }
+
+    fn gpu_class(&self) -> Option<u32> {
+        match self.support.kind {
+            #[cfg(windows)]
+            Some(Kind::D3d12) => Some(origami_display::v4::wire::STORAGE_WIN32),
+            _ => None,
+        }
+    }
+
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    fn import_gpu(&self, slot: &GpuSlot) -> Result<Arc<dyn GpuMemory>, GpuImportError> {
+        match self.support.kind {
+            #[cfg(windows)]
+            Some(Kind::D3d12) => Ok(Arc::new(d3d12::open_shared(&self.device, slot)?)),
+            _ => Err(GpuImportError::new(
+                origami_display::v4::wire::import_reason::CLASS,
+                format!("{} imports no GPU slots", self.name()),
+            )),
+        }
     }
 
     fn shm_needs_write(&self) -> bool {
