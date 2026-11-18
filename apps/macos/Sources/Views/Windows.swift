@@ -1,6 +1,7 @@
 // The secondary windows: Diagnostics, a machine's Settings sheet and the
 // app's Preferences.
 
+import OrigamiFrame
 import SwiftUI
 
 // MARK: Diagnostics
@@ -10,7 +11,13 @@ func diagnosticsReport(_ model: MachineModel) -> String {
     guard let s = model.session else {
         return "Machine: \(model.name)\nStatus: \(model.word)\nThe machine has not been opened by this app."
     }
-    return s.machine.diagnosticsReport(status: model.word, updates: UInt64(s.wakes), shown: UInt64(model.view?.presented ?? 0))
+    var report = s.machine.diagnosticsReport(status: model.word, updates: UInt64(s.wakes), shown: UInt64(model.view?.presented ?? 0))
+    var n = origami_frame_counters()
+    n.size = UInt32(MemoryLayout<origami_frame_counters>.size)
+    if origami_frame_stats(s.handle, &n) == 0, n.counted != 0 {
+        report += "Frame counters: \(n.frames) frames taken, \(n.lines) lines (\(n.imported_lines) imported by the GPU), \(n.copied_bytes) bytes copied by the CPU\n"
+    }
+    return report
 }
 
 struct DiagnosticsView: View {
