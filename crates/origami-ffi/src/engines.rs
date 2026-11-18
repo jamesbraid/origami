@@ -194,6 +194,9 @@ mod lazy {
         fn gpu_class(&self) -> Option<u32> {
             self.get()?.gpu_class()
         }
+        fn mach_start(&self) -> Option<origami_display::v4::session::MachStart> {
+            self.get()?.mach_start()
+        }
         fn import_gpu(&self, slot: &GpuSlot) -> Result<Arc<dyn GpuMemory>, GpuImportError> {
             match self.get() {
                 Some(i) => i.import_gpu(slot),

@@ -13,6 +13,10 @@ memmap2 = "0.9"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# The Mach half of IOSurface slots.
+[target.'cfg(target_os = "macos")'.dependencies]
+mach2 = "0.6"
+
 # QEMU's display socket is AF_UNIX on Windows too, and its segment a named
 # file mapping.
 [target.'cfg(windows)'.dependencies]

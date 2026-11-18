@@ -10,7 +10,10 @@
 //! until the last frame using it is done.
 
 use block2::RcBlock;
-use objc2_metal::{MTLDevice, MTLResourceOptions};
+use objc2_io_surface::IOSurfaceRef;
+use objc2_metal::{
+    MTLDevice, MTLPixelFormat, MTLResourceOptions, MTLTextureDescriptor, MTLTextureUsage,
+};
 use origami_display::Memory;
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -78,6 +81,73 @@ pub fn wrap(
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             },
+        ))
+    }
+}
+
+/// The texture over the IOSurface a slot's Mach port names, with no copy;
+/// the texture holds the surface alive.
+pub fn iosurface_texture(
+    device: &wgpu::Device,
+    port: u32,
+    width: u32,
+    height: u32,
+) -> Result<wgpu::Texture, String> {
+    let surface = IOSurfaceRef::lookup_from_mach_port(port)
+        .ok_or("no IOSurface behind the slot's Mach port")?;
+    if surface.width() != width as usize || surface.height() != height as usize {
+        return Err(format!(
+            "the IOSurface is {}x{}, the slot says {width}x{height}",
+            surface.width(),
+            surface.height()
+        ));
+    }
+    // SAFETY: format, size and usage match the surface's BGRA plane and the descriptor below;
+    // `hal` drops before `create_texture_from_hal` runs.
+    unsafe {
+        let desc = MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+            MTLPixelFormat::BGRA8Unorm,
+            width as usize,
+            height as usize,
+            false,
+        );
+        desc.setUsage(MTLTextureUsage::ShaderRead);
+        let hal = device.as_hal::<Metal>().ok_or("not a Metal device")?;
+        let raw = hal
+            .raw_device()
+            .newTextureWithDescriptor_iosurface_plane(&desc, &surface, 0)
+            .ok_or("Metal refused the IOSurface")?;
+        let texture = wgpu::hal::metal::Device::texture_from_raw(
+            raw,
+            wgpu::TextureFormat::Bgra8Unorm,
+            objc2_metal::MTLTextureType::Type2D,
+            1,
+            1,
+            wgpu::hal::CopyExtent {
+                width,
+                height,
+                depth: 1,
+            },
+            None,
+        );
+        drop(hal);
+        Ok(device.create_texture_from_hal::<Metal>(
+            texture,
+            &wgpu::TextureDescriptor {
+                label: Some("qemu iosurface"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Bgra8Unorm,
+                usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::TextureUses::COPY_SRC,
         ))
     }
 }

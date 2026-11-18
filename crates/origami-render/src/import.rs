@@ -49,6 +49,17 @@ impl GpuMemory for ImportedBuffer {
     }
 }
 
+/// A slot of GPU memory as a texture: an IOSurface on macOS.
+pub struct ImportedTexture {
+    pub texture: wgpu::Texture,
+}
+
+impl GpuMemory for ImportedTexture {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
 /// What the device was opened able to import.
 pub enum Kind {
     #[cfg(any(target_os = "linux", windows))]
@@ -174,6 +185,33 @@ impl GpuImporter {
     }
 }
 
+#[cfg(target_os = "macos")]
+impl GpuImporter {
+    fn import_iosurface(
+        &self,
+        slot: &origami_display::v4::regions::GpuSlot,
+    ) -> Result<Arc<dyn GpuMemory>, origami_display::GpuImportError> {
+        use origami_display::v4::wire::import_reason as why;
+        use origami_display::GpuImportError;
+        if !matches!(
+            slot.plane,
+            origami_display::v4::regions::GpuPlane::Iosurface(_)
+        ) {
+            return Err(GpuImportError::new(why::CLASS, "not an IOSurface slot"));
+        }
+        let (w, h) = slot.size_px();
+        // The port is ours: the surface lookup does not consume it, so give it back either way.
+        let port = slot
+            .take_mach_port(std::time::Duration::from_secs(2))
+            .map_err(|e| GpuImportError::new(why::REPRESENTATION, e))?;
+        let texture = native::iosurface_texture(&self.device, port, w, h);
+        origami_display::v4::mach::release(port);
+        texture
+            .map(|texture| Arc::new(ImportedTexture { texture }) as Arc<dyn GpuMemory>)
+            .map_err(|e| GpuImportError::new(why::REPRESENTATION, e))
+    }
+}
+
 impl Importer for GpuImporter {
     fn caps(&self) -> u32 {
         match self.support.kind {
@@ -242,6 +280,11 @@ impl Importer for GpuImporter {
         None
     }
 
+    #[cfg(target_os = "macos")]
+    fn mach_start(&self) -> Option<origami_display::v4::session::MachStart> {
+        matches!(self.support.kind, Some(Kind::Metal)).then(origami_display::v4::mach::start)
+    }
+
     #[cfg_attr(not(windows), allow(unused_variables))]
     fn open_section(&self, region: &Region, handle: &Handle) -> Result<Arc<dyn GpuMemory>, String> {
         match self.support.kind {
@@ -275,6 +318,8 @@ impl Importer for GpuImporter {
         match self.support.kind {
             #[cfg(windows)]
             Some(Kind::D3d12) => Some(origami_display::v4::wire::STORAGE_WIN32),
+            #[cfg(target_os = "macos")]
+            Some(Kind::Metal) => Some(origami_display::v4::wire::STORAGE_IOSURFACE),
             _ => None,
         }
     }
@@ -284,6 +329,8 @@ impl Importer for GpuImporter {
         match self.support.kind {
             #[cfg(windows)]
             Some(Kind::D3d12) => Ok(Arc::new(d3d12::open_shared(&self.device, slot)?)),
+            #[cfg(target_os = "macos")]
+            Some(Kind::Metal) => self.import_iosurface(slot),
             _ => Err(GpuImportError::new(
                 origami_display::v4::wire::import_reason::CLASS,
                 format!("{} imports no GPU slots", self.name()),

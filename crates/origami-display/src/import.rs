@@ -93,6 +93,12 @@ pub trait Importer: Send + Sync {
         ))
     }
 
+    /// macOS: how the Mach ports of IOSurface slots reach this viewer. Offered only
+    /// with `gpu_class`.
+    fn mach_start(&self) -> Option<crate::v4::session::MachStart> {
+        None
+    }
+
     /// A few words naming the way regions reach the GPU, for the debug output.
     fn name(&self) -> &'static str;
 }

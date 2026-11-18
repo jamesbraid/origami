@@ -370,6 +370,12 @@ impl PortTable {
         self.ports.lock().unwrap().gone.remove(&region);
     }
 
+    /// A port that is already there, or why not, without waiting; for tests.
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn take_for_test(&self, region: u32) -> Result<u32, String> {
+        self.take(region, Duration::ZERO)
+    }
+
     fn take(&self, region: u32, wait: Duration) -> Result<u32, String> {
         let deadline = std::time::Instant::now() + wait;
         let mut g = self.ports.lock().unwrap();
@@ -608,5 +614,83 @@ impl StateView {
             }
             None => Some(last[head as usize].1),
         }
+    }
+}
+
+#[cfg(test)]
+mod port_table_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    // Each test counts into its own static: the right given back is added.
+    macro_rules! counter {
+        ($name:ident, $fn:ident) => {
+            static $name: AtomicU32 = AtomicU32::new(0);
+            fn $fn(p: u32) {
+                $name.fetch_add(p, Ordering::SeqCst);
+            }
+        };
+    }
+
+    counter!(REPLACE, replace_release);
+    #[test]
+    fn a_second_delivery_for_a_region_releases_the_first() {
+        let t = PortTable::new(replace_release);
+        t.deliver(1, 10);
+        t.deliver(1, 20);
+        assert_eq!(REPLACE.load(Ordering::SeqCst), 10);
+        assert_eq!(t.take(1, Duration::ZERO), Ok(20));
+    }
+
+    counter!(DISCARD, discard_release);
+    #[test]
+    fn discard_releases_the_port() {
+        let t = PortTable::new(discard_release);
+        t.deliver(2, 7);
+        t.discard(2);
+        t.discard(2);
+        assert_eq!(DISCARD.load(Ordering::SeqCst), 7);
+        assert!(t.take(2, Duration::ZERO).is_err());
+    }
+
+    counter!(LATE, late_release);
+    #[test]
+    fn a_port_that_arrives_after_its_region_is_gone_is_released_and_a_new_region_wants_one() {
+        let t = PortTable::new(late_release);
+        t.discard(4);
+        t.deliver(4, 9);
+        assert_eq!(LATE.load(Ordering::SeqCst), 9);
+        assert!(t.take(4, Duration::ZERO).is_err());
+        t.expect(4);
+        t.deliver(4, 5);
+        assert_eq!(t.take(4, Duration::ZERO), Ok(5));
+    }
+
+    counter!(FAIL, fail_release);
+    #[test]
+    fn a_failed_registration_answers_every_wait() {
+        let t = PortTable::new(fail_release);
+        t.fail("no service".into());
+        let e = t.take(3, Duration::from_secs(5)).unwrap_err();
+        assert!(e.contains("no service"), "{e}");
+    }
+
+    counter!(TIMEOUT, timeout_release);
+    #[test]
+    fn a_port_that_never_comes_times_out() {
+        let t = PortTable::new(timeout_release);
+        let e = t.take(4, Duration::from_millis(20)).unwrap_err();
+        assert!(e.contains("no Mach port for region 4"), "{e}");
+        assert_eq!(TIMEOUT.load(Ordering::SeqCst), 0);
+    }
+
+    counter!(DROP, drop_release);
+    #[test]
+    fn dropping_the_table_releases_what_nobody_took() {
+        let t = PortTable::new(drop_release);
+        t.deliver(5, 100);
+        t.deliver(6, 200);
+        drop(t);
+        assert_eq!(DROP.load(Ordering::SeqCst), 300);
     }
 }

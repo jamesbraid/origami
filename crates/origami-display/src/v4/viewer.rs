@@ -305,7 +305,9 @@ impl Viewer {
         {
             hello.features |= wire::feat::RW_PIXELS;
         }
-        hello.mach = lock(&self.mach).clone();
+        hello.mach = lock(&self.mach)
+            .clone()
+            .or_else(|| lock(&self.importer).as_ref().and_then(|i| i.mach_start()));
         // Both halves of the offer, and only when this GPU can import.
         let gpu_class = lock(&self.importer).as_ref().and_then(|i| i.gpu_class());
         if let Some(class) = gpu_class {

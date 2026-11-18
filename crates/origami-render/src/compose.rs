@@ -144,11 +144,53 @@ impl Compose {
         texture: &wgpu::Texture,
         frame: &ImportedUpdate,
     ) -> Option<u32> {
+        let u = &frame.update;
+        // A texture (an IOSurface) is copied on the GPU, line by line, into the head's texture.
+        if let Some(src) = frame
+            .memory
+            .as_any()
+            .downcast_ref::<super::ImportedTexture>()
+        {
+            // The copy keeps rows and channels as they are: a flipped or swapped plane falls back.
+            if frame.bottom_up
+                || frame.swap_rb
+                || src.texture.width() != u.width
+                || src.texture.height() != u.height
+            {
+                return None;
+            }
+            let mut lines = 0;
+            for &(y0, y1) in &u.runs {
+                if y0 >= y1 || y1 > u.height {
+                    continue;
+                }
+                enc.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &src.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: 0, y: y0, z: 0 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyTextureInfo {
+                        texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: 0, y: y0, z: 0 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::Extent3d {
+                        width: u.width,
+                        height: y1 - y0,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                lines += y1 - y0;
+            }
+            return Some(lines);
+        }
         let region = frame
             .memory
             .as_any()
             .downcast_ref::<super::ImportedBuffer>()?;
-        let u = &frame.update;
         // The last row needs only its pixels, not the stride's padding.
         let plane_bytes = u64::from(frame.stride) * u64::from(u.height.saturating_sub(1))
             + u64::from(u.width) * 4;

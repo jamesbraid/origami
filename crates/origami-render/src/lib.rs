@@ -26,7 +26,7 @@ pub use cube::{
 };
 pub use device::Gpu;
 pub use head::HeadTexture;
-pub use import::{GpuImporter, ImportedBuffer};
+pub use import::{GpuImporter, ImportedBuffer, ImportedTexture};
 pub use motion::Motion;
 pub use raw_window_handle;
 pub use reflect::Reflection;

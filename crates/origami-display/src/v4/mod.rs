@@ -3,6 +3,8 @@
 
 pub mod attach;
 pub mod follow;
+#[cfg(target_os = "macos")]
+pub mod mach;
 pub mod regions;
 pub mod session;
 pub mod sys;
