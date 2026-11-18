@@ -13,7 +13,9 @@
 
 use ash::{ext, khr, vk};
 use origami_display::proto::{Region, CAP_VULKAN, REGION_DEDICATED};
-use origami_display::{Handle, Importer, Memory};
+use origami_display::v4::regions::{GpuPlane, GpuSlot};
+use origami_display::v4::wire::{import_reason, STORAGE_DMABUF};
+use origami_display::{GpuImportError, Handle, Importer, Memory};
 use origami_engine::{GpuMemory, ImportedUpdate};
 use std::any::Any;
 use std::ffi::CStr;
@@ -276,6 +278,8 @@ pub struct ImportedBuffer {
     pub size: u64,
     /// The mapping a host-pointer import reads, freed after the buffer.
     _mapping: Option<Arc<dyn Memory>>,
+    /// A producer's dma-buf: its queue family hands it over around each copy.
+    foreign: bool,
 }
 
 impl GpuMemory for ImportedBuffer {
@@ -394,6 +398,7 @@ impl Importer for VkImporter {
                 memory,
                 size: region.size,
                 _mapping: None,
+                foreign: false,
             }))
         }
     }
@@ -408,8 +413,144 @@ impl Importer for VkImporter {
         // NVIDIA refuses to import a read-only mapping.
         self.dev.host_align.is_some()
     }
+    fn gpu_class(&self) -> Option<u32> {
+        dmabuf_importable(&self.dev).then_some(STORAGE_DMABUF)
+    }
+    fn import_gpu(&self, slot: &GpuSlot) -> Result<Arc<dyn GpuMemory>, GpuImportError> {
+        let GpuPlane::Dmabuf(plane) = slot.plane else {
+            return Err(GpuImportError::new(import_reason::CLASS, "not a dma-buf"));
+        };
+        if plane.modifier != DRM_FORMAT_MOD_LINEAR {
+            return Err(GpuImportError::new(
+                import_reason::REPRESENTATION,
+                format!("modifier {:#x} is not linear", plane.modifier),
+            ));
+        }
+        if plane.stride % 4 != 0 || plane.offset % 4 != 0 {
+            return Err(GpuImportError::new(
+                import_reason::REPRESENTATION,
+                format!(
+                    "stride {} or offset {} is not a whole number of pixels",
+                    plane.stride, plane.offset
+                ),
+            ));
+        }
+        Ok(Arc::new(import_dmabuf(&self.dev, slot)?))
+    }
     fn name(&self) -> &'static str {
         "vulkan import"
+    }
+}
+
+fn dmabuf_usage() -> vk::BufferUsageFlags {
+    vk::BufferUsageFlags::TRANSFER_SRC
+}
+
+/// Whether the device can import a dma-buf as a transfer-source buffer.
+fn dmabuf_importable(d: &Dev) -> bool {
+    if !d.dma_buf_export {
+        return false;
+    }
+    let info = vk::PhysicalDeviceExternalBufferInfo::default()
+        .usage(dmabuf_usage())
+        .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+    let mut out = vk::ExternalBufferProperties::default();
+    // SAFETY: a query on this device's physical device.
+    unsafe {
+        d.instance
+            .get_physical_device_external_buffer_properties(d.phys, &info, &mut out)
+    };
+    out.external_memory_properties
+        .external_memory_features
+        .contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE)
+}
+
+/// A producer's linear dma-buf as a transfer-source buffer, read in place by
+/// the GPU. The slot keeps its fd; the driver owns a duplicate.
+fn import_dmabuf(d: &Arc<Dev>, slot: &GpuSlot) -> Result<ImportedBuffer, GpuImportError> {
+    let adapter = |why: String| GpuImportError::new(import_reason::ADAPTER, why);
+    let kind = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
+    let fd = slot
+        .handle
+        .as_ref()
+        .ok_or_else(|| adapter("no dma-buf descriptor".into()))?
+        .try_clone()
+        .map_err(|e| adapter(format!("dup: {e}")))?;
+    // A dma-buf's size is its seek end; the message's size must agree.
+    // SAFETY: lseek on a descriptor we own.
+    let end = unsafe { libc::lseek(fd.as_raw_fd(), 0, libc::SEEK_END) };
+    let size = if end > 0 { end as u64 } else { slot.size };
+    if size < slot.size {
+        return Err(GpuImportError::new(
+            import_reason::REPRESENTATION,
+            format!("dma-buf is {size} bytes, REGION says {}", slot.size),
+        ));
+    }
+    // SAFETY: Vulkan calls on this device's objects.
+    unsafe {
+        let mut props = vk::MemoryFdPropertiesKHR::default();
+        d.fd.get_memory_fd_properties(kind, fd.as_raw_fd(), &mut props)
+            .map_err(|e| adapter(format!("vkGetMemoryFdPropertiesKHR: {e}")))?;
+        let mut ext = vk::ExternalMemoryBufferCreateInfo::default().handle_types(kind);
+        let buffer = d
+            .device
+            .create_buffer(
+                &vk::BufferCreateInfo::default()
+                    .size(size)
+                    .usage(dmabuf_usage())
+                    .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                    .push_next(&mut ext),
+                None,
+            )
+            .map_err(|e| adapter(format!("vkCreateBuffer: {e}")))?;
+        let need = d.device.get_buffer_memory_requirements(buffer);
+        let bits = need.memory_type_bits & props.memory_type_bits;
+        let Some(index) = (0..d.mem.memory_type_count).find(|&i| bits & (1 << i) != 0) else {
+            d.device.destroy_buffer(buffer, None);
+            return Err(adapter("no memory type takes this dma-buf".into()));
+        };
+        let mut import = vk::ImportMemoryFdInfoKHR::default()
+            .handle_type(kind)
+            .fd(fd.as_raw_fd());
+        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(buffer);
+        let info = vk::MemoryAllocateInfo::default()
+            .allocation_size(need.size.max(size))
+            .memory_type_index(index)
+            .push_next(&mut import)
+            .push_next(&mut dedicated);
+        let memory = match d.device.allocate_memory(&info, None) {
+            Ok(m) => {
+                let _ = fd.into_raw_fd(); // the driver owns it now
+                m
+            }
+            Err(e) => {
+                d.device.destroy_buffer(buffer, None);
+                let reason = if e == vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
+                    || e == vk::Result::ERROR_OUT_OF_HOST_MEMORY
+                {
+                    import_reason::OOM
+                } else {
+                    import_reason::ADAPTER
+                };
+                return Err(GpuImportError::new(
+                    reason,
+                    format!("vkAllocateMemory (dma-buf): {e}"),
+                ));
+            }
+        };
+        if let Err(e) = d.device.bind_buffer_memory(buffer, memory, 0) {
+            d.device.destroy_buffer(buffer, None);
+            d.device.free_memory(memory, None);
+            return Err(adapter(format!("vkBindBufferMemory: {e}")));
+        }
+        Ok(ImportedBuffer {
+            dev: d.clone(),
+            buffer,
+            memory,
+            size,
+            _mapping: None,
+            foreign: true,
+        })
     }
 }
 
@@ -497,6 +638,7 @@ fn import_host(
             memory: mem,
             size,
             _mapping: Some(memory.clone()),
+            foreign: false,
         })
     }
 }
@@ -1133,6 +1275,33 @@ impl Slot {
                 &[],
                 &[to_dst],
             );
+            // The producer's queue family hands the picture over, and takes it back.
+            let handoff = |from, to, src, dst| {
+                vk::BufferMemoryBarrier::default()
+                    .src_access_mask(src)
+                    .dst_access_mask(dst)
+                    .src_queue_family_index(from)
+                    .dst_queue_family_index(to)
+                    .buffer(buf.buffer)
+                    .size(vk::WHOLE_SIZE)
+            };
+            if buf.foreign {
+                let acquire = handoff(
+                    vk::QUEUE_FAMILY_EXTERNAL,
+                    d.qfam,
+                    vk::AccessFlags::empty(),
+                    vk::AccessFlags::TRANSFER_READ,
+                );
+                d.device.cmd_pipeline_barrier(
+                    self.cmd,
+                    vk::PipelineStageFlags::TOP_OF_PIPE,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[acquire],
+                    &[],
+                );
+            }
             d.device.cmd_copy_buffer_to_image(
                 self.cmd,
                 buf.buffer,
@@ -1140,6 +1309,23 @@ impl Slot {
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 &regions,
             );
+            if buf.foreign {
+                let give_back = handoff(
+                    d.qfam,
+                    vk::QUEUE_FAMILY_EXTERNAL,
+                    vk::AccessFlags::TRANSFER_READ,
+                    vk::AccessFlags::empty(),
+                );
+                d.device.cmd_pipeline_barrier(
+                    self.cmd,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[give_back],
+                    &[],
+                );
+            }
             // Release to the outside world: the compositor or GL reads next.
             let release = vk::ImageMemoryBarrier::default()
                 .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)

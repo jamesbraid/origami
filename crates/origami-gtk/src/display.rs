@@ -150,6 +150,7 @@ fn present_imported(app: &Rc<App>, m: &Rc<MachineUi>, f: &ImportedUpdate) {
                     m.status.set_label(&format!("Cannot export dma-bufs: {e}"));
                     m.status.set_visible(true);
                     eprintln!("origami-gtk: scanout failed: {e}");
+                    m.machine.report_gpu_fault(&format!("scanout: {e}"));
                     return;
                 }
             }
@@ -162,6 +163,7 @@ fn present_imported(app: &Rc<App>, m: &Rc<MachineUi>, f: &ImportedUpdate) {
             Err(e) => {
                 m.last.borrow_mut().take();
                 eprintln!("origami-gtk: present: {e}");
+                m.machine.report_gpu_fault(&format!("present: {e}"));
                 return;
             }
         }
@@ -230,6 +232,7 @@ pub fn copy_done(m: &Rc<MachineUi>, p: vk::Pending, r: Result<(), String>) {
         // image take a full copy next time.
         so.fail(p.slot);
         eprintln!("origami-gtk: gpu copy: {e}");
+        m.machine.report_gpu_fault(&format!("copy: {e}"));
         return;
     }
     if p.seq < m.seq.get() {
@@ -277,6 +280,7 @@ fn show_ready(m: &Rc<MachineUi>, r: vk::Ready, w: u32, h: u32, seq: u64) {
             m.status.set_label(&format!("GDK refused the dma-buf: {e}"));
             m.status.set_visible(true);
             eprintln!("origami-gtk: dmabuf texture: {e}");
+            m.machine.report_gpu_fault(&format!("dmabuf texture: {e}"));
         }
     }
 }

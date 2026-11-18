@@ -205,17 +205,20 @@ def ocr_hinv(png):
     return ocr(png) + "\n" + ocr(big)
 
 
-def create_machine(name, preset="octane2-vpro"):
-    create_machine_in(lib, name, preset)
+def create_machine(name, preset="octane2-vpro", extra_args=()):
+    create_machine_in(lib, name, preset, extra_args)
 
 
-def create_machine_in(root, name, preset="octane2-vpro"):
+def create_machine_in(root, name, preset="octane2-vpro", extra_args=()):
     os.makedirs(root, exist_ok=True)
     d = os.path.join(root, name)
     if not os.path.exists(d):
         r = sh(origami, "create", d, "--preset", preset)
         if r.returncode != 0:
             raise SystemExit("create failed: " + r.stderr)
+        if extra_args:
+            with open(os.path.join(d, "machine.toml"), "a") as f:
+                f.write("[engine.private]\nextra-args = %s\n" % json.dumps(list(extra_args)))
 
 
 def screen_centre(a, name):
@@ -575,8 +578,12 @@ def console():
         a.stop()
 
 
-def first_light(quick=False):
-    create_machine("octane2")
+# The Odyssey draws on the host GPU and lends frames as dma-bufs.
+GPU_ARGS = ["-global", "sgi-odyssey.x-gpu=on"]
+
+
+def first_light(quick=False, gpu=False):
+    create_machine("octane2", extra_args=GPU_ARGS if gpu else ())
     start_vptr()
     a = App()
     try:
@@ -651,9 +658,14 @@ def first_light(quick=False):
         if sc:
             check("zero-copy: engine copied 0 bytes, app moved 0 CPU pixel bytes",
                   st["engine_copied_bytes"] == 0 and sc["cpu_pixel_bytes"] == 0, st)
-            check("zero-copy: the display backend imports",
-                  st["backend"] in ("vulkan import", "imported, zero-copy (vulkan import)"), st["backend"])
-            check("only changed lines copied on the GPU", sc["gpu_bytes"] < sc["full_frame_bytes"], sc)
+            want = ("imported, gpu (dma-buf)",) if gpu else ("vulkan import", "imported, zero-copy (vulkan import)")
+            check("zero-copy: the display backend imports", st["backend"] in want, st["backend"])
+            if gpu:
+                # GPU frames always damage the whole picture.
+                check("every GPU frame went by the GPU copy", sc["gpu_frames"] > 0 and sc["cpu_pixel_bytes"] == 0, sc)
+                print("gpu-handoff: backend %r, engine_copied_bytes %d, cpu_pixel_bytes %d, gpu_frames %d, differing_pixels %d" % (st["backend"], st["engine_copied_bytes"], sc["cpu_pixel_bytes"], sc["gpu_frames"], c["differing_pixels"]))
+            else:
+                check("only changed lines copied on the GPU", sc["gpu_bytes"] < sc["full_frame_bytes"], sc)
         else:
             check("copy fallback moved rows, not the full frame", st["rows_copied_fallback"] > 0, st)
         # keyboard through the real controller
@@ -2663,7 +2675,26 @@ def docs():
         a.stop()
 
 
-SCENARIOS = {"library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "behaviour": behaviour, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True)}
+def gpu_fault():
+    """The app's GPU cannot import the lent picture (run with gpu=all and `--vk-device 1`, so the app is
+    on another adapter than QEMU): the machine stops and Diagnostics says why. No shared-memory fallback."""
+    create_machine("octane2", extra_args=GPU_ARGS)
+    a = App()
+    try:
+        a.wait("library", lambda: a.state()["library"], 30)
+        a.req("open octane2")
+        a.req("invoke machine.start octane2")
+        a.wait("the machine to start", lambda: (a.machine("octane2") or {}).get("state") in ("Starting", "Running"), 60, 0.1)
+        stopped = a.wait("the machine to stop", lambda: (a.machine("octane2") or {}).get("state") == "Stopped", 900, 2)
+        check("a GPU import failure stops the machine", stopped is not None)
+        a.req("invoke window.diagnostics octane2")
+        report = a.wait("Diagnostics", lambda: ((a.machine("octane2") or {}).get("diagnostics") or {}).get("report"), 30, 0.5)
+        check("Diagnostics says the host GPU could not show the picture", report is not None and "restart it with the host GPU off" in report, report)
+    finally:
+        a.stop()
+
+
+SCENARIOS = {"library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "behaviour": behaviour, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True), "gpu-handoff": lambda: first_light(True, gpu=True), "gpu-fault": gpu_fault}
 try:
     SCENARIOS[scenario]()
 finally:
