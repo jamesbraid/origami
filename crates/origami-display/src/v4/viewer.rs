@@ -3,14 +3,15 @@
 //! frames and send input. A GPU frame carries its lease as `ImportedUpdate::hold`.
 
 use super::follow::{Cursor, Item, Link};
-use super::regions::{Mapping, StateView};
+use super::regions::{GpuPlane, Mapping, StateView};
 use super::session::{
-    Event, FrameLease, HelloParams, Previous, Session, SessionError, SessionHandle,
+    Backing, Event, FrameLease, HelloParams, MachStart, Previous, Session, SessionError,
+    SessionHandle,
 };
 use super::sys::UnixStream;
 use super::wire;
 use crate::input::{coalesce, evdev};
-use crate::{Importer, Memory, Stats, Taken};
+use crate::{GpuImportError, Importer, Memory, Stats, Taken};
 use origami_engine::status::LinkFacts;
 use origami_engine::{
     picture_lit, CursorInfo, FrameUpdate, GpuMemory, HeadInfo, ImportedUpdate, InputEvent,
@@ -24,13 +25,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn sampled(lease: &FrameLease) -> bool {
+/// Whether the frame has more than one colour; None for a GPU slot, which is
+/// never mapped, so callers fall back on the head having a picture at all.
+fn sampled(lease: &FrameLease) -> Option<bool> {
+    if matches!(lease.backing, Backing::Gpu(_)) {
+        return None;
+    }
     let (src, stride) = (lease.pixels(), lease.stride as usize);
-    picture_lit(lease.width, lease.height, |y, x| {
+    Some(picture_lit(lease.width, lease.height, |y, x| {
         let at = y as usize * stride + x as usize * 4;
         src.get(at..at + 4)
             .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    })
+    }))
 }
 
 /// A slot's mapping as the importers take it. Windows opens the section instead.
@@ -89,6 +95,11 @@ struct State {
     accepted: Vec<(String, u8)>,
     /// The id the producer gave this viewer.
     viewer_id: u32,
+    /// Why the GPU could not import a slot. The session ends with it and the
+    /// machine stops: a GPU failure never falls back to shared memory.
+    fault: Option<String>,
+    /// This connection has been given a GPU slot.
+    gpu_seen: bool,
 }
 
 pub struct Viewer {
@@ -103,6 +114,8 @@ pub struct Viewer {
     follow: Mutex<Option<Arc<Link>>>,
     /// The head being steered, read by the follow thread.
     shown: Arc<AtomicU32>,
+    /// macOS: how class 5 slots' Mach ports reach this viewer.
+    mach: Mutex<Option<MachStart>>,
 }
 
 impl Default for Viewer {
@@ -135,6 +148,7 @@ impl Viewer {
             prev: Mutex::new(None),
             follow: Mutex::new(None),
             shown: Arc::new(AtomicU32::new(0)),
+            mach: Mutex::new(None),
         }
     }
 
@@ -148,6 +162,11 @@ impl Viewer {
     /// Take slots into the GPU with `importer` where it can.
     pub fn set_importer(&self, importer: Arc<dyn Importer>) {
         *lock(&self.importer) = Some(importer);
+    }
+
+    /// Install the Mach registration the macOS importer provides.
+    pub fn set_mach(&self, start: MachStart) {
+        *lock(&self.mach) = Some(start);
     }
 
     pub fn visible(&self) -> bool {
@@ -206,7 +225,28 @@ impl Viewer {
     pub fn lit(&self, head: usize) -> Option<bool> {
         let st = lock(&self.state);
         let h = st.heads.get(head)?;
-        h.pending.as_ref().map(sampled).or(h.taken_lit)
+        h.pending.as_ref().and_then(sampled).or(h.taken_lit)
+    }
+
+    /// Why the GPU could not import a slot, if it could not.
+    pub fn gpu_fault(&self) -> Option<String> {
+        lock(&self.state).fault.clone()
+    }
+
+    /// Whether this connection has been lent a GPU slot.
+    pub fn gpu_slots_lent(&self) -> bool {
+        lock(&self.state).gpu_seen
+    }
+
+    /// The host GPU failed to draw a slot it imported: end the session as a
+    /// refused import does.
+    pub fn gpu_failed(&self, why: &str) {
+        let mut st = lock(&self.state);
+        if st.fault.is_none() {
+            eprintln!("origami: display: GPU failed ({why})");
+            st.backend = Some(format!("GPU failed ({why})"));
+            st.fault = Some(why.to_string());
+        }
     }
 
     pub fn backend(&self) -> Option<String> {
@@ -265,6 +305,18 @@ impl Viewer {
         {
             hello.features |= wire::feat::RW_PIXELS;
         }
+        hello.mach = lock(&self.mach).clone();
+        // Both halves of the offer, and only when this GPU can import.
+        let gpu_class = lock(&self.importer).as_ref().and_then(|i| i.gpu_class());
+        if let Some(class) = gpu_class {
+            hello.storage.insert(0, class);
+            let ext = match class {
+                wire::STORAGE_WIN32 => wire::EXT_WIN32,
+                wire::STORAGE_IOSURFACE => wire::EXT_IOSURFACE,
+                _ => wire::EXT_DMABUF,
+            };
+            hello.offers.push(wire::Offer::gpu(ext));
+        }
         if cfg!(windows) {
             hello.prev = *lock(&self.prev);
         }
@@ -279,6 +331,7 @@ impl Viewer {
             st.link.connects += 1;
             st.link.protocol_error = None;
             st.viewer_id = session.welcome.viewer_id;
+            st.gpu_seen = false;
             st.accepted = session
                 .welcome
                 .accepts
@@ -294,7 +347,7 @@ impl Viewer {
         }
         let follow = self.start_follow(&session, &handle);
         let result = loop {
-            match session.recv(None) {
+            match session.recv(Some(std::time::Duration::from_millis(250))) {
                 Ok(Some(event)) => {
                     lock(&self.state).link.messages += 1;
                     self.event(event, &handle, wake);
@@ -302,6 +355,9 @@ impl Viewer {
                 Ok(None) => {}
                 Err(SessionError::Closed) => break Ok(()),
                 Err(e) => break Err(e),
+            }
+            if lock(&self.state).fault.is_some() {
+                break Ok(());
             }
         };
         *lock(&self.follow) = None;
@@ -440,7 +496,8 @@ impl Viewer {
                 }
             }
             Event::RegionGone(id) => {
-                lock(&self.state).slots.remove(&id);
+                let mut st = lock(&self.state);
+                st.slots.remove(&id);
             }
             _ => {}
         }
@@ -451,16 +508,37 @@ impl Viewer {
         let head = lease.frame.head;
         // Leases end with a write to the socket, so they end after the lock does.
         let mut dead = Vec::new();
+        let region = lease.frame.region;
+        let new_slot = {
+            let st = lock(&self.state);
+            if st.fault.is_some() {
+                return;
+            }
+            !st.slots.contains_key(&region)
+        };
+        // An import can block (a Mach port may still be in flight): no lock held.
+        let imported = new_slot.then(|| self.import(&lease));
         let mut st = lock(&self.state);
-        if !st.slots.contains_key(&lease.frame.region) {
-            let slot = self.import(&mut st, &lease);
-            st.slots.insert(lease.frame.region, slot);
+        match imported {
+            Some(Ok((slot, backend))) => {
+                if matches!(lease.backing, Backing::Gpu(_)) {
+                    st.gpu_seen = true;
+                }
+                st.slots.insert(region, slot);
+                self.note_backend(&mut st, backend);
+            }
+            Some(Err(fail)) => {
+                self.refuse(&mut st, &fail);
+                dead.push(lease);
+                return;
+            }
+            None => {}
         }
         st.seq_seen = st.seq_seen.max(lease.frame.serial);
         let Some(h) = st.heads.get_mut(head as usize) else {
             return;
         };
-        if lease.stale_mode || !matches!(lease.fourcc, wire::FOURCC_XR24 | wire::FOURCC_XB24) {
+        if lease.stale_mode || !is_xrgb(lease.fourcc) {
             // Its damage is lost with it.
             h.need_full = true;
             dead.push(lease);
@@ -491,15 +569,43 @@ impl Viewer {
         }
     }
 
-    fn import(&self, st: &mut State, lease: &FrameLease) -> Slot {
-        let Some(importer) = lock(&self.importer).clone() else {
-            st.backend = Some("copied: the viewer has no GPU importer".into());
-            return Slot { gpu: None };
+    /// The slot as the importer takes it, and the backend line that says how.
+    fn import(&self, lease: &FrameLease) -> std::result::Result<(Slot, String), GpuImportError> {
+        let importer = lock(&self.importer).clone();
+        let slot = match &lease.backing {
+            Backing::Gpu(g) => {
+                use super::wire::import_reason as why;
+                // The importers draw blue-first planes only; XB24 would be a stale picture.
+                if !matches!(g.fourcc(), wire::FOURCC_XR24 | wire::FOURCC_BGRA) {
+                    return Err(GpuImportError::new(
+                        why::REPRESENTATION,
+                        "not a blue-first 32-bit plane",
+                    ));
+                }
+                let Some(importer) = importer else {
+                    return Err(GpuImportError::new(why::CLASS, "no GPU importer"));
+                };
+                let gpu = importer.import_gpu(g)?;
+                let how = match g.plane {
+                    GpuPlane::Dmabuf(_) => "dma-buf",
+                    GpuPlane::Win32(_) => "shared handle",
+                    GpuPlane::Iosurface(_) => "iosurface",
+                };
+                return Ok((Slot { gpu: Some(gpu) }, format!("imported, gpu ({how})")));
+            }
+            Backing::Shm(slot) => slot,
+            Backing::Fence => return Err(GpuImportError::new(0, "a fence is not a slot")),
+        };
+        let Some(importer) = importer else {
+            return Ok((
+                Slot { gpu: None },
+                "copied: the viewer has no GPU importer".into(),
+            ));
         };
         #[cfg(windows)]
         let gpu = {
             use std::os::windows::io::AsRawHandle;
-            let size = lease.slot.len() as u64;
+            let size = slot.len() as u64;
             let region = crate::proto::Region {
                 id: lease.frame.region,
                 kind: 0,
@@ -510,23 +616,33 @@ impl Viewer {
                 flags: 0,
                 handle: 0,
             };
-            let section = lease.slot.section().as_raw_handle() as usize as u64;
+            let section = slot.section().as_raw_handle() as usize as u64;
             importer.open_section(&region, &crate::Handle::Value(section))
         };
         #[cfg(not(windows))]
         let gpu = {
-            let memory: Arc<dyn Memory> = Arc::new(SlotMemory(lease.slot.clone()));
-            importer.wrap_shm(lease.slot.len() as u64, &memory)
+            let memory: Arc<dyn Memory> = Arc::new(SlotMemory(slot.clone()));
+            importer.wrap_shm(slot.len() as u64, &memory)
         };
         let backend = match &gpu {
             Ok(_) => format!("imported, zero-copy ({})", importer.name()),
             Err(why) => format!("copied: {why}"),
         };
+        Ok((Slot { gpu: gpu.ok() }, backend))
+    }
+
+    fn note_backend(&self, st: &mut State, backend: String) {
         if st.backend.as_ref() != Some(&backend) {
             eprintln!("origami: display: {backend}");
             st.backend = Some(backend);
         }
-        Slot { gpu: gpu.ok() }
+    }
+
+    /// Record that this GPU cannot take a slot; `run` then ends the session.
+    fn refuse(&self, st: &mut State, why: &GpuImportError) {
+        eprintln!("origami: display: GPU slot refused ({})", why.why);
+        st.backend = Some(format!("GPU import failed ({})", why.why));
+        st.fault = Some(why.why.clone());
     }
 
     /// The rows of `head` that changed since the last take, copied into
@@ -547,8 +663,17 @@ impl Viewer {
         let Some(lease) = h.pending.take() else {
             return (Taken::Nothing, None);
         };
+        // A GPU slot has no pixels to copy: it is taken imported or not at all.
+        if matches!(lease.backing, Backing::Gpu(_))
+            && st
+                .slots
+                .get(&lease.frame.region)
+                .is_none_or(|s| s.gpu.is_none())
+        {
+            return (Taken::Nothing, Some(lease));
+        }
         let (w, ht) = (lease.width, lease.height);
-        h.taken_lit = Some(sampled(&lease));
+        h.taken_lit = sampled(&lease);
         let key = (w, ht, lease.frame.mode_serial);
         let full = h.need_full || h.handed != Some(key);
         let runs = if full {
@@ -584,7 +709,7 @@ impl Viewer {
                 Taken::Imported(ImportedUpdate {
                     update,
                     memory,
-                    offset: 0,
+                    offset: lease.offset,
                     stride,
                     bottom_up: false,
                     swap_rb: lease.fourcc == wire::FOURCC_XB24,
@@ -787,6 +912,14 @@ impl InputSink for ViewerInput {
     fn send(&mut self, events: &[InputEvent]) -> Result<()> {
         self.0.send_input(events)
     }
+}
+
+/// The 32-bit layouts a picture may arrive in (B, G, R first, or R, G, B first).
+fn is_xrgb(fourcc: u32) -> bool {
+    matches!(
+        fourcc,
+        wire::FOURCC_XR24 | wire::FOURCC_XB24 | wire::FOURCC_BGRA
+    )
 }
 
 /// The changed lines as runs `y0..y1`. Only damaged lines are valid in a slot, so touching runs join and nothing else does.

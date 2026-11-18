@@ -4,9 +4,26 @@
 
 use crate::proto::Region;
 use crate::region::{Handle, Memory};
+use crate::v4::regions::GpuSlot;
 use origami_engine::GpuMemory;
 use std::io;
 use std::sync::Arc;
+
+/// Why a GPU slot could not be imported: `reason` is the `IMPORT_FAILED` code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuImportError {
+    pub reason: u32,
+    pub why: String,
+}
+
+impl GpuImportError {
+    pub fn new(reason: u32, why: impl Into<String>) -> GpuImportError {
+        GpuImportError {
+            reason,
+            why: why.into(),
+        }
+    }
+}
 
 pub trait Importer: Send + Sync {
     /// The `HELLO` capability bits this importer earns (`CAP_VULKAN`,
@@ -59,6 +76,21 @@ pub trait Importer: Send + Sync {
     /// API refuses read-only memory. The viewer then asks for `RW_PIXELS`.
     fn shm_needs_write(&self) -> bool {
         false
+    }
+
+    /// Version 4: the storage class of GPU slots this importer can import
+    /// (`STORAGE_DMABUF` or `STORAGE_WIN32`), offered in `HELLO` only when set.
+    fn gpu_class(&self) -> Option<u32> {
+        None
+    }
+
+    /// Version 4: import a slot the producer's GPU drew. The slot keeps its
+    /// handle; take a copy of it if the API consumes one.
+    fn import_gpu(&self, _slot: &GpuSlot) -> Result<Arc<dyn GpuMemory>, GpuImportError> {
+        Err(GpuImportError::new(
+            crate::v4::wire::import_reason::CLASS,
+            "this GPU imports no GPU slots",
+        ))
     }
 
     /// A few words naming the way regions reach the GPU, for the debug output.

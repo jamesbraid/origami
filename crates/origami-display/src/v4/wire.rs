@@ -70,6 +70,20 @@ pub mod feat {
 pub const STEERING_EXT: &str = "qemu.pointer-steering";
 pub const STEER_BLOCK_BYTES: usize = 32;
 pub const STORAGE_SHM: u32 = 1;
+pub const STORAGE_DMABUF: u32 = 2;
+pub const STORAGE_WIN32: u32 = 4;
+/// Extensions that go with storage classes 2 and 4: the slot is GPU memory, never mapped.
+pub const EXT_DMABUF: &str = "linux.dmabuf";
+pub const EXT_WIN32: &str = "win32.handle";
+/// Class 5, macOS: slots are IOSurfaces whose Mach ports arrive over a Mach service.
+pub const STORAGE_IOSURFACE: u32 = 5;
+pub const EXT_IOSURFACE: &str = "macos.iosurface";
+pub const FOURCC_BGRA: u32 = 0x4247_5241;
+/// `msgh_id` of the viewer's registration, and of a slot's port from the producer.
+pub const MACH_REGISTER: u32 = 0x4453_4d01;
+pub const MACH_SLOT: u32 = 0x4453_4d02;
+pub const KIND_FENCE: u32 = 4;
+pub const GPU_WRITTEN: u32 = 1;
 pub const POINTER_ABSOLUTE: u32 = 1;
 pub const POINTER_RELATIVE: u32 = 2;
 pub const POINTER_STEERED: u32 = 3;
@@ -92,6 +106,17 @@ pub const DAMAGE_WHOLE: u16 = 0;
 pub const DAMAGE_RECTS: u16 = 1;
 pub const DAMAGE_LINES: u16 = 2;
 pub const FRAME_CURSOR_EMBEDDED: u16 = 1;
+
+/// `IMPORT_FAILED` reasons.
+pub mod import_reason {
+    pub const CLASS: u32 = 1;
+    pub const ADAPTER: u32 = 2;
+    pub const DEVICE_LOST: u32 = 3;
+    pub const OOM: u32 = 4;
+    pub const TOO_LARGE: u32 = 5;
+    pub const NEEDS_WRITE: u32 = 6;
+    pub const REPRESENTATION: u32 = 7;
+}
 
 /// A malformed message: the receiver answers `ERROR PROTOCOL`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,6 +279,18 @@ pub struct Offer {
     pub version_min: u16,
     pub version_max: u16,
     pub payload: Vec<u8>,
+}
+
+impl Offer {
+    /// The offer of a GPU storage extension: version 1, eight bytes of zero flags.
+    pub fn gpu(name: &str) -> Offer {
+        Offer {
+            name: name.into(),
+            version_min: 1,
+            version_max: 1,
+            payload: vec![0; 8],
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -495,6 +532,98 @@ impl Region {
             access,
             size,
             payload,
+        })
+    }
+}
+
+/// The 32-byte payload of a class 2 (`linux.dmabuf`) `REGION`: the plane in the dma-buf.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuRegion {
+    pub fourcc: u32,
+    pub flags: u32,
+    pub modifier: u64,
+    pub offset: u32,
+    pub stride: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl GpuRegion {
+    pub fn decode(p: &[u8]) -> R<GpuRegion> {
+        if p.len() != 32 {
+            return Err(WireError("dma-buf REGION payload is not 32 bytes"));
+        }
+        let mut r = Rd::at(p, 0);
+        Ok(GpuRegion {
+            fourcc: r.u32()?,
+            flags: r.u32()?,
+            modifier: r.u64()?,
+            offset: r.u32()?,
+            stride: r.u32()?,
+            width: r.u32()?,
+            height: r.u32()?,
+        })
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut o = Out::new(0, 0);
+        o.u32(self.fourcc).u32(self.flags).u64(self.modifier);
+        o.u32(self.offset)
+            .u32(self.stride)
+            .u32(self.width)
+            .u32(self.height);
+        o.0[8..].to_vec()
+    }
+}
+
+/// What the producer's accept of `macos.iosurface` carries: the proof of
+/// registration and the Mach service to register with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachAccept {
+    pub token: u64,
+    pub service: String,
+}
+
+impl MachAccept {
+    pub fn decode(p: &[u8]) -> Option<MachAccept> {
+        if p.len() != 80 || u32::from_le_bytes(p[0..4].try_into().ok()?) != 2 {
+            return None;
+        }
+        let name = &p[16..];
+        let end = name.iter().position(|&c| c == 0)?;
+        Some(MachAccept {
+            token: u64::from_le_bytes(p[8..16].try_into().ok()?),
+            service: String::from_utf8(name[..end].to_vec()).ok()?,
+        })
+    }
+}
+
+/// The 32-byte payload of a class 4 (`win32.handle`) `REGION`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Win32Region {
+    pub fourcc: u32,
+    pub flags: u32,
+    pub adapter_luid: u64,
+    pub fence_region: u32,
+    pub stride: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Win32Region {
+    pub fn decode(p: &[u8]) -> R<Win32Region> {
+        if p.len() != 32 {
+            return Err(WireError("win32 REGION payload is not 32 bytes"));
+        }
+        let mut r = Rd::at(p, 0);
+        Ok(Win32Region {
+            fourcc: r.u32()?,
+            flags: r.u32()?,
+            adapter_luid: r.u64()?,
+            fence_region: r.u32()?,
+            stride: r.u32()?,
+            width: r.u32()?,
+            height: r.u32()?,
         })
     }
 }

@@ -19,7 +19,7 @@ mod transport;
 pub mod v4;
 
 pub use display::{Display, Stats, Taken};
-pub use import::Importer;
+pub use import::{GpuImportError, Importer};
 pub use region::{Handle, Memory};
 pub use socket_input::SocketInput;
 pub use transport::{

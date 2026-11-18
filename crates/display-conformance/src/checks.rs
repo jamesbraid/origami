@@ -1240,7 +1240,7 @@ fn heads_disconnect(c: &Ctx) -> R<()> {
     let mut a = V::connect(&c.t, &Opts::default().credit(2))?;
     let mut b = V::connect(&c.t, &Opts::default().no_input())?;
     let f = start_pat(&mut a, pattern::LINES, 0)?;
-    let kept = f.slot.clone();
+    let kept = f.shm().unwrap().clone();
     let len = f.stride as usize * f.height as usize;
     // SAFETY: the lease is still alive here.
     let snap: Vec<u8> = unsafe { kept.bytes(0, len) }.to_vec();

@@ -79,6 +79,16 @@ pub fn running(dir: &Path) -> Result<Option<Record>> {
 /// waits for the runner, which holds the machine lock for as long as QEMU
 /// lives.
 pub fn stop(dir: &Path) -> Result<()> {
+    stop_until(dir, None)
+}
+
+/// [`stop`], but an error when the machine is still up `limit` after the
+/// quit was sent; the caller decides what to do with a machine that will not go.
+pub fn stop_within(dir: &Path, limit: Duration) -> Result<()> {
+    stop_until(dir, Some(Instant::now() + limit))
+}
+
+fn stop_until(dir: &Path, deadline: Option<Instant>) -> Result<()> {
     let record = read(dir)?;
     origami_machine::control::note_stop(dir, "stop");
     // No runner holds the lock: QEMU outlived it, so there is no runner to
@@ -99,12 +109,15 @@ pub fn stop(dir: &Path) -> Result<()> {
     }
     if runner_gone {
         while qemu_alive(&record) {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                return Err("QEMU did not exit in time".into());
+            }
             std::thread::sleep(POLL_INTERVAL);
         }
         clear_if_current(dir, &record);
         return Ok(());
     }
-    wait_for_exit(dir)
+    wait_until(dir, deadline)
 }
 
 fn qemu_alive(record: &Record) -> bool {
@@ -118,6 +131,10 @@ fn qemu_alive(record: &Record) -> bool {
 /// Wait until the machine's runner has exited, saying why the wait is long
 /// when it is. Never gives up and never kills.
 pub fn wait_for_exit(dir: &Path) -> Result<()> {
+    wait_until(dir, None)
+}
+
+fn wait_until(dir: &Path, deadline: Option<Instant>) -> Result<()> {
     let started = Instant::now();
     let log = dir.join("logs/runner.log");
     let log_start = fs::metadata(&log).map_or(0, |meta| meta.len());
@@ -125,6 +142,9 @@ pub fn wait_for_exit(dir: &Path) -> Result<()> {
     // A fold is slow, so say what the wait is for once it outlasts a plain exit.
     let mut announced = false;
     while is_locked(dir)? {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            return Err("QEMU did not exit in time".into());
+        }
         std::thread::sleep(POLL_INTERVAL);
         let elapsed = started.elapsed();
         if !announced && elapsed >= Duration::from_secs(2) {
@@ -322,5 +342,18 @@ mod tests {
         };
         let stream = connect(&record, Duration::from_secs(1)).unwrap();
         assert!(stream.nodelay().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_that_the_machine_outlasts_ends_in_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        // A runner that holds the machine and never answers QMP.
+        let _runner = origami_machine::control::lock_for_edit(dir.path(), "run").unwrap();
+        origami_machine::control::write(dir.path(), &Record::default()).unwrap();
+        let t = Instant::now();
+        let e = stop_within(dir.path(), Duration::from_millis(300)).unwrap_err();
+        assert!(e.to_string().contains("did not exit in time"), "{e}");
+        assert!(t.elapsed() < Duration::from_secs(5));
     }
 }

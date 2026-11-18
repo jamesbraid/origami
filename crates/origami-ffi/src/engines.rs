@@ -121,7 +121,9 @@ pub(crate) mod gpu {
 #[cfg(all(feature = "qemu", feature = "render", not(feature = "fake")))]
 mod lazy {
     use super::gpu::shared;
-    use origami_display::{Handle, Importer, Memory};
+    use origami_display::v4::regions::GpuSlot;
+    use origami_display::v4::wire::import_reason;
+    use origami_display::{GpuImportError, Handle, Importer, Memory};
     use origami_engine::GpuMemory;
     use origami_render::GpuImporter;
     use std::sync::{Arc, OnceLock};
@@ -188,6 +190,15 @@ mod lazy {
         }
         fn shm_needs_write(&self) -> bool {
             self.get().is_some_and(|i| i.shm_needs_write())
+        }
+        fn gpu_class(&self) -> Option<u32> {
+            self.get()?.gpu_class()
+        }
+        fn import_gpu(&self, slot: &GpuSlot) -> Result<Arc<dyn GpuMemory>, GpuImportError> {
+            match self.get() {
+                Some(i) => i.import_gpu(slot),
+                None => Err(GpuImportError::new(import_reason::CLASS, NO_GPU)),
+            }
         }
         fn name(&self) -> &'static str {
             self.get().map_or("none", |i| i.name())

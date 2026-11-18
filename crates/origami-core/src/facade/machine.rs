@@ -811,6 +811,14 @@ impl Machine {
         self.inner.frames().ok()?.stats()
     }
 
+    /// Say the host GPU failed to draw the machine's picture. A machine whose
+    /// pictures are lent GPU slots is stopped, with `why` as the cause.
+    pub fn report_gpu_fault(&self, why: &str) {
+        if let Ok(frames) = self.inner.frames() {
+            frames.gpu_fault(why);
+        }
+    }
+
     /// Tell the engine whether any view shows the machine. While hidden it
     /// sends no frame wake-ups; showing it again wakes once if it changed.
     pub fn set_visible(&self, visible: bool) -> CoreResult<()> {

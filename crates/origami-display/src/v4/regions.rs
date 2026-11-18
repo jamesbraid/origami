@@ -2,10 +2,14 @@
 //! the viewer's feedback region and the slots.
 
 use super::sys::Passed;
+use std::collections::{HashMap, HashSet};
 use std::io;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
 pub const SEAL_SEAL: i32 = 1;
 pub const SEAL_SHRINK: i32 = 2;
@@ -281,6 +285,161 @@ pub enum Expect {
     Writable,
     /// No check: not a memfd (a test double).
     Nothing,
+}
+
+/// A slot of GPU memory the producer drew: its handle is never mapped, only
+/// imported by the viewer's GPU.
+pub struct GpuSlot {
+    /// The dma-buf or NT handle; none for an IOSurface, whose port comes over Mach.
+    pub handle: Option<Passed>,
+    pub size: u64,
+    pub plane: GpuPlane,
+    pub region: u32,
+    /// Where an IOSurface slot's Mach port arrives.
+    pub ports: Option<Arc<PortTable>>,
+}
+
+impl GpuSlot {
+    /// An IOSurface slot's Mach send right, waiting up to `wait` for it to
+    /// arrive. The caller owns the right: look the surface up, then release it.
+    pub fn take_mach_port(&self, wait: Duration) -> Result<u32, String> {
+        let t = self.ports.as_ref().ok_or("not an IOSurface slot")?;
+        t.take(self.region, wait)
+    }
+}
+
+#[derive(Default)]
+struct Ports {
+    by_region: HashMap<u32, u32>,
+    /// Why registration failed, once it has.
+    failed: Option<String>,
+    /// Regions that are gone: a port that arrives for one is released.
+    gone: HashSet<u32>,
+}
+
+/// The Mach ports of IOSurface slots by `REGION` id. The Mach receiver
+/// delivers them and the `REGION` message names them, in either order.
+pub struct PortTable {
+    ports: Mutex<Ports>,
+    arrived: Condvar,
+    release: fn(u32),
+}
+
+impl PortTable {
+    /// `release` gives back a send right nobody took.
+    pub fn new(release: fn(u32)) -> Arc<PortTable> {
+        Arc::new(PortTable {
+            ports: Mutex::new(Ports::default()),
+            arrived: Condvar::new(),
+            release,
+        })
+    }
+
+    pub fn deliver(&self, region: u32, port: u32) {
+        let mut g = self.ports.lock().unwrap();
+        // The region is gone: nobody will take this right.
+        if g.gone.contains(&region) {
+            drop(g);
+            (self.release)(port);
+            return;
+        }
+        if let Some(old) = g.by_region.insert(region, port) {
+            (self.release)(old);
+        }
+        self.arrived.notify_all();
+    }
+
+    /// The registration with the producer failed: no port will arrive.
+    pub fn fail(&self, why: String) {
+        self.ports.lock().unwrap().failed = Some(why);
+        self.arrived.notify_all();
+    }
+
+    /// The region is gone: free its port, and any that arrives later.
+    pub fn discard(&self, region: u32) {
+        let mut g = self.ports.lock().unwrap();
+        g.gone.insert(region);
+        if let Some(p) = g.by_region.remove(&region) {
+            drop(g);
+            (self.release)(p);
+        }
+    }
+
+    /// A region of this id is announced: its port is wanted again.
+    pub fn expect(&self, region: u32) {
+        self.ports.lock().unwrap().gone.remove(&region);
+    }
+
+    fn take(&self, region: u32, wait: Duration) -> Result<u32, String> {
+        let deadline = std::time::Instant::now() + wait;
+        let mut g = self.ports.lock().unwrap();
+        loop {
+            if let Some(p) = g.by_region.remove(&region) {
+                return Ok(p);
+            }
+            if let Some(why) = &g.failed {
+                return Err(format!("Mach registration failed: {why}"));
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(format!("no Mach port for region {region}"));
+            }
+            g = self.arrived.wait_timeout(g, left).unwrap().0;
+        }
+    }
+}
+
+impl Drop for PortTable {
+    fn drop(&mut self) {
+        for (_, p) in self.ports.lock().unwrap().by_region.drain() {
+            (self.release)(p);
+        }
+    }
+}
+
+/// Where the picture sits in a GPU slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuPlane {
+    Dmabuf(super::wire::GpuRegion),
+    Win32(super::wire::Win32Region),
+    Iosurface(super::wire::GpuRegion),
+}
+
+impl GpuSlot {
+    pub fn fourcc(&self) -> u32 {
+        match self.plane {
+            GpuPlane::Dmabuf(p) | GpuPlane::Iosurface(p) => p.fourcc,
+            GpuPlane::Win32(p) => p.fourcc,
+        }
+    }
+    /// Where row 0 starts, in bytes.
+    pub fn offset(&self) -> u64 {
+        match self.plane {
+            GpuPlane::Dmabuf(p) | GpuPlane::Iosurface(p) => u64::from(p.offset),
+            GpuPlane::Win32(_) => 0,
+        }
+    }
+    pub fn stride(&self) -> u32 {
+        match self.plane {
+            GpuPlane::Dmabuf(p) | GpuPlane::Iosurface(p) => p.stride,
+            GpuPlane::Win32(p) => p.stride,
+        }
+    }
+    pub fn size_px(&self) -> (u32, u32) {
+        match self.plane {
+            GpuPlane::Dmabuf(p) | GpuPlane::Iosurface(p) => (p.width, p.height),
+            GpuPlane::Win32(p) => (p.width, p.height),
+        }
+    }
+    /// Whether the plane (`stride` rows of `height`) lies inside the memory.
+    pub fn fits(&self) -> bool {
+        let (w, h) = self.size_px();
+        let end = u64::from(self.stride())
+            .saturating_mul(u64::from(h.saturating_sub(1)))
+            .saturating_add(u64::from(w) * 4)
+            .saturating_add(self.offset());
+        w > 0 && h > 0 && u64::from(self.stride()) >= u64::from(w) * 4 && end <= self.size
+    }
 }
 
 /// One head's cursor record in the state region.

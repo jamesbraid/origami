@@ -1,7 +1,7 @@
 //! The viewer side of a version 4 session: handshake, regions, heads, and
 //! frame leases that release themselves.
 
-use super::regions::{Expect, Mapping, StateView};
+use super::regions::{Expect, GpuPlane, GpuSlot, Mapping, PortTable, StateView};
 use super::sys::{self, AsSock, Passed, UnixStream};
 use super::transport::{send_all, Fault, Reader};
 use super::wire::{self, ErrorMsg, Frame, Head, Hello, Offer, Region, ToViewer, Welcome};
@@ -52,6 +52,19 @@ impl From<wire::WireError> for SessionError {
     }
 }
 
+/// macOS: registers with the producer's Mach service after `WELCOME` and
+/// delivers slot ports to the table. The `fn` frees an unclaimed send right.
+#[derive(Clone)]
+pub struct MachStart(pub MachRegister, pub fn(u32));
+
+pub type MachRegister = Arc<dyn Fn(&wire::MachAccept, Arc<PortTable>) + Send + Sync>;
+
+impl std::fmt::Debug for MachStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MachStart")
+    }
+}
+
 /// What the viewer tells the producer in `HELLO`.
 #[derive(Debug, Clone)]
 pub struct HelloParams {
@@ -67,6 +80,8 @@ pub struct HelloParams {
     /// The previous connection of this process to the same producer, so the
     /// producer can name the handles it started and the viewer never took.
     pub prev: Option<Previous>,
+    /// How class 5 slots reach this viewer.
+    pub mach: Option<MachStart>,
 }
 
 /// How a connection ended, for the next `HELLO` (Windows orphan recovery).
@@ -89,6 +104,7 @@ impl Default for HelloParams {
             max_slot_bytes: 0,
             offers: vec![],
             prev: None,
+            mach: None,
         }
     }
 }
@@ -130,16 +146,36 @@ impl Shared {
     }
 }
 
+/// What a slot region is in the viewer: mapped shared memory, GPU memory it
+/// may only import, or (Windows) a fence it does not use.
+#[derive(Clone)]
+pub enum Backing {
+    Shm(Arc<Mapping>),
+    Gpu(Arc<GpuSlot>),
+    Fence,
+}
+
+impl Backing {
+    fn shm(self) -> Option<Mapping> {
+        match self {
+            Backing::Shm(m) => Arc::try_unwrap(m).ok(),
+            _ => None,
+        }
+    }
+}
+
 /// A slot lent to the viewer. Dropping it ends the lease: the release is
 /// stored and a request still outstanding is sent again, so the last frame
 /// before the screen goes still is never lost.
 pub struct FrameLease {
     shared: Arc<Shared>,
     pub frame: Frame,
-    pub slot: Arc<Mapping>,
+    pub backing: Backing,
     pub width: u32,
     pub height: u32,
     pub stride: u32,
+    /// Where row 0 starts in a GPU slot; 0 for shared memory.
+    pub offset: u64,
     pub fourcc: u32,
     /// The frame belongs to a mode that is no longer current: release, don't draw.
     pub stale_mode: bool,
@@ -147,12 +183,21 @@ pub struct FrameLease {
 }
 
 impl FrameLease {
-    /// The slot's pixels, `stride * height` bytes. The producer never writes a lent slot.
+    /// The slot's pixels, `stride * height` bytes, or nothing for a GPU slot,
+    /// which is never mapped. The producer never writes a lent slot.
     pub fn pixels(&self) -> &[u8] {
+        let Backing::Shm(slot) = &self.backing else {
+            return &[];
+        };
         // SAFETY: the lease is the producer's promise not to write this slot.
-        unsafe {
-            self.slot
-                .bytes(0, self.stride as usize * self.height as usize)
+        unsafe { slot.bytes(0, self.stride as usize * self.height as usize) }
+    }
+
+    /// The slot's mapping, if it is shared memory.
+    pub fn shm(&self) -> Option<&Arc<Mapping>> {
+        match &self.backing {
+            Backing::Shm(m) => Some(m),
+            _ => None,
         }
     }
 
@@ -306,7 +351,10 @@ pub struct Session {
     pending: VecDeque<Event>,
     pub welcome: Welcome,
     pub state: Arc<StateView>,
-    regions: HashMap<u32, Arc<Mapping>>,
+    regions: HashMap<u32, Backing>,
+    /// The storage classes `HELLO` listed: no other may arrive.
+    classes: Vec<u32>,
+    ports: Arc<PortTable>,
     ready: bool,
     handles_seen_sent: u64,
     pub frames_received: u64,
@@ -345,13 +393,19 @@ impl Session {
         };
         sys::no_sigpipe(&stream)?;
         send_all(&stream, &hello.encode(), None)?;
-        Session::handshake(stream, p.prev.is_some())
+        Session::handshake(stream, p.prev.is_some(), list, p.mach.clone())
     }
 
-    fn handshake(stream: UnixStream, named_prev: bool) -> Result<Session, SessionError> {
+    fn handshake(
+        stream: UnixStream,
+        named_prev: bool,
+        classes: Vec<u32>,
+        mach: Option<MachStart>,
+    ) -> Result<Session, SessionError> {
+        let ports = PortTable::new(mach.as_ref().map_or(release_port as fn(u32), |m| m.1));
         let mut reader = Reader::new();
         let mut welcome: Option<Welcome> = None;
-        let mut regions: HashMap<u32, (Region, Mapping)> = HashMap::new();
+        let mut regions: HashMap<u32, (Region, Backing)> = HashMap::new();
         let mut heads: Vec<HeadState> = vec![];
         let mut pre_cursor = vec![];
         loop {
@@ -359,14 +413,23 @@ impl Session {
                 let got = reader.next_with(|h, m, fd| (ToViewer::decode(h, m), fd))?;
                 let Some((msg, fd)) = got else { break };
                 match msg? {
-                    ToViewer::Welcome(w) => welcome = Some(w),
+                    ToViewer::Welcome(w) => {
+                        let accept = w.accepts.iter().find(|a| a.name == wire::EXT_IOSURFACE);
+                        if let (Some(a), Some(start)) = (accept, &mach) {
+                            match wire::MachAccept::decode(&a.payload) {
+                                Some(m) => (start.0)(&m, ports.clone()),
+                                None => ports.fail("malformed accept".into()),
+                            }
+                        }
+                        welcome = Some(w)
+                    }
                     ToViewer::Orphans(o) if named_prev && o.len() <= 32 => close_orphans(&o),
                     ToViewer::Orphans(_) => {
                         return Err(SessionError::Protocol("unsolicited ORPHANS".into()))
                     }
                     ToViewer::Error(e) => return Err(SessionError::Producer(e)),
                     ToViewer::Region(r) => {
-                        let m = map_region(&r, fd)?;
+                        let m = map_region(&r, fd, &classes, &ports)?;
                         regions.insert(r.id, (r, m));
                     }
                     ToViewer::Head(h) => {
@@ -383,7 +446,9 @@ impl Session {
                     ToViewer::Ready => {
                         let w = welcome
                             .ok_or_else(|| SessionError::Protocol("READY before WELCOME".into()))?;
-                        return Session::finish(stream, reader, w, regions, heads, pre_cursor);
+                        return Session::finish(
+                            stream, reader, w, regions, heads, pre_cursor, classes, ports,
+                        );
                     }
                     _ => {}
                 }
@@ -399,20 +464,25 @@ impl Session {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finish(
         stream: UnixStream,
         reader: Reader,
         welcome: Welcome,
-        mut regions: HashMap<u32, (Region, Mapping)>,
+        mut regions: HashMap<u32, (Region, Backing)>,
         heads: Vec<HeadState>,
         pre_cursor: Vec<wire::CursorImage>,
+        classes: Vec<u32>,
+        ports: Arc<PortTable>,
     ) -> Result<Session, SessionError> {
         let closed = Arc::new(AtomicBool::new(false));
-        let (_, state_map) = regions
+        let state_map = regions
             .remove(&welcome.state_region)
+            .and_then(|(_, b)| b.shm())
             .ok_or_else(|| SessionError::Protocol("no state region".into()))?;
-        let (_, fb_map) = regions
+        let fb_map = regions
             .remove(&welcome.feedback_region)
+            .and_then(|(_, b)| b.shm())
             .ok_or_else(|| SessionError::Protocol("no feedback region".into()))?;
         let state = Arc::new(
             StateView::new(state_map, closed.clone(), welcome.session_id)
@@ -434,10 +504,9 @@ impl Session {
             pending: VecDeque::new(),
             welcome,
             state,
-            regions: regions
-                .into_iter()
-                .map(|(k, (_, m))| (k, Arc::new(m)))
-                .collect(),
+            regions: regions.into_iter().map(|(k, (_, m))| (k, m)).collect(),
+            classes,
+            ports,
             ready: true,
             handles_seen_sent: 0,
             frames_received: 0,
@@ -546,11 +615,12 @@ impl Session {
         match msg? {
             ToViewer::Frame(f) => self.on_frame(f)?,
             ToViewer::Region(r) => {
-                let m = map_region(&r, fd)?;
-                self.regions.insert(r.id, Arc::new(m));
+                let m = map_region(&r, fd, &self.classes, &self.ports)?;
+                self.regions.insert(r.id, m);
             }
             ToViewer::RegionGone(id) => {
                 self.regions.remove(&id);
+                self.ports.discard(id);
                 self.pending.push_back(Event::RegionGone(id));
             }
             ToViewer::Head(h) => {
@@ -597,7 +667,7 @@ impl Session {
     }
 
     fn on_frame(&mut self, f: Frame) -> Result<(), SessionError> {
-        let slot = self
+        let backing = self
             .regions
             .get(&f.region)
             .ok_or_else(|| SessionError::Protocol("FRAME names an unknown region".into()))?
@@ -619,17 +689,35 @@ impl Session {
             let stale = f.mode_serial != info.mode_serial;
             (info, stale)
         };
-        if !stale && slot.len() < info.stride as usize * info.height as usize {
-            return Err(SessionError::Protocol("slot smaller than its head".into()));
-        }
+        // A GPU slot describes its own plane; HEAD's stride does not apply.
+        let (stride, offset, fourcc) = match &backing {
+            Backing::Shm(slot) => {
+                if !stale && slot.len() < info.stride as usize * info.height as usize {
+                    return Err(SessionError::Protocol("slot smaller than its head".into()));
+                }
+                (info.stride, 0, info.fourcc)
+            }
+            Backing::Gpu(g) => {
+                if !stale && g.size_px() != (info.width, info.height) {
+                    return Err(SessionError::Protocol(
+                        "GPU slot is not its head's size".into(),
+                    ));
+                }
+                (g.stride(), g.offset(), g.fourcc())
+            }
+            Backing::Fence => {
+                return Err(SessionError::Protocol("FRAME names a fence".into()));
+            }
+        };
         self.frames_received += 1;
         self.pending.push_back(Event::Frame(FrameLease {
             shared: self.shared.clone(),
-            slot,
+            backing,
             width: info.width,
             height: info.height,
-            stride: info.stride,
-            fourcc: info.fourcc,
+            stride,
+            offset,
+            fourcc,
             stale_mode: stale,
             frame: f,
             live: true,
@@ -654,16 +742,30 @@ fn close_orphans(orphans: &[(u64, u64)]) {
     }
 }
 
-fn map_region(r: &Region, fd: Option<Passed>) -> Result<Mapping, SessionError> {
+/// Without a Mach registration there are no send rights to give back.
+fn release_port(_: u32) {}
+
+fn map_region(
+    r: &Region,
+    fd: Option<Passed>,
+    classes: &[u32],
+    ports: &Arc<PortTable>,
+) -> Result<Backing, SessionError> {
+    if !classes.contains(&r.storage) {
+        return Err(SessionError::Protocol(
+            "storage class this viewer did not list".into(),
+        ));
+    }
+    if r.storage == wire::STORAGE_IOSURFACE {
+        return gpu_region(r, None, ports);
+    }
     let fd = fd.ok_or_else(|| SessionError::Protocol("REGION without a handle".into()))?;
+    if r.storage != wire::STORAGE_SHM {
+        return gpu_region(r, Some(fd), ports);
+    }
     if r.size == 0 || !r.size.is_multiple_of(wire::REGION_ALIGN) {
         return Err(SessionError::Protocol(
             "region size is not a multiple of 64 KiB".into(),
-        ));
-    }
-    if r.storage != wire::STORAGE_SHM {
-        return Err(SessionError::Protocol(
-            "storage class this viewer did not list".into(),
         ));
     }
     let writable = r.access & wire::ACCESS_WRITE != 0;
@@ -673,7 +775,42 @@ fn map_region(r: &Region, fd: Option<Passed>) -> Result<Mapping, SessionError> {
         Expect::ReadOnly
     };
     Mapping::map(fd, r.size, writable, expect)
+        .map(|m| Backing::Shm(Arc::new(m)))
         .map_err(|e| SessionError::Protocol(format!("region {}: {e}", r.id)))
+}
+
+/// A GPU region: its handle is kept, never mapped.
+fn gpu_region(
+    r: &Region,
+    handle: Option<Passed>,
+    ports: &Arc<PortTable>,
+) -> Result<Backing, SessionError> {
+    let bad = |s: &str| SessionError::Protocol(format!("region {}: {s}", r.id));
+    if r.kind == wire::KIND_FENCE && r.storage == wire::STORAGE_WIN32 && r.size == 0 {
+        return Ok(Backing::Fence);
+    }
+    if r.kind != wire::KIND_SLOT || r.size == 0 {
+        return Err(bad("not a GPU slot"));
+    }
+    let plane = match r.storage {
+        wire::STORAGE_DMABUF => GpuPlane::Dmabuf(wire::GpuRegion::decode(&r.payload)?),
+        wire::STORAGE_IOSURFACE => GpuPlane::Iosurface(wire::GpuRegion::decode(&r.payload)?),
+        _ => GpuPlane::Win32(wire::Win32Region::decode(&r.payload)?),
+    };
+    if r.storage == wire::STORAGE_IOSURFACE {
+        ports.expect(r.id);
+    }
+    let slot = GpuSlot {
+        handle,
+        size: r.size,
+        plane,
+        region: r.id,
+        ports: (r.storage == wire::STORAGE_IOSURFACE).then(|| ports.clone()),
+    };
+    if !slot.fits() {
+        return Err(bad("the plane lies outside its memory"));
+    }
+    Ok(Backing::Gpu(Arc::new(slot)))
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -724,10 +861,11 @@ mod tests {
         let l = FrameLease {
             shared,
             frame,
-            slot: memfd(65536),
+            backing: Backing::Shm(memfd(65536)),
             width: 16,
             height: 4,
             stride: 256,
+            offset: 0,
             fourcc: wire::FOURCC_XR24,
             stale_mode: false,
             live: true,
