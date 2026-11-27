@@ -3,6 +3,7 @@
 
 mod core;
 mod keymap;
+mod lat;
 mod pointer;
 mod qemu;
 mod termkeys;

@@ -431,6 +431,7 @@ impl Viewer {
     /// A frame arrived: hold the newest, ask for the next, wake the UI.
     fn on_frame(&self, lease: FrameLease, handle: &SessionHandle, wake: &dyn Fn()) {
         let head = lease.frame.head;
+        trace_frame(&lease.frame);
         // Leases end with a write to the socket, so they end after the lock does.
         let mut dead = Vec::new();
         let mut st = lock(&self.state);
@@ -758,6 +759,33 @@ impl Viewer {
         let st = lock(&self.state);
         let i = st.heads.get(head)?.info.as_ref()?;
         (i.width > 0 && i.height > 0).then_some((i.width as i32, i.height as i32))
+    }
+}
+
+/// ORIGAMI_DISPLAY_TRACE_FRAMES=PATH: a line "unix-microseconds head
+/// guest-us sample-us publish-us" for each frame that arrives, the guest
+/// clock being QEMU's virtual one. Compared with the wall clock it shows how
+/// fast the guest runs, and gaps with a still guest clock are stalls of QEMU.
+fn trace_frame(frame: &wire::Frame) {
+    use std::io::Write;
+    static FILE: std::sync::OnceLock<Option<Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+    let file = FILE.get_or_init(|| {
+        std::env::var_os("ORIGAMI_DISPLAY_TRACE_FRAMES")
+            .and_then(|p| std::fs::File::create(p).ok())
+            .map(Mutex::new)
+    });
+    if let Some(f) = file {
+        let us = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_micros());
+        let _ = writeln!(
+            lock(f),
+            "{us} {} {} {} {}",
+            frame.head,
+            frame.guest_ns / 1000,
+            frame.sample_ns / 1000,
+            frame.publish_ns / 1000
+        );
     }
 }
 

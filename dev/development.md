@@ -234,6 +234,16 @@ change; the login caret's blink still wakes a viewer about twice a second. iris
 composes the whole board whenever a viewer waits, which costs iris's own thread
 and is not measured here.
 
+`origami-gui` can trace where the time between the mouse and the picture goes.
+Run it with `ORIGAMI_GUI_TRACE_LATENCY=gui.txt` (a line per motion sent, frame
+hook, UI poll and finished render) and `ORIGAMI_DISPLAY_TRACE_FRAMES=frames.txt`
+(a line per frame with the guest's virtual clock), move the pointer over a
+machine for a few seconds, then run `tools/latency-report.py gui.txt
+frames.txt`. It prints the time from a motion to the next frame, the gaps
+between frames while moving, how fast the guest clock runs against the wall
+clock and how many gaps were stalls of QEMU. The viewer itself takes about a
+millisecond from a frame to the picture; the rest is the guest and QEMU.
+
 `crates/origami-ffi/tests/iris_boot.rs` boots an Indy from the published IRIX 5.3
 disk (`irix-images/find --machine indy --release 5.3`). It is ignored by default
 and needs a Vulkan device, an X server (Xvfb is enough), ImageMagick's `import`

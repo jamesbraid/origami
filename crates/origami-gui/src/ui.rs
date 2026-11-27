@@ -236,6 +236,7 @@ pub fn install(
             let (counters, pending) = (ui.counters.clone(), pending.clone());
             m.fm.add_frame_hook(Arc::new(move || {
                 counters.wakes.fetch_add(1, Ordering::Relaxed);
+                crate::lat::mark('H', "");
                 if pending.lock().unwrap_or_else(|e| e.into_inner()).insert(mi) {
                     let _ = slint::invoke_from_event_loop(move || with_ui(move |u| u.poll(mi)));
                 }
@@ -476,6 +477,9 @@ fn wire(w: &Shell, win: usize) {
             if let slint::RenderingState::BeforeRendering = state {
                 with_ui(move |u| u.before_render(win));
             }
+            if let slint::RenderingState::AfterRendering = state {
+                crate::lat::mark('R', "");
+            }
         })
         .expect("rendering notifier");
     if win == 0 {
@@ -641,6 +645,7 @@ impl Ui {
 
     /// Take what machine `mi` has new and put it on the GPU.
     pub fn poll(&mut self, mi: usize) {
+        crate::lat::mark('P', "");
         self.pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())

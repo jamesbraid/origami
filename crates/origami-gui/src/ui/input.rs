@@ -178,6 +178,7 @@ impl Ui {
         };
         if let Some((cx, cy)) = self.machines[mi].x.rel.push(dx, dy) {
             self.counters.moves_sent.fetch_add(1, Ordering::Relaxed);
+            crate::lat::mark('M', &format!("{cx} {cy}"));
             self.send(mi, InputEvent::PointerMove { dx: cx, dy: cy });
         }
     }
