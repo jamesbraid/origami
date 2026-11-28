@@ -93,6 +93,7 @@ pub fn serve(
             engine: ENGINE,
             engine_console: ports.console,
             qmp_port: 0,
+            events_port: 0,
             name,
             engine_pid: 0,
             display_protocol,

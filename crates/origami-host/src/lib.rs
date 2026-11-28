@@ -6,6 +6,7 @@ pub mod broker;
 pub mod client;
 mod host;
 mod link;
+mod resets;
 mod runner;
 mod tty;
 

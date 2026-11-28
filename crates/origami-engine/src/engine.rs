@@ -109,6 +109,10 @@ pub trait Session: Send + Sync {
     /// engine's program: keep it current from a thread of the session.
     fn status(&self) -> Facts;
 
+    fn resets(&self) -> u32 {
+        0
+    }
+
     /// Cumulative host CPU time of each emulated CPU's thread, for a load
     /// display. May query the engine on the first call: never on a UI thread.
     /// An `Err` is transient; `Unavailable` is final for this session.

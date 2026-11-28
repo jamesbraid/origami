@@ -133,6 +133,19 @@ fn the_run_record_names_every_port_and_who_started_the_machine() {
 }
 
 #[test]
+fn each_reset_of_the_guest_is_counted_in_the_run_record() {
+    let root = tempfile::tempdir().unwrap();
+    let (machine, _guard) = started(root.path(), &[]);
+    assert_eq!(record(&machine).resets, 0);
+    for want in 1..=2 {
+        ok(root.path(), &["reset", machine.to_str().unwrap()]);
+        wait_until("the reset to be counted", TIMEOUT, || {
+            record(&machine).resets == want
+        });
+    }
+}
+
+#[test]
 fn a_second_console_client_does_not_hang() {
     let root = tempfile::tempdir().unwrap();
     let (machine, _guard) = started(root.path(), &[]);

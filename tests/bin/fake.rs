@@ -11,7 +11,9 @@
 //!
 //! - arguments: `qemu-system-mips64` records its argv in `logs/fake-qemu.log`
 //!   in its working directory, which is the machine directory;
-//! - QMP: `-qmp stdio` answers the machine list; `-qmp tcp:` answers
+//! - QMP: `-qmp stdio` answers the machine list; a second `-qmp tcp:` is an
+//!   events monitor that hears RESET when the first one gets `system_reset`;
+//!   the first `-qmp tcp:` answers
 //!   `query-name`, `query-status`, `cont`, `stop`, `system_reset`,
 //!   `system_powerdown`, `inject-nmi`, `blockdev-change-medium`, `eject`,
 //!   `screendump` (writes a small PPM to `filename`) and `quit`. The arguments
@@ -144,6 +146,8 @@ impl Switches {
 #[derive(Default)]
 struct QemuArgs {
     qmp: Option<String>,
+    /// Further `-qmp` endpoints: monitors that only hear events.
+    events: Vec<String>,
     name: Option<String>,
     paused: bool,
     console: Option<Endpoint>,
@@ -202,7 +206,11 @@ fn parse_qemu(args: &[String]) -> Result<QemuArgs, String> {
             ("-S", _) => parsed.paused = true,
             ("--version" | "-version", _) => parsed.version = true,
             ("-qmp", Some(value)) => {
-                parsed.qmp = Some(value.clone());
+                if parsed.qmp.is_none() {
+                    parsed.qmp = Some(value.clone());
+                } else {
+                    parsed.events.push(value.clone());
+                }
                 index += 1;
             }
             ("-name", Some(value)) => {
@@ -379,6 +387,20 @@ fn qemu(args: &[String]) -> Result<(), String> {
         let log = log.clone();
         thread::spawn(move || join_netdev(&id, &endpoint, &log));
     }
+    let events = Events::default();
+    for endpoint in &parsed.events {
+        let address = endpoint
+            .strip_prefix("tcp:")
+            .and_then(|value| value.split(',').next())
+            .ok_or("-qmp tcp: needs an address")?;
+        let listener = TcpListener::bind(address).map_err(|error| format!("{address}: {error}"))?;
+        let events = events.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                monitor(stream, &events);
+            }
+        });
+    }
     let mut crash_after = switches.number("crash-after");
     log.line("ready");
     let name = parsed.name.unwrap_or_default();
@@ -393,7 +415,7 @@ fn qemu(args: &[String]) -> Result<(), String> {
             let mut stream = stream;
             while stream.read(&mut sink).is_ok_and(|count| count > 0) {}
         } else {
-            qmp_session(stream, &state, &name, fold, &log, &mut crash_after);
+            qmp_session(stream, &state, &name, fold, &log, &mut crash_after, &events);
         }
     }
     Ok(())
@@ -482,6 +504,34 @@ fn command_name(line: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The connected events monitors, which hear QMP events.
+type Events = Arc<Mutex<Vec<TcpStream>>>;
+
+/// An events monitor: greet it, take its capabilities command and keep it for events.
+fn monitor(stream: TcpStream, events: &Events) {
+    let Ok(mut writer) = stream.try_clone() else {
+        return;
+    };
+    let _ = writeln!(writer, "{}", greeting());
+    let events = events.clone();
+    thread::spawn(move || {
+        let mut lines = BufReader::new(stream).lines();
+        if lines.next().is_some() {
+            let _ = writeln!(writer, "{}", json!({"return": {}}));
+            if let Ok(kept) = writer.try_clone() {
+                events.lock().unwrap().push(kept);
+            }
+        }
+        for _ in lines {}
+    });
+}
+
+fn broadcast(events: &Events, event: Value) {
+    for stream in events.lock().unwrap().iter_mut() {
+        let _ = writeln!(stream, "{event}");
+    }
+}
+
 fn qmp_session(
     stream: TcpStream,
     state: &Mutex<Run>,
@@ -489,6 +539,7 @@ fn qmp_session(
     fold: Duration,
     log: &Log,
     crash_after: &mut Option<u64>,
+    events: &Events,
 ) {
     let Ok(mut writer) = stream.try_clone() else {
         return;
@@ -512,7 +563,14 @@ fn qmp_session(
                     "singlestep": false,
                 }}));
             }
-            "system_reset" | "inject-nmi" => send(json!({"return": {}})),
+            "system_reset" => {
+                send(json!({"return": {}}));
+                broadcast(
+                    events,
+                    json!({"event": "RESET", "data": {"guest": false, "reason": "host-qmp-system-reset"}}),
+                );
+            }
+            "inject-nmi" => send(json!({"return": {}})),
             "blockdev-change-medium" | "eject" => {
                 log.line(format!("qmp-args {command} {}", command_arguments(&line)));
                 send(json!({"return": {}}));

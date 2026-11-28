@@ -76,6 +76,8 @@ struct Shown {
     /// How the machine ended, kept once the runner's note has been read.
     ended: std::sync::OnceLock<machine_control::Exit>,
     paused: AtomicBool,
+    /// The resets the run record last gave; a failed read keeps it.
+    resets: AtomicU32,
     input: Mutex<Option<Sender<InputEvent>>>,
     /// Ends the display thread's blocked read when the session drops.
     interrupt: Mutex<Option<origami_display::Interrupt>>,
@@ -430,6 +432,7 @@ impl Engine for RunnerEngine {
             gone: AtomicBool::new(false),
             ended: std::sync::OnceLock::new(),
             paused: AtomicBool::new(false),
+            resets: AtomicU32::new(0),
             input: Mutex::new(Some(tx)),
             interrupt: Mutex::new(None),
         });
@@ -681,6 +684,13 @@ impl Session for RunnerSession {
             RunState::Running
         };
         Facts { state, pid: None }
+    }
+
+    fn resets(&self) -> u32 {
+        if let Ok(record) = machine_control::read(&self.shown.dir) {
+            self.shown.resets.store(record.resets, Ordering::Release);
+        }
+        self.shown.resets.load(Ordering::Acquire)
     }
 
     fn cpu_times(&self) -> Result<CpuReading> {
@@ -1171,6 +1181,7 @@ mod tests {
             gone: AtomicBool::new(false),
             ended: std::sync::OnceLock::new(),
             paused: AtomicBool::new(false),
+            resets: AtomicU32::new(0),
             input: Mutex::new(None),
             interrupt: Mutex::new(None),
         })

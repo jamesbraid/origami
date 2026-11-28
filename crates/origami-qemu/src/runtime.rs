@@ -977,6 +977,7 @@ pub struct Launched {
     child: Option<Child>,
     pid: u32,
     pub qmp_port: u16,
+    pub events_port: u16,
     /// QEMU's console chardev, which only the runner connects to.
     pub engine_console: u16,
     pub name: String,
@@ -1155,6 +1156,10 @@ pub fn launch(
         &name,
         options.hold,
     )?;
+    // A second monitor the runner keeps open to hear RESET, which QEMU sends
+    // only to the monitors connected when it happens.
+    let mut events_port = fresh_port_apart(&[engine_console, qmp_port])?;
+    args.extend(["-qmp".into(), qmp_endpoint(events_port)]);
     let removable = file
         .drive
         .iter()
@@ -1206,6 +1211,7 @@ pub fn launch(
                     pid: child.id(),
                     child: Some(child),
                     qmp_port,
+                    events_port,
                     engine_console,
                     name,
                     removable,
@@ -1233,6 +1239,9 @@ pub fn launch(
                     let new = fresh_ports()?;
                     retarget_ports(&mut args, (engine_console, qmp_port), new);
                     (engine_console, qmp_port) = new;
+                    let events = fresh_port_apart(&[engine_console, qmp_port])?;
+                    retarget_ports(&mut args, (0, events_port), (0, events));
+                    events_port = events;
                     continue 'launch;
                 }
                 let hint = network_hint(file).map_or(String::new(), |hint| format!("\n{hint}"));
@@ -1290,6 +1299,15 @@ pub(crate) fn fresh_ports() -> Result<(u16, u16)> {
         qmp = run_record::free_port()?;
     }
     Ok((console, qmp))
+}
+
+fn fresh_port_apart(taken: &[u16]) -> Result<u16> {
+    loop {
+        let port = run_record::free_port()?;
+        if !taken.contains(&port) {
+            return Ok(port);
+        }
+    }
 }
 
 /// Whether QEMU's last error says a port it was told to listen on was taken.

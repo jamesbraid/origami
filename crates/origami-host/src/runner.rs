@@ -73,6 +73,7 @@ pub struct Hosted {
     pub engine_console: u16,
     /// QMP's port; zero for an engine without one.
     pub qmp_port: u16,
+    pub events_port: u16,
     pub name: String,
     /// The engine process's id for the run record; zero when the engine runs
     /// inside the runner.
@@ -101,6 +102,7 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
             engine: "qemu",
             engine_console: launched.engine_console,
             qmp_port: launched.qmp_port,
+            events_port: launched.events_port,
             name: launched.name.clone(),
             engine_pid: launched.pid(),
             display_protocol: launched.display_protocol,
@@ -170,12 +172,16 @@ pub fn host(
         started_by: started_by.into(),
         display_protocol: hosted.display_protocol,
         serial_from: link.serial_from(),
+        resets: 0,
     };
     record::clear_exit(dir);
     if let Err(e) = record::write(dir, &rec) {
         let _ = session.stop(Stop::Force);
         return Err(e);
     }
+    let counting = (hosted.events_port != 0)
+        .then(|| crate::resets::Watch::start(dir, hosted.events_port, rec.clone()))
+        .flatten();
     if hosted.connect_console {
         let _ = link.ensure();
     }
@@ -214,6 +220,9 @@ pub fn host(
         }
         *flag = false;
     };
+    if let Some(counting) = counting {
+        counting.finish();
+    }
     let _ = record::write_exit(dir, &ended);
     // Remove the record before the lock goes: anyone who sees the machine
     // stopped must not find a record of it.

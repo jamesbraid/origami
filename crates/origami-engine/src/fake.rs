@@ -361,6 +361,7 @@ impl Engine for FakeEngine {
             console_taken: AtomicBool::new(false),
             removable,
             born: std::time::Instant::now(),
+            resets: AtomicU32::new(0),
             record: Mutex::new(Record {
                 state,
                 controls: vec![],
@@ -395,9 +396,15 @@ pub struct FakeSession {
     removable: Vec<String>,
     record: Mutex<Record>,
     born: std::time::Instant,
+    resets: AtomicU32,
 }
 
 impl FakeSession {
+    pub fn reset_guest(&self) {
+        self.resets.fetch_add(1, Ordering::AcqRel);
+        (self.wake)(self.id);
+    }
+
     /// Change the picture of every head: the next `take_frame` of each
     /// returns a frame, and the session's `Wake` is called.
     pub fn advance_frame(&self) {
@@ -588,6 +595,10 @@ impl Session for FakeSession {
     fn status(&self) -> Facts {
         let state = self.record.lock().unwrap().state.clone();
         Facts { state, pid: None }
+    }
+
+    fn resets(&self) -> u32 {
+        self.resets.load(Ordering::Acquire)
     }
 
     /// Two CPUs at a steady 30% user and 10% system, and 60% and 5%.

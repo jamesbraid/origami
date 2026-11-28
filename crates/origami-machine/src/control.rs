@@ -36,6 +36,8 @@ pub struct Record {
     /// connects later replays only this run's output. Zero when absent.
     #[serde(default)]
     pub serial_from: u64,
+    #[serde(default)]
+    pub resets: u32,
 }
 
 /// How a runner's machine ended, left in `state/exit.json` for a viewer; the
