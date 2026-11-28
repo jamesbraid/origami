@@ -42,7 +42,17 @@ cargo xtask test      # cargo test, then the runtime contract tests on that runt
 cargo xtask dist      # release build plus archive under target/dist/
 cargo xtask bump qemu sgi-origami-11.1.50-2    # move a pin
 cargo xtask bump instigator v0.5.1
+cargo xtask stills    # make the apps' machine pictures from the pinned archive
 ```
+
+The apps' machine pictures come from the hinv-stills archive that
+`runtime.lock` pins by version and sha256. `cargo xtask stills` writes them
+into `resources/identity/stills/` (git-ignored); run it once before building
+`origami-gtk`, which embeds them. The macOS build script and `cargo xtask dist --app` run it
+themselves; the CI jobs that build the Windows app on a runner without a
+compiler make the pictures in their Linux job and ship them as `stills/` with
+the natives. Run it before a plain `dotnet build` of the Windows app. To move the pin, set the
+version, URL and sha256 under `[stills]` by hand.
 
 Plain `cargo test` needs no download. `origami-gui` is not a default member (it builds Slint and wgpu); select it with `-p origami-gui`. `cargo xtask dist` writes
 `origami-cli-<version>-<platform>.tar.gz` (`.zip` on Windows)

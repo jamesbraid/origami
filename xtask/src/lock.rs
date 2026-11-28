@@ -1,4 +1,4 @@
-//! `runtime.lock`: the QEMU and Instigator releases the product runs against.
+//! `runtime.lock`: the QEMU and Instigator releases and the machine stills the product is built from.
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -20,6 +20,16 @@ pub struct Lock {
     pub format: u32,
     pub qemu: Pin,
     pub instigator: Pin,
+    pub stills: Stills,
+}
+
+/// The hinv-stills archive the apps' machine pictures are made from.
+#[derive(Debug, Deserialize, PartialEq)]
+pub struct Stills {
+    pub version: String,
+    pub url: String,
+    pub sha256: String,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -81,6 +91,9 @@ impl Lock {
                 }
             }
         }
+        if lock.stills.sha256.len() != 64 || lock.stills.url.is_empty() {
+            return Err("the stills pin needs a url and a 64-digit sha256".into());
+        }
         Ok(lock)
     }
 }
@@ -136,7 +149,8 @@ pub fn download_url(repo: &str, tag: &str, asset: &str) -> String {
 const HEADER: &str = "\
 # The QEMU and Instigator releases this product runs against. `cargo xtask
 # bump qemu TAG` and `cargo xtask bump instigator TAG` rewrite this file from
-# the release's published checksums; do not edit the hashes by hand.
+# the release's published checksums; do not edit those hashes by hand. The
+# stills pin is set by hand from the hinv-stills release it names.
 ";
 
 fn table(out: &mut String, name: &str, pin: &Pin) {
@@ -163,6 +177,11 @@ pub fn render(lock: &Lock) -> String {
     out.push_str("\nformat = 1\n");
     table(&mut out, "qemu", &lock.qemu);
     table(&mut out, "instigator", &lock.instigator);
+    let stills = &lock.stills;
+    out.push_str(&format!(
+        "\n[stills]\nversion = \"{}\"\nurl = \"{}\"\nsha256 = \"{}\"\nbytes = {}\n",
+        stills.version, stills.url, stills.sha256, stills.bytes
+    ));
     out
 }
 
@@ -194,6 +213,15 @@ mod tests {
                     )
                 })
                 .collect(),
+        }
+    }
+
+    fn stills() -> Stills {
+        Stills {
+            version: "20260101-0123abcd".into(),
+            url: "https://example.invalid/hinv-stills.tar.gz".into(),
+            sha256: "ef".repeat(32),
+            bytes: 1234,
         }
     }
 
@@ -240,6 +268,7 @@ mod tests {
             format: 1,
             qemu: pin("sgi-origami-11.1.50-1", &"cd".repeat(32)),
             instigator: pin("v0.5.0", &"ab".repeat(32)),
+            stills: stills(),
         };
         let text = render(&lock);
         let path = std::env::temp_dir().join(format!("xtask-lock-{}", std::process::id()));
@@ -255,6 +284,7 @@ mod tests {
             format: 1,
             qemu: pin("sgi-origami-11.1.50-1", &"cd".repeat(32)),
             instigator: pin("v0.5.0", &"ab".repeat(32)),
+            stills: stills(),
         };
         let commit = "793926e3b1f784e26f9c14f06cc1a587a7c07507";
         lock.instigator.platforms.insert(

@@ -138,7 +138,7 @@ struct NewMachineCard: View {
     let product: Product
     @Environment(\.colorScheme) private var scheme
     var body: some View {
-        if let id = product.art, let img = Art.image(id, "card", points: NSSize(width: 120, height: 90)) {
+        if let id = product.art, let img = Art.image(id, "card-\(scheme == .dark ? "dark" : "light")", points: NSSize(width: 120, height: 90)) {
             Image(nsImage: img).resizable().interpolation(.high).frame(width: 120, height: 90)
         } else {
             ChassisGlyph(product: product).scaleEffect(2.5).frame(width: 120, height: 90)

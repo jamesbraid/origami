@@ -1,5 +1,6 @@
-// Machine art: the shared product stills from resources/identity/stills (copied
-// into the bundle by build.sh), shown as they are with no status badge.
+// Machine art: the shared product stills, made by `cargo xtask stills` into
+// resources/identity/stills and copied into the bundle by build.sh. Each has a
+// light and a dark file, chosen by the appearance.
 
 import SwiftUI
 
@@ -31,7 +32,7 @@ enum Art {
 
     private static var cache: [String: NSImage] = [:]
 
-    /// `name` is "34-dark", "72-light" or "hero": the @2x file at its point size.
+    /// `name` is "34-dark", "72-light" or "hero-dark": the @2x file at its point size.
     static func image(_ id: String, _ name: String, points: NSSize) -> NSImage? {
         let key = "\(id)/\(name)/\(Int(points.width))x\(Int(points.height))"
         if let c = cache[key] { return c }
@@ -63,8 +64,9 @@ struct MachineArt: View {
 /// The never-started hero: 240 x 180 points, shadow kept.
 struct HeroArt: View {
     let product: Product
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
-        if let id = product.art, let img = Art.image(id, "hero", points: NSSize(width: Tokens.Size.artHero.width, height: Tokens.Size.artHero.height)) {
+        if let id = product.art, let img = Art.image(id, "hero-\(scheme == .dark ? "dark" : "light")", points: NSSize(width: Tokens.Size.artHero.width, height: Tokens.Size.artHero.height)) {
             Image(nsImage: img).resizable().interpolation(.high).frame(width: Tokens.Size.artHero.width, height: Tokens.Size.artHero.height).accessibilityHidden(true)
         } else {
             ChassisGlyph(product: product).scaleEffect(3.2).frame(width: 240, height: 84)

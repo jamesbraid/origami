@@ -1,5 +1,5 @@
 //! Machine art: the shared product stills, picked by topology or product, in
-//! the light or dark treatment that matches the appearance.
+//! the light or dark file that matches the appearance.
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
@@ -64,8 +64,10 @@ macro_rules! stills {
                 ($id, "20-dark@2x") => f!($id, "20-dark@2x"),
                 ($id, "34-light@2x") => f!($id, "34-light@2x"),
                 ($id, "34-dark@2x") => f!($id, "34-dark@2x"),
-                ($id, "card@2x") => f!($id, "card@2x"),
-                ($id, "hero@2x") => f!($id, "hero@2x"),
+                ($id, "card-light@2x") => f!($id, "card-light@2x"),
+                ($id, "card-dark@2x") => f!($id, "card-dark@2x"),
+                ($id, "hero-light@2x") => f!($id, "hero-light@2x"),
+                ($id, "hero-dark@2x") => f!($id, "hero-dark@2x"),
             )* _ => return None })
         }
     };
@@ -75,7 +77,7 @@ stills!(
     "fuel" "octane" "octane2" "o2" "indy" "indigo2-impact" "tezro-tower"
     "origin200-tower" "origin2000-deskside" "origin2000-rack" "onyx2-deskside"
     "onyx2-rack" "origin300" "origin350" "onyx350" "origin3000" "origin3200"
-    "origin3900" "onyx3000"
+    "origin3900" "onyx3000" "onyx4"
 );
 
 type Listener = Box<dyn Fn(bool) -> bool>;
@@ -180,10 +182,12 @@ pub fn dot(rgb: u32) -> gdk::Texture {
     t
 }
 
-/// A texture that reports half its pixels as its size in points.
+/// A texture pair that reports half its pixels as its size in points and
+/// shows the dark one in the dark appearance, switching as it changes.
 mod pt {
+    use adw::prelude::*;
     use gtk::subclass::prelude::*;
-    use gtk::{gdk, glib, prelude::*};
+    use gtk::{gdk, glib};
     use std::cell::RefCell;
 
     mod imp {
@@ -191,7 +195,9 @@ mod pt {
 
         #[derive(Default)]
         pub struct Pt2x {
-            pub texture: RefCell<Option<gdk::Texture>>,
+            pub light: RefCell<Option<gdk::Texture>>,
+            pub dark: RefCell<Option<gdk::Texture>>,
+            pub notify: RefCell<Option<glib::SignalHandlerId>>,
         }
 
         #[glib::object_subclass]
@@ -201,19 +207,27 @@ mod pt {
             type Interfaces = (gdk::Paintable,);
         }
 
-        impl ObjectImpl for Pt2x {}
+        impl ObjectImpl for Pt2x {
+            fn dispose(&self) {
+                if let Some(id) = self.notify.take() {
+                    adw::StyleManager::default().disconnect(id);
+                }
+            }
+        }
         impl PaintableImpl for Pt2x {
             fn flags(&self) -> gdk::PaintableFlags {
-                gdk::PaintableFlags::STATIC_CONTENTS | gdk::PaintableFlags::STATIC_SIZE
+                gdk::PaintableFlags::STATIC_SIZE
             }
             fn intrinsic_width(&self) -> i32 {
-                self.texture.borrow().as_ref().map_or(0, |t| t.width() / 2)
+                self.light.borrow().as_ref().map_or(0, |t| t.width() / 2)
             }
             fn intrinsic_height(&self) -> i32 {
-                self.texture.borrow().as_ref().map_or(0, |t| t.height() / 2)
+                self.light.borrow().as_ref().map_or(0, |t| t.height() / 2)
             }
             fn snapshot(&self, snapshot: &gdk::Snapshot, width: f64, height: f64) {
-                if let Some(t) = self.texture.borrow().as_ref() {
+                let dark = adw::StyleManager::default().is_dark();
+                let pick = if dark { &self.dark } else { &self.light };
+                if let Some(t) = pick.borrow().as_ref() {
                     t.snapshot(snapshot, width, height);
                 }
             }
@@ -225,25 +239,43 @@ mod pt {
     }
 
     impl Pt2x {
-        pub fn new(texture: &gdk::Texture) -> Pt2x {
+        pub fn new(light: &gdk::Texture, dark: &gdk::Texture) -> Pt2x {
             let p: Pt2x = glib::Object::new();
-            *p.imp().texture.borrow_mut() = Some(texture.clone());
+            *p.imp().light.borrow_mut() = Some(light.clone());
+            *p.imp().dark.borrow_mut() = Some(dark.clone());
+            let weak = p.downgrade();
+            let id = adw::StyleManager::default().connect_dark_notify(move |_| {
+                if let Some(p) = weak.upgrade() {
+                    p.invalidate_contents();
+                }
+            });
+            *p.imp().notify.borrow_mut() = Some(id);
             p
         }
     }
 }
 
+/// The light and dark files of a framed still, as one paintable at its size in points.
+fn pair(id: &str, name: &str) -> Option<(gdk::Texture, pt::Pt2x)> {
+    let (light, dark) = (
+        texture(id, &format!("{name}-light@2x"))?,
+        texture(id, &format!("{name}-dark@2x"))?,
+    );
+    let paintable = pt::Pt2x::new(&light, &dark);
+    Some((light, paintable))
+}
+
 /// The hero still as a paintable at its size in points, for a status page.
 pub fn hero_paintable(id: &str) -> Option<gdk::Paintable> {
-    texture(id, "hero@2x").map(|t| pt::Pt2x::new(&t).upcast())
+    pair(id, "hero").map(|(_, p)| p.upcast())
 }
 
 /// The framed still, `card` (120 by 90 pt) or `hero` (240 by 180 pt), at that
 /// size and no larger. A picture alone stretches to the room it is offered.
 pub fn framed(id: &str, name: &str) -> Option<gtk::AspectFrame> {
-    let t = texture(id, &format!("{name}@2x"))?;
+    let (t, paintable) = pair(id, name)?;
     let (w, h) = (t.width() / 2, t.height() / 2);
-    let picture = gtk::Picture::for_paintable(&pt::Pt2x::new(&t));
+    let picture = gtk::Picture::for_paintable(&paintable);
     picture.set_can_shrink(true);
     picture.set_accessible_role(gtk::AccessibleRole::Presentation);
     Some(
@@ -271,7 +303,7 @@ mod tests {
         have.sort_unstable();
         assert_eq!(have, ids);
         for id in IDS {
-            for file in ["20-light@2x", "34-dark@2x", "card@2x", "hero@2x"] {
+            for file in ["20-light@2x", "34-dark@2x", "card-dark@2x", "hero-light@2x"] {
                 assert!(bytes(id, file).is_some(), "{id} {file}");
             }
         }
@@ -283,6 +315,8 @@ mod tests {
         assert_eq!(of("onyx2", None), Some("onyx2-deskside"));
         assert_eq!(of("octane2", Some("unknown")), Some("octane2"));
         assert_eq!(of("mystery", None), None);
+        assert_eq!(of("onyx4", Some("onyx4")), Some("onyx4"));
+        assert_eq!(of("origin3000", Some("onyx3400-ir")), None);
         assert_eq!(colour("octane2"), 0x2e354e);
     }
 }

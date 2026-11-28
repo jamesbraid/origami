@@ -1698,7 +1698,7 @@ public sealed partial class MainWindow : Window
     void ShowMachinePage(string key, MachineSummary info, MachineStatus st, ShownState shown, bool art)
     {
         HeroScroll.Visibility = Visibility.Visible;
-        HeroImage.Source = art && StillOf(info) is { } hs ? Art(hs.Id, "hero@2x.png") : null;
+        HeroImage.Source = art && StillOf(info) is { } hs ? Art(hs.Id, $"hero-{(Dark ? "dark" : "light")}@2x.png") : null;
         HeroImage.Visibility = HeroImage.Source is null ? Visibility.Collapsed : Visibility.Visible;
         var card = _core.Card(key, info.Name, shown);
         // A machine that ended on its own has no card; what the core knows goes behind Show details.

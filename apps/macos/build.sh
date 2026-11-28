@@ -51,11 +51,10 @@ swiftc -O -swift-version 5 -target $(uname -m)-apple-macos14.0 $swift_defines \
 
 cp $root/resources/identity/granite-tile.png $app/Contents/Resources/granite-tile.png
 cp $here/Origami.icns $app/Contents/Resources/Origami.icns
-# Machine art: the treated stills at 2x and the manifest, without the raw renders.
-if [[ -d $root/resources/identity/stills ]]; then
-    rsync -a --include='*/' --include='*@2x.png' --include='manifest.json' --exclude='*' \
-        $root/resources/identity/stills/ $app/Contents/Resources/stills/
-fi
+# Machine art: the stills at 2x, made from the pinned archive, and the manifest.
+(cd $root && cargo xtask stills)
+rsync -a --include='*/' --include='*@2x.png' --include='manifest.json' --exclude='*' \
+    $root/resources/identity/stills/ $app/Contents/Resources/stills/
 
 # The QEMU engine looks for its programs relative to the executable.
 if [[ -n ${ORIGAMI_PRODUCT:-} ]]; then

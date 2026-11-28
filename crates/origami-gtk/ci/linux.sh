@@ -15,6 +15,8 @@ SCEN=${*:-first-light settings}
 mkdir -p "$S/ctx" "$S/cargo" "$S/target" "$S/cache" "$S/work" "$S/out"
 cp "$HERE/Containerfile" "$HERE/packages.txt" "$S/ctx/"
 podman build --memory 16g -t localhost/app-linux-build:1 -t localhost/app-linux-run:1 -f "$S/ctx/Containerfile" "$S/ctx"
+# The app embeds the machine pictures, which xtask makes from the pinned archive.
+sh "$HERE/build.sh" "$S" xtask stills
 sh "$HERE/build.sh" "$S" build --release -p origami-gtk -p origami --features origami-gtk/iris,origami-gtk/selftest,origami/iris
 [ -n "${SHOTS_ONLY:-}" ] || sh "$HERE/build.sh" "$S" build --release -p origami-gtk --features test-tools --bin vptr
 [ -n "${SHOTS_ONLY:-}" ] || sh "$HERE/build.sh" "$S" test -p origami-gtk

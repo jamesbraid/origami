@@ -3,3 +3,6 @@ __pycache__/
 
 tests/fixtures/*.actual
 .cache/
+
+# Made by `cargo xtask stills` from the archive pinned in runtime.lock.
+resources/identity/stills/*/

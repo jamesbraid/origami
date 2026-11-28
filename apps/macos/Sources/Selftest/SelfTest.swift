@@ -521,7 +521,7 @@ func runSelfTest(library: String, out: String) {
             let hex = ((json?["stills"] as? [String: Any])?[id] as? [String: Any])?["colour"] as? String
             check("art-resolves-and-loads", hex != nil && Art.colour(id) == UInt32(hex!.dropFirst(), radix: 16)
                   && Art.image(id, "34-dark", points: NSSize(width: 34, height: 34)) != nil
-                  && Art.image(id, "hero", points: NSSize(width: 240, height: 180)) != nil, ["art": id, "colour": hex ?? "none"])
+                  && Art.image(id, "hero-dark", points: NSSize(width: 240, height: 180)) != nil, ["art": id, "colour": hex ?? "none"])
         } else {
             check("art-resolves-and-loads", true, ["note": "no stills in this build: glyph fallback"])
         }

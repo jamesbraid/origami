@@ -62,6 +62,8 @@ pub fn prebuild(platform: &str, dir: &Path, target: Option<&str>) -> Result<()> 
 }
 
 pub fn dist(product: &Product, options: &crate::Options) -> Result<()> {
+    // Every app embeds or bundles the machine pictures.
+    crate::stills::run()?;
     match product.platform {
         "linux-x86_64" | "linux-arm64" => linux(product),
         "macos-arm64" | "macos-x86_64" => macos(product),

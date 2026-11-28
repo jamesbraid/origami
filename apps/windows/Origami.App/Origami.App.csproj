@@ -26,10 +26,16 @@
     <ProjectReference Include="../Origami.Logic/Origami.Logic.csproj" />
   </ItemGroup>
   <!-- Generated/origami_ffi.cs (uniffi-bindgen-cs output, made in CI) is compiled by the default globs. -->
-  <!-- The shared stills the app shows: the library row (34 pt, light or dark), the hero, and the manifest that names them. -->
+  <!-- The shared stills the app shows: the library row (34 pt, light or dark), the hero, and the manifest that names them.
+       `cargo xtask stills` makes the pictures from the archive runtime.lock pins. A runner without a compiler gets
+       them in stills/ beside this file, in the same download as native-out; otherwise they are in resources. -->
+  <PropertyGroup>
+    <StillsDir Condition="Exists('stills')">stills/</StillsDir>
+    <StillsDir Condition="'$(StillsDir)' == ''">../../../resources/identity/stills/</StillsDir>
+  </PropertyGroup>
   <ItemGroup>
     <Content Include="../../../resources/identity/stills/manifest.json" Link="identity/stills/manifest.json" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="../../../resources/identity/stills/**/34-*@2x.png;../../../resources/identity/stills/**/hero@2x.png"
+    <Content Include="$(StillsDir)**/34-*@2x.png;$(StillsDir)**/hero-*@2x.png"
              Link="identity/stills/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- The tile the screen's surround repeats. -->

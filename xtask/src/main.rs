@@ -8,6 +8,7 @@
 //! cargo xtask dist --app [--prebuild DIR | --prebuilt DIR] [--target TRIPLE]
 //! cargo xtask universal --arm64 FILE --x86_64 FILE [--out DIR]
 //! cargo xtask bump    qemu|instigator TAG
+//! cargo xtask stills
 //! cargo xtask tokens [--check]
 //! cargo xtask selftest --display [--out DIR]
 //! ```
@@ -19,6 +20,7 @@ mod instigator;
 mod lock;
 mod notices;
 mod selftest;
+mod stills;
 mod tokens;
 mod universal;
 
@@ -551,9 +553,12 @@ fn main() {
     let result = (|| -> Result<()> {
         let Some((command, rest)) = args.split_first() else {
             return Err(
-                "usage: cargo xtask runtime | test | selftest --display | dist | bump qemu|instigator TAG | tokens [--check]".into(),
+                "usage: cargo xtask runtime | test | selftest --display | dist | stills | bump qemu|instigator TAG | tokens [--check]".into(),
             );
         };
+        if command == "stills" {
+            return stills::run();
+        }
         if command == "tokens" {
             let check = match rest {
                 [] => false,

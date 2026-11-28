@@ -127,6 +127,9 @@ jobs:
           cp target/x86_64-pc-windows-gnu/release/origami_ffi.dll out/native-out/
           cp target/ghostty-vt/1.0.1-windows-x86_64/ghostty-vt.dll out/native-out/
           cp apps/windows/native/target/x86_64-pc-windows-gnu/release/origami_present.dll out/native-out/
+          # The Windows runner has no compiler, so the machine pictures are made here.
+          cargo xtask stills
+          mkdir -p out/stills && cp -r resources/identity/stills/*/ out/stills/
           ls -la out out/*
       - uses: actions/upload-artifact@v3
         with:

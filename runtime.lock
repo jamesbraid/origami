@@ -1,6 +1,7 @@
 # The QEMU and Instigator releases this product runs against. `cargo xtask
 # bump qemu TAG` and `cargo xtask bump instigator TAG` rewrite this file from
-# the release's published checksums; do not edit the hashes by hand.
+# the release's published checksums; do not edit those hashes by hand. The
+# stills pin is set by hand from the hinv-stills release it names.
 
 format = 1
 
@@ -23,3 +24,9 @@ macos-arm64    = { url = "https://github.com/jamesbraid/instigator/releases/down
 macos-x86_64   = { url = "https://github.com/jamesbraid/instigator/releases/download/v0.6.0/instigator_0.6.0_darwin_amd64.tar.gz", sha256 = "d513f77187fde0e975805297c8c3fdb3324c7d4dc4ee606c385b5c78b477a12d" }
 windows-arm64  = { commit = "4acffdef6802e1d19715d80eef1face0d8286b2b" }
 windows-x86_64 = { url = "https://github.com/jamesbraid/instigator/releases/download/v0.6.0/instigator_0.6.0_windows_amd64.zip", sha256 = "98a28664bfcbe5dbd8d366d52cfde453bb9d4ed1199e83b5b22ae2da374284e9" }
+
+[stills]
+version = "20261128-20e2d633"
+url = "https://origami-dist.irix.fans/hinv-stills/20261128-20e2d633/hinv-stills-png.tar.gz"
+sha256 = "ef9178b238da9f6850b0d03688deb1ccf7a6fb6eca9a635d27b90be1f03fdd32"
+bytes = 170744912

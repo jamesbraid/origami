@@ -8564,6 +8564,7 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "flate2",
+ "image",
  "origami-credits",
  "serde",
  "serde_json",

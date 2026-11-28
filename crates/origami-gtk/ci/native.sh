@@ -25,6 +25,8 @@ if ! command -v cargo >/dev/null 2>&1; then
 fi
 export CARGO_TARGET_DIR="$S/target"
 cd "$ROOT"
+# The app embeds the machine pictures, which xtask makes from the pinned archive.
+cargo xtask stills
 [ -n "${SHOTS_ONLY:-}" ] || cargo clippy --locked -p origami-gtk --features iris --all-targets -- -D warnings
 # iris is hosted by the origami runner, so both are built with it.
 cargo build --locked --release -p origami-gtk -p origami --features origami-gtk/iris,origami-gtk/selftest,origami/iris
