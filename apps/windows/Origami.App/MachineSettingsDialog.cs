@@ -123,7 +123,7 @@ public static class MachineSettingsDialog
                     break;
                 case "startup":
                     {
-                        body.Children.Add(Row(Ui.T(OrigamiUiString.ConsoleSerialLine), Ui.T(OrigamiUiString.TheConsoleWindowAndA), Combo("settings.console", s.ConsoleLines.Select(l => l.Label).ToList(),
+                        body.Children.Add(Row(Ui.T(OrigamiUiString.ConsoleSerialLine), Ui.T(OrigamiUiString.TheConsoleUsesThisLine), Combo("settings.console", s.ConsoleLines.Select(l => l.Label).ToList(),
                             s.ConsoleLines.ToList().FindIndex(l => l.Name == s.ConsolePort), ok, i => Apply(MachineSettingsRules.SetConsoleTo(s.ConsoleLines[i])))));
                         var row = Row(Ui.T(OrigamiUiString.StartupMessagesOn), null, Value(await core.StartupValueAsync(key), "settings.startup"));
                         body.Children.Add(row);

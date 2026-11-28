@@ -490,8 +490,18 @@ mod tests {
                 .lines()
                 .filter_map(|l| l.split_once(':').map(|(label, _)| label.to_string())),
         );
+        // Apple's menus and buttons use Title Case.
+        const MAC: [&str; 6] = [
+            "Show Console",
+            "Show Screen",
+            "Console in New Window",
+            "Show Console Panel",
+            "Hide Console Panel",
+            "Show the console",
+        ];
         let mut bad: Vec<_> = all
             .iter()
+            .filter(|t| !MAC.contains(&t.as_str()))
             .filter_map(|t| problem(t).map(|p| format!("{t:?} {p}")))
             .collect();
         bad.sort();

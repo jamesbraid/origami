@@ -1442,7 +1442,6 @@ impl Asst {
         let failure = named(text(""), "install.apply.error");
         failure.add_css_class("error");
         let fixed = button(UiString::IFixedItAtInst.text(), "install.apply.fixed");
-        let console = button(UiString::OpenConsole.text(), "install.open-console");
         append(
             &self.content,
             &[
@@ -1453,11 +1452,8 @@ impl Asst {
                 stop.upcast_ref(),
                 failure.upcast_ref(),
                 fixed.upcast_ref(),
-                console.upcast_ref(),
             ],
         );
-        let (app, m) = (self.app.clone(), self.m.clone());
-        console.connect_clicked(move |_| crate::console::present(&app, &m));
         let me = self.clone();
         stop.connect_clicked(move |_| {
             if let Some(op) = me.apply_op.borrow().as_ref() {
@@ -1548,16 +1544,6 @@ impl Asst {
             offset
         };
         *self.marks.borrow_mut() = Vec::new();
-        if step != InstallStep::Finish {
-            let console = named(
-                gtk::Button::with_label(UiString::OpenConsole.text()),
-                "install.open-console",
-            );
-            console.set_halign(gtk::Align::Start);
-            let (app, m) = (self.app.clone(), self.m.clone());
-            console.connect_clicked(move |_| crate::console::present(&app, &m));
-            self.content.append(&console);
-        }
         self.content
             .append(&self.checklist(step as usize, offset, &steps));
         if let Some(t) = tail {

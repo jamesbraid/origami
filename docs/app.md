@@ -75,7 +75,7 @@ Open in new tab in its right-click menu, to keep several machines open in
 tabs. The toolbar has Start or Power off, Pause, the pointer mode, the
 Console, Settings and the main menu. The CPU button shows the
 [CPU panel](#the-cpu-panel). A machine with no graphics opens straight to its
-console.
+console, and every machine starts on it; see [The console](#the-console).
 
 On macOS a row is the machine's name over its model, or over its state as a dot
 and a word when it is not stopped. The title bar names the open machine with
@@ -213,13 +213,45 @@ Keep running leaves them going without it.
 
 ![The Console window showing IRIX booted to its login prompt](images/app/linux-console.png)
 
-The Console button (Ctrl+Shift+O; Alt+Cmd+C on macOS) opens the machine's
-serial console in its own window, one window per machine. It is a real
+A machine's tab shows its screen or its serial console, and the Console
+button (Ctrl+Shift+O; Alt+Cmd+C on macOS) switches between them. It is a real
 terminal, so IRIX's tools see colours, function keys and wide characters, and
 it keeps 5000 lines of history. Each run starts with a clean console. On
 Linux, select with the mouse and copy with Ctrl+Shift+C, paste with
 Ctrl+Shift+V or Shift+Insert, and scroll back with the mouse wheel or
-Shift+Page Up.
+Shift+Page Up. Each tab keeps its own choice and its own terminal, with its
+scrollback and selection, while the machine runs. A machine with no screen
+has the console only, and the button says so.
+
+Show console panel (Show Console Panel on macOS) puts the console below the
+screen instead: it is in the View menu on macOS, in More on Windows and in
+the main menu on Linux. Both are then in view and the Console button is off.
+Console in new window (the Window menu on macOS, More on Windows, the main
+menu on Linux) opens the same terminal in a window of its own, for a second
+monitor. It stays where it is when the tab shows the screen, and while it is
+open the Console button brings it forward. Whether the panel is open, and
+its height, are remembered for each machine.
+
+A tab whose machine has a screen starts on the console, so the PROM's and
+IRIX's startup messages are in front of you, and moves to the screen by
+itself once the screen has shown a picture with some content (more than one
+colour) for two seconds. It never moves while you are using the console: it
+has the keyboard focus, you typed in the last five seconds, text is selected,
+it is scrolled back, or it waits for you at the firmware's menu or command
+monitor prompt or at an install step. Instead the app says "The screen is
+ready", with a Show screen button, and does not switch later by itself. A
+machine whose PROM console is graphics starts on its screen. Starting or
+resetting the machine starts over on the console, and so does a reboot inside
+IRIX where QEMU reports one. Showing the console releases a captured mouse.
+The switch is announced to screen readers, and the console fades in unless
+the system asks for reduced motion.
+
+The runner keeps a second QMP monitor open on every QEMU machine and counts
+the `RESET` events QEMU sends into the run record (`resets`), which is how
+the app knows of a reset it did not ask for. A reset from the app or
+`origami reset` is counted. On an Origin 200 with sgi-origami-11.1.90-3 a
+`reboot` typed inside IRIX was not: QEMU sent no `RESET`, so that tab stays
+where it is. Other boards are not checked.
 
 A machine whose console is set to a serial line prints its PROM and system
 messages here; one whose console is graphics prints little. Choose the line in
@@ -368,8 +400,9 @@ The next three steps start the media server and the machine, then list what
 to do: label the disk, start the installer and install the packages. Copy
 puts a command on the clipboard. On a machine whose console is a serial line,
 Type it sends it to the console for you. A machine with graphics keeps its
-screen as the console and is never switched to serial. Show machine and Open
-Console bring the machine and its console forward. The footer shows what the
+screen as the console and is never switched to serial. Show machine brings
+the machine forward; the guide uses the machine's own tab for the console, and
+the tab stays on it while a step waits. The footer shows what the
 media server is serving, and says how far the machine has loaded the installer
 or the disk tool while it does. It turns red with a Restart button if the
 server stops, and with Instigator 0.6.0 or newer says why in the server's own

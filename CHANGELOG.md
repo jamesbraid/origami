@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Changed:
+  - A machine's tab holds its console as well as its screen. The Console
+    button switches between them, Show console panel puts the console
+    below the screen, and Console in new window keeps the old window for
+    a second monitor. Each tab keeps its own terminal while the machine
+    runs, and the install assistant uses it too.
+  - A tab starts on the console and moves to the screen by itself once
+    the screen shows a picture for two seconds, unless you are using the
+    console; then it says the screen is ready and leaves the choice to you.
+  - The selected tab uses each platform's own selected style instead of
+    the machine's colour. Windows moves to WinUI's tab view, which is no
+    longer rebuilt under the pointer, and a macOS tab takes the click that
+    brings the window forward. Both were suspected causes of tabs that
+    needed two clicks.
+
 ## 0.7.0 - 2026-11-27
 
 Install IRIX from the app, ready-made disks, and a signed Windows

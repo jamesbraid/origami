@@ -39,15 +39,6 @@ fn fades() -> String {
         .collect()
 }
 
-/// `tabbar.chassis-<still> tab:selected`: the selected tab tinted and outlined in the machine's colour.
-fn tab_tints() -> String {
-    crate::art::colours()
-        .map(|(id, c)| {
-            format!("tabbar.chassis-{id} tab:selected {{ background: alpha(#{c:06x}, 0.22); box-shadow: inset 0 0 0 1px alpha(#{c:06x}, 0.5); }}\n")
-        })
-        .collect()
-}
-
 /// The style class that colours a tone, from libadwaita's own semantic colours.
 fn tone_class(tone: Tone) -> &'static str {
     match tone {
@@ -86,15 +77,27 @@ pub fn tone_rgb(tone: Tone) -> u32 {
     byte(c.red()) << 16 | byte(c.green()) << 8 | byte(c.blue())
 }
 
+fn css() -> String {
+    format!("{COMMON}\n{}", fades())
+}
+
 pub fn install() {
     let Some(display) = gdk::Display::default() else {
         return;
     };
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(&format!("{COMMON}\n{}{}", fades(), tab_tints()));
+    provider.load_from_string(&css());
     gtk::style_context_add_provider_for_display(
         &display,
         &provider,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_selected_tab_is_libadwaitas_own_and_no_machine_colour_styles_it() {
+        assert!(!super::css().contains("tab:selected"));
+    }
 }

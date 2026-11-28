@@ -9,6 +9,7 @@
 //!   ping | behaviour | state | stats | cursor [MACHINE] | release-keys [MACHINE]
 //!   invoke COMMAND [MACHINE]      run a command as a menu item would
 //!   open MACHINE | select MACHINE
+//!   surface screen|console [MACHINE]   what the machine's tab shows, as the toggle would choose it
 //!   clipboard | clipboard-set JSON_STRING   read or set the clipboard text
 //!   pick PATH                     answer the next file chooser with PATH
 //!   activate WIDGET [VALUE]       use a control by its widget name, as a click, a
@@ -24,6 +25,7 @@ use crate::app::{self, App, Msg};
 use crate::machine::MachineUi;
 use crate::window;
 use adw::prelude::*;
+use origami_core::facade::Surface;
 use origami_core::{Change, NetworkChange, NetworkMode};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -247,7 +249,12 @@ fn chrome(app: &App) -> Value {
         .first()
         .and_then(|t| t.downcast_ref::<adw::WindowTitle>())
         .map(|t| t.title().to_string());
-    json!({"rows": rows, "selected": selected, "row_menu": w.row_menu.is_visible(), "row_menu_items": row_menu_labels(&w),
+    // Exactly one tab carries the selected state, whatever the machine.
+    let selected_tabs = tabs
+        .iter()
+        .filter(|t| t.state_flags().contains(gtk::StateFlags::SELECTED))
+        .count();
+    json!({"selected_tabs": selected_tabs, "rows": rows, "selected": selected, "row_menu": w.row_menu.is_visible(), "row_menu_items": row_menu_labels(&w),
            "tab_bar": size(w.bar.upcast_ref()), "tabs": tabs.iter().map(size).collect::<Vec<_>>(),
            "tabs_revealed": w.bar.is_tabs_revealed(), "autohide": w.bar.is_autohide(),
            "row_pills": pills.len(), "row_names": names,
@@ -275,6 +282,7 @@ fn describe(m: &MachineUi) -> Value {
         &|c| c.has_css_class("tile"),
         &mut cards,
     );
+    let used = m.machine.console_use();
     json!({
         "name": m.name, "state": m.label().word, "stages": m.stages_done(), "seq": m.seq.get(),
         "size": [m.size.get().0, m.size.get().1],
@@ -291,8 +299,13 @@ fn describe(m: &MachineUi) -> Value {
             "copy_bounds": d.copy.root().and_then(|r| d.copy.compute_bounds(r.upcast_ref::<gtk::Widget>())).map(|b| json!([b.x(), b.y(), b.width(), b.height()])),
         })),
         "console": m.console.borrow().as_ref().map(|c| c.probe()),
-        "console_tab": m.console_tab.borrow().as_ref().map(|c| c.probe()),
+        "console_tab": m.console_tab.probe(),
         "page": m.root.visible_child_name().map(|n| n.to_string()),
+        "surface": if m.tab.borrow().surface == Surface::Console { "console" } else { "screen" },
+        "screen_ready": m.tab.borrow().screen_ready,
+        "core_use": {"focused": used.focused, "selected": used.selected, "scrolled_back": used.scrolled_back, "waiting": used.waiting},
+        "panel": m.panel_on(),
+        "toggle": m.tab.borrow().toggle,
         "cards": cards.iter().filter_map(|c| c.parent()).map(|c| size(&c)).collect::<Vec<_>>(),
         "presents_while_hidden": m.stats.borrow().presents_while_hidden,
         "screen_bounds": m.screen.root().and_then(|r| m.screen.compute_bounds(r.upcast_ref::<gtk::Widget>())).map(|b| json!([b.x(), b.y(), b.width(), b.height()])),
@@ -795,6 +808,18 @@ fn run(app: &Rc<App>, line: &str) -> Value {
             }
             None => json!({"error": "library DIR"}),
         },
+        "surface" => {
+            let Some(m) = machine(app, a2) else {
+                return json!({"error": "no machine"});
+            };
+            match a1 {
+                Some("screen") => m.choose(Surface::Screen),
+                Some("console") => m.choose(Surface::Console),
+                _ => return json!({"error": "surface screen|console [MACHINE]"}),
+            }
+            window::refresh(app);
+            json!({"ok": true})
+        }
         "release-keys" => {
             let Some(m) = machine(app, a1) else {
                 return json!({"error": "no machine"});

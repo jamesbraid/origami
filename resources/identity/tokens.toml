@@ -18,11 +18,6 @@ status_bar_height = 24
 # Used now: macOS and GTK granite_neutral (the machine pane's granite, the start card's gradient).
 granite_neutral = ["#282a30", "#1f2126"]
 
-# Alpha applied to the machine's measured colour. Not yet used.
-[chassis]
-tab_selected_fill = 0.22
-tab_selected_stroke = 0.5
-
 # Summary pane: top-to-bottom fade from the chassis colour to the window background. Not yet used.
 [pane]
 tint_top_alpha = 0.35

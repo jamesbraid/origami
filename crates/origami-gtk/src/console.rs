@@ -1,14 +1,13 @@
-//! The Console window: a machine's serial console as a terminal, drawn with
-//! cairo and Pango over the core's terminal model (screen, scrollback,
-//! selection, paste). One window per machine, pulled when the core says the
-//! console has news, so a closed or quiet console costs nothing.
+//! A machine's console as a terminal, drawn with cairo and Pango over the core's
+//! terminal model. One terminal per machine feeds the tab, panel and window.
 
 use crate::app::App;
 use crate::machine::MachineUi;
 use adw::prelude::*;
 use gtk::{gdk, glib, pango};
+use origami_core::facade::{ConsoleUse, Machine};
 use origami_terminal::{key_bytes as term_key_bytes, Colour, Key, KeyModes, Terminal};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const FONT: &str = "JetBrains Mono, DejaVu Sans Mono, monospace 11";
@@ -104,30 +103,130 @@ pub fn key_bytes(key: gdk::Key, state: gdk::ModifierType, modes: KeyModes) -> Op
     term_key_bytes(named, shift, ctrl, alt, modes)
 }
 
-struct View {
+pub struct View {
     term: RefCell<Terminal>,
-    cell: std::cell::Cell<(f64, f64)>,
-    /// Where to continue reading the guest's output.
-    next: std::cell::Cell<u64>,
+    cell: Cell<(f64, f64)>,
+    next: Cell<u64>,
+    generation: Cell<u64>,
+    /// The person chose, clicked or typed in this console: until then focus is not use.
+    engaged: Cell<bool>,
+    areas: RefCell<
+        Vec<(
+            glib::WeakRef<gtk::DrawingArea>,
+            glib::WeakRef<gtk::EventControllerFocus>,
+        )>,
+    >,
     /// What reached the guest, kept only when a test is driving the app.
     sent: Option<RefCell<Vec<u8>>>,
 }
 
+fn console_use(focused: bool, term: &Terminal, waiting: bool) -> ConsoleUse {
+    ConsoleUse {
+        focused,
+        selected: term.selection().is_some(),
+        scrolled_back: term.scrolled() > 0,
+        waiting,
+    }
+}
+
 impl View {
-    fn send(&self, m: &MachineUi, bytes: &[u8]) {
-        if m.machine.console_send(bytes).is_ok() {
+    pub fn new(testing: bool) -> Rc<View> {
+        Rc::new(View {
+            term: RefCell::new(Terminal::new(24, 80)),
+            cell: Cell::new((9.0, 18.0)),
+            next: Cell::new(0),
+            generation: Cell::new(0),
+            engaged: Cell::new(false),
+            areas: RefCell::default(),
+            sent: testing.then(RefCell::default),
+        })
+    }
+
+    fn send(&self, machine: &Machine, bytes: &[u8]) {
+        if machine.console_send(bytes).is_ok() {
+            machine.console_keyed();
+            self.engage(machine);
             if let Some(log) = &self.sent {
                 log.borrow_mut().extend_from_slice(bytes);
             }
         }
     }
+
+    fn redraw(&self) {
+        self.areas
+            .borrow_mut()
+            .retain(|(a, _)| a.upgrade().map(|a| a.queue_draw()).is_some());
+    }
+
+    fn focused(&self) -> bool {
+        let areas = self.areas.borrow();
+        areas
+            .iter()
+            .any(|(_, f)| f.upgrade().is_some_and(|f| f.is_focus()))
+    }
+
+    fn holds_keyboard(&self) -> bool {
+        self.engaged.get() && self.focused()
+    }
+
+    pub fn report(&self, machine: &Machine) {
+        let waiting = crate::install::guide_running(machine.key());
+        let use_ = console_use(self.holds_keyboard(), &self.term.borrow(), waiting);
+        machine.set_console_use(use_);
+    }
+
+    pub fn engage(&self, machine: &Machine) {
+        self.engaged.set(true);
+        self.report(machine);
+    }
+
+    /// Whether `area` sizes the terminal: the newest one that shows, so a Console
+    /// window keeps its size and the tab's switches never reflow it.
+    fn sizes(&self, area: &gtk::DrawingArea) -> bool {
+        let areas = self.areas.borrow();
+        let newest = areas
+            .iter()
+            .rev()
+            .filter_map(|(a, _)| a.upgrade())
+            .find(|a| a.is_mapped());
+        newest.is_none_or(|a| &a == area)
+    }
+
+    pub fn pull(&self, machine: &Machine) {
+        let mut chunk = machine.console_read(self.next.get(), 1 << 16);
+        if chunk.generation != self.generation.replace(chunk.generation) {
+            self.clear();
+            chunk = machine.console_read(0, 1 << 16);
+        }
+        self.next.set(chunk.next);
+        if chunk.bytes.is_empty() {
+            return;
+        }
+        let start = chunk.next - chunk.bytes.len() as u64;
+        let mut term = self.term.borrow_mut();
+        term.set_history_end(chunk.live_from);
+        let replies = term.feed_at(start, &chunk.bytes);
+        drop(term);
+        if !replies.is_empty() {
+            let _ = machine.console_send(&replies);
+        }
+        self.redraw();
+        self.report(machine);
+    }
+
+    pub fn clear(&self) {
+        let (rows, cols) = self.term.borrow().size();
+        *self.term.borrow_mut() = Terminal::new(rows, cols);
+        self.engaged.set(false);
+        self.next.set(0);
+        self.redraw();
+    }
 }
 
-/// An open Console window, for the automation scenarios to read.
 #[derive(Clone)]
 pub struct Open {
     pub win: Option<adw::Window>,
-    area: gtk::DrawingArea,
+    pub area: gtk::DrawingArea,
     view: Rc<View>,
 }
 
@@ -147,30 +246,19 @@ impl Open {
             "rows": rows, "cols": cols, "received": t.received, "scrolled": t.scrolled(), "history": t.history(),
             "selected": t.selected_text(), "sent": self.view.sent.as_ref().map(|s| String::from_utf8_lossy(&s.borrow()).into_owned()), "screen": t.screen_text(), "cell": self.view.cell.get(),
             "bounds": b.map(|b| [b.x(), b.y(), b.width(), b.height()]),
+            "mapped": self.area.is_mapped(), "focused": self.view.focused(), "engaged": self.view.engaged.get(),
         })
     }
 }
 
-/// The terminal widget over a machine's console, with what it shows. The
-/// Console window and a headless machine's tab both use one.
-fn terminal(app: &Rc<App>, m: &Rc<MachineUi>) -> (gtk::DrawingArea, Rc<View>) {
+fn area(view: &Rc<View>, machine: &Machine, name: &str) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::builder()
         .hexpand(true)
         .vexpand(true)
         .focusable(true)
         .can_focus(true)
         .build();
-    area.update_property(&[gtk::accessible::Property::Label(&format!(
-        "{} console",
-        m.name
-    ))]);
-    let term = Terminal::new(24, 80);
-    let view = Rc::new(View {
-        term: RefCell::new(term),
-        cell: std::cell::Cell::new((9.0, 18.0)),
-        next: std::cell::Cell::new(0),
-        sent: app.cfg.automation.as_ref().map(|_| RefCell::default()),
-    });
+    area.update_property(&[gtk::accessible::Property::Label(&format!("{name} console"))]);
     let font = pango::FontDescription::from_string(FONT);
 
     {
@@ -186,7 +274,7 @@ fn terminal(app: &Rc<App>, m: &Rc<MachineUi>) -> (gtk::DrawingArea, Rc<View>) {
                 (f64::from(h) / ch).floor().max(1.0) as u16,
                 (f64::from(w) / cw).floor().max(1.0) as u16,
             );
-            if view.term.borrow().size() != (rows, cols) {
+            if view.term.borrow().size() != (rows, cols) && view.sizes(area) {
                 view.term.borrow_mut().resize(rows, cols);
             }
             let term = view.term.borrow();
@@ -234,7 +322,7 @@ fn terminal(app: &Rc<App>, m: &Rc<MachineUi>) -> (gtk::DrawingArea, Rc<View>) {
     // Keys to the guest, paste and copy.
     let key = gtk::EventControllerKey::new();
     {
-        let (m, view, area2) = (m.clone(), view.clone(), area.clone());
+        let (m, view, area2) = (machine.clone(), view.clone(), area.clone());
         key.connect_key_pressed(move |_, keyval, _, state| {
             let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
             let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
@@ -266,7 +354,8 @@ fn terminal(app: &Rc<App>, m: &Rc<MachineUi>) -> (gtk::DrawingArea, Rc<View>) {
                     } else {
                         -rows
                     });
-                area2.queue_draw();
+                view.report(&m);
+                view.redraw();
                 return glib::Propagation::Stop;
             }
             let modes = view.term.borrow().key_modes();
@@ -274,6 +363,7 @@ fn terminal(app: &Rc<App>, m: &Rc<MachineUi>) -> (gtk::DrawingArea, Rc<View>) {
                 Some(b) => {
                     view.term.borrow_mut().scroll_to_end();
                     view.send(&m, &b);
+                    view.redraw();
                     glib::Propagation::Stop
                 }
                 None => glib::Propagation::Proceed,
@@ -282,12 +372,25 @@ fn terminal(app: &Rc<App>, m: &Rc<MachineUi>) -> (gtk::DrawingArea, Rc<View>) {
     }
     area.add_controller(key);
 
+    let focus = gtk::EventControllerFocus::new();
+    {
+        let (v, m) = (view.clone(), machine.clone());
+        focus.connect_enter(move |_| v.report(&m));
+        let (v, m) = (view.clone(), machine.clone());
+        focus.connect_leave(move |_| v.report(&m));
+    }
+    view.areas
+        .borrow_mut()
+        .push((area.downgrade(), focus.downgrade()));
+    area.add_controller(focus);
+
     let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
     {
-        let (view, a) = (view.clone(), area.clone());
+        let (view, m) = (view.clone(), machine.clone());
         scroll.connect_scroll(move |_, _, dy| {
             view.term.borrow_mut().scroll(-(dy * 3.0) as isize);
-            a.queue_draw();
+            view.report(&m);
+            view.redraw();
             glib::Propagation::Stop
         });
     }
@@ -302,24 +405,35 @@ fn terminal(app: &Rc<App>, m: &Rc<MachineUi>) -> (gtk::DrawingArea, Rc<View>) {
         }
     };
     {
-        let (view, a, f, area2) = (view.clone(), area.clone(), cell_at.clone(), area.clone());
+        let (view, m, f, area2) = (view.clone(), machine.clone(), cell_at.clone(), area.clone());
         drag.connect_drag_begin(move |_, x, y| {
             area2.grab_focus();
+            view.engaged.set(true);
             view.term.borrow_mut().select_from(f(x, y));
-            a.queue_draw();
+            view.report(&m);
+            view.redraw();
         });
     }
     {
-        let (view, a, f) = (view.clone(), area.clone(), cell_at);
+        let (view, m, f) = (view.clone(), machine.clone(), cell_at);
         drag.connect_drag_update(move |g, dx, dy| {
             if let Some((sx, sy)) = g.start_point() {
                 view.term.borrow_mut().select_to(f(sx + dx, sy + dy));
-                a.queue_draw();
+                view.report(&m);
+                view.redraw();
             }
         });
     }
     area.add_controller(drag);
-    (area, view)
+    area
+}
+
+pub fn tab(view: &Rc<View>, machine: &Machine, name: &str) -> Open {
+    Open {
+        win: None,
+        area: area(view, machine, name),
+        view: view.clone(),
+    }
 }
 
 pub fn present(app: &Rc<App>, m: &Rc<MachineUi>) {
@@ -327,7 +441,7 @@ pub fn present(app: &Rc<App>, m: &Rc<MachineUi>) {
         w.present();
         return;
     }
-    let (area, view) = terminal(app, m);
+    let area = area(&m.term, &m.machine, &m.name);
     let status = adw::WindowTitle::new(&format!("{} Console", m.name), "");
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&status));
@@ -346,7 +460,7 @@ pub fn present(app: &Rc<App>, m: &Rc<MachineUi>) {
     *m.console.borrow_mut() = Some(Open {
         win: Some(win.clone()),
         area: area.clone(),
-        view: view.clone(),
+        view: m.term.clone(),
     });
     {
         let m = m.clone();
@@ -356,37 +470,10 @@ pub fn present(app: &Rc<App>, m: &Rc<MachineUi>) {
             glib::Propagation::Proceed
         });
     }
-    let pull = puller(m, &view, &area, Some(status));
-    pull();
-    *m.console_notify.borrow_mut() = Some(Box::new(pull));
-    win.present();
-    area.grab_focus();
-}
-
-/// Pull what the guest printed whenever the core says there is more; with a
-/// title, show there that the console is not connected.
-fn puller(
-    m: &Rc<MachineUi>,
-    view: &Rc<View>,
-    area: &gtk::DrawingArea,
-    status: Option<adw::WindowTitle>,
-) -> impl Fn() + 'static {
-    let (m, view, area) = (m.clone(), view.clone(), area.clone());
-    move || {
-        let chunk = m.machine.console_read(view.next.get(), 1 << 16);
-        view.next.set(chunk.next);
-        if !chunk.bytes.is_empty() {
-            let start = chunk.next - chunk.bytes.len() as u64;
-            let mut term = view.term.borrow_mut();
-            term.set_history_end(chunk.live_from);
-            let replies = term.feed_at(start, &chunk.bytes);
-            drop(term);
-            if !replies.is_empty() {
-                let _ = m.machine.console_send(&replies);
-            }
-            area.queue_draw();
-        }
-        if let Some(status) = &status {
+    // Show in the title that the console is not connected.
+    let notify = {
+        let m = m.clone();
+        move || {
             let c = m.machine.view().console;
             let sub = if c.connected {
                 String::new()
@@ -397,22 +484,12 @@ fn puller(
                 status.set_subtitle(&sub);
             }
         }
-    }
-}
-
-/// A headless machine's tab: its console, with the window's own view. Added
-/// to the machine's page stack as "console".
-pub fn add_tab(app: &Rc<App>, m: &Rc<MachineUi>) {
-    let (area, view) = terminal(app, m);
-    let pull = puller(m, &view, &area, None);
-    pull();
-    *m.console_tab_notify.borrow_mut() = Some(Box::new(pull));
-    *m.console_tab.borrow_mut() = Some(Open {
-        win: None,
-        area: area.clone(),
-        view,
-    });
-    m.root.add_named(&area, Some("console"));
+    };
+    notify();
+    *m.console_notify.borrow_mut() = Some(Box::new(notify));
+    win.present();
+    area.grab_focus();
+    m.term.engage(&m.machine);
 }
 
 fn pangocairo_show(cr: &gtk::cairo::Context, l: &pango::Layout) {
@@ -422,6 +499,24 @@ fn pangocairo_show(cr: &gtk::cairo::Context, l: &pango::Layout) {
 #[cfg(test)]
 mod key_tests {
     use super::*;
+
+    #[test]
+    fn the_core_hears_of_focus_selection_scrollback_and_waiting() {
+        let mut t = Terminal::new(2, 10);
+        let lines: String = (0..8).map(|i| format!("line {i}\r\n")).collect();
+        t.feed(lines.as_bytes());
+        assert_eq!(console_use(false, &t, false), ConsoleUse::default());
+        assert!(console_use(true, &t, false).focused);
+        assert!(console_use(false, &t, true).waiting);
+        t.scroll(2);
+        assert!(console_use(false, &t, false).scrolled_back);
+        t.scroll_to_end();
+        t.select_from((0, 0));
+        t.select_to((0, 3));
+        assert!(console_use(false, &t, false).selected);
+        t.clear_selection();
+        assert_eq!(console_use(false, &t, false), ConsoleUse::default());
+    }
 
     #[test]
     fn modifiers_on_navigation_keys_use_the_xterm_forms() {

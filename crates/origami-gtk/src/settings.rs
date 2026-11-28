@@ -533,7 +533,7 @@ fn build_machine_dialog(
                 .build();
             let g = adw::PreferencesGroup::builder()
                 .title(glib::markup_escape_text(UiString::StartupFirmware.text()))
-                .description(UiString::TheConsoleWindowAndA.text())
+                .description(UiString::TheConsoleUsesThisLine.text())
                 .build();
             let line = adw::ComboRow::builder()
                 .title(UiString::ConsoleSerialLine.text())

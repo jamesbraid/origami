@@ -206,6 +206,7 @@ pub enum ToastKind {
     PictureSize {
         name: String,
     },
+    ScreenReady,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -225,6 +226,10 @@ pub fn toast(kind: &ToastKind, platform: Platform) -> Toast {
         ToastKind::ScreenshotSaved => ("Screenshot saved".into(), Some(show_in_label(platform))),
         ToastKind::DiscEjected => ("Disc ejected".into(), None),
         ToastKind::PictureSize { name } => (format!("Picture size: {name}"), None),
+        ToastKind::ScreenReady => (
+            "The screen is ready".into(),
+            Some(super::surface::show_screen(platform).into()),
+        ),
     };
     Toast { text, action }
 }
@@ -423,6 +428,11 @@ mod tests {
             Some("Show in Files")
         );
         assert_eq!(toast(&ToastKind::DiscEjected, Platform::Linux).action, None);
+        let ready = toast(&ToastKind::ScreenReady, Platform::Linux);
+        assert_eq!(
+            (ready.text.as_str(), ready.action.as_deref()),
+            ("The screen is ready", Some("Show screen"))
+        );
     }
 
     #[test]

@@ -226,7 +226,8 @@ def prom_ready(a, name):
         m = a.machine(name)
         if m and m["state"] in ("Stopped unexpectedly",):
             raise SystemExit("machine %s: %s (see app.log and the machine's runner.log)" % (name, m["state"]))
-        if not m or m["state"] != "Running" or m["size"][0] == 0 or m["idle_ms"] < 4000:
+        # A machine that prints on its console starts there and moves to the screen by itself.
+        if not m or m["state"] != "Running" or m["surface"] != "screen" or m["size"][0] == 0 or m["idle_ms"] < 4000:
             return None
         c = a.req("compare prom-ready " + name)
         return c if c.get("colours", 0) > 100 else None
@@ -387,6 +388,7 @@ def console():
         skip("console", "needs XTest")
         return
     create_machine("octane2")
+    create_machine("other")
     a = App()
     try:
         a.wait("library", lambda: a.state()["library"], 30)
@@ -400,6 +402,23 @@ def console():
         a.wait("stopped", lambda: (a.machine("octane2") or {}).get("state") == "Stopped", 60, 0.5)
         r = sh(origami, "nvram", os.path.join(lib, "octane2"), "set", "console=d")
         check("the PROM's NVRAM is changed", r.returncode == 0, r.stderr)
+        # The command needs a running machine; the terminal keeps what the guest printed meanwhile.
+        a.req("invoke machine.start octane2")
+        a.wait("running", lambda: (a.machine("octane2") or {}).get("state") == "Running", 120, 0.3)
+        # A console that came up by itself has the keyboard but is not in use until the person engages it.
+        t = (a.machine("octane2") or {}).get("console_tab") or {}
+        check("a console-first tab takes the keyboard without counting as use", t.get("focused") and not t.get("engaged"), t)
+        use = lambda: (a.machine("octane2") or {}).get("core_use") or {}
+        check("the core hears no use from a console that is only focused", not use().get("focused"), use())
+        key("a")
+        heard = a.wait("typed use", lambda: use().get("focused"), 5, 0.2)
+        m = a.machine("octane2")
+        check("typing in the tab engages it, and the core hears the focus without the tab moving", heard and m["surface"] == "console", [use(), m["surface"]])
+        # The PROM may start the machine over on a key, which begins the console again; let that settle.
+        a.wait("the console to settle", lambda: not ((a.machine("octane2") or {}).get("console_tab") or {}).get("engaged"), 20, 0.5)
+        # The picture's timing is the machine's own, so the rest of the scenario chooses the console
+        # rather than racing the core's switch to the screen; the core's rules have their own tests.
+        a.req("surface console octane2")
         a.req("invoke window.console octane2")
         probe = lambda: (a.machine("octane2") or {}).get("console")
         win = lambda: (sh("xdotool", "search", "--onlyvisible", "--name", "Console").stdout.split() or [None])[-1]
@@ -410,7 +429,6 @@ def console():
         check("the command raises the same window, one per machine", n == 1, n)
         # A few rows tall, so the diagnostics overflow into scrollback.
         sh("xdotool", "windowsize", "--sync", win(), "700", "90")
-        a.req("invoke machine.start octane2")
         up = a.wait("the diagnostics", lambda: probe() and "Press any key" in probe()["screen"] and probe(), 600, 2)
         check("the guest's output shows in the console", up is not None, probe() and probe()["screen"])
         if not up:
@@ -476,17 +494,65 @@ def console():
         time.sleep(0.3)
         check("Ctrl+Shift+C copies the selection", a.req("clipboard").get("text") == sel, a.req("clipboard"))
 
+        # The tab shows the machine's one terminal, and keeps its selection and scrollback across a tab switch.
+        tab = lambda: (a.machine("octane2") or {}).get("console_tab")
+        m = a.machine("octane2")
+        check("the tab stays on the console that was chosen", m["surface"] == "console" and m["page"] == "console", [m["surface"], m["page"], m["screen_ready"]])
+        a.req("surface console octane2")
+        check("opening the Console window engages the console", probe()["focused"] and probe()["engaged"], probe())
+        check("the tab and the window share one terminal", tab()["received"] == probe()["received"] and tab()["selected"] == sel, [tab(), probe()])
+        a.req("open other")
+        time.sleep(0.5)
+        check("another tab hides the console", not tab()["mapped"], tab())
+        a.req("select octane2")
+        time.sleep(0.5)
+        check("coming back finds the selection where it was", tab()["mapped"] and tab()["selected"] == sel, tab())
+        w, x, y = at(1, 5)
+        sh("xdotool", "mousemove", "--window", w, str(x), str(y))
+        sh("xdotool", "click", "--repeat", "3", "--delay", "100", "4")
+        time.sleep(0.3)
+        back = tab()["scrolled"]
+        check("scrolled back in the shared terminal", back > 0 and probe()["scrolled"] == back, [back, probe()["scrolled"]])
+        a.req("select other")
+        time.sleep(0.5)
+        a.req("select octane2")
+        time.sleep(0.5)
+        check("coming back finds the scroll position where it was", tab()["scrolled"] == back, [back, tab()["scrolled"]])
+        sh("xdotool", "click", "--repeat", "20", "--delay", "50", "5")
+        time.sleep(0.3)
+
+        # The toggle raises the open window instead of swapping the tab; the panel puts the console under the screen.
+        a.req("invoke view.console octane2")
+        check("the toggle shows the screen", a.wait("screen", lambda: a.machine("octane2")["surface"] == "screen" and a.machine("octane2")["toggle"] == "Show console", 10, 0.2) is not None, a.machine("octane2")["toggle"])
+        a.req("invoke view.console octane2")
+        time.sleep(0.5)
+        n = len(sh("xdotool", "search", "--onlyvisible", "--name", "Console").stdout.split())
+        check("Show console with the window open raises it and leaves the tab on the screen", a.machine("octane2")["surface"] == "screen" and n == 1, [a.machine("octane2")["surface"], n])
+        a.req("surface console octane2")
+        a.wait("console", lambda: a.machine("octane2")["page"] == "console", 10, 0.2)
+        a.req("invoke view.console-panel octane2")
+        panel = a.wait("the panel", lambda: a.machine("octane2")["panel"] and a.machine("octane2")["page"] == "screen", 10, 0.2)
+        check("the console panel shows the screen above the console", panel is not None and tab()["mapped"] and tab()["bounds"][3] > 0, [a.machine("octane2")["page"], tab()])
+        check("the screen and console toggle is disabled while both show", not a.state()["enabled"]["view.console"], a.state()["enabled"]["view.console"])
+        shot("console-panel")
+        a.req("invoke view.console-panel octane2")
+        check("hiding the panel returns to the console", a.wait("console", lambda: a.machine("octane2")["page"] == "console", 10, 0.2) is not None, a.machine("octane2")["page"])
+        w, x, y = at(1, 5)
+        sh("xdotool", "mousemove", "--window", w, str(x), str(y))
+        click()
+
         # Keys and paste reach the guest; a pasted line end is one carriage return.
+        sent0 = probe()["sent"]
         key("a")
         time.sleep(0.3)
-        check("a typed key is sent", probe()["sent"] == "a", probe()["sent"])
+        check("a typed key is sent", probe()["sent"] == sent0 + "a", probe()["sent"])
         a.req("clipboard-set " + json.dumps("ls\r\nls\nls\r"))
         key("ctrl+shift+v")
         time.sleep(0.5)
-        check("Ctrl+Shift+V pastes with each line end as one carriage return", probe()["sent"] == "als\rls\rls\r", repr(probe()["sent"]))
+        check("Ctrl+Shift+V pastes with each line end as one carriage return", probe()["sent"] == sent0 + "als\rls\rls\r", repr(probe()["sent"]))
         key("shift+Insert")
         time.sleep(0.5)
-        check("Shift+Insert pastes too", probe()["sent"] == "a" + "ls\rls\rls\r" * 2, repr(probe()["sent"]))
+        check("Shift+Insert pastes too", probe()["sent"] == sent0 + "a" + "ls\rls\rls\r" * 2, repr(probe()["sent"]))
     finally:
         a.stop()
 
@@ -1291,6 +1357,9 @@ def tabs():
         a.req("open octane2")
         a.req("open octane2-b")
         states = lambda: {t["title"]: t for t in a.state()["chrome"]["tab_states"]}
+        check("exactly one tab carries the selected style, whatever the machine", a.wait("tabs", lambda: a.state()["chrome"]["selected_tabs"] == 1, 10, 0.2) is not None, a.state()["chrome"]["selected_tabs"])
+        a.req("select octane2")
+        check("and it moves with the selection", a.wait("tabs", lambda: a.state()["chrome"]["selected_tabs"] == 1, 10, 0.2) is not None, a.state()["chrome"]["selected_tabs"])
         check("a stopped machine's tab says Stopped", states()["octane2"]["tooltip"].startswith("Stopped\n"), states())
         a.req("invoke machine.start octane2")
         a.wait("Starting", lambda: (a.machine("octane2") or {}).get("state") == "Starting", 15, 0.1)
@@ -1590,17 +1659,17 @@ def hidpi():
                 got = sorted(m["name"] for m in a.state()["machines"])
                 check("double-clicking the %s row opens %s, once" % (name, name), got == tabs, [got, b])
         a.req("open octane2")
-        r = a.req("invoke window.console octane2")
-        check("the Console button's command opens the console", r.get("ok"), r)
-        time.sleep(1)
-        shot("console")
-        sh("wmctrl", "-c", ":ACTIVE:")
-        time.sleep(0.5)
         a.req("invoke machine.start octane2")
         c = prom_ready(a, "octane2")
         check("first picture within 15 min", c is not None)
         if not c:
             return
+        r = a.req("invoke window.console octane2")
+        check("the Console in new window command opens the console", r.get("ok"), r)
+        time.sleep(1)
+        shot("console")
+        sh("wmctrl", "-c", ":ACTIVE:")
+        time.sleep(0.5)
         win = app_window()
         time.sleep(1.5)
         first = a.machine("octane2")["picture"]
@@ -2118,6 +2187,7 @@ def headless():
         check("a machine with no display runs without waiting for a picture", up is not None, a.machine("origin200"))
         m = a.machine("origin200")
         check("its tab shows the console page", m and m["page"] == "console", m and m["page"])
+        check("the toggle and the panel are off: there is no screen to swap to", m["surface"] == "console" and not a.state()["enabled"]["view.console"] and not a.state()["enabled"]["view.console-panel"], [m["surface"], a.state()["enabled"]])
         got = a.wait("serial output", lambda: (a.machine("origin200")["console_tab"] or {}).get("received", 0) > 0, 600, 3)
         check("the guest's serial output is on it", got is not None, (a.machine("origin200")["console_tab"] or {}).get("screen"))
         shot("headless")

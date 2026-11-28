@@ -141,7 +141,8 @@ static class BehaviourSelftest
                     w.Invoke("machine.stop", true);
                     await Until(() => core.Status(key).State == Origami.Logic.MachineState.Stopped, 8000);
                     w.Invoke("machine.start");
-                    await Until(() => core.Status(key).State == Origami.Logic.MachineState.Running && disp.Attached && disp.HeadWidth == guestW, 15_000);
+                    await Selftest.RunningOnScreen(core, key, 15_000);
+                    await Until(() => disp.Attached && disp.HeadWidth == guestW, 15_000);
                     break;
                 default:
                     if (menu.TryGetValue(action, out var cmd)) w.Invoke(cmd);

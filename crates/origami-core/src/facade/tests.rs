@@ -660,7 +660,10 @@ fn the_command_shortcuts_match_the_design() {
     );
     assert!(keys("machine.reset").is_empty());
     assert!(keys("machine.force-quit").is_empty());
-    assert_eq!(keys("window.console")[1], "Ctrl+Shift+O");
+    assert_eq!(keys("view.console")[1], "Ctrl+Shift+O");
+    // The console panel and the separate window have no shortcut.
+    assert!(keys("view.console-panel").is_empty());
+    assert!(keys("window.console").is_empty());
     // Screenshot would collide with Power off, so it is Mac-only.
     assert_eq!(keys("machine.screenshot"), ["Cmd+Shift+3"]);
 }
@@ -2735,4 +2738,118 @@ fn a_bridged_machines_device_and_share_address_change_in_one_call() {
         bridge("tap1", "192.168.1.9/24"),
         ("tap".into(), "tap1".into(), "192.168.1.9/24".into())
     );
+}
+
+/// A started machine with a RAD4 head, whose PROM prints on the console, so
+/// its tab starts there. A picture must last 300 ms to count.
+fn console_first() -> (Fixture, Machine, Arc<FakeSession>) {
+    let f = fixture();
+    let key = f.create("rad", "fake.1");
+    let toml = Path::new(&key).join("machine.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(
+        &toml,
+        text + "\n[[pipe]]\nslot = \"widget-13\"\nfamily = \"odyssey\"\nproduct = \"rad4\"\n",
+    )
+    .unwrap();
+    let engine = Arc::new(FakeEngine::new());
+    let mut config = Config::new(f.root.path());
+    config.tab_timing = TabTiming {
+        settle: Duration::from_millis(300),
+        key_quiet: Duration::from_secs(5),
+        fresh: Duration::ZERO,
+    };
+    let core = Core::new(config, vec![engine.clone()], None).unwrap();
+    let machine = core.start_machine(&key).unwrap();
+    let session = engine.session_in(Path::new(&key)).unwrap();
+    // The machine keeps running past this helper, with its core.
+    std::mem::forget(core);
+    (f, machine, session)
+}
+
+fn settle() {
+    std::thread::sleep(Duration::from_millis(450));
+}
+
+#[test]
+fn a_tab_starts_on_the_console_and_shows_the_screen_after_a_lasting_picture() {
+    let (_f, machine, session) = console_first();
+    session.set_lit(false);
+    let tab = machine.tab(Platform::Macos);
+    assert_eq!((tab.surface, tab.has_screen), (Surface::Console, true));
+    assert_eq!(tab.toggle, "Show Screen", "Title Case on a Mac");
+    session.set_lit(true);
+    assert_eq!(machine.tab(Platform::Macos).surface, Surface::Console);
+    settle();
+    let tab = machine.tab(Platform::Macos);
+    assert_eq!(tab.surface, Surface::Screen);
+    assert_eq!(tab.toggle, "Show Console");
+    assert!(!tab.screen_ready);
+}
+
+#[test]
+fn a_reset_inside_the_guest_returns_the_tab_to_the_console() {
+    let (_f, machine, session) = console_first();
+    session.set_lit(true);
+    machine.tab(Platform::Linux);
+    settle();
+    assert_eq!(machine.tab(Platform::Linux).surface, Surface::Screen);
+    session.reset_guest();
+    assert_eq!(machine.tab(Platform::Linux).surface, Surface::Console);
+}
+
+#[test]
+fn a_choice_made_before_the_tab_has_seen_the_start_is_kept() {
+    let (_f, machine, _session) = console_first();
+    machine.show_surface(Surface::Screen);
+    assert_eq!(machine.tab(Platform::Linux).surface, Surface::Screen);
+}
+
+#[test]
+fn a_reset_the_core_asks_for_starts_over_on_the_console_whatever_the_engine_reports() {
+    let (_f, machine, session) = console_first();
+    session.set_lit(true);
+    machine.tab(Platform::Linux);
+    settle();
+    assert_eq!(machine.tab(Platform::Linux).surface, Surface::Screen);
+    machine.control(Control::Reset).unwrap();
+    assert_eq!(machine.tab(Platform::Linux).surface, Surface::Console);
+}
+
+#[test]
+fn a_console_with_focus_or_a_recent_key_keeps_the_tab_and_offers_the_screen() {
+    let (_f, machine, session) = console_first();
+    machine.set_console_use(ConsoleUse {
+        focused: true,
+        ..Default::default()
+    });
+    session.set_lit(true);
+    machine.tab(Platform::Linux);
+    settle();
+    let tab = machine.tab(Platform::Linux);
+    assert_eq!((tab.surface, tab.screen_ready), (Surface::Console, true));
+    machine.screen_ready_shown();
+    machine.set_console_use(ConsoleUse::default());
+    settle();
+    let tab = machine.tab(Platform::Linux);
+    assert_eq!((tab.surface, tab.screen_ready), (Surface::Console, false));
+
+    // A key alone, with no focus, does the same on the next start.
+    session.reset_guest();
+    machine.tab(Platform::Linux);
+    machine.console_keyed();
+    settle();
+    assert!(machine.tab(Platform::Linux).screen_ready);
+    machine.show_surface(Surface::Screen);
+    assert_eq!(machine.tab(Platform::Linux).surface, Surface::Screen);
+}
+
+#[test]
+fn a_machine_without_a_screen_stays_on_the_console_and_says_why_it_cannot_toggle() {
+    let f = fixture();
+    let key = f.create("blind", "fakeblind.1");
+    let machine = f.core.start_machine(&key).unwrap();
+    let tab = machine.tab(Platform::Windows);
+    assert_eq!((tab.surface, tab.has_screen), (Surface::Console, false));
+    assert_eq!(tab.tooltip, "This machine has no screen.");
 }

@@ -18,6 +18,20 @@ func hosted<V: View>(_ view: V, size: CGSize) -> (NSHostingView<V>, NSWindow) {
     return (host, window)
 }
 
+/// The colour `x` points in from the left edge, at mid height, of `view` drawn in the light appearance with
+/// nothing behind it; clear where the view draws nothing.
+@MainActor
+func pixelAtLeft<V: View>(_ view: V, size: CGSize, x: Int) -> NSColor? {
+    let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height, alignment: .leading))
+    host.appearance = NSAppearance(named: .aqua)
+    host.frame = CGRect(origin: .zero, size: size)
+    host.layoutSubtreeIfNeeded()
+    guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
+    host.cacheDisplay(in: host.bounds, to: rep)
+    let k = max(1, rep.pixelsWide / Int(size.width))
+    return rep.colorAt(x: x * k, y: rep.pixelsHigh / 2)?.usingColorSpace(.sRGB)
+}
+
 #if FAKE
 /// The checks that need machines at rest.
 @MainActor
@@ -77,6 +91,28 @@ func uxChecksAtRest(app: AppModel, host: CoreHost, library: String, out: String,
         let names = CommandID.allCases.map(\.title)
         let repeated = Dictionary(grouping: names, by: { $0 }).filter { $1.count > 1 }.keys.sorted()
         check("each-command-is-in-the-menus-once", dup.isEmpty && repeated.isEmpty, ["duplicates": dup, "repeated": repeated])
+    }
+
+    // Exactly one tab carries the selected look, and it is the system's raised control, not the machine's colour;
+    // the others have no fill.
+    do {
+        let pair = Array(app.models.prefix(2))
+        if pair.count == 2 {
+            app.closeAllTabsForTest()
+            app.select(pair[0].id); app.openInNewTab(pair[1].id)
+            let size = CGSize(width: 240, height: Tokens.Size.tabHeight + 8)
+            var control: NSColor?
+            NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance { control = NSColor.controlColor.usingColorSpace(.sRGB) }
+            let on = pixelAtLeft(TabItem(model: pair[1], active: app.active == pair[1].id).environmentObject(app), size: size, x: 3)
+            let off = pixelAtLeft(TabItem(model: pair[0], active: app.active == pair[0].id).environmentObject(app), size: size, x: 3)
+            func near(_ a: NSColor?, _ b: NSColor?) -> Bool {
+                guard let a, let b else { return false }
+                return abs(a.redComponent - b.redComponent) < 0.03 && abs(a.greenComponent - b.greenComponent) < 0.03 && abs(a.blueComponent - b.blueComponent) < 0.03
+            }
+            check("exactly-one-tab-is-selected-and-looks-like-a-raised-control-not-the-chassis",
+                  app.tabs.filter { $0 == app.active }.count == 1 && near(on, control) && (off?.alphaComponent ?? 1) < 0.05,
+                  ["selected": "\(String(describing: on))", "control": "\(String(describing: control))", "unselected": "\(String(describing: off))"])
+        }
     }
 
     // A long name is middle-truncated: two names that differ only at their end draw differently in a narrow row.

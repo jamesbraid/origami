@@ -1,25 +1,31 @@
-// The Console window's terminal: draws the core's terminal model one dirty row at a time, takes keys,
-// and supports selection, copy, paste and scrollback.
+// The console's terminal view, in the machine's tab, its panel and the Console window: draws the core's
+// terminal model one dirty row at a time, takes keys, and supports selection, copy, paste and scrollback.
 
 import AppKit
 import SwiftUI
 
 final class ConsoleNSView: NSView, NSUserInterfaceValidations {
     let console: ConsoleModel
+    private let detached: Bool
+    /// A view that appears takes the keyboard, except the panel's, which leaves it with the screen.
+    private let takesKeyboard: Bool
     private let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
     private let boldFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .bold)
     private(set) var cell = CGSize(width: 8, height: 16)
-    private var anchor: (row: Int, col: Int)?
-    private var head: (row: Int, col: Int)?
+    private var anchor: (row: Int, col: Int)? { get { console.anchor } set { console.anchor = newValue } }
+    private var head: (row: Int, col: Int)? { get { console.head } set { console.head = newValue } }
     private var timer: Timer?
-    private var began = false
+    private var seen: UInt64 = 0
+    private weak var drawn: OrigamiTerminal?
     private var shownCursor: (row: Int, col: Int, on: Bool)?
 
     static let background = NSColor(srgbRed: 0.09, green: 0.1, blue: 0.12, alpha: 1)
     static let foreground = NSColor(white: 0.88, alpha: 1)
 
-    init(console: ConsoleModel) {
+    init(console: ConsoleModel, detached: Bool = false, takesKeyboard: Bool = true) {
         self.console = console
+        self.detached = detached
+        self.takesKeyboard = takesKeyboard
         super.init(frame: NSRect(x: 0, y: 0, width: 660, height: 400))
         let adv = ("M" as NSString).size(withAttributes: [.font: font]).width
         cell = CGSize(width: adv, height: ceil(font.ascender - font.descender + font.leading))
@@ -33,9 +39,10 @@ final class ConsoleNSView: NSView, NSUserInterfaceValidations {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         timer?.invalidate(); timer = nil
-        guard window != nil else { if began { began = false; console.end() }; return }
-        if !began { began = true; console.begin() }
-        window?.makeFirstResponder(self)
+        if detached { console.detachedWindow = window; if window != nil { console.engaged = true } }
+        console.shows(self, window != nil)
+        guard window != nil else { console.focus(self, false); return }
+        if takesKeyboard { window?.makeFirstResponder(self) }
         layoutTerminal()
         let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
         RunLoop.main.add(t, forMode: .common)
@@ -43,13 +50,13 @@ final class ConsoleNSView: NSView, NSUserInterfaceValidations {
     }
     override func setFrameSize(_ s: NSSize) { super.setFrameSize(s); layoutTerminal() }
 
-    func stop() { timer?.invalidate(); timer = nil; if began { began = false; console.end() } }
+    func stop() { timer?.invalidate(); timer = nil; console.focus(self, false) }
 
     private func layoutTerminal() {
         // The terminal replays the console's history at its first size and does not reflow, so wait for a real one.
         guard bounds.width >= cell.width * 20, bounds.height >= cell.height * 4 else { return }
-        console.attach(rows: Int(bounds.height / cell.height), cols: Int(bounds.width / cell.width))
-        console.redrawAll()
+        console.attach(rows: Int(bounds.height / cell.height), cols: Int(bounds.width / cell.width), by: self)
+        seen = 0
         needsDisplay = true
     }
 
@@ -59,15 +66,17 @@ final class ConsoleNSView: NSView, NSUserInterfaceValidations {
     @MainActor private func tick() {
         guard let t = console.terminal else {
             // The window was opened before the machine ran: attach when it does.
-            if console.machine.state == .running { layoutTerminal() }
+            if console.machine.emulatorUp { layoutTerminal() }
             return
         }
+        if drawn !== t { drawn = t; seen = 0 }   // a terminal made since this view last drew
         let c = t.cursor()
         let now = (row: Int(c.row), col: Int(c.col), on: c.visible && t.scrollOffset() == 0 && window?.isKeyWindow == true)
-        if let rows = console.damage() {
+        console.focus(self, window?.isKeyWindow == true && window?.firstResponder === self)
+        if let rows = console.damage(since: &seen) {
             for r in rows { setNeedsDisplay(rowRect(Int(r))) }
         } else {
-            clearSelection(); needsDisplay = true
+            needsDisplay = true
         }
         if shownCursor?.row != now.row || shownCursor?.col != now.col || shownCursor?.on != now.on {
             if let old = shownCursor { setNeedsDisplay(rowRect(old.row)) }
@@ -162,6 +171,7 @@ final class ConsoleNSView: NSView, NSUserInterfaceValidations {
         if let k = ConsoleKeys.key(keyCode: e.keyCode, chars: e.characters ?? "", ignoring: e.charactersIgnoringModifiers ?? "",
                                    flags: e.modifierFlags, optionAsMeta: meta) {
             console.terminal?.scroll(lines: -Int32(console.terminal?.scrollOffset() ?? 0))
+            console.engaged = true
             clearSelection()
             console.send(k.key, shift: k.shift, ctrl: k.ctrl, alt: k.alt)
         } else { super.keyDown(with: e) }
@@ -210,7 +220,7 @@ final class ConsoleNSView: NSView, NSUserInterfaceValidations {
         return (max(0, min(Int(s.rows) - 1, Int(p.y / cell.height))), max(0, min(Int(s.cols) - 1, Int(p.x / cell.width))))
     }
 
-    override func mouseDown(with e: NSEvent) { window?.makeFirstResponder(self); anchor = position(e); head = anchor; needsDisplay = true }
+    override func mouseDown(with e: NSEvent) { console.engaged = true; window?.makeFirstResponder(self); anchor = position(e); head = anchor; needsDisplay = true }
     override func mouseDragged(with e: NSEvent) { head = position(e); needsDisplay = true }
 
     /// Trackpad deltas are fractions of a line; the part not yet a whole line carries to the next event.
@@ -229,7 +239,9 @@ final class ConsoleNSView: NSView, NSUserInterfaceValidations {
 
 struct ConsoleHost: NSViewRepresentable {
     let console: ConsoleModel
-    func makeNSView(context: Context) -> ConsoleNSView { ConsoleNSView(console: console) }
+    var detached = false
+    var takesKeyboard = true
+    func makeNSView(context: Context) -> ConsoleNSView { ConsoleNSView(console: console, detached: detached, takesKeyboard: takesKeyboard) }
     func updateNSView(_ v: ConsoleNSView, context: Context) {}
     static func dismantleNSView(_ v: ConsoleNSView, coordinator: ()) { v.stop() }
 }
@@ -241,7 +253,7 @@ struct ConsoleWindow: View {
 
     var body: some View {
         if let model = app.models.first(where: { $0.id == key }) {
-            ConsoleHost(console: model.console())
+            ConsoleHost(console: model.console(), detached: true)
                 .frame(minWidth: 480, minHeight: 240)
                 .navigationTitle("\(model.name) Console")
         } else {

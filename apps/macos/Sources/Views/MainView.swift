@@ -56,7 +56,7 @@ struct MainView: View {
             .toolbar { MachineToolbar() }
         }
         .frame(minWidth: 820, minHeight: 560)
-        .background(ToolbarTooltips().frame(width: 0, height: 0))
+        .background(ToolbarTooltips(console: app.current?.tab?.tooltip ?? "").frame(width: 0, height: 0))
         .onAppear {
             app.openWindow = { openWindow(id: $0) }
             app.openConsole = { openWindow(id: "console", value: $0) }
@@ -96,6 +96,8 @@ struct ToastView: View {
                 Text(n.text).lineLimit(1)
                 if let url = n.reveal, let action = n.action {
                     Button(action) { NSWorkspace.shared.activateFileViewerSelecting([url]) }.buttonStyle(.link)
+                } else if let key = n.screenOf, let action = n.action {
+                    Button(action) { app.showScreen(of: key) }.buttonStyle(.link)
                 }
             }
             .font(.callout)
@@ -205,27 +207,50 @@ struct TabItem: View {
     @State private var hover = false
 
     var body: some View {
-        let chassis = Color(rgb: model.record.product.colour)
-        HStack(spacing: 6) {
-            MachineArt(product: model.record.product, pt: Int(Tokens.Size.artTab))
-            Text(model.name).lineLimit(1).truncationMode(.middle).font(.callout)
-            // A stopped machine has no tone, so no dot.
-            if model.tone != .none { Circle().fill(model.tone.colour).frame(width: 6, height: 6).accessibilityHidden(true) }
+        HStack(spacing: 0) {
+            HStack(spacing: 6) {
+                MachineArt(product: model.record.product, pt: Int(Tokens.Size.artTab))
+                Text(model.name).lineLimit(1).truncationMode(.middle).font(.callout)
+                    .foregroundStyle(active ? .primary : .secondary)
+                if model.tone != .none { Circle().fill(model.tone.colour).frame(width: 6, height: 6).accessibilityHidden(true) }
+            }
+            .padding(.leading, 8).padding(.trailing, 6)
+            .frame(maxHeight: .infinity)
+            // Takes the click that brings an inactive window forward too, which a tap gesture does not.
+            .background(FirstMouse { app.active = model.id })
             // The close button shows on the selected tab and on hover; the space stays reserved.
             Button { app.closeTabAsking(model.id) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
                 .buttonStyle(.borderless).help(CommandID.closeTab.title).accessibilityLabel(CommandID.closeTab.title)
                 .opacity(active || hover ? 1 : 0)
+                .padding(.trailing, 8)
         }
-        .padding(.horizontal, 8)
         .frame(height: Tokens.Size.tabHeight)
-        .background(RoundedRectangle(cornerRadius: 6).fill(active ? chassis.opacity(Tokens.Chassis.tabSelectedFill) : (hover ? Color.primary.opacity(0.07) : .clear)))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(active ? chassis.opacity(Tokens.Chassis.tabSelectedStroke) : .clear, lineWidth: 1))
+        // The system's own selected look: a raised control with a hairline shadow. Never the machine's colour.
+        .background(RoundedRectangle(cornerRadius: 6)
+            .fill(active ? Color(nsColor: .controlColor) : (hover ? Color.primary.opacity(0.07) : .clear))
+            .shadow(color: .black.opacity(active ? 0.25 : 0), radius: 0.5, y: 0.5))
         .contentShape(Rectangle())
         .onHover { hover = $0 }
-        .onTapGesture { app.active = model.id }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(active ? [.isSelected, .isButton] : .isButton)
+        .accessibilityAction { app.active = model.id }
     }
+}
+
+/// A click target that acts on mouse down and accepts the first click of an inactive window, as the display
+/// and the console do. SwiftUI's tap gesture needs a second click once another window was in front.
+struct FirstMouse: NSViewRepresentable {
+    let action: () -> Void
+
+    final class Target: NSView {
+        var action: () -> Void = {}
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func mouseDown(with event: NSEvent) { action() }
+    }
+
+    func makeNSView(context: Context) -> Target { Target() }
+    func updateNSView(_ view: Target, context: Context) { view.action = action }
 }
 
 // MARK: toolbar and status bar
@@ -236,7 +261,7 @@ enum ToolbarTip {
     /// By the toolbar item's label.
     static var byLabel: [String: String] {
         [ui(.showOrHideTheLibrary): ui(.showOrHideTheLibrary), ui(.start): tip("machine.start"), ui(.powerOff): tip("machine.stop"),
-         ui(.captureMouse): tip("machine.capture-mouse"), ui(.console): tip("window.console"), ui(.cpuLoad): tip("view.cpu-load"), ui(.cancelStart): tip("machine.cancel-start"),
+         ui(.captureMouse): tip("machine.capture-mouse"), ui(.console): tip("view.console"), ui(.cpuLoad): tip("view.cpu-load"), ui(.cancelStart): tip("machine.cancel-start"),
          ui(.diagnostics): tip("window.diagnostics"), ui(.settings): tip("machine.settings"), ui(.installIrix): ui(.installIrix)]
     }
     static var all: [String] { Array(byLabel.values) }
@@ -244,22 +269,27 @@ enum ToolbarTip {
 
 /// SwiftUI's `.help` does not reach the NSToolbarItem, so the items get their tooltips here.
 struct ToolbarTooltips: NSViewRepresentable {
+    let console: String
+
     final class TipView: NSView {
+        var console = ""
         override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); apply() }
         func apply() {
             // The items may not exist yet at the first call, so look again shortly after.
             for delay in [0.0, 0.5, 1.5] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                    for item in self?.window?.toolbar?.items ?? [] {
-                        if let tip = ToolbarTip.byLabel[item.label] { item.toolTip = tip }
+                    guard let self else { return }
+                    for item in self.window?.toolbar?.items ?? [] {
+                        let live = item.label == ui(.console) && !self.console.isEmpty
+                        if let tip = live ? self.console : ToolbarTip.byLabel[item.label] { item.toolTip = tip }
                     }
                 }
             }
         }
     }
-    func makeNSView(context: Context) -> TipView { TipView() }
+    func makeNSView(context: Context) -> TipView { let v = TipView(); v.console = console; return v }
     // The toolbar rebuilds its items when the machine or its state changes.
-    func updateNSView(_ view: TipView, context: Context) { view.apply() }
+    func updateNSView(_ view: TipView, context: Context) { view.console = console; view.apply() }
 }
 
 struct MachineToolbar: ToolbarContent {
@@ -285,8 +315,10 @@ struct MachineToolbar: ToolbarContent {
             ToolbarItem(placement: .primaryAction) { PointerControl(model: m) }
         }
         ToolbarItem(placement: .primaryAction) {
-            Button { app.invoke(.console) } label: { Label(ui(.console), systemImage: "terminal") }
-                .disabled(!app.isEnabled(.console)).help(CommandID.console.tooltip ?? "")
+            Toggle(isOn: Binding(get: { app.current?.tab?.surface == .console }, set: { _ in app.invoke(.console) })) {
+                Label(ui(.console), systemImage: "terminal")
+            }
+            .toggleStyle(.button).disabled(!app.isEnabled(.console)).help(app.current?.tab?.tooltip ?? CommandID.console.tooltip ?? "")
         }
         ToolbarItem(placement: .primaryAction) {
             Toggle(isOn: $app.showsCpu) { Label(ui(.cpuLoad), systemImage: "cpu") }

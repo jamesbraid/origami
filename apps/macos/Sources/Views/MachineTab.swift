@@ -44,16 +44,53 @@ extension MachineModel {
 struct MachineTab: View {
     @ObservedObject var model: MachineModel
     @EnvironmentObject var app: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dropping = false
 
     var body: some View {
         content
             .dropDestination(for: URL.self) { urls, _ in app.dropOnMachine(urls, model) } isTargeted: { dropping = $0 }
             .overlay { if dropping && model.isRunning { DropHint() } }
+            .onChange(of: model.tab?.surface) { old, surface in
+                if old != nil, let surface { Self.announce(ui(surface == .console ? .showingTheConsole : .showingTheScreen)) }
+            }
+            // Only the machine whose tab shows is here, so a held-back switch waits until its tab is shown.
+            .onChange(of: model.tab?.screenReady, initial: true) { _, ready in
+                guard ready == true else { return }
+                app.toast(.screenReady, screenOf: model.id)
+                model.screenReadyShown()
+            }
     }
 
-    @ViewBuilder private var screen: some View {
-        if model.headless || model.installConsole { ConsoleTab(model: model) } else { ScreenView(model: model) }
+    private static func announce(_ text: String) {
+        guard let element = NSApp.mainWindow ?? NSApp.keyWindow else { return }
+        NSAccessibility.post(element: element, notification: .announcementRequested,
+                             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
+    /// The self-tests read the view tree at once, so they get no cross-fade.
+    private static let underTest = CommandLine.arguments.dropFirst().first.map { $0.hasPrefix("--selftest") || $0 == "--docs-shots" } ?? false
+
+    @ViewBuilder private var stage: some View {
+        if model.panelShown {
+            VSplitView {
+                ScreenView(model: model).frame(minHeight: 160)
+                ConsoleTab(model: model, takesKeyboard: false)
+                    .frame(minHeight: 80, idealHeight: model.panelHeight)
+                    .background(GeometryReader { g in
+                        Color.clear.onChange(of: g.size.height) { _, h in model.panelResized(h) }
+                    })
+            }
+        } else {
+            ZStack {
+                if model.tab?.surface == .console {
+                    ConsoleTab(model: model).transition(.opacity)
+                } else {
+                    ScreenView(model: model).transition(.opacity)
+                }
+            }
+            .animation(reduceMotion || Self.underTest ? nil : .easeInOut(duration: 0.15), value: model.tab?.surface)
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -61,8 +98,8 @@ struct MachineTab: View {
         case .stopped:
             if model.shown == .cantOpen { StateCard(model: model) } else { Hero(model: model) }
         case .starting: StartingCard(model: model)
-        case .running: screen
-        case .paused: screen.overlay { PausedOverlay(model: model) }
+        case .running: stage
+        case .paused: stage.overlay { PausedOverlay(model: model) }
         case .noPicture, .stopping, .stoppedUnexpectedly, .leftRunning, .needsUpgrade: StateCard(model: model)
         }
     }
@@ -96,11 +133,11 @@ struct PausedOverlay: View {
 
 // MARK: running
 
-/// A machine with no display: its tab is its serial console, with the console window's own view.
 struct ConsoleTab: View {
     @ObservedObject var model: MachineModel
+    var takesKeyboard = true
     var body: some View {
-        ConsoleHost(console: model.console())
+        ConsoleHost(console: model.console(), takesKeyboard: takesKeyboard)
             .accessibilityLabel("\(model.name) console")
     }
 }
@@ -354,7 +391,7 @@ struct StateCard: View {
 
     private func perform(_ a: OrigamiCardAction) {
         switch a.kind {
-        case .openConsole: app.invoke(.console)
+        case .openConsole: model.showSurface(.console)
         case .powerOff: app.invoke(.powerOff)
         case .reconnect, .tryAgain: app.invoke(.start)
         case .resume: app.invoke(.resume)

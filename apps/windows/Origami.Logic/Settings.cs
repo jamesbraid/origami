@@ -11,9 +11,17 @@ public sealed class AppSettings
     /// <summary>Per machine override, by machine key.</summary>
     public Dictionary<string, PointerMode> PointerModeByMachine { get; set; } = new();
     public bool ConfirmQuitWithRunningMachines { get; set; } = true;
+    public Dictionary<string, bool> ConsolePanelByMachine { get; set; } = new();
+    public Dictionary<string, double> ConsolePanelHeightByMachine { get; set; } = new();
+    public const double DefaultPanelHeight = 220;
 
     public static string DefaultLibraryRoot() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Origami", "Machines");
+
+    public bool PanelFor(string key) => ConsolePanelByMachine.TryGetValue(key, out var on) && on;
+
+    public double PanelHeightFor(string key) =>
+        ConsolePanelHeightByMachine.TryGetValue(key, out var h) && h > 0 ? h : DefaultPanelHeight;
 
     public PointerMode ModeFor(string key) =>
         PointerModeByMachine.TryGetValue(key, out var m) ? m : DefaultPointerMode;

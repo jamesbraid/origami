@@ -122,6 +122,12 @@ struct OrigamiCommands: Commands {
     @ViewBuilder private func item(_ c: CommandID) -> some View {
         let enabled = app.isEnabled(c)
         switch c {
+        case .console:
+            Button(app.current?.tab?.toggle ?? c.title) { app.invoke(c) }
+                .keyboardShortcut("c", modifiers: [.command, .option]).disabled(!enabled)
+        case .consolePanel:
+            Button(origamiConsolePanelTitle(shown: app.current?.panelShown ?? false, platform: thisPlatform)) { app.invoke(c) }
+                .disabled(!enabled)
         case .followMouse:
             Toggle(c.title, isOn: Binding(get: { app.current?.pointerMode == .follow }, set: { _ in app.invoke(c) })).disabled(!enabled)
         case .showLibrary:
@@ -167,9 +173,11 @@ struct OrigamiCommands: Commands {
             item(.pointScale); item(.doubleScale); item(.fit); item(.actualSize)
             Divider()
             item(.cpuLoad)
+            Divider()
+            item(.console); item(.consolePanel)
         }
         CommandGroup(after: .windowArrangement) {
-            item(.console); item(.diagnostics); item(.library)
+            item(.consoleWindow); item(.diagnostics); item(.library)
             Divider()
             item(.nextTab); item(.previousTab); item(.closeTab)
         }

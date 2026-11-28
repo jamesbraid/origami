@@ -6,6 +6,7 @@ use crate::flow::OrigamiInstallFlow;
 use origami_core::facade as f;
 
 mirror!(OrigamiTone, f::Tone, None, Success, Caution, Critical);
+mirror!(OrigamiSurface, f::Surface, Screen, Console);
 mirror!(
     OrigamiShownState,
     f::ShownState,
@@ -296,6 +297,7 @@ pub enum OrigamiToastKind {
     ScreenshotSaved,
     DiscEjected,
     PictureSize { name: String },
+    ScreenReady,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -312,6 +314,7 @@ pub fn origami_toast(kind: OrigamiToastKind, platform: OrigamiPlatform) -> Origa
         OrigamiToastKind::ScreenshotSaved => f::ToastKind::ScreenshotSaved,
         OrigamiToastKind::DiscEjected => f::ToastKind::DiscEjected,
         OrigamiToastKind::PictureSize { name } => f::ToastKind::PictureSize { name },
+        OrigamiToastKind::ScreenReady => f::ToastKind::ScreenReady,
     };
     let t = f::toast(&kind, platform.into());
     OrigamiToast {
@@ -576,8 +579,60 @@ impl OrigamiCore {
     }
 }
 
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OrigamiTab {
+    pub surface: OrigamiSurface,
+    pub has_screen: bool,
+    pub screen_ready: bool,
+    pub toggle: String,
+    pub tooltip: String,
+}
+
+#[uniffi::export]
+pub fn origami_console_panel_title(shown: bool, platform: OrigamiPlatform) -> String {
+    f::console_panel_title(shown, platform.into()).into()
+}
+
 #[uniffi::export]
 impl OrigamiMachine {
+    pub fn tab(&self, platform: OrigamiPlatform) -> OrigamiTab {
+        let t = self.0.tab(platform.into());
+        OrigamiTab {
+            surface: t.surface.into(),
+            has_screen: t.has_screen,
+            screen_ready: t.screen_ready,
+            toggle: t.toggle.into(),
+            tooltip: t.tooltip,
+        }
+    }
+
+    pub fn show_surface(&self, surface: OrigamiSurface) {
+        self.0.show_surface(surface.into());
+    }
+
+    pub fn set_console_use(
+        &self,
+        focused: bool,
+        selected: bool,
+        scrolled_back: bool,
+        waiting: bool,
+    ) {
+        self.0.set_console_use(f::ConsoleUse {
+            focused,
+            selected,
+            scrolled_back,
+            waiting,
+        });
+    }
+
+    pub fn console_keyed(&self) {
+        self.0.console_keyed();
+    }
+
+    pub fn screen_ready_shown(&self) {
+        self.0.screen_ready_shown();
+    }
+
     /// What the machine shows as its state; `installing` is whether its install guide runs.
     pub fn shown_state(&self, installing: bool) -> OrigamiShownState {
         self.0.view().shown(installing).into()

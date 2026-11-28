@@ -1135,6 +1135,7 @@ mirror!(
     ChooseFolder,
     ChooseTheFolderThatHoldsYourMachines,
     Console,
+    ConsoleInNewWindow,
     ConsoleSerialLine,
     Copy,
     CopyReport,
@@ -1189,7 +1190,6 @@ mirror!(
     NewMachineFromThisDisk,
     NoDownloadedDisks,
     Nodes,
-    OpenConsole,
     OpenInNewTab,
     OpenTheMainMenu,
     PackagesToInstallOnePerLine,
@@ -1217,10 +1217,14 @@ mirror!(
     SetTheAddressInNetwork,
     Settings,
     ShareAFolder,
+    ShowConsole,
     ShowDetails,
     ShowMachine,
     ShowOrHideTheEmulated,
     ShowOrHideTheLibrary,
+    ShowScreen,
+    ShowingTheConsole,
+    ShowingTheScreen,
     SourceAFileOrAn,
     Start,
     StartAgain,
@@ -1231,8 +1235,9 @@ mirror!(
     StopSharing,
     Storage,
     Thanks,
-    TheConsoleWindowAndA,
+    TheConsoleUsesThisLine,
     TheMachineStopped,
+    ThisMachineHasNoScreen,
     ThisMachineIsRunningHardware,
     TypeIt,
     TypeLabel,
@@ -1861,6 +1866,19 @@ impl OrigamiCore {
     }
 }
 
+#[cfg(feature = "fake")]
+impl OrigamiCore {
+    fn fake_session(&self, key: &str) -> Res<Arc<origami_engine::fake::FakeSession>> {
+        let machine = self.core.open_machine(key)?;
+        Ok(self
+            .fake
+            .session_in(std::path::Path::new(machine.key()))
+            .ok_or_else(|| {
+                f::CoreError::new(f::ErrorKind::NotRunning, "the machine was never started")
+            })?)
+    }
+}
+
 /// Only in builds with the fake engine: drive a started machine.
 #[cfg(feature = "fake")]
 #[uniffi::export]
@@ -1872,13 +1890,7 @@ impl OrigamiCore {
 
     /// Give the started machine `key` a new picture.
     pub fn fake_advance_frame(&self, key: String) -> Res<()> {
-        let machine = self.core.open_machine(&key)?;
-        let session = self
-            .fake
-            .session_in(std::path::Path::new(machine.key()))
-            .ok_or_else(|| {
-                f::CoreError::new(f::ErrorKind::NotRunning, "the machine was never started")
-            })?;
+        let session = self.fake_session(&key)?;
         session.advance_frame();
         Ok(())
     }
@@ -1886,26 +1898,14 @@ impl OrigamiCore {
     /// The input events that reached the engine for the started machine
     /// `key`, in order, as `{:?}` text such as `Key { key: A, down: true }`.
     pub fn fake_input(&self, key: String) -> Res<Vec<String>> {
-        let machine = self.core.open_machine(&key)?;
-        let session = self
-            .fake
-            .session_in(std::path::Path::new(machine.key()))
-            .ok_or_else(|| {
-                f::CoreError::new(f::ErrorKind::NotRunning, "the machine was never started")
-            })?;
+        let session = self.fake_session(&key)?;
         Ok(session.input().iter().map(|e| format!("{e:?}")).collect())
     }
 
     /// The CD changes that reached the engine for the started machine `key`,
     /// in order, as `drive image` with `eject` for no image.
     pub fn fake_media(&self, key: String) -> Res<Vec<String>> {
-        let machine = self.core.open_machine(&key)?;
-        let session = self
-            .fake
-            .session_in(std::path::Path::new(machine.key()))
-            .ok_or_else(|| {
-                f::CoreError::new(f::ErrorKind::NotRunning, "the machine was never started")
-            })?;
+        let session = self.fake_session(&key)?;
         Ok(session
             .media_changes()
             .into_iter()
@@ -1916,16 +1916,19 @@ impl OrigamiCore {
             .collect())
     }
 
+    pub fn fake_lit(&self, key: String, lit: bool) -> Res<()> {
+        self.fake_session(&key)?.set_lit(lit);
+        Ok(())
+    }
+
+    pub fn fake_reset(&self, key: String) -> Res<()> {
+        self.fake_session(&key)?.reset_guest();
+        Ok(())
+    }
+
     /// Make the guest print `text` on its console.
     pub fn fake_say(&self, key: String, text: String) -> Res<()> {
-        let machine = self.core.open_machine(&key)?;
-        let session = self
-            .fake
-            .session_in(std::path::Path::new(machine.key()))
-            .ok_or_else(|| {
-                f::CoreError::new(f::ErrorKind::NotRunning, "the machine was never started")
-            })?;
-        session.say(&text);
+        self.fake_session(&key)?.say(&text);
         Ok(())
     }
 }

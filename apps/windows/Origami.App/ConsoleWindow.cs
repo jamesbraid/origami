@@ -18,7 +18,6 @@ namespace Origami.App;
 /// The machine's console as the core's terminal grid: colours, a cursor, selection, copy, paste and scrollback. A timer asks the
 /// terminal what changed and redraws only those rows. Type with the window focused; Ctrl+C copies a selection (else it is sent),
 /// Ctrl+Shift+C and Ctrl+V / Ctrl+Shift+V copy and paste, Shift+PageUp/PageDown and the wheel scroll back.
-/// Shown in its own window, or in the main window's pane for a machine with no display.
 /// </summary>
 public sealed class ConsoleView : Grid
 {
@@ -39,7 +38,8 @@ public sealed class ConsoleView : Grid
     readonly List<Canvas> _rows = new();
     double _cw, _ch;
     ulong _seq;
-    bool _dragging;
+    bool _dragging, _focused, _disposed;
+    (bool, bool, bool) _lastUse;
 
     public string TextForTest => string.Join("\n", Enumerable.Range(0, _term.Size.Rows).Select(r => string.Concat(_term.Row(r).Where(c => !c.Continuation).Select(c => c.Text.Length == 0 ? " " : c.Text)).TrimEnd()));
     public string SelectedText => _sel.Text(r => _term.Row(r), _term.Size.Cols);
@@ -50,11 +50,15 @@ public sealed class ConsoleView : Grid
 
     static Color Hex(uint rgb) => Color.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
 
-    public ConsoleView(ICoreClient core, string key)
+    public (bool Focused, bool Selected, bool ScrolledBack) Use => (_focused, _sel.Active, _term.ScrollOffset > 0);
+    public event Action? UseChanged;
+    /// <summary>The person clicked in the console or typed in it.</summary>
+    public event Action? Engaged;
+
+    public ConsoleView(ICoreClient core, string key, ITerminal term)
     {
-        _core = core; _key = key;
+        _core = core; _key = key; _term = term;
         Measure();
-        _term = core.OpenTerminal(key, 24, 80);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(_host, "console.terminal");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_host, "Console");
 
@@ -78,15 +82,37 @@ public sealed class ConsoleView : Grid
         _host.PointerMoved += OnMove;
         _host.PointerReleased += (_, _) => _dragging = false;
         _host.PointerWheelChanged += (_, e) => { Scroll(e.GetCurrentPoint(_host).Properties.MouseWheelDelta > 0 ? 3 : -3); e.Handled = true; };
-        _host.GotFocus += (_, _) => _cursor.Opacity = 1; _host.LostFocus += (_, _) => _cursor.Opacity = 0.4;
+        _host.GotFocus += (_, _) => { _cursor.Opacity = 1; _focused = true; ReportUse(); };
+        _host.LostFocus += (_, _) => { _cursor.Opacity = 0.4; _focused = false; ReportUse(); };
         _timer = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread().CreateTimer();
         _timer.Interval = TimeSpan.FromMilliseconds(33);
         _timer.Tick += (_, _) => Tick();
-        _timer.Start();
+        // A view out of the tree draws nothing and holds no focus; back in, it redraws what the shared terminal did meanwhile.
+        Loaded += (_, _) => { _seq = 0; Tick(); _timer.Start(); };
+        Unloaded += (_, _) => { _timer.Stop(); _focused = false; ReportUse(); };
     }
 
-    public void Dispose() { _timer.Stop(); _term.Dispose(); }
+    public void Dispose() { _disposed = true; _timer.Stop(); }
     public void FocusTerminal() => _host.Focus(FocusState.Programmatic);
+
+    public void FocusWhenReady()
+    {
+        if (IsLoaded) { FocusTerminal(); return; }
+        void Once(object s, RoutedEventArgs e) { Loaded -= Once; FocusTerminal(); }
+        Loaded += Once;
+    }
+
+    void ReportUse()
+    {
+        if (_disposed) return;
+        try
+        {
+            if (Use == _lastUse) return;
+            _lastUse = Use;
+            UseChanged?.Invoke();
+        }
+        catch (Exception e) { App.Log("console use: " + e.Message); }
+    }
 
     void Measure()
     {
@@ -100,7 +126,7 @@ public sealed class ConsoleView : Grid
     void Fit(double w, double h)
     {
         int cols = Math.Max(10, (int)(w / _cw)), rows = Math.Max(2, (int)(h / _ch));
-        if ((rows, cols) != _term.Size) _term.Resize(rows, cols);
+        if ((rows, cols) != _term.Size) _term.Resize(rows, cols); // views of one terminal resize it only when their own size changes
         foreach (var r in _rows) _canvas.Children.Remove(r);
         _rows.Clear();
         for (int i = 0; i < rows; i++) { var c = new Canvas { Width = cols * _cw, Height = _ch }; Canvas.SetTop(c, i * _ch); _canvas.Children.Add(c); _rows.Add(c); }
@@ -114,17 +140,19 @@ public sealed class ConsoleView : Grid
         try
         {
             var d = _term.ChangedSince(_seq);
+            var drawable = Math.Min(_rows.Count, _term.Size.Rows); // another view may have made the terminal smaller
             if (d.Sequence != _seq || d.Full)
             {
                 _seq = d.Sequence;
-                if (d.Full) for (int r = 0; r < _rows.Count; r++) DrawRow(r);
-                else foreach (var r in d.Rows) if (r < _rows.Count) DrawRow(r);
+                if (d.Full) for (int r = 0; r < drawable; r++) DrawRow(r);
+                else foreach (var r in d.Rows) if (r < drawable) DrawRow(r);
             }
             var (cr, cc, vis) = _term.Cursor;
             _cursor.Visibility = vis && _term.ScrollOffset == 0 ? Visibility.Visible : Visibility.Collapsed;
             Canvas.SetLeft(_cursor, cc * _cw); Canvas.SetTop(_cursor, cr * _ch);
             var off = _term.ScrollOffset;
             _scrollNote.Text = off > 0 ? $"Scrolled back {off} lines; End or typing returns" : "";
+            ReportUse();
         }
         catch (Exception e) { App.Log("console redraw: " + e.Message); }
     }
@@ -192,6 +220,7 @@ public sealed class ConsoleView : Grid
     void OnPress(object s, PointerRoutedEventArgs e)
     {
         _host.Focus(FocusState.Pointer);
+        Engaged?.Invoke();
         var (r, c) = CellAt(e.GetCurrentPoint(_host).Position);
         _sel.Begin(r, c); _dragging = true; DrawSelection();
     }
@@ -210,6 +239,7 @@ public sealed class ConsoleView : Grid
         bool ctrl = Down(VirtualKey.Control), shift = Down(VirtualKey.Shift), alt = Down(VirtualKey.Menu);
         if (ctrl && e.Key == VirtualKey.C && (shift || _sel.Active)) { Copy(); e.Handled = true; return; }
         if (ctrl && e.Key == VirtualKey.V) { _ = PasteAsync(); e.Handled = true; return; }
+        if (ctrl && shift) return; // the window's own shortcuts, such as Show screen, are not for the guest
         if (shift && e.Key is VirtualKey.PageUp or VirtualKey.PageDown) { Scroll((e.Key == VirtualKey.PageUp ? 1 : -1) * Math.Max(1, _term.Size.Rows - 1)); e.Handled = true; return; }
         if (e.Key == VirtualKey.End && _term.ScrollOffset > 0) { Scroll(-_term.ScrollOffset); e.Handled = true; return; }
         _sel.Clear(); DrawSelection();
@@ -234,7 +264,7 @@ public sealed class ConsoleView : Grid
 
     void Send(TermKey k, bool shift, bool ctrl, bool alt)
     {
-        try { if (_term.ScrollOffset > 0) _term.Scroll(-_term.ScrollOffset); _term.SendKey(k, shift, ctrl, alt); }
+        try { Engaged?.Invoke(); _core.ConsoleKeyed(_key); if (_term.ScrollOffset > 0) _term.Scroll(-_term.ScrollOffset); _term.SendKey(k, shift, ctrl, alt); }
         catch (Exception e) { _scrollNote.Text = "Cannot send: " + e.Message; }
     }
 
@@ -254,7 +284,7 @@ public sealed class ConsoleView : Grid
     {
         var view = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
         if (!view.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text)) return;
-        try { _term.Paste(await view.GetTextAsync()); }
+        try { _core.ConsoleKeyed(_key); _term.Paste(await view.GetTextAsync()); }
         catch (Exception e) { _scrollNote.Text = "Cannot paste: " + e.Message; }
     }
 
@@ -270,19 +300,43 @@ public sealed class ConsoleView : Grid
     public int ScrollbackCount => _term.ScrollbackCount;
 }
 
-/// <summary>A console in a window of its own.</summary>
 public sealed class ConsoleWindow : Window
 {
     public ConsoleView View { get; }
 
-    public ConsoleWindow(ICoreClient core, string key)
+    public ConsoleWindow(ICoreClient core, string key, ITerminal term)
     {
         Title = Ui.T(OrigamiUiString.Console);
         AppIcon.Apply(this);
-        View = new ConsoleView(core, key);
+        View = new ConsoleView(core, key, term);
         Content = View;
         AppWindow.Resize(new Windows.Graphics.SizeInt32(960, 640));
         Closed += (_, _) => View.Dispose();
         Activated += (_, _) => View.FocusTerminal();
+    }
+}
+
+public sealed class RowSizer : Grid
+{
+    public Action<double>? Dragged { get; set; }
+    public Action? Released { get; set; }
+    double _from;
+    bool _sizing;
+
+    public RowSizer()
+    {
+        Height = 6; // a transparent bar still takes the pointer
+        Background = new SolidColorBrush(Colors.Transparent);
+        ProtectedCursor = Microsoft.UI.Input.InputSystemCursor.Create(Microsoft.UI.Input.InputSystemCursorShape.SizeNorthSouth);
+        PointerPressed += (_, e) => { if (CapturePointer(e.Pointer)) { _sizing = true; _from = e.GetCurrentPoint(null).Position.Y; } };
+        PointerMoved += (_, e) =>
+        {
+            if (!_sizing) return;
+            var y = e.GetCurrentPoint(null).Position.Y;
+            Dragged?.Invoke(y - _from);
+            _from = y;
+        };
+        PointerReleased += (_, e) => { _sizing = false; ReleasePointerCapture(e.Pointer); Released?.Invoke(); };
+        PointerCaptureLost += (_, _) => _sizing = false;
     }
 }

@@ -277,7 +277,7 @@ pub fn machine_card(
             "No picture yet".into(),
             "The machine is running, but nothing has appeared on its screen.",
             vec![
-                act(OpenConsole, UiString::OpenConsole.text()),
+                act(OpenConsole, super::surface::show_console(platform)),
                 act(PowerOff, UiString::PowerOff.text()),
             ],
         ),

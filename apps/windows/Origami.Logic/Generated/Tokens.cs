@@ -3,11 +3,6 @@ namespace Origami.Logic;
 
 public static class Tokens
 {
-    public static class Chassis
-    {
-        public const double TabSelectedFill = 0.22;
-        public const double TabSelectedStroke = 0.5;
-    }
     public static class Colour
     {
         public static readonly uint[] GraniteNeutral = { 0x282a30, 0x1f2126 };

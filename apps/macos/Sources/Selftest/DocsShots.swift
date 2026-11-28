@@ -286,6 +286,8 @@ private func runDocsShots(out: String) {
     try? host.core.fakeAdvanceFrame(key: model.record.key)
     #endif
     guard waitFor(120, { model.state == .running }) else { fail("the machine did not reach Running (\(model.state.word))") }
+    // The pictures are of the screen, which a machine whose PROM prints on the console reaches only after a while.
+    if waitFor(60, { model.emulatorUp && model.tab != nil }) { model.showSurface(.screen) }
     #if !FAKE
     // IRIX boots from the disk: wait until the guest's picture has stopped changing for a minute.
     let bootedAt = Date()

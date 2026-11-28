@@ -72,6 +72,7 @@ func runDisplaySelfTest(library: String, out: String) {
         var started = false
         m.start { _ in started = true }
         guard waitFor(60, { started }), waitFor(60, { m.state == .running }) else { fail("\(m.name) did not start (\(m.state.word))") }
+        showScreenOnceUp(m)
         try? host.core.fakeAdvanceFrame(key: m.record.key)
         guard waitFor(30, { m.picture?.width == guest.w && m.view?.lastDraw() != nil }) else { fail("\(m.name) has no picture") }
         // A tab's first picture sizes the window once; let that happen here, not when a row first shows the tab.

@@ -146,6 +146,8 @@ public sealed class UniffiCoreClient : ICoreClient
     public string[] FakeTrashed() => _core.FakeTrashed();
     public void FakeAdvanceFrame(string key) => _core.FakeAdvanceFrame(key);
     public void FakeSay(string key, string text) => _core.FakeSay(key, text);
+    public void FakeLit(string key, bool lit) => _core.FakeLit(key, lit);
+    public void FakeReset(string key) => _core.FakeReset(key);
     /// <summary>What reached the fake engine, in order, as the core's Debug text.</summary>
     public string[] FakeInput(string key) => _core.FakeInput(key);
     /// <summary>The CD changes that reached the fake engine, in order, as "drive image" or "drive eject".</summary>
@@ -515,6 +517,37 @@ public sealed class UniffiCoreClient : ICoreClient
 
     public StatusBarInfo? StatusBar(string key, bool follows, bool captured) =>
         _snap.Bars.TryGetValue(key, out var b) ? new StatusBarInfo(b.Picture, follows ? b.Follow : captured ? b.Capture : null) : null;
+
+    static TabInfo TabOf(OrigamiTab t) => new(Enum.Parse<TabSurface>(t.Surface.ToString()), t.HasScreen, t.ScreenReady, t.Toggle, t.Tooltip);
+
+    /// <summary>Asked of the core each time: it orders tab reads itself and answers from memory, so the window never lags its State event.</summary>
+    public TabInfo? Tab(string key)
+    {
+        try { return TabOf(M(key).Tab(OrigamiPlatform.Windows)); }
+        catch (CoreException) { return null; }
+    }
+
+    public void ShowSurface(string key, TabSurface surface)
+    {
+        var m = M(key);
+        m.Tab(OrigamiPlatform.Windows); // a choice made before the tab has seen this run would be lost to its reset
+        m.ShowSurface(surface == TabSurface.Console ? OrigamiSurface.Console : OrigamiSurface.Screen);
+    }
+
+    public void SetConsoleUse(string key, bool focused, bool selected, bool scrolledBack, bool waiting)
+    {
+        try { M(key).SetConsoleUse(focused, selected, scrolledBack, waiting); } catch (CoreException) { /* a machine that went away has no console */ }
+    }
+
+    public void ConsoleKeyed(string key)
+    {
+        try { M(key).ConsoleKeyed(); } catch (CoreException) { }
+    }
+
+    public void ScreenReadyShown(string key)
+    {
+        try { M(key).ScreenReadyShown(); } catch (CoreException) { }
+    }
 
     /// <summary>Asks the loop to list the library again now.</summary>
     public void Relist() { _relist = 1; Poke(); }

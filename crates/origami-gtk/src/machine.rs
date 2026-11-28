@@ -1,7 +1,6 @@
-//! One machine as the user sees it: a tab that is a hero card while the
-//! machine is stopped, a start screen while it comes up, and its screen once
-//! it runs. The tab's state and the words for it come from the engine's
-//! facts, never from what the UI last asked for.
+//! One machine as the user sees it: a hero card while stopped, a start screen
+//! while it comes up, then its screen, console or both. State comes from the
+//! engine's facts, never from what the UI last asked for.
 
 use crate::app::App;
 use crate::crisp::{Crisp, Place};
@@ -13,6 +12,7 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 use origami_core::facade::{state_label, CoreError, ShownState, StateLabel, UiString};
 use origami_core::facade::{HookId, Machine, MachineState, Operation, OperationState};
+use origami_core::facade::{Platform, Surface, TabView};
 use origami_engine::ImportedUpdate;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -99,9 +99,14 @@ pub struct MachineUi {
     pub hook: Cell<Option<HookId>>,
     /// Called when the console has news; the Console window sets it.
     pub console_notify: RefCell<Option<Box<dyn Fn()>>>,
-    /// A headless machine's console page, and its own update hook.
-    pub console_tab: RefCell<Option<crate::console::Open>>,
-    pub console_tab_notify: RefCell<Option<Box<dyn Fn()>>>,
+    pub term: Rc<crate::console::View>,
+    pub console_tab: crate::console::Open,
+    pub tab: RefCell<TabView>,
+    shown_surface: Cell<Option<Surface>>,
+    pub panel: Cell<bool>,
+    panel_height: Cell<i32>,
+    placed: Cell<bool>,
+    save_pending: Cell<bool>,
     /// Why the last start or stop failed, as the machine page's card says it.
     pub error: RefCell<Option<CoreError>>,
     /// The disc in each CD drive while a swap made on the running machine holds; none is an empty drive.
@@ -119,6 +124,9 @@ pub struct MachineUi {
     stages: [(gtk::Image, gtk::Label); 2],
     cube: RefCell<Option<crate::cube::Cube>>,
     pub screen: gtk::Overlay,
+    pub stage: gtk::Paned,
+    console_slot: gtk::Box,
+    panel_slot: gtk::Box,
     pub picture: gtk::Picture,
     offload: gtk::GraphicsOffload,
     /// A run's picture has appeared and the window has not been sized for it yet.
@@ -292,9 +300,30 @@ impl MachineUi {
         let with_panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
         with_panel.append(&letterbox);
         with_panel.append(&cpu.root);
-        root.add_named(&with_panel, Some("screen"));
+        let term = crate::console::View::new(app.cfg.automation.is_some());
+        let console_tab = crate::console::tab(&term, &machine, &entry.name);
+        console_tab.area.set_content_height(80);
+        let panel_slot = gtk::Box::builder().visible(false).build();
+        let console_slot = gtk::Box::builder().hexpand(true).vexpand(true).build();
+        let stage = gtk::Paned::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .start_child(&with_panel)
+            .end_child(&panel_slot)
+            .resize_end_child(false)
+            .shrink_end_child(false)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        root.add_named(&stage, Some("screen"));
+        console_slot.append(&console_tab.area);
+        root.add_named(&console_slot, Some("console"));
+        root.set_transition_duration(150);
 
-        let pointer = app.prefs.borrow().pointer_for(&entry.dir);
+        let (pointer, panel) = {
+            let prefs = app.prefs.borrow();
+            (prefs.pointer_for(&entry.dir), prefs.panel_for(&entry.dir))
+        };
+        let tab = machine.tab(Platform::Linux);
         let m = Rc::new(MachineUi {
             dir: entry.dir.clone(),
             name: entry.name.clone(),
@@ -309,8 +338,14 @@ impl MachineUi {
             wake_pending: Arc::new(AtomicBool::new(false)),
             hook: Cell::new(None),
             console_notify: RefCell::new(None),
-            console_tab: RefCell::new(None),
-            console_tab_notify: RefCell::new(None),
+            term,
+            console_tab,
+            tab: RefCell::new(tab),
+            shown_surface: Cell::new(None),
+            panel: Cell::new(panel.shown),
+            panel_height: Cell::new(panel.height),
+            placed: Cell::new(false),
+            save_pending: Cell::new(false),
             error: RefCell::new(None),
             media: RefCell::new(std::collections::HashMap::new()),
             root,
@@ -321,6 +356,9 @@ impl MachineUi {
             stages: [(emulator_icon, emulator_word), (screen_icon, screen_word)],
             cube: RefCell::new(None),
             screen,
+            stage,
+            console_slot,
+            panel_slot,
             picture,
             offload,
             first_fit: Cell::new(false),
@@ -577,8 +615,12 @@ impl MachineUi {
                     State::Crashed
                 }
             }
-            // A machine with no display has no picture to wait for.
-            MachineState::Running if !v.has_display => State::Running,
+            // A machine with no display, or showing its console, has no picture to wait for.
+            MachineState::Running
+                if !v.has_display || self.tab.borrow().surface == Surface::Console =>
+            {
+                State::Running
+            }
             MachineState::Running => {
                 let active = v.heads.first().is_some_and(|h| h.active);
                 if active && self.size.get() != (0, 0) {
@@ -592,6 +634,117 @@ impl MachineUi {
                     }
                 }
             }
+        }
+    }
+
+    /// A change of surface is announced to screen readers; one the core made
+    /// to the screen takes the keyboard (a person's own choice does it in `choose`).
+    fn follow_surface(&self, now: Surface) {
+        self.root.announce(
+            match now {
+                Surface::Screen => UiString::ShowingTheScreen.text(),
+                Surface::Console => UiString::ShowingTheConsole.text(),
+            },
+            gtk::AccessibleAnnouncementPriority::Medium,
+        );
+        if now == Surface::Screen {
+            self.screen.grab_focus();
+        }
+    }
+
+    pub fn panel_on(&self) -> bool {
+        self.panel.get() && self.tab.borrow().has_screen
+    }
+
+    pub fn screen_alone(&self) -> bool {
+        self.tab.borrow().surface == Surface::Screen && !self.panel_on()
+    }
+
+    pub fn console_alone(&self) -> bool {
+        self.tab.borrow().surface == Surface::Console && !self.panel_on()
+    }
+
+    /// A tab coming up gives the keyboard to what it shows; focus is not use until engaged.
+    pub fn take_keyboard(&self) {
+        if self.tab.borrow().surface == Surface::Console {
+            self.console_tab.focus();
+        } else {
+            self.screen.grab_focus();
+        }
+    }
+
+    pub fn choose(&self, surface: Surface) {
+        self.machine.show_surface(surface);
+        self.apply_state();
+        self.focus_shown();
+    }
+
+    pub fn focus_shown(&self) {
+        if self.tab.borrow().surface == Surface::Console || self.panel_slot.is_visible() {
+            self.console_tab.focus();
+            self.term.engage(&self.machine);
+        } else {
+            self.screen.grab_focus();
+        }
+    }
+
+    fn arrange(&self, panel: bool) {
+        if panel != self.panel_slot.is_visible() {
+            let (from, to) = if panel {
+                (&self.console_slot, &self.panel_slot)
+            } else {
+                (&self.panel_slot, &self.console_slot)
+            };
+            from.remove(&self.console_tab.area);
+            to.append(&self.console_tab.area);
+            self.panel_slot.set_visible(panel);
+            self.placed.set(false);
+        }
+        self.place_divider();
+    }
+
+    pub fn place_divider(&self) {
+        let h = self.stage.height();
+        if self.panel_slot.is_visible() && !self.placed.get() && h > 0 {
+            let want = match self.panel_height.get() {
+                0 => h / 3,
+                n => n,
+            };
+            self.stage
+                .set_position(h - want.clamp(80, (h - 80).max(80)));
+            self.placed.set(true);
+        }
+    }
+
+    pub fn set_panel(&self, app: &App, on: bool) {
+        self.panel.set(on);
+        self.save_panel(app);
+        self.apply_state();
+        self.focus_shown();
+    }
+
+    fn save_panel(&self, app: &App) {
+        app.prefs.borrow_mut().set_panel_for(
+            &self.dir,
+            crate::prefs::Panel {
+                shown: self.panel.get(),
+                height: self.panel_height.get(),
+            },
+        );
+    }
+
+    pub fn panel_moved(self: &Rc<Self>, app: &Rc<App>) {
+        let height = self.stage.height() - self.stage.position();
+        if !self.placed.get() || height <= 0 || height == self.panel_height.get() {
+            return;
+        }
+        self.panel_height.set(height);
+        if !self.save_pending.replace(true) {
+            let (app, m) = (app.clone(), self.clone());
+            glib::timeout_add_local_once(Duration::from_millis(500), move || {
+                m.save_pending.set(false);
+                m.save_panel(&app);
+            });
         }
     }
 
@@ -656,33 +809,51 @@ impl MachineUi {
 
     /// Show the page for the current state and the words that belong on it.
     pub fn apply_state(&self) {
+        let tab = self.machine.tab(Platform::Linux);
+        *self.tab.borrow_mut() = tab.clone();
         let state = self.compute_state();
         let before = self.state.replace(state);
-        // The first picture takes the keyboard, so typing works without a
-        // click first (and in a compositor with no pointer to click with).
+        let up = matches!(
+            self.machine.view().state,
+            MachineState::Running | MachineState::Paused
+        );
+        let panel = self.panel_on();
+        let prev = self.shown_surface.replace(up.then_some(tab.surface));
+        self.term.report(&self.machine);
         if state == State::Running && before != State::Running && self.root.is_mapped() {
-            match self.console_tab.borrow().as_ref() {
-                Some(c) => c.focus(),
-                None => {
-                    self.screen.grab_focus();
-                }
-            }
+            self.take_keyboard();
         }
         self.read_operation();
-        self.show_cube(state == State::Starting);
         let page = match state {
             State::Stopped | State::Crashed | State::LeftRunning | State::Stopping => "hero",
+            _ if up && panel => "screen",
+            _ if up && tab.surface == Surface::Console => "console",
             State::Starting => "starting",
-            State::Running | State::NoPicture | State::Paused
-                if !self.machine.view().has_display =>
-            {
-                "console"
-            }
-            State::Running | State::NoPicture | State::Paused => "screen",
+            _ => "screen",
         };
+        self.show_cube(page == "starting");
+        self.arrange(panel);
         // Stopping keeps the last picture's place; the hero says Saving.
-        if self.root.visible_child_name().as_deref() != Some(page) {
-            self.root.set_visible_child_name(page);
+        let shown = self.root.visible_child_name();
+        if shown.as_deref() != Some(page) {
+            // A short cross-fade between screen and console, a cut when animations are off.
+            let animate = gtk::Settings::default().is_some_and(|s| s.is_gtk_enable_animations());
+            let swap = animate
+                && matches!(
+                    (shown.as_deref(), page),
+                    (Some("screen"), "console") | (Some("console"), "screen")
+                );
+            self.root.set_visible_child_full(
+                page,
+                if swap {
+                    gtk::StackTransitionType::Crossfade
+                } else {
+                    gtk::StackTransitionType::None
+                },
+            );
+        }
+        if prev.is_some_and(|p| p != tab.surface) && up && self.root.is_mapped() {
+            self.follow_surface(tab.surface);
         }
         let note = self.machine.view().note().unwrap_or_default().to_string();
         match state {

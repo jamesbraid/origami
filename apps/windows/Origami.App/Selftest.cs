@@ -141,6 +141,14 @@ public static class Selftest
     [System.Runtime.InteropServices.DllImport("shell32", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     static extern uint ExtractIconEx(string file, int index, IntPtr[]? large, IntPtr[]? small, uint n);
 
+    /// <summary>Waits for a machine to run, then puts its tab on the screen: a fake machine's PROM prints on the console, so it starts there.</summary>
+    internal static async Task<bool> RunningOnScreen(UniffiCoreClient core, string key, int ms)
+    {
+        var up = await Until(() => core.Status(key).State == MachineState.Running, ms);
+        if (up) core.ShowSurface(key, TabSurface.Screen);
+        return up;
+    }
+
     static CancellationTokenSource StartGuest(UniffiCoreClient core, string key, out Task task)
     {
         var cts = new CancellationTokenSource();
@@ -173,7 +181,10 @@ public static class Selftest
         var more = w.SecondaryCommandNamesForTest;
         Check("command bar: Start, Power off, Console, Capture mouse and Settings are on the bar; the rest is under More",
             primary.SequenceEqual(new[] { "StartButton", "PowerHost", "ConsoleButton", "PointerButton", "SettingsButton" })
-            && more.SequenceEqual(new[] { "CpuButton", "DiagnosticsButton", "ScreenshotButton", "InstallButton", "ShortcutsButton", "PreferencesButton", "AboutButton" }), string.Join(",", primary) + " | " + string.Join(",", more));
+            && more.SequenceEqual(new[] { "CpuButton", "ConsolePanelButton", "ConsoleWindowButton", "DiagnosticsButton", "ScreenshotButton", "InstallButton", "ShortcutsButton", "PreferencesButton", "AboutButton" }), string.Join(",", primary) + " | " + string.Join(",", more));
+        Check("command bar: the console toggle, panel and window items carry the core's words",
+            w.Commands.First(c => c.Id == "view.console").Title == "Show console" && w.ConsolePanelLabelForTest == "Show console panel" && w.Commands.First(c => c.Id == "window.console").Title == "Console in new window",
+            $"{w.ConsoleToggleLabelForTest} | {w.ConsolePanelLabelForTest}");
         Check("command bar: CPU load and Cancel start carry the core's words", w.Commands.First(c => c.Id == "view.cpu-load").Title == "CPU load" && w.Commands.First(c => c.Id == "machine.cancel-start").Title == "Cancel start");
         Check("command bar: Cancel start is on only while the machine starts", core.CommandEnabled("machine.cancel-start", MachineState.Starting) && !core.CommandEnabled("machine.cancel-start", MachineState.Running) && !core.CommandEnabled("machine.cancel-start", MachineState.Stopped));
         Check("command bar: Capture mouse and Keyboard shortcuts carry the core's words",
@@ -684,7 +695,10 @@ public static class Selftest
         var other = rows.First(k => k != first);
         w.OpenInNewTab(other);
         Check("tabs: Open in New Tab adds a tab beside the first machine's and shows the strip", await Until(() => w.TabCount == 2 && w.ActiveTabKey == other && w.TabBarVisible, 2500), $"tabs {w.TabCount}, active {w.ActiveTabKey}");
+        Check("tabs: exactly one tab has the selected look, it is the active one, and no tab sets a fill of its own",
+            await Until(() => w.SelectedTabCount == 1 && w.SelectedTabKey == other, 2000) && !w.TabSetsOwnFill, $"selected {w.SelectedTabCount} ({w.SelectedTabKey}), own fill {w.TabSetsOwnFill}");
         w.SelectForTabs(first); await Until(() => w.ActiveTabKey == first, 2000);
+        Check("tabs: selecting the other machine moves the one selected look to its tab", await Until(() => w.SelectedTabCount == 1 && w.SelectedTabKey == first, 2000), $"selected {w.SelectedTabCount} ({w.SelectedTabKey})");
         w.OpenInNewTab(first);
         Check("tabs: opening an open machine does not add another tab", w.TabCount == 2, $"tabs {w.TabCount}");
         await Until(() => w.TabCenter(other) != null, 3000); // the tabs were rebuilt by the select above: wait for their layout
@@ -718,7 +732,7 @@ public static class Selftest
 
         // --- start ---
         w.Invoke("machine.start");
-        Check("start reaches Running", await Until(() => core.Status(key).State == MachineState.Running, 15_000), core.Status(key).Reason);
+        Check("start reaches Running", await RunningOnScreen(core, key, 15_000), core.Status(key).Reason);
         Check("pill says Running", await Until(() => w.PillTextForTest == "Running", 3000), w.PillTextForTest);
         string busy = "";
         try { await core.ApplyChangeAsync(key, new MachineChange.SetMemory(st0.MemoryAllowed[0])); } catch (Exception e) { busy = e.GetType().Name; }
@@ -845,6 +859,80 @@ public static class Selftest
             Check("terminal: Backspace goes through the core as ^H and moves the echoed cursor left", await Until(() => con.CursorCol == col0 - 1, 3000), $"column {col0} -> {con.CursorCol}");
         }
 
+        // --- the console in the tab: it replaces the screen, keeps its place across tab switches, and a console in use is never left ---
+        var offer = OrigamiFfiMethods.OrigamiToast(new uniffi.origami_ffi.OrigamiToastKind.ScreenReady(), uniffi.origami_ffi.OrigamiPlatform.Windows);
+        // The guest resets, so the tab starts over on the console; the core then holds it there or lets it go to the screen.
+        async Task<bool> ResetHeldBack()
+        {
+            w.SayForTest("");
+            core.FakeReset(key);
+            core.Open(key).Tab(uniffi.origami_ffi.OrigamiPlatform.Windows); // the core sees the new start before a key can be counted against it
+            return await Until(() => w.ToastTextForTest == offer.Text && w.ToastActionForTest == offer.Action, 8000) && core.Tab(key) is { Surface: TabSurface.Console };
+        }
+        w.SayForTest("");
+        Check("tab console: the machine has a screen, so the toggle is on", core.Tab(key) is { HasScreen: true } && w.CommandEnabledForTest("ConsoleButton"), $"{core.Tab(key)}");
+        var windowOpen = w.ConsolesOpen == 1;
+        w.Invoke("view.console");
+        Check("tab console: with a console window open the toggle brings it forward and the tab keeps the screen",
+            windowOpen && w.ConsoleTabForTest == null && core.Tab(key) is { Surface: TabSurface.Screen }, $"window open {windowOpen}, tab {core.Tab(key)?.Surface}");
+        w.CloseConsoles();
+        w.Activate();
+        w.Invoke("view.console-panel");
+        Check("panel: the console shows under the screen, in a row of its own, and the toggle is off while it does",
+            await Until(() => w.PanelShownForTest && w.ConsolePanelViewForTest != null && disp.Attached && w.PanelTopForTest is { } top && disp.ScreenRect() is var shot && shot.Y + shot.H <= top + 2, 4000)
+            && !w.CommandEnabledForTest("ConsoleButton") && w.ConsolePanelLabelForTest == "Hide console panel", $"panel {w.PanelShownForTest}, top {w.PanelTopForTest}, picture {disp.ScreenRect()}");
+        w.Invoke("view.console-panel");
+        Check("panel: hiding it leaves the screen and gives the toggle back",
+            await Until(() => !w.PanelShownForTest && w.ConsolePanelViewForTest == null && w.CommandEnabledForTest("ConsoleButton") && w.ConsolePanelLabelForTest == "Show console panel", 3000), $"panel {w.PanelShownForTest}");
+        // A console that comes up by itself takes the keyboard, but that is not use until the person engages it.
+        w.SetEngagedForTest(key, false);
+        core.SetConsoleUse(key, false, false, false, false);
+        w.AnnouncedForTest = "";
+        core.FakeReset(key);
+        Check("tab console: a console that came up by itself, keyboard and all, lets the core go to the screen",
+            await Until(() => w.AnnouncedForTest == "Showing the console", 8000) && await Until(() => core.Tab(key) is { Surface: TabSurface.Screen } && w.ConsoleTabForTest == null && w.AnnouncedForTest == "Showing the screen", 8000),
+            $"tab {core.Tab(key)?.Surface}, said '{w.AnnouncedForTest}'");
+        Check("tab console: the screen attaches again once the console lets go", await Until(() => disp.Attached, 8000), $"attached {disp.Attached}");
+        w.SetEngagedForTest(key, true);
+        w.AnnouncedForTest = "";
+        Check("tab console: an engaged console in use keeps the tab and the core offers the screen once", await ResetHeldBack(), $"toast '{w.ToastTextForTest}', tab {core.Tab(key)?.Surface}");
+        var tabView = w.ConsoleTabForTest;
+        Check("tab console: the console takes the screen's place, the picture's window goes, and the switch is announced",
+            tabView != null && !w.PictureWindowVisibleForTest && !w.DisplayViewForTest.Attached && w.AnnouncedForTest == "Showing the console",
+            $"view {tabView != null}, picture window {w.PictureWindowVisibleForTest}, said '{w.AnnouncedForTest}'");
+        if (tabView != null)
+        {
+            var term0 = w.TerminalForTest(key);
+            for (var n = 0; n < 120; n++) core.FakeSay(key, $"tab line {n}\r\n");
+            await Until(() => tabView.TextForTest.Contains("tab line 119"), 5000);
+            tabView.ScrollBack(5);
+            w.OpenInNewTab(rows.First(k => k != key));
+            Check("tab console: another tab takes the stage but the console's view and terminal stay", await Until(() => w.ActiveTabKey != key && w.ConsoleTabForTest == null, 3000)
+                && ReferenceEquals(w.ConsoleViewForTest(key), tabView) && term0 is not null && ReferenceEquals(term0, w.TerminalForTest(key)), $"active {w.ActiveTabKey}");
+            w.SelectForTabs(key);
+            Check("tab console: back on the tab it is the same view, still scrolled back", await Until(() => ReferenceEquals(w.ConsoleTabForTest, tabView), 3000) && tabView.ScrollOffset == 5, $"offset {tabView.ScrollOffset}");
+            await w.CloseTabAsync(rows.First(k => k != key), ask: false);
+            tabView.ScrollBack(-tabView.ScrollOffset);
+            // The view's own report of focus, once engaged, is what holds the tab, with no help from the test.
+            tabView.FocusTerminal();
+            Check("tab console: focus in the console is enough to hold the tab", await Until(() => tabView.Use.Focused, 3000) && await ResetHeldBack(), $"focused {tabView.Use.Focused}, tab {core.Tab(key)?.Surface}");
+            // A key alone, with the keyboard elsewhere, holds it until the key is five seconds old.
+            w.FocusLibrary();
+            await Until(() => !tabView.Use.Focused, 2000);
+            w.SayForTest("");
+            core.FakeReset(key);
+            // A tab read under 250 ms after a step reuses it: wait that out so the read sees the reset before the key.
+            await Task.Delay(300);
+            core.Open(key).Tab(uniffi.origami_ffi.OrigamiPlatform.Windows);
+            core.ConsoleKeyed(key);
+            Check("tab console: a recent key holds the tab too", await Until(() => w.ToastTextForTest == offer.Text, 8000) && core.Tab(key) is { Surface: TabSurface.Console }, $"toast '{w.ToastTextForTest}', tab {core.Tab(key)?.Surface}");
+            await Task.Delay(5500);
+            core.FakeReset(key);
+            Check("tab console: with nothing holding the console the core goes to the screen, and the switch is announced",
+                await Until(() => core.Tab(key) is { Surface: TabSurface.Screen } && w.ConsoleTabForTest == null && w.AnnouncedForTest == "Showing the screen", 8000), $"tab {core.Tab(key)?.Surface}, said '{w.AnnouncedForTest}'");
+        }
+        Check("tab console: the screen is back and attached", await Until(() => disp.Attached, 8000), $"attached {disp.Attached}");
+
         // --- picture size: the menu sizes the window once, then the picture fills it ---
         var dip = disp.DeviceScale; // device pixels per DIP
         foreach (var (id, target) in new[] { ("view.actual-size", 1.0), ("view.scale1x", dip), ("view.scale2x", 2 * dip) })
@@ -876,7 +964,7 @@ public static class Selftest
         Check("toolbar: every button has a tooltip", w.ToolbarWithoutTipForTest.Length == 0, string.Join(",", w.ToolbarWithoutTipForTest));
         string Frame() => $"{w.AppWindow.Position.X},{w.AppWindow.Position.Y} {w.AppWindow.Size.Width}x{w.AppWindow.Size.Height}";
         var frame0 = Frame();
-        foreach (var name in new[] { "CpuButton", "CpuButton", "PointerButton", "PointerButton", "ConsoleButton" })
+        foreach (var name in new[] { "CpuButton", "CpuButton", "PointerButton", "PointerButton", "ConsoleButton", "ConsoleButton" })
         {
             w.PressToolbarForTest(name);
             await Task.Delay(400);
@@ -1199,14 +1287,15 @@ public static class Selftest
         w.Invoke("machine.start");
         Check("headless: the machine starts", await Until(() => core.Status(blind).State == MachineState.Running, 15_000), core.Status(blind).Reason);
         Check("headless: the state says Running, not a word of its own", await Until(() => w.PillTextForTest == "Running", 3000), w.PillTextForTest);
-        Check("headless: the console is the machine's view, with no display attached", await Until(() => w.ConsolePaneForTest != null, 3000) && !w.DisplayViewForTest.Attached && !w.DisplayVisibleForTest);
-        if (w.ConsolePaneForTest is { } pane)
+        Check("headless: the console is the machine's view, with no display attached", await Until(() => w.ConsoleTabForTest != null, 3000) && !w.DisplayViewForTest.Attached && !w.DisplayVisibleForTest);
+        Check("headless: the toggle is off and says why, in the core's words", await Until(() => !w.CommandEnabledForTest("ConsoleButton") && w.ConsoleToggleTipForTest == "This machine has no screen.", 3000), $"{w.CommandEnabledForTest("ConsoleButton")} '{w.ConsoleToggleTipForTest}'");
+        if (w.ConsoleTabForTest is { } pane)
         {
             core.FakeSay(blind, "serial only\r\n");
             Check("headless: guest output reaches the pane", await Until(() => pane.TextForTest.Contains("serial only"), 3000), pane.TextForTest.Replace("\n", " | "));
         }
         w.Invoke("machine.stop", true);
-        Check("headless: stopping closes the pane", await Until(() => core.Status(blind).State == MachineState.Stopped && w.ConsolePaneForTest == null, 8000), core.Status(blind).Reason);
+        Check("headless: stopping closes the pane", await Until(() => core.Status(blind).State == MachineState.Stopped && w.ConsoleTabForTest == null && w.TerminalForTest(blind) == null, 8000), core.Status(blind).Reason);
 
         // --- the stopped machine's pane is tinted with its chassis colour, fading toward the bottom ---
         Check("tint: the summary pane is tinted, strongest at the top", await Until(() => w.TintForTest is not null && w.TintTopAlphaForTest == PaneTint.TopAlpha && w.TintBottomAlphaForTest == PaneTint.BottomAlpha, 3000),
@@ -1246,6 +1335,7 @@ public static class Selftest
         w.SelectForTest(big);
         await Until(() => w.SelectedKey == big, 2000);
         w.Invoke("machine.start");
+        await RunningOnScreen(core, big, 15_000);
         var bigGuest = StartGuest(core, big, out var bigGuestTask);
         var bigUp = await Until(() => disp.Attached && disp.HeadWidth == 1280 && disp.HeadHeight == 1024, 15_000);
         Check("big picture: the 1280x1024 head attaches", bigUp, $"{disp.HeadWidth}x{disp.HeadHeight} {disp.LastError}");

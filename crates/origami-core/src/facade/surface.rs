@@ -1,0 +1,587 @@
+//! What a machine's tab shows, the screen or the console, and when it moves
+//! from one to the other by itself. The apps follow; they decide nothing.
+
+use super::commands::{display_keys, Platform};
+use super::machine::{BootConsole, MachineInner};
+use super::ui_text::UiString;
+use origami_engine::RunState;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    Screen,
+    Console,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConsoleUse {
+    pub focused: bool,
+    pub selected: bool,
+    pub scrolled_back: bool,
+    pub waiting: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TabTiming {
+    pub settle: Duration,
+    pub key_quiet: Duration,
+    /// A tab read this soon after a step reuses it, so a UI's calls read no files.
+    pub fresh: Duration,
+}
+
+impl Default for TabTiming {
+    fn default() -> Self {
+        TabTiming {
+            settle: Duration::from_secs(2),
+            key_quiet: Duration::from_secs(5),
+            fresh: Duration::from_millis(250),
+        }
+    }
+}
+
+/// How often the core looks at a running machine's tab: a picture that
+/// appears or a reset that happens makes no event of its own.
+const POLL: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabView {
+    pub surface: Surface,
+    pub has_screen: bool,
+    pub screen_ready: bool,
+    pub toggle: &'static str,
+    pub tooltip: String,
+}
+
+#[derive(Default)]
+pub(crate) struct Tab {
+    start: Option<(u64, u32)>,
+    surface: Option<Surface>,
+    undecided: bool,
+    lit_since: Option<Instant>,
+    key_at: Option<Instant>,
+    in_use: ConsoleUse,
+    screen_ready: bool,
+    boot_screen: Option<(u64, bool)>,
+}
+
+impl Tab {
+    pub(crate) fn surface(&self) -> Surface {
+        self.surface.unwrap_or(Surface::Console)
+    }
+
+    pub(crate) fn watching(&self) -> bool {
+        self.undecided
+    }
+
+    pub(crate) fn console_use(&self) -> ConsoleUse {
+        self.in_use
+    }
+
+    pub(crate) fn set_use(&mut self, in_use: ConsoleUse) {
+        self.in_use = in_use;
+    }
+
+    pub(crate) fn key(&mut self, now: Instant) {
+        self.key_at = Some(now);
+    }
+
+    pub(crate) fn show(&mut self, surface: Surface) {
+        self.surface = Some(surface);
+        self.undecided = false;
+        self.screen_ready = false;
+    }
+
+    pub(crate) fn screen_ready_shown(&mut self) {
+        self.screen_ready = false;
+    }
+
+    pub(crate) fn screen_ready(&self) -> bool {
+        self.screen_ready
+    }
+
+    fn quiet(&self, now: Instant, timing: TabTiming, waiting: bool) -> bool {
+        let keyed = self
+            .key_at
+            .is_some_and(|at| now.duration_since(at) < timing.key_quiet);
+        let u = self.in_use;
+        !(u.focused || u.selected || u.scrolled_back || u.waiting || keyed || waiting)
+    }
+
+    pub(crate) fn step(&mut self, facts: &Facts, timing: TabTiming, now: Instant) -> bool {
+        let before = (self.surface(), self.screen_ready);
+        if !facts.up {
+            *self = Tab {
+                in_use: self.in_use,
+                boot_screen: self.boot_screen,
+                ..Tab::default()
+            };
+            return before != (self.surface(), self.screen_ready);
+        }
+        if self.start != Some(facts.start) {
+            *self = Tab {
+                start: Some(facts.start),
+                surface: Some(if facts.has_screen && facts.boot_screen {
+                    Surface::Screen
+                } else {
+                    Surface::Console
+                }),
+                undecided: facts.has_screen && !facts.boot_screen,
+                in_use: self.in_use,
+                boot_screen: self.boot_screen,
+                ..Tab::default()
+            };
+        }
+        if self.undecided {
+            if facts.lit {
+                let since = *self.lit_since.get_or_insert(now);
+                if now.duration_since(since) >= timing.settle {
+                    self.undecided = false;
+                    if self.quiet(now, timing, facts.waiting) {
+                        self.surface = Some(Surface::Screen);
+                    } else {
+                        self.screen_ready = true;
+                    }
+                }
+            } else {
+                self.lit_since = None;
+            }
+        }
+        // A held-back switch is offered only while there is still a picture.
+        if self.screen_ready && !facts.lit {
+            self.screen_ready = false;
+        }
+        before != (self.surface(), self.screen_ready)
+    }
+}
+
+pub(crate) struct Facts {
+    pub up: bool,
+    pub start: (u64, u32),
+    pub has_screen: bool,
+    pub boot_screen: bool,
+    pub lit: bool,
+    pub waiting: bool,
+}
+
+/// Console text that shows the guest is waiting for a person: the firmware's
+/// menu and command monitor prompts, and the autoboot line that Esc stops.
+pub(crate) fn waiting(tail: &[u8]) -> bool {
+    let mut text = Vec::with_capacity(tail.len());
+    let mut escape = false;
+    for &b in tail {
+        match (escape, b) {
+            (false, 0x1b) => escape = true,
+            (true, 0x40..=0x7e) if b != b'[' => escape = false,
+            (true, _) => {}
+            (false, b'\r') => {}
+            (false, _) => text.push(b),
+        }
+    }
+    let text = String::from_utf8_lossy(&text);
+    let last = text.trim_end_matches('\n');
+    let line = last.rsplit('\n').next().unwrap_or("");
+    line.ends_with("Option? ")
+        || line.ends_with(">> ")
+        || line.trim_end().ends_with("Starting up the system...")
+}
+
+/// Menu and button words: Title Case on macOS by Apple's convention, sentence case elsewhere.
+pub fn show_console(platform: Platform) -> &'static str {
+    if platform == Platform::Macos {
+        "Show Console"
+    } else {
+        UiString::ShowConsole.text()
+    }
+}
+
+pub fn show_screen(platform: Platform) -> &'static str {
+    if platform == Platform::Macos {
+        "Show Screen"
+    } else {
+        UiString::ShowScreen.text()
+    }
+}
+
+pub fn console_in_new_window(platform: Platform) -> &'static str {
+    if platform == Platform::Macos {
+        "Console in New Window"
+    } else {
+        UiString::ConsoleInNewWindow.text()
+    }
+}
+
+fn words(surface: Surface, has_screen: bool, platform: Platform) -> (&'static str, String) {
+    if !has_screen {
+        return (
+            show_screen(platform),
+            UiString::ThisMachineHasNoScreen.text().into(),
+        );
+    }
+    let (title, help) = match surface {
+        Surface::Screen => (show_console(platform), "Show the console"),
+        Surface::Console => (show_screen(platform), "Show the screen"),
+    };
+    let keys = match platform {
+        Platform::Macos => "Alt+Cmd+C",
+        _ => "Ctrl+Shift+O",
+    };
+    (title, format!("{help} ({})", display_keys(platform, keys)))
+}
+
+pub fn console_panel_title(shown: bool, platform: Platform) -> &'static str {
+    match (platform == Platform::Macos, shown) {
+        (true, false) => "Show Console Panel",
+        (true, true) => "Hide Console Panel",
+        (false, false) => "Show console panel",
+        (false, true) => "Hide console panel",
+    }
+}
+
+impl MachineInner {
+    fn tab_facts(&self) -> Facts {
+        let (session, frames, serial) = {
+            let run = self.run.lock().unwrap();
+            (run.session.clone(), run.frames.clone(), run.serial)
+        };
+        let up = session
+            .as_ref()
+            .is_some_and(|s| !matches!(s.status().state, RunState::Exited { .. }));
+        if !up {
+            return Facts {
+                up,
+                start: (0, 0),
+                has_screen: false,
+                boot_screen: false,
+                lit: false,
+                waiting: false,
+            };
+        }
+        let resets =
+            session.as_ref().map_or(0, |s| s.resets()) + self.asked_resets.load(Ordering::Acquire);
+        let has_screen = self.has_screen();
+        let boot_screen = has_screen && {
+            let tab = self.tab.lock().unwrap();
+            match tab.boot_screen {
+                Some((run, screen)) if run == serial => screen,
+                _ => {
+                    drop(tab);
+                    let screen = self.boot_console().ok() == Some(BootConsole::Screen);
+                    self.tab.lock().unwrap().boot_screen = Some((serial, screen));
+                    screen
+                }
+            }
+        };
+        // The picture and the console are read only while a decision hangs on them.
+        let need = {
+            let tab = self.tab.lock().unwrap();
+            tab.undecided || tab.screen_ready || tab.start.is_none()
+        };
+        let lit = need
+            && frames.is_some_and(|frames| {
+                frames
+                    .heads()
+                    .iter()
+                    .enumerate()
+                    .any(|(i, h)| frames.lit(i).unwrap_or(h.active))
+            });
+        let waiting = lit && {
+            let (_, _, total) = self.console.status();
+            waiting(&self.console.read(total.saturating_sub(256), 256).bytes)
+        };
+        Facts {
+            up,
+            start: (serial, resets),
+            has_screen,
+            boot_screen,
+            lit,
+            waiting,
+        }
+    }
+
+    /// The machine file has a graphics pipe, or the engine shows a head.
+    fn has_screen(&self) -> bool {
+        let piped = !self.model.lock().unwrap().graphics.is_empty();
+        piped
+            || self
+                .run
+                .lock()
+                .unwrap()
+                .frames
+                .as_ref()
+                .is_some_and(|f| !f.heads().is_empty())
+    }
+
+    pub(crate) fn tab_step(&self) -> Surface {
+        let _ordered = self.step.lock().unwrap();
+        self.step_locked()
+    }
+
+    /// A tab step with the `step` lock already held.
+    pub(crate) fn step_locked(&self) -> Surface {
+        let facts = self.tab_facts();
+        let (changed, surface, watching) = {
+            let mut tab = self.tab.lock().unwrap();
+            let changed = tab.step(&facts, self.shared.timing, Instant::now());
+            (changed, tab.surface(), tab.watching())
+        };
+        self.watch_frames(watching);
+        *self.stepped.lock().unwrap() = Some((Instant::now(), surface));
+        if changed {
+            self.shared.slot.raise(&[super::event::EventKind::State]);
+        }
+        surface
+    }
+
+    /// Keep the picture coming while the tab waits to see it, even with no view.
+    fn watch_frames(&self, watching: bool) {
+        self.watching.store(watching, Ordering::Release);
+        self.apply_visible();
+    }
+
+    pub(crate) fn apply_visible(&self) {
+        let frames = self.run.lock().unwrap().frames.clone();
+        if let Some(frames) = frames {
+            frames.set_visible(
+                self.app_visible.load(Ordering::Acquire) || self.watching.load(Ordering::Acquire),
+            );
+        }
+    }
+}
+
+pub(crate) fn spawn_watch(inner: &Arc<MachineInner>, serial: u64) {
+    let weak: Weak<MachineInner> = Arc::downgrade(inner);
+    let _ = std::thread::Builder::new()
+        .name("origami-tab".into())
+        .spawn(move || loop {
+            std::thread::sleep(POLL);
+            let Some(inner) = weak.upgrade() else { return };
+            if inner.run.lock().unwrap().serial != serial {
+                return;
+            }
+            inner.tab_step();
+            let run = inner.run.lock().unwrap();
+            if !inner.live(&run) {
+                return;
+            }
+        });
+}
+
+impl MachineInner {
+    pub(crate) fn tab_view(&self, platform: Platform) -> TabView {
+        let fresh = self
+            .stepped
+            .lock()
+            .unwrap()
+            .filter(|(at, _)| at.elapsed() < self.shared.timing.fresh)
+            .map(|(_, surface)| surface);
+        let surface = fresh.unwrap_or_else(|| self.tab_step());
+        let (screen_ready, has_screen) = {
+            let tab = self.tab.lock().unwrap();
+            (tab.screen_ready(), self.has_screen())
+        };
+        let (toggle, tooltip) = words(surface, has_screen, platform);
+        TabView {
+            surface,
+            has_screen,
+            screen_ready,
+            toggle,
+            tooltip,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const T: TabTiming = TabTiming {
+        settle: Duration::from_secs(2),
+        key_quiet: Duration::from_secs(5),
+        fresh: Duration::ZERO,
+    };
+
+    fn facts(lit: bool) -> Facts {
+        Facts {
+            up: true,
+            start: (1, 0),
+            has_screen: true,
+            boot_screen: false,
+            lit,
+            waiting: false,
+        }
+    }
+
+    fn secs(base: Instant, n: u64) -> Instant {
+        base + Duration::from_secs(n)
+    }
+
+    #[test]
+    fn the_console_comes_first_and_the_screen_follows_two_seconds_of_picture() {
+        let t0 = Instant::now();
+        let mut tab = Tab::default();
+        tab.step(&facts(false), T, t0);
+        assert_eq!(tab.surface(), Surface::Console);
+        tab.step(&facts(true), T, secs(t0, 1));
+        tab.step(&facts(true), T, secs(t0, 2));
+        assert_eq!(tab.surface(), Surface::Console, "one second of picture");
+        assert!(tab.step(&facts(true), T, secs(t0, 3)));
+        assert_eq!(tab.surface(), Surface::Screen);
+    }
+
+    #[test]
+    fn a_picture_that_goes_dark_starts_the_count_again() {
+        let t0 = Instant::now();
+        let mut tab = Tab::default();
+        tab.step(&facts(true), T, t0);
+        tab.step(&facts(false), T, secs(t0, 1));
+        tab.step(&facts(true), T, secs(t0, 2));
+        tab.step(&facts(true), T, secs(t0, 3));
+        assert_eq!(tab.surface(), Surface::Console);
+        tab.step(&facts(true), T, secs(t0, 4));
+        assert_eq!(tab.surface(), Surface::Screen);
+    }
+
+    #[test]
+    fn a_console_in_use_holds_the_switch_back_for_good() {
+        for hold in [
+            ConsoleUse {
+                focused: true,
+                ..Default::default()
+            },
+            ConsoleUse {
+                selected: true,
+                ..Default::default()
+            },
+            ConsoleUse {
+                scrolled_back: true,
+                ..Default::default()
+            },
+            ConsoleUse {
+                waiting: true,
+                ..Default::default()
+            },
+        ] {
+            let t0 = Instant::now();
+            let mut tab = Tab::default();
+            tab.set_use(hold);
+            tab.step(&facts(true), T, t0);
+            tab.step(&facts(true), T, secs(t0, 2));
+            assert_eq!(tab.surface(), Surface::Console, "{hold:?}");
+            assert!(tab.screen_ready());
+            // Released later, it still does not switch by itself.
+            tab.set_use(ConsoleUse::default());
+            tab.step(&facts(true), T, secs(t0, 30));
+            assert_eq!(tab.surface(), Surface::Console);
+        }
+    }
+
+    #[test]
+    fn a_recent_key_holds_the_switch_back_and_an_old_one_does_not() {
+        let t0 = Instant::now();
+        let mut tab = Tab::default();
+        tab.step(&facts(true), T, t0);
+        tab.key(secs(t0, 1));
+        tab.step(&facts(true), T, secs(t0, 2));
+        assert!(tab.screen_ready());
+
+        let mut tab = Tab::default();
+        tab.step(&facts(true), T, t0);
+        tab.key(t0);
+        tab.step(&facts(true), T, secs(t0, 6));
+        assert_eq!(tab.surface(), Surface::Screen);
+    }
+
+    #[test]
+    fn a_held_back_toast_goes_when_the_picture_does_and_a_choice_ends_the_watch() {
+        let t0 = Instant::now();
+        let mut tab = Tab::default();
+        tab.set_use(ConsoleUse {
+            focused: true,
+            ..Default::default()
+        });
+        tab.step(&facts(true), T, t0);
+        tab.step(&facts(true), T, secs(t0, 2));
+        assert!(tab.screen_ready());
+        tab.step(&facts(false), T, secs(t0, 3));
+        assert!(!tab.screen_ready());
+
+        let mut tab = Tab::default();
+        tab.step(&facts(false), T, t0);
+        tab.show(Surface::Console);
+        tab.step(&facts(true), T, secs(t0, 1));
+        tab.step(&facts(true), T, secs(t0, 9));
+        assert_eq!(tab.surface(), Surface::Console, "a chosen console stays");
+    }
+
+    #[test]
+    fn a_new_start_or_a_reset_begins_again_at_the_console() {
+        let t0 = Instant::now();
+        let mut tab = Tab::default();
+        tab.step(&facts(true), T, t0);
+        tab.step(&facts(true), T, secs(t0, 3));
+        assert_eq!(tab.surface(), Surface::Screen);
+        let mut reset = facts(true);
+        reset.start = (1, 1);
+        tab.step(&reset, T, secs(t0, 4));
+        assert_eq!(tab.surface(), Surface::Console);
+        let mut screen_first = facts(false);
+        screen_first.start = (2, 0);
+        screen_first.boot_screen = true;
+        tab.step(&screen_first, T, secs(t0, 5));
+        assert_eq!(tab.surface(), Surface::Screen);
+        let mut blind = facts(false);
+        blind.start = (3, 0);
+        blind.has_screen = false;
+        tab.step(&blind, T, secs(t0, 6));
+        assert_eq!(tab.surface(), Surface::Console);
+        tab.step(&Facts { up: false, ..blind }, T, secs(t0, 7));
+        assert_eq!(tab.start, None);
+    }
+
+    #[test]
+    fn the_firmware_prompts_are_waiting_and_other_output_is_not() {
+        assert!(waiting(b"\r\nSystem Maintenance Menu\r\n\r\nOption? "));
+        assert!(waiting(b"Command Monitor.\r\n>> "));
+        assert!(waiting(
+            b"\x1b[0m                           Starting up the system...\r\n"
+        ));
+        assert!(!waiting(b"Option? 2\r\n\r\nInstalling System Software..."));
+        assert!(!waiting(b"IRIX Release 6.5\r\nlogin: "));
+    }
+
+    #[test]
+    fn the_panel_is_title_case_on_a_mac_and_sentence_case_elsewhere() {
+        assert_eq!(
+            console_panel_title(false, Platform::Macos),
+            "Show Console Panel"
+        );
+        assert_eq!(
+            console_panel_title(true, Platform::Windows),
+            "Hide console panel"
+        );
+        assert_eq!(
+            console_panel_title(false, Platform::Linux),
+            "Show console panel"
+        );
+    }
+
+    #[test]
+    fn the_toggle_names_what_it_shows_and_a_machine_without_a_screen_says_so() {
+        let (title, tip) = words(Surface::Screen, true, Platform::Macos);
+        assert_eq!(
+            (title, tip.as_str()),
+            ("Show Console", "Show the console (⌥⌘C)")
+        );
+        let (title, tip) = words(Surface::Console, true, Platform::Linux);
+        assert_eq!(
+            (title, tip.as_str()),
+            ("Show screen", "Show the screen (Ctrl+Shift+O)")
+        );
+        assert_eq!(
+            words(Surface::Console, false, Platform::Linux).1,
+            "This machine has no screen."
+        );
+    }
+}

@@ -198,11 +198,25 @@ pub fn commands_for(platform: Platform) -> Vec<Command> {
             ["Cmd+E", "Ctrl+Shift+E", "Ctrl+Shift+E"],
         ),
         command(
-            "window.console",
-            "Console",
-            "Open the console",
-            MachineSelected,
+            "view.console",
+            super::surface::show_console(platform),
+            "Switch this tab between the screen and the console",
+            MachineLive,
             ["Alt+Cmd+C", "Ctrl+Shift+O", "Ctrl+Shift+O"],
+        ),
+        command(
+            "view.console-panel",
+            super::surface::console_panel_title(false, platform),
+            "Show the console below the screen",
+            MachineLive,
+            ["", "", ""],
+        ),
+        command(
+            "window.console",
+            super::surface::console_in_new_window(platform),
+            "Open the console in a window of its own",
+            MachineLive,
+            ["", "", ""],
         ),
         command(
             "window.diagnostics",
@@ -365,11 +379,10 @@ pub fn shortcut_groups(platform: Platform) -> Vec<ShortcutGroup> {
                 "machine.remove",
             ]),
         ),
-        group("View", from(&["view.shortcuts"])),
+        group("View", from(&["view.console", "view.shortcuts"])),
         group(
             "Window",
             from(&[
-                "window.console",
                 "window.diagnostics",
                 "window.next-machine",
                 "window.close-machine",
@@ -443,8 +456,7 @@ mod tests {
         assert_eq!(mac[0].title, "Mouse");
         assert_eq!(mac[0].items[0].keys, "⌃⌥");
         let titles: Vec<_> = mac.iter().map(|g| g.title.as_str()).collect();
-        // The shortcuts command has no key on macOS, so View has nothing to list.
-        assert_eq!(titles, ["Mouse", "Machine", "Window", "Console"]);
+        assert_eq!(titles, ["Mouse", "Machine", "View", "Window", "Console"]);
         let power = mac[1]
             .items
             .iter()
@@ -454,7 +466,8 @@ mod tests {
         let linux = shortcut_groups(Platform::Linux);
         let titles: Vec<_> = linux.iter().map(|g| g.title.as_str()).collect();
         assert_eq!(titles, ["Mouse", "Machine", "View", "Window", "Console"]);
-        assert_eq!(linux[2].items[0].keys, "Ctrl+?");
+        assert_eq!(linux[2].items[0].label, "Show console");
+        assert_eq!(linux[2].items[1].keys, "Ctrl+?");
         assert_eq!(linux[0].items[0].keys, "Ctrl+Alt");
     }
 

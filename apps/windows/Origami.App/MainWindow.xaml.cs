@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Automation;
+using Peers = Microsoft.UI.Xaml.Automation.Peers;
 using Origami.Logic;
 using Windows.UI;
 
@@ -102,6 +103,14 @@ public sealed partial class MainWindow : Window
         AutomationProperties.SetName(GuideBack, Labels.SidebarHeading);
 
         Library.SelectionChanged += (_, _) => { if (_rebuilding) return; _prefsOpen = false; if (SelectedKey is { } k) _tabs.Select(k); Refresh(); };
+        TabBar.SelectionChanged += (_, _) =>
+        {
+            if (_syncingTabs || TabBar.SelectedItem is not TabViewItem { Tag: string k } || RowFor(k) is not { } row) return;
+            if (!ReferenceEquals(Library.SelectedItem, row)) Library.SelectedItem = row;
+        };
+        TabBar.TabCloseRequested += async (_, a) => { if (a.Tab.Tag is string k) await CloseTabAsync(k); };
+        Sizer.Dragged = dy => ResizePanel(-dy);
+        Sizer.Released = () => _store.Save(_settings);
         Library.KeyDown += (_, e) =>
         {
             // Delete is the library's, not the window's: a text box that has focus keeps it.
@@ -145,6 +154,7 @@ public sealed partial class MainWindow : Window
         {
             _ui.TryEnqueue(Ui.Retheme);
             foreach (var (img, id) in _rowStills) img.Source = RowArt(id);
+            ResetTabs(); // their icons are the art for the theme
             _rowSigs.Clear();
             Refresh();
         };
@@ -195,7 +205,9 @@ public sealed partial class MainWindow : Window
     /// <summary>Presses a toolbar button the way a click does, through its automation pattern.</summary>
     public void PressToolbarForTest(string name)
     {
-        var peer = Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer.CreatePeerForElement((FrameworkElement)((FrameworkElement)Content).FindName(name));
+        var button = (Control)((FrameworkElement)Content).FindName(name);
+        if (!button.IsEnabled) return; // a disabled button refuses automation, as a click does nothing
+        var peer = Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer.CreatePeerForElement(button);
         if (peer.GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Toggle) is Microsoft.UI.Xaml.Automation.Provider.IToggleProvider t) t.Toggle();
         else (peer.GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke) as Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)?.Invoke();
     }
@@ -440,10 +452,17 @@ public sealed partial class MainWindow : Window
     // ---- tabs ---------------------------------------------------------------------------------
 
     readonly TabSet _tabs = new();
-    string _tabSig = "";
+    sealed record TabParts(TabViewItem Item, TextBlock Name, ContentControl Dot);
+    readonly Dictionary<string, TabParts> _tabItems = new();
+    readonly Dictionary<string, Tone> _tabTone = new();
+    bool _syncingTabs; // the strip's own SelectionChanged during our updates is not a click
     public int TabCount => _tabs.Keys.Count;
     public string? ActiveTabKey => _tabs.Active;
     public bool TabBarVisible => TabBar.Visibility == Visibility.Visible;
+    public int SelectedTabCount => TabBar.TabItems.OfType<TabViewItem>().Count(t => t.IsSelected);
+    public string? SelectedTabKey => (TabBar.SelectedItem as TabViewItem)?.Tag as string;
+    public bool TabSetsOwnFill => TabBar.TabItems.OfType<TabViewItem>().Any(t =>
+        t.ReadLocalValue(Control.BackgroundProperty) != DependencyProperty.UnsetValue || t.ReadLocalValue(Control.BorderBrushProperty) != DependencyProperty.UnsetValue);
     public IReadOnlyList<string> RowMenuTexts(string key) =>
         Library.Items.OfType<ListViewItem>().First(i => (string?)i.Tag == key).ContextFlyout is MenuFlyout f ? f.Items.OfType<MenuFlyoutItem>().Select(i => i.Text).ToList() : new List<string>();
 
@@ -488,52 +507,64 @@ public sealed partial class MainWindow : Window
         Refresh();
     }
 
-    /// <summary>Rebuilds the tab strip when the set, the active tab or a state changes.</summary>
-    void RebuildTabs()
+    /// <summary>Brings the tab strip in step with the set, the active tab and each machine's name and state. Tabs are updated where they
+    /// stand: clearing and rebuilding them on every state change swallowed the first click of a switch.</summary>
+    void SyncTabs()
     {
         _tabs.Retain(_core.Machines().Select(x => x.Key));
         var machines = _core.Machines().ToDictionary(x => x.Key);
-        var sig = string.Join("|", _tabs.Keys.Select(k => k + ":" + (machines.ContainsKey(k) ? _core.Row(k).State : ShownState.Stopped))) + "@" + _tabs.Active;
         if (_tabs.Active is null && SelectedKey is { } selected && machines.ContainsKey(selected)) _tabs.Select(selected); // a selection made while rebuilding the list gets its tab too
         TabBar.Visibility = _tabs.Keys.Count > 1 ? Visibility.Visible : Visibility.Collapsed; // a strip of one tab says nothing the header does not
-        if (sig == _tabSig) return;
-        _tabSig = sig;
-        TabStrip.Children.Clear();
-        foreach (var key in _tabs.Keys)
+        var keys = _tabs.Keys.Where(machines.ContainsKey).ToList();
+        _syncingTabs = true;
+        try
         {
-            if (!machines.TryGetValue(key, out var info)) continue;
-            var active = key == _tabs.Active;
-            var chassis = ChassisColor(info.Product);
-            var tone = _core.Row(key).Tone;
-            var close = new Button
+            foreach (var gone in _tabItems.Keys.Where(k => !keys.Contains(k)).ToList())
             {
-                Content = new FontIcon { Glyph = "\uE711", FontSize = 9 }, Width = 18, Height = 18, Padding = new Thickness(0),
-                Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0),
-                Visibility = active ? Visibility.Visible : Visibility.Collapsed,
-            };
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(close, "Close tab " + info.Name);
-            close.Click += async (_, _) => await CloseTabAsync(key);
-            var content = new StackPanel
+                TabBar.TabItems.Remove(_tabItems[gone].Item);
+                _tabItems.Remove(gone); _tabTone.Remove(gone);
+            }
+            for (var i = 0; i < keys.Count; i++)
             {
-                Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center,
-                Children = { new Border { Width = 3, Height = 16, CornerRadius = new CornerRadius(2), Background = new SolidColorBrush(chassis) }, new TextBlock { Text = info.Name, VerticalAlignment = VerticalAlignment.Center, FontSize = 12 } },
-            };
-            if (tone != Tone.None) content.Children.Add(Ui.Dot(tone));
-            content.Children.Add(close);
-            var tab = new Border
-            {
-                Height = Tokens.Size.TabHeight, CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 0, 4, 0), Child = content,
-                BorderThickness = new Thickness(1), Tag = key,
-                BorderBrush = new SolidColorBrush(active ? Color.FromArgb((byte)(255 * Tokens.Chassis.TabSelectedStroke), chassis.R, chassis.G, chassis.B) : Colors.Transparent),
-                Background = new SolidColorBrush(active ? Color.FromArgb((byte)(255 * Tokens.Chassis.TabSelectedFill), chassis.R, chassis.G, chassis.B) : Colors.Transparent),
-            };
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(tab, "tab." + key);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(tab, info.Name);
-            tab.PointerEntered += (_, _) => close.Visibility = Visibility.Visible;
-            tab.PointerExited += (_, _) => close.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
-            tab.Tapped += (_, e) => { if (RowFor(key) is { } row) Library.SelectedItem = row; };
-            TabStrip.Children.Add(tab);
+                var key = keys[i];
+                var info = machines[key];
+                if (!_tabItems.TryGetValue(key, out var parts)) _tabItems[key] = parts = MakeTab(key, info);
+                if (TabBar.TabItems.IndexOf(parts.Item) is var at && at != i)
+                {
+                    if (at >= 0) TabBar.TabItems.RemoveAt(at);
+                    TabBar.TabItems.Insert(i, parts.Item);
+                }
+                if (parts.Name.Text != info.Name) { parts.Name.Text = info.Name; AutomationProperties.SetName(parts.Item, info.Name); }
+                var tone = _core.Row(key).Tone;
+                if (tone == Tone.None) parts.Dot.Content = null;
+                else if (!_tabTone.TryGetValue(key, out var was) || was != tone || parts.Dot.Content is null) parts.Dot.Content = Ui.Dot(tone);
+                _tabTone[key] = tone;
+            }
+            var active = _tabs.Active is { } a && _tabItems.TryGetValue(a, out var ap) ? ap.Item : null;
+            if (!ReferenceEquals(TabBar.SelectedItem, active)) TabBar.SelectedItem = active;
         }
+        finally { _syncingTabs = false; }
+    }
+
+    TabParts MakeTab(string key, MachineSummary info)
+    {
+        var name = new TextBlock { Text = info.Name, VerticalAlignment = VerticalAlignment.Center };
+        var dot = new ContentControl { VerticalAlignment = VerticalAlignment.Center, IsTabStop = false };
+        var item = new TabViewItem
+        {
+            Header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { name, dot } }, Tag = key,
+            IconSource = StillOf(info) is { } still && RowArt(still.Id) is { } art ? new ImageIconSource { ImageSource = art } : null,
+        };
+        AutomationProperties.SetAutomationId(item, "tab." + key);
+        AutomationProperties.SetName(item, info.Name);
+        return new TabParts(item, name, dot);
+    }
+
+    void ResetTabs()
+    {
+        _syncingTabs = true;
+        try { TabBar.TabItems.Clear(); _tabItems.Clear(); _tabTone.Clear(); }
+        finally { _syncingTabs = false; }
     }
 
     /// <summary>The screen position of a library row's centre, for a real click in a self-test.</summary>
@@ -550,15 +581,14 @@ public sealed partial class MainWindow : Window
     /// <summary>The screen position of a tab's centre, for a real click in a self-test.</summary>
     public (int X, int Y)? TabCenter(string key)
     {
-        foreach (var b in TabStrip.Children.OfType<Border>())
-            if ((string?)b.Tag == key && b.ActualWidth > 0) // a tab built this turn has no size until it is laid out
-            {
-                var s = Root.XamlRoot.RasterizationScale;
-                var p = b.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(b.ActualWidth / 2 - 14, b.ActualHeight / 2));
-                var pt = new Win32.POINT { X = (int)(p.X * s), Y = (int)(p.Y * s) };
-                Win32.ClientToScreen(Hwnd, ref pt);
-                return (pt.X, pt.Y);
-            }
+        if (_tabItems.TryGetValue(key, out var t) && t.Item.ActualWidth > 0) // a tab made this turn has no size until it is laid out
+        {
+            var s = Root.XamlRoot.RasterizationScale;
+            var p = t.Item.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(t.Item.ActualWidth / 2 - 14, t.Item.ActualHeight / 2));
+            var pt = new Win32.POINT { X = (int)(p.X * s), Y = (int)(p.Y * s) };
+            Win32.ClientToScreen(Hwnd, ref pt);
+            return (pt.X, pt.Y);
+        }
         return null;
     }
 
@@ -663,7 +693,7 @@ public sealed partial class MainWindow : Window
     {
         switch (kind)
         {
-            case CardActionKind.OpenConsole: Invoke("window.console"); break;
+            case CardActionKind.OpenConsole: Choose(key, TabSurface.Console); break;
             case CardActionKind.PowerOff: Invoke("machine.stop"); break;
             case CardActionKind.Reconnect: case CardActionKind.TryAgain: Invoke("machine.start"); break;
             case CardActionKind.Resume: Invoke("machine.resume"); break;
@@ -726,7 +756,9 @@ public sealed partial class MainWindow : Window
         Tip(_pauseItem, "machine.pause"); Tip(reset, "machine.reset"); Tip(force, "machine.force-quit");
         PowerMenu.Items.Add(_pauseItem); PowerMenu.Items.Add(reset); PowerMenu.Items.Add(force);
 
-        ConsoleButton.Label = Title("window.console"); ConsoleButton.Click += (_, _) => Invoke("window.console"); Tip(ConsoleButton, "window.console");
+        ConsoleButton.Label = Ui.T(OrigamiUiString.Console); ConsoleButton.Click += (_, _) => { Invoke("view.console"); Refresh(); }; Tip(ConsoleButton, "view.console");
+        ConsolePanelButton.Label = Title("view.console-panel"); ConsolePanelButton.Click += (_, _) => Invoke("view.console-panel"); Tip(ConsolePanelButton, "view.console-panel");
+        ConsoleWindowButton.Label = Title("window.console"); ConsoleWindowButton.Click += (_, _) => Invoke("window.console"); Tip(ConsoleWindowButton, "window.console");
         PointerButton.Label = Title("machine.capture-mouse"); PointerButton.Click += (_, _) => Invoke("machine.capture-mouse"); Tip(PointerButton, "machine.capture-mouse");
         SettingsButton.Label = Title("machine.settings"); SettingsButton.Click += (_, _) => Invoke("machine.settings"); Tip(SettingsButton, "machine.settings");
         CpuButton.Label = Title("view.cpu-load");
@@ -807,7 +839,9 @@ public sealed partial class MainWindow : Window
                 }
             case "view.library": SetPane(!_paneOpen); break;
             case "view.shortcuts" when !_dialogOpen: _ = RunAsync(ShortcutsAsync); break;
-            case "window.console" when key != null: if (_paneKey == key) _pane?.FocusTerminal(); else OpenConsole(key); break;
+            case "view.console" when key != null: ToggleConsole(key); break;
+            case "view.console-panel" when key != null && _core.Tab(key) is { HasScreen: true }: SetPanel(key, !_settings.PanelFor(key)); break;
+            case "window.console" when key != null: OpenConsole(key); break;
             case "machine.new" when !_dialogOpen: _ = RunAsync(NewMachineAsync); break;
             case "window.diagnostics" when key != null: OpenDiagnostics(key); break;
             case "view.fit": LastViewCommand = id; Say(OrigamiFfiMethods.OrigamiToast(new OrigamiToastKind.PictureSize("Fit"), OrigamiPlatform.Windows).Text); break; // it always does
@@ -1117,18 +1151,12 @@ public sealed partial class MainWindow : Window
         if (!_installs.TryGetValue(key, out var w))
         {
             var name = _core.Machines().First(m => m.Key == key).Name;
-            w = new InstallWindow(this, (UniffiCoreClient)_core, key, name, () => { SelectForTabs(key); OpenInNewTab(key); Activate(); }, () => ShowConsole(key), TellAsync);
-            w.Closed += (_, _) => { _installs.Remove(key); _core.SetInstalling(key, false); RefreshGuide(); };
-            w.GuideChanged += () => { _core.SetInstalling(key, w.GuideSteps is not null && !w.Closing); RefreshGuide(); };
+            w = new InstallWindow(this, (UniffiCoreClient)_core, key, name, () => { SelectForTabs(key); OpenInNewTab(key); Activate(); }, TellAsync);
+            w.Closed += (_, _) => { _installs.Remove(key); _core.SetInstalling(key, false); RefreshGuide(); ReportUse(key); };
+            w.GuideChanged += () => { _core.SetInstalling(key, w.GuideSteps is not null && !w.Closing); RefreshGuide(); ReportUse(key); };
             _installs[key] = w;
         }
         if (w.GuideSteps is null) w.Activate(); else ShowGuide(true);
-    }
-
-    void ShowConsole(string key)
-    {
-        SelectForTabs(key);
-        if (_paneKey == key) _pane?.FocusTerminal(); else OpenConsole(key);
     }
 
     /// <summary>Whether an install is under way on this assistant's machine; the one place quit and tab close ask.</summary>
@@ -1524,8 +1552,16 @@ public sealed partial class MainWindow : Window
     {
         if (!_consoles.TryGetValue(key, out var w))
         {
-            w = new ConsoleWindow(_core, key);
-            w.Closed += (_, _) => _consoles.Remove(key);
+            w = new ConsoleWindow(_core, key, TermFor(key));
+            _engaged.Add(key);
+            w.View.UseChanged += () => ReportUse(key);
+            w.View.Engaged += () => Engage(key);
+            w.Closed += (_, _) =>
+            {
+                _consoles.Remove(key);
+                if (!Up().Any(m => m.Key == key)) DropConsole(key);
+                ReportUse(key);
+            };
             _consoles[key] = w;
         }
         w.Activate();
@@ -1567,11 +1603,13 @@ public sealed partial class MainWindow : Window
         if (Toast.Visibility == Visibility.Visible && Environment.TickCount64 >= _toastUntil) HideToast();
         if (_previewStart) return; // the self-test is showing the starting pane by hand
         SyncLibrary();
-        RebuildTabs();
+        SyncTabs();
         RefreshRows();
         RefreshGuide();
         foreach (var m in _core.Machines())
             if (m.State is MachineState.Stopped or MachineState.Exited) _sized.Remove(m.Key);
+        var up = Up().Select(m => m.Key).ToHashSet();
+        foreach (var k in _terminals.Keys.Union(_views.Keys).Where(x => !up.Contains(x)).ToList()) DropConsole(k); // a console lives as long as its machine runs
 
         // A row left over from a library that was just replaced is not a machine to show.
         var key = SelectedKey is { } picked && _core.Machines().Any(m => m.Key == picked) ? picked : null;
@@ -1581,7 +1619,6 @@ public sealed partial class MainWindow : Window
         if (!starting) StartCube.Close();
         if (key is not null || _prefsOpen) EmptyCube.Close();
         HeroScroll.Visibility = StartingPanel.Visibility = Display.Visibility = Tint.Visibility = Visibility.Collapsed;
-        if (_pane is not null) _pane.Visibility = Visibility.Collapsed;
         Settings.Visibility = _prefsOpen ? Visibility.Visible : Visibility.Collapsed;
         PageHeader.Visibility = key is not null && !_prefsOpen ? Visibility.Visible : Visibility.Collapsed;
         if (key is null)
@@ -1594,6 +1631,7 @@ public sealed partial class MainWindow : Window
             if (empty.Button is { } label) EmptyButton.Content = label;
             RefreshStatusBar();
             if (!_prefsOpen) ShowEmptyCube();
+            PlaceConsoles(null, null);
             return;
         }
 
@@ -1613,7 +1651,11 @@ public sealed partial class MainWindow : Window
         BuildCards(info);
         StageText.Text = st.Note ?? "";
 
-        if (_prefsOpen) { Display.Hide(); RefreshStatusBar(); return; }
+        if (_prefsOpen) { Display.Hide(); PlaceConsoles(null, null); RefreshStatusBar(); return; }
+        var tab = st.State is MachineState.Running or MachineState.Paused ? _core.Tab(key) : null;
+        var panelOn = tab is { HasScreen: true } && _settings.PanelFor(key);
+        string? consoleStage = null;
+        if (tab is null) _surface.Remove(key); else NoteTab(key, tab);
         if (shown is ShownState.NeedsUpgrade or ShownState.CantOpen)
         {
             Detach();
@@ -1640,27 +1682,28 @@ public sealed partial class MainWindow : Window
                     StartingPanel.Visibility = Visibility.Visible;
                     ShowStartCube(info);
                     break;
+                case var _ when tab is { Surface: TabSurface.Console } && !panelOn: // the core says console: no card or cube over it
+                    Detach();
+                    consoleStage = key;
+                    break;
                 case var _ when shown == ShownState.NoPicture: // running, nothing drawn yet: the card offers the console
                     Detach();
                     ShowTint(ChassisOf(info));
                     ShowMachinePage(key, info, st, shown, art: false);
                     break;
-                case var _ when !info.HasDisplay: // serial only: the console is the machine's view
-                    Display.Detach(); _attachedKey = _modeKey = null;
-                    ShowConsolePane(key);
-                    break;
                 default:
-                    ClosePane();
                     Display.Visibility = Visibility.Visible;
                     if (_dialogOpen) Display.Hide(); else Display.Show();
                     if (_modeKey != key) { _modeKey = key; Display.Mode = _settings.ModeFor(key); }
                     if (!Display.Attached || _attachedKey != key)
                     {
-                        // The panel must be laid out before the child window is placed over it.
-                        _ui.TryEnqueue(DispatcherQueuePriority.Low, () => { if (Display.Attach(_core, key)) { _attachedKey = key; SizeForPicture(key); if (_dialogOpen) Display.Hide(); } });
+                        // The panel must be laid out before the child window is placed over it; a console that took the stage since
+                        // this was queued must not be pulled from.
+                        _ui.TryEnqueue(DispatcherQueuePriority.Low, () => { if (_stageKey != key && Display.Attach(_core, key)) { _attachedKey = key; SizeForPicture(key); if (_dialogOpen) Display.Hide(); } });
                     }
                     break;
             }
+        PlaceConsoles(consoleStage, panelOn ? key : null);
         RefreshPointerUi();
     }
 
@@ -1685,7 +1728,15 @@ public sealed partial class MainWindow : Window
         _pauseItem.IsEnabled = On(paused ? "machine.resume" : "machine.pause");
         foreach (var item in PowerMenu.Items.OfType<MenuFlyoutItem>().Skip(1))
             item.IsEnabled = On(AutomationProperties.GetAutomationId(item) == "cmd.reset" ? "machine.reset" : "machine.force-quit");
-        ConsoleButton.IsEnabled = On("window.console");
+        var tab = state is MachineState.Running or MachineState.Paused ? _core.Tab(key) : null;
+        var panel = tab is { HasScreen: true } && _settings.PanelFor(key);
+        ConsoleButton.IsEnabled = On("view.console") && tab is { HasScreen: true } && !panel;
+        ConsoleButton.IsChecked = tab is { Surface: TabSurface.Console };
+        ConsoleButton.Label = Ui.T(OrigamiUiString.Console); // the bar keeps the short word; the tooltip says what it will show
+        ToolTipService.SetToolTip(ConsoleButton, tab?.Tooltip ?? Ui.Tooltip("view.console"));
+        ConsolePanelButton.Label = OrigamiFfiMethods.OrigamiConsolePanelTitle(panel, OrigamiPlatform.Windows);
+        ConsolePanelButton.IsEnabled = On("view.console-panel") && tab is { HasScreen: true };
+        ConsoleWindowButton.IsEnabled = On("window.console");
         PointerButton.IsEnabled = On("machine.capture-mouse");
         SettingsButton.IsEnabled = On("machine.settings");
         DiagnosticsButton.IsEnabled = On("window.diagnostics");
@@ -1809,30 +1860,154 @@ public sealed partial class MainWindow : Window
     public bool EmptyButtonShownForTest => EmptyPanel.Visibility == Visibility.Visible && EmptyButton.Visibility == Visibility.Visible;
     public void Restore() { _previewStart = false; Refresh(); }
 
-    void Detach() { Display.Detach(); _attachedKey = _modeKey = null; ClosePane(); }
+    void Detach() { Display.Detach(); _attachedKey = _modeKey = null; } // also lets go of a captured pointer
 
-    ConsoleView? _pane;
-    string? _paneKey;
-    public ConsoleView? ConsolePaneForTest => _pane is { Visibility: Visibility.Visible } ? _pane : null;
 
-    void ShowConsolePane(string key)
+    // One terminal and one tab view per running machine: both outlive tab switches and go when the machine stops.
+    readonly Dictionary<string, ITerminal> _terminals = new();
+    readonly Dictionary<string, ConsoleView> _views = new();
+    readonly Dictionary<string, TabSurface> _surface = new(); // what each tab last showed, so a switch is announced once
+    // Machines whose console the person chose, clicked or typed in: until then its focus is not use, so a console that came
+    // up by itself at a start does not hold the core's switch to the screen.
+    readonly HashSet<string> _engaged = new();
+    string? _panelKey, _stageKey;
+    public void SetEngagedForTest(string key, bool on) { if (on) _engaged.Add(key); else _engaged.Remove(key); ReportUse(key); }
+    public ConsoleView? ConsoleTabForTest => _views.Values.FirstOrDefault(v => ReferenceEquals(v.Parent, Stage));
+    public ConsoleView? ConsolePanelViewForTest => _views.Values.FirstOrDefault(v => ReferenceEquals(v.Parent, PanelHost));
+    public ConsoleView? ConsoleViewForTest(string key) => _views.GetValueOrDefault(key);
+    public ITerminal? TerminalForTest(string key) => _terminals.GetValueOrDefault(key);
+    public bool ConsoleToggleCheckedForTest => ConsoleButton.IsChecked == true;
+    public string ConsoleToggleLabelForTest => (string)ConsoleButton.Label;
+    public string ConsoleToggleTipForTest => ToolTipService.GetToolTip(ConsoleButton) as string ?? "";
+    public string ConsolePanelLabelForTest => (string)ConsolePanelButton.Label;
+    public string AnnouncedForTest { get; set; } = "";
+    public bool PanelShownForTest => PanelHost.Visibility == Visibility.Visible;
+    public int? PanelTopForTest
     {
-        if (_paneKey != key) ClosePane();
-        if (_pane is null)
+        get
         {
-            try { _pane = new ConsoleView(_core, key); }
-            catch (Exception e) { Say("Console: " + e.Message, severity: InfoBarSeverity.Error); return; }
-            _paneKey = key;
-            Stage.Children.Add(_pane);
-            _pane.Loaded += (_, _) => _pane?.FocusTerminal();
+            if (PanelHost.Visibility != Visibility.Visible) return null;
+            var p = PanelHost.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
+            var pt = new Win32.POINT { X = (int)(p.X * Root.XamlRoot.RasterizationScale), Y = (int)(p.Y * Root.XamlRoot.RasterizationScale) };
+            Win32.ClientToScreen(Hwnd, ref pt);
+            return pt.Y;
         }
-        _pane.Visibility = Visibility.Visible;
     }
 
-    void ClosePane()
+    ITerminal TermFor(string key)
     {
-        if (_pane is null) return;
-        Stage.Children.Remove(_pane); _pane.Dispose(); _pane = null; _paneKey = null;
+        if (!_terminals.TryGetValue(key, out var term)) _terminals[key] = term = _core.OpenTerminal(key, 24, 80);
+        return term;
+    }
+
+    ConsoleView? ViewFor(string key)
+    {
+        if (_views.TryGetValue(key, out var view)) return view;
+        try { view = new ConsoleView(_core, key, TermFor(key)); }
+        catch (Exception e) { Say("Console: " + e.Message, severity: InfoBarSeverity.Error); return null; }
+        view.UseChanged += () => ReportUse(key);
+        view.Engaged += () => Engage(key);
+        return _views[key] = view;
+    }
+
+    void PlaceConsoles(string? stage, string? panel)
+    {
+        foreach (var k in new[] { stage, panel }) if (k is not null) ViewFor(k);
+        foreach (var (k, v) in _views.ToList())
+        {
+            Panel? host = k == stage ? Stage : k == panel ? PanelHost : null;
+            if (ReferenceEquals(v.Parent, host)) continue;
+            (v.Parent as Panel)?.Children.Remove(v);
+            if (host is null) continue;
+            host.Children.Add(v);
+            if (host == Stage) FadeIn(v);
+            if (host == Stage) v.FocusWhenReady();
+        }
+        _panelKey = panel;
+        _stageKey = stage;
+        SizerRow.Visibility = PanelHost.Visibility = panel is null ? Visibility.Collapsed : Visibility.Visible;
+        if (panel is not null) PanelHost.Height = PanelHeight(_settings.PanelHeightFor(panel));
+    }
+
+    double PanelHeight(double want) => Math.Clamp(want, 80, Math.Max(80, PageGrid.ActualHeight - 240));
+
+    void FadeIn(UIElement e)
+    {
+        var animate = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
+        e.OpacityTransition = animate ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(Tokens.Motion.FadeMs) } : null;
+        e.Opacity = animate ? 0 : 1;
+        if (animate) _ui.TryEnqueue(DispatcherQueuePriority.Low, () => e.Opacity = 1);
+    }
+
+    void DropConsole(string key)
+    {
+        if (_views.Remove(key, out var view)) { (view.Parent as Panel)?.Children.Remove(view); view.Dispose(); ReportUse(key); }
+        if (!_consoles.ContainsKey(key) && _terminals.Remove(key, out var term)) term.Dispose();
+        _surface.Remove(key);
+        _engaged.Remove(key);
+    }
+
+    void Engage(string key)
+    {
+        if (_engaged.Add(key)) ReportUse(key);
+    }
+
+    void ReportUse(string key)
+    {
+        try
+        {
+            var uses = new[] { _views.GetValueOrDefault(key), _consoles.GetValueOrDefault(key)?.View }.OfType<ConsoleView>().Select(v => v.Use).ToList();
+            var guide = _installs.GetValueOrDefault(key) is { GuideSteps: not null, Closing: false };
+            _core.SetConsoleUse(key, _engaged.Contains(key) && uses.Any(u => u.Focused), uses.Any(u => u.Selected), uses.Any(u => u.ScrolledBack), guide);
+        }
+        catch (Exception e) { App.Log("console use: " + e.Message); }
+    }
+
+    void NoteTab(string key, TabInfo tab)
+    {
+        if (_surface.TryGetValue(key, out var was) && was != tab.Surface)
+        {
+            AnnouncedForTest = Ui.T(tab.Surface == TabSurface.Screen ? OrigamiUiString.ShowingTheScreen : OrigamiUiString.ShowingTheConsole);
+            Peers.FrameworkElementAutomationPeer.CreatePeerForElement(HeaderName).RaiseNotificationEvent(
+                Peers.AutomationNotificationKind.ActionCompleted, Peers.AutomationNotificationProcessing.ImportantMostRecent, AnnouncedForTest, "tab.surface");
+        }
+        _surface[key] = tab.Surface;
+        if (!tab.ScreenReady) return;
+        var toast = OrigamiFfiMethods.OrigamiToast(new OrigamiToastKind.ScreenReady(), OrigamiPlatform.Windows);
+        Say(toast.Text, toast.Action, () => Choose(key, TabSurface.Screen));
+        _core.ScreenReadyShown(key);
+    }
+
+    void Choose(string key, TabSurface surface)
+    {
+        if (surface == TabSurface.Console) _engaged.Add(key);
+        _core.ShowSurface(key, surface);
+        Refresh();
+        // A console takes the keyboard as it is placed; the screen attaches at low priority, so its focus waits behind that.
+        if (surface == TabSurface.Screen) _ui.TryEnqueue(DispatcherQueuePriority.Low, () => { if (Display.Attached) Display.FocusDisplay(); });
+    }
+
+    void ToggleConsole(string key)
+    {
+        if (_core.Tab(key) is not { HasScreen: true } tab || _settings.PanelFor(key)) return;
+        if (tab.Surface == TabSurface.Screen && _consoles.TryGetValue(key, out var window)) { window.Activate(); return; }
+        Choose(key, tab.Surface == TabSurface.Screen ? TabSurface.Console : TabSurface.Screen);
+    }
+
+    void SetPanel(string key, bool on)
+    {
+        _settings.ConsolePanelByMachine[key] = on;
+        _store.Save(_settings);
+        Refresh();
+        if (on) _ui.TryEnqueue(DispatcherQueuePriority.Low, () => _views.GetValueOrDefault(key)?.FocusWhenReady());
+    }
+
+    void ResizePanel(double grow)
+    {
+        if (_panelKey is not { } key) return;
+        var h = PanelHeight(PanelHost.ActualHeight + grow);
+        PanelHost.Height = h;
+        _settings.ConsolePanelHeightByMachine[key] = h;
     }
 
 

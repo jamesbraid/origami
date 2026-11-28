@@ -309,12 +309,15 @@ pub fn open(app: &Rc<App>, entry: &Entry) -> Option<Rc<MachineUi>> {
     let m = MachineUi::new(app, entry.clone(), machine.clone());
     input::wire(app, &m);
     {
-        let (a, mm) = (app.clone(), m.clone());
-        m.root
-            .connect_map(move |_| a.engine.set_visible(&mm.dir, true));
-        let (a, mm) = (app.clone(), m.clone());
-        m.root
-            .connect_unmap(move |_| a.engine.set_visible(&mm.dir, false));
+        // Through the core, which also keeps frames coming while the tab waits to see a picture.
+        let mm = m.clone();
+        m.root.connect_map(move |_| {
+            let _ = mm.machine.set_visible(true);
+        });
+        let mm = m.clone();
+        m.root.connect_unmap(move |_| {
+            let _ = mm.machine.set_visible(false);
+        });
     }
     let hook = {
         let (tx, key, pending) = (
@@ -352,8 +355,13 @@ pub fn open(app: &Rc<App>, entry: &Entry) -> Option<Rc<MachineUi>> {
             }
         });
     }
-    if !m.machine.view().has_display {
-        crate::console::add_tab(app, &m);
+    m.term.pull(&m.machine);
+    {
+        let (a, mm) = (app.clone(), m.clone());
+        m.stage.connect_position_notify(move |_| mm.panel_moved(&a));
+        let mm = m.clone();
+        m.stage
+            .connect_max_position_notify(move |_| mm.place_divider());
     }
     app.machines.borrow_mut().push(m.clone());
     window::add_tab(app, &m);
@@ -458,10 +466,8 @@ fn handle(app: &Rc<App>, msg: Msg) {
             Some(key) => {
                 let Some(m) = by_key(app, &key) else { return };
                 if ev.kinds.contains(&EventKind::Console) {
+                    m.term.pull(&m.machine);
                     if let Some(f) = m.console_notify.borrow().as_ref() {
-                        f();
-                    }
-                    if let Some(f) = m.console_tab_notify.borrow().as_ref() {
                         f();
                     }
                 }

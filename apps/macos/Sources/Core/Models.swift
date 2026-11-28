@@ -40,8 +40,6 @@ enum PointerMode: String { case follow, capture }
 
 /// How long a running machine may show nothing before the view says so.
 let noPictureTimeout: TimeInterval = 90
-/// How long a running machine may show no display head before its console is shown instead.
-let headlessGrace: TimeInterval = 4
 
 @MainActor
 final class MachineModel: ObservableObject, Identifiable {
@@ -61,23 +59,32 @@ final class MachineModel: ObservableObject, Identifiable {
     @Published private(set) var failure: String?
     /// Why the last start failed, in the core's words, until the next start.
     @Published private(set) var startError: OrigamiErrorInfo?
-    /// The install guide runs for this machine; the install model sets it.
-    @Published var installing = false
-    /// The install shows this machine's serial console in place of its screen; the install model sets it.
-    @Published var installConsole = false
+    @Published var installing = false { didSet { if oldValue != installing { console().report() } } }
+    @Published private(set) var tab: OrigamiTab?
+    @Published var consolePanel: Bool { didSet { AppModel.defaults.set(consolePanel, forKey: "consolePanel:\(record.key)") } }
+    /// The panel shows only for a machine with a screen; for one without, the console is the whole tab.
+    var panelShown: Bool { consolePanel && tab?.hasScreen == true }
+    /// The panel's saved height; it changes half a second after the last drag, not on every layout pass.
+    private(set) var panelHeight: CGFloat = 220
+    private var heightSave: DispatchWorkItem?
+    func panelResized(_ h: CGFloat) {
+        heightSave?.cancel()
+        let key = "consolePanelHeight:\(record.key)"
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.panelHeight = h; AppModel.defaults.set(Double(h), forKey: key) }
+        }
+        heightSave = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: item)
+    }
     /// The bar under the picture, from the core; nil unless the machine runs.
     @Published private(set) var statusBar: OrigamiStatusBar?
     @Published private(set) var hasPicture = false
-    /// Running with a console and no display: shown as its console. This is read from the run (no head after
-    /// a few seconds) and is replaced by the core's `display` flag once it reports one.
-    @Published private(set) var headless = false
     /// The emulator is up (the first starting stage).
     @Published private(set) var emulatorUp = false
 
     weak var view: MachineView?
     /// Sizes the window for this machine's picture; the View menu's scales go through it.
     weak var fitter: FitView?
-    /// The serial console model, made when its window first opens.
     private(set) var consoleModel: ConsoleModel?
     func console() -> ConsoleModel {
         if let c = consoleModel { return c }
@@ -110,6 +117,9 @@ final class MachineModel: ObservableObject, Identifiable {
         record = MachineRecord(summary)
         self.host = host
         pointerMode = defaultPointer
+        consolePanel = AppModel.defaults.bool(forKey: "consolePanel:\(summary.key)")
+        let saved = AppModel.defaults.double(forKey: "consolePanelHeight:\(summary.key)")
+        if saved > 0 { panelHeight = CGFloat(saved) }
         refresh(summary: summary)
     }
 
@@ -143,14 +153,16 @@ final class MachineModel: ObservableObject, Identifiable {
         guard let machine = session?.machine else { return }
         if refreshing { refreshAgain = true; return }
         refreshing = true
-        let (follows, captured) = (pointerMode == .follow, self.captured)
+        let (follows, captured, epoch) = (pointerMode == .follow, self.captured, surfaceEpoch)
         DispatchQueue.global(qos: .utility).async {
             let view = machine.view()
             let bar = machine.statusBar(follows: follows, captured: captured, platform: thisPlatform)
+            let tab = machine.tab(platform: thisPlatform)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self.refreshing = false
-                    self.apply(view)
+                    // A tab read that began before the person's last choice is stale; the next refresh reads again.
+                    self.apply(view, tab: epoch == self.surfaceEpoch ? tab : self.tab)
                     if self.statusBar != bar { self.statusBar = bar }
                     if self.refreshAgain { self.refreshAgain = false; self.refresh() }
                 }
@@ -158,8 +170,7 @@ final class MachineModel: ObservableObject, Identifiable {
         }
     }
 
-    /// Take in one reading of the core's view.
-    func apply(_ view: OrigamiMachineView) {
+    func apply(_ view: OrigamiMachineView, tab readTab: OrigamiTab? = nil) {
         coreView = view
         session?.setHead(from: view)
         let head = view.heads.first
@@ -171,6 +182,10 @@ final class MachineModel: ObservableObject, Identifiable {
         if let e = view.startError, startError != e { startError = e }
         let up = view.state == .running || view.state == .paused
         if emulatorUp != up { emulatorUp = up }
+        // What the tab shows means nothing while the emulator is down.
+        let shownTab = up ? readTab : nil
+        if tab != shownTab { tab = shownTab }
+        consoleModel?.report()
         let next: MachineState
         if busy == "Saving…" || busy == "Stopping…" || view.state == .stopping {
             next = .stopping
@@ -180,9 +195,8 @@ final class MachineModel: ObservableObject, Identifiable {
             next = .starting
         } else if up {
             let waited = startedAt.map { Date().timeIntervalSince($0) } ?? .infinity
-            let consoleOnly = !active && view.heads.isEmpty && view.console.connected && waited > headlessGrace
-            if headless != consoleOnly { headless = consoleOnly }
-            if active || consoleOnly { next = .running }
+            // The core says when the tab shows the console; it is shown whatever the picture does.
+            if active || tab?.surface == .console { next = .running }
             else if waited > noPictureTimeout { next = .noPicture }
             else { next = .starting; scheduleNoPictureCheck() }
         } else if state == .stoppedUnexpectedly && !expectedStop && !Self.endedCleanly(view) {
@@ -225,9 +239,13 @@ final class MachineModel: ObservableObject, Identifiable {
         }
     }
 
-    private func set(_ next: MachineState) { if state != next { state = next } }
+    private func set(_ next: MachineState) {
+        guard state != next else { return }
+        state = next
+        // The terminal lives while the machine runs; a stop drops it, and a new start makes a fresh one.
+        if next == .stopping || !next.isActive { consoleModel?.detach() }
+    }
 
-    /// Look again in a second: the head, the headless grace and the no-picture timeout all pass with time.
     private func scheduleNoPictureCheck() {
         guard noPictureTimer == nil else { return }
         let item = DispatchWorkItem { [weak self] in
@@ -276,6 +294,7 @@ final class MachineModel: ObservableObject, Identifiable {
     var canRemove: Bool { state == .stopped || state == .stoppedUnexpectedly || state == .needsUpgrade }
     var canStop: Bool { [.starting, .running, .noPicture, .leftRunning, .paused].contains(state) && busy == nil }
     var isRunning: Bool { [.starting, .running, .noPicture, .stopping, .leftRunning, .paused].contains(state) }
+    var isUp: Bool { state == .running || state == .paused }
 
     /// For tests: a start that failed with `message`.
     func openForTest() { _ = try? open() }
@@ -427,6 +446,24 @@ final class MachineModel: ObservableObject, Identifiable {
 
     func capture() { view?.beginCapture() }
     func release() { view?.endCapture() }
+
+
+    private var surfaceEpoch = 0
+    func showSurface(_ surface: OrigamiSurface) {
+        guard let machine = session?.machine else { return }
+        if surface == .console { console().engaged = true; release() }
+        machine.showSurface(surface: surface)
+        surfaceEpoch += 1
+        tab?.surface = surface
+        refresh()
+    }
+
+    func screenReadyShown() {
+        session?.machine.screenReadyShown()
+        tab?.screenReady = false
+    }
+
+    func consoleKeyed() { session?.machine.consoleKeyed() }
 }
 
 
@@ -480,19 +517,24 @@ final class AppModel: ObservableObject {
         ?? FileManager.default.homeDirectoryForCurrentUser
 
     /// A toast over the window, with an action that shows a file when there is one.
-    struct Notice: Equatable { let text: String; let reveal: URL?; var action: String? }
+    struct Notice: Equatable { let text: String; let reveal: URL?; var action: String?; var screenOf: String? }
     @Published private(set) var notice: Notice?
 
-    func announce(_ text: String, reveal: URL? = nil, action: String? = nil) {
-        let n = Notice(text: text, reveal: reveal, action: action)
+    func announce(_ text: String, reveal: URL? = nil, action: String? = nil, screenOf: String? = nil) {
+        let n = Notice(text: text, reveal: reveal, action: action, screenOf: screenOf)
         notice = n
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) { MainActor.assumeIsolated { if self.notice == n { self.notice = nil } } }
     }
 
     /// One of the core's toasts.
-    func toast(_ kind: OrigamiToastKind, reveal: URL? = nil) {
+    func toast(_ kind: OrigamiToastKind, reveal: URL? = nil, screenOf: String? = nil) {
         let t = origamiToast(kind: kind, platform: thisPlatform)
-        announce(t.text, reveal: reveal, action: reveal == nil ? nil : t.action)
+        announce(t.text, reveal: reveal, action: reveal == nil && screenOf == nil ? nil : t.action, screenOf: screenOf)
+    }
+
+    func showScreen(of key: String) {
+        models.first { $0.id == key }?.showSurface(.screen)
+        notice = nil
     }
 
     func screenshotURL(for machine: String) -> URL {
@@ -681,7 +723,9 @@ final class AppModel: ObservableObject {
         case .closeTab: return active != nil
         case .nextTab, .previousTab: return tabs.count > 1
         case .fit, .actualSize, .pointScale, .doubleScale: return m?.state == .running
-        case .console: return m?.state == .running || m?.state == .paused
+        case .console: return m.map { $0.isUp && $0.tab?.hasScreen == true && !$0.panelShown } ?? false
+        case .consolePanel: return m.map { $0.isUp && $0.tab?.hasScreen == true } ?? false
+        case .consoleWindow: return m?.isUp ?? false
         case .newMachine: return host != nil
         case .pasteAsTyping: return false
         case .chooseLibrary, .showLibrary, .library, .keyboardShortcuts: return true
@@ -727,7 +771,15 @@ final class AppModel: ObservableObject {
                 if m.pointerMode == .follow { m.release() }
             }
         case .diagnostics: openWindow?("diagnostics")
-        case .console: if let m { if m.headless { select(m.id) } else { openConsole?(m.id) } }
+        case .console:
+            if let m {
+                let toConsole = m.tab?.surface != .console
+                // An open Console window comes forward instead of the tab swapping to the console.
+                if toConsole, let w = m.console().detachedWindow, w.isVisible { w.makeKeyAndOrderFront(nil) }
+                else { m.showSurface(toConsole ? .console : .screen) }
+            }
+        case .consolePanel: m?.consolePanel.toggle()
+        case .consoleWindow: if let m { openConsole?(m.id) }
         case .settings: wantSettings = true
         case .installIrix: if let m { installIrix(m.id) }
         case .showInFinder:
@@ -827,7 +879,7 @@ final class AppModel: ObservableObject {
         installs[key] = nil
         if installSheet == key { installSheet = nil }
         if guideKey == key { guideKey = nil; sidebarGuide = false }
-        models.first { $0.id == key }.map { $0.installing = false; $0.installConsole = false }
+        models.first { $0.id == key }.map { $0.installing = false }
     }
 
     /// Closing a tab whose install server runs asks first, in the core's words; Keep Installing leaves the tab open.

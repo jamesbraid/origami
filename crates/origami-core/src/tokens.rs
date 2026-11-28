@@ -1,8 +1,4 @@
 // generated from resources/identity/tokens.toml by `cargo xtask tokens`; do not edit.
-pub mod chassis {
-    pub const TAB_SELECTED_FILL: f64 = 0.22;
-    pub const TAB_SELECTED_STROKE: f64 = 0.5;
-}
 pub mod colour {
     pub const GRANITE_NEUTRAL: [u32; 2] = [0x282a30, 0x1f2126];
 }

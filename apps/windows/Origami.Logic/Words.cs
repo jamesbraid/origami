@@ -18,6 +18,10 @@ public sealed record CardAction(CardActionKind Kind, string Label);
 /// <summary>What the machine page shows in place of the picture. An empty title and body are for a card that is only its buttons.</summary>
 public sealed record CardInfo(string Title, string Body, IReadOnlyList<CardAction> Actions, string? Details);
 
+public enum TabSurface { Screen, Console }
+
+public sealed record TabInfo(TabSurface Surface, bool HasScreen, bool ScreenReady, string Toggle, string Tooltip);
+
 /// <summary>The bar under a running machine's picture; null parts are not shown.</summary>
 public sealed record StatusBarInfo(string? Picture, string? Pointer);
 

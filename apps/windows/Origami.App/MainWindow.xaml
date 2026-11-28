@@ -69,17 +69,16 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="*" MinHeight="160"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <!-- Tabs: shown only while more than one machine is open. -->
-                <Grid x:Name="TabBar" Grid.Row="0" Height="{StaticResource Size.TabBarHeight}" Visibility="Collapsed"
-                      Background="{ThemeResource LayerFillColorDefaultBrush}" AutomationProperties.AutomationId="tabs">
-                    <StackPanel x:Name="TabStrip" Orientation="Horizontal" Spacing="4" Padding="6,4,6,4"/>
-                </Grid>
+                <TabView x:Name="TabBar" Grid.Row="0" Visibility="Collapsed" IsAddTabButtonVisible="False" CanReorderTabs="False"
+                         CanDragTabs="False" TabWidthMode="SizeToContent" AutomationProperties.AutomationId="tabs"/>
 
                 <!-- The page header: the machine's name and state, and its commands at the end of the same row. -->
                 <Grid x:Name="PageHeader" Grid.Row="1" Padding="24,8,12,4" ColumnSpacing="12" Visibility="Collapsed">
@@ -111,11 +110,11 @@
                             </SplitButton>
                         </AppBarElementContainer>
                         <AppBarSeparator/>
-                        <AppBarButton x:Name="ConsoleButton" AutomationProperties.AutomationId="cmd.console">
-                            <AppBarButton.Icon>
+                        <AppBarToggleButton x:Name="ConsoleButton" AutomationProperties.AutomationId="cmd.console">
+                            <AppBarToggleButton.Icon>
                                 <FontIcon Glyph="&#xE756;"/>
-                            </AppBarButton.Icon>
-                        </AppBarButton>
+                            </AppBarToggleButton.Icon>
+                        </AppBarToggleButton>
                         <AppBarToggleButton x:Name="PointerButton" Icon="TouchPointer" AutomationProperties.AutomationId="cmd.pointermode"/>
                         <AppBarButton x:Name="SettingsButton" Icon="Setting" AutomationProperties.AutomationId="cmd.settings"/>
                         <CommandBar.SecondaryCommands>
@@ -124,6 +123,16 @@
                                     <PathIcon Data="M6,6 L18,6 L18,18 L6,18 Z M9,2 L11,2 L11,6 L9,6 Z M13,2 L15,2 L15,6 L13,6 Z M9,18 L11,18 L11,22 L9,22 Z M13,18 L15,18 L15,22 L13,22 Z M2,9 L6,9 L6,11 L2,11 Z M2,13 L6,13 L6,15 L2,15 Z M18,9 L22,9 L22,11 L18,11 Z M18,13 L22,13 L22,15 L18,15 Z"/>
                                 </AppBarToggleButton.Icon>
                             </AppBarToggleButton>
+                            <AppBarButton x:Name="ConsolePanelButton" AutomationProperties.AutomationId="cmd.consolepanel">
+                                <AppBarButton.Icon>
+                                    <FontIcon Glyph="&#xE8A1;"/>
+                                </AppBarButton.Icon>
+                            </AppBarButton>
+                            <AppBarButton x:Name="ConsoleWindowButton" AutomationProperties.AutomationId="cmd.consolewindow">
+                                <AppBarButton.Icon>
+                                    <FontIcon Glyph="&#xE8A7;"/>
+                                </AppBarButton.Icon>
+                            </AppBarButton>
                             <AppBarButton x:Name="DiagnosticsButton" Icon="Admin" AutomationProperties.AutomationId="cmd.diagnostics"/>
                             <AppBarButton x:Name="ScreenshotButton" Icon="Camera" AutomationProperties.AutomationId="cmd.screenshot"/>
                             <AppBarButton x:Name="InstallButton" Icon="Download" AutomationProperties.AutomationId="cmd.install"/>
@@ -184,8 +193,15 @@
                     </Border>
                 </Grid>
 
+                <!-- The console panel: a row of its own under the screen, never over it, because the screen is a native child window. -->
+                <Grid x:Name="SizerRow" Grid.Row="3" Visibility="Collapsed">
+                    <Border Height="1" VerticalAlignment="Center" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+                    <local:RowSizer x:Name="Sizer" AutomationProperties.AutomationId="console.sizer"/>
+                </Grid>
+                <Grid x:Name="PanelHost" Grid.Row="4" Visibility="Collapsed" AutomationProperties.AutomationId="console.panel"/>
+
                 <!-- Emulated CPU load: below the machine's page, because the screen is a native child window that XAML cannot draw over. -->
-                <Border x:Name="CpuPanelBox" Grid.Row="3" Visibility="Collapsed" Padding="8" Background="#BFBFBF"
+                <Border x:Name="CpuPanelBox" Grid.Row="5" Visibility="Collapsed" Padding="8" Background="#BFBFBF"
                         AutomationProperties.AutomationId="cpu.panel">
                     <StackPanel Spacing="6">
                         <StackPanel x:Name="CpuBars" Spacing="6"/>
@@ -194,7 +210,7 @@
                 </Border>
 
                 <!-- The status bar: the picture's size and the pointer, only while the machine runs. -->
-                <Grid x:Name="StatusBar" Grid.Row="5" Height="{StaticResource Size.StatusBarHeight}" Padding="12,0" Visibility="Collapsed"
+                <Grid x:Name="StatusBar" Grid.Row="7" Height="{StaticResource Size.StatusBarHeight}" Padding="12,0" Visibility="Collapsed"
                       Background="{ThemeResource LayerFillColorDefaultBrush}">
                     <TextBlock x:Name="PictureSize" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                VerticalAlignment="Center" AutomationProperties.AutomationId="status.size"/>
@@ -203,7 +219,7 @@
                 </Grid>
 
                 <!-- A toast: what just happened, for a few seconds, with its one action. It covers the status bar's own row, so it never moves the picture. -->
-                <Grid x:Name="Toast" Grid.Row="5" Height="{StaticResource Size.StatusBarHeight}" Padding="12,0" Visibility="Collapsed"
+                <Grid x:Name="Toast" Grid.Row="7" Height="{StaticResource Size.StatusBarHeight}" Padding="12,0" Visibility="Collapsed"
                       Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" AutomationProperties.AutomationId="toast">
                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                         <TextBlock x:Name="ToastText" Style="{ThemeResource CaptionTextBlockStyle}" VerticalAlignment="Center"/>

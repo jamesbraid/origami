@@ -8,7 +8,7 @@ enum CommandID: String, CaseIterable {
     case newMachine, chooseLibrary, closeTab
     case start, powerOff, forceQuit, reset, pause, resume, screenshot
     case captureInput, followMouse, pasteAsTyping
-    case console, diagnostics, library, settings, installIrix, showInFinder, remove, cancelStart, cpuLoad
+    case console, consolePanel, consoleWindow, diagnostics, library, settings, installIrix, showInFinder, remove, cancelStart, cpuLoad
     case showLibrary, fit, actualSize, pointScale, doubleScale
     case nextTab, previousTab, keyboardShortcuts
 
@@ -35,7 +35,9 @@ enum CommandID: String, CaseIterable {
         case .resume: return "machine.resume"
         case .screenshot: return "machine.screenshot"
         case .captureInput: return "machine.capture-mouse"
-        case .console: return "window.console"
+        case .console: return "view.console"
+        case .consolePanel: return "view.console-panel"
+        case .consoleWindow: return "window.console"
         case .diagnostics: return "window.diagnostics"
         case .settings: return "machine.settings"
         case .installIrix: return "machine.install-irix"
@@ -75,7 +77,10 @@ enum CommandID: String, CaseIterable {
         case .actualSize: return Info(title: "Actual size", menu: .view, key: "0", modifiers: .command)
         case .pointScale: return Info(title: "Scale 1×", menu: .view, key: "1", modifiers: [.command, .option])
         case .doubleScale: return Info(title: "Scale 2×", menu: .view, key: "2", modifiers: [.command, .option])
-        case .console: return Info(title: "Console", menu: .window, key: "c", modifiers: [.command, .option])
+        // The core's table words these three; the empty title is never shown.
+        case .console: return Info(title: "", menu: .view, key: "c", modifiers: [.command, .option])
+        case .consolePanel: return Info(title: "", menu: .view, key: nil, modifiers: [])
+        case .consoleWindow: return Info(title: "", menu: .window, key: nil, modifiers: [])
         case .diagnostics: return Info(title: "Diagnostics", menu: .window, key: "l", modifiers: [.command, .option])
         case .library: return Info(title: "Library", menu: .window, key: "l", modifiers: [.command, .shift])
         case .nextTab: return Info(title: "Show next machine", menu: .window, key: .tab, modifiers: .control)
@@ -84,7 +89,6 @@ enum CommandID: String, CaseIterable {
         }
     }
 
-    /// The core's title where it has one.
     var title: String { CoreCommands.byID[coreID ?? ""]?.title ?? info.title }
     /// The core's tooltip, ending with the shortcut.
     var tooltip: String? { coreID.flatMap { origamiCommandTooltip(id: $0, platform: thisPlatform) } }

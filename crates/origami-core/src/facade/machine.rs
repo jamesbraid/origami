@@ -21,7 +21,7 @@ use origami_engine::{
 use origami_machine::dir::MachineDir;
 use origami_machine::model;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -209,10 +209,10 @@ impl Drop for Editing<'_> {
     }
 }
 
-struct Run {
+pub(crate) struct Run {
     phase: Phase,
-    session: Option<Arc<dyn Session>>,
-    frames: Option<Arc<dyn FrameSource>>,
+    pub(crate) session: Option<Arc<dyn Session>>,
+    pub(crate) frames: Option<Arc<dyn FrameSource>>,
     /// The session has a display that is not in this process.
     remote_display: bool,
     operation: Option<u64>,
@@ -229,7 +229,7 @@ struct Run {
     /// The activity view last returned, which the next one glides from.
     osview: Option<Osview>,
     /// Which run the frames are from; see `RUNS`.
-    serial: u64,
+    pub(crate) serial: u64,
     start_error: Option<CoreError>,
 }
 
@@ -249,6 +249,7 @@ pub(crate) struct Shared {
     pub(crate) next_operation: Arc<AtomicU64>,
     pub(crate) ring_bytes: usize,
     pub(crate) stop_patience: Duration,
+    pub(crate) timing: super::surface::TabTiming,
 }
 
 pub(crate) struct MachineInner {
@@ -256,11 +257,11 @@ pub(crate) struct MachineInner {
     name: String,
     dir: MachineDir,
     /// Reloaded after each edit, so the next start launches what the file says.
-    model: Mutex<model::Machine>,
+    pub(crate) model: Mutex<model::Machine>,
     engine: Arc<dyn Engine>,
-    shared: Shared,
-    run: Mutex<Run>,
-    console: Arc<Console>,
+    pub(crate) shared: Shared,
+    pub(crate) run: Mutex<Run>,
+    pub(crate) console: Arc<Console>,
     held: Mutex<Held>,
     hooks: Mutex<Arc<Vec<Hook>>>,
     next_hook: AtomicU64,
@@ -268,6 +269,16 @@ pub(crate) struct MachineInner {
     guide: Mutex<GuideSeen>,
     /// A picture a front end left behind for the next view, tied to the run it is from.
     kept: Mutex<Option<Kept>>,
+    pub(crate) tab: Mutex<super::surface::Tab>,
+    /// Holds a tab step from its facts to its result, so steps run in order.
+    pub(crate) step: Mutex<()>,
+    /// When the last step ran and what it found, so a UI's calls do no disk reads.
+    pub(crate) stepped: Mutex<Option<(Instant, super::Surface)>>,
+    /// Resets this core asked for, which count for an engine that reports none.
+    pub(crate) asked_resets: AtomicU32,
+    pub(crate) app_visible: AtomicBool,
+    /// The tab needs pictures to decide, shown or not.
+    pub(crate) watching: AtomicBool,
 }
 
 struct Kept {
@@ -326,6 +337,12 @@ impl Machine {
                 next_hook: AtomicU64::new(1),
                 guide: Mutex::default(),
                 kept: Mutex::new(None),
+                tab: Mutex::default(),
+                step: Mutex::new(()),
+                stepped: Mutex::new(None),
+                asked_resets: AtomicU32::new(0),
+                app_visible: AtomicBool::new(true),
+                watching: AtomicBool::new(false),
             }),
         }
     }
@@ -457,6 +474,9 @@ impl Machine {
             .map_err(CoreError::engine)?;
         if control == Control::PowerButton {
             self.inner.run.lock().unwrap().power_button = Some(Instant::now());
+        }
+        if control == Control::Reset {
+            self.inner.asked_resets.fetch_add(1, Ordering::AcqRel);
         }
         self.inner.shared.slot.raise(&[EventKind::State]);
         Ok(())
@@ -609,17 +629,39 @@ impl Machine {
     /// Where the PROM prints: the NVRAM's console variable, else the screen
     /// when the machine has graphics. A RAD4 has no PROM console.
     pub fn boot_console(&self) -> CoreResult<BootConsole> {
-        let dir = self.inner.dir.path();
-        let loaded = crate::open(self.inner.engine.as_ref(), dir).map_err(CoreError::machine)?;
-        let offering = loaded.offering().map_err(CoreError::machine)?;
-        Ok(
-            match origami_machine::nvram::console_choice(dir, offering, &loaded.file).as_deref() {
-                Some("g") => BootConsole::Screen,
-                Some(_) => BootConsole::Serial,
-                None if loaded.file.pipe.iter().any(|p| p.product != "rad4") => BootConsole::Screen,
-                None => BootConsole::Serial,
-            },
-        )
+        self.inner.boot_console()
+    }
+
+    pub fn tab(&self, platform: super::Platform) -> super::TabView {
+        self.inner.tab_view(platform)
+    }
+
+    pub fn show_surface(&self, surface: super::Surface) {
+        // A start the tab has not seen yet would otherwise begin again over this choice.
+        // Under the step lock, so no step that began earlier can write the old surface back.
+        let _ordered = self.inner.step.lock().unwrap();
+        self.inner.step_locked();
+        self.inner.tab.lock().unwrap().show(surface);
+        *self.inner.stepped.lock().unwrap() = None;
+        self.inner.apply_visible();
+        self.inner.shared.slot.raise(&[EventKind::State]);
+    }
+
+    pub fn set_console_use(&self, in_use: super::ConsoleUse) {
+        self.inner.tab.lock().unwrap().set_use(in_use);
+    }
+
+    /// What the apps last reported for the console, for a test of that path.
+    pub fn console_use(&self) -> super::ConsoleUse {
+        self.inner.tab.lock().unwrap().console_use()
+    }
+
+    pub fn console_keyed(&self) {
+        self.inner.tab.lock().unwrap().key(Instant::now());
+    }
+
+    pub fn screen_ready_shown(&self) {
+        self.inner.tab.lock().unwrap().screen_ready_shown();
     }
 
     /// Run `work` on the stopped machine's directory under the edit guard,
@@ -772,7 +814,9 @@ impl Machine {
     /// Tell the engine whether any view shows the machine. While hidden it
     /// sends no frame wake-ups; showing it again wakes once if it changed.
     pub fn set_visible(&self, visible: bool) -> CoreResult<()> {
-        self.inner.frames()?.set_visible(visible);
+        let frames = self.inner.frames()?;
+        self.inner.app_visible.store(visible, Ordering::Release);
+        frames.set_visible(visible || self.inner.watching.load(Ordering::Acquire));
         Ok(())
     }
 
@@ -880,6 +924,20 @@ fn stop_within(session: Arc<dyn Session>, patience: Duration) -> CoreResult<()> 
 }
 
 impl MachineInner {
+    pub(crate) fn boot_console(&self) -> CoreResult<BootConsole> {
+        let dir = self.dir.path();
+        let loaded = crate::open(self.engine.as_ref(), dir).map_err(CoreError::machine)?;
+        let offering = loaded.offering().map_err(CoreError::machine)?;
+        Ok(
+            match origami_machine::nvram::console_choice(dir, offering, &loaded.file).as_deref() {
+                Some("g") => BootConsole::Screen,
+                Some(_) => BootConsole::Serial,
+                None if loaded.file.pipe.iter().any(|p| p.product != "rad4") => BootConsole::Screen,
+                None => BootConsole::Serial,
+            },
+        )
+    }
+
     /// Takes the edit phase, or says why not. `Editing` gives it back.
     fn claim_edit(&self) -> CoreResult<()> {
         let mut run = self.run.lock().unwrap();
@@ -919,7 +977,7 @@ impl MachineInner {
         Ok(())
     }
 
-    fn live(&self, run: &Run) -> bool {
+    pub(crate) fn live(&self, run: &Run) -> bool {
         run.session
             .as_ref()
             .is_some_and(|s| !matches!(s.status().state, RunState::Exited { .. }))
@@ -1214,6 +1272,8 @@ impl MachineInner {
         if has_frames {
             self.engine_woke();
         }
+        let serial = self.run.lock().unwrap().serial;
+        super::surface::spawn_watch(self, serial);
         *self.held.lock().unwrap() = Held::default();
         match opened {
             Some(Ok(io)) => self.attach_console(io),

@@ -17,6 +17,12 @@ pub enum PointerMode {
     Capture,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Panel {
+    pub shown: bool,
+    pub height: i32,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Prefs {
     #[serde(default)]
@@ -24,6 +30,8 @@ pub struct Prefs {
     /// Per-machine override, keyed by machine directory.
     #[serde(default)]
     pub machine_pointer: BTreeMap<String, PointerMode>,
+    #[serde(default)]
+    pub machine_panel: BTreeMap<String, Panel>,
     /// Machines the user asked to keep running when the window was closed.
     #[serde(default)]
     pub remember_close_choice: Option<String>,
@@ -72,6 +80,18 @@ impl Prefs {
         };
         self.save();
     }
+
+    pub fn panel_for(&self, dir: &Path) -> Panel {
+        self.machine_panel
+            .get(&dir.display().to_string())
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn set_panel_for(&mut self, dir: &Path, panel: Panel) {
+        self.machine_panel.insert(dir.display().to_string(), panel);
+        self.save();
+    }
 }
 
 #[cfg(test)]
@@ -88,6 +108,32 @@ mod tests {
         assert_eq!(Prefs::load(&dir).pointer_for(m), PointerMode::Capture);
         p.set_pointer_for(m, None);
         assert_eq!(Prefs::load(&dir).pointer_for(m), PointerMode::Follow);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_machines_console_panel_and_height_are_kept() {
+        let dir =
+            std::env::temp_dir().join(format!("origami-gtk-prefs-panel-{}", std::process::id()));
+        let mut p = Prefs::load(&dir);
+        let m = Path::new("/lib/o2");
+        assert_eq!(p.panel_for(m), Panel::default());
+        p.set_panel_for(
+            m,
+            Panel {
+                shown: true,
+                height: 240,
+            },
+        );
+        let kept = Prefs::load(&dir);
+        assert_eq!(
+            kept.panel_for(m),
+            Panel {
+                shown: true,
+                height: 240
+            }
+        );
+        assert_eq!(kept.panel_for(Path::new("/lib/other")), Panel::default());
         let _ = std::fs::remove_dir_all(dir);
     }
 

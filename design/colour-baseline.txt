@@ -39,7 +39,6 @@ apps/windows/Origami.App/DisplayView.xaml	#5a5a66	1
 apps/windows/Origami.App/MainWindow.xaml	#333333	1
 apps/windows/Origami.App/MainWindow.xaml	#bfbfbf	1
 apps/windows/Origami.App/MainWindow.xaml.cs	0x000000	3
-apps/windows/Origami.App/MainWindow.xaml.cs	Color.FromArgb((byte)	2
 apps/windows/Origami.App/MainWindow.xaml.cs	Color.FromArgb(255,(byte)	3
 apps/windows/Origami.App/MainWindow.xaml.cs	Color.FromArgb(255,0x1B,0xA3,0x9C)	1
 apps/windows/Origami.App/MainWindow.xaml.cs	Color.FromArgb(255,0x3B,0x6F,0xD1)	1

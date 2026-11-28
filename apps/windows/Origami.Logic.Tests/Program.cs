@@ -101,6 +101,11 @@ Test("settings: round trip, per machine override, damaged file is a first run", 
     store.Save(s);
     var back = store.Load();
     Eq(@"C:\machines", back.LibraryRoot); Eq(PointerMode.Capture, back.ModeFor("o2")); Eq(PointerMode.Follow, back.ModeFor("x"));
+    Eq(false, back.PanelFor("o2"), "no panel by default"); Eq(AppSettings.DefaultPanelHeight, back.PanelHeightFor("o2"), "default height");
+    s.ConsolePanelByMachine["o2"] = true; s.ConsolePanelHeightByMachine["o2"] = 310;
+    store.Save(s);
+    back = store.Load();
+    Eq(true, back.PanelFor("o2"), "panel kept"); Eq(310.0, back.PanelHeightFor("o2"), "height kept"); Eq(false, back.PanelFor("x"), "per machine");
     File.WriteAllText(Path.Combine(dir, "settings.json"), "{ nope");
     Eq("", store.Load().LibraryRoot);
     Directory.Delete(dir, true);

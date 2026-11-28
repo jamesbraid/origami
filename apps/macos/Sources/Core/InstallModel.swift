@@ -178,7 +178,6 @@ final class InstallModel: ObservableObject {
     private func beginGuide() {
         guard inGuide else { return }
         machine.installing = true
-        machine.installConsole = serial
         app.installSheet = nil
         app.guideKey = machine.id
         app.sidebarGuide = true

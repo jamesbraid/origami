@@ -51,7 +51,8 @@ Xvfb, wtype under cage, a virtual pointer under sway):
 - `diagnostics`: the Diagnostics window from the row menu, Copy report and the
   clipboard; `first-light` and `pointer` also check a running machine's report.
 - `console`: the Console window under real input, with the PROM's serial output
-  on screen: mouse selection, copy, paste, scrollback and one window per machine.
+  on screen: mouse selection, copy, paste, scrollback and one window per machine;
+  then the tab showing the same terminal across tab switches, the toggle and the panel.
 - `settings`: edits through the core on a stopped machine, refused while it runs.
 - `forms`, `remove`, `shortcuts`, `empty`, `drops`: New machine and Settings as the redesign lays
   them out, removing a machine to a test trash, the Keyboard shortcuts window, the empty states and

@@ -93,6 +93,12 @@ public interface ICoreClient : IDisposable
     /// <summary>Tells the core a machine's install guide is on show, so it words the machine Installing.</summary>
     void SetInstalling(string key, bool on);
 
+    TabInfo? Tab(string key);
+    void ShowSurface(string key, TabSurface surface);
+    void SetConsoleUse(string key, bool focused, bool selected, bool scrolledBack, bool waiting);
+    void ConsoleKeyed(string key);
+    void ScreenReadyShown(string key);
+
     Task StartAsync(string key, CancellationToken ct = default);
     /// <summary>Clean stop. Can take minutes while a disk folds.</summary>
     Task PowerOffAsync(string key, CancellationToken ct = default);

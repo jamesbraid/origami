@@ -1,5 +1,5 @@
-// A machine's serial console: the core's terminal model on the machine's console, plus the
-// damage bookkeeping the view needs to redraw only what changed.
+// A machine's serial console: the core's terminal model on the machine's console. One per machine,
+// shared by its tab, its panel and its Console window, and kept for as long as the machine runs.
 
 import AppKit
 
@@ -7,19 +7,47 @@ import AppKit
 final class ConsoleModel {
     let machine: MachineModel
     private(set) var terminal: OrigamiTerminal?
-    private var seen: UInt64 = 0
     /// Why there is no terminal, or why the last input was not taken.
     private(set) var error: String?
     /// The grid the terminal was first made at. The model replays the console's history at that size and
     /// does not reflow it, so it must be the view's real size.
     private(set) var firstAttach: (rows: Int, cols: Int)?
+    var anchor: (row: Int, col: Int)?
+    var head: (row: Int, col: Int)?
+    var hasSelection: Bool { if let a = anchor, let h = head { return a != h } else { return false } }
+    weak var detachedWindow: NSWindow?
+    /// The person chose this console, clicked in it or typed in it. Until then the keyboard in it is not use,
+    /// so a console that came up by itself at a start does not hold the core's switch to the screen.
+    var engaged = false
+    private var focusOwner: ObjectIdentifier?
+    private var reported: [Bool] = []
 
     init(machine: MachineModel) { self.machine = machine }
 
-    /// Make the terminal on first use, at the given grid size, and resize it afterwards.
-    func attach(rows: Int, cols: Int) {
+    private final class Mapped { weak var view: NSView?; init(_ v: NSView) { view = v } }
+    private var views: [Mapped] = []
+
+    /// A view showing this console appears or goes. The newest one that is on screen sizes the terminal.
+    func shows(_ view: NSView, _ on: Bool) {
+        views.removeAll { $0.view == nil || $0.view === view }
+        if on { views.append(Mapped(view)) }
+    }
+
+    private func sizes(_ view: NSView) -> Bool {
+        let newest = views.last { $0.view?.window?.isVisible == true }?.view
+        return newest == nil || newest === view
+    }
+
+    /// Make the terminal on first use, at the given grid size, and resize it afterwards. With two views (the
+    /// tab and the Console window) only the newest on screen resizes; the other draws what fits.
+    func attach(rows: Int, cols: Int, by view: NSView? = nil) {
         let r = UInt16(max(1, min(256, rows))), c = UInt16(max(1, min(512, cols)))
-        if let terminal { terminal.resize(rows: r, cols: c); return }
+        if let terminal {
+            // A view that takes up the kept terminal at its size leaves its scroll position alone.
+            let size = terminal.size()
+            if (size.rows != r || size.cols != c) && (view.map(sizes) ?? true) { anchor = nil; head = nil; terminal.resize(rows: r, cols: c) }
+            return
+        }
         guard let session = machine.session else { error = "The machine is not running."; return }
         do {
             terminal = try OrigamiTerminal(machine: session.machine, rows: r, cols: c)
@@ -28,23 +56,30 @@ final class ConsoleModel {
         } catch let e { error = "\(e)" }
     }
 
-    /// A view showing this console begins and ends; the terminal goes when the last one does.
-    private var users = 0
-    func begin() { users += 1 }
-    func end() { users = max(0, users - 1); if users == 0 { detach() } }
+    func detach() { terminal = nil; anchor = nil; head = nil; engaged = false; report() }
 
-    func detach() { terminal = nil; seen = 0 }
-
-    /// The rows to redraw since the last call, or nil for all of them.
-    func damage() -> [UInt16]? {
+    /// The rows a view has to redraw since its own `seen`, or nil for all of them. Each view keeps its
+    /// own cursor, since the tab and the Console window draw the same terminal.
+    func damage(since seen: inout UInt64) -> [UInt16]? {
         guard let terminal else { return [] }
         let d = terminal.changedSince(since: seen)
         seen = d.sequence
         return d.full ? nil : d.rows
     }
 
-    /// Show the next draw in full, as after a resize that the model did not report.
-    func redrawAll() { seen = 0 }
+    func focus(_ view: AnyObject, _ on: Bool) {
+        let id = ObjectIdentifier(view)
+        if on { focusOwner = id } else if focusOwner == id { focusOwner = nil }
+        report()
+    }
+
+    func report() {
+        guard let m = machine.session?.machine else { return }
+        let use = [engaged && focusOwner != nil, hasSelection, (terminal?.scrollOffset() ?? 0) > 0, machine.installing]
+        if use == reported { return }
+        reported = use
+        m.setConsoleUse(focused: use[0], selected: use[1], scrolledBack: use[2], waiting: use[3])
+    }
 
     /// Input goes to the core from a serial queue, so a slow core call never holds the main thread and
     /// keys still arrive in order.
@@ -52,6 +87,7 @@ final class ConsoleModel {
 
     func send(_ key: OrigamiTerminalKey, shift: Bool = false, ctrl: Bool = false, alt: Bool = false) {
         guard let terminal else { return }
+        machine.consoleKeyed()
         sender.async { [weak self] in
             do { try terminal.sendKeyWith(key: key, shift: shift, ctrl: ctrl, alt: alt) } catch { self?.inputFailed(error) }
         }
@@ -59,6 +95,7 @@ final class ConsoleModel {
 
     func paste(_ text: String) {
         guard let terminal else { return }
+        machine.consoleKeyed()
         sender.async { [weak self] in
             do { try terminal.paste(text: text) } catch { self?.inputFailed(error) }
         }

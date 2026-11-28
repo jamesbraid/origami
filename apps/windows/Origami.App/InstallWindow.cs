@@ -13,7 +13,7 @@ public sealed class InstallWindow : Window
     readonly UniffiCoreClient _core;
     readonly MainWindow _host;
     readonly string _key;
-    readonly Action _showMachine, _openConsole;
+    readonly Action _showMachine;
     readonly Func<string, Task> _tell;
     readonly OrigamiInstallTexts _t = OrigamiFfiMethods.OrigamiInstallTexts();
     readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _timer;
@@ -42,9 +42,9 @@ public sealed class InstallWindow : Window
     /// <summary>The question on show, for the self-test.</summary>
     public ContentDialog? OpenDialog { get; private set; }
 
-    public InstallWindow(MainWindow host, UniffiCoreClient core, string key, string name, Action showMachine, Action openConsole, Func<string, Task> tell)
+    public InstallWindow(MainWindow host, UniffiCoreClient core, string key, string name, Action showMachine, Func<string, Task> tell)
     {
-        _host = host; _core = core; _key = key; _showMachine = showMachine; _openConsole = openConsole; _tell = tell;
+        _host = host; _core = core; _key = key; _showMachine = showMachine; _tell = tell;
         Title = "Install IRIX: " + name;
         AppIcon.Apply(this);
         AutomationProperties.SetAutomationId(_error, "install.error");

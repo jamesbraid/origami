@@ -322,7 +322,7 @@ struct MachineSettings: View {
                     Picker(ui(.consoleSerialLine), selection: Binding(get: { s.consolePort }, set: { edit.setConsole($0) })) {
                         ForEach(s.consolePorts, id: \.name) { Text($0.label).tag($0.name) }
                     }.disabled(locked || edit.working)
-                    Text(ui(.theConsoleWindowAndA))
+                    Text(ui(.theConsoleUsesThisLine))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             } else { loadingRow }

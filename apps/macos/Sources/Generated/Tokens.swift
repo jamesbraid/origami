@@ -3,10 +3,6 @@
 import CoreGraphics
 
 enum Tokens {
-    enum Chassis {
-        static let tabSelectedFill: CGFloat = 0.22
-        static let tabSelectedStroke: CGFloat = 0.5
-    }
     enum Colour {
         static let graniteNeutral: [UInt32] = [0x282a30, 0x1f2126]
     }

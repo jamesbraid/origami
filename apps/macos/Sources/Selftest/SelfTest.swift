@@ -756,20 +756,28 @@ func runSelfTest(library: String, out: String) {
     check("start-returns", waitFor(180) { startError != nil } && (startError ?? nil) == nil, ["error": "\(String(describing: startError))"])
     guard let session = model.session else { check("session", false, ["error": "no session after start"]); finish() }
     check("emulator-up-by-event", waitFor(60) { model.emulatorUp }, ["state": model.state.word])
+    #if FAKE
+    if fake { showScreenOnceUp(model) }
+    #endif
 
     if !fake {
         // The QEMU engine: what the FFI wires so far.
-        _ = waitFor(40) { model.hasPicture || model.headless }
+        // A machine with no screen has a console and no head: the core says so in the tab.
+        _ = waitFor(40) { model.hasPicture || model.tab?.hasScreen == false }
         let picture = model.hasPicture
-        check("qemu-picture-reported", picture || model.headless, ["heads": session.machine.view().heads.count,
+        let blind = model.tab?.hasScreen == false
+        check("qemu-picture-reported", picture || blind, ["heads": session.machine.view().heads.count,
               "picture": "\(String(describing: model.picture))", "state": model.state.word])
         _ = waitFor(10) { model.state == .running }
-        if picture { checkTabFillsTheFitRect("tab-display-fills-the-fit-rect-on-the-first-picture") }
-        else {
+        if picture {
+            // The tab starts on the console for a machine whose PROM prints there: show the screen to check it.
+            model.showSurface(.screen)
+            checkTabFillsTheFitRect("tab-display-fills-the-fit-rect-on-the-first-picture")
+        } else {
             // A machine with no display: its tab is its console, with output and input.
             func consoleViews(_ v: NSView) -> [ConsoleNSView] { (v as? ConsoleNSView).map { [$0] } ?? v.subviews.flatMap(consoleViews) }
-            check("headless-machine-runs-with-its-console-in-the-tab", waitFor(30) { model.headless && model.state == .running && !consoleViews(tabHost).isEmpty },
-                  ["state": model.state.word, "headless": model.headless, "console_views": consoleViews(tabHost).count])
+            check("headless-machine-runs-with-its-console-in-the-tab", waitFor(30) { model.tab?.surface == .console && model.state == .running && !consoleViews(tabHost).isEmpty },
+                  ["state": model.state.word, "surface": "\(String(describing: model.tab?.surface))", "console_views": consoleViews(tabHost).count])
             let console = model.console()
             func screen() -> String { (0..<Int(console.terminal?.size().rows ?? 24)).map { r in ((try? console.terminal?.row(index: UInt16(r))) ?? []).map { $0.text.isEmpty ? " " : $0.text }.joined() }.joined(separator: "\n") }
             check("headless-console-has-output", waitFor(60) { !screen().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty },
@@ -956,8 +964,30 @@ func runSelfTest(library: String, out: String) {
         let want = (Int(440 / v.cell.height), Int(700 / v.cell.width))
         check("console-view-attaches-at-its-real-size", own.firstAttach.map { $0 == want } ?? false,
               ["first": "\(String(describing: own.firstAttach))", "want": "\(want)"])
+        // The terminal is the machine's, not the view's: scroll position and selection outlast the view, as when
+        // another tab shows and this one comes back, and a view that takes it up draws it all.
+        let kept = own.terminal
+        for i in 0..<80 { try? host.core.fakeSay(key: model.record.key, text: "history \(i)\r\n") }
+        _ = waitFor(10) { (kept?.scrollbackCount() ?? 0) > 20 }
+        spin(0.5)
+        kept?.scroll(lines: 7)
+        let scrolled = kept?.scrollOffset() ?? 0
+        own.anchor = (1, 2); own.head = (1, 9)
         w.contentView = NSView()
-        check("console-ends-with-its-last-view", waitFor(5) { own.terminal == nil }, [:])
+        spin(0.3)
+        check("console-keeps-its-terminal-scroll-and-selection-when-its-view-goes",
+              kept != nil && own.terminal === kept && scrolled == 7 && own.terminal?.scrollOffset() == scrolled && own.hasSelection,
+              ["scrolled": Int(scrolled), "selected": own.hasSelection])
+        let w2 = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 440), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        w2.isReleasedWhenClosed = false
+        let v2 = ConsoleNSView(console: own)
+        w2.contentView = v2
+        v2.frame = NSRect(x: 0, y: 0, width: 700, height: 440)
+        spin(0.5)
+        check("console-view-that-returns-shows-the-same-terminal-and-keeps-the-selection",
+              own.terminal === kept && own.terminal?.scrollOffset() == scrolled && own.hasSelection, ["selected": own.hasSelection])
+        w2.contentView = NSView()
+        own.detach()   // the core hears that nothing is selected or scrolled back now
     }
     // The console window: output the core holds reaches the terminal, only changed rows are reported, input goes back.
     do {
@@ -965,18 +995,102 @@ func runSelfTest(library: String, out: String) {
         console.attach(rows: 24, cols: 80)
         func text(_ r: Int) -> String { ((try? console.terminal?.row(index: UInt16(r))) ?? []).map { $0.text.isEmpty ? " " : $0.text }.joined() }
         func screen() -> String { (0..<24).map(text).joined(separator: "\n") }
-        _ = console.damage()
+        // Earlier checks filled the screen with history, which a new line would scroll whole: start from a clear one.
+        try? host.core.fakeSay(key: key, text: "\u{1b}[2J\u{1b}[H")
+        _ = waitFor(10) { !screen().contains("history") }
+        var seen: UInt64 = 0
+        _ = console.damage(since: &seen)
         do { try host.core.fakeSay(key: key, text: "PROM says hello\r\n") } catch { check("fake-say", false, ["error": "\(error)"]) }
         check("console-output-arrives", waitFor(10) { screen().contains("PROM says hello") }, ["screen_head": String(screen().prefix(80))])
-        let dirty = console.damage()
-        check("console-redraws-only-changed-rows", dirty != nil && !(dirty ?? []).isEmpty && (dirty ?? []).count < 24 && console.damage() == [],
+        let dirty = console.damage(since: &seen)
+        check("console-redraws-only-changed-rows", dirty != nil && !(dirty ?? []).isEmpty && (dirty ?? []).count < 24 && console.damage(since: &seen) == [],
               ["rows": "\(String(describing: dirty))"])
         console.send(.text(text: "h")); console.send(.enter); console.paste("hinv\r")
         console.drainInput(); spin(0.2)
         check("console-send-accepted", console.error == nil, ["error": console.error ?? "none"])
-        check("console-command-enabled", app.isEnabled(.console), [:])
-        console.detach()
+        // The toggle needs a screen to toggle to and no panel; the window and the panel need only a running machine.
+        check("console-commands-enabled-when-running", model.tab?.hasScreen == true && app.isEnabled(.consoleWindow) && app.isEnabled(.consolePanel)
+              && app.isEnabled(.console), ["has_screen": "\(String(describing: model.tab?.hasScreen))"])
+        model.consolePanel = true
+        check("console-toggle-is-off-while-the-panel-shows", !app.isEnabled(.console), [:])
+        model.consolePanel = false
     }
+    // The tab follows the core. A console in use is not left, and the screen is offered instead; an idle one
+    // moves to the screen after a picture that lasts. A machine of its own, started and stopped here.
+    if makeFakeMachine(host, library: library, name: "tabvic") == nil {
+        app.rescanNow()
+        if let m = app.model(named: "tabvic") {
+            m.start()
+            _ = waitFor(60) { m.emulatorUp && m.tab != nil }
+            let tabKey = m.record.key, console = m.console(), probe = NSObject()
+            // Back to a new start on the console, with the picture dark so nothing counts down yet.
+            func startOver() {
+                m.showSurface(.screen)
+                _ = waitFor(10) { m.tab?.surface == .screen }
+                try? host.core.fakeLit(key: tabKey, lit: false)
+                try? host.core.fakeReset(key: tabKey)
+                _ = waitFor(10) { m.tab?.surface == .console }
+            }
+            func holdsConsole(_ name: String) {
+                try? host.core.fakeLit(key: tabKey, lit: true)
+                let offered = waitFor(10) { m.tab?.screenReady == true }
+                spin(1)
+                check(name, offered && m.tab?.surface == .console, ["surface": "\(String(describing: m.tab?.surface))", "screen_ready": "\(String(describing: m.tab?.screenReady))"])
+            }
+            startOver()
+            try? host.core.fakeLit(key: tabKey, lit: true)
+            check("idle-console-moves-to-the-screen-after-a-lasting-picture", waitFor(10) { m.tab?.surface == .screen } && m.tab?.screenReady == false,
+                  ["surface": "\(String(describing: m.tab?.surface))"])
+            startOver()
+            console.engaged = true; console.focus(probe, true)
+            holdsConsole("console-with-the-keyboard-keeps-the-tab-and-offers-the-screen")
+            console.focus(probe, false); console.engaged = false
+            // A console nobody has used does not hold the tab even when its view has the keyboard.
+            startOver()
+            console.focus(probe, true)
+            try? host.core.fakeLit(key: tabKey, lit: true)
+            check("keyboard-in-an-unused-console-does-not-hold-the-tab", waitFor(10) { m.tab?.surface == .screen }, ["surface": "\(String(describing: m.tab?.surface))"])
+            console.focus(probe, false)
+            startOver()
+            console.attach(rows: 24, cols: 80)
+            console.send(.text(text: "a")); console.drainInput()
+            holdsConsole("a-recent-key-keeps-the-tab-and-offers-the-screen")
+            // The screen is ready and waiting: a tab shown now offers it once, with its action. A tab switch is the
+            // hosted view swapped for nothing and back, as the app builds a machine's tab afresh each time.
+            let (hostView, tabWindow) = hosted(AnyView(MachineTab(model: m).environmentObject(app)), size: CGSize(width: 900, height: 600))
+            func switchAway() { hostView.rootView = AnyView(EmptyView()); spin(0.3) }
+            func switchBack() { hostView.rootView = AnyView(MachineTab(model: m).environmentObject(app)); hostView.layoutSubtreeIfNeeded() }
+            let ready = origamiToast(kind: .screenReady, platform: .macos)
+            check("screen-ready-toast-shows-once-with-show-screen",
+                  waitFor(10) { app.notice?.text == ready.text && app.notice?.screenOf == m.id && app.notice?.action == ready.action }
+                  && waitFor(10) { m.tab?.screenReady == false }, ["notice": app.notice?.text ?? "none", "action": app.notice?.action ?? "none"])
+            switchAway()
+            app.showScreen(of: m.id)
+            check("show-screen-on-the-toast-switches-the-tab", waitFor(10) { m.tab?.surface == .screen } && app.notice == nil, [:])
+            m.showSurface(.console)
+            _ = waitFor(10) { m.tab?.surface == .console }
+            func consoleViews(_ v: NSView) -> [ConsoleNSView] { (v as? ConsoleNSView).map { [$0] } ?? v.subviews.flatMap(consoleViews) }
+            switchBack()
+            let shown = waitFor(10) { hostView.layoutSubtreeIfNeeded(); return consoleViews(hostView).count == 1 && console.terminal != nil }
+            for i in 0..<60 { try? host.core.fakeSay(key: tabKey, text: "history \(i)\r\n") }
+            let kept = console.terminal
+            _ = waitFor(10) { (kept?.scrollbackCount() ?? 0) > 10 }
+            spin(0.5)
+            kept?.scroll(lines: 5)
+            console.anchor = (2, 1); console.head = (2, 8)
+            switchAway()
+            switchBack()
+            let back = waitFor(10) { hostView.layoutSubtreeIfNeeded(); return consoleViews(hostView).count == 1 }
+            spin(0.3)
+            check("console-state-is-kept-across-a-tab-switch",
+                  shown && back && kept != nil && console.terminal === kept && kept?.scrollOffset() == 5 && console.hasSelection,
+                  ["shown": shown, "back": back, "scroll": Int(kept?.scrollOffset() ?? 0), "selected": console.hasSelection])
+            switchAway()
+            tabWindow.contentView = nil; tabWindow.close()
+            m.stop(force: true)
+            _ = waitFor(60) { m.state == .stopped }
+        } else { check("idle-console-moves-to-the-screen-after-a-lasting-picture", false, ["error": "the machine is not listed"]) }
+    } else { check("idle-console-moves-to-the-screen-after-a-lasting-picture", false, ["error": "the machine was not made"]) }
     // The CPU panel: the fake engine's two CPUs at 30/10 and 60/5, polled while shown and not once hidden.
     if fake {
         let load = CpuLoadModel()
@@ -1235,9 +1349,13 @@ func runSelfTest(library: String, out: String) {
         main.orderFront(nil)
         spin(2)
         let items = main.toolbar?.items ?? []
-        let named = items.filter { ToolbarTip.byLabel[$0.label] != nil }
+        // The console toggle's tooltip is the tab's own, naming what it shows next.
+        let named = items.filter { ToolbarTip.byLabel[$0.label] != nil && $0.label != ui(.console) }
         check("toolbar-items-have-tooltips", named.count >= 6 && named.allSatisfy { $0.toolTip == ToolbarTip.byLabel[$0.label] },
               ["items": items.map { "\($0.label)|\($0.toolTip ?? "")|\($0.view?.toolTip ?? "")" }])
+        let toggle = items.first { $0.label == ui(.console) }
+        check("console-toggle-in-the-toolbar-has-the-tabs-tooltip", toggle != nil && toggle?.toolTip == (app.current?.tab?.tooltip ?? toggle?.toolTip),
+              ["tooltip": toggle?.toolTip ?? "none", "tab": app.current?.tab?.tooltip ?? "none"])
         // The state is the window's subtitle, and the toolbar holds only the commands: no state pill.
         let ours = items.filter { !$0.itemIdentifier.rawValue.hasPrefix("NSToolbar") }
         check("toolbar-has-no-state-pill", ours.allSatisfy { ToolbarTip.byLabel[$0.label] != nil },
@@ -1327,6 +1445,7 @@ func runSelfTest(library: String, out: String) {
             app.select(wide.id)
             func run(_ name: String) {
                 wide.start()
+                showScreenOnceUp(wide)
                 check(name, waitFor(60) {
                     try? host.core.fakeAdvanceFrame(key: wide.record.key)
                     return wide.state == .running && wide.picture?.width == 1280 && wide.picture?.height == 1024
@@ -1410,7 +1529,7 @@ func runSelfTest(library: String, out: String) {
             // guest pixels. Sharp bilinear blends each drop over at most one output pixel; plain bilinear over two.
             if let v = displayViews(tab).first {
                 try? host.core.fakeAdvanceFrame(key: wide.record.key)
-                _ = waitFor(5) { v.presented > 0 }
+                _ = waitFor(5) { v.presented > 0 && v.readback() != nil }
                 if let rb = v.readback() {
                     let k = Double(rb.width) / 1280
                     func red(_ x: Int, _ y: Int) -> Int { Int(rb.bgra[(y * rb.width + x) * 4 + 2]) }
@@ -1488,6 +1607,7 @@ func runSelfTest(library: String, out: String) {
     app.invoke(.powerOff)
     check("state-saving", model.state == .stopping && model.state.word == "Saving", ["state": model.state.word])
     check("power-off", waitFor(60) { model.busy == nil && model.state == .stopped }, ["state": model.state.word])
+    check("console-terminal-goes-when-the-machine-stops", model.consoleModel != nil && model.consoleModel?.terminal == nil, [:])
     check("status-bar-is-hidden-when-stopped", waitFor(10) { model.statusBar == nil }, ["bar": "\(String(describing: model.statusBar))"])
     check("state-stopped", model.state == .stopped && app.isEnabled(.start), [:])
 

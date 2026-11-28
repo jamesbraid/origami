@@ -12,10 +12,12 @@ use crate::view_scale::ViewScale;
 use crate::{input, settings, style};
 use adw::prelude::*;
 use gtk::{gio, glib};
+use origami_core::facade::console_panel_title;
 use origami_core::facade::{
     classify_drop, drop_caption, empty_state, library_line_for, machine_card, show_in_label,
     state_label, status_bar, toast as core_toast, ActionKind, AlertKind, ButtonRole, CoreError,
-    DropKind, EmptyKind, ErrorKind, Platform, ShownState, StopKind, ToastKind, Tone, UiString,
+    DropKind, EmptyKind, ErrorKind, Platform, ShownState, StopKind, Surface, ToastKind, Tone,
+    UiString,
 };
 use origami_core::Change;
 use origami_engine::Control;
@@ -40,6 +42,9 @@ pub struct Win {
     pub title: adw::WindowTitle,
     pub power_btn: gtk::Button,
     pub pause_btn: gtk::Button,
+    pub console_btn: gtk::ToggleButton,
+    console_items: gio::Menu,
+    console_words: RefCell<(String, String)>,
     /// The pointer toggle, and whether the window is setting it itself.
     pub pointer_btn: gtk::ToggleButton,
     pub syncing: Rc<Cell<bool>>,
@@ -92,7 +97,7 @@ pub fn current(app: &App, w: &Win) -> Option<Rc<MachineUi>> {
 
 /// The main menu: what the header bar has no room for, then the machine, view and
 /// window commands, then the app's.
-fn menu_model(commands: &[Command]) -> gio::Menu {
+fn menu_model(commands: &[Command], console_items: &gio::Menu) -> gio::Menu {
     let title = |id: &str| {
         commands
             .iter()
@@ -118,6 +123,9 @@ fn menu_model(commands: &[Command]) -> gio::Menu {
         ("Window", Group::Window),
     ] {
         let sub = gio::Menu::new();
+        if group == Group::View {
+            sub.append_section(None, console_items);
+        }
         for c in commands.iter().filter(|c| {
             c.group == group
                 && !c.id.starts_with("machine.pointer")
@@ -128,6 +136,8 @@ fn menu_model(commands: &[Command]) -> gio::Menu {
                         | "window.diagnostics"
                         | "machine.screenshot"
                         | "view.shortcuts"
+                        | "view.console"
+                        | "view.console-panel"
                         | "machine.cancel-start"
                         | "card.show-folder"
                 )
@@ -258,11 +268,13 @@ pub fn build(app: &Rc<App>, with_library: bool) -> Rc<Win> {
             );
         });
     }
-    let console_btn = gtk::Button::builder()
+    let console_btn = gtk::ToggleButton::builder()
         .icon_name("utilities-terminal-symbolic")
-        .tooltip_text(tip("window.console").unwrap_or_default())
-        .action_name("win.window.console")
+        .tooltip_text(tip("view.console").unwrap_or_default())
+        .action_name("win.view.console")
         .build();
+    console_btn.update_property(&[gtk::accessible::Property::Label(UiString::Console.text())]);
+    let console_items = gio::Menu::new();
     let settings_btn = gtk::Button::builder()
         .icon_name("emblem-system-symbolic")
         .tooltip_text(tip("machine.settings").unwrap_or_default())
@@ -270,7 +282,7 @@ pub fn build(app: &Rc<App>, with_library: bool) -> Rc<Win> {
         .build();
     let menu_btn = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
-        .menu_model(&menu_model(&app.commands))
+        .menu_model(&menu_model(&app.commands, &console_items))
         .primary(true)
         .tooltip_text(UiString::OpenTheMainMenu.text())
         .build();
@@ -406,6 +418,9 @@ pub fn build(app: &Rc<App>, with_library: bool) -> Rc<Win> {
         title,
         power_btn,
         pause_btn,
+        console_btn,
+        console_items,
+        console_words: RefCell::default(),
         pointer_btn: pointer_btn.clone(),
         syncing,
         toolbar,
@@ -903,7 +918,7 @@ fn wire_tabs(app: &Rc<App>, w: &Rc<Win>) {
                 sync_selection(&app, &w);
                 if let Some(m) = current(&app, &w) {
                     if matches!(m.state.get(), State::Running | State::NoPicture) {
-                        m.screen.grab_focus();
+                        m.take_keyboard();
                     }
                 }
                 sync_cpu_panel(&app, &w);
@@ -1191,6 +1206,21 @@ pub fn run(app: &Rc<App>, w: &Rc<Win>, id: &str) {
             }
         }
         ("machine.install-irix", Some(m)) => crate::install::open(app, &w.win, &m),
+        ("view.console", Some(m)) => {
+            // An open Console window is brought forward instead of swapping the tab.
+            let surface = m.tab.borrow().surface;
+            let window = m.console.borrow().is_some();
+            match surface {
+                Surface::Screen if window => crate::console::present(app, &m),
+                Surface::Screen => m.choose(Surface::Console),
+                Surface::Console => m.choose(Surface::Screen),
+            }
+            refresh(app);
+        }
+        ("view.console-panel", Some(m)) => {
+            m.set_panel(app, !m.panel.get());
+            refresh(app);
+        }
         ("window.console", Some(m)) => crate::console::present(app, &m),
         ("window.diagnostics", Some(m)) => crate::diagnostics::present(app, &m),
         ("view.shortcuts", _) => crate::shortcuts::present(&w.win),
@@ -1246,6 +1276,12 @@ pub fn last_toast() -> String {
 
 /// The core's toast for `kind`, with its button's action when it has one.
 pub fn toast_for(app: &App, kind: &ToastKind, action: impl Fn() + 'static) {
+    if let Some(w) = active(app) {
+        toast_in(&w, kind, action);
+    }
+}
+
+fn toast_in(w: &Win, kind: &ToastKind, action: impl Fn() + 'static) {
     let t = core_toast(kind, Platform::Linux);
     LAST_TOAST.with_borrow_mut(|l| *l = t.text.clone());
     let toast = adw::Toast::builder().title(&t.text).build();
@@ -1253,9 +1289,7 @@ pub fn toast_for(app: &App, kind: &ToastKind, action: impl Fn() + 'static) {
         toast.set_button_label(Some(label));
         toast.connect_button_clicked(move |_| action());
     }
-    if let Some(w) = active(app) {
-        w.toasts.add_toast(toast);
-    }
+    w.toasts.add_toast(toast);
 }
 
 /// Close `m`'s tab without asking, for a stopped machine that is going away.
@@ -1424,13 +1458,22 @@ pub fn enabled(app: &App, w: &Win, id: &str) -> bool {
             }
             "machine.force-quit" => up,
             "machine.cancel-start" => st == Some(State::Starting),
+            // The toggle has nothing to swap to without a screen, or while the panel shows both.
+            "view.console" => {
+                when.holds(core_state)
+                    && m.as_ref()
+                        .is_some_and(|m| m.tab.borrow().has_screen && !m.panel_on())
+            }
+            "view.console-panel" => {
+                when.holds(core_state) && m.as_ref().is_some_and(|m| m.tab.borrow().has_screen)
+            }
             _ => when.holds(core_state),
         };
     }
     match id {
         "machine.capture-mouse" => running,
         "machine.pointer-follow" | "machine.pointer-capture" => m.is_some(),
-        id if ViewScale::from_command(id).is_some() => m.is_some(),
+        id if ViewScale::from_command(id).is_some() => m.is_some_and(|m| m.screen_alone()),
         "window.close-tab" | "window.move-to-new-window" | "view.cpu-load" => m.is_some(),
         _ => true,
     }
@@ -1451,22 +1494,58 @@ pub fn sync_accels(app: &Rc<App>) {
     }
 }
 
-/// Outline the selected tab in the chassis colour: `style.rs` has one rule per still.
-fn tint_bar(bar: &adw::TabBar, art: Option<&str>, flat: bool) {
-    // The stopped machine's pane runs its fade up under the bar, so no rule.
+/// The stopped machine's pane runs its fade up under the bar, so the bar goes flat there.
+fn flat_bar(bar: &adw::TabBar, flat: bool) {
     if flat {
         bar.add_css_class("flat");
     } else {
         bar.remove_css_class("flat");
     }
-    let want = art.map(|id| format!("chassis-{id}"));
-    for c in bar.css_classes() {
-        if c.starts_with("chassis-") && Some(c.as_str()) != want.as_deref() {
-            bar.remove_css_class(&c);
+}
+
+fn sync_console(app: &Rc<App>, w: &Rc<Win>, m: Option<&Rc<MachineUi>>) {
+    let (toggle, tooltip, on, panel) = match m {
+        Some(m) => {
+            let t = m.tab.borrow();
+            (
+                t.toggle,
+                t.tooltip.clone(),
+                t.surface == Surface::Console,
+                m.panel.get(),
+            )
         }
+        None => (
+            UiString::ShowConsole.text(),
+            command_tip(app, "view.console").to_string(),
+            false,
+            false,
+        ),
+    };
+    w.console_btn.set_active(on);
+    w.console_btn.set_tooltip_text(Some(&tooltip));
+    let words = (
+        toggle.to_string(),
+        console_panel_title(panel, Platform::Linux).to_string(),
+    );
+    if *w.console_words.borrow() != words {
+        w.console_items.remove_all();
+        w.console_items
+            .append(Some(&words.0), Some("win.view.console"));
+        w.console_items
+            .append(Some(&words.1), Some("win.view.console-panel"));
+        *w.console_words.borrow_mut() = words;
     }
-    if let Some(c) = want {
-        bar.add_css_class(&c);
+    // The toast waits for the tab to be on show.
+    if let Some(m) = m.filter(|m| m.tab.borrow().screen_ready && m.root.is_mapped()) {
+        m.machine.screen_ready_shown();
+        m.tab.borrow_mut().screen_ready = false;
+        let (app, weak) = (app.clone(), Rc::downgrade(m));
+        toast_in(w, &ToastKind::ScreenReady, move || {
+            if let Some(m) = weak.upgrade() {
+                m.choose(Surface::Screen);
+                refresh(&app);
+            }
+        });
     }
 }
 
@@ -1477,16 +1556,20 @@ pub fn refresh(app: &Rc<App>) {
         if m.hero_state.get() != Some(m.shown()) {
             rebuild_hero(&m);
         }
+        // Showing the console lets go of the pointer.
+        if m.captured.get() && m.console_alone() {
+            input::release_all(app, &m);
+        }
     }
     for w in app.windows.borrow().iter() {
         let m = current(app, w);
         let carded = w.card_for.borrow().clone();
-        tint_bar(
+        flat_bar(
             &w.bar,
-            m.as_ref().and_then(|m| m.entry.borrow().art),
             m.as_ref()
                 .is_some_and(|m| m.root.visible_child_name().as_deref() == Some("hero")),
         );
+        sync_console(app, w, m.as_ref());
         match (&m, &carded) {
             (Some(m), None) => {
                 let label = m.label();
@@ -1571,9 +1654,8 @@ pub fn refresh(app: &Rc<App>) {
             (Some(m), None) => {
                 let follows = m.pointer.get() == crate::prefs::PointerMode::Follow;
                 let view = m.machine.view();
-                // A console-only machine has no picture or pointer to describe.
                 status_bar(&view, follows, m.captured.get(), Platform::Linux)
-                    .filter(|_| view.has_display)
+                    .filter(|_| view.has_display && !m.console_alone())
             }
             _ => None,
         };
@@ -1703,7 +1785,7 @@ pub fn rebuild_library(app: &Rc<App>) {
 /// The action name a card button runs.
 fn card_action(kind: ActionKind) -> &'static str {
     match kind {
-        ActionKind::OpenConsole => "win.window.console",
+        ActionKind::OpenConsole => "win.view.console",
         ActionKind::PowerOff => "win.machine.stop",
         ActionKind::Reconnect | ActionKind::TryAgain => "win.machine.start",
         ActionKind::Resume => "win.machine.resume",
