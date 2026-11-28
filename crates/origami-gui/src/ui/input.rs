@@ -65,6 +65,32 @@ impl Ui {
         self.counters.keys_sent.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Alt+Esc, which the window system would take: the Esc of it, going down
+    /// or up. True when it is the guest's, because the guest holds Alt (or
+    /// holds this Esc) in a machine the keyboard is in.
+    #[cfg(windows)]
+    pub fn guest_alt_escape(&mut self, down: bool) -> bool {
+        use crate::core::Key;
+        let Some(mi) = self.machines.iter().position(|m| {
+            let h = &m.x.held;
+            if down {
+                h.contains(&Key::AltLeft) || h.contains(&Key::AltRight)
+            } else {
+                // Only the release of an Esc the hook took: Windows saw any
+                // other Esc go down and must see it come up.
+                m.x.alt_esc_taken
+            }
+        }) else {
+            return false;
+        };
+        self.machines[mi].x.alt_esc_taken = down;
+        let Some(win) = self.win_for(mi) else {
+            return false;
+        };
+        self.key_event(win, "\u{1b}", down);
+        true
+    }
+
     /// The host pointer moved over the picture, to (`x`, `y`) physical pixels
     /// of the view. Only absolute mode follows it; a captured pointer is
     /// followed by [`Ui::raw_motion`].
@@ -181,6 +207,21 @@ impl Ui {
         let Some(mi) = self.machines.iter().position(|m| m.x.captured) else {
             return;
         };
+        // The guest's cursor is where the guest drew it last; a push against
+        // the edge of its screen is the way out of the machine.
+        let m = &mut self.machines[mi];
+        let at = match (&m.cursor, m.heads.get(m.head_sel)) {
+            (Some(c), Some(Some(h))) if guest_has_cursor(c) => Some(((c.x, c.y), (h.width, h.height))),
+            _ => None,
+        };
+        // A drag (a scroll bar's thumb, a window against the edge) is not leaving.
+        let dragging = m.x.held_buttons.iter().any(|&b| b);
+        if let (Some((pos, size)), false) = (at, dragging) {
+            if m.x.edge.push(dx, dy, pos, size) {
+                self.release_all(mi);
+                return;
+            }
+        }
         if let Some((cx, cy)) = self.machines[mi].x.rel.push(dx, dy) {
             self.counters.moves_sent.fetch_add(1, Ordering::Relaxed);
             crate::lat::mark('M', &format!("{cx} {cy}"));
@@ -250,6 +291,7 @@ impl Ui {
         x.captured = on;
         x.grab = grab;
         x.rel.reset();
+        x.edge.reset();
         x.notice.clear();
         if on {
             self.centre_cursor_if_confined(mi);

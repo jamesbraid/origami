@@ -22,6 +22,7 @@ use crate::pointer::PointerMode;
 use crate::qemu::RunnerEngine;
 use crate::termkeys::Mods;
 use crate::textgrid::Painter;
+use crate::winpos;
 use crate::{AboutWindow, Shell, TabInfo};
 use origami_core::facade as core;
 use origami_render::{
@@ -261,11 +262,20 @@ pub fn install(
 /// controls current. The returned timer must be kept alive.
 fn start_ticks() -> slint::Timer {
     let timer = slint::Timer::default();
+    let mut saved = winpos::load();
     timer.start(
         slint::TimerMode::Repeated,
         std::time::Duration::from_millis(500),
-        || {
+        move || {
             with_ui_now(|u| {
+                // The window system tells Slint nothing when the window is
+                // moved, so the place is read here and kept when it changes.
+                if let Some(g) = main_geom(&u.main) {
+                    if saved != Some(g) {
+                        saved = Some(g);
+                        winpos::save(g);
+                    }
+                }
                 for mi in 0..u.machines.len() {
                     u.tick_machine(mi);
                 }
@@ -303,11 +313,67 @@ pub fn shutdown() {
     }
 }
 
+/// The main window's place and size now, unless it is minimised.
+fn main_geom(main: &Shell) -> Option<winpos::Geom> {
+    let (p, s) = (main.window().position(), main.window().size());
+    // A minimised Windows window reports a position far off every screen.
+    // A maximised window's place is the screen's, not the one to come back to.
+    (p.x > -30000
+        && p.y > -30000
+        && s.width > 0
+        && s.height > 0
+        && !main.window().is_maximized())
+    .then_some(winpos::Geom {
+        x: p.x,
+        y: p.y,
+        w: s.width,
+        h: s.height,
+    })
+}
+
+/// Put the main window where it was last run, if that place is still on a
+/// screen; before it shows, so that it does not start elsewhere and jump.
+fn restore_geom(main: &Shell) {
+    let Some(g) = winpos::load() else { return };
+    main.window()
+        .set_size(slint::PhysicalSize::new(g.w.max(200), g.h.max(150)));
+    main.window()
+        .set_position(slint::PhysicalPosition::new(g.x, g.y));
+}
+
+/// After the window shows: if the screens changed and it is out of reach,
+/// bring it to the first screen's corner.
+fn keep_reachable(main: &Shell) {
+    use slint::winit_030::WinitWindowAccessor;
+    let Some(g) = main_geom(main) else { return };
+    let screens = main
+        .window()
+        .with_winit_window(|w| {
+            w.available_monitors()
+                .map(|m| (m.position().x, m.position().y, m.size().width, m.size().height))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if !screens.is_empty() && !winpos::reachable(g, &screens) {
+        let (sx, sy, sw, sh) = screens[0];
+        main.window().set_size(slint::PhysicalSize::new(
+            g.w.min(sw.saturating_sub(100)).max(200),
+            g.h.min(sh.saturating_sub(150)).max(150),
+        ));
+        main.window()
+            .set_position(slint::PhysicalPosition::new(sx + 50, sy + 50));
+    }
+}
+
 pub fn run() {
     UI.with(|u| {
         let g = u.borrow();
         let ui = g.as_ref().unwrap();
+        #[cfg(windows)]
+        crate::winkeys::install();
+        restore_geom(&ui.main);
         ui.main.show().unwrap();
+        keep_reachable(&ui.main);
     });
     with_ui(|u| {
         u.push(0);
@@ -319,6 +385,8 @@ pub fn run() {
     });
     let _ticks = start_ticks();
     slint::run_event_loop_until_quit().unwrap();
+    #[cfg(windows)]
+    crate::winkeys::uninstall();
 }
 
 /// Install the window's callbacks. `win` 0 is the main window; otherwise
