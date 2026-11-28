@@ -176,6 +176,59 @@ fn each_style(body: impl Fn(&Rig)) {
 }
 
 #[test]
+fn a_waiting_picture_with_content_is_lit_and_a_taken_one_leaves_its_answer() {
+    each_style(|rig| {
+        let mut picture = vec![0u32; (W * H) as usize];
+        rig.first(&mut picture);
+        rig.stimulus(pattern::BAR, 0);
+        let t = Instant::now();
+        while rig.viewer.lit(0) != Some(true) {
+            assert!(
+                t.elapsed() < Duration::from_secs(5),
+                "the bar never arrived"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        rig.take_into(&mut picture);
+        assert_eq!(
+            rig.viewer.lit(0),
+            Some(true),
+            "a taken frame leaves its answer"
+        );
+    });
+}
+
+#[test]
+fn a_view_that_takes_every_frame_still_sees_a_lit_head_go_black() {
+    each_style(|rig| {
+        let mut picture = vec![0u32; (W * H) as usize];
+        rig.first(&mut picture);
+        // A mode set leaves a solid black picture, as an Onyx2 head is before IRIX draws.
+        let wakes = rig.wakes.load(Ordering::SeqCst);
+        let black = Stimulus {
+            head: 0,
+            kind: kind::MODE,
+            seed: u64::from(W | H << 16),
+            step: 0,
+            arg: 0,
+        };
+        rig.viewer.send_raw(&black.encode(rig.ix)).unwrap();
+        assert!(rig.wait_wake(wakes));
+        rig.take_into(&mut picture);
+        assert_eq!(
+            rig.viewer.lit(0),
+            Some(false),
+            "a taken black frame is not lit"
+        );
+        let wakes = rig.wakes.load(Ordering::SeqCst);
+        rig.stimulus(pattern::BAR, 0);
+        assert!(rig.wait_wake(wakes));
+        rig.take_into(&mut picture);
+        assert_eq!(rig.viewer.lit(0), Some(true));
+    });
+}
+
+#[test]
 fn a_picture_arrives_by_its_pixels_and_a_still_screen_wakes_nobody() {
     each_style(|rig| {
         let mut picture = vec![0u32; (W * H) as usize];

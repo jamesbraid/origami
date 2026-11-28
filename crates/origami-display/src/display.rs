@@ -519,6 +519,33 @@ impl Display {
         })
     }
 
+    pub fn lit(&self, head: usize) -> Option<bool> {
+        let s = lock(&self.state);
+        let c = s.control.as_ref()?;
+        if head >= c.nheads() {
+            return None;
+        }
+        let layout = c.layout(head).ok()?;
+        if !s.layout_usable(&layout) {
+            return Some(false);
+        }
+        let plane = layout.plane0;
+        let mem = s.regions.get(&plane.region)?.mem.clone()?;
+        let bottom_up = plane.flags & PLANE_BOTTOM_UP != 0;
+        Some(origami_engine::picture_lit(
+            layout.width,
+            layout.height,
+            |y, x| {
+                let row = if bottom_up { layout.height - 1 - y } else { y };
+                let at =
+                    plane.offset as usize + row as usize * plane.stride as usize + x as usize * 4;
+                // SAFETY: `layout_usable` bounded the plane inside the region and
+                // `x`, `y` are inside the picture.
+                unsafe { mem.base().add(at).cast::<u32>().read_unaligned() }
+            },
+        ))
+    }
+
     /// The guest's cursor for `head`. The image comes only when `cursor_gen`
     /// differs from `known_gen`.
     pub fn cursor(&self, head: usize, known_gen: u32) -> Option<CursorInfo> {
@@ -629,6 +656,23 @@ mod tests {
             Taken::Frame(f) => f,
             other => panic!("expected a frame, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_picture_is_lit_unless_it_is_one_colour_and_is_read_without_taking_it() {
+        let r = rig(W, 64);
+        assert_eq!(r.d.lit(0), Some(true), "the rig's rows differ");
+        let w = W as usize;
+        fill_lines(&r.plane, OFF as usize, STRIDE as usize, w, 0..64, &|_| 0);
+        assert_eq!(r.d.lit(0), Some(false));
+        fill_lines(&r.plane, OFF as usize, STRIDE as usize, w, 8..9, &|_| 0xff);
+        assert_eq!(r.d.lit(0), Some(true));
+        let mut px = Vec::new();
+        assert!(
+            matches!(r.d.take(0, &mut px).unwrap(), Taken::Frame(_)),
+            "still there to take"
+        );
+        assert_eq!(r.d.lit(7), None);
     }
 
     #[test]

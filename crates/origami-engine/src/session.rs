@@ -60,6 +60,10 @@ pub trait FrameSource: Send + Sync {
     fn stats(&self) -> Option<crate::FrameStats> {
         None
     }
+
+    fn lit(&self, _head: usize) -> Option<bool> {
+        None
+    }
 }
 
 /// A serial line of the machine.

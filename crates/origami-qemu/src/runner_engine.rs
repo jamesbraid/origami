@@ -769,6 +769,13 @@ impl FrameSource for Shown {
         Shown::set_visible(self, visible);
     }
 
+    fn lit(&self, head: usize) -> Option<bool> {
+        match &self.backend {
+            Backend::V3 { display, .. } => display.lit(head),
+            Backend::V4(viewer) => viewer.lit(head),
+        }
+    }
+
     fn why_blank(&self) -> Option<String> {
         let picture = Shown::heads(self)
             .into_iter()

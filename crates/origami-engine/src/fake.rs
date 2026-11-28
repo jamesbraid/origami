@@ -400,6 +400,11 @@ pub struct FakeSession {
 }
 
 impl FakeSession {
+    pub fn set_lit(&self, lit: bool) {
+        self.frames.blank.store(!lit, Ordering::Release);
+        (self.wake)(self.id);
+    }
+
     pub fn reset_guest(&self) {
         self.resets.fetch_add(1, Ordering::AcqRel);
         (self.wake)(self.id);
@@ -619,6 +624,7 @@ struct Frames {
     heads: Mutex<Vec<HeadState>>,
     cursor: Mutex<Option<(i32, i32)>>,
     visible: AtomicBool,
+    blank: AtomicBool,
 }
 
 struct HeadState {
@@ -633,6 +639,7 @@ impl Frames {
             size,
             cursor: Mutex::new(None),
             visible: AtomicBool::new(true),
+            blank: AtomicBool::new(false),
             heads: Mutex::new(
                 (0..heads)
                     .map(|_| HeadState {
@@ -689,6 +696,10 @@ impl FrameSource for Frames {
 
     fn set_visible(&self, visible: bool) {
         self.visible.store(visible, Ordering::Release);
+    }
+
+    fn lit(&self, _head: usize) -> Option<bool> {
+        Some(!self.blank.load(Ordering::Acquire))
     }
 
     fn why_blank(&self) -> Option<String> {

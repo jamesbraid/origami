@@ -157,3 +157,34 @@ pub enum ConsoleLink {
 /// something new. It must be cheap and never block; the caller then asks
 /// for the frames on its own thread.
 pub type Wake = Arc<dyn Fn(MachineId) + Send + Sync>;
+
+/// Whether a picture has more than one colour, from every 8th row and every
+/// 16th pixel. `pixel(row, x)` reads the 4-byte pixel at that place.
+pub fn picture_lit(width: u32, height: u32, pixel: impl Fn(u32, u32) -> u32) -> bool {
+    let mut first = None;
+    for y in (0..height).step_by(8) {
+        for x in (0..width).step_by(16) {
+            let p = pixel(y, x) & 0x00ff_ffff;
+            if *first.get_or_insert(p) != p {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::picture_lit;
+
+    #[test]
+    fn a_solid_picture_is_not_lit_and_a_marked_one_is() {
+        assert!(!picture_lit(1280, 1024, |_, _| 0xff00_0000));
+        // The unused top byte differs and nothing else does.
+        assert!(!picture_lit(64, 64, |y, x| (y + x) << 24));
+        assert!(picture_lit(1280, 1024, |y, x| u32::from(
+            y == 512 && x == 640
+        )));
+        assert!(!picture_lit(0, 0, |_, _| 1));
+    }
+}

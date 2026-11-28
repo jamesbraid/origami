@@ -13,8 +13,8 @@ use crate::input::{coalesce, evdev};
 use crate::{Importer, Memory, Stats, Taken};
 use origami_engine::status::LinkFacts;
 use origami_engine::{
-    CursorInfo, FrameUpdate, GpuMemory, HeadInfo, ImportedUpdate, InputEvent, InputSink,
-    PointerButton, Result,
+    picture_lit, CursorInfo, FrameUpdate, GpuMemory, HeadInfo, ImportedUpdate, InputEvent,
+    InputSink, PointerButton, Result,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -22,6 +22,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn sampled(lease: &FrameLease) -> bool {
+    let (src, stride) = (lease.pixels(), lease.stride as usize);
+    picture_lit(lease.width, lease.height, |y, x| {
+        let at = y as usize * stride + x as usize * 4;
+        src.get(at..at + 4)
+            .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    })
 }
 
 /// A slot's mapping as the importers take it. Windows opens the section instead.
@@ -56,6 +65,8 @@ struct HeadView {
     /// The newest frame serial received.
     serial: u64,
     pending: Option<FrameLease>,
+    /// Whether the last frame a view took had content.
+    taken_lit: Option<bool>,
     /// The size of the last picture handed out, and the mode it was in.
     handed: Option<(u32, u32, u32)>,
     /// The next frame must carry every line: one was dropped unseen.
@@ -190,6 +201,12 @@ impl Viewer {
 
     pub fn stats(&self) -> Stats {
         lock(&self.state).stats
+    }
+
+    pub fn lit(&self, head: usize) -> Option<bool> {
+        let st = lock(&self.state);
+        let h = st.heads.get(head)?;
+        h.pending.as_ref().map(sampled).or(h.taken_lit)
     }
 
     pub fn backend(&self) -> Option<String> {
@@ -380,6 +397,7 @@ impl Viewer {
         if changed {
             // A frame in the old mode is the wrong size now.
             old = h.pending.take();
+            h.taken_lit = None;
             h.need_full = true;
             h.embedded = false;
         }
@@ -530,6 +548,7 @@ impl Viewer {
             return (Taken::Nothing, None);
         };
         let (w, ht) = (lease.width, lease.height);
+        h.taken_lit = Some(sampled(&lease));
         let key = (w, ht, lease.frame.mode_serial);
         let full = h.need_full || h.handed != Some(key);
         let runs = if full {
