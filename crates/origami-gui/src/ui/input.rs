@@ -43,7 +43,12 @@ impl Ui {
         };
         let x = &mut self.machines[mi].x;
         if down {
-            x.held.insert(key);
+            if !x.held.insert(key) {
+                // The host's auto-repeat: the key is already down for the
+                // guest, whose own keyboard repeats it. Sending another press
+                // would break the hold up.
+                return;
+            }
             if x.captured && pointer::is_release_chord(&x.held) {
                 // The guest saw the first of the chord go down and must see it
                 // come up; it never saw this one.
