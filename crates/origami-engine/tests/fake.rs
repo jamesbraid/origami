@@ -75,6 +75,11 @@ impl Harness for FakeHarness {
         Ok(session)
     }
 
+    fn reset_guest(&self, dir: &MachineDir) -> bool {
+        self.engine.session_in(dir.path()).unwrap().reset_guest();
+        true
+    }
+
     fn controls_seen(&self, dir: &MachineDir) -> Vec<Control> {
         self.engine.session_in(dir.path()).unwrap().controls()
     }

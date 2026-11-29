@@ -391,6 +391,10 @@ impl Session for LocalSession {
         Ok(())
     }
 
+    fn resets(&self) -> u32 {
+        iris::workstation::guest_resets() as u32
+    }
+
     fn status(&self) -> Facts {
         let mut phase = self.phase.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(*phase, Phase::Running) {

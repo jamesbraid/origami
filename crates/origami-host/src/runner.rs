@@ -161,7 +161,7 @@ pub fn host(
             return Err(format!("cannot open the console and control sockets: {e}").into());
         }
     };
-    let rec = record::Record {
+    let mut rec = record::Record {
         pid: std::process::id(),
         qmp_port: hosted.qmp_port,
         console_port: raw.local_addr().port(),
@@ -192,6 +192,14 @@ pub fn host(
     let mut shown = state_text(&session.status().state);
     let ended = loop {
         let facts = session.status();
+        // An engine that counts its own guest resets (iris); QEMU's come as events.
+        let resets = session.resets();
+        if resets != rec.resets {
+            rec.resets = resets;
+            if let Err(e) = record::write(dir, &rec) {
+                eprintln!("origami: cannot record a guest reset: {e}");
+            }
+        }
         if let RunState::Exited {
             code,
             signal,

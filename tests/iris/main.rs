@@ -8,6 +8,8 @@ use origami_iris::IrisEngine;
 use origami_machine::control::free_port;
 use origami_machine::dir::MachineDir;
 use origami_machine::stores::FirmwareSet;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -63,6 +65,35 @@ impl Harness for IrisHarness {
         // SAFETY: kill(2) takes no pointers.
         assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGSEGV) }, 0);
         Ok(session)
+    }
+
+    // The store the guest's CPU makes to restart: SIN into the MC's CPUCTRL0,
+    // or the soft-reset bit of the Octane's HEART mode register.
+    fn reset_guest(&self, dir: &MachineDir) -> bool {
+        let log = std::fs::read_to_string(dir.logs().join("runner.log")).unwrap();
+        let port = log
+            .lines()
+            .find_map(|l| l.strip_prefix("Monitor listening on 127.0.0.1:"))
+            .expect("the runner log names the monitor port")
+            .parse::<u16>()
+            .unwrap();
+        let store = match self.offering {
+            "octane2.1.iris" => "mw 0x900000000ff00000 0x400000 d",
+            _ => "mw 0xffffffffbfa00000 0x200 w",
+        };
+        let mut monitor = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        monitor
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        monitor.write_all(format!("{store}\n").as_bytes()).unwrap();
+        let mut said = String::new();
+        let mut chunk = [0u8; 512];
+        while !said.contains("Wrote") {
+            let n = monitor.read(&mut chunk).expect("the monitor answers");
+            assert!(n > 0, "the monitor closed: {said}");
+            said.push_str(&String::from_utf8_lossy(&chunk[..n]));
+        }
+        true
     }
 
     fn controls_seen(&self, _: &MachineDir) -> Vec<Control> {

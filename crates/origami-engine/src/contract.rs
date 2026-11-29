@@ -67,6 +67,12 @@ pub trait Harness {
         false
     }
 
+    /// Make the guest of the session launched in `dir` reset itself, as it
+    /// does when it restarts. False when the harness has no way to.
+    fn reset_guest(&self, _dir: &MachineDir) -> bool {
+        false
+    }
+
     /// Whether `controls_seen` and `media_seen` can see what the engine's
     /// program was asked. An engine that runs the real emulator has no log
     /// to read, and the suite then checks the effects it can see.
@@ -86,6 +92,7 @@ pub fn run(h: &dyn Harness) {
     controls_and_media(h);
     screendump_to_a_path(h);
     exit_is_reported(h);
+    guest_reset_is_counted(h);
 }
 
 /// A counter for a session's `Wake` calls.
@@ -549,4 +556,21 @@ pub fn exit_is_reported(h: &dyn Harness) {
     );
     wait_until("the exit wake", || woken.load(Ordering::SeqCst) >= 1);
     assert!(session.control(Control::Reset).is_err());
+}
+
+/// A reset the guest makes moves `resets`; none had been counted before.
+pub fn guest_reset_is_counted(h: &dyn Harness) {
+    let fixture = fixture(h, "guest-reset", true);
+    // Held, so a harness that reaches the guest through a debug port does not
+    // stop a running CPU, which the runner reads as the guest powering off.
+    let (wake, _) = counter();
+    let session = h
+        .engine()
+        .launch(plan_of(h, &fixture, "guest-reset", true), wake)
+        .expect("launch");
+    assert_eq!(session.resets(), 0);
+    if h.reset_guest(&fixture.dir) {
+        wait_until("the guest reset", || session.resets() == 1);
+    }
+    session.stop(Stop::Force).expect("force stop");
 }

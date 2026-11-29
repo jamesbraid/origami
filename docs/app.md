@@ -253,6 +253,11 @@ the app knows of a reset it did not ask for. A reset from the app or
 `reboot` typed inside IRIX was not: QEMU sent no `RESET`, so that tab stays
 where it is. Other boards are not checked.
 
+An iris machine counts the resets its guest makes through the hardware. A
+`reboot` typed inside IRIX on an Indy makes none: the PROM restarts without
+one, so the tab stays on the screen, while the app's own Reset and Start
+return to the console. The Indigo2 and Octane2 are not checked.
+
 A machine whose console is set to a serial line prints its PROM and system
 messages here; one whose console is graphics prints little. Choose the line in
 Settings, on the Startup & firmware page, or with

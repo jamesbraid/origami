@@ -13,7 +13,7 @@ use std::fs::{self, OpenOptions};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -43,6 +43,9 @@ pub struct IrisSession {
     removable: Vec<String>,
     display: Option<PathBuf>,
     console_taken: AtomicBool,
+    dir: PathBuf,
+    /// The resets the run record last gave; a failed read keeps it.
+    resets: AtomicU32,
     client: Mutex<Option<Client>>,
     /// The runner's run state, kept by [`poll_state`] so `status` never waits
     /// on the runner, which a UI thread calls.
@@ -142,6 +145,8 @@ pub(crate) fn launch(
         removable: plan.removable.clone(),
         display: plan.display.then(|| crate::display_socket(dir)),
         console_taken: AtomicBool::new(false),
+        dir: dir.to_path_buf(),
+        resets: AtomicU32::new(0),
         client: Mutex::new(Some(client)),
         polled: Arc::new(Polled::new(RunState::Running)),
         attached,
@@ -453,6 +458,13 @@ impl Session for IrisSession {
             state: self.polled.get(),
             pid: Some(self.record.pid),
         }
+    }
+
+    fn resets(&self) -> u32 {
+        if let Ok(record) = read(&self.dir) {
+            self.resets.store(record.resets, Ordering::Release);
+        }
+        self.resets.load(Ordering::Acquire)
     }
 
     /// iris names its CPU threads `MIPS-CPU`, `MIPS-CPU1`, ...; a paused CPU
