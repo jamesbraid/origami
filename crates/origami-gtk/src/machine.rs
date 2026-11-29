@@ -484,7 +484,13 @@ impl MachineUi {
         let ask = (w + slack.0, h + slack.1);
         win.set_default_size(ask.0, ask.1);
         if check {
-            self.check_size(want, ask, (w - chrome.0, h - chrome.1), 0, None);
+            let from = (
+                win.width(),
+                win.height(),
+                self.screen.width(),
+                self.screen.height(),
+            );
+            self.check_size(want, ask, (w - chrome.0, h - chrome.1), from, 0, None);
         }
     }
 
@@ -496,6 +502,7 @@ impl MachineUi {
         want: Rc<WindowFor>,
         ask: (i32, i32),
         area: (i32, i32),
+        from: (i32, i32, i32, i32),
         polls: u8,
         last: Option<(i32, i32, i32, i32)>,
     ) {
@@ -511,9 +518,9 @@ impl MachineUi {
                 m.screen.width(),
                 m.screen.height(),
             );
-            // Still moving, or not started: look again, for up to about 3 s.
-            if last != Some(now) && polls < 15 {
-                m.check_size(want, ask, area, polls + 1, Some(now));
+            // Still moving, or not started yet (a loaded host takes seconds): look again, for about 5 s.
+            if (last != Some(now) || now == from) && polls < 25 {
+                m.check_size(want, ask, area, from, polls + 1, Some(now));
                 return;
             }
             let slack = (ask.0 - now.0, ask.1 - now.1);
