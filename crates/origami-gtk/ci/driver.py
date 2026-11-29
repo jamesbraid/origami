@@ -532,7 +532,13 @@ def console():
         a.wait("console", lambda: a.machine("octane2")["page"] == "console", 10, 0.2)
         a.req("invoke view.console-panel octane2")
         panel = a.wait("the panel", lambda: a.machine("octane2")["panel"] and a.machine("octane2")["page"] == "screen", 10, 0.2)
-        check("the console panel shows the screen above the console", panel is not None and tab()["mapped"] and tab()["bounds"][3] > 0, [a.machine("octane2")["page"], tab()])
+        # The page flips at once, but GTK sizes the two halves a frame or more later, and a loaded host takes longer.
+        def above():
+            m = a.machine("octane2")
+            sb, cb = m["screen_bounds"], m["console_tab"]["bounds"]
+            return bool(sb and cb and sb[3] > 0 and cb[3] > 0 and sb[1] + sb[3] <= cb[1] + 1 and m["console_tab"]["mapped"])
+        laid = a.wait("the panel laid out", above, 15, 0.2)
+        check("the console panel shows the screen above the console", panel is not None and laid is not None, [a.machine("octane2")["page"], a.machine("octane2")["screen_bounds"], tab()])
         check("the screen and console toggle is disabled while both show", not a.state()["enabled"]["view.console"], a.state()["enabled"]["view.console"])
         shot("console-panel")
         a.req("invoke view.console-panel octane2")
