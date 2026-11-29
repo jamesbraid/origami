@@ -87,5 +87,5 @@ qapi = { git = "https://github.com/jamesbraid/qapi-rs", rev = "3c80a7769b39bba4e
 # iris's own [patch.crates-io] entries, repeated because Cargo ignores a
 # dependency's patches. Both are directories of the iris repository, found by
 # package name in the git source at the same commit.
-winit = { git = "https://github.com/jamesbraid/iris", rev = "f9d70ad8cdd15b519da4e8678eb753963e4dd4d6" }
-block = { git = "https://github.com/jamesbraid/iris", rev = "f9d70ad8cdd15b519da4e8678eb753963e4dd4d6" }
+winit = { git = "https://github.com/jamesbraid/iris", rev = "7c40a3b4c8289052b34f258a194299d183254e94" }
+block = { git = "https://github.com/jamesbraid/iris", rev = "7c40a3b4c8289052b34f258a194299d183254e94" }

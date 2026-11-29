@@ -27,7 +27,7 @@ toml = "1"
 winit = { version = "0.30", default-features = false, optional = true }
 # iris at an exact commit of our fork (branch origami/zero-copy of
 # jamesbraid/iris), carried here and not sent upstream.
-iris = { git = "https://github.com/jamesbraid/iris", rev = "f9d70ad8cdd15b519da4e8678eb753963e4dd4d6", default-features = false, features = ["lightning", "tlbvmap", "rexdiag", "embedded-proms"], optional = true }
+iris = { git = "https://github.com/jamesbraid/iris", rev = "7c40a3b4c8289052b34f258a194299d183254e94", default-features = false, features = ["lightning", "tlbvmap", "rexdiag", "embedded-proms"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

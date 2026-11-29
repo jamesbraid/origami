@@ -571,7 +571,7 @@ dependencies = [
 [[package]]
 name = "block"
 version = "0.1.6"
-source = "git+https://github.com/jamesbraid/iris?rev=f9d70ad8cdd15b519da4e8678eb753963e4dd4d6#f9d70ad8cdd15b519da4e8678eb753963e4dd4d6"
+source = "git+https://github.com/jamesbraid/iris?rev=7c40a3b4c8289052b34f258a194299d183254e94#7c40a3b4c8289052b34f258a194299d183254e94"
 
 [[package]]
 name = "block-buffer"
@@ -3577,7 +3577,7 @@ dependencies = [
 [[package]]
 name = "iris"
 version = "0.1.0"
-source = "git+https://github.com/jamesbraid/iris?rev=f9d70ad8cdd15b519da4e8678eb753963e4dd4d6#f9d70ad8cdd15b519da4e8678eb753963e4dd4d6"
+source = "git+https://github.com/jamesbraid/iris?rev=7c40a3b4c8289052b34f258a194299d183254e94#7c40a3b4c8289052b34f258a194299d183254e94"
 dependencies = [
  "bitfield",
  "blake3",
@@ -3622,7 +3622,7 @@ dependencies = [
 [[package]]
 name = "iris-audio"
 version = "0.1.0"
-source = "git+https://github.com/jamesbraid/iris?rev=f9d70ad8cdd15b519da4e8678eb753963e4dd4d6#f9d70ad8cdd15b519da4e8678eb753963e4dd4d6"
+source = "git+https://github.com/jamesbraid/iris?rev=7c40a3b4c8289052b34f258a194299d183254e94#7c40a3b4c8289052b34f258a194299d183254e94"
 dependencies = [
  "pulseaudio",
  "rtrb",
@@ -8370,7 +8370,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://github.com/jamesbraid/iris?rev=f9d70ad8cdd15b519da4e8678eb753963e4dd4d6#f9d70ad8cdd15b519da4e8678eb753963e4dd4d6"
+source = "git+https://github.com/jamesbraid/iris?rev=7c40a3b4c8289052b34f258a194299d183254e94#7c40a3b4c8289052b34f258a194299d183254e94"
 dependencies = [
  "ahash",
  "android-activity",
