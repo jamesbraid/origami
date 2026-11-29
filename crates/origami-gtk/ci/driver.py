@@ -534,14 +534,15 @@ def first_light(quick=False):
         tips = a.state()["toolbar_tips"]
         check("every toolbar button has a tooltip", bool(tips) and all(tips), tips)
         check("the toolbar offers Pause", a.state()["pause_tip"] == PAUSE_TIP, a.state()["pause_tip"])
+        # The engine waits up to 10 s for QEMU's reply and 15 s more for the outcome, so a pause can land 25 s late.
         a.req("invoke machine.pause octane2")
-        check("Pause pauses the machine", a.wait("Paused", lambda: a.machine("octane2")["state"] == "Paused", 15, 0.2) is not None, a.machine("octane2")["state"])
+        check("Pause pauses the machine", a.wait("Paused", lambda: a.machine("octane2")["state"] == "Paused", 60, 0.2) is not None, a.machine("octane2")["state"])
         time.sleep(1)
         shot("05-paused")
         check("a paused picture is dimmed and offers Resume", a.req("widget card.resume").get("mapped"), a.req("widget card.resume"))
         check("and its tooltip becomes Resume", a.state()["pause_tip"] == RESUME_TIP, a.state()["pause_tip"])
         a.req("invoke machine.resume octane2")
-        check("Resume runs it again", a.wait("Running", lambda: a.machine("octane2")["state"] == "Running", 15, 0.2) is not None, a.machine("octane2")["state"])
+        check("Resume runs it again", a.wait("Running", lambda: a.machine("octane2")["state"] == "Running", 60, 0.2) is not None, a.machine("octane2")["state"])
         # Power off and Reset ask, with Cancel as the answer Return gives.
         a.req("alerts on")
         for command, heading, buttons in (("machine.stop", "Power off octane2?", ["Cancel", "Power off"]), ("machine.reset", "Reset octane2?", ["Cancel", "Reset"])):
@@ -806,12 +807,16 @@ def disks(a):
     swapped = a.wait("QEMU", lambda: any(f.endswith("two.iso") for f in qmp_inserted(os.path.join(lib, "octane2"))), 30, 1)
     check("the CD is swapped while the machine runs", swapped, qmp_inserted(os.path.join(lib, "octane2")))
     drive = lambda: " ".join((r["subtitle"] or "") for r in a.req("rows drive.row.cdrom").get("rows", []))
-    shown = a.wait("the Drives list", lambda: "two.iso" in drive(), 30, 0.5)
+    def only_row(has):
+        # One snapshot, and only once the dialog a change replaces is gone: its Eject button would otherwise take the click.
+        rows = a.req("rows drive.row.cdrom").get("rows", [])
+        return len(rows) == 1 and has(rows[0]["subtitle"] or "")
+    shown = a.wait("the Drives list", lambda: only_row(lambda s: "two.iso" in s), 30, 0.5)
     check("the Drives list shows the swapped disc", shown, drive())
     a.wait("Eject", lambda: a.req("activate drive.cd.eject").get("ok"), 30, 0.5)
     ejected = a.wait("QEMU", lambda: not any(f.endswith(".iso") for f in qmp_inserted(os.path.join(lib, "octane2"))), 30, 1)
     check("the CD is ejected while the machine runs", ejected, qmp_inserted(os.path.join(lib, "octane2")))
-    empty = a.wait("the Drives list", lambda: a.req("rows drive.row.cdrom").get("rows") and ".iso" not in drive(), 30, 0.5)
+    empty = a.wait("the Drives list", lambda: only_row(lambda s: ".iso" not in s), 30, 0.5)
     check("the Drives list shows the CD drive empty", empty, drive())
     closed.clear()
     a.wait("the dialog to close", none_left, 30, 0.5)
@@ -1831,12 +1836,14 @@ def behaviour():
             elif act == "zoom":
                 sh("wmctrl", "-i", "-r", hexid, "-b", "add,maximized_vert,maximized_horz")
             elif act == "reattach":
+                # Close the new window by id: the active one is not yet the new one on a loaded host.
+                windows = lambda: set(sh("xdotool", "search", "--onlyvisible", "--name", "Origami").stdout.split())
+                before = windows()
                 a.req("invoke window.move-to-new-window octane2")
-                time.sleep(1.5)
-                sh("wmctrl", "-c", ":ACTIVE:")
-                time.sleep(1)
+                added = a.wait("the new window", lambda: windows() - before, 60, 0.5)
+                sh("wmctrl", "-i", "-c", "0x%x" % int(next(iter(added or [0]))))
+                a.wait("the new window to close", lambda: a.state()["windows"] == 1 and windows() == before, 60, 0.5)
                 a.req("open octane2")
-                time.sleep(1.5)
             elif act == "first-window":
                 # A PROM does not answer a clean power-off, so end the run the way Force Quit does.
                 a.req("invoke machine.force-quit octane2")
@@ -2333,11 +2340,11 @@ def docs():
         irix_settled(a, "octane2")
         doc_shot("linux-running")
         a.req("invoke machine.pause octane2")
-        a.wait("Paused", lambda: a.machine("octane2")["state"] == "Paused", 15, 0.2)
+        a.wait("Paused", lambda: a.machine("octane2")["state"] == "Paused", 60, 0.2)
         time.sleep(1)
         doc_shot("linux-paused")
         a.req("invoke machine.resume octane2")
-        a.wait("Running", lambda: a.machine("octane2")["state"] == "Running", 15, 0.2)
+        a.wait("Running", lambda: a.machine("octane2")["state"] == "Running", 60, 0.2)
         a.req("invoke view.cpu-load octane2")
         a.wait("CPU rows", lambda: (a.machine("octane2")["cpu_panel"]["rows"] or None), 20, 0.5)
         time.sleep(2)
