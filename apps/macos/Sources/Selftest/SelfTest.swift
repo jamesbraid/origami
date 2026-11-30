@@ -579,6 +579,16 @@ func runSelfTest(library: String, out: String) {
         check("about-cube-detaches-when-its-view-goes", waitFor(10) { CubeNSView.attachedCount == 0 }, ["attached": CubeNSView.attachedCount])
     }
 
+    // The empty library view has the cube, as it did before 0.7.0 dropped it.
+    do {
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        autoreleasepool { w.contentView = NSHostingView(rootView: EmptyDetail().environmentObject(app)) }
+        check("empty-library-view-shows-the-cube", waitFor(10) { CubeNSView.attachedCount == 1 }, ["attached": CubeNSView.attachedCount])
+        w.contentView = NSView()
+        _ = waitFor(10) { CubeNSView.attachedCount == 0 }
+    }
+
     // About as the app builds it, read back from Metal: the scene reaches the chrome and the cube is chrome.
     do {
         typealias Frame = (width: Int, height: Int, bgra: [UInt8])

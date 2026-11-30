@@ -76,11 +76,11 @@ struct EmptyDetail: View {
     @EnvironmentObject var app: AppModel
     var body: some View {
         let e = origamiEmptyState(kind: app.models.isEmpty ? .noMachines : .noneSelected)
-        ContentUnavailableView {
-            Label(e.title, systemImage: "desktopcomputer")
-        } description: {
-            Text(e.sentence)
-        } actions: {
+        VStack(spacing: 12) {
+            // At rest it draws one frame and costs nothing more.
+            CubeHost(look: .empty).frame(width: 140, height: 140).accessibilityHidden(true)
+            Text(e.title).font(.title2.weight(.semibold))
+            Text(e.sentence).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
             if let button = e.button { Button(button) { app.invoke(.newMachine) } }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

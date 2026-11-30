@@ -16,6 +16,9 @@
     longer rebuilt under the pointer, and a macOS tab takes the click that
     brings the window forward. Both were suspected causes of tabs that
     needed two clicks.
+- Fixed:
+  - The Mac library's empty views show the Origami cube again, which 0.7.0
+    dropped. The Linux empty page shows it again too.
 
 ## 0.7.0 - 2026-11-27
 
