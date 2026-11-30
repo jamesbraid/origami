@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.7.1 - 2026-12-03
+
+Fixes to the macOS sidebar, the empty library view, Linux window resizing and
+Octane SI graphics. Bundles QEMU sgi-origami 11.1.90-5.
+
+Fixes:
+- macOS: the library sidebar opened 140 points wide in a new window, wrapping
+  "New machine" onto two lines and cutting off longer machine names. It now
+  opens at its normal width, at least 200 points.
+- Linux: after a window resize that the window system was slow to start, the
+  picture could stay short of the size the window asked for. The app now keeps
+  watching the window until the resize has happened.
+- macOS: the library's empty views show the Origami cube again, which 0.7.0
+  dropped.
+- Linux: the same for the empty library page.
+- Onyx2: the machine could hang silently when IRIX rebooted while the host
+  was busy.
+- Octane with SI graphics: dragging an OpenGL window left stale pixels in
+  its frame.
+- Octane with SI graphics: an OpenGL window partly covered by another window
+  drew over it. In IRIX's Icon Catalog, icons showed as black patches on top
+  of a winterm above the catalog.
+
+Known issue:
+- Octane with SI graphics: after the Icon Catalog moves, its pane shows in
+  the wrong colours until it redraws, for example on a tab switch. 0.7.0 had
+  the same problem.
+
 ## 0.7.0 - 2026-11-27
 
 Install IRIX from the app, ready-made disks, and a signed Windows
