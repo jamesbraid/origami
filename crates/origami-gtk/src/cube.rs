@@ -52,6 +52,16 @@ pub fn starting_style(chassis: u32) -> Style {
     }
 }
 
+/// The empty page's cube: the studio with no machine colour on its horizon.
+pub fn empty_style() -> Style {
+    Style {
+        env: Env::Studio,
+        backdrop: Backdrop::None,
+        spin: true,
+        ..Style::default()
+    }
+}
+
 /// The scene for the user's local time, read once when About opens.
 pub fn about_scene() -> usize {
     let now = glib::DateTime::now_local().ok();

@@ -176,28 +176,62 @@ fn default_size() -> (i32, i32) {
     (w.max(640), h.max(480))
 }
 
-/// A status page of the core's words, with a button when the words name one.
-fn status(icon: &str, kind: EmptyKind) -> adw::StatusPage {
+/// The empty page: the core's words under the turning cube, or a status page
+/// with `icon` where the machine has no GPU for it.
+fn status(icon: &str, kind: EmptyKind) -> gtk::Widget {
     let e = empty_state(kind);
-    let page = adw::StatusPage::builder()
-        .icon_name(icon)
-        .title(e.title)
-        .description(e.sentence)
-        .build();
-    page.set_widget_name(match kind {
-        EmptyKind::NoMachines => "empty.no-machines",
-        _ => "empty.none-selected",
-    });
-    if let (Some(label), EmptyKind::NoMachines) = (e.button, kind) {
-        page.set_child(Some(
-            &gtk::Button::builder()
+    let button = e
+        .button
+        .filter(|_| kind == EmptyKind::NoMachines)
+        .map(|label| {
+            gtk::Button::builder()
                 .label(label)
                 .halign(gtk::Align::Center)
                 .action_name("win.machine.new")
                 .css_classes(["suggested-action", "pill"])
-                .build(),
-        ));
-    }
+                .build()
+        });
+    let page: gtk::Widget = match crate::cube::Cube::new(140, 140, crate::cube::empty_style()) {
+        Some(cube) => {
+            cube.widget.set_can_target(false);
+            let page = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(12)
+                .halign(gtk::Align::Center)
+                .valign(gtk::Align::Center)
+                .build();
+            page.append(&cube.widget);
+            page.append(
+                &gtk::Label::builder()
+                    .label(e.title)
+                    .css_classes(["title-2"])
+                    .build(),
+            );
+            page.append(
+                &gtk::Label::builder()
+                    .label(e.sentence)
+                    .css_classes(["dim-label"])
+                    .build(),
+            );
+            if let Some(button) = &button {
+                page.append(button);
+            }
+            page.upcast()
+        }
+        None => {
+            let page = adw::StatusPage::builder()
+                .icon_name(icon)
+                .title(e.title)
+                .description(e.sentence)
+                .build();
+            page.set_child(button.as_ref());
+            page.upcast()
+        }
+    };
+    page.set_widget_name(match kind {
+        EmptyKind::NoMachines => "empty.no-machines",
+        _ => "empty.none-selected",
+    });
     page
 }
 
