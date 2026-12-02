@@ -180,6 +180,10 @@ fn default_size() -> (i32, i32) {
 /// with `icon` where the machine has no GPU for it.
 fn status(icon: &str, kind: EmptyKind) -> gtk::Widget {
     let e = empty_state(kind);
+    let name = match kind {
+        EmptyKind::NoMachines => "empty.no-machines",
+        _ => "empty.none-selected",
+    };
     let button = e
         .button
         .filter(|_| kind == EmptyKind::NoMachines)
@@ -194,6 +198,7 @@ fn status(icon: &str, kind: EmptyKind) -> gtk::Widget {
     let page: gtk::Widget = match crate::cube::Cube::new(140, 140, crate::cube::empty_style()) {
         Some(cube) => {
             cube.widget.set_can_target(false);
+            cube.widget.set_widget_name(&format!("{name}.cube"));
             let page = gtk::Box::builder()
                 .orientation(gtk::Orientation::Vertical)
                 .spacing(12)
@@ -228,10 +233,7 @@ fn status(icon: &str, kind: EmptyKind) -> gtk::Widget {
             page.upcast()
         }
     };
-    page.set_widget_name(match kind {
-        EmptyKind::NoMachines => "empty.no-machines",
-        _ => "empty.none-selected",
-    });
+    page.set_widget_name(name);
     page
 }
 

@@ -19,7 +19,8 @@ fn gpu() -> Option<Rc<Gpu>> {
         return Some(g);
     }
     let g = match Gpu::new() {
-        Ok(g) if g.is_software() => {
+        // ORIGAMI_CUBE_SOFTWARE lets the Linux app check make a cube on lavapipe.
+        Ok(g) if g.is_software() && std::env::var_os("ORIGAMI_CUBE_SOFTWARE").is_none() => {
             eprintln!("origami-gtk: no cube on a software GPU ({})", g.describe());
             return None;
         }

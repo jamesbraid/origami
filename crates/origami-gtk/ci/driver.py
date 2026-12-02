@@ -1273,10 +1273,15 @@ def shortcuts():
 
 def empty():
     """The empty states say the core's words: no machines yet, and nothing chosen."""
-    a = App()
+    a = App({"ORIGAMI_CUBE_SOFTWARE": "1"})
     try:
         a.wait("the page", lambda: a.req("widget empty.no-machines").get("mapped"), 30, 0.5)
         shot("capture-empty-library")
+        # lavapipe is let through above, so the cube is made unless the app logs that it found no GPU.
+        log = open(os.path.join(out, "app.log")).read()
+        made = "no cube" not in log and "no GPU for the cube" not in log
+        cube = a.req("widget empty.no-machines.cube")
+        check("an empty library shows the cube where one can be made, else the status page (cube made: %s)" % made, bool(cube.get("mapped")) is made, cube)
         check("an empty library says No machines yet, with a New machine button", a.req("widget empty.no-machines").get("mapped") is True, a.req("widget empty.no-machines"))
     finally:
         a.stop()
