@@ -36,6 +36,9 @@ pub enum TargetKind {
     /// A boolean that backs the offering's serial lines naming it. This
     /// Origami launches no peer for such a line, so it refuses the setting.
     SerialLines,
+    /// A kind newer than this Origami: the setting is refused, not the list.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -71,6 +74,9 @@ pub fn property_and_form<'a>(name: &str, target: &'a Target) -> Result<(&'a str,
             "{name} backs serial lines for a companion process, which this Origami does not launch"
         )
         .into()),
+        (TargetKind::Unknown, ..) => {
+            Err(format!("{name} is given to QEMU in a way this Origami does not know").into())
+        }
         (_, Some(property), Some(form)) => Ok((property, form)),
         _ => Err(format!("the machine list gives the setting {name} no property or form").into()),
     }
@@ -170,7 +176,9 @@ pub fn render(
                     "{}.{property}={value}",
                     target.device.as_deref().unwrap_or_default()
                 )),
-                TargetKind::SerialLines => unreachable!("property_and_form refused it"),
+                TargetKind::SerialLines | TargetKind::Unknown => {
+                    unreachable!("property_and_form refused it")
+                }
             }
         }
     }

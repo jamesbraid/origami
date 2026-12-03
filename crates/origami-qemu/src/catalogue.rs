@@ -331,6 +331,22 @@ mod tests {
         assert!(refused.contains("backs serial lines"), "{refused}");
     }
 
+    #[test]
+    fn a_setting_of_a_target_kind_this_origami_does_not_know_is_refused_alone() {
+        let wire = serde_json::json!({
+            "version": MACHINES_VERSION,
+            "offerings": [],
+            "setting-definitions": [{
+                "name": "gpu",
+                "kind": "boolean",
+                "target": { "kind": "board-property", "field": "gpu-property", "form": "plain" }
+            }]
+        });
+        let machines = translate(wire).unwrap();
+        let refused = machines.setting_definitions[0].refused.as_deref().unwrap();
+        assert!(refused.contains("gpu"), "{refused}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_catalogue_is_read_from_qemu_over_qmp() {
