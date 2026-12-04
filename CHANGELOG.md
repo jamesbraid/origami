@@ -42,6 +42,9 @@
     0.7.0-17-g73da88b, in release builds too, so two builds of one
     version can be told apart.
 - Fixed:
+  - Linux Actual Size on a display scaled to 1.5 or 1.75 drew the guest
+    a device pixel too large and smoothed all of it. It now shows one device
+    pixel per guest pixel, on whole device pixels of the window.
   - The Mac library's empty views show the Origami cube again, which 0.7.0
     dropped. The Linux empty page shows it again too.
 

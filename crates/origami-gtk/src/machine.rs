@@ -409,13 +409,28 @@ impl MachineUi {
         state_label(self.shown())
     }
 
-    /// The picture's rectangle in the screen widget, once there is a picture.
+    /// The picture's rectangle in the screen widget, once there is a picture, on whole window
+    /// pixels: what is drawn, what the pointer maps through and what the app reports.
     pub fn layout(&self) -> Option<Layout> {
         view_scale::layout(
             (self.screen.width(), self.screen.height()),
             self.size.get(),
             self.scale_factor(),
         )
+        .map(|l| l.snapped(self.view_origin()))
+    }
+
+    /// The screen widget's corner in the window's pixels, which the picture is snapped from.
+    fn view_origin(&self) -> (f64, f64) {
+        let f = self.scale_factor();
+        let at = self.screen.native().and_then(|n| {
+            let p = self
+                .screen
+                .compute_point(n.upcast_ref::<gtk::Widget>(), &gtk::graphene::Point::zero())?;
+            let (tx, ty) = n.surface_transform();
+            Some((f64::from(p.x()) + tx, f64::from(p.y()) + ty))
+        });
+        at.map_or((0.0, 0.0), |(x, y)| (x * f, y * f))
     }
 
     /// Device pixels per logical pixel, fractional where the window system says so.

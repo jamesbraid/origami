@@ -57,6 +57,8 @@ pub struct Layout {
     pub factor: f64,
     /// Device rectangle in the view: x, y, width, height.
     pub dev: (i32, i32, i32, i32),
+    /// Device shift that puts the picture on whole window pixels; see `snapped`.
+    pub shift: (f64, f64),
 }
 
 /// Place a `guest` picture in a `view` of logical pixels on a display of
@@ -70,7 +72,12 @@ pub fn layout(view: (i32, i32), guest: (u32, u32), factor: f64) -> Option<Layout
         (f64::from(view.0) * factor).round(),
         (f64::from(view.1) * factor).round(),
     );
-    let step = (vw / gw).min(vh / gh);
+    let mut step = (vw / gw).min(vh / gh);
+    // A window in whole logical pixels (or a compositor's rounding) can be a pixel or two over a whole step.
+    let (whole, limit) = (step.floor(), if vw / gw <= vh / gh { gw } else { gh });
+    if whole >= 1.0 && (step - whole) * limit < 2.0 * factor {
+        step = whole;
+    }
     let size = |g: f64, v: f64| ((g * step).round()).clamp(1.0, v) as i32;
     let (dw, dh) = (size(gw, vw), size(gh, vh));
     Some(Layout {
@@ -78,6 +85,7 @@ pub fn layout(view: (i32, i32), guest: (u32, u32), factor: f64) -> Option<Layout
         nearest: step >= 1.0 && (step - step.round()).abs() < 1e-6,
         factor,
         dev: ((vw as i32 - dw) / 2, (vh as i32 - dh) / 2, dw, dh),
+        shift: (0.0, 0.0),
     })
 }
 
@@ -131,33 +139,49 @@ fn view_for(guest: (u32, u32), step: f64, factor: f64, room: (i32, i32)) -> (i32
 }
 
 impl Layout {
+    /// Move the picture to whole window pixels, given the device position of the view's corner in
+    /// the window: an odd sidebar width at 1.5 puts it on a half pixel, which is smoothed.
+    pub fn snapped(mut self, origin: (f64, f64)) -> Layout {
+        let s = |o: f64, d: i32| (o + f64::from(d)).round() - (o + f64::from(d));
+        self.shift = (s(origin.0, self.dev.0), s(origin.1, self.dev.1));
+        self
+    }
+
+    /// The picture's device rectangle in the view, shifted by `snapped`.
+    fn rect(&self) -> (f64, f64, f64, f64) {
+        let (dx, dy, dw, dh) = self.dev;
+        (
+            f64::from(dx) + self.shift.0,
+            f64::from(dy) + self.shift.1,
+            f64::from(dw),
+            f64::from(dh),
+        )
+    }
+
     /// The logical box the picture's widget takes: x, y, width, height.
     pub fn alloc(&self) -> (i32, i32, i32, i32) {
         let f = self.factor;
-        let (dx, dy, dw, dh) = self.dev;
-        let (x, y) = ((f64::from(dx) / f).floor(), (f64::from(dy) / f).floor());
-        let (r, b) = (
-            (f64::from(dx + dw) / f).ceil(),
-            (f64::from(dy + dh) / f).ceil(),
-        );
+        let (dx, dy, dw, dh) = self.rect();
+        let (x, y) = ((dx / f).floor(), (dy / f).floor());
+        let (r, b) = (((dx + dw) / f).ceil(), ((dy + dh) / f).ceil());
         (x as i32, y as i32, (r - x) as i32, (b - y) as i32)
     }
 
     /// Where the picture starts inside `alloc`, in device pixels.
     pub fn offset(&self) -> (f64, f64) {
         let (x, y, _, _) = self.alloc();
+        let (dx, dy, _, _) = self.rect();
         (
-            f64::from(self.dev.0) - f64::from(x) * self.factor,
-            f64::from(self.dev.1) - f64::from(y) * self.factor,
+            dx - f64::from(x) * self.factor,
+            dy - f64::from(y) * self.factor,
         )
     }
 
     /// The guest pixel under a view point, clamped to the picture.
     pub fn guest_at(&self, guest: (u32, u32), x: f64, y: f64) -> (i32, i32) {
-        let (dx, dy, dw, dh) = self.dev;
-        let c = |v: f64, o: i32, d: i32, g: u32| {
-            ((v * self.factor - f64::from(o)) * f64::from(g) / f64::from(d))
-                .clamp(0.0, f64::from(g) - 1.0) as i32
+        let (dx, dy, dw, dh) = self.rect();
+        let c = |v: f64, o: f64, d: f64, g: u32| {
+            ((v * self.factor - o) * f64::from(g) / d).clamp(0.0, f64::from(g) - 1.0) as i32
         };
         (c(x, dx, dw, guest.0), c(y, dy, dh, guest.1))
     }
@@ -200,6 +224,61 @@ mod tests {
     }
 
     #[test]
+    fn actual_size_at_a_fractional_factor_is_whole_device_pixels() {
+        // The window is sized in whole logical pixels, so at 1.5 the view is 854x683 logical,
+        // 1281x1025 device: a device pixel over the exact step, which must not smooth the picture.
+        for (scale, factor, step) in [
+            (ViewScale::Actual, 1.25, 1.0),
+            (ViewScale::Actual, 1.5, 1.0),
+            (ViewScale::Actual, 1.75, 1.0),
+            (ViewScale::X2, 1.5, 3.0),
+        ] {
+            let (w, h) = scale_window(scale, (9000, 9000), (0, 0), G, factor).unwrap();
+            let l = layout((w, h), G, factor).unwrap();
+            assert!(l.nearest && l.step == step, "{factor} {scale:?}: {l:?}");
+            assert_eq!((l.dev.2, l.dev.3), (1280 * step as i32, 1024 * step as i32));
+        }
+    }
+
+    #[test]
+    fn the_picture_lands_on_whole_window_pixels_wherever_the_view_starts() {
+        // A view at an odd logical x is on a half device pixel at 1.5, and drawn there it is smoothed.
+        for factor in [1.25, 1.5, 1.75] {
+            let (w, h) = scale_window(ViewScale::Actual, (9000, 9000), (0, 0), G, factor).unwrap();
+            for start in 0..8 {
+                let origin = (f64::from(start) * factor, f64::from(start + 3) * factor);
+                let l = layout((w, h), G, factor).unwrap().snapped(origin);
+                let (x, y, aw, ah) = l.alloc();
+                let (ox, oy) = l.offset();
+                let (px, py) = (
+                    (f64::from(start + x)) * factor + ox,
+                    (f64::from(start + 3 + y)) * factor + oy,
+                );
+                let msg = format!("{factor} start {start}: {l:?}");
+                assert!(
+                    (px - px.round()).abs() < 1e-6 && (py - py.round()).abs() < 1e-6,
+                    "{msg}"
+                );
+                assert!(ox >= 0.0 && oy >= 0.0, "{msg}");
+                assert!(
+                    f64::from(aw) * factor >= ox + 1280.0 && f64::from(ah) * factor >= oy + 1024.0,
+                    "{msg}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_a_pixel_or_two_over_a_whole_step_is_still_whole() {
+        // 1.5: 1280x1024 is 853.33x682.67 logical; the window gets 854x683 and the picture is centred in it.
+        let l = layout((854, 683), G, 1.5).unwrap();
+        assert!(l.nearest && l.step == 1.0, "{l:?}");
+        assert_eq!(l.dev, (0, 0, 1280, 1024));
+        // Well over is the user's resize: it fills.
+        assert!(!layout((860, 690), G, 1.5).unwrap().nearest);
+    }
+
+    #[test]
     fn only_whole_steps_of_a_device_pixel_or_more_are_nearest() {
         assert!(layout((2560, 2048), G, 1.0).unwrap().nearest);
         assert!(!layout((2559, 2048), G, 1.0).unwrap().nearest);
@@ -232,6 +311,14 @@ mod tests {
         assert_eq!(l.guest_at(G, 800.0, 650.0), (640, 512));
         assert_eq!(l.guest_at(G, 1599.0, 1289.0), (1279, 1023));
         assert_eq!(l.guest_at(G, 0.0, 5000.0), (0, 1023));
+    }
+
+    #[test]
+    fn the_pointer_maps_through_the_snapped_picture() {
+        // Snapped half a device pixel right, the picture's first device pixel is guest pixel 0.
+        let l = layout((854, 683), G, 1.5).unwrap().snapped((373.5, 0.0));
+        assert_eq!(l.shift.0, 0.5);
+        assert_eq!(l.guest_at(G, (0.5 + 0.75) / 1.5, 10.0), (0, 15));
     }
 
     #[test]

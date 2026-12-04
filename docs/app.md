@@ -207,7 +207,8 @@ where the platform allows. If it cannot, the app copies it instead, and
 
 The picture fills the window at any size, keeping its shape. macOS and Windows
 draw in-between sizes sharp: each guest pixel stays flat and blends only at its
-edge. Linux still smooths sizes between whole steps above 1x.
+edge. Linux still smooths sizes between whole steps above 1x; whole steps, Actual
+Size on a 1.5x display among them, stay unsmoothed.
 
 Click the screen to type and use the mouse in the guest. The pointer button in
 the toolbar picks how the mouse works. *Follow my mouse* makes the guest's
