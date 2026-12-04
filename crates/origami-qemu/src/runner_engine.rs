@@ -1350,6 +1350,8 @@ mod tests {
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut out = stream.unwrap();
+                // writeln! sends the reply and its newline separately.
+                out.set_nodelay(true).unwrap();
                 let mut lines = BufReader::new(out.try_clone().unwrap()).lines();
                 let version = r#"{"qemu":{"major":9,"minor":0,"micro":0},"package":""}"#;
                 writeln!(
@@ -1406,6 +1408,8 @@ mod tests {
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut out = stream.unwrap();
+                // writeln! sends the reply and its newline separately.
+                out.set_nodelay(true).unwrap();
                 let mut lines = BufReader::new(out.try_clone().unwrap()).lines();
                 let version = r#"{"qemu":{"major":9,"minor":0,"micro":0},"package":""}"#;
                 writeln!(

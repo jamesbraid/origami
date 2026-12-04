@@ -21,6 +21,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 fn connect(record: &Record, read_timeout: Duration) -> Result<TcpStream> {
     let address = SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, record.qmp_port);
     let stream = TcpStream::connect_timeout(&address.into(), Duration::from_secs(2))?;
+    // The QMP client sends a command and its newline separately: with Nagle's
+    // algorithm the newline waits for the peer's delayed ACK (40 ms on Linux, 200 ms on Windows).
+    stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(read_timeout))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     Ok(stream)
@@ -304,4 +307,20 @@ pub fn connect_console(dir: &Path) -> Result<Console> {
     })?;
     verified_qmp(&record)?;
     Console::open(&record)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_qmp_connection_sends_each_write_at_once() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let record = Record {
+            qmp_port: listener.local_addr().unwrap().port(),
+            ..Default::default()
+        };
+        let stream = connect(&record, Duration::from_secs(1)).unwrap();
+        assert!(stream.nodelay().unwrap());
+    }
 }
