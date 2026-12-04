@@ -66,6 +66,15 @@ pub(crate) struct IrisPlan {
     pub display: bool,
 }
 
+/// The iris commit this build links, from the `rev` of the dependency in this
+/// crate's manifest. Cargo refuses a build whose lock disagrees with it.
+fn pin() -> Option<String> {
+    let manifest = include_str!("../Cargo.toml");
+    let line = manifest.lines().find(|l| l.starts_with("iris = "))?;
+    let rev = line.split("rev = \"").nth(1)?.split('"').next()?;
+    (rev.len() >= 7 && rev.bytes().all(|b| b.is_ascii_hexdigit())).then(|| rev.to_owned())
+}
+
 impl Engine for IrisEngine {
     fn info(&self) -> EngineInfo {
         let formats = |kind| DriveFormats {
@@ -75,8 +84,8 @@ impl Engine for IrisEngine {
         };
         EngineInfo {
             id: ENGINE.into(),
-            version: None,
-            source: None,
+            version: pin().map(|commit| commit[..7].to_owned()),
+            source: pin(),
             program: None,
             capabilities: Capabilities {
                 display: DisplayKind::Socket,
@@ -220,5 +229,20 @@ impl Engine for IrisEngine {
         let attach = self.attach.lock().unwrap().clone();
         let session: Arc<IrisSession> = session::launch(id, plan.dir(), &spec, wake, attach)?;
         Ok(session)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_version_is_the_commit_the_lock_pins() {
+        let lock = include_str!("../../../Cargo.lock");
+        let commit = pin().expect("the manifest pins iris at a commit");
+        assert!(lock.contains(&format!("jamesbraid/iris?rev={commit}#{commit}")));
+        let info = IrisEngine::new("origami").info();
+        assert_eq!(info.version.as_deref(), Some(&commit[..7]));
+        assert_eq!(info.source, Some(commit));
     }
 }
