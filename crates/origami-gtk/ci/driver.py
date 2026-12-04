@@ -8,7 +8,7 @@ usage: driver.py OUTDIR x11|wayland SCENARIO [app args]
 Environment: APP, WORK, ORIGAMI_BIN, plus DISPLAY or WAYLAND_DISPLAY.
 Writes OUTDIR/results.json and exits non-zero if any check failed.
 """
-import difflib, json, os, re, shutil, socket, subprocess, sys, time
+import difflib, json, os, re, shutil, signal, socket, subprocess, sys, time
 
 out, mode, scenario = sys.argv[1], sys.argv[2], sys.argv[3]
 extra = sys.argv[4:]
@@ -122,6 +122,12 @@ def app_window():
     r = sh("xdotool", "search", "--onlyvisible", "--name", "Origami")
     ids = r.stdout.split()
     return ids[-1] if ids else None
+
+
+def qemu_signal(name, sig):
+    """Send `sig` to the QEMU this machine's run record names, not to every QEMU on the host."""
+    with open(os.path.join(lib, name, "state", "run.json")) as f:
+        os.kill(json.load(f)["qemu_pid"], sig)
 
 
 def key(*names):
@@ -412,13 +418,13 @@ def console():
         check("the core hears no use from a console that is only focused", not use().get("focused"), use())
         # The PROM restarts on a key, and the restart ends the console's use for a new run. Hold the
         # emulator so the key is heard and stays heard, instead of racing the poll against the restart.
-        sh("pkill", "-STOP", "-f", "qemu-system-mips64")
+        qemu_signal("octane2", signal.SIGSTOP)
         try:
             key("a")
             heard = a.wait("typed use", lambda: use().get("focused"), 10, 0.1)
             m = a.machine("octane2")
         finally:
-            sh("pkill", "-CONT", "-f", "qemu-system-mips64")
+            qemu_signal("octane2", signal.SIGCONT)
         check("typing in the console engages it, and the core hears the focus without the surface moving", heard and m["surface"] == "console", [use(), m["surface"]])
         # The PROM may start the machine over on a key, which begins the console again; let that settle.
         a.wait("the console to settle", lambda: not ((a.machine("octane2") or {}).get("console_tab") or {}).get("engaged"), 20, 0.5)
@@ -1582,17 +1588,20 @@ def captures_saving():
         a.req("invoke machine.start octane2")
         a.wait("up", lambda: (a.machine("octane2") or {}).get("state") == "Running", 120, 0.5)
         time.sleep(15)
-        sh("pkill", "-STOP", "-f", "qemu-system-mips64")
+        qemu_signal("octane2", signal.SIGSTOP)
         a.req("invoke machine.stop octane2")
         saw = a.wait("Saving", lambda: (a.machine("octane2") or {}).get("state") == "Saving" or None, 30, 0.2)
         time.sleep(1)
         shot("capture-card-saving")
         check("a machine on its way down reads Saving with its card", bool(saw), a.machine("octane2")["state"])
-        sh("pkill", "-CONT", "-f", "qemu-system-mips64")
+        qemu_signal("octane2", signal.SIGCONT)
         a.req("invoke machine.force-quit octane2")
         a.wait("down", lambda: (a.machine("octane2") or {}).get("state") == "Stopped", 60, 0.5)
     finally:
-        sh("pkill", "-CONT", "-f", "qemu-system-mips64")
+        try:
+            qemu_signal("octane2", signal.SIGCONT)
+        except (OSError, ValueError, KeyError):
+            pass
         a.stop()
 
 
@@ -1622,6 +1631,126 @@ def captures_leftrunning():
         b.wait("down", lambda: (b.machine("octane2") or {}).get("state") == "Stopped", 60, 0.5)
     finally:
         b.stop()
+
+
+def restore():
+    """The selection and the windows of running machines come back at launch, and nothing starts."""
+    if mode != "x11":
+        skip("restore", "needs a window manager")
+        return
+    create_machine("octane2")
+    create_machine("octane2-b")
+    a = App()
+    a.wait("library", lambda: len(a.state()["library"]) == 2, 30)
+    a.req("open octane2")
+    a.req("invoke window.open-in-new-window octane2")
+    a.wait("the machine window", lambda: a.state()["windows"] == 2, 20, 0.3)
+    a.req("invoke machine.start octane2")
+    a.wait("up", lambda: (a.machine("octane2") or {}).get("state") == "Running", 120, 0.5)
+    a.req("open octane2-b")
+    time.sleep(2)
+    # A normal quit with Keep running: the windows close with the app, and the machine's runner stays up.
+    a.req("invoke app.quit")
+    al = a.wait("the quit question", lambda: a.req("alert") if a.req("alert").get("found") else None, 10, 0.2) or {}
+    check("quitting with a machine running asks, with Keep running first", (al.get("buttons") or [None])[0] == "Keep running", al)
+    a.req("activate alert.dialog %d" % al["buttons"].index("Keep running"))
+    try:
+        a.proc.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        a.proc.kill()
+        a.proc.wait()
+        check("the app quits when the answer is Keep running", False, "still running after 60 s")
+    b = App()
+    try:
+        b.wait("library", lambda: len(b.state()["library"]) == 2, 30)
+        got = b.wait("the windows", lambda: b.state()["windows"] == 2 or None, 30, 0.3)
+        check("the machine left running gets its window back", bool(got) and [w["machine"] for w in b.state()["machine_windows"]] == ["octane2"], [b.state()["windows"], b.state()["machine_windows"]])
+        check("the library window shows the selection it had", b.state()["selection"] == "octane2-b" and b.state()["chrome"]["selected"] == "octane2-b", [b.state()["selection"], b.state()["chrome"]["selected"]])
+        check("nothing was started", (b.machine("octane2-b") or {}).get("state") == "Stopped", b.machine("octane2-b"))
+        b.req("invoke machine.force-quit octane2")
+        b.wait("down", lambda: (b.machine("octane2") or {}).get("state") == "Stopped", 60, 0.5)
+    finally:
+        b.stop()
+
+
+def stopped():
+    """A machine that ends by itself while another is shown says so in a toast, once, with a way to it."""
+    create_machine("octane2")
+    create_machine("octane2-b")
+    a = App()
+    try:
+        a.wait("library", lambda: len(a.state()["library"]) == 2, 30)
+        a.req("open octane2")
+        a.req("invoke machine.start octane2")
+        a.wait("up", lambda: (a.machine("octane2") or {}).get("state") == "Running", 120, 0.5)
+        a.req("open octane2-b")
+        qemu_signal("octane2", signal.SIGKILL)
+        toast = a.wait("the toast", lambda: a.state()["chrome"]["toast"] == "octane2 stopped unexpectedly" or None, 60, 0.5)
+        check("a machine out of view that stops by itself raises a toast", bool(toast), a.state()["chrome"]["toast"])
+        check("and the row says so", a.wait("row", lambda: {r["text"]: r["word"] for r in a.state()["chrome"]["row_names"]}.get("octane2") == "Stopped unexpectedly" or None, 20, 0.3) is not None, a.state()["chrome"]["row_names"])
+        check("the selection stays where it was", a.state()["selection"] == "octane2-b", a.state()["selection"])
+    finally:
+        a.stop()
+
+
+def library_close():
+    """Closing the library window quits, whatever machine windows are open, and asks nothing when no machine runs."""
+    if mode != "x11":
+        skip("library close", "needs a window manager to close a window")
+        return
+    create_machine("octane2")
+    a = App()
+    try:
+        a.wait("library", lambda: a.state()["library"], 30)
+        a.req("open octane2")
+        a.req("invoke window.open-in-new-window octane2")
+        a.wait("the machine window", lambda: a.state()["windows"] == 2, 20, 0.3)
+        title = a.state()["chrome"]["window_title"]
+        sh("wmctrl", "-F", "-c", title)
+        try:
+            a.proc.wait(timeout=30)
+            check("closing the library window quits with a stopped machine's window open", True)
+        except subprocess.TimeoutExpired:
+            check("closing the library window quits with a stopped machine's window open", False, [title, sh("wmctrl", "-l").stdout])
+    finally:
+        if a.proc.poll() is None:
+            a.stop()
+
+
+def keys():
+    """Arrows and clicks on a row never give the keyboard to a running machine; Return does."""
+    if mode != "x11":
+        skip("keys", "needs XTest")
+        return
+    create_machine("octane2")
+    create_machine("octane2-b")
+    a = App()
+    try:
+        a.wait("library", lambda: len(a.state()["library"]) == 2, 30)
+        a.req("open octane2")
+        a.req("invoke machine.start octane2")
+        a.wait("up", lambda: (a.machine("octane2") or {}).get("state") == "Running", 120, 0.5)
+        a.req("open octane2-b")
+        a.wait("laid out", lambda: all(r["bounds"][2] > 50 for r in a.state()["chrome"]["rows"]), 10, 0.2)
+        b = {r["name"]: r["bounds"] for r in a.state()["chrome"]["rows"]}["octane2"]
+        pointer_to(b[0] + b[2] / 2, b[1] + b[3] / 2)
+        time.sleep(0.5)
+        click()
+        a.wait("shown", lambda: a.state()["selection"] == "octane2", 10, 0.2)
+        time.sleep(1)
+        check("a click on a running machine's row leaves the keyboard out of it", a.machine("octane2")["visible"] and not a.machine("octane2")["keyboard"], a.machine("octane2"))
+        key("Down")
+        key("Up")
+        a.wait("back", lambda: a.state()["selection"] == "octane2", 10, 0.2)
+        time.sleep(1)
+        check("so do the arrow keys", not a.machine("octane2")["keyboard"], a.machine("octane2"))
+        key("Return")
+        got = a.wait("the keyboard", lambda: a.machine("octane2")["keyboard"] or None, 10, 0.2)
+        check("Return on the row gives the machine the keyboard", bool(got), a.machine("octane2"))
+        a.req("invoke machine.force-quit octane2")
+        a.wait("down", lambda: (a.machine("octane2") or {}).get("state") == "Stopped", 60, 0.5)
+    finally:
+        a.stop()
 
 
 def library_folder():
@@ -2531,7 +2660,7 @@ def docs():
         a.stop()
 
 
-SCENARIOS = {"layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "behaviour": behaviour, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True)}
+SCENARIOS = {"library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "behaviour": behaviour, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True)}
 try:
     SCENARIOS[scenario]()
 finally:
