@@ -47,6 +47,8 @@ pub fn gtk_accel(accelerator: &str) -> String {
         "." => "period",
         "," => "comma",
         "?" => "question",
+        "Page Down" => "Page_Down",
+        "Page Up" => "Page_Up",
         k if k.len() == 1 => return out + &k.to_lowercase(),
         k => k,
     });
@@ -60,12 +62,14 @@ fn from_core(c: CoreCommand) -> Command {
         Some("window") => Group::Window,
         _ => Group::Machine,
     };
+    // The nine digits are bound as `window.show-machine-N`, below.
+    let digits = c.id == "window.show-machine";
     Command {
         tooltip: c.tooltip(Platform::Linux),
         accels: c
             .shortcuts
             .iter()
-            .filter(|s| s.platform == Platform::Linux)
+            .filter(|s| s.platform == Platform::Linux && !digits)
             .map(|s| gtk_accel(&s.accelerator))
             .collect(),
         id: c.id,
@@ -93,6 +97,15 @@ pub fn table(core: &Core) -> Vec<Command> {
     if let Some(c) = out.iter_mut().find(|c| c.id == "machine.capture-mouse") {
         c.accels.push("<Control><Shift>g".into());
     }
+    out.extend((1..=9).map(|n| {
+        // The keys are read by the window, which sees the digit under Shift.
+        extra(
+            &format!("window.show-machine-{n}"),
+            &format!("Show machine {n}"),
+            &[],
+            Group::Window,
+        )
+    }));
     out.extend([
         extra(
             "machine.pointer-follow",
@@ -112,7 +125,6 @@ pub fn table(core: &Core) -> Vec<Command> {
             &[],
             Group::Machine,
         ),
-        extra("view.show-library", "Show library", &["F9"], Group::View),
         extra("view.full-screen", "Full screen", &["F11"], Group::View),
         extra("view.fit", "Fit", &["<Control>9"], Group::View),
         extra(
@@ -123,18 +135,6 @@ pub fn table(core: &Core) -> Vec<Command> {
         ),
         extra("view.scale-1x", "1×", &["<Control><Alt>1"], Group::View),
         extra("view.scale-2x", "2×", &["<Control><Alt>2"], Group::View),
-        extra(
-            "window.move-to-new-window",
-            "Move tab to new window",
-            &[],
-            Group::Window,
-        ),
-        extra(
-            "window.close-tab",
-            "Close tab",
-            &["<Control>w"],
-            Group::Window,
-        ),
         extra(
             "app.preferences",
             "Preferences",
@@ -161,5 +161,9 @@ mod tests {
         assert_eq!(gtk_accel("Alt+F4"), "<Alt>F4");
         assert_eq!(gtk_accel("Ctrl+."), "<Control>period");
         assert_eq!(gtk_accel("Ctrl+N"), "<Control>n");
+        assert_eq!(
+            gtk_accel("Ctrl+Shift+Page Down"),
+            "<Control><Shift>Page_Down"
+        );
     }
 }

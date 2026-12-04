@@ -38,6 +38,9 @@ pub struct Prefs {
     /// Where the library lives, when the user chose a folder.
     #[serde(default)]
     pub library: Option<PathBuf>,
+    /// The selection, machine windows and sidebar, as the core writes them.
+    #[serde(default)]
+    pub workspace: Option<String>,
     #[serde(skip)]
     path: PathBuf,
 }

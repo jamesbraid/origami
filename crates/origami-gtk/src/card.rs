@@ -220,7 +220,7 @@ pub fn upgrade(app: &Rc<App>, w: &Rc<Win>, entry: &Entry, firmware: Option<(Path
         match done {
             Ok(_) => {
                 app::rescan(&app);
-                window::clear_card(&w);
+                window::clear_card(&app, &w);
                 let fresh = app
                     .library
                     .borrow()

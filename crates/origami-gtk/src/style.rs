@@ -12,16 +12,9 @@ const COMMON: &str = "
 .tile { padding: 0 8px; border-radius: 10px; background: @card_bg_color; }
 .product-line { color: alpha(@window_fg_color, 0.7); }
 .tile-title { font-weight: 700; font-size: 1.05em; }
-tabbar .box { padding: 0; background: @window_bg_color; box-shadow: inset 0 -1px alpha(@window_fg_color, 0.15); }
-tabbar tabbox { padding: 4px 8px; min-height: 26px; }
-tabbar tab { min-height: 26px; padding: 0 8px; border-radius: 6px; }
-tabbar tab > image { -gtk-icon-size: 20px; }
-tabbar tab button.image-button { min-width: 20px; min-height: 20px; }
-tabbar tab:hover { background: alpha(@window_fg_color, 0.07); }
 .hero { padding: 24px; }
 /* The hero still at its own size, not a status page icon's. */
 statuspage.machine-art image.icon { -gtk-icon-size: 240px; }
-tabbar.flat .box { box-shadow: none; }
 .start-surround { background-image: linear-gradient(to bottom, #282a30, #1f2126); }
 .keycap { padding: 0 6px; border-radius: 4px; border: 1px solid alpha(@window_fg_color, 0.25); border-bottom-width: 2px; background: alpha(@window_fg_color, 0.06); }
 .scrim { background: alpha(black, 0.45); }
@@ -67,16 +60,6 @@ pub fn set_dot(d: &gtk::Box, tone: Tone) {
     d.add_css_class(tone_class(tone));
 }
 
-/// The tone's colour as a 24-bit RGB, read from the theme, for a tab's indicator.
-pub fn tone_rgb(tone: Tone) -> u32 {
-    let probe = gtk::Label::builder()
-        .css_classes([tone_class(tone)])
-        .build();
-    let c = probe.color();
-    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
-    byte(c.red()) << 16 | byte(c.green()) << 8 | byte(c.blue())
-}
-
 fn css() -> String {
     format!("{COMMON}\n{}", fades())
 }
@@ -97,7 +80,7 @@ pub fn install() {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_selected_tab_is_libadwaitas_own_and_no_machine_colour_styles_it() {
-        assert!(!super::css().contains("tab:selected"));
+    fn the_selected_row_is_libadwaitas_own_and_no_machine_colour_styles_it() {
+        assert!(!super::css().contains(":selected"));
     }
 }

@@ -266,10 +266,10 @@ pub async fn question(
     dialog.choose_future(Some(parent)).await.to_string()
 }
 
-/// The prompt for quitting or closing a tab while an install runs; true to stop it.
-pub async fn stop_install(parent: &impl IsA<gtk::Widget>, tab: bool) -> bool {
-    let (body, stop) = if tab {
-        (texts::TAB_TEXT, texts::STOP_AND_CLOSE)
+/// The prompt for quitting or closing a window while an install runs; true to stop it.
+pub async fn stop_install(parent: &impl IsA<gtk::Widget>, window: bool) -> bool {
+    let (body, stop) = if window {
+        (texts::WINDOW_TEXT, texts::STOP_AND_CLOSE)
     } else {
         (texts::QUIT_TEXT, texts::STOP_AND_QUIT)
     };
@@ -486,7 +486,7 @@ impl Asst {
         window::refresh(&self.app);
     }
 
-    /// The main window that holds this machine's tab.
+    /// The library window, where the machine shows when it is selected.
     fn host(&self) -> Option<Rc<Win>> {
         let w = window::active(&self.app).filter(|w| w.has_library);
         w.or_else(|| {

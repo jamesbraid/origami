@@ -141,11 +141,11 @@ def type_text(text):
     return sh("wtype", "-d", "120", text).returncode == 0
 
 
-def pointer_to(x, y):
-    """Move the real pointer to window-relative x, y (X11 only)."""
+def pointer_to(x, y, win=None):
+    """Move the real pointer to x, y relative to `win`, else the app's last window (X11 only)."""
     if mode != "x11":
         return False
-    return sh("xdotool", "mousemove", "--window", app_window(), str(int(x)), str(int(y))).returncode == 0
+    return sh("xdotool", "mousemove", "--window", win or app_window(), str(int(x)), str(int(y))).returncode == 0
 
 
 def click(button=1, times=1):
@@ -407,13 +407,19 @@ def console():
         a.wait("running", lambda: (a.machine("octane2") or {}).get("state") == "Running", 120, 0.3)
         # A console that came up by itself has the keyboard but is not in use until the person engages it.
         t = (a.machine("octane2") or {}).get("console_tab") or {}
-        check("a console-first tab takes the keyboard without counting as use", t.get("focused") and not t.get("engaged"), t)
+        check("a console-first machine takes the keyboard without counting as use", t.get("focused") and not t.get("engaged"), t)
         use = lambda: (a.machine("octane2") or {}).get("core_use") or {}
         check("the core hears no use from a console that is only focused", not use().get("focused"), use())
-        key("a")
-        heard = a.wait("typed use", lambda: use().get("focused"), 5, 0.2)
-        m = a.machine("octane2")
-        check("typing in the tab engages it, and the core hears the focus without the tab moving", heard and m["surface"] == "console", [use(), m["surface"]])
+        # The PROM restarts on a key, and the restart ends the console's use for a new run. Hold the
+        # emulator so the key is heard and stays heard, instead of racing the poll against the restart.
+        sh("pkill", "-STOP", "-f", "qemu-system-mips64")
+        try:
+            key("a")
+            heard = a.wait("typed use", lambda: use().get("focused"), 10, 0.1)
+            m = a.machine("octane2")
+        finally:
+            sh("pkill", "-CONT", "-f", "qemu-system-mips64")
+        check("typing in the console engages it, and the core hears the focus without the surface moving", heard and m["surface"] == "console", [use(), m["surface"]])
         # The PROM may start the machine over on a key, which begins the console again; let that settle.
         a.wait("the console to settle", lambda: not ((a.machine("octane2") or {}).get("console_tab") or {}).get("engaged"), 20, 0.5)
         # The picture's timing is the machine's own, so the rest of the scenario chooses the console
@@ -494,16 +500,16 @@ def console():
         time.sleep(0.3)
         check("Ctrl+Shift+C copies the selection", a.req("clipboard").get("text") == sel, a.req("clipboard"))
 
-        # The tab shows the machine's one terminal, and keeps its selection and scrollback across a tab switch.
+        # The machine's area shows its one terminal, and keeps its selection and scrollback across a switch to another machine.
         tab = lambda: (a.machine("octane2") or {}).get("console_tab")
         m = a.machine("octane2")
-        check("the tab stays on the console that was chosen", m["surface"] == "console" and m["page"] == "console", [m["surface"], m["page"], m["screen_ready"]])
+        check("the machine stays on the console that was chosen", m["surface"] == "console" and m["page"] == "console", [m["surface"], m["page"], m["screen_ready"]])
         a.req("surface console octane2")
         check("opening the Console window engages the console", probe()["focused"] and probe()["engaged"], probe())
-        check("the tab and the window share one terminal", tab()["received"] == probe()["received"] and tab()["selected"] == sel, [tab(), probe()])
+        check("the machine's area and the window share one terminal", tab()["received"] == probe()["received"] and tab()["selected"] == sel, [tab(), probe()])
         a.req("open other")
         time.sleep(0.5)
-        check("another tab hides the console", not tab()["mapped"], tab())
+        check("another machine hides the console", not tab()["mapped"], tab())
         a.req("select octane2")
         time.sleep(0.5)
         check("coming back finds the selection where it was", tab()["mapped"] and tab()["selected"] == sel, tab())
@@ -521,13 +527,13 @@ def console():
         sh("xdotool", "click", "--repeat", "20", "--delay", "50", "5")
         time.sleep(0.3)
 
-        # The toggle raises the open window instead of swapping the tab; the panel puts the console under the screen.
+        # The toggle raises the open window instead of swapping the surface; the panel puts the console under the screen.
         a.req("invoke view.console octane2")
         check("the toggle shows the screen", a.wait("screen", lambda: a.machine("octane2")["surface"] == "screen" and a.machine("octane2")["toggle"] == "Show console", 10, 0.2) is not None, a.machine("octane2")["toggle"])
         a.req("invoke view.console octane2")
         time.sleep(0.5)
         n = len(sh("xdotool", "search", "--onlyvisible", "--name", "Console").stdout.split())
-        check("Show console with the window open raises it and leaves the tab on the screen", a.machine("octane2")["surface"] == "screen" and n == 1, [a.machine("octane2")["surface"], n])
+        check("Show console with the window open raises it and leaves the machine on the screen", a.machine("octane2")["surface"] == "screen" and n == 1, [a.machine("octane2")["surface"], n])
         a.req("surface console octane2")
         a.wait("console", lambda: a.machine("octane2")["page"] == "console", 10, 0.2)
         a.req("invoke view.console-panel octane2")
@@ -574,7 +580,7 @@ def first_light(quick=False):
         a.req("open octane2")
         time.sleep(1)
         st = a.machine("octane2")
-        check("opening shows a Stopped tab", st and st["state"] == "Stopped", st)
+        check("selecting shows a Stopped machine", st and st["state"] == "Stopped", st)
         check("start is enabled, power off is not", a.state()["enabled"]["machine.start"] and not a.state()["enabled"]["machine.reset"])
         shot("02-hero")
         r = a.req("invoke machine.start octane2")
@@ -589,7 +595,7 @@ def first_light(quick=False):
             cancel.append(a.state()["chrome"]["power"][0])
             return "Cancel start" in cancel
         saw_starting = a.wait("Starting", starting, 15, 0.05)
-        check("tab shows Starting", saw_starting or bool(cancel), cancel)
+        check("the machine shows Starting", saw_starting or bool(cancel), cancel)
         check("while starting the header offers Cancel start, not Force quit", "Cancel start" in cancel, cancel)
         check("the starting page shows the emulator and screen stages", any(stages), stages)
         shot("03-starting")
@@ -1252,7 +1258,7 @@ def remove():
         a.wait("the library", lambda: "octane2" not in a.state()["library"], 30, 0.5)
         check("the library no longer lists it and keeps the other", a.state()["library"] == ["keepme"], a.state()["library"])
         check("a toast says it was moved", a.state()["chrome"]["toast"] == "octane2 moved to the Trash", a.state()["chrome"]["toast"])
-        check("a running or closed machine's tab went with it", not a.machine("octane2"), a.state()["machines"])
+        check("a removed machine is gone from the app", not a.machine("octane2"), a.state()["machines"])
     finally:
         a.stop()
 
@@ -1362,9 +1368,9 @@ def drops():
         a.stop()
 
 
-def tabs():
-    """A tab's dot takes the colour of the machine's state tone and its tooltip says the word, so colour
-    never comes alone. Starting is caution (amber), Running success (green), Stopped no tone."""
+def row_state():
+    """A library row's dot takes the colour class of the machine's state tone and its tooltip says the
+    word, so colour never comes alone. Starting is caution (amber), Running success (green), Stopped none."""
     for n in ("octane2", "octane2-b"):
         create_machine(n)
     a = App()
@@ -1372,26 +1378,37 @@ def tabs():
         a.wait("library", lambda: len(a.state()["library"]) == 2, 30)
         a.req("open octane2")
         a.req("open octane2-b")
-        states = lambda: {t["title"]: t for t in a.state()["chrome"]["tab_states"]}
-        check("exactly one tab carries the selected style, whatever the machine", a.wait("tabs", lambda: a.state()["chrome"]["selected_tabs"] == 1, 10, 0.2) is not None, a.state()["chrome"]["selected_tabs"])
+        rows = lambda: {r["text"]: r for r in a.state()["chrome"]["row_names"]}
+        selected = lambda: a.state()["chrome"]["selected"]
+        check("exactly one row is selected, the machine shown", selected() == "octane2-b", selected())
         a.req("select octane2")
-        check("and it moves with the selection", a.wait("tabs", lambda: a.state()["chrome"]["selected_tabs"] == 1, 10, 0.2) is not None, a.state()["chrome"]["selected_tabs"])
-        check("a stopped machine's tab says Stopped", states()["octane2"]["tooltip"].startswith("Stopped\n"), states())
+        check("and the selection moves with it", a.wait("row", lambda: selected() == "octane2", 10, 0.2) is not None, selected())
+        check("a stopped machine's row says its model, with no dot", not rows()["octane2"]["dot"] and rows()["octane2"]["tooltip"].startswith("octane2, Octane2, Stopped"), rows())
         a.req("invoke machine.start octane2")
         a.wait("Starting", lambda: (a.machine("octane2") or {}).get("state") == "Starting", 15, 0.1)
         time.sleep(1)
-        # How long Starting lasts depends on the host: judge the dot by the word the tab gives.
+        # How long Starting lasts depends on the host: judge the dot by the word the row gives.
         def tone():
-            t = states()["octane2"]
-            word, dot = t["tooltip"].split("\n")[0], t["dot"]
-            if not dot or word not in ("Starting", "Running"):
+            r = rows()["octane2"]
+            if not r["dot"] or r["word"] not in ("Starting", "Running"):
                 return None
-            r, g, b = dot
-            ok = (r > b + 60 and g > 80) if word == "Starting" else (g > r + 40 and g > b + 40)
-            return word if ok else None
+            want = "warning" if r["word"] == "Starting" else "success"
+            return r["word"] if want in r["dot_classes"] else None
         word = a.wait("the dot", tone, 20, 0.3)
-        check("a tab's dot takes its state's tone and the tooltip says the word", bool(word), states()["octane2"])
-        shot("tabs-starting")
+        check("a row's dot takes its state's tone and the row says the word", bool(word), rows()["octane2"])
+        shot("row-starting")
+        a.req("select octane2-b")
+        time.sleep(1)
+        check("a machine left for another keeps running", (a.machine("octane2") or {}).get("state") in ("Starting", "Running"), a.machine("octane2"))
+        if mode == "x11":
+            # Click the stopped row, then step: Ctrl+Shift+Page Down goes to the running machine.
+            b = {r["name"]: r["bounds"] for r in a.state()["chrome"]["rows"]}["octane2-b"]
+            pointer_to(b[0] + b[2] / 2, b[1] + b[3] / 2)
+            time.sleep(0.5)
+            click()
+            time.sleep(0.5)
+            key("ctrl+shift+Next")
+            check("Ctrl+Shift+Page Down shows the next running machine", a.wait("step", lambda: a.state()["selection"] == "octane2", 10, 0.2) is not None, a.state()["selection"])
         a.req("invoke machine.force-quit octane2")
         a.wait("down", lambda: (a.machine("octane2") or {}).get("state") == "Stopped", 60, 0.5)
     finally:
@@ -1498,12 +1515,24 @@ def captures_alerts():
         a.wait("a picture", lambda: (a.machine("octane2") or {}).get("size", [0])[0] > 0, 300, 1)
         time.sleep(3)
         asked = lambda: a.wait("the alert", lambda: a.req("alert") if a.req("alert").get("found") else None, 10, 0.2) or {}
+        if mode == "x11":
+            # Closing a machine window with its machine up asks; Keep running sends the machine back to the list.
+            a.req("invoke window.open-in-new-window octane2")
+            a.wait("the machine window", lambda: a.state()["windows"] == 2, 20, 0.3)
+            sh("wmctrl", "-c", ":ACTIVE:")
+            al = asked()
+            time.sleep(0.7)
+            shot("capture-alert-close-window")
+            check("close-window: the default button is Keep running", al.get("default") == "Keep running", al)
+            a.req("activate alert.dialog %d" % al["buttons"].index("Keep running"))
+            a.wait("the window to close", lambda: a.state()["windows"] == 1, 20, 0.3)
+            check("close-window: the machine is still running, in the list", (a.machine("octane2") or {}).get("state") == "Running", a.machine("octane2"))
+            a.req("select octane2")
         for command, name, want in (
             ("machine.stop", "power-off", "Cancel"),
             ("machine.reset", "reset", "Cancel"),
             ("machine.force-quit", "force-quit", "Cancel"),
-            ("window.close-tab", "close-tab", "Keep running"),
-            ("app.quit", "quit", "Keep running"),
+                        ("app.quit", "quit", "Keep running"),
         ):
             a.req("invoke %s octane2" % command)
             al = asked()
@@ -1614,10 +1643,10 @@ def library_folder():
 
 
 def popout():
-    """A tab moved to its own window, and that window closed: the machine
-    goes back to the library with nothing orphaned, and opens again."""
+    """A machine opened in a window of its own, and that window closed: the machine
+    goes back to the list with nothing orphaned, and opens again."""
     if mode != "x11":
-        skip("pop-out", "needs a window manager to close a window")
+        skip("machine window", "needs a window manager to close a window")
         return
     create_machine("octane2")
     a = App()
@@ -1625,27 +1654,31 @@ def popout():
         a.wait("library", lambda: a.state()["library"], 30)
         a.req("open octane2")
         check("one window to start with", a.state()["windows"] == 1)
-        a.req("invoke window.move-to-new-window octane2")
+        a.req("invoke window.open-in-new-window octane2")
         time.sleep(1.5)
-        check("the tab moved to a window of its own", a.state()["windows"] == 2 and a.machine("octane2")["visible"], a.state()["windows"])
-        shot("popped-out")
+        check("the machine is in a window of its own", a.state()["windows"] == 2 and a.machine("octane2")["visible"], a.state()["windows"])
+        check("and the library has nothing selected", a.state()["selection"] is None, a.state()["selection"])
+        shot("machine-window")
+        a.req("invoke window.open-in-new-window octane2")
+        time.sleep(0.5)
+        check("asking again raises that window and makes no second", a.state()["windows"] == 2, a.state()["windows"])
         sh("wmctrl", "-c", ":ACTIVE:")
-        gone = a.wait("pop-out closed", lambda: a.state()["windows"] == 1, 10, 0.3)
-        check("closing the pop-out closes the window", gone is not None, [a.state()["windows"], sh("wmctrl", "-l").stdout])
-        check("the machine is forgotten, not orphaned", a.machine("octane2") is None, a.state()["machines"])
+        gone = a.wait("machine window closed", lambda: a.state()["windows"] == 1, 10, 0.3)
+        check("closing a stopped machine's window asks nothing and closes it", gone is not None, [a.state()["windows"], sh("wmctrl", "-l").stdout])
+        check("the machine stays in the list, unselected", a.machine("octane2") is not None and a.state()["selection"] is None and a.machine("octane2")["window"] is None, a.state()["machines"])
         a.req("open octane2")
         time.sleep(1)
         m = a.machine("octane2")
-        check("the library opens it again in the main window", m is not None and m["visible"], m)
+        check("selecting it shows it in the library window", m is not None and m["visible"], m)
         # Cycle it out and in: no error, nothing left behind.
         for _ in range(5):
-            a.req("invoke window.move-to-new-window octane2")
+            a.req("invoke window.open-in-new-window octane2")
             time.sleep(0.6)
             sh("wmctrl", "-c", ":ACTIVE:")
             time.sleep(0.6)
             a.req("open octane2")
             time.sleep(0.4)
-        check("five more pop-out and close cycles leave one window and one tab", a.state()["windows"] == 1 and len(a.state()["machines"]) == 1, a.state()["windows"])
+        check("five more window and close cycles leave one window and one machine", a.state()["windows"] == 1 and len(a.state()["machines"]) == 1, a.state()["windows"])
     finally:
         a.stop()
 
@@ -1667,13 +1700,13 @@ def hidpi():
             # as a 16x0 box at x=-8 until then, and a click there misses.
             a.wait("laid out", lambda: all(r["bounds"][2] > 50 and r["bounds"][3] > 10 for r in a.state()["library_rows"]), 10, 0.1)
             rows = {os.path.basename(r["dir"]): r["bounds"] for r in a.state()["library_rows"]}
-            for name, tabs in [("octane2b", ["octane2b"]), ("octane2", ["octane2", "octane2b"]), ("octane2b", ["octane2", "octane2b"])]:
+            for name, shown in [("octane2b", ["octane2b"]), ("octane2", ["octane2", "octane2b"]), ("octane2b", ["octane2", "octane2b"])]:
                 b = rows[name]
                 pointer_to((b[0] + b[2] / 2) * factor, (b[1] + b[3] / 2) * factor)
-                click(1, 2)
+                click()
                 time.sleep(0.6)
                 got = sorted(m["name"] for m in a.state()["machines"])
-                check("double-clicking the %s row opens %s, once" % (name, name), got == tabs, [got, b])
+                check("clicking the %s row shows %s, once" % (name, name), got == shown and a.state()["selection"] == name, [got, b])
         a.req("open octane2")
         a.req("invoke machine.start octane2")
         c = prom_ready(a, "octane2")
@@ -1919,7 +1952,7 @@ def behaviour():
                 # Close the new window by id: the active one is not yet the new one on a loaded host.
                 windows = lambda: set(sh("xdotool", "search", "--onlyvisible", "--name", "Origami").stdout.split())
                 before = windows()
-                a.req("invoke window.move-to-new-window octane2")
+                a.req("invoke window.open-in-new-window octane2")
                 added = a.wait("the new window", lambda: windows() - before, 60, 0.5)
                 sh("wmctrl", "-i", "-c", "0x%x" % int(next(iter(added or [0]))))
                 a.wait("the new window to close", lambda: a.state()["windows"] == 1 and windows() == before, 60, 0.5)
@@ -1990,9 +2023,9 @@ def frames():
 
 
 def sidebar():
-    """The library's rows and the tab bar under real clicks: one click selects,
-    two open a tab and keep the others, the row menu offers its items, and the
-    tabs and summary cards have their sizes."""
+    """The library's rows under real clicks and keys: one click selects and shows the machine, an arrow
+    does the same, Ctrl+Shift+digit picks a row, the row menu offers its items, and Open in new window
+    gives a machine a window of its own and leaves a page behind."""
     if mode != "x11":
         skip("sidebar", "needs XTest")
         return
@@ -2010,50 +2043,65 @@ def sidebar():
             # the last one's, and after the pointer has settled on the row.
             time.sleep(0.7)
             b = {r["name"]: r["bounds"] for r in chrome()["rows"]}[name]
-            pointer_to(b[0] + b[2] / 2, b[1] + b[3] / 2)
+            # The library window by its title: a machine window may be open as well.
+            title = chrome()["window_title"]
+            lib = sh("xdotool", "search", "--onlyvisible", "--name", "^" + re.escape(title) + "$").stdout.split()
+            if lib:
+                sh("wmctrl", "-i", "-a", lib[-1])
+                time.sleep(0.5)
+            pointer_to(b[0] + b[2] / 2, b[1] + b[3] / 2, lib[-1] if lib else None)
             time.sleep(0.3)
 
         time.sleep(1)
         shot("sidebar-empty")
+        check("nothing is selected at the start", chrome()["selected"] is None and a.state()["selection"] is None, [chrome()["selected"], a.state()["selection"]])
         check("rows carry no pill", chrome()["row_pills"] == 0, chrome()["row_pills"])
         long = [r for r in chrome()["row_names"] if r["text"] == long_name]
         check("a long name is middle-ellipsized", bool(long) and long[0]["mode"] == "middle" and long[0]["ellipsized"], long)
         check("a stopped row says its model, with no dot", all(r["word"] == "Octane2" and not r["dot"] for r in chrome()["row_names"] if r["text"].startswith("octane2")), chrome()["row_names"])
+        names = [r["name"] for r in chrome()["rows"]]
+        check("the rows are in the core's order", names == sorted(names), names)
         row("octane2")
         click()
-        time.sleep(0.5)
-        check("a single click selects the row and opens nothing", chrome()["selected"] == "octane2" and opened() == [], [chrome()["selected"], opened()])
+        a.wait("shown", lambda: opened() == ["octane2"], 20, 0.2)
+        check("one click selects the row and shows the machine", chrome()["selected"] == "octane2" and opened() == ["octane2"] and chrome()["main"] == "pages", [chrome()["selected"], opened(), chrome()["main"]])
+        check("the title's subtitle is the state", chrome()["title"] == ["octane2", "Stopped"], chrome()["title"])
         row("octane2-b")
-        click(1, 2)
-        a.wait("tab", lambda: opened() == ["octane2-b"], 20, 0.2)
-        check("a double click opens the machine in a tab", opened() == ["octane2-b"], opened())
-        check("the highlighted row is the open machine", chrome()["selected"] == "octane2-b", chrome()["selected"])
-        check("the title's subtitle is the state", chrome()["title"] == ["octane2-b", "Stopped"], chrome()["title"])
-        check("the tab bar is hidden with one machine open", chrome()["autohide"] and not chrome()["tabs_revealed"], [chrome()["autohide"], chrome()["tabs_revealed"]])
+        click()
+        a.wait("shown", lambda: opened() == ["octane2", "octane2-b"], 20, 0.2)
+        check("a second click shows the second and keeps the first", chrome()["selected"] == "octane2-b" and opened() == ["octane2", "octane2-b"], [chrome()["selected"], opened()])
+        check("the machine you left is not shown", not a.machine("octane2")["visible"] and a.machine("octane2-b")["visible"], [a.machine("octane2")["visible"], a.machine("octane2-b")["visible"]])
+        key("Up")
+        check("an arrow selects and shows", a.wait("row", lambda: chrome()["selected"] == "octane2" and a.machine("octane2")["visible"], 10, 0.2) is not None, [chrome()["selected"], a.state()["selection"]])
+        check("and no key reaches the guest", a.machine("octane2")["inputs"] == 0 and a.machine("octane2-b")["inputs"] == 0, [a.machine("octane2")["inputs"], a.machine("octane2-b")["inputs"]])
+        key("ctrl+shift+3")
+        check("Ctrl+Shift+3 selects the third row", a.wait("row", lambda: chrome()["selected"] == "octane2-b", 10, 0.2) is not None, [chrome()["selected"], a.state()["selection"]])
         a.req("invoke machine.pointer-capture octane2-b")
         check("the pointer toggle follows the mode", a.wait("on", lambda: chrome()["pointer_toggle"], 5, 0.2) is not None, chrome()["pointer_toggle"])
         a.req("invoke machine.pointer-follow octane2-b")
         check("and goes up again", a.wait("off", lambda: not chrome()["pointer_toggle"], 5, 0.2) is not None, chrome()["pointer_toggle"])
-        check("the bottom bar is hidden while it is stopped", not chrome()["bottom_bar"]["revealed"], chrome()["bottom_bar"])
-        row("octane2")
-        click(1, 2)
-        a.wait("tab", lambda: len(opened()) == 2, 20, 0.2)
-        check("a second double click keeps the first tab", opened() == ["octane2", "octane2-b"], opened())
-        check("the tab bar shows with the second", a.wait("tabs", lambda: chrome()["tabs_revealed"], 10, 0.2) is not None, chrome()["tabs_revealed"])
-        time.sleep(0.5)
-        shot("sidebar-tabs")
-        c = chrome()
-        # The tab widget is the tab's outer frame.
-        check("the tab bar is 34 px and its tabs 26", c["tab_bar"][1] == 34 and [t[1] for t in c["tabs"]] == [26, 26], [c["tab_bar"], c["tabs"]])
+        check("the bottom bar keeps its height while the machine is stopped", chrome()["bottom_bar"]["revealed"] and not chrome()["bottom_bar"]["size"], chrome()["bottom_bar"])
         check("the summary cards are 140 by 104", a.machine("octane2")["cards"] and all(s == [140, 104] for s in a.machine("octane2")["cards"]), a.machine("octane2")["cards"])
+        shot("sidebar-selected")
         row("octane2-c")
         click(3)
         shown = a.wait("row menu", lambda: chrome()["row_menu"], 20, 0.2)
-        check("a right click shows the row menu with its items", shown and chrome()["row_menu_items"] == ["Open in new tab", "Show in Files", "Diagnostics", "Move to Trash…"], chrome())
+        check("a right click shows the row menu with its items", shown and chrome()["row_menu_items"] == ["Open in new window", "Show in Files", "Diagnostics", "Move to Trash…"], chrome())
+        check("and selects the row", chrome()["selected"] == "octane2-c", chrome()["selected"])
         shot("sidebar-menu")
         key("Return")
-        a.wait("tab", lambda: len(opened()) == 3, 20, 0.2)
-        check("Open in New Tab opens that machine", "octane2-c" in opened() and chrome()["selected"] == "octane2-c", opened())
+        a.wait("window", lambda: a.state()["windows"] == 2, 20, 0.3)
+        win = [w for w in a.state()["machine_windows"]]
+        check("Open in new window gives that machine a window of its own", len(win) == 1 and win[0]["machine"] == "octane2-c" and a.machine("octane2-c")["window"] == win[0]["id"], [win, a.state()["windows"]])
+        check("the row carries the window mark", {m["name"]: m["mark"] for m in chrome()["row_marks"]}["octane2-c"], chrome()["row_marks"])
+        check("the library selection moved off it", a.state()["selection"] == "octane2-b", a.state()["selection"])
+        row("octane2-c")
+        click()
+        check("selecting it again shows the page that says so", a.wait("page", lambda: chrome()["main"] == "own", 10, 0.2) is not None, chrome()["main"])
+        shot("sidebar-own-window")
+        a.req("activate own-window.back")
+        a.wait("back", lambda: a.state()["windows"] == 1, 20, 0.3)
+        check("Bring back closes the window and shows the machine here", chrome()["main"] == "pages" and chrome()["selected"] == "octane2-c" and a.machine("octane2-c")["visible"], [chrome()["main"], chrome()["selected"]])
         # The keyboard route: focus the selected row, then the Menu key and Shift+F10.
         row("octane2-b")
         click()
@@ -2158,7 +2206,7 @@ def credits():
 
 def cube():
     """The empty-window cube and About's cube draw, and draw again after the
-    renderer's device is dropped (when the tab hides the empty window's cube)
+    renderer's device is dropped (when a machine hides the empty window's cube)
     and made anew. Needs a hardware GPU for the cube."""
     if mode != "x11":
         skip("cube", "needs XTest")
@@ -2181,7 +2229,10 @@ def cube():
         check("the empty window's cube draws", spread(shot("cube-empty-1"), empty) > 0.03)
         a.req("open octane2")
         time.sleep(2)
-        a.req("invoke window.close-tab octane2")
+        # The machine in a window of its own leaves the library's main area empty again.
+        a.req("invoke window.open-in-new-window octane2")
+        time.sleep(1)
+        sh("wmctrl", "-c", ":ACTIVE:")
         time.sleep(3)
         check("and again after its device was dropped and made anew", spread(shot("cube-empty-2"), empty) > 0.03)
         a.req("invoke app.about")
@@ -2192,7 +2243,7 @@ def cube():
 
 
 def headless():
-    """A machine with no display opens to its console: the running tab shows
+    """A machine with no display opens to its console: the running machine shows
     the console page, with the guest's serial output on it."""
     create_machine("origin200", "origin200-1")
     a = App()
@@ -2204,7 +2255,7 @@ def headless():
         up = a.wait("Running", lambda: (a.machine("origin200") or {}).get("state") == "Running", 120, 0.5)
         check("a machine with no display runs without waiting for a picture", up is not None, a.machine("origin200"))
         m = a.machine("origin200")
-        check("its tab shows the console page", m and m["page"] == "console", m and m["page"])
+        check("it shows the console page", m and m["page"] == "console", m and m["page"])
         check("the toggle and the panel are off: there is no screen to swap to", m["surface"] == "console" and not a.state()["enabled"]["view.console"] and not a.state()["enabled"]["view.console-panel"], [m["surface"], a.state()["enabled"]])
         got = a.wait("serial output", lambda: (a.machine("origin200")["console_tab"] or {}).get("received", 0) > 0, 600, 3)
         check("the guest's serial output is on it", got is not None, (a.machine("origin200")["console_tab"] or {}).get("screen"))
@@ -2480,7 +2531,7 @@ def docs():
         a.stop()
 
 
-SCENARIOS = {"layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "behaviour": behaviour, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "cards": cards, "tabs": tabs, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True)}
+SCENARIOS = {"layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "behaviour": behaviour, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True)}
 try:
     SCENARIOS[scenario]()
 finally:

@@ -1,6 +1,5 @@
-//! The main window: library sidebar, tabs, header bar, menus and the actions
-//! behind every command. A tab dragged out of the bar becomes a window of its
-//! own (without the library), which is how a machine pops out.
+//! The library window and the machine windows, and the actions behind every
+//! command. The core's workspace says which machine each window shows.
 
 use crate::alerts;
 use crate::app::{self, App};
@@ -14,10 +13,10 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use origami_core::facade::console_panel_title;
 use origami_core::facade::{
-    classify_drop, drop_caption, empty_state, library_line_for, machine_card, show_in_label,
-    state_label, status_bar, toast as core_toast, ActionKind, AlertKind, ButtonRole, CoreError,
-    DropKind, EmptyKind, ErrorKind, Platform, ShownState, StopKind, Surface, ToastKind, Tone,
-    UiString,
+    classify_drop, drop_caption, empty_state, in_own_window, library_line_for, machine_card,
+    row_in_own_window, show_in_label, showing, state_label, status_bar, toast as core_toast,
+    ActionKind, AlertKind, ButtonRole, CoreError, DropKind, EmptyKind, ErrorKind, Platform,
+    ShownState, StopKind, Surface, ToastKind, Tone, UiString, WindowId, WorkspaceRow,
 };
 use origami_core::Change;
 use origami_engine::Control;
@@ -31,12 +30,28 @@ pub struct Row {
     pub name: gtk::Label,
     pub dot: gtk::Box,
     pub word: gtk::Label,
+    /// Shown while the machine is in a window of its own.
+    pub mark: gtk::Image,
+}
+
+impl Row {
+    /// The machine's key in the core's workspace.
+    pub fn key(&self) -> String {
+        self.dir.to_string_lossy().into_owned()
+    }
 }
 
 pub struct Win {
     pub win: adw::ApplicationWindow,
-    pub tv: adw::TabView,
-    pub bar: adw::TabBar,
+    /// The library window's is [`WindowId::LIBRARY`]; a machine window has its own.
+    pub id: WindowId,
+    /// The open machines this window holds, each page named by its key.
+    pub pages: gtk::Stack,
+    /// The machine the library window last showed, to let go of its keys on a switch.
+    shown: RefCell<Option<String>>,
+    own_title: gtk::Label,
+    /// Set while the app moves the list's selection itself.
+    syncing_rows: Cell<bool>,
     toasts: adw::ToastOverlay,
     pub split: adw::OverlaySplitView,
     pub title: adw::WindowTitle,
@@ -85,14 +100,18 @@ pub fn active(app: &App) -> Option<Rc<Win>> {
         .or_else(|| app.windows.borrow().first().cloned())
 }
 
-/// The machine shown in a window's selected tab.
+/// The machine a window shows, when it is open here and not in another window.
 pub fn current(app: &App, w: &Win) -> Option<Rc<MachineUi>> {
-    let child = w.tv.selected_page()?.child();
-    app.machines
-        .borrow()
-        .iter()
-        .find(|m| m.root.upcast_ref::<gtk::Widget>() == &child)
-        .cloned()
+    let key = app.workspace.selection(w.id)?;
+    if w.has_library && app.workspace.window_of(&key).is_some() {
+        return None;
+    }
+    app::by_key(app, &key)
+}
+
+/// The library window.
+pub fn library(app: &App) -> Option<Rc<Win>> {
+    app.windows.borrow().iter().find(|w| w.has_library).cloned()
 }
 
 /// The main menu: what the header bar has no room for, then the machine, view and
@@ -129,6 +148,7 @@ fn menu_model(commands: &[Command], console_items: &gio::Menu) -> gio::Menu {
         for c in commands.iter().filter(|c| {
             c.group == group
                 && !c.id.starts_with("machine.pointer")
+                && !c.id.starts_with("window.show-machine-")
                 && !matches!(
                     c.id.as_str(),
                     "machine.new"
@@ -138,6 +158,7 @@ fn menu_model(commands: &[Command], console_items: &gio::Menu) -> gio::Menu {
                         | "view.shortcuts"
                         | "view.console"
                         | "view.console-panel"
+                        | "window.show-machine"
                         | "machine.cancel-start"
                         | "card.show-folder"
                 )
@@ -237,19 +258,35 @@ fn status(icon: &str, kind: EmptyKind) -> gtk::Widget {
     page
 }
 
-pub fn build(app: &Rc<App>, with_library: bool) -> Rc<Win> {
-    let tv = adw::TabView::new();
-    // One open machine needs no tab bar; it appears with the second.
-    let bar = adw::TabBar::builder()
-        .view(&tv)
-        .autohide(true)
-        .expand_tabs(false)
+/// The page for a selected machine that is in a window of its own, and its title label.
+fn own_window_page() -> (gtk::Box, gtk::Label) {
+    let title = gtk::Label::builder()
+        .css_classes(["title-2"])
+        .wrap(true)
+        .justify(gtk::Justification::Center)
         .build();
+    let page = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .build();
+    page.set_widget_name("own-window.page");
+    page.append(&title);
+    (page, title)
+}
+
+/// A machine window (`id` is not the library's) holds one machine and has no library.
+pub fn build(app: &Rc<App>, id: WindowId) -> Rc<Win> {
+    let with_library = id == WindowId::LIBRARY;
+    let pages = gtk::Stack::new();
     let empty = status("computer-symbolic", EmptyKind::NoneSelected);
+    let (own, own_title) = own_window_page();
     let stack = gtk::Stack::new();
-    stack.add_named(&tv, Some("tabs"));
+    stack.add_named(&pages, Some("pages"));
     stack.add_named(&empty, Some("empty"));
-    stack.set_visible_child_name("empty");
+    stack.add_named(&own, Some("own"));
+    stack.set_visible_child_name(if with_library { "empty" } else { "pages" });
 
     let drop_caption = gtk::Label::builder()
         .css_classes(["hud", "title-3"])
@@ -359,16 +396,16 @@ pub fn build(app: &Rc<App>, with_library: bool) -> Rc<Win> {
     bottom.append(&pointer_label);
     let content = adw::ToolbarView::new();
     content.add_top_bar(&header);
-    content.add_top_bar(&bar);
     content.add_bottom_bar(&bottom);
-    content.set_reveal_bottom_bars(false);
+    // The library window keeps the bar's height so a machine starting never resizes the picture.
+    content.set_reveal_bottom_bars(with_library);
     content.set_content(Some(&toasts));
 
     // Library sidebar.
     let list = gtk::ListBox::builder()
         .css_classes(["navigation-sidebar"])
-        .selection_mode(gtk::SelectionMode::Single)
-        // A click selects; opening takes a double-click or Enter.
+        .selection_mode(gtk::SelectionMode::Browse)
+        // A click or an arrow selects; Return gives the machine the keyboard.
         .activate_on_single_click(false)
         .build();
     list.update_property(&[gtk::accessible::Property::Label("Machines")]);
@@ -424,7 +461,7 @@ pub fn build(app: &Rc<App>, with_library: bool) -> Rc<Win> {
         .content(&split)
         .build();
     let menu = gio::Menu::new();
-    menu.append(Some(UiString::OpenInNewTab.text()), Some("row.open"));
+    menu.append(Some(UiString::OpenInNewWindow.text()), Some("row.open"));
     menu.append(Some(&show_in_label(Platform::Linux)), Some("row.show"));
     menu.append(Some(UiString::Diagnostics.text()), Some("row.diagnostics"));
     if let Some(c) = app.commands.iter().find(|c| c.id == "machine.remove") {
@@ -447,8 +484,11 @@ pub fn build(app: &Rc<App>, with_library: bool) -> Rc<Win> {
     .collect();
     let w = Rc::new(Win {
         win: win.clone(),
-        tv: tv.clone(),
-        bar,
+        id,
+        pages,
+        shown: RefCell::new(None),
+        own_title,
+        syncing_rows: Cell::new(false),
         toasts,
         split,
         title,
@@ -475,49 +515,56 @@ pub fn build(app: &Rc<App>, with_library: bool) -> Rc<Win> {
         has_library: with_library,
     });
     register_actions(app, &w);
-    wire_tabs(app, &w);
+    wire_own_page(app, &w, &own);
+    if with_library {
+        wire_digits(app, &w);
+    }
     wire_row_menu(app, &w);
     wire_drops(app, &w);
-    {
-        // A machine that cannot open shows its card as soon as its row is selected.
-        let (app, weak) = (app.clone(), Rc::downgrade(&w));
-        let outer = app.clone();
+    if with_library {
+        let (app1, weak) = (app.clone(), Rc::downgrade(&w));
         list.connect_row_selected(move |_, row| {
-            let Some(w) = weak.upgrade() else { return };
-            let entry = row.and_then(|row| {
-                let dir = w
-                    .rows
-                    .borrow()
-                    .iter()
-                    .find(|r| &r.row == row)
-                    .map(|r| r.dir.clone())?;
-                app.library.borrow().iter().find(|e| e.dir == dir).cloned()
-            });
-            let open = entry
-                .as_ref()
-                .is_some_and(|e| app.machines.borrow().iter().any(|m| m.dir == e.dir));
-            match entry {
-                Some(e) if !open && (e.needs_upgrade || e.error.is_some()) => {
-                    crate::card::show(&app, &w, &e, None)
-                }
-                _ => clear_card(&w),
+            // A click or an arrow selects and shows; a rebuild or sync of the rows does not.
+            let Some((w, row)) = weak.upgrade().zip(row) else {
+                return;
+            };
+            if w.syncing_rows.get() {
+                return;
             }
-        });
-        let (app, weak) = (outer, Rc::downgrade(&w));
-        list.connect_row_activated(move |_, row| {
-            let Some(w) = weak.upgrade() else { return };
-            let dir = w
+            let key = w
                 .rows
                 .borrow()
                 .iter()
                 .find(|r| &r.row == row)
-                .map(|r| r.dir.clone());
-            if let Some(entry) =
-                dir.and_then(|d| app.library.borrow().iter().find(|e| e.dir == d).cloned())
-            {
-                let _ = app::open(&app, &entry);
+                .map(|r| r.key());
+            if let Some(key) = key {
+                select_key(&app1, &w, &key);
             }
         });
+        // Return gives the machine the keyboard; a double-click does nothing more than a click.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let (app2, weak) = (app.clone(), Rc::downgrade(&w));
+        keys.connect_key_pressed(move |_, key, _, _| {
+            let enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
+            let selected = weak
+                .upgrade()
+                .and_then(|w| w.list.selected_row().zip(Some(w)));
+            let Some((row, w)) = selected.filter(|_| enter) else {
+                return glib::Propagation::Proceed;
+            };
+            let key = w
+                .rows
+                .borrow()
+                .iter()
+                .find(|r| r.row == row)
+                .map(|r| r.key());
+            if let Some(key) = key {
+                give_keyboard(&app2, &key);
+            }
+            glib::Propagation::Stop
+        });
+        list.add_controller(keys);
     }
     {
         let (app2, weak) = (app.clone(), Rc::downgrade(&w));
@@ -525,17 +572,17 @@ pub fn build(app: &Rc<App>, with_library: bool) -> Rc<Win> {
             let Some(w) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
-            // Closing the library window ends the app, and asks about machines
-            // still running; closing a pop-out closes its tabs the way a tab's
-            // close button does.
+            // Closing the library window quits, machine windows included, and asks about
+            // machines still running; closing a machine window returns its machine to the list.
             if w.has_library {
                 if app::running_machines(&app2).is_empty() {
-                    return glib::Propagation::Proceed;
+                    app2.app.quit();
+                } else {
+                    app::request_quit(&app2);
                 }
-                app::request_quit(&app2);
                 return glib::Propagation::Stop;
             }
-            close_popout(&app2, &w)
+            close_machine_window(&app2, &w)
         });
         let app = app.clone();
         win.connect_is_active_notify(move |_| refresh(&app));
@@ -723,9 +770,8 @@ fn wire_row_menu(app: &Rc<App>, w: &Rc<Win>) {
         let (app, weak) = (app.clone(), Rc::downgrade(w));
         open.connect_activate(move |_, _| {
             let dir = weak.upgrade().and_then(|w| w.row_dir.borrow().clone());
-            let entry = dir.and_then(|d| app.library.borrow().iter().find(|e| e.dir == d).cloned());
-            if let Some(entry) = entry {
-                let _ = app::open(&app, &entry);
+            if let Some(dir) = dir {
+                open_in_new_window(&app, &dir.to_string_lossy());
             }
         });
     }
@@ -746,7 +792,7 @@ fn wire_row_menu(app: &Rc<App>, w: &Rc<Win>) {
         diag.connect_activate(move |_, _| {
             let dir = weak.upgrade().and_then(|w| w.row_dir.borrow().clone());
             let entry = dir.and_then(|d| app.library.borrow().iter().find(|e| e.dir == d).cloned());
-            if let Some(m) = entry.and_then(|e| app::open(&app, &e)) {
+            if let Some(m) = entry.and_then(|e| app::ensure(&app, &e)) {
                 crate::diagnostics::present(&app, &m);
             }
         });
@@ -823,7 +869,7 @@ fn popup_row_menu(w: &Win, row: &gtk::ListBoxRow, x: i32, y: i32) {
     w.row_menu.popup();
 }
 
-/// Show the panel on the selected tab's machine when CPU load is on, and
+/// Show the panel on the selected machine when CPU load is on, and
 /// hide every other one; start polling for it.
 pub fn sync_cpu_panel(app: &Rc<App>, w: &Rc<Win>) {
     let on = w.cpu_on.get();
@@ -846,125 +892,121 @@ pub fn sync_cpu_panel(app: &Rc<App>, w: &Rc<Win>) {
     }
 }
 
-fn wire_tabs(app: &Rc<App>, w: &Rc<Win>) {
-    let tv = &w.tv;
-    {
-        // Dragging a tab out of the bar asks for a window to put it in.
-        let app = app.clone();
-        tv.connect_create_window(move |_| {
-            let nw = build(&app, false);
-            nw.win.present();
-            Some(nw.tv.clone())
-        });
-    }
-    {
-        let (app, weak) = (app.clone(), Rc::downgrade(w));
-        tv.connect_close_page(move |tv, page| {
-            let Some(w) = weak.upgrade() else {
-                return glib::Propagation::Proceed;
-            };
-            let child = page.child();
-            let m = app
-                .machines
-                .borrow()
-                .iter()
-                .find(|m| m.root.upcast_ref::<gtk::Widget>() == &child)
-                .cloned();
-            let Some(m) = m else {
-                return glib::Propagation::Proceed;
-            };
-            if crate::install::install_running(Some(m.machine.key())) {
-                let (tv, page, app) = (tv.clone(), page.clone(), app.clone());
-                glib::spawn_future_local(async move {
-                    let quit = crate::install::stop_install(&w.win, true).await;
-                    if quit {
-                        crate::install::stop_installs(&app, Some(m.machine.key()));
-                        forget(&app, &m);
-                    }
-                    tv.close_page_finish(&page, quit);
-                });
-                return glib::Propagation::Stop;
+/// Ctrl+Shift and a digit show that row. A GTK accelerator would need the layout's shifted
+/// symbol (`#` for 3 on a US keyboard), so the digit is read from the key itself.
+fn wire_digits(app: &Rc<App>, w: &Rc<Win>) {
+    use gtk::gdk::ModifierType as M;
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let (app, weak) = (app.clone(), Rc::downgrade(w));
+    keys.connect_key_pressed(move |ctrl, keyval, code, state| {
+        let held =
+            state & (M::CONTROL_MASK | M::SHIFT_MASK | M::ALT_MASK | M::SUPER_MASK | M::META_MASK);
+        let Some(w) = weak
+            .upgrade()
+            .filter(|_| held == M::CONTROL_MASK | M::SHIFT_MASK)
+        else {
+            return glib::Propagation::Proceed;
+        };
+        // A guest that has the mouse owns every key.
+        if app.machines.borrow().iter().any(|m| m.captured.get()) {
+            return glib::Propagation::Proceed;
+        }
+        let layout = ctrl
+            .current_event()
+            .and_then(|e| e.downcast::<gtk::gdk::KeyEvent>().ok())
+            .map_or(0, |e| e.layout() as i32);
+        let plain = gtk::gdk::Display::default()
+            .and_then(|d| d.translate_key(code, M::empty(), layout))
+            .map(|k| k.0);
+        let digit = [Some(keyval), plain]
+            .into_iter()
+            .flatten()
+            .filter_map(|k| k.to_unicode()?.to_digit(10))
+            .find(|d| *d >= 1);
+        match digit {
+            Some(n) => {
+                run(&app, &w, &format!("window.show-machine-{n}"));
+                glib::Propagation::Stop
             }
-            if !m.state.get().is_up() || alerts::skipped(&app) {
-                forget(&app, &m);
-                tv.close_page_finish(page, true);
-                return glib::Propagation::Stop;
-            }
-            let (tv, page, app) = (tv.clone(), page.clone(), app.clone());
-            glib::spawn_future_local(async move {
-                let kind = AlertKind::CloseTab {
-                    name: m.name.clone(),
-                };
-                match alerts::ask(&w.win, &kind).await {
-                    ButtonRole::Safe => {
-                        forget(&app, &m);
-                        tv.close_page_finish(&page, true);
-                    }
-                    ButtonRole::Destructive => {
-                        app::stop(&app, &m, StopKind::Clean);
-                        forget(&app, &m);
-                        tv.close_page_finish(&page, true);
-                    }
-                    ButtonRole::Cancel => tv.close_page_finish(&page, false),
-                }
-            });
-            glib::Propagation::Stop
-        });
-    }
-    {
-        let (app, weak) = (app.clone(), Rc::downgrade(w));
-        let app_attached = app.clone();
-        tv.connect_page_detached(move |tv, _, _| {
-            if let Some(w) = weak.upgrade() {
-                if tv.n_pages() == 0 {
-                    if w.has_library {
-                        w.list.unselect_all();
-                        w.stack.set_visible_child_name("empty");
-                    } else {
-                        w.win.close();
-                    }
-                }
-            }
-            refresh(&app);
-        });
-        let (app, weak) = (app_attached, Rc::downgrade(w));
-        tv.connect_page_attached(move |_, page, _| {
-            if let Some(w) = weak.upgrade() {
-                w.stack.set_visible_child_name("tabs");
-                // Landing in a new window re-realizes the picture; the next
-                // frame goes to the new surface.
-                let child = page.child();
-                if let Some(m) = app
-                    .machines
-                    .borrow()
-                    .iter()
-                    .find(|m| m.root.upcast_ref::<gtk::Widget>() == &child)
-                {
-                    *m.page.borrow_mut() = Some(page.clone());
-                }
-            }
-            refresh(&app);
-        });
-    }
-    {
-        let (app, weak) = (app.clone(), Rc::downgrade(w));
-        tv.connect_selected_page_notify(move |_| {
-            if let Some(w) = weak.upgrade() {
-                clear_card(&w);
-                sync_selection(&app, &w);
-                if let Some(m) = current(&app, &w) {
-                    if matches!(m.state.get(), State::Running | State::NoPicture) {
-                        m.take_keyboard();
-                    }
-                }
-                sync_cpu_panel(&app, &w);
-            }
-            refresh(&app);
-        });
+            None => glib::Propagation::Proceed,
+        }
+    });
+    w.win.add_controller(keys);
+}
+
+/// The buttons under the "in its own window" page.
+fn wire_own_page(app: &Rc<App>, w: &Rc<Win>, page: &gtk::Box) {
+    let row = gtk::Box::builder()
+        .spacing(8)
+        .halign(gtk::Align::Center)
+        .build();
+    let words = in_own_window("");
+    let show = gtk::Button::builder()
+        .label(words.show)
+        .css_classes(["suggested-action", "pill"])
+        .build();
+    show.set_widget_name("own-window.show");
+    let back = gtk::Button::builder()
+        .label(words.bring_back)
+        .css_classes(["pill"])
+        .build();
+    back.set_widget_name("own-window.back");
+    row.append(&show);
+    row.append(&back);
+    page.append(&row);
+    let (a, weak) = (app.clone(), Rc::downgrade(w));
+    show.connect_clicked(move |_| {
+        if let Some(id) = weak.upgrade().and_then(|w| selected_window(&a, &w)) {
+            raise(&a, id);
+        }
+    });
+    let (a, weak) = (app.clone(), Rc::downgrade(w));
+    back.connect_clicked(move |_| {
+        if let Some(id) = weak.upgrade().and_then(|w| selected_window(&a, &w)) {
+            bring_back(&a, id);
+        }
+    });
+}
+
+/// The machine window that holds the library window's selected machine.
+fn selected_window(app: &App, w: &Win) -> Option<WindowId> {
+    app.workspace
+        .selection(w.id)
+        .and_then(|k| app.workspace.window_of(&k))
+}
+
+fn window_for(app: &App, id: WindowId) -> Option<Rc<Win>> {
+    app.windows.borrow().iter().find(|w| w.id == id).cloned()
+}
+
+fn raise(app: &App, id: WindowId) {
+    if let Some(w) = window_for(app, id) {
+        w.win.present();
     }
 }
 
-/// Drop a machine's tab state; the machine itself keeps running.
+/// The machines whose pages are in `w`.
+fn machines_in(app: &App, w: &Win) -> Vec<Rc<MachineUi>> {
+    let stack = w.pages.upcast_ref::<gtk::Widget>();
+    app.machines
+        .borrow()
+        .iter()
+        .filter(|m| m.root.parent().as_ref() == Some(stack))
+        .cloned()
+        .collect()
+}
+
+/// Move a machine's page into `to`, taking it out of the window that holds it.
+fn move_page(m: &MachineUi, to: &Win) {
+    if let Some(from) = m.root.parent().and_downcast::<gtk::Stack>() {
+        from.remove(&m.root);
+    }
+    to.pages.add_named(&m.root, Some(m.machine.key()));
+    to.pages.set_visible_child(&m.root);
+}
+
+/// A machine the app may keep running without a window: let go of its pointer and keys.
 fn forget(app: &Rc<App>, m: &Rc<MachineUi>) {
     if m.state.get().is_up() {
         let tex = m
@@ -990,52 +1032,61 @@ fn drop_window(app: &App, w: &Rc<Win>) {
     app.windows.borrow_mut().retain(|x| !Rc::ptr_eq(x, w));
 }
 
-/// The machines whose tabs are in `w`.
-fn machines_in(app: &App, w: &Win) -> Vec<Rc<MachineUi>> {
-    let pages = w.tv.pages();
-    (0..pages.n_items())
-        .filter_map(|i| pages.item(i).and_downcast::<adw::TabPage>())
-        .filter_map(|p| {
-            app.machines
-                .borrow()
-                .iter()
-                .find(|m| m.root.upcast_ref::<gtk::Widget>() == &p.child())
-                .cloned()
-        })
-        .collect()
+/// Take a machine window's machine back to the library window's list. The
+/// machine keeps running; the window is left empty for the caller to close.
+fn return_to_library(app: &Rc<App>, w: &Rc<Win>) {
+    app.workspace.close_window(w.id);
+    if let Some(lib) = library(app) {
+        for m in machines_in(app, w) {
+            input::release_all(app, &m);
+            move_page(&m, &lib);
+        }
+        show_selection(app, &lib);
+    }
+    drop_window(app, w);
+    refresh(app);
 }
 
-/// A pop-out window is closing with tabs in it: ask about running machines
-/// as a tab's close button does, then forget them so none is left without a
-/// window to show it.
-fn close_popout(app: &Rc<App>, w: &Rc<Win>) -> glib::Propagation {
-    let ms = machines_in(app, w);
-    let running: Vec<_> = ms
-        .iter()
-        .filter(|m| m.state.get().is_up())
-        .cloned()
-        .collect();
-    if running.is_empty() || alerts::skipped(app) {
-        ms.iter().for_each(|m| forget(app, m));
-        drop_window(app, w);
+/// Bring a machine window's machine back into the library window and close the window.
+fn bring_back(app: &Rc<App>, id: WindowId) {
+    if let Some(w) = window_for(app, id) {
+        return_to_library(app, &w);
+        w.win.destroy();
+    }
+}
+
+/// A machine window is closing. A machine that is up asks first; none is stopped by the close.
+fn close_machine_window(app: &Rc<App>, w: &Rc<Win>) -> glib::Propagation {
+    let Some(m) = current(app, w) else {
+        return_to_library(app, w);
+        return glib::Propagation::Proceed;
+    };
+    if crate::install::install_running(Some(m.machine.key())) {
+        let (app, w) = (app.clone(), w.clone());
+        glib::spawn_future_local(async move {
+            if crate::install::stop_install(&w.win, true).await {
+                crate::install::stop_installs(&app, Some(m.machine.key()));
+                return_to_library(&app, &w);
+                w.win.destroy();
+            }
+        });
+        return glib::Propagation::Stop;
+    }
+    if !m.state.get().is_up() || alerts::skipped(app) {
+        return_to_library(app, w);
         return glib::Propagation::Proceed;
     }
-    let kind = AlertKind::CloseWindow {
-        name: running[0].name.clone(),
-    };
     let (app, w) = (app.clone(), w.clone());
     glib::spawn_future_local(async move {
-        let choice = alerts::ask(&w.win, &kind).await;
-        if choice == ButtonRole::Cancel {
-            return;
+        let kind = AlertKind::CloseWindow {
+            name: m.name.clone(),
+        };
+        match alerts::ask(&w.win, &kind).await {
+            ButtonRole::Safe => {}
+            ButtonRole::Destructive => app::stop(&app, &m, StopKind::Clean),
+            ButtonRole::Cancel => return,
         }
-        for m in &ms {
-            if choice == ButtonRole::Destructive && m.state.get().is_up() {
-                app::stop(&app, m, StopKind::Clean);
-            }
-            forget(&app, m);
-        }
-        drop_window(&app, &w);
+        return_to_library(&app, &w);
         w.win.destroy();
     });
     glib::Propagation::Stop
@@ -1069,40 +1120,233 @@ fn machine_mark(art: Option<&'static str>, pt: i32, icon: i32) -> gtk::Widget {
     g.upcast()
 }
 
-/// Fill the content with `entry`'s card (needs upgrade, can't open), over any tabs.
+/// Fill the content with `entry`'s card (needs upgrade, can't open), over any machine.
 pub fn show_card(app: &Rc<App>, entry: &Entry, error: Option<CoreError>) {
-    if let Some(w) = active(app) {
+    if let Some(w) = library(app) {
         crate::card::show(app, &w, entry, error);
     }
 }
 
-/// The highlighted row follows the open tab, and clears when none is open.
-fn sync_selection(app: &Rc<App>, w: &Win) {
-    if !w.has_library || w.card_for.borrow().is_some() {
-        return;
-    }
-    match current(app, w) {
-        Some(m) => {
-            let row = w
-                .rows
-                .borrow()
-                .iter()
-                .find(|r| r.dir == m.dir)
-                .map(|r| r.row.clone());
-            if let Some(row) = row.filter(|r| w.list.selected_row().as_ref() != Some(r)) {
-                w.list.select_row(Some(&row));
-            }
-        }
-        None if w.tv.n_pages() == 0 => w.list.unselect_all(),
-        None => {}
+/// Back from a card to the machine, or to the empty page.
+pub fn clear_card(app: &Rc<App>, w: &Win) {
+    if w.card_for.take().is_some() {
+        show_view(app, w);
     }
 }
 
-/// Back from a card to the tabs, or to the empty page.
-pub fn clear_card(w: &Win) {
-    if w.card_for.take().is_some() {
-        w.stack
-            .set_visible_child_name(if w.tv.n_pages() == 0 { "empty" } else { "tabs" });
+/// Show the core's selection in the library window: the machine, the page for one in
+/// its own window, a card or the empty page. Leaving a machine releases its keys.
+fn show_view(app: &Rc<App>, w: &Win) {
+    if !w.has_library {
+        return;
+    }
+    let key = app.workspace.selection(w.id);
+    let shown = key.clone().filter(|_| w.card_for.borrow().is_none());
+    let machine = shown.as_deref().and_then(|k| {
+        let m = app::by_key(app, k)?;
+        (app.workspace.window_of(k).is_none()).then_some(m)
+    });
+    let previous = w
+        .shown
+        .replace(machine.as_ref().map(|m| m.machine.key().to_string()));
+    if let Some(old) = previous
+        .filter(|p| Some(p) != w.shown.borrow().as_ref())
+        .and_then(|p| app::by_key(app, &p))
+    {
+        input::release_all(app, &old);
+    }
+    let own = shown.as_deref().and_then(|k| {
+        app.workspace.window_of(k)?;
+        app.library
+            .borrow()
+            .iter()
+            .find(|e| e.dir.to_string_lossy() == k)
+            .map(|e| e.name.clone())
+    });
+    let page = match (&machine, &own, w.card_for.borrow().is_some(), &key) {
+        (Some(m), _, _, _) => {
+            w.pages.set_visible_child(&m.root);
+            "pages"
+        }
+        (_, Some(name), _, _) => {
+            w.own_title.set_label(&in_own_window(name).title);
+            "own"
+        }
+        (_, _, true, _) => "card",
+        _ if app.library.borrow().is_empty() => "library-empty",
+        _ => "empty",
+    };
+    w.stack.set_visible_child_name(page);
+    sync_selection(app, w);
+}
+
+/// The highlighted row follows the core's selection.
+fn sync_selection(app: &App, w: &Win) {
+    if !w.has_library {
+        return;
+    }
+    let want = app.workspace.selection(w.id);
+    let row = want.and_then(|k| {
+        w.rows
+            .borrow()
+            .iter()
+            .find(|r| r.key() == k)
+            .map(|r| r.row.clone())
+    });
+    if w.list.selected_row() != row {
+        w.syncing_rows.set(true);
+        match &row {
+            Some(r) => w.list.select_row(Some(r)),
+            None => w.list.unselect_all(),
+        }
+        w.syncing_rows.set(false);
+    }
+}
+
+/// Show whatever the core's selection names: open the machine, or its card
+/// when it cannot open, and fill the main area.
+pub fn show_selection(app: &Rc<App>, w: &Rc<Win>) {
+    if !w.has_library {
+        return;
+    }
+    let entry = app.workspace.selection(w.id).and_then(|k| {
+        let e = app
+            .library
+            .borrow()
+            .iter()
+            .find(|e| e.dir.to_string_lossy() == k)
+            .cloned();
+        e.filter(|_| app.workspace.window_of(&k).is_none())
+    });
+    match entry {
+        Some(e) if w.card_for.borrow().as_ref() == Some(&e.dir) => {}
+        Some(e) => {
+            w.card_for.take();
+            let open = app::by_key(app, &e.dir.to_string_lossy()).is_some();
+            if !open && (e.needs_upgrade || e.error.is_some()) {
+                crate::card::show(app, w, &e, None);
+            } else if !open {
+                app::ensure(app, &e);
+            }
+        }
+        None => {
+            w.card_for.take();
+        }
+    }
+    show_view(app, w);
+    refresh(app);
+}
+
+/// A click, an arrow or a shortcut on a machine: select it and show it.
+pub fn select_key(app: &Rc<App>, w: &Rc<Win>, key: &str) {
+    if app.workspace.select(w.id, key).is_some() {
+        show_selection(app, w);
+    }
+}
+
+/// Return on a row, or a click in the picture: the machine gets the keyboard,
+/// or its window comes forward when it is in another window.
+fn give_keyboard(app: &Rc<App>, key: &str) {
+    if let Some(id) = app.workspace.window_of(key) {
+        return raise(app, id);
+    }
+    if let Some(m) = app::by_key(app, key) {
+        if matches!(m.state.get(), State::Running | State::NoPicture) {
+            m.take_keyboard();
+        }
+    }
+}
+
+/// Put a newly opened machine's page in the library window, hidden until it is selected.
+pub fn add_page(app: &Rc<App>, m: &Rc<MachineUi>) {
+    if let Some(w) = library(app) {
+        w.pages.add_named(&m.root, Some(m.machine.key()));
+    }
+    rebuild_hero(m);
+}
+
+/// A machine nobody is looking at ended by itself: say so once, with a way to it.
+pub fn tell_if_stopped(app: &Rc<App>, m: &Rc<MachineUi>) {
+    if m.state.get() != State::Crashed {
+        m.crash_told.set(false);
+        return;
+    }
+    let key = m.machine.key().to_string();
+    let viewed = app.workspace.window_of(&key).is_some()
+        || app.workspace.selection(WindowId::LIBRARY).as_deref() == Some(key.as_str());
+    if viewed || m.crash_told.replace(true) {
+        return;
+    }
+    let (app2, weak) = (app.clone(), Rc::downgrade(m));
+    toast_for(
+        app,
+        &ToastKind::StoppedUnexpectedly {
+            name: m.name.clone(),
+        },
+        move || {
+            if let Some(m) = weak.upgrade() {
+                select(&app2, &m);
+            }
+        },
+    );
+}
+
+/// Show a machine wherever it is: select it in the library window, or raise its window.
+pub fn select(app: &Rc<App>, m: &Rc<MachineUi>) {
+    let key = m.machine.key().to_string();
+    if let Some(id) = app.workspace.window_of(&key) {
+        return raise(app, id);
+    }
+    if let Some(lib) = library(app) {
+        select_key(app, &lib, &key);
+        lib.win.present();
+    }
+}
+
+/// Give a machine a window of its own, or raise the one it has.
+pub fn open_in_new_window(app: &Rc<App>, key: &str) {
+    let entry = app
+        .library
+        .borrow()
+        .iter()
+        .find(|e| e.dir.to_string_lossy() == key)
+        .cloned();
+    let Some(m) = entry.and_then(|e| app::ensure(app, &e)) else {
+        return;
+    };
+    let Some(opened) = app.workspace.open_in_new_window(key) else {
+        return;
+    };
+    if !opened.created {
+        return raise(app, opened.id);
+    }
+    let nw = build(app, opened.id);
+    input::release_all(app, &m);
+    move_page(&m, &nw);
+    nw.win.present();
+    if let Some(lib) = library(app) {
+        show_selection(app, &lib);
+    }
+    refresh(app);
+}
+
+/// Open a machine window at launch, for a machine left running.
+pub fn restore_window(app: &Rc<App>, id: WindowId, key: &str) {
+    let entry = app
+        .library
+        .borrow()
+        .iter()
+        .find(|e| e.dir.to_string_lossy() == key)
+        .cloned();
+    match entry.and_then(|e| app::ensure(app, &e)) {
+        Some(m) => {
+            let nw = build(app, id);
+            move_page(&m, &nw);
+            nw.win.present();
+        }
+        None => {
+            app.workspace.close_window(id);
+        }
     }
 }
 
@@ -1121,37 +1365,6 @@ fn sync_side(w: &Win, m: Option<&Rc<MachineUi>>) {
             .set_sidebar_width_fraction(if want == "guide" { 0.3 } else { 0.22 });
         if want == "guide" {
             w.split.set_show_sidebar(true);
-        }
-    }
-}
-
-pub fn add_tab(app: &Rc<App>, m: &Rc<MachineUi>) {
-    let Some(w) = active(app) else { return };
-    let page = w.tv.append(&m.root);
-    page.set_title(&m.name);
-    page.set_tooltip(&m.dir.display().to_string());
-    if let Some(id) = m.entry.borrow().art {
-        crate::art::tab_icon(&page, id);
-    }
-    *m.page.borrow_mut() = Some(page.clone());
-    w.stack.set_visible_child_name("tabs");
-    w.tv.set_selected_page(&page);
-    rebuild_hero(m);
-}
-
-pub fn select(app: &Rc<App>, m: &Rc<MachineUi>) {
-    let page = m.page.borrow().clone();
-    if let Some(page) = page.as_ref() {
-        for w in app.windows.borrow().iter() {
-            if w.tv.page_position(page) >= 0 && w.tv.pages().n_items() > 0 {
-                let child = page.child();
-                if child.ancestor(adw::TabView::static_type()).as_ref()
-                    == Some(w.tv.upcast_ref::<gtk::Widget>())
-                {
-                    w.tv.set_selected_page(page);
-                    w.win.present();
-                }
-            }
         }
     }
 }
@@ -1265,25 +1478,35 @@ pub fn run(app: &Rc<App>, w: &Rc<Win>, id: &str) {
             w.cpu_on.set(!w.cpu_on.get());
             sync_cpu_panel(app, w);
         }
-        ("view.show-library", _) => w.split.set_show_sidebar(!w.split.shows_sidebar()),
+        ("window.library", _) if w.has_library => {
+            w.split.set_show_sidebar(!w.split.shows_sidebar());
+            if w.split.shows_sidebar() {
+                w.list.selected_row().inspect(|r| {
+                    r.grab_focus();
+                });
+            }
+        }
+        ("window.next-machine", _) if w.has_library => {
+            switch(app, w, |ws| ws.step(w.id, 1).is_some())
+        }
+        ("window.previous-machine", _) if w.has_library => {
+            switch(app, w, |ws| ws.step(w.id, -1).is_some())
+        }
+        (id, _) if w.has_library && id.starts_with("window.show-machine-") => {
+            let n = id
+                .rsplit('-')
+                .next()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+            switch(app, w, |ws| ws.select_index(w.id, n).is_some());
+        }
+        ("window.open-in-new-window", Some(m)) if w.has_library => {
+            open_in_new_window(app, m.machine.key())
+        }
         ("view.full-screen", _) => w.win.set_fullscreened(!w.win.is_fullscreen()),
         (id, Some(m)) if ViewScale::from_command(id).is_some() => {
             if let Some(v) = ViewScale::from_command(id) {
                 m.resize_window(v);
-            }
-        }
-        ("window.close-tab", Some(_)) => {
-            if let Some(p) = w.tv.selected_page() {
-                w.tv.close_page(&p);
-            }
-        }
-        ("window.move-to-new-window", Some(m)) => {
-            // Not in the `if let`: the move re-enters and sets `m.page`.
-            let page = m.page.borrow().clone();
-            if let Some(page) = page {
-                let nw = build(app, false);
-                w.tv.transfer_page(&page, &nw.tv, 0);
-                nw.win.present();
             }
         }
         ("machine.new", _) => settings::new_machine(app, &w.win),
@@ -1292,6 +1515,30 @@ pub fn run(app: &Rc<App>, w: &Rc<Win>, id: &str) {
         ("app.quit", _) => app::request_quit(app),
         _ => {}
     }
+}
+
+/// Change the library window's selection by a shortcut, keeping the keyboard where it was:
+/// in the guest it goes to the new machine's guest, in the sidebar it stays there.
+fn switch(
+    app: &Rc<App>,
+    w: &Rc<Win>,
+    change: impl FnOnce(&origami_core::facade::Workspace) -> bool,
+) {
+    let in_guest = current(app, w)
+        .zip(GtkWindowExt::focus(&w.win))
+        .is_some_and(|(m, f)| f.is_ancestor(&m.root));
+    if !change(&app.workspace) {
+        return;
+    }
+    show_selection(app, w);
+    let Some(m) = current(app, w) else { return };
+    if in_guest {
+        m.take_keyboard();
+    }
+    w.win.upcast_ref::<gtk::Widget>().announce(
+        &showing(&m.name, m.shown()),
+        gtk::AccessibleAnnouncementPriority::Medium,
+    );
 }
 
 /// A short message over the window the user is working in.
@@ -1328,16 +1575,19 @@ fn toast_in(w: &Win, kind: &ToastKind, action: impl Fn() + 'static) {
     w.toasts.add_toast(toast);
 }
 
-/// Close `m`'s tab without asking, for a stopped machine that is going away.
-fn close_tab(app: &Rc<App>, m: &Rc<MachineUi>) {
-    let Some(page) = m.page.borrow().clone() else {
-        return;
-    };
-    for w in app.windows.borrow().iter() {
-        if w.tv.page_position(&page) >= 0 {
-            w.tv.close_page(&page);
+/// Drop a machine that is going away: its window, its page and its place in the workspace.
+fn drop_machine(app: &Rc<App>, m: &Rc<MachineUi>) {
+    let key = m.machine.key().to_string();
+    for id in app.workspace.machine_removed(&key) {
+        if let Some(w) = window_for(app, id) {
+            drop_window(app, &w);
+            w.win.destroy();
         }
     }
+    if let Some(from) = m.root.parent().and_downcast::<gtk::Stack>() {
+        from.remove(&m.root);
+    }
+    forget(app, m);
 }
 
 /// Move a stopped machine to the Trash after asking, then say so in a toast. The alert
@@ -1359,7 +1609,7 @@ fn remove_machine(app: &Rc<App>, w: &Rc<Win>, entry: Entry) {
         let (app, win) = (app2.clone(), w2.win.clone());
         confirm(&app2, &w2, kind, move || {
             if let Some(m) = app::by_key(&app, &key) {
-                close_tab(&app, &m);
+                drop_machine(&app, &m);
             }
             let (app, win, key) = (app.clone(), win.clone(), key.clone());
             glib::spawn_future_local(async move {
@@ -1471,7 +1721,7 @@ pub fn enabled(app: &App, w: &Win, id: &str) -> bool {
         return false;
     }
     // The core's commands say when they apply, with the library's selection
-    // standing in for a tab that is not open yet, and a start in progress
+    // standing in for a machine that is not open yet, and a start in progress
     // still allowed to be forced down.
     if let Some(when) = app
         .commands
@@ -1485,6 +1735,8 @@ pub fn enabled(app: &App, w: &Win, id: &str) -> bool {
             "machine.remove" if m.is_none() => selected,
             "machine.start" => when.holds(core_state) || st == Some(State::LeftRunning),
             "machine.settings" => selected,
+            "window.open-in-new-window" => w.has_library && m.is_some(),
+            "window.library" | "window.next-machine" | "window.previous-machine" => w.has_library,
             "machine.install-irix" => {
                 let runs = match &m {
                     Some(m) => m.entry.borrow().runs_irix,
@@ -1510,7 +1762,8 @@ pub fn enabled(app: &App, w: &Win, id: &str) -> bool {
         "machine.capture-mouse" => running,
         "machine.pointer-follow" | "machine.pointer-capture" => m.is_some(),
         id if ViewScale::from_command(id).is_some() => m.is_some_and(|m| m.screen_alone()),
-        "window.close-tab" | "window.move-to-new-window" | "view.cpu-load" => m.is_some(),
+        "view.cpu-load" => m.is_some(),
+        id if id.starts_with("window.show-machine-") => w.has_library,
         _ => true,
     }
 }
@@ -1527,15 +1780,6 @@ pub fn sync_accels(app: &Rc<App>) {
         };
         app.app
             .set_accels_for_action(&commands::action(&c.id), &accels);
-    }
-}
-
-/// The stopped machine's pane runs its fade up under the bar, so the bar goes flat there.
-fn flat_bar(bar: &adw::TabBar, flat: bool) {
-    if flat {
-        bar.add_css_class("flat");
-    } else {
-        bar.remove_css_class("flat");
     }
 }
 
@@ -1571,7 +1815,7 @@ fn sync_console(app: &Rc<App>, w: &Rc<Win>, m: Option<&Rc<MachineUi>>) {
             .append(Some(&words.1), Some("win.view.console-panel"));
         *w.console_words.borrow_mut() = words;
     }
-    // The toast waits for the tab to be on show.
+    // The toast waits for the machine to be on show.
     if let Some(m) = m.filter(|m| m.tab.borrow().screen_ready && m.root.is_mapped()) {
         m.machine.screen_ready_shown();
         m.tab.borrow_mut().screen_ready = false;
@@ -1587,6 +1831,7 @@ fn sync_console(app: &Rc<App>, w: &Rc<Win>, m: Option<&Rc<MachineUi>>) {
 
 /// Bring every visible thing in line with the machines' states.
 pub fn refresh(app: &Rc<App>) {
+    app::sync_workspace(app);
     let machines: Vec<_> = app.machines.borrow().clone();
     for m in machines {
         if m.hero_state.get() != Some(m.shown()) {
@@ -1600,11 +1845,6 @@ pub fn refresh(app: &Rc<App>) {
     for w in app.windows.borrow().iter() {
         let m = current(app, w);
         let carded = w.card_for.borrow().clone();
-        flat_bar(
-            &w.bar,
-            m.as_ref()
-                .is_some_and(|m| m.root.visible_child_name().as_deref() == Some("hero")),
-        );
         sync_console(app, w, m.as_ref());
         match (&m, &carded) {
             (Some(m), None) => {
@@ -1695,12 +1935,18 @@ pub fn refresh(app: &Rc<App>) {
             }
             _ => None,
         };
-        w.content.set_reveal_bottom_bars(bar.is_some());
-        if let Some(b) = &bar {
-            w.size_label.set_label(b.picture.as_deref().unwrap_or(""));
-            w.pointer_label
-                .set_label(b.pointer.as_deref().unwrap_or(""));
-        }
+        w.content
+            .set_reveal_bottom_bars(bar.is_some() || w.has_library);
+        w.size_label.set_label(
+            bar.as_ref()
+                .and_then(|b| b.picture.as_deref())
+                .unwrap_or(""),
+        );
+        w.pointer_label.set_label(
+            bar.as_ref()
+                .and_then(|b| b.pointer.as_deref())
+                .unwrap_or(""),
+        );
         for c in &app.commands {
             if let Some(a) = w
                 .win
@@ -1730,12 +1976,17 @@ pub fn refresh(app: &Rc<App>) {
             r.word.set_label(&line.text);
             style::set_dot(&r.dot, line.tone);
             r.dot.set_visible(line.tone != Tone::None);
-            let description = origami_core::facade::row_description_for(
+            let mut description = origami_core::facade::row_description_for(
                 state,
                 &entry.name,
                 entry.model(),
                 entry.system_disk.as_deref(),
             );
+            let windowed = app.workspace.window_of(&r.key()).is_some();
+            r.mark.set_visible(windowed);
+            if windowed {
+                description = row_in_own_window(&description);
+            }
             r.row.set_tooltip_text(Some(&description));
             r.row
                 .update_property(&[gtk::accessible::Property::Label(&description)]);
@@ -1753,7 +2004,16 @@ fn command_tip<'a>(app: &'a App, id: &str) -> &'a str {
 // ---- library ----------------------------------------------------------------
 
 pub fn rebuild_library(app: &Rc<App>) {
-    for w in app.windows.borrow().iter().filter(|w| w.has_library) {
+    // The workspace first: a machine that went takes its window and its selection with it.
+    let closed = app.workspace.library_changed(workspace_rows(app));
+    for id in closed {
+        if let Some(w) = window_for(app, id) {
+            return_to_library(app, &w);
+            w.win.destroy();
+        }
+    }
+    if let Some(w) = library(app) {
+        w.syncing_rows.set(true);
         // Only the rows: the row menu's popover is a child of the list too.
         for r in w.rows.borrow().iter() {
             w.list.remove(&r.row);
@@ -1766,18 +2026,13 @@ pub fn rebuild_library(app: &Rc<App>) {
         if entries.is_empty() {
             let page = status("computer-symbolic", EmptyKind::NoMachines);
             w.stack.add_named(&page, Some("library-empty"));
-            if w.tv.n_pages() == 0 {
-                w.stack.set_visible_child_name("library-empty");
-            }
-        } else if w.stack.visible_child_name().as_deref() == Some("library-empty") {
-            w.stack
-                .set_visible_child_name(if w.tv.n_pages() == 0 { "empty" } else { "tabs" });
         }
         for e in entries {
             let g = machine_mark(e.art, 34, 18);
             let title = gtk::Label::builder()
                 .label(&e.name)
                 .xalign(0.0)
+                .hexpand(true)
                 .ellipsize(gtk::pango::EllipsizeMode::Middle)
                 .build();
             let dot = style::dot(Tone::None);
@@ -1792,6 +2047,14 @@ pub fn rebuild_library(app: &Rc<App>) {
             let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
             text.append(&title);
             text.append(&states);
+            text.set_hexpand(true);
+            let mark = gtk::Image::builder()
+                .icon_name("window-new-symbolic")
+                .valign(gtk::Align::Center)
+                .visible(false)
+                .build();
+            mark.set_widget_name("row.window-mark");
+            mark.add_css_class("dim-label");
             let row_box = gtk::Box::builder()
                 .spacing(8)
                 .margin_top(6)
@@ -1801,6 +2064,7 @@ pub fn rebuild_library(app: &Rc<App>) {
                 .build();
             row_box.append(&g);
             row_box.append(&text);
+            row_box.append(&mark);
             let row = gtk::ListBoxRow::builder().child(&row_box).build();
             w.list.append(&row);
             w.rows.borrow_mut().push(Row {
@@ -1809,13 +2073,29 @@ pub fn rebuild_library(app: &Rc<App>) {
                 name: title,
                 dot,
                 word,
+                mark,
             });
         }
-    }
-    for w in app.windows.borrow().iter() {
-        sync_selection(app, w);
+        w.syncing_rows.set(false);
+        show_selection(app, &w);
     }
     refresh(app);
+}
+
+/// The library as the workspace sees it: the core's order, and which machines are up.
+pub fn workspace_rows(app: &App) -> Vec<WorkspaceRow> {
+    let machines = app.machines.borrow();
+    app.library
+        .borrow()
+        .iter()
+        .map(|e| WorkspaceRow {
+            key: e.dir.to_string_lossy().into_owned(),
+            running: match machines.iter().find(|m| m.dir == e.dir) {
+                Some(m) => m.state.get().is_up(),
+                None => e.shown() == ShownState::LeftRunning,
+            },
+        })
+        .collect()
 }
 
 /// The action name a card button runs.

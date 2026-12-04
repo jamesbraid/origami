@@ -46,13 +46,13 @@ Xvfb, wtype under cage, a virtual pointer under sway):
   scale step, filter and pointer mapping under `GDK_SCALE=2` (`XVFB_SCREEN`,
   `HIDPI_WINDOW`) or a scaled sway output (`SWAY_OUTPUT`).
 - `frames`: boot to the PROM and print what presenting cost.
-- `sidebar`: real clicks on the library (select, open, row menu), the tab bar and
-  the summary cards.
+- `sidebar`: real clicks and keys on the library (select, arrows, Ctrl+Shift+digit, row menu),
+  Open in new window and its page, and the summary cards.
 - `diagnostics`: the Diagnostics window from the row menu, Copy report and the
   clipboard; `first-light` and `pointer` also check a running machine's report.
 - `console`: the Console window under real input, with the PROM's serial output
   on screen: mouse selection, copy, paste, scrollback and one window per machine;
-  then the tab showing the same terminal across tab switches, the toggle and the panel.
+  then the machine showing the same terminal across switches to another machine, the toggle and the panel.
 - `settings`: edits through the core on a stopped machine, refused while it runs.
 - `forms`, `remove`, `shortcuts`, `empty`, `drops`: New machine and Settings as the redesign lays
   them out, removing a machine to a test trash, the Keyboard shortcuts window, the empty states and

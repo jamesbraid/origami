@@ -58,7 +58,7 @@ pub fn entries(core: &origami_core::facade::Core) -> Vec<Entry> {
         eprintln!("origami-gtk: cannot read the library: {e}");
         Vec::new()
     });
-    let mut out: Vec<Entry> = listed
+    let out: Vec<Entry> = listed
         .into_iter()
         .map(|m| {
             let mut e = read(Path::new(&m.key));
@@ -72,7 +72,6 @@ pub fn entries(core: &origami_core::facade::Core) -> Vec<Entry> {
             e
         })
         .collect();
-    out.sort_by_key(|e| e.name.to_lowercase());
     out
 }
 

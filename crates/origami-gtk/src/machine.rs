@@ -142,7 +142,8 @@ pub struct MachineUi {
     /// Over the picture: the No picture card, or Resume over a dimmed picture.
     pub veil: gtk::Box,
     pub cpu: crate::cpu_panel::Panel,
-    pub page: RefCell<Option<adw::TabPage>>,
+    /// The unexpected stop the app has already said so about.
+    pub crash_told: Cell<bool>,
     /// The state the hero card was last built for.
     pub hero_state: Cell<Option<ShownState>>,
 
@@ -369,7 +370,7 @@ impl MachineUi {
             status,
             veil,
             cpu,
-            page: RefCell::new(None),
+            crash_told: Cell::new(false),
             hero_state: Cell::new(None),
             scanout: RefCell::new(None),
             last: RefCell::new(None),
@@ -644,8 +645,8 @@ impl MachineUi {
         }
     }
 
-    /// A change of surface is announced to screen readers; one the core made
-    /// to the screen takes the keyboard (a person's own choice does it in `choose`).
+    /// A change of surface is announced to screen readers. One the core made to the
+    /// screen takes the keyboard only from this machine's console, never from the sidebar.
     fn follow_surface(&self, now: Surface) {
         self.root.announce(
             match now {
@@ -654,7 +655,7 @@ impl MachineUi {
             },
             gtk::AccessibleAnnouncementPriority::Medium,
         );
-        if now == Surface::Screen {
+        if now == Surface::Screen && self.console_tab.has_focus() {
             self.screen.grab_focus();
         }
     }
@@ -878,17 +879,6 @@ impl MachineUi {
                 self.starting_line.set_label(&line);
             }
             _ => {}
-        }
-        let label = self.label();
-        if let Some(p) = self.page.borrow().as_ref() {
-            p.set_title(&self.name);
-            p.set_indicator_icon(Some(&crate::art::dot(crate::style::tone_rgb(label.tone))));
-            // The dot is a colour; the tooltip and the accessible name say the word.
-            p.set_tooltip(&format!(
-                "{}\n{}",
-                label.word,
-                glib::markup_escape_text(&self.dir.display().to_string())
-            ));
         }
         if matches!(state, State::Stopped | State::Crashed) {
             self.media.borrow_mut().clear();

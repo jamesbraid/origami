@@ -13,7 +13,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use origami_core::facade::{
     AlertKind, ButtonRole, Config as CoreConfig, Core, CoreError, ErrorKind, Event, EventKind,
-    Observer, StopKind,
+    Observer, StopKind, Workspace,
 };
 use origami_engine::Control;
 use origami_qemu::RunnerEngine;
@@ -53,6 +53,10 @@ pub struct App {
     pub commands: Vec<commands::Command>,
     pub machines: RefCell<Vec<Rc<MachineUi>>>,
     pub windows: RefCell<Vec<Rc<Win>>>,
+    /// Which machine each window shows; the core owns the rules.
+    pub workspace: Workspace,
+    /// The saved workspace has been applied, so changes may be saved.
+    pub restored: std::cell::Cell<bool>,
     pub tx: async_channel::Sender<Msg>,
     pub app: adw::Application,
 }
@@ -141,6 +145,8 @@ pub fn run(mut cfg: Config) -> glib::ExitCode {
         library: RefCell::new(Vec::new()),
         machines: RefCell::new(Vec::new()),
         windows: RefCell::new(Vec::new()),
+        workspace: Workspace::new(),
+        restored: std::cell::Cell::new(false),
         tx,
         app: gapp.clone(),
         cfg,
@@ -155,7 +161,7 @@ pub fn run(mut cfg: Config) -> glib::ExitCode {
             w.win.present();
             return;
         }
-        let win = window::build(&app, true);
+        let win = window::build(&app, origami_core::facade::WindowId::LIBRARY);
         win.win.present();
         *app.gtk_mods.borrow_mut() = display::dmabuf_modifiers(&win.win);
         eprintln!(
@@ -163,6 +169,7 @@ pub fn run(mut cfg: Config) -> glib::ExitCode {
             app.gtk_mods.borrow()
         );
         rescan(&app);
+        restore_workspace(&app);
         {
             // The first catalogue call may start the engine's program; do it
             // off the UI thread so opening a machine finds it cached.
@@ -281,8 +288,56 @@ pub fn by_name(app: &App, name: &str) -> Option<Rc<MachineUi>> {
         .cloned()
 }
 
-/// The machine's tab: made and selected if it was not open.
+/// The machine, made and shown: selected in the library window, or its own window raised.
 pub fn open(app: &Rc<App>, entry: &Entry) -> Option<Rc<MachineUi>> {
+    let m = ensure(app, entry)?;
+    window::select(app, &m);
+    Some(m)
+}
+
+/// Apply the saved selection and machine windows once the library is listed.
+fn restore_workspace(app: &Rc<App>) {
+    let saved = app.prefs.borrow().workspace.clone().unwrap_or_default();
+    let r = app.workspace.restore(&saved);
+    if let Some(lib) = window::library(app) {
+        if !r.sidebar {
+            lib.split.set_show_sidebar(false);
+        }
+        window::show_selection(app, &lib);
+    }
+    for (id, key) in r.windows {
+        window::restore_window(app, id, &key);
+    }
+    app.restored.set(true);
+    // The keyboard starts in the sidebar, so no key reaches a guest until the person chooses.
+    if let Some(lib) = window::library(app) {
+        match lib.list.selected_row() {
+            Some(row) => row.grab_focus(),
+            None => lib.list.grab_focus(),
+        };
+    }
+}
+
+/// Keep the workspace's rows current and its saved text up to date.
+pub fn sync_workspace(app: &Rc<App>) {
+    app.workspace.library_changed(window::workspace_rows(app));
+    if let Some(lib) = window::library(app) {
+        app.workspace.set_sidebar_shown(lib.split.shows_sidebar());
+    }
+    if !app.restored.get() {
+        return;
+    }
+    let text = app.workspace.state();
+    let mut prefs = app.prefs.borrow_mut();
+    if prefs.workspace.as_deref() != Some(&text) {
+        prefs.workspace = Some(text);
+        prefs.save();
+    }
+}
+
+/// The machine's page: made, and put in the library window, if it was not open.
+/// Selecting it is [`open`]'s job.
+pub fn ensure(app: &Rc<App>, entry: &Entry) -> Option<Rc<MachineUi>> {
     if let Some(m) = app
         .machines
         .borrow()
@@ -290,7 +345,6 @@ pub fn open(app: &Rc<App>, entry: &Entry) -> Option<Rc<MachineUi>> {
         .find(|m| m.dir == entry.dir)
         .cloned()
     {
-        window::select(app, &m);
         return Some(m);
     }
     if entry.needs_upgrade {
@@ -309,7 +363,7 @@ pub fn open(app: &Rc<App>, entry: &Entry) -> Option<Rc<MachineUi>> {
     let m = MachineUi::new(app, entry.clone(), machine.clone());
     input::wire(app, &m);
     {
-        // Through the core, which also keeps frames coming while the tab waits to see a picture.
+        // Through the core, which also keeps frames coming while the machine waits to see a picture.
         let mm = m.clone();
         m.root.connect_map(move |_| {
             let _ = mm.machine.set_visible(true);
@@ -364,9 +418,9 @@ pub fn open(app: &Rc<App>, entry: &Entry) -> Option<Rc<MachineUi>> {
             .connect_max_position_notify(move |_| mm.place_divider());
     }
     app.machines.borrow_mut().push(m.clone());
-    window::add_tab(app, &m);
+    window::add_page(app, &m);
     m.apply_state();
-    // A machine this core already runs (its tab was closed and kept running): its picture
+    // A machine this core already runs (its window was closed and it kept running): its picture
     // comes back as it was, and the window keeps its size.
     // The core drops it when the run ends, so it is the picture of the run now going.
     if let Some(tex) = Some(&m)
@@ -479,6 +533,7 @@ fn handle(app: &Rc<App>, msg: Msg) {
                     m.apply_state();
                     window::rebuild_hero(&m);
                     window::refresh(app);
+                    window::tell_if_stopped(app, &m);
                 }
             }
         },

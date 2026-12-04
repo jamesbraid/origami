@@ -178,7 +178,7 @@ fn size(w: &gtk::Widget) -> Value {
     json!([w.width(), w.height()])
 }
 
-/// What the main window's sidebar, row menu and tab bar show, for the scenarios.
+/// What the library window's sidebar and row menu show, for the scenarios.
 fn chrome(app: &App) -> Value {
     let Some(w) = app.windows.borrow().iter().find(|w| w.has_library).cloned() else {
         return Value::Null;
@@ -203,8 +203,6 @@ fn chrome(app: &App) -> Value {
             .find(|r| r.row == s)
             .and_then(|r| r.dir.file_name().map(|n| n.to_string_lossy().into_owned()))
     });
-    let mut tabs = Vec::new();
-    descendants(w.bar.upcast_ref(), &|c| c.css_name() == "tab", &mut tabs);
     let mut pills = Vec::new();
     descendants(
         w.list.upcast_ref(),
@@ -218,25 +216,7 @@ fn chrome(app: &App) -> Value {
         .map(|r| {
             json!({"text": r.name.label().as_str(), "mode": format!("{:?}", r.name.ellipsize()).to_lowercase(),
                    "ellipsized": r.name.layout().is_ellipsized(), "word": r.word.label().as_str(),
-                   "dot": r.dot.is_visible(), "tooltip": r.row.tooltip_text().map(|t| t.to_string())})
-        })
-        .collect();
-    // Each tab's tooltip (the state word first) and the colour at the centre of its dot.
-    let pages = w.tv.pages();
-    let tabs_state: Vec<Value> = (0..pages.n_items())
-        .filter_map(|i| pages.item(i).and_downcast::<adw::TabPage>())
-        .map(|p| {
-            let dot = p
-                .indicator_icon()
-                .and_then(|g| g.downcast::<gtk::gdk::Texture>().ok())
-                .map(|t| {
-                    let mut px = vec![0u8; (t.width() * t.height() * 4) as usize];
-                    t.download(&mut px, (t.width() * 4) as usize);
-                    let at = ((t.height() / 2) * t.width() + t.width() / 2) as usize * 4;
-                    // Premultiplied BGRA to RGB, the dot being opaque at its centre.
-                    json!([px[at + 2], px[at + 1], px[at]])
-                });
-            json!({"title": p.title().as_str(), "tooltip": p.tooltip().map(|t| t.to_string()), "dot": dot})
+                   "dot": r.dot.is_visible(), "dot_classes": r.dot.css_classes().iter().map(|c| c.to_string()).collect::<Vec<_>>(), "tooltip": r.row.tooltip_text().map(|t| t.to_string())})
         })
         .collect();
     let mut pane = Vec::new();
@@ -249,20 +229,20 @@ fn chrome(app: &App) -> Value {
         .first()
         .and_then(|t| t.downcast_ref::<adw::WindowTitle>())
         .map(|t| t.title().to_string());
-    // Exactly one tab carries the selected state, whatever the machine.
-    let selected_tabs = tabs
+    let marks: Vec<Value> = w
+        .rows
+        .borrow()
         .iter()
-        .filter(|t| t.state_flags().contains(gtk::StateFlags::SELECTED))
-        .count();
-    json!({"selected_tabs": selected_tabs, "rows": rows, "selected": selected, "row_menu": w.row_menu.is_visible(), "row_menu_items": row_menu_labels(&w),
-           "tab_bar": size(w.bar.upcast_ref()), "tabs": tabs.iter().map(size).collect::<Vec<_>>(),
-           "tabs_revealed": w.bar.is_tabs_revealed(), "autohide": w.bar.is_autohide(),
+        .map(|r| json!({"name": r.dir.file_name().map(|n| n.to_string_lossy().into_owned()), "mark": r.mark.is_visible()}))
+        .collect();
+    json!({"rows": rows, "row_marks": marks, "main": w.stack.visible_child_name().map(|n| n.to_string()), "selected": selected, "row_menu": w.row_menu.is_visible(), "row_menu_items": row_menu_labels(&w),
            "row_pills": pills.len(), "row_names": names,
            "title": [w.title.title().as_str(), w.title.subtitle().as_str()],
+           "window_title": w.win.title().map(|t| t.to_string()),
            "bottom_bar": {"revealed": w.content.reveals_bottom_bars(), "size": w.size_label.label().as_str(), "pointer": w.pointer_label.label().as_str()},
            "power": [w.power_btn.label().map(|l| l.to_string()), w.power_btn.has_css_class("suggested-action")],
            "sidebar": w.side.visible_child_name().map(|n| n.to_string()),
-           "guide_header": guide_header, "tab_states": tabs_state, "pointer_toggle": w.pointer_btn.is_active(), "toast": window::last_toast(),
+           "guide_header": guide_header, "pointer_toggle": w.pointer_btn.is_active(), "toast": window::last_toast(),
            "card": w.card_for.borrow().as_ref().map(|d| d.display().to_string())})
 }
 
@@ -300,6 +280,7 @@ fn describe(m: &MachineUi) -> Value {
         })),
         "console": m.console.borrow().as_ref().map(|c| c.probe()),
         "console_tab": m.console_tab.probe(),
+        "keyboard": m.screen.is_focus() || m.console_tab.probe()["focused"].as_bool().unwrap_or(false),
         "page": m.root.visible_child_name().map(|n| n.to_string()),
         "surface": if m.tab.borrow().surface == Surface::Console { "console" } else { "screen" },
         "screen_ready": m.tab.borrow().screen_ready,
@@ -328,7 +309,31 @@ fn run(app: &Rc<App>, line: &str) -> Value {
                 .unwrap_or(Value::Null)
         }
         "state" => {
-            let ms: Vec<Value> = app.machines.borrow().iter().map(|m| describe(m)).collect();
+            let ms: Vec<Value> = app
+                .machines
+                .borrow()
+                .iter()
+                .map(|m| {
+                    let mut d = describe(m);
+                    d["window"] = json!(app.workspace.window_of(m.machine.key()).map(|w| w.0));
+                    d
+                })
+                .collect();
+            let base = |k: String| {
+                Path::new(&k)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+            };
+            let machine_windows: Vec<Value> = app
+                .workspace
+                .machine_windows()
+                .into_iter()
+                .map(|(w, k)| json!({"id": w.0, "machine": base(k)}))
+                .collect();
+            let selection = app
+                .workspace
+                .selection(origami_core::facade::WindowId::LIBRARY)
+                .and_then(base);
             let w = window::active(app);
             let enabled: Value = match &w {
                 Some(w) => app
@@ -359,6 +364,7 @@ fn run(app: &Rc<App>, line: &str) -> Value {
                 })
                 .collect();
             json!({"machines": ms, "library": lib, "library_rows": rows, "chrome": chrome(app), "windows": app.windows.borrow().len(),
+                   "machine_windows": machine_windows, "selection": selection,
                    "enabled": enabled, "trashed": trashed(), "cpu_s": cpu_seconds(), "settings_builds": crate::settings::builds(),
                    "toolbar_tips": window::active(app).map(|w| w.toolbar.iter().map(|b| b.tooltip_text().map(|t| t.to_string())).collect::<Vec<_>>()),
                    "pause_tip": window::active(app).and_then(|w| w.pause_btn.tooltip_text()).map(|t| t.to_string())})

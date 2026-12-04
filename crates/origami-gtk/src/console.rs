@@ -235,6 +235,10 @@ impl Open {
         self.area.grab_focus();
     }
 
+    pub fn has_focus(&self) -> bool {
+        self.area.is_focus()
+    }
+
     pub fn probe(&self) -> serde_json::Value {
         let t = self.view.term.borrow();
         let (rows, cols) = t.size();
