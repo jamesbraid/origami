@@ -274,9 +274,11 @@ impl MachineInner {
             }
         };
         // The picture and the console are read only while a decision hangs on them.
+        // A start the tab has not seen needs it too, or its first look is blind.
+        let start = (serial, resets);
         let need = {
             let tab = self.tab.lock().unwrap();
-            tab.undecided || tab.screen_ready || tab.start.is_none()
+            tab.undecided || tab.screen_ready || tab.start != Some(start)
         };
         let lit = need
             && frames.is_some_and(|frames| {
@@ -292,7 +294,7 @@ impl MachineInner {
         };
         Facts {
             up,
-            start: (serial, resets),
+            start,
             has_screen,
             boot_screen,
             lit,

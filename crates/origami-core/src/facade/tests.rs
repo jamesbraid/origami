@@ -2743,6 +2743,10 @@ fn a_bridged_machines_device_and_share_address_change_in_one_call() {
 /// A started machine with a RAD4 head, whose PROM prints on the console, so
 /// its tab starts there. A picture must last 300 ms to count.
 fn console_first() -> (Fixture, Machine, Arc<FakeSession>) {
+    console_first_settling(Duration::from_millis(300))
+}
+
+fn console_first_settling(settle: Duration) -> (Fixture, Machine, Arc<FakeSession>) {
     let f = fixture();
     let key = f.create("rad", "fake.1");
     let toml = Path::new(&key).join("machine.toml");
@@ -2755,7 +2759,7 @@ fn console_first() -> (Fixture, Machine, Arc<FakeSession>) {
     let engine = Arc::new(FakeEngine::new());
     let mut config = Config::new(f.root.path());
     config.tab_timing = TabTiming {
-        settle: Duration::from_millis(300),
+        settle,
         key_quiet: Duration::from_secs(5),
         fresh: Duration::ZERO,
     };
@@ -2842,6 +2846,20 @@ fn a_console_with_focus_or_a_recent_key_keeps_the_tab_and_offers_the_screen() {
     assert!(machine.tab(Platform::Linux).screen_ready);
     machine.show_surface(Surface::Screen);
     assert_eq!(machine.tab(Platform::Linux).surface, Surface::Screen);
+}
+
+#[test]
+fn the_first_look_after_a_reset_already_sees_the_picture() {
+    let (_f, machine, session) = console_first_settling(Duration::ZERO);
+    session.set_lit(true);
+    machine.tab(Platform::Linux);
+    machine.set_console_use(ConsoleUse {
+        focused: true,
+        ..Default::default()
+    });
+    session.reset_guest();
+    // With no settle time, one look decides; a stale look would need a second.
+    assert!(machine.tab(Platform::Linux).screen_ready);
 }
 
 #[test]
