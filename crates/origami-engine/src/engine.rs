@@ -20,13 +20,24 @@ use std::sync::Arc;
 pub struct EngineInfo {
     /// `qemu`, `iris`, `fake`: the key of the engine's data in the catalogue.
     pub id: String,
-    /// The engine program's version, where it is known without running it.
+    /// The engine program's version as a person reads it, where it is known
+    /// without running the program (see [`Engine::program_version`]).
     pub version: Option<String>,
+    /// The full tag or commit `version` abbreviates, where it does.
+    pub source: Option<String>,
+    /// The engine's own executable, where it has one.
+    pub program: Option<PathBuf>,
     pub capabilities: Capabilities,
 }
 
 pub trait Engine: Send + Sync {
     fn info(&self) -> EngineInfo;
+
+    /// The engine program's version, which may mean running it: call off the
+    /// UI thread, and never from `info`. `None` when it will not say.
+    fn program_version(&self) -> Option<String> {
+        self.info().version
+    }
 
     /// The offerings this engine runs, with its data for each. The first
     /// call may start a program, so a caller keeps the result.

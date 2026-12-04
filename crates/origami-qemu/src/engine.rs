@@ -99,6 +99,8 @@ impl Engine for QemuEngine {
         EngineInfo {
             id: ENGINE.into(),
             version: None,
+            source: None,
+            program: None,
             capabilities: Capabilities {
                 display: DisplayKind::Socket,
                 max_heads: MAX_HEADS,

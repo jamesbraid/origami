@@ -76,6 +76,8 @@ impl Engine for IrisEngine {
         EngineInfo {
             id: ENGINE.into(),
             version: None,
+            source: None,
+            program: None,
             capabilities: Capabilities {
                 display: DisplayKind::Socket,
                 max_heads: 1,

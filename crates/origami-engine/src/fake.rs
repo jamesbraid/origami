@@ -156,6 +156,8 @@ impl Engine for FakeEngine {
         EngineInfo {
             id: ID.into(),
             version: Some("fake".into()),
+            source: None,
+            program: None,
             capabilities: Capabilities {
                 display: DisplayKind::InProcess,
                 max_heads: 2,
