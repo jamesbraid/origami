@@ -142,6 +142,7 @@ pub mod texts {
     pub const QUIT_HEADING: &str = "An IRIX install is running.";
     pub const QUIT_TEXT: &str = "Quitting stops the install server and the machine, and cancels an automated install. The install will have to start again.";
     pub const TAB_TEXT: &str = "Closing this tab stops the install server and the machine, and cancels an automated install. The install will have to start again.";
+    pub const WINDOW_TEXT: &str = "Closing this window stops the install server and the machine, and cancels an automated install. The install will have to start again.";
     pub const KEEP: &str = "Keep installing";
     pub const STOP_AND_CLOSE: &str = "Stop and close";
     pub const STOP_AND_QUIT: &str = "Stop and quit";

@@ -109,6 +109,7 @@ ui_strings! {
     NoDownloadedDisks => "No downloaded disks",
     Nodes => "Nodes",
     OpenInNewTab => "Open in new tab",
+    OpenInNewWindow => "Open in new window",
     OpenTheMainMenu => "Open the main menu",
     PackagesToInstallOnePerLine => "Packages to install, one per line",
     Pause => "Pause",

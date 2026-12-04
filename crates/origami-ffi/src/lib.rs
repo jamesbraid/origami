@@ -30,6 +30,7 @@ mod keys;
 mod terminal;
 mod ux;
 mod wake;
+mod workspace;
 
 pub use control::*;
 #[cfg(feature = "render")]
@@ -39,5 +40,6 @@ pub use frame::*;
 pub use keys::{origami_key, OrigamiKey};
 pub use terminal::*;
 pub use ux::*;
+pub use workspace::*;
 
 uniffi::setup_scaffolding!();

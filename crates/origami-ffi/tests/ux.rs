@@ -221,12 +221,11 @@ fn the_apps_ask_the_core_for_the_words_they_wrote_themselves() {
     );
     assert_eq!(toast.text, "Picture size: Fit");
     let close = origami_alert(
-        OrigamiAlertKind::CloseWindow {
-            names: vec!["a".into(), "b".into()],
-        },
+        OrigamiAlertKind::CloseWindow { name: "a".into() },
         OrigamiPlatform::Linux,
     );
-    assert_eq!(close.buttons[1].label, "Power off all");
+    assert_eq!(close.title, "Close a's window?");
+    assert_eq!(close.buttons[1].label, "Power off");
     assert_eq!(
         origami_row_description_for(
             OrigamiShownState::NoPicture,

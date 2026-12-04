@@ -246,7 +246,7 @@ pub enum OrigamiAlertKind {
         names: Vec<String>,
     },
     CloseWindow {
-        names: Vec<String>,
+        name: String,
     },
     Remove {
         name: String,
@@ -270,7 +270,7 @@ pub fn origami_alert(kind: OrigamiAlertKind, platform: OrigamiPlatform) -> Origa
         K::ForceQuit { name } => f::AlertKind::ForceQuit { name },
         K::CloseTab { name } => f::AlertKind::CloseTab { name },
         K::PowerOffFailed { names } => f::AlertKind::PowerOffFailed { names },
-        K::CloseWindow { names } => f::AlertKind::CloseWindow { names },
+        K::CloseWindow { name } => f::AlertKind::CloseWindow { name },
         K::Remove { name, disk_left } => f::AlertKind::Remove { name, disk_left },
         K::DetachDrive { name } => f::AlertKind::DetachDrive { name },
         K::RemoveDownload { name } => f::AlertKind::RemoveDownload { name },
@@ -298,6 +298,7 @@ pub enum OrigamiToastKind {
     DiscEjected,
     PictureSize { name: String },
     ScreenReady,
+    StoppedUnexpectedly { name: String },
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -315,6 +316,9 @@ pub fn origami_toast(kind: OrigamiToastKind, platform: OrigamiPlatform) -> Origa
         OrigamiToastKind::DiscEjected => f::ToastKind::DiscEjected,
         OrigamiToastKind::PictureSize { name } => f::ToastKind::PictureSize { name },
         OrigamiToastKind::ScreenReady => f::ToastKind::ScreenReady,
+        OrigamiToastKind::StoppedUnexpectedly { name } => {
+            f::ToastKind::StoppedUnexpectedly { name }
+        }
     };
     let t = f::toast(&kind, platform.into());
     OrigamiToast {

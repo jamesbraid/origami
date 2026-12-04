@@ -45,12 +45,12 @@ pub enum AlertKind {
     CloseTab {
         name: String,
     },
+    /// Closing the window of a machine that is up.
+    CloseWindow {
+        name: String,
+    },
     /// A clean stop that did not finish; the answer is Force quit.
     PowerOffFailed {
-        names: Vec<String>,
-    },
-    /// Closing a window that holds these running machines.
-    CloseWindow {
         names: Vec<String>,
     },
     /// `disk_left` are disk images that stay where they are.
@@ -130,21 +130,18 @@ pub fn alert(kind: &AlertKind, platform: Platform) -> Alert {
                 .into(),
             vec![cancel(), button("Force quit", Destructive)],
         ),
-        AlertKind::CloseWindow { names } if names.len() == 1 => {
-            return alert(&AlertKind::CloseTab { name: names[0].clone() }, platform);
-        }
-        AlertKind::CloseWindow { names } => (
-            format!("Close this window while {} machines are running?", names.len()),
-            "They can keep running without a window, and you can reconnect later.".into(),
-            vec![
-                button(UiString::KeepRunning.text(), Safe),
-                button("Power off all", Destructive),
-                cancel(),
-            ],
-        ),
         AlertKind::CloseTab { name } => (
             format!("Close {name}'s tab?"),
             format!("{name} can keep running without a tab."),
+            vec![
+                button(UiString::KeepRunning.text(), Safe),
+                button(UiString::PowerOff.text(), Destructive),
+                cancel(),
+            ],
+        ),
+        AlertKind::CloseWindow { name } => (
+            format!("Close {name}'s window?"),
+            format!("{name} can keep running without a window."),
             vec![
                 button(UiString::KeepRunning.text(), Safe),
                 button(UiString::PowerOff.text(), Destructive),
@@ -207,6 +204,10 @@ pub enum ToastKind {
         name: String,
     },
     ScreenReady,
+    /// A machine the person is not looking at ended by itself; the action shows it.
+    StoppedUnexpectedly {
+        name: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -230,6 +231,9 @@ pub fn toast(kind: &ToastKind, platform: Platform) -> Toast {
             "The screen is ready".into(),
             Some(super::surface::show_screen(platform).into()),
         ),
+        ToastKind::StoppedUnexpectedly { name } => {
+            (format!("{name} stopped unexpectedly"), Some("Show".into()))
+        }
     };
     Toast { text, action }
 }
@@ -316,8 +320,6 @@ mod tests {
             assert_eq!(a.buttons[0].role, ButtonRole::Cancel, "{kind:?}");
             assert_eq!(a.buttons[1].role, ButtonRole::Destructive, "{kind:?}");
         }
-        let tab = alert(&AlertKind::CloseTab { name: n() }, Platform::Linux);
-        assert_eq!(tab.title, "Close fuel's tab?");
     }
 
     #[test]
@@ -367,22 +369,14 @@ mod tests {
     }
 
     #[test]
-    fn closing_a_window_with_several_running_machines_names_how_many() {
-        let two = alert(
-            &AlertKind::CloseWindow {
-                names: vec!["a".into(), "b".into()],
-            },
+    fn closing_a_machine_window_offers_keep_running_power_off_and_cancel() {
+        let a = alert(
+            &AlertKind::CloseWindow { name: "a".into() },
             Platform::Linux,
         );
-        assert_eq!(two.title, "Close this window while 2 machines are running?");
-        assert_eq!(labels(&two), ["Keep running", "Power off all", "Cancel"]);
-        let one = alert(
-            &AlertKind::CloseWindow {
-                names: vec!["a".into()],
-            },
-            Platform::Linux,
-        );
-        assert_eq!(one.title, "Close a's tab?");
+        assert_eq!(a.title, "Close a's window?");
+        assert_eq!(a.body, "a can keep running without a window.");
+        assert_eq!(labels(&a), ["Keep running", "Power off", "Cancel"]);
     }
 
     #[test]
@@ -432,6 +426,16 @@ mod tests {
         assert_eq!(
             (ready.text.as_str(), ready.action.as_deref()),
             ("The screen is ready", Some("Show screen"))
+        );
+        let ended = toast(
+            &ToastKind::StoppedUnexpectedly {
+                name: "fuel".into(),
+            },
+            Platform::Linux,
+        );
+        assert_eq!(
+            (ended.text.as_str(), ended.action.as_deref()),
+            ("fuel stopped unexpectedly", Some("Show"))
         );
     }
 

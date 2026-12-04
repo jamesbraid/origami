@@ -1021,7 +1021,7 @@ fn close_popout(app: &Rc<App>, w: &Rc<Win>) -> glib::Propagation {
         return glib::Propagation::Proceed;
     }
     let kind = AlertKind::CloseWindow {
-        names: running.iter().map(|m| m.name.clone()).collect(),
+        name: running[0].name.clone(),
     };
     let (app, w) = (app.clone(), w.clone());
     glib::spawn_future_local(async move {

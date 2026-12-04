@@ -1227,6 +1227,7 @@ mirror!(
     NoDownloadedDisks,
     Nodes,
     OpenInNewTab,
+    OpenInNewWindow,
     OpenTheMainMenu,
     PackagesToInstallOnePerLine,
     Pause,

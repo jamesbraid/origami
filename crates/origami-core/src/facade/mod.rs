@@ -30,6 +30,7 @@ mod shown;
 mod surface;
 mod ui_text;
 mod versions;
+mod workspace;
 
 pub use alerts::{
     alert, empty_state, toast, trash_name, Alert, AlertButton, AlertKind, ButtonRole, EmptyKind,
@@ -84,9 +85,10 @@ pub use settings::{
     DriveSetting, MachineSettings, PipeSetting, ShareSetting,
 };
 pub use shown::{
-    file_manager, library_line, library_line_for, machine_card, row, row_description,
-    row_description_for, show_in_label, state_label, status_bar, ActionKind, Card, CardAction,
-    LibraryLine, Row, ShownState, StateLabel, StatusBar, Tone,
+    file_manager, in_own_window, library_line, library_line_for, machine_card, row,
+    row_description, row_description_for, row_in_own_window, show_in_label, showing, state_label,
+    status_bar, ActionKind, Card, CardAction, LibraryLine, OwnWindowPage, Row, ShownState,
+    StateLabel, StatusBar, Tone,
 };
 pub use surface::{
     console_in_new_window, console_panel_title, show_console, show_screen, ConsoleUse, Surface,
@@ -94,6 +96,7 @@ pub use surface::{
 };
 pub use ui_text::{capture_hint, machine_id_caption, power_off_progress, version_line, UiString};
 pub use versions::{app_version, components, instigator_version, version_text, Component};
+pub use workspace::{OpenedWindow, Restored, Shown, WindowId, Workspace, WorkspaceRow};
 
 pub use origami_engine::{
     Control, CpuLoad, CursorInfo, Frame, FrameStats, FrameUpdate, InputEvent, Key, PointerButton,

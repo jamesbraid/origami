@@ -304,6 +304,9 @@ mod tests {
         let platforms = [Platform::Macos, Platform::Windows, Platform::Linux];
         all.extend(ShownState::ALL.map(|s| state_label(s).word.to_string()));
         all.push(machine_id_caption(7));
+        let own = in_own_window("Fuel");
+        all.extend([own.title, own.show.into(), own.bring_back.into()]);
+        all.push(showing("Fuel", ShownState::Running));
         let error = CoreError::new(ErrorKind::Invalid, "Fuel has no disk.")
             .with_fix(ErrorFix::ChooseFirmware);
         for platform in platforms {
@@ -334,11 +337,11 @@ mod tests {
                 AlertKind::CloseTab {
                     name: "Fuel".into(),
                 },
+                AlertKind::CloseWindow {
+                    name: "Fuel".into(),
+                },
                 AlertKind::PowerOffFailed {
                     names: vec!["Fuel".into()],
-                },
-                AlertKind::CloseWindow {
-                    names: vec!["Fuel".into(), "Octane".into()],
                 },
                 AlertKind::Remove {
                     name: "Fuel".into(),
@@ -360,6 +363,9 @@ mod tests {
                 ToastKind::ScreenshotSaved,
                 ToastKind::DiscEjected,
                 ToastKind::PictureSize { name: "Fit".into() },
+                ToastKind::StoppedUnexpectedly {
+                    name: "Fuel".into(),
+                },
             ] {
                 let t = toast(&kind, platform);
                 all.extend(std::iter::once(t.text).chain(t.action));
@@ -420,6 +426,7 @@ mod tests {
                 UiString::DownloadThem,
                 UiString::FromTheMachineId,
                 UiString::KeyboardShortcuts,
+                UiString::OpenInNewWindow,
                 UiString::Machine,
                 UiString::MachineId,
                 UiString::More,
@@ -460,6 +467,7 @@ mod tests {
                 texts::QUIT_HEADING,
                 texts::QUIT_TEXT,
                 texts::TAB_TEXT,
+                texts::WINDOW_TEXT,
                 texts::KEEP,
                 texts::STOP_AND_CLOSE,
                 texts::STOP_AND_QUIT,

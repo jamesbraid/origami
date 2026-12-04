@@ -171,6 +171,34 @@ pub fn row_description(summary: &MachineSummary, installing: bool) -> String {
     )
 }
 
+/// A row's description for a machine open in a window of its own.
+pub fn row_in_own_window(description: &str) -> String {
+    format!("{description}, in its own window")
+}
+
+/// The library window's page for a selected machine that is in a window of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnWindowPage {
+    pub title: String,
+    /// Raises the machine's window.
+    pub show: &'static str,
+    /// Closes the machine's window and shows the machine here.
+    pub bring_back: &'static str,
+}
+
+pub fn in_own_window(name: &str) -> OwnWindowPage {
+    OwnWindowPage {
+        title: format!("{name} is open in its own window"),
+        show: "Show window",
+        bring_back: "Bring back",
+    }
+}
+
+/// What a screen reader hears when the machine shown changes by a shortcut.
+pub fn showing(name: &str, state: ShownState) -> String {
+    format!("Showing {name}, {}", state_label(state).word.to_lowercase())
+}
+
 /// Everything a library row shows, from one call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -456,6 +484,21 @@ mod tests {
         );
         s.system_disk = None;
         assert_eq!(row_description(&s, false), "fuel, Fuel, Stopped");
+    }
+
+    #[test]
+    fn a_machine_in_its_own_window_says_so() {
+        assert_eq!(
+            row_in_own_window("fuel, Fuel, Running"),
+            "fuel, Fuel, Running, in its own window"
+        );
+        let page = in_own_window("fuel");
+        assert_eq!(page.title, "fuel is open in its own window");
+        assert_eq!((page.show, page.bring_back), ("Show window", "Bring back"));
+        assert_eq!(
+            showing("fuel", ShownState::Running),
+            "Showing fuel, running"
+        );
     }
 
     #[test]

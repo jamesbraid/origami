@@ -200,7 +200,7 @@ pub fn commands_for(platform: Platform) -> Vec<Command> {
         command(
             "view.console",
             super::surface::show_console(platform),
-            "Switch this tab between the screen and the console",
+            "Switch this machine between the screen and the console",
             MachineLive,
             ["Alt+Cmd+C", "Ctrl+Shift+O", "Ctrl+Shift+O"],
         ),
@@ -282,18 +282,47 @@ pub fn commands_for(platform: Platform) -> Vec<Command> {
             ["Cmd+Backspace", "Delete", "Delete"],
         ),
         command(
-            "window.next-machine",
-            "Show next machine",
-            "Show the next open machine",
-            Always,
-            ["Ctrl+Tab", "", ""],
-        ),
-        command(
             "window.close-machine",
             "Close machine",
             "Close this machine's tab",
             MachineSelected,
             ["Cmd+W", "", ""],
+        ),
+        command(
+            "window.library",
+            "Library",
+            "Show or hide the library",
+            Always,
+            ["Shift+Cmd+L", "F9", "F9"],
+        ),
+        command(
+            "window.next-machine",
+            "Show next running machine",
+            "Show the next running machine",
+            Always,
+            ["Ctrl+Tab", "Ctrl+Shift+Page Down", "Ctrl+Shift+Page Down"],
+        ),
+        command(
+            "window.previous-machine",
+            "Show previous running machine",
+            "Show the previous running machine",
+            Always,
+            ["Ctrl+Shift+Tab", "Ctrl+Shift+Page Up", "Ctrl+Shift+Page Up"],
+        ),
+        // One row for nine shortcuts: the apps bind the digits themselves.
+        command(
+            "window.show-machine",
+            "Show machine 1 to 9",
+            "Show the machine in that place in the library",
+            Always,
+            ["Cmd+1 to 9", "Ctrl+Shift+1 to 9", "Ctrl+Shift+1 to 9"],
+        ),
+        command(
+            "window.open-in-new-window",
+            UiString::OpenInNewWindow.text(),
+            "Show the machine in a window of its own",
+            MachineSelected,
+            ["", "", ""],
         ),
         command(
             "view.cpu-load",
@@ -383,9 +412,11 @@ pub fn shortcut_groups(platform: Platform) -> Vec<ShortcutGroup> {
         group(
             "Window",
             from(&[
-                "window.diagnostics",
+                "window.library",
                 "window.next-machine",
-                "window.close-machine",
+                "window.previous-machine",
+                "window.show-machine",
+                "window.open-in-new-window",
                 "machine.new",
                 "app.quit",
             ]),
