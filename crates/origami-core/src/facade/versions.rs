@@ -1,4 +1,10 @@
-//! Which versions of its parts a copy of Origami runs.
+//! Which versions of its parts a copy of Origami runs, for About and
+//! Diagnostics, and the same as text for a bug report.
+
+use super::{engine_name, serve_events, Core, UiString};
+use origami_engine::Engine;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// This build's version: `ORIGAMI_VERSION` where a release build sets it, else
 /// the git description such as `0.7.0-17-g73da88b`. A checkout with no tags
@@ -24,9 +30,130 @@ fn version_of(release: Option<&str>, describe: Option<&str>, base: &str) -> Stri
     }
 }
 
+/// One part of the product and what it says its version is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Component {
+    /// `app`, `qemu`, `iris` or `instigator`.
+    pub id: String,
+    /// What About calls it: `Origami`, `QEMU`, `Iris` or `Instigator`.
+    pub name: String,
+    /// As the part reports it. `None` when it would not run or answer.
+    pub version: Option<String>,
+    /// The full tag or commit when `version` is shortened.
+    pub source: Option<String>,
+    /// The part's executable, where it has one.
+    pub path: Option<PathBuf>,
+}
+
+impl Core {
+    /// The app, each engine and the install server, in that order. Runs the
+    /// programs not yet asked: call off the UI thread.
+    pub fn versions(&self) -> Vec<Component> {
+        let instigator = self.inner.config.instigator.as_deref().map(|path| {
+            let mut known = self
+                .inner
+                .instigator_version
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if known.is_none() {
+                *known = instigator_version(path);
+            }
+            (path, known.clone())
+        });
+        components(&self.inner.engines, instigator)
+    }
+
+    /// [`Core::versions`] and the host's system as lines to paste into a bug report.
+    pub fn version_text(&self) -> String {
+        version_text(&self.versions())
+    }
+}
+
+/// What the Instigator at `path` says its version is, if it answers in a few seconds.
+pub fn instigator_version(path: &Path) -> Option<String> {
+    serve_events::version(path)
+}
+
+/// The app, `engines` and the install server at the path, with its version if known.
+pub fn components(
+    engines: &[Arc<dyn Engine>],
+    instigator: Option<(&Path, Option<String>)>,
+) -> Vec<Component> {
+    let mut parts = vec![Component {
+        id: "app".into(),
+        name: UiString::Origami.text().into(),
+        version: Some(app_version().into()),
+        source: None,
+        path: None,
+    }];
+    for engine in engines {
+        let info = engine.info();
+        parts.push(Component {
+            name: match info.id.as_str() {
+                "qemu" => "QEMU".into(),
+                other => engine_name(other),
+            },
+            version: engine.program_version(),
+            id: info.id,
+            source: info.source,
+            path: info.program,
+        });
+    }
+    if let Some((path, version)) = instigator {
+        parts.push(Component {
+            id: "instigator".into(),
+            name: "Instigator".into(),
+            version,
+            source: None,
+            path: Some(path.to_path_buf()),
+        });
+    }
+    parts
+}
+
+/// One `Name version` line per part (`Name not found` for one that did not
+/// answer) and the host's system last: the block to paste into a bug report.
+pub fn version_text(parts: &[Component]) -> String {
+    text(parts, &crate::hinv::system_line())
+}
+
+fn text(parts: &[Component], system: &str) -> String {
+    let mut out = String::new();
+    for part in parts {
+        match &part.version {
+            Some(version) => out += &format!("{} {version}\n", part.name),
+            None => out += &format!("{} not found\n", part.name),
+        }
+    }
+    out + system + "\n"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn part(name: &str, version: Option<&str>) -> Component {
+        Component {
+            id: name.to_lowercase(),
+            name: name.into(),
+            version: version.map(Into::into),
+            source: None,
+            path: None,
+        }
+    }
+
+    #[test]
+    fn the_text_names_each_part_and_the_system_and_says_what_is_missing() {
+        let parts = [
+            part("Origami", Some("0.7.0-17-g73da88b")),
+            part("QEMU", Some("(sgi-origami 11.1.90-5)")),
+            part("Instigator", None),
+        ];
+        assert_eq!(
+            text(&parts, "macOS 26.1, arm64"),
+            "Origami 0.7.0-17-g73da88b\nQEMU (sgi-origami 11.1.90-5)\nInstigator not found\nmacOS 26.1, arm64\n"
+        );
+    }
 
     #[test]
     fn the_app_version_has_no_leading_v() {

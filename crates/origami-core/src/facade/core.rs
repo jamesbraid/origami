@@ -242,10 +242,12 @@ fn preset_of(machines: &origami_machine::Machines, offering: &origami_machine::O
 }
 
 pub(crate) struct CoreInner {
-    config: Config,
+    pub(super) config: Config,
     /// The live library root; `config.root` is only where it started.
     root: RwLock<PathBuf>,
-    engines: Vec<Arc<dyn Engine>>,
+    pub(super) engines: Vec<Arc<dyn Engine>>,
+    /// What Instigator said its version is; a failed ask is made again.
+    pub(super) instigator_version: Mutex<Option<String>>,
     catalogues: Mutex<Vec<Option<Arc<Catalogue>>>>,
     dispatcher: Dispatcher,
     slot: Arc<Slot>,
@@ -298,6 +300,7 @@ impl Core {
                 config,
                 catalogues: Mutex::new(vec![None; engines.len()]),
                 engines,
+                instigator_version: Mutex::new(None),
                 dispatcher,
                 slot,
                 machines: Mutex::default(),

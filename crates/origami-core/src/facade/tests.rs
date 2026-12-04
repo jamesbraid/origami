@@ -2,7 +2,7 @@ use super::error::{plain_start, plain_upgrade};
 use super::*;
 use crate::{Change, NetworkMode};
 use origami_engine::fake::{FakeEngine, FakeSession};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -2870,4 +2870,58 @@ fn a_machine_without_a_screen_stays_on_the_console_and_says_why_it_cannot_toggle
     let tab = machine.tab(Platform::Windows);
     assert_eq!((tab.surface, tab.has_screen), (Surface::Console, false));
     assert_eq!(tab.tooltip, "This machine has no screen.");
+}
+
+/// Written by a child so that this process never holds the script open for
+/// writing while another test thread forks and runs it ("Text file busy").
+#[cfg(unix)]
+fn executable(path: &Path, body: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut writer = Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(writer.stdin.take().unwrap(), "#!/bin/sh\n{body}").unwrap();
+    assert!(writer.wait().unwrap().success());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_versions_list_the_app_the_engines_and_the_install_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let instigator = dir.path().join("instigator");
+    executable(&instigator, "echo 'instigator version v0.6.0'");
+    let with = |path: Option<PathBuf>| fixture_tuned(None, |config| config.instigator = path);
+
+    let f = with(Some(instigator.clone()));
+    let parts = f.core.versions();
+    let ids: Vec<_> = parts.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["app", "fake", "instigator"]);
+    assert_eq!(parts[0].version.as_deref(), Some(app_version()));
+    assert_eq!(parts[1].version.as_deref(), Some("fake"));
+    assert_eq!(parts[2].version.as_deref(), Some("0.6.0"));
+    assert_eq!(parts[2].path.as_deref(), Some(instigator.as_path()));
+    let text = f.core.version_text();
+    assert!(
+        text.starts_with(&format!("Origami {}\n", app_version())),
+        "{text}"
+    );
+    assert!(text.contains("\nInstigator 0.6.0\n"), "{text}");
+
+    // A program that is not there has no version, and a build without one has no row.
+    let f = with(Some(dir.path().join("missing")));
+    assert_eq!(f.core.versions()[2].version, None);
+    assert!(f.core.version_text().contains("\nInstigator not found\n"));
+    assert_eq!(with(None).core.versions().len(), 2);
+
+    // A failed ask is made again; an answer is kept.
+    let f = with(Some(dir.path().join("late")));
+    assert_eq!(f.core.versions()[2].version, None);
+    executable(&dir.path().join("late"), "echo 'instigator version v0.7.1'");
+    assert_eq!(f.core.versions()[2].version.as_deref(), Some("0.7.1"));
+    executable(&dir.path().join("late"), "echo 'instigator version v0.8.0'");
+    assert_eq!(f.core.versions()[2].version.as_deref(), Some("0.7.1"));
 }

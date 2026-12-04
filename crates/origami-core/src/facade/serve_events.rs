@@ -112,30 +112,41 @@ fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
     Some((number()?, number()?, number()?))
 }
 
-/// Whether the Instigator at `path` writes `serve --json`. One that does
-/// not say its version in a few seconds is taken as older.
-pub(super) fn writes_json(path: &Path) -> bool {
+/// What `path --version` prints. One that does not answer in a few seconds
+/// is taken as having nothing to say.
+fn version_output(path: &Path) -> Option<String> {
     let mut command = Command::new(path);
     command
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let Ok(mut child) = OwnedChild::spawn(&mut command) else {
-        return false;
-    };
+    let mut child = OwnedChild::spawn(&mut command).ok()?;
     let end = Instant::now() + Duration::from_secs(5);
     while !matches!(child.try_wait(), Ok(Some(_))) {
         if Instant::now() >= end {
-            return false;
+            return None;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
     let mut text = String::new();
-    if let Some(mut out) = child.child.stdout.take() {
-        let _ = out.read_to_string(&mut text);
-    }
-    parse_version(&text).is_some_and(|version| version >= (0, 6, 0))
+    child.child.stdout.take()?.read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+/// Whether the Instigator at `path` writes `serve --json`; one too old to
+/// say its version does not.
+pub(super) fn writes_json(path: &Path) -> bool {
+    version_output(path)
+        .and_then(|text| parse_version(&text))
+        .is_some_and(|version| version >= (0, 6, 0))
+}
+
+/// The Instigator at `path`'s version as it says it, without the `v`.
+pub(super) fn version(path: &Path) -> Option<String> {
+    let text = version_output(path)?;
+    let version = text.lines().next()?.strip_prefix("instigator version ")?;
+    Some(version.trim().trim_start_matches('v').to_owned()).filter(|v| !v.is_empty())
 }
 
 /// Complete lines as they are appended to a file.

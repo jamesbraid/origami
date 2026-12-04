@@ -93,7 +93,7 @@ pub use surface::{
     TabTiming, TabView,
 };
 pub use ui_text::{capture_hint, machine_id_caption, power_off_progress, version_line, UiString};
-pub use versions::app_version;
+pub use versions::{app_version, components, instigator_version, version_text, Component};
 
 pub use origami_engine::{
     Control, CpuLoad, CursorInfo, Frame, FrameStats, FrameUpdate, InputEvent, Key, PointerButton,
