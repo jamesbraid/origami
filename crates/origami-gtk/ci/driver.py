@@ -1138,6 +1138,9 @@ def install():
         check("Type it sends", ok("activate install.type.6.0"))
         echoed = a.wait("the guest's answer", lambda: received() > before, 60, 1)
         check("the guest answers what Type It sent", echoed, (before, received()))
+        # Step 1 is done at the PROM menu, which the guest reaches in its own time.
+        serial = os.path.join(lib, "origin200", "logs", "serial.log")
+        a.wait("the PROM menu", lambda: b"Option? " in open(serial, "rb").read(), 600, 1)
         seen = a.wait("Seen", lambda: widget("install.seen.6.0").get("mapped") or None, 30, 1)
         time.sleep(1)
         shot("capture-install-seen")
