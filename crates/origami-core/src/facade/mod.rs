@@ -29,6 +29,7 @@ mod settings;
 mod shown;
 mod surface;
 mod ui_text;
+mod versions;
 
 pub use alerts::{
     alert, empty_state, toast, trash_name, Alert, AlertButton, AlertKind, ButtonRole, EmptyKind,
@@ -91,6 +92,7 @@ pub use surface::{
     TabTiming, TabView,
 };
 pub use ui_text::{capture_hint, machine_id_caption, power_off_progress, version_line, UiString};
+pub use versions::app_version;
 
 pub use origami_engine::{
     Control, CpuLoad, CursorInfo, Frame, FrameStats, FrameUpdate, InputEvent, Key, PointerButton,

@@ -2028,13 +2028,7 @@ fn app_icon() -> gtk::gdk::Texture {
 
 /// The About dialog: libadwaita's, with the cube in place of its icon where there is a GPU for it.
 fn about(app: &Rc<App>, parent: &adw::ApplicationWindow) {
-    let full = option_env!("ORIGAMI_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
-    // A release shows the version alone; a development build keeps the git description after it.
-    let version = if cfg!(debug_assertions) {
-        full
-    } else {
-        full.split('-').next().unwrap_or(full)
-    };
+    let version = origami_core::facade::app_version();
     let dark = adw::StyleManager::default().is_dark();
     let scene = crate::cube::about_scene();
     let url = origami_credits::credits().ok().map(|c| c.project_url);

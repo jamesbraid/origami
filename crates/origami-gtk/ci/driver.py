@@ -2122,7 +2122,7 @@ def hinv():
         a.req("invoke app.about")
         time.sleep(3)
         about = a.wait("About", lambda: a.req("about") if a.req("about").get("found") else None, 10, 0.5) or {}
-        check("About names Origami and shows the version without a git hash", about.get("name") == "Origami" and re.fullmatch(r"Version [0-9][0-9.]*", about.get("version", "")), about)
+        check("About names Origami and shows the full version", about.get("name") == "Origami" and re.fullmatch(r"Version [0-9]+\.[0-9]+\.[0-9]+(-[0-9]+-g[0-9a-f]+|-g[0-9a-f]+)?(-dirty)?", about.get("version", "")), about)
         shot("about-credits")
         type_text("hinv")
         got = a.wait("the inventory", lambda: (a.req("about").get("debug_info") or None), 30, 0.5) or ""
