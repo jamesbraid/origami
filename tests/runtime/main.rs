@@ -538,7 +538,7 @@ fn the_runtime_carries_its_tools() {
     assert!(img.status.success());
     let version = String::from_utf8_lossy(&origami(root.path(), &[OsStr::new("version")]).stdout)
         .into_owned();
-    assert!(!version.contains("qemu unavailable"), "{version}");
+    assert!(!version.contains("QEMU not found"), "{version}");
 }
 
 /// Machines Origami 0.5.1 made name the Tezro and Onyx 350 topologies it

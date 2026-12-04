@@ -128,10 +128,11 @@ transcripts by hand when Instigator changes them.
 
 ## Build identity of the pieces
 
-`origami --version` queries QEMU and Instigator at their launch paths,
-including `ORIGAMI_RUNTIME_DIR` for QEMU. QEMU reports
-`(sgi-origami <release>)`, taken from the release tag; Instigator reports its
-release tag. The frontend embeds its Git description through `vergen-gitcl`.
+`origami --version` prints the same lines as the apps' About and Diagnostics: it
+asks QEMU and Instigator at their launch paths, including
+`ORIGAMI_RUNTIME_DIR` for QEMU. QEMU reports `(sgi-origami <release>)`, taken
+from the release tag; Instigator reports its release tag. The core library
+embeds its Git description through `vergen-gitcl`, and every front end shows it.
 
 ## macOS, Linux and Windows
 

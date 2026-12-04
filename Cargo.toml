@@ -76,9 +76,6 @@ name = "functional"
 path = "tests/functional/main.rs"
 harness = false
 
-[build-dependencies]
-vergen-gitcl = "10"
-
 [patch.crates-io]
 # 0.15.0 panics when the stream ends before the QMP greeting, as it does
 # when QEMU fails to start. This fork adds the fix from qapi-rs PR 29.

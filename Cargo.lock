@@ -4910,7 +4910,6 @@ dependencies = [
  "toml",
  "ureq",
  "url",
- "vergen-gitcl",
 ]
 
 [[package]]

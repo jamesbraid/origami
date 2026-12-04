@@ -354,11 +354,11 @@ fn the_machine_list_and_version_come_from_the_runtime() {
     let machines = ok(root, &["machines"]);
     assert!(machines.contains("origin200-1"), "{machines}");
     let version = ok(root, &["--version"]);
-    assert!(version.contains("origami"), "{version}");
+    assert!(version.starts_with("Origami "), "{version}");
     let version = String::from_utf8_lossy(&run(root, &["version"]).stdout).into_owned();
-    assert!(version.contains("qemu 0.0.0 (origami fake)"), "{version}");
+    assert!(version.contains("QEMU 0.0.0 (origami fake)\n"), "{version}");
     assert!(
-        version.contains("instigator 0.0.0 (origami fake)"),
+        version.contains("Instigator 0.0.0 (origami fake)\n"),
         "{version}"
     );
 }

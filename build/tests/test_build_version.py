@@ -20,7 +20,7 @@ class BuildVersion(unittest.TestCase):
         self.env = dict(os.environ)
         self.env["CARGO_TARGET_DIR"] = str(self.root / "target")
         self.env["GIT_CEILING_DIRECTORIES"] = str(self.root)
-        shutil.copy(ROOT / "build.rs", self.source)
+        shutil.copy(ROOT / "crates/origami-core/build.rs", self.source / "build.rs")
         shutil.copy(ROOT / "Cargo.lock", self.source)
         (self.source / "Cargo.toml").write_text(
             '[package]\nname = "version-fixture"\nversion = "0.0.0"\nedition = "2021"\n'

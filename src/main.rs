@@ -10,7 +10,7 @@ use origami_machine::{control, graphics, install, shares, Result};
 use origami_qemu::{runtime, QemuEngine};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::sync::Arc;
 
 fn main() -> ExitCode {
@@ -49,25 +49,19 @@ fn emit(report: &Report) {
     }
 }
 
+/// The versions the apps show: the app, each engine this build has and Instigator.
 fn version_report(rt: &runtime::Runtime) {
-    let version = option_env!("VERGEN_GIT_DESCRIBE").unwrap_or("unknown");
-    println!("origami {version}");
-    for (name, path, prefix) in [
-        ("qemu", Ok(rt.qemu()), "QEMU emulator version "),
-        (
-            "instigator",
-            rt.instigator().map(Path::to_path_buf),
-            "instigator version ",
-        ),
-    ] {
-        let version = path.ok().and_then(|path| {
-            let output = Command::new(path).arg("--version").output().ok()?;
-            let text = String::from_utf8(output.stdout).ok()?;
-            let line = text.lines().next()?.strip_prefix(prefix)?;
-            output.status.success().then(|| line.trim().to_owned())
-        });
-        println!("{name} {}", version.as_deref().unwrap_or("unavailable"));
-    }
+    let engines: Vec<Arc<dyn Engine>> = vec![
+        Arc::new(QemuEngine::new(rt.clone())),
+        #[cfg(feature = "iris")]
+        Arc::new(IrisEngine::new(std::env::current_exe().unwrap_or_default())),
+    ];
+    let instigator = rt.instigator().ok().map(|path| {
+        let version = origami_core::facade::instigator_version(path);
+        (path, version)
+    });
+    let parts = origami_core::facade::components(&engines, instigator);
+    print!("{}", origami_core::facade::version_text(&parts));
 }
 
 /// The engines this executable runs machines on.
