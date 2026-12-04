@@ -110,6 +110,11 @@ pub fn diagnostics_report(
         "Frame updates".into(),
         format!("{updates} received, {shown} shown"),
     ));
+    aligned(&rows)
+}
+
+/// One `Label:   value` line per row, the values in a column.
+pub(crate) fn aligned(rows: &[(String, String)]) -> String {
     let width = rows.iter().map(|(l, _)| l.len()).max().unwrap_or(0) + 3;
     rows.iter()
         .map(|(label, value)| format!("{:<width$}{value}\n", format!("{label}:")))

@@ -62,6 +62,7 @@ pub use install::{
     InstallPlan, InstallProfile, InstallRelease, InstallSetup, InstallSetupAddon, MediaFolder,
     StepNote, Typed,
 };
+pub(crate) use labels::aligned;
 pub use labels::{
     diagnostics_report, engine_name, memory_label, pointer_status, summary_cards, SummaryCard,
 };

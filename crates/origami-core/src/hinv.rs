@@ -12,6 +12,13 @@ pub struct Host {
     pub mhz: Option<u32>,
     pub memory_bytes: Option<u64>,
     pub gpu: Option<String>,
+    /// The graphics API the renderer draws through, such as `Metal` or `Vulkan`.
+    pub gpu_backend: Option<String>,
+    /// The operating system's name, such as `macOS`, and its version.
+    pub os_name: Option<String>,
+    pub os_version: Option<String>,
+    /// The processor family this build runs on: `arm64` or `x86_64`.
+    pub arch: String,
     pub free_bytes: Option<u64>,
     /// (name, product) per library machine; `None` when the library would not list.
     pub machines: Option<Vec<(String, String)>>,
@@ -47,6 +54,68 @@ pub fn format(h: &Host) -> String {
     out
 }
 
+/// The Diagnostics report's host rows, in its words, not the IRIX ones of
+/// [`format`]. Rows the host would not fill are left out.
+pub fn host_rows(h: &Host) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    let os = [&h.os_name, &h.os_version]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !os.is_empty() {
+        rows.push(("Operating system".to_string(), os));
+    }
+    let plural = if h.cpus == 1 { "" } else { "s" };
+    let cpus = format!("{} CPU{plural}", h.cpus.max(1));
+    let processor = h
+        .model
+        .as_ref()
+        .map_or(cpus.clone(), |model| format!("{model}, {cpus}"));
+    rows.push(("Processor".into(), processor));
+    if !h.arch.is_empty() {
+        rows.push(("Architecture".into(), h.arch.clone()));
+    }
+    if let Some(b) = h.memory_bytes {
+        let mib = u32::try_from(b >> 20).unwrap_or(u32::MAX);
+        rows.push(("Memory".into(), crate::facade::memory_label(mib)));
+    }
+    if let Some(gpu) = &h.gpu {
+        rows.push(("Graphics".into(), gpu.clone()));
+    }
+    if let Some(backend) = &h.gpu_backend {
+        rows.push(("Renderer".into(), backend.clone()));
+    }
+    rows
+}
+
+/// [`host_rows`] as `Label:   value` lines.
+pub fn host_text(h: &Host) -> String {
+    crate::facade::aligned(&host_rows(h))
+}
+
+/// The operating system and processor family on one line, such as
+/// `macOS 26.1, arm64`, for a version report that has to stand alone.
+pub fn system_line() -> String {
+    let (name, version) = os::system();
+    let os = [name, version].into_iter().flatten().collect::<Vec<_>>();
+    let os = if os.is_empty() {
+        std::env::consts::OS.to_string()
+    } else {
+        os.join(" ")
+    };
+    format!("{os}, {}", arch())
+}
+
+/// `aarch64` is what Apple and Windows call `arm64`.
+fn arch() -> String {
+    match std::env::consts::ARCH {
+        "aarch64" => "arm64".into(),
+        other => other.into(),
+    }
+}
+
 /// Reads the host. Touches the disk: call off the UI thread. `gpu` is the
 /// graphics adapter's name, when the caller has one.
 pub fn gather(
@@ -55,12 +124,17 @@ pub fn gather(
     gpu: Option<String>,
 ) -> Host {
     let (model, mhz) = os::cpu();
+    let (os_name, os_version) = os::system();
     Host {
         cpus: std::thread::available_parallelism().map_or(1, |n| n.get()),
         model: model.map(|m| collapse(&m)).filter(|m| !m.is_empty()),
         mhz,
         memory_bytes: os::memory(),
         gpu,
+        gpu_backend: None,
+        os_name,
+        os_version,
+        arch: arch(),
         free_bytes: os::free(library),
         machines,
     }
@@ -95,6 +169,24 @@ mod os {
                 .map(|k| k / 1000);
         let mhz = max_khz.or_else(|| field("cpu MHz")?.parse::<f64>().ok().map(|m| m as u32));
         (model, mhz)
+    }
+
+    /// The distribution's `NAME` and `VERSION_ID`; a rolling release has no version.
+    pub fn system() -> (Option<String>, Option<String>) {
+        let text = ["/etc/os-release", "/usr/lib/os-release"]
+            .into_iter()
+            .find_map(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_default();
+        let field = |key: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+                .map(|v| v.trim().trim_matches(['"', '\'']).to_string())
+                .filter(|v| !v.is_empty())
+        };
+        (
+            Some(field("NAME").unwrap_or_else(|| "Linux".into())),
+            field("VERSION_ID"),
+        )
     }
 
     pub fn memory() -> Option<u64> {
@@ -137,8 +229,8 @@ mod os {
         (rc == 0).then_some(v)
     }
 
-    fn brand() -> Option<String> {
-        let name = CString::new("machdep.cpu.brand_string").ok()?;
+    fn text(name: &str) -> Option<String> {
+        let name = CString::new(name).ok()?;
         let mut buf = [0u8; 128];
         let mut len = buf.len();
         // SAFETY: `buf` is `len` bytes and `name` is NUL-terminated.
@@ -164,7 +256,14 @@ mod os {
     // Apple Silicon has no hw.cpufrequency, so no MHz there.
     pub fn cpu() -> (Option<String>, Option<u32>) {
         let hz: Option<u64> = sysctl("hw.cpufrequency_max");
-        (brand(), hz.map(|h| (h / 1_000_000) as u32))
+        (
+            text("machdep.cpu.brand_string"),
+            hz.map(|h| (h / 1_000_000) as u32),
+        )
+    }
+
+    pub fn system() -> (Option<String>, Option<String>) {
+        (Some("macOS".into()), text("kern.osproductversion"))
     }
 
     pub fn memory() -> Option<u64> {
@@ -241,6 +340,43 @@ mod os {
         (model, mhz)
     }
 
+    /// The registry's build number and release name. It says `Windows 10` on
+    /// Windows 11 too, so the name comes from the build.
+    pub fn system() -> (Option<String>, Option<String>) {
+        const KEY: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+        let build = registry_text(KEY, "CurrentBuildNumber");
+        let name = match build.as_deref().and_then(|b| b.parse::<u32>().ok()) {
+            Some(b) if b >= 22000 => "Windows 11",
+            Some(_) => "Windows 10",
+            None => "Windows",
+        };
+        let version = match (registry_text(KEY, "DisplayVersion"), build) {
+            (Some(release), Some(build)) => Some(format!("{release} (build {build})")),
+            (None, Some(build)) => Some(format!("build {build}")),
+            (release, None) => release,
+        };
+        (Some(name.into()), version)
+    }
+
+    fn registry_text(key: &str, name: &str) -> Option<String> {
+        let (key, name) = (wide(key), wide(name));
+        let mut buf = [0u16; 64];
+        let mut len = (buf.len() * 2) as u32;
+        // SAFETY: `buf` has `len` bytes; the strings are NUL-terminated.
+        let rc = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut len,
+            )
+        };
+        (rc == 0).then(|| String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]))
+    }
+
     pub fn memory() -> Option<u64> {
         // SAFETY: dwLength is set as the API requires.
         let mut st: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
@@ -275,12 +411,44 @@ mod tests {
             mhz: Some(3200),
             memory_bytes: Some(36864 << 20),
             gpu: Some("Apple M3 Pro".into()),
+            gpu_backend: Some("Metal".into()),
+            os_name: Some("macOS".into()),
+            os_version: Some("26.1".into()),
+            arch: "arm64".into(),
             free_bytes: Some(994 << 30),
             machines: Some(vec![
                 ("Studio".into(), "Octane2".into()),
                 ("Desk".into(), "O2".into()),
             ]),
         }
+    }
+
+    #[test]
+    fn the_diagnostics_rows_use_diagnostics_words() {
+        assert_eq!(
+            host_text(&sample()),
+            "Operating system:  macOS 26.1\n\
+             Processor:         Apple M3 Pro, 12 CPUs\n\
+             Architecture:      arm64\n\
+             Memory:            36 GB\n\
+             Graphics:          Apple M3 Pro\n\
+             Renderer:          Metal\n"
+        );
+        let bare = Host {
+            cpus: 1,
+            ..Host::default()
+        };
+        assert_eq!(host_text(&bare), "Processor:  1 CPU\n");
+    }
+
+    #[test]
+    fn this_host_names_its_system() {
+        let line = system_line();
+        let (os, arch) = line.rsplit_once(", ").unwrap();
+        assert!(!os.is_empty() && !arch.is_empty(), "{line}");
+        let host = gather(&std::env::temp_dir(), None, None);
+        assert_eq!(host.arch, arch);
+        assert!(host.os_name.is_some());
     }
 
     #[test]
