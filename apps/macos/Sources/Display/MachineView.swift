@@ -328,7 +328,7 @@ final class MachineView: NSView {
         if down { heldButtons.insert(b) } else { heldButtons.remove(b) }
         session.button(b, down: down)
     }
-    override func mouseDown(with e: NSEvent) { window?.makeFirstResponder(self); button(UInt32(ORIGAMI_BUTTON_LEFT), true, e) }
+    override func mouseDown(with e: NSEvent) { KeyboardFocus.given(); window?.makeFirstResponder(self); button(UInt32(ORIGAMI_BUTTON_LEFT), true, e) }
     override func mouseUp(with e: NSEvent) { if captured || absolutePointer { button(UInt32(ORIGAMI_BUTTON_LEFT), false, e) } }
     override func rightMouseDown(with e: NSEvent) { button(UInt32(ORIGAMI_BUTTON_RIGHT), true, e) }
     override func rightMouseUp(with e: NSEvent) { if captured || absolutePointer { button(UInt32(ORIGAMI_BUTTON_RIGHT), false, e) } }

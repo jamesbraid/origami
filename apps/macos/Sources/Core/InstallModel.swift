@@ -539,7 +539,7 @@ final class InstallModel: ObservableObject {
         return q.buttons.indices.contains(i) ? q.buttons[i].action : .stay
     }
 
-    /// Quit or a tab close that stops the install: cancel the server and force-stop the machine.
+    /// Quit or a window close that stops the install: cancel the server and force-stop the machine.
     func stopInstall(done: @escaping @MainActor () -> Void) {
         cancelServer()
         machine.stop(force: true) { _ in self.close(); done() }

@@ -54,11 +54,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    /// The app draws its own machine tabs, so the system's window tabs and their menu items are off.
+    /// The sidebar is the one switcher, so the system's window tabs and their menu items are off.
     func applicationWillFinishLaunching(_ notification: Notification) { NSWindow.allowsAutomaticWindowTabbing = false }
 
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated { Shared.model.host?.shutdown() }
+        MainActor.assumeIsolated { Shared.model.saveWorkspace(); Shared.model.host?.shutdown() }
     }
 
     @MainActor
@@ -99,7 +99,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Deferred so it cannot run before `.terminateLater` has been returned.
     private static func reply(_ quit: Bool) {
-        DispatchQueue.main.async { NSApp.reply(toApplicationShouldTerminate: quit) }
+        DispatchQueue.main.async {
+            if quit { MainActor.assumeIsolated { Shared.model.beginTerminating() } }
+            NSApp.reply(toApplicationShouldTerminate: quit)
+        }
     }
 
     /// Never quits while a machine is still up unless the person says so.
@@ -154,8 +157,8 @@ struct OrigamiCommands: Commands {
         CommandGroup(replacing: .newItem) {
             item(.newMachine); item(.chooseLibrary)
         }
-        // Close is the machine's: the standard window Close would end the app with its last window.
-        CommandGroup(replacing: .saveItem) { }
+        // Close is ours: the standard one would close the library window, which quits.
+        CommandGroup(replacing: .saveItem) { item(.closeWindow) }
         CommandMenu(ui(.machine)) {
             item(.start); item(.cancelStart); item(.powerOff); item(.forceQuit); item(.reset)
             Divider()
@@ -177,9 +180,15 @@ struct OrigamiCommands: Commands {
             item(.console); item(.consolePanel)
         }
         CommandGroup(after: .windowArrangement) {
-            item(.consoleWindow); item(.diagnostics); item(.library)
+            item(.library); item(.openInNewWindow); item(.consoleWindow); item(.diagnostics)
             Divider()
-            item(.nextTab); item(.previousTab); item(.closeTab)
+            item(.nextMachine); item(.previousMachine)
+            Divider()
+            // The first nine rows, with a tick on the one the library shows.
+            ForEach(Array(app.models.prefix(9).enumerated()), id: \.element.id) { i, m in
+                Toggle(m.name, isOn: Binding(get: { app.selected == m.id }, set: { _ in app.selectRow(i + 1) }))
+                    .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: .command)
+            }
         }
         CommandGroup(replacing: .help) { item(.keyboardShortcuts) }
     }
@@ -201,6 +210,13 @@ struct OrigamiApp: App {
             DiagnosticsView().environmentObject(app)
         }
         .defaultSize(width: 640, height: 400)
+        .commandsRemoved()
+
+        // A machine in a window of its own: no sidebar, one machine.
+        WindowGroup(ui(.machine), id: "machine", for: String.self) { $key in
+            if let key { MachineWindow(key: key).environmentObject(app) }
+        }
+        .defaultSize(width: 1000, height: 720)
         .commandsRemoved()
 
         WindowGroup(ui(.console), id: "console", for: String.self) { $key in

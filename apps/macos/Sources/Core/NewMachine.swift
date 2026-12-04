@@ -259,8 +259,8 @@ final class NewMachineModel: ObservableObject {
                     self.ticker?.invalidate(); self.progress = nil; self.operation = nil
                     if let failure { self.error = failure; done(false); return }
                     if nothingMade { done(false); return }
-                    self.app.rescanNow()   // the new machine must be listed before its tab opens
-                    if let key { self.app.openInNewTab(key) }
+                    self.app.rescanNow()   // the new machine must be listed before it is selected
+                    if let key { self.app.select(key) }
                     if self.offersInstall && self.installAfter, let key { self.app.installIrix(key) }
                     done(true)
                 }

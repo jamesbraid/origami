@@ -1,5 +1,5 @@
 // `OrigamiApp --selftest-display LIBRARY OUTDIR`: the real machine window on screen, driven through the real
-// View menu commands, resizes, zoom and tab switches, and read back against the core's behaviour table
+// View menu commands, resizes, zoom and machine switches, and read back against the core's behaviour table
 // (origami_behaviour_json). It needs the fake engine and a window server. Fake-engine builds only: never a release.
 
 #if FAKE
@@ -87,6 +87,19 @@ func runDisplaySelfTest(library: String, out: String) {
     start(model)
     app.select(model.id)
     spin(1)
+
+    // Choosing a machine in the sidebar leaves the keyboard there; choosing from a guest keeps it in a guest.
+    do {
+        win.makeFirstResponder(win.contentView)
+        app.userSelect(other.id); spin(1)
+        let left = !(win.firstResponder is MachineView)
+        if let v = other.view { win.makeFirstResponder(v) }
+        app.userSelect(model.id); spin(1)
+        emitStep("choosing-a-machine-leaves-the-keyboard-out-of-its-guest", left, ["responder": "\(String(describing: win.firstResponder))"])
+        emitStep("choosing-from-a-guest-keeps-the-keyboard-in-a-guest", win.firstResponder is MachineView, ["responder": "\(String(describing: win.firstResponder))"])
+        KeyboardFocus.given()
+        app.select(model.id); spin(1)
+    }
 
     /// What the window shows now, in device pixels.
     struct Seen {

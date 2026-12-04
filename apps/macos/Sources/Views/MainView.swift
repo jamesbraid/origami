@@ -1,5 +1,5 @@
-// The main window: the library in the sidebar, machine tabs, one machine's
-// tab, a toolbar and a status bar.
+// The library window: the library in the sidebar, the machine it selects, a
+// toolbar and a status bar.
 
 import SwiftUI
 
@@ -40,29 +40,37 @@ struct MainView: View {
                 // Last: placed before the toolbar modifier, the width is lost and the column comes up 140 wide.
                 .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 340)
         } detail: {
+            let model = app.selectedModel
             VStack(spacing: 0) {
-                if app.showsTabBar { TabBar() }
-                if let model = app.current {
+                if let model, app.windowOf(model.id) != nil {
+                    OwnWindowPage(model: model)
+                } else if let model {
                     MachineTab(model: model).id(model.id)
                 } else {
                     EmptyDetail()
                 }
-                if app.showsCpu, let model = app.current, model.state == .running { CpuPanelHost(model: model) }
-                if let model = app.current { StatusBar(model: model) }
+                if app.showsCpu, let model, app.windowOf(model.id) == nil, model.state == .running { CpuPanelHost(model: model) }
+                // The bar's height is kept while a machine is stopped, so choosing one never resizes the picture.
+                StatusBar(model: app.windowOf(model?.id ?? "") == nil ? model : nil, reserve: true)
             }
             .overlay(alignment: .bottom) { ToastView().padding(.bottom, 40) }
-            .navigationTitle(app.current?.name ?? ui(.origami))
-            .navigationSubtitle(app.current?.word ?? "")
-            .toolbar { MachineToolbar() }
+            .navigationTitle(model?.name ?? ui(.origami))
+            .navigationSubtitle(model?.word ?? "")
+            .toolbar { MachineToolbar(model: model, inLibrary: true) }
         }
         .frame(minWidth: 820, minHeight: 560)
-        .background(ToolbarTooltips(console: app.current?.tab?.tooltip ?? "").frame(width: 0, height: 0))
+        .background(ToolbarTooltips(console: app.selectedModel?.tab?.tooltip ?? "").frame(width: 0, height: 0))
+        .background(WindowAccessor { app.registerLibraryWindow($0) }.frame(width: 0, height: 0))
         .onAppear {
             app.openWindow = { openWindow(id: $0) }
             app.openConsole = { openWindow(id: "console", value: $0) }
+            app.openMachineWindow = { openWindow(id: "machine", value: $0) }
+            // Windows of machines that were running when the app last quit.
+            for key in app.pendingWindows { openWindow(id: "machine", value: key) }
+            app.pendingWindows = []
         }
         .onChange(of: app.wantSettings) { _, want in
-            if want { settingsFor = app.current; app.wantSettings = false }
+            if want, app.focus == origamiLibraryWindow() { settingsFor = app.current; app.wantSettings = false }
         }
         .sheet(item: $settingsFor, onDismiss: { app.settingsPane = .general }) { model in MachineSettings(model: model, pane: app.settingsPane) }
         .sheet(isPresented: $app.wantNewMachine, onDismiss: { app.droppedDisk = nil }) { NewMachineSheet(app: app) }
@@ -98,6 +106,8 @@ struct ToastView: View {
                     Button(action) { NSWorkspace.shared.activateFileViewerSelecting([url]) }.buttonStyle(.link)
                 } else if let key = n.screenOf, let action = n.action {
                     Button(action) { app.showScreen(of: key) }.buttonStyle(.link)
+                } else if let key = n.showMachine, let action = n.action {
+                    Button(action) { app.show(key) }.buttonStyle(.link)
                 }
             }
             .font(.callout)
@@ -114,9 +124,11 @@ struct ToastView: View {
 
 struct LibrarySidebar: View {
     @EnvironmentObject var app: AppModel
+    @FocusState private var focused: Bool
 
     var body: some View {
-        List(selection: Binding(get: { app.active }, set: { if let id = $0 { app.select(id) } })) {
+        // One selection: a click or an arrow selects, and the machine shows at once.
+        List(selection: Binding(get: { app.selected }, set: { if let id = $0 { app.userSelect(id) } })) {
             Section(Labels.sidebarHeading) {
                 // Rows are keyed by the machine's path, never by product or art.
                 ForEach(app.models) { model in
@@ -125,18 +137,18 @@ struct LibrarySidebar: View {
             }
         }
         .listStyle(.sidebar)
-        // Double-click opens a tab. A tap gesture on the row would delay and drop plain clicks.
+        .focused($focused)
+        .onAppear { focused = true }
+        .onKeyPress(.return) { app.activateSelection(); return .handled }
         .contextMenu(forSelectionType: String.self) { ids in
             if let id = ids.first, let model = app.models.first(where: { $0.id == id }) {
-                Button(ui(.openInNewTab)) { app.openInNewTab(id) }
+                Button(ui(.openInNewWindow)) { app.openInNewWindow(id) }
                 Divider()
                 Button(origamiShowInLabel(platform: thisPlatform)) { NSWorkspace.shared.activateFileViewerSelecting([app.root.appendingPathComponent(model.name)]) }
                 Button(ui(.diagnostics)) { app.select(id); app.invoke(.diagnostics) }
                 Divider()
                 Button(CommandID.remove.title) { app.remove(id) }.disabled(!model.canRemove)
             }
-        } primaryAction: { ids in
-            if let id = ids.first { app.openInNewTab(id) }
         }
         .dropDestination(for: URL.self) { urls, _ in app.dropOnLibrary(urls) }
         .safeAreaInset(edge: .bottom) {
@@ -173,84 +185,57 @@ struct LibraryRow: View {
                 }
             }
             Spacer(minLength: 0)
+            // The mark for a machine that has a window of its own.
+            if app.windowOf(model.id) != nil {
+                Image(systemName: "macwindow").foregroundStyle(.secondary).accessibilityHidden(true)
+            }
         }
         .contentShape(Rectangle())
-        .help(model.rowDescription)
+        .help(rowText)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(model.rowDescription)
+        .accessibilityLabel(rowText)
+    }
+
+    private var rowText: String {
+        app.windowOf(model.id) == nil ? model.rowDescription : origamiRowInOwnWindow(description: model.rowDescription)
     }
 }
 
-// MARK: tabs
+// MARK: a machine in a window of its own
 
-struct TabBar: View {
-    @EnvironmentObject var app: AppModel
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(app.tabs, id: \.self) { id in
-                if let model = app.models.first(where: { $0.id == id }) {
-                    TabItem(model: model, active: app.active == id)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 8)
-        .frame(height: Tokens.Size.tabBarHeight)
-        .background(Color(nsColor: .windowBackgroundColor))
-    }
-}
-
-struct TabItem: View {
+/// The library window's page for a selected machine that has a window of its own.
+struct OwnWindowPage: View {
     @ObservedObject var model: MachineModel
     @EnvironmentObject var app: AppModel
-    let active: Bool
-    @State private var hover = false
 
     var body: some View {
-        HStack(spacing: 0) {
-            HStack(spacing: 6) {
-                MachineArt(product: model.record.product, pt: Int(Tokens.Size.artTab))
-                Text(model.name).lineLimit(1).truncationMode(.middle).font(.callout)
-                    .foregroundStyle(active ? .primary : .secondary)
-                if model.tone != .none { Circle().fill(model.tone.colour).frame(width: 6, height: 6).accessibilityHidden(true) }
+        let page = origamiInOwnWindow(name: model.name)
+        VStack(spacing: 14) {
+            MachineArt(product: model.record.product, pt: Int(Tokens.Size.artSidebar))
+            Text(page.title).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
+            HStack {
+                Button(page.show) { app.raiseMachineWindow(model.id) }.buttonStyle(.borderedProminent)
+                Button(page.bringBack) { app.bringBack(model.id) }
             }
-            .padding(.leading, 8).padding(.trailing, 6)
-            .frame(maxHeight: .infinity)
-            // Takes the click that brings an inactive window forward too, which a tap gesture does not.
-            .background(FirstMouse { app.active = model.id })
-            // The close button shows on the selected tab and on hover; the space stays reserved.
-            Button { app.closeTabAsking(model.id) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
-                .buttonStyle(.borderless).help(CommandID.closeTab.title).accessibilityLabel(CommandID.closeTab.title)
-                .opacity(active || hover ? 1 : 0)
-                .padding(.trailing, 8)
         }
-        .frame(height: Tokens.Size.tabHeight)
-        // The system's own selected look: a raised control with a hairline shadow. Never the machine's colour.
-        .background(RoundedRectangle(cornerRadius: 6)
-            .fill(active ? Color(nsColor: .controlColor) : (hover ? Color.primary.opacity(0.07) : .clear))
-            .shadow(color: .black.opacity(active ? 0.25 : 0), radius: 0.5, y: 0.5))
-        .contentShape(Rectangle())
-        .onHover { hover = $0 }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(active ? [.isSelected, .isButton] : .isButton)
-        .accessibilityAction { app.active = model.id }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
     }
 }
 
-/// A click target that acts on mouse down and accepts the first click of an inactive window, as the display
-/// and the console do. SwiftUI's tap gesture needs a second click once another window was in front.
-struct FirstMouse: NSViewRepresentable {
-    let action: () -> Void
+/// Reports the window a view lives in, once it has one.
+struct WindowAccessor: NSViewRepresentable {
+    let found: (NSWindow) -> Void
 
-    final class Target: NSView {
-        var action: () -> Void = {}
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        override var mouseDownCanMoveWindow: Bool { false }
-        override func mouseDown(with event: NSEvent) { action() }
+    final class Probe: NSView {
+        var found: (NSWindow) -> Void = { _ in }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { DispatchQueue.main.async { [found] in found(window) } }
+        }
     }
-
-    func makeNSView(context: Context) -> Target { Target() }
-    func updateNSView(_ view: Target, context: Context) { view.action = action }
+    func makeNSView(context: Context) -> Probe { let v = Probe(); v.found = found; return v }
+    func updateNSView(_ view: Probe, context: Context) { view.found = found }
 }
 
 // MARK: toolbar and status bar
@@ -294,43 +279,49 @@ struct ToolbarTooltips: NSViewRepresentable {
 
 struct MachineToolbar: ToolbarContent {
     @EnvironmentObject var app: AppModel
+    /// The machine this window shows; the buttons act on it, whichever window is key.
+    let model: MachineModel?
+    /// The library window has the sidebar's buttons; a machine window has none.
+    var inLibrary = false
 
     // One item each: a tooltip on a button inside a shared group is not reliably shown.
     var body: some ToolbarContent {
         // The library button stays whether the library is open or closed.
-        ToolbarItem(placement: .navigation) {
-            Button { app.invoke(.showLibrary) } label: { Label(ui(.showOrHideTheLibrary), systemImage: "sidebar.left") }
-                .help(ui(.showOrHideTheLibrary))
+        if inLibrary {
+            ToolbarItem(placement: .navigation) {
+                Button { app.invoke(.showLibrary) } label: { Label(ui(.showOrHideTheLibrary), systemImage: "sidebar.left") }
+                    .help(ui(.showOrHideTheLibrary))
+            }
         }
         // While an install guide runs, a second button swaps the sidebar between the guide and the library.
-        if app.guideKey != nil {
+        if inLibrary, app.guideKey != nil {
             ToolbarItem(placement: .navigation) {
                 Toggle(isOn: $app.sidebarGuide) { Label(ui(.installIrix), systemImage: "list.number") }
                     .toggleStyle(.button).help(ui(.installIrix))
             }
         }
         // Items that need a machine are left out with it, so no empty capsule shows.
-        if let m = app.current {
+        if let m = model {
             ToolbarItem(placement: .primaryAction) { PowerControl(model: m) }
             ToolbarItem(placement: .primaryAction) { PointerControl(model: m) }
         }
         ToolbarItem(placement: .primaryAction) {
-            Toggle(isOn: Binding(get: { app.current?.tab?.surface == .console }, set: { _ in app.invoke(.console) })) {
+            Toggle(isOn: Binding(get: { model?.tab?.surface == .console }, set: { _ in app.invoke(.console, on: model) })) {
                 Label(ui(.console), systemImage: "terminal")
             }
-            .toggleStyle(.button).disabled(!app.isEnabled(.console)).help(app.current?.tab?.tooltip ?? CommandID.console.tooltip ?? "")
+            .toggleStyle(.button).disabled(!app.isEnabled(.console, on: model)).help(model?.tab?.tooltip ?? CommandID.console.tooltip ?? "")
         }
         ToolbarItem(placement: .primaryAction) {
             Toggle(isOn: $app.showsCpu) { Label(ui(.cpuLoad), systemImage: "cpu") }
-                .toggleStyle(.button).disabled(!app.isEnabled(.cpuLoad)).help(CommandID.cpuLoad.tooltip ?? "")
+                .toggleStyle(.button).disabled(!app.isEnabled(.cpuLoad, on: model)).help(CommandID.cpuLoad.tooltip ?? "")
         }
         ToolbarItem(placement: .primaryAction) {
-            Button { app.invoke(.diagnostics) } label: { Label(ui(.diagnostics), systemImage: "waveform.path.ecg") }
-                .disabled(!app.isEnabled(.diagnostics)).help(CommandID.diagnostics.tooltip ?? "")
+            Button { app.invoke(.diagnostics, on: model) } label: { Label(ui(.diagnostics), systemImage: "waveform.path.ecg") }
+                .disabled(!app.isEnabled(.diagnostics, on: model)).help(CommandID.diagnostics.tooltip ?? "")
         }
         ToolbarItem(placement: .primaryAction) {
-            Button { app.invoke(.settings) } label: { Label(ui(.settings), systemImage: "gearshape") }
-                .disabled(!app.isEnabled(.settings)).help(CommandID.settings.tooltip ?? "")
+            Button { app.invoke(.settings, on: model) } label: { Label(ui(.settings), systemImage: "gearshape") }
+                .disabled(!app.isEnabled(.settings, on: model)).help(CommandID.settings.tooltip ?? "")
         }
     }
 }
@@ -352,22 +343,22 @@ struct PowerControl: View {
     @EnvironmentObject var app: AppModel
     var body: some View {
         if model.canStart {
-            Button { app.invoke(.start) } label: { Label(ui(.start), systemImage: "play.fill") }
+            Button { app.invoke(.start, on: model) } label: { Label(ui(.start), systemImage: "play.fill") }
                 .help(CommandID.start.tooltip ?? "")
         } else if model.state == .starting {
             // A launch cannot be aborted, so Power off is not offered yet: the stop waits for it.
-            Button { app.invoke(.cancelStart) } label: { Label(ui(.cancelStart), systemImage: "xmark.circle") }
+            Button { app.invoke(.cancelStart, on: model) } label: { Label(ui(.cancelStart), systemImage: "xmark.circle") }
                 .help(CommandID.cancelStart.tooltip ?? "")
         } else {
             let paused = model.state == .paused
             Menu {
-                Button(paused ? CommandID.resume.title : CommandID.pause.title) { app.invoke(paused ? .resume : .pause) }
-                    .disabled(!app.isEnabled(paused ? .resume : .pause))
-                Button(CommandID.reset.title) { app.invoke(.reset) }.disabled(!app.isEnabled(.reset))
+                Button(paused ? CommandID.resume.title : CommandID.pause.title) { app.invoke(paused ? .resume : .pause, on: model) }
+                    .disabled(!app.isEnabled(paused ? .resume : .pause, on: model))
+                Button(CommandID.reset.title) { app.invoke(.reset, on: model) }.disabled(!app.isEnabled(.reset, on: model))
                 Divider()
-                Button(CommandID.forceQuit.title) { app.invoke(.forceQuit) }.disabled(!app.isEnabled(.forceQuit))
-            } label: { Label(ui(.powerOff), systemImage: "power") } primaryAction: { app.invoke(.powerOff) }
-            .disabled(!app.isEnabled(.powerOff) && !app.isEnabled(.forceQuit))
+                Button(CommandID.forceQuit.title) { app.invoke(.forceQuit, on: model) }.disabled(!app.isEnabled(.forceQuit, on: model))
+            } label: { Label(ui(.powerOff), systemImage: "power") } primaryAction: { app.invoke(.powerOff, on: model) }
+            .disabled(!app.isEnabled(.powerOff, on: model) && !app.isEnabled(.forceQuit, on: model))
             .help(CommandID.powerOff.tooltip ?? "")
         }
     }
@@ -386,8 +377,23 @@ struct PointerControl: View {
 }
 
 /// The picture's size and the pointer's words, from the core, while the machine runs. Never a card's text.
+/// `reserve` keeps the bar's height when there is nothing to say, so the picture above it never resizes.
 struct StatusBar: View {
+    var model: MachineModel?
+    var reserve = false
+    var body: some View {
+        Group {
+            if let model { StatusBarContent(model: model, reserve: reserve) } else if reserve { emptyBar }
+        }
+        .frame(height: reserve ? Tokens.Size.statusBarHeight : nil)
+    }
+}
+
+private var emptyBar: some View { Color.clear.background(.bar).overlay(alignment: .top) { Divider() } }
+
+struct StatusBarContent: View {
     @ObservedObject var model: MachineModel
+    let reserve: Bool
     var body: some View {
         if let bar = model.statusBar, model.state == .running || model.state == .paused {
             HStack(spacing: 14) {
@@ -398,8 +404,10 @@ struct StatusBar: View {
                 }
             }
             .font(.caption).foregroundStyle(.secondary)
-            .padding(.horizontal, 12).frame(height: 24).background(.bar)
+            .padding(.horizontal, 12).frame(height: Tokens.Size.statusBarHeight).background(.bar)
             .overlay(alignment: .top) { Divider() }
+        } else if reserve {
+            emptyBar
         }
     }
 }

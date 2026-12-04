@@ -42,7 +42,7 @@ final class ConsoleNSView: NSView, NSUserInterfaceValidations {
         if detached { console.detachedWindow = window; if window != nil { console.engaged = true } }
         console.shows(self, window != nil)
         guard window != nil else { console.focus(self, false); return }
-        if takesKeyboard { window?.makeFirstResponder(self) }
+        if takesKeyboard, KeyboardFocus.newViewMayTake() { window?.makeFirstResponder(self) }
         layoutTerminal()
         let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
         RunLoop.main.add(t, forMode: .common)
@@ -220,7 +220,7 @@ final class ConsoleNSView: NSView, NSUserInterfaceValidations {
         return (max(0, min(Int(s.rows) - 1, Int(p.y / cell.height))), max(0, min(Int(s.cols) - 1, Int(p.x / cell.width))))
     }
 
-    override func mouseDown(with e: NSEvent) { console.engaged = true; window?.makeFirstResponder(self); anchor = position(e); head = anchor; needsDisplay = true }
+    override func mouseDown(with e: NSEvent) { KeyboardFocus.given(); console.engaged = true; window?.makeFirstResponder(self); anchor = position(e); head = anchor; needsDisplay = true }
     override func mouseDragged(with e: NSEvent) { head = position(e); needsDisplay = true }
 
     /// Trackpad deltas are fractions of a line; the part not yet a whole line carries to the next event.

@@ -5,12 +5,12 @@
 import SwiftUI
 
 enum CommandID: String, CaseIterable {
-    case newMachine, chooseLibrary, closeTab
+    case newMachine, chooseLibrary, closeWindow
     case start, powerOff, forceQuit, reset, pause, resume, screenshot
     case captureInput, followMouse, pasteAsTyping
     case console, consolePanel, consoleWindow, diagnostics, library, settings, installIrix, showInFinder, remove, cancelStart, cpuLoad
     case showLibrary, fit, actualSize, pointScale, doubleScale
-    case nextTab, previousTab, keyboardShortcuts
+    case openInNewWindow, nextMachine, previousMachine, keyboardShortcuts
 
     enum Menu: String, CaseIterable { case file = "File", machine = "Machine", view = "View", window = "Window", help = "Help" }
 
@@ -44,8 +44,10 @@ enum CommandID: String, CaseIterable {
         case .remove: return "machine.remove"
         case .cancelStart: return "machine.cancel-start"
         case .cpuLoad: return "view.cpu-load"
-        case .nextTab: return "window.next-machine"
-        case .closeTab: return "window.close-machine"
+        case .library: return "window.library"
+        case .openInNewWindow: return "window.open-in-new-window"
+        case .nextMachine: return "window.next-machine"
+        case .previousMachine: return "window.previous-machine"
         case .keyboardShortcuts: return "view.shortcuts"
         default: return nil
         }
@@ -55,7 +57,7 @@ enum CommandID: String, CaseIterable {
         switch self {
         case .newMachine: return Info(title: "New machine…", menu: .file, key: "n", modifiers: .command)
         case .chooseLibrary: return Info(title: "Choose library folder…", menu: .file, key: "o", modifiers: .command)
-        case .closeTab: return Info(title: "Close machine", menu: .window, key: "w", modifiers: .command)
+        case .closeWindow: return Info(title: "Close", menu: .file, key: "w", modifiers: .command)
         case .start: return Info(title: "Start", menu: .machine, key: "r", modifiers: .command)
         case .powerOff: return Info(title: "Power off", menu: .machine, key: "p", modifiers: [.command, .option])
         case .forceQuit: return Info(title: "Force quit", menu: .machine, key: nil, modifiers: [])
@@ -73,7 +75,7 @@ enum CommandID: String, CaseIterable {
         case .cancelStart: return Info(title: "Cancel start", menu: .machine, key: nil, modifiers: [])
         case .cpuLoad: return Info(title: "CPU load", menu: .view, key: nil, modifiers: [])
         case .showLibrary: return Info(title: "Show library", menu: .view, key: "s", modifiers: [.control, .command])
-        case .fit: return Info(title: "Fit to window", menu: .view, key: "9", modifiers: .command)
+        case .fit: return Info(title: "Fit to window", menu: .view, key: "9", modifiers: [.command, .option])
         case .actualSize: return Info(title: "Actual size", menu: .view, key: "0", modifiers: .command)
         case .pointScale: return Info(title: "Scale 1×", menu: .view, key: "1", modifiers: [.command, .option])
         case .doubleScale: return Info(title: "Scale 2×", menu: .view, key: "2", modifiers: [.command, .option])
@@ -83,8 +85,9 @@ enum CommandID: String, CaseIterable {
         case .consoleWindow: return Info(title: "", menu: .window, key: nil, modifiers: [])
         case .diagnostics: return Info(title: "Diagnostics", menu: .window, key: "l", modifiers: [.command, .option])
         case .library: return Info(title: "Library", menu: .window, key: "l", modifiers: [.command, .shift])
-        case .nextTab: return Info(title: "Show next machine", menu: .window, key: .tab, modifiers: .control)
-        case .previousTab: return Info(title: "Show previous machine", menu: .window, key: .tab, modifiers: [.control, .shift])
+        case .openInNewWindow: return Info(title: "Open in new window", menu: .window, key: nil, modifiers: [])
+        case .nextMachine: return Info(title: "Show next running machine", menu: .window, key: .tab, modifiers: .control)
+        case .previousMachine: return Info(title: "Show previous running machine", menu: .window, key: .tab, modifiers: [.control, .shift])
         case .keyboardShortcuts: return Info(title: "Keyboard shortcuts", menu: .help, key: nil, modifiers: [])
         }
     }

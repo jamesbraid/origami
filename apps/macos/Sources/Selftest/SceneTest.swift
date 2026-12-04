@@ -35,7 +35,14 @@ func scheduleSceneSelfTest(out: String) {
             let ours = items.filter { $0.label == ui(.showOrHideTheLibrary) }
             let single = toggles.isEmpty && ours.count == 1
             emit(["step": "scene-has-one-sidebar-button", "ok": single, "items": items.map { "\($0.itemIdentifier.rawValue)|\($0.label)" }])
-            finish(single && width >= 200)
+            // The menus name no tab and no merging of windows, and Close is dimmed while the library window is key.
+            func titles(_ m: NSMenu) -> [String] { m.items.flatMap { [$0.title] + ($0.submenu.map(titles) ?? []) } }
+            let words = (NSApp.mainMenu.map(titles) ?? []).filter { $0.range(of: #"\btabs?\b|merge"#, options: [.regularExpression, .caseInsensitive]) != nil }
+            emit(["step": "scene-menus-name-no-tab-and-no-merging", "ok": NSApp.mainMenu != nil && words.isEmpty, "words": words])
+            window.makeKeyAndOrderFront(nil)
+            let close = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items).first { $0.title == "Close" }
+            emit(["step": "scene-close-is-dimmed-in-the-library-window", "ok": close != nil && close?.isEnabled == false, "found": close != nil])
+            finish(single && width >= 200 && words.isEmpty && close?.isEnabled == false)
         }
         if age > 60 { finish(false, ["error": "the main window never showed its toolbar"]) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { MainActor.assumeIsolated { poll() } }

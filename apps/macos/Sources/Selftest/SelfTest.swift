@@ -353,30 +353,42 @@ func runSelfTest(library: String, out: String) {
         check("select-each-row-by-key", Set(ids).count == ids.count && picked == Array(ids.reversed() + ids),
               ["machines": app.models.count, "same_product": Set(app.models.map(\.record.productName)).count == 1 && app.models.count > 1])
     }
-    // Tabs: a double-click (select, then open in new tab) adds a tab and keeps the old one; the
-    // context menu's Open in New Tab adds another without a click.
+    // One selection: choosing a row shows the machine at once; rows 1 to 9 are places in the list; a machine opened
+    // in a window of its own leaves the selection to the one before it, and selecting it shows the page that says so.
     do {
         let ids = app.models.map(\.id)
         if ids.count >= 2 {
-            app.closeAllTabsForTest()
-            app.select(ids[0])
-            app.select(ids[1]); app.openInNewTab(ids[1])
-            check("double-click-adds-a-tab-and-keeps-the-old-one", app.tabs == [ids[0], ids[1]] && app.active == ids[1], ["tabs": app.tabs.count])
-            app.closeAllTabsForTest()
-            app.select(ids[0]); app.openInNewTab(ids[1])
-            check("open-in-new-tab-adds-a-tab", app.tabs == [ids[0], ids[1]] && app.active == ids[1], ["tabs": app.tabs.count])
+            app.select(ids[0]); app.select(ids[1])
+            check("a-click-selects-and-shows-the-machine", app.selected == ids[1] && app.current?.id == ids[1], ["selected": app.selected ?? "none"])
+            app.selectRow(1)
+            check("row-one-is-the-first-machine-in-the-core's-order", app.selected == ids[0], ["selected": app.selected ?? "none"])
+            app.selectRow(ids.count + 1)
+            check("a-row-past-the-end-selects-nothing-new", app.selected == ids[0], ["selected": app.selected ?? "none"])
+            app.select(ids[1])
+            app.openInNewWindow(ids[1])
+            check("open-in-new-window-moves-the-selection-to-the-one-before", app.windowOf(ids[1]) != nil && app.selected == ids[0], ["selected": app.selected ?? "none"])
+            app.select(ids[1])
+            let page = origamiInOwnWindow(name: app.current?.name ?? "")
+            check("a-machine-in-a-window-of-its-own-is-selected-as-a-page-that-says-so",
+                  app.selected == ids[1] && app.windowOf(ids[1]) != nil && page.title.hasSuffix("is open in its own window")
+                  && origamiRowInOwnWindow(description: app.current?.rowDescription ?? "").hasSuffix("in its own window"), ["title": page.title])
+            app.bringBack(ids[1])
+            check("bring-back-shows-the-machine-in-the-library-window", app.windowOf(ids[1]) == nil && app.selected == ids[1], ["selected": app.selected ?? "none"])
+            app.openInNewWindow(ids[1]); app.openInNewWindow(ids[1])
+            check("a-second-request-for-a-machine's-window-finds-the-first", app.machineWindows.filter { $0.key == ids[1] }.count == 1, [:])
+            app.bringBack(ids[1])
         }
     }
-    // The tab bar stays hidden while one machine is open and comes back with a second; the cards are Memory and Model
-    // (Nodes only on a machine with several, System once the disk is read).
+    // No menu item names a tab or merges windows, and the summary cards are Memory and Model (Nodes only on a
+    // machine with several, System once the disk is read).
     do {
-        app.closeAllTabsForTest()
-        let bare = app.showsTabBar
-        app.select(model.id)
-        let one = app.showsTabBar
-        if let other = app.models.first(where: { $0.id != model.id }) { app.openInNewTab(other.id) }
-        check("tab-bar-hidden-with-one-machine-and-back-with-two", !bare && !one && app.tabs.count == 2 && app.showsTabBar, ["tabs": app.tabs.count])
-        app.closeTab(app.tabs.last ?? "")
+        let words = (CommandID.allCases.map(\.title) + CommandID.allCases.map { $0.info.title }).filter {
+            $0.range(of: #"\btabs?\b|merge"#, options: [.regularExpression, .caseInsensitive]) != nil
+        }
+        check("no-command-names-a-tab-or-merging-windows", words.isEmpty, ["words": words])
+        check("fit-is-command-option-9-and-command-digits-are-machines",
+              CommandID.fit.info.key == "9" && CommandID.fit.info.modifiers == [.command, .option]
+              && !CommandID.allCases.contains { c in c != .fit && c.info.key == "9" && c.info.modifiers == .command }, [:])
         check("summary-cards-are-memory-then-model", model.record.cards.map(\.title) == ["Memory", "Model"], [:])
     }
     // A start that fails stays "Stopped unexpectedly" with its reason, through later refreshes.
@@ -715,7 +727,7 @@ func runSelfTest(library: String, out: String) {
             var result: Bool?
             nm.create { ok in result = ok }
             check("new-machine-disabled-while-creating", nm.creating && !nm.canCreate, [:])
-            check("new-machine-created-and-opened", waitFor(30) { result != nil } && result == true && app.current?.name == "gamma" && app.tabs.contains(app.current?.id ?? ""),
+            check("new-machine-created-and-opened", waitFor(30) { result != nil } && result == true && app.current?.name == "gamma" && app.selected == app.current?.id,
                   ["active": app.current?.name ?? "none"])
             // The real sheet flow on the fake engine has no firmware to offer, so it must explain and stay.
             let bare = NewMachineModel(app: app); bare.load(); _ = waitFor(30) { !bare.loading }
@@ -1560,7 +1572,6 @@ func runSelfTest(library: String, out: String) {
             w.contentView = nil
             w.close()
             stop()
-            app.closeTab(wide.id)
         } else { check("wide-machine-shows-1280x1024", false, ["error": "no model for the wide machine"]) }
         app.select(model.id)
     }

@@ -1,8 +1,8 @@
-// What a machine's tab shows in each state.
+// What a machine's page shows in each state.
 
 import SwiftUI
 
-/// The CAMetalLayer view, hosted. Tabs can come and go while the machine runs.
+/// The CAMetalLayer view, hosted. Pages can come and go while the machine runs.
 struct MachineDisplay: NSViewRepresentable {
     @ObservedObject var model: MachineModel
 
@@ -12,7 +12,8 @@ struct MachineDisplay: NSViewRepresentable {
     func makeNSView(context: Context) -> MachineView {
         context.coordinator.model = model
         let view = model.makeView()
-        DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
+        // A machine chosen in the sidebar leaves the keyboard there; Return or a click gives it to the guest.
+        if KeyboardFocus.newViewMayTake() { DispatchQueue.main.async { view.window?.makeFirstResponder(view) } }
         return view
     }
 
@@ -54,7 +55,7 @@ struct MachineTab: View {
             .onChange(of: model.tab?.surface) { old, surface in
                 if old != nil, let surface { Self.announce(ui(surface == .console ? .showingTheConsole : .showingTheScreen)) }
             }
-            // Only the machine whose tab shows is here, so a held-back switch waits until its tab is shown.
+            // Only the machine on show is here, so a held-back switch waits until the machine is shown.
             .onChange(of: model.tab?.screenReady, initial: true) { _, ready in
                 guard ready == true else { return }
                 app.toast(.screenReady, screenOf: model.id)
@@ -67,9 +68,6 @@ struct MachineTab: View {
         NSAccessibility.post(element: element, notification: .announcementRequested,
                              userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
-
-    /// The self-tests read the view tree at once, so they get no cross-fade.
-    private static let underTest = CommandLine.arguments.dropFirst().first.map { $0.hasPrefix("--selftest") || $0 == "--docs-shots" } ?? false
 
     @ViewBuilder private var stage: some View {
         if model.panelShown {
@@ -89,7 +87,7 @@ struct MachineTab: View {
                     ScreenView(model: model).transition(.opacity)
                 }
             }
-            .animation(reduceMotion || Self.underTest ? nil : .easeInOut(duration: 0.15), value: model.tab?.surface)
+            .animation(reduceMotion || AppModel.underTest ? nil : .easeInOut(duration: 0.15), value: model.tab?.surface)
         }
     }
 

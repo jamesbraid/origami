@@ -473,10 +473,16 @@ final class AppModel: ObservableObject {
     let launchError: String?
     @Published private(set) var root: URL
     @Published private(set) var models: [MachineModel] = []
-    /// Machines open as tabs, and which one shows.
-    @Published private(set) var tabs: [String] = []
-    @Published var active: String?
-    @Published var sidebarVisible = true
+    /// Which machine each window shows; the core owns the rules.
+    let workspace = OrigamiWorkspace()
+    /// The library window's selection, and the machines that have a window of their own.
+    @Published private(set) var selected: String?
+    @Published private(set) var machineWindows: [OrigamiMachineWindow] = []
+    /// The window commands act on: the library's, or the machine window last made key.
+    @Published private(set) var focus = origamiLibraryWindow()
+    /// Whether Close can act on the key window, which the library window never allows.
+    @Published private(set) var closable = false
+    @Published var sidebarVisible = true { didSet { if oldValue != sidebarVisible { workspace.setSidebarShown(shown: sidebarVisible); saveWorkspace() } } }
     /// Window-opening requests the scene turns into windows.
     @Published var wantSettings = false
     @Published var wantNewMachine = false
@@ -492,13 +498,13 @@ final class AppModel: ObservableObject {
     @Published var droppedDisk: URL?
     /// Shows one of the core's alerts and returns the index of the button pressed. Tests answer it themselves.
     var present: (_ alert: OrigamiAlert) -> Int = { Alerts.run($0) }
-    /// The core's prompt for a running install, with its own text for a quit or a tab close; true to stop it.
+    /// The core's prompt for a running install, with its own text for a quit or a window close; true to stop it.
     /// Return keeps installing, Escape too. Tests answer it themselves.
     var confirmStopInstall: (_ quitting: Bool) -> Bool = { quitting in
         let t = origamiInstallTexts()
         let alert = NSAlert()
         alert.messageText = t.quitHeading
-        alert.informativeText = quitting ? t.quitText : t.tabText
+        alert.informativeText = quitting ? t.quitText : t.windowText
         alert.addButton(withTitle: quitting ? t.stopAndQuit : t.stopAndClose)
         alert.addButton(withTitle: t.keep)
         alert.buttons[0].keyEquivalent = ""
@@ -517,19 +523,20 @@ final class AppModel: ObservableObject {
         ?? FileManager.default.homeDirectoryForCurrentUser
 
     /// A toast over the window, with an action that shows a file when there is one.
-    struct Notice: Equatable { let text: String; let reveal: URL?; var action: String?; var screenOf: String? }
+    struct Notice: Equatable { let text: String; let reveal: URL?; var action: String?; var screenOf: String?; var showMachine: String? }
     @Published private(set) var notice: Notice?
 
-    func announce(_ text: String, reveal: URL? = nil, action: String? = nil, screenOf: String? = nil) {
-        let n = Notice(text: text, reveal: reveal, action: action, screenOf: screenOf)
+    func announce(_ text: String, reveal: URL? = nil, action: String? = nil, screenOf: String? = nil, showMachine: String? = nil) {
+        let n = Notice(text: text, reveal: reveal, action: action, screenOf: screenOf, showMachine: showMachine)
         notice = n
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) { MainActor.assumeIsolated { if self.notice == n { self.notice = nil } } }
     }
 
     /// One of the core's toasts.
-    func toast(_ kind: OrigamiToastKind, reveal: URL? = nil, screenOf: String? = nil) {
+    func toast(_ kind: OrigamiToastKind, reveal: URL? = nil, screenOf: String? = nil, showMachine: String? = nil) {
         let t = origamiToast(kind: kind, platform: thisPlatform)
-        announce(t.text, reveal: reveal, action: reveal == nil && screenOf == nil ? nil : t.action, screenOf: screenOf)
+        announce(t.text, reveal: reveal, action: reveal == nil && screenOf == nil && showMachine == nil ? nil : t.action,
+                 screenOf: screenOf, showMachine: showMachine)
     }
 
     func showScreen(of key: String) {
@@ -543,6 +550,9 @@ final class AppModel: ObservableObject {
     }
     var openWindow: ((String) -> Void)?
     var openConsole: ((String) -> Void)?
+    var openMachineWindow: ((String) -> Void)?
+    /// Machine windows restored at launch, for the main window to open once it has a scene to ask.
+    var pendingWindows: [String] = []
     /// Whether the CPU panel is shown; hidden, nothing is polled.
     @Published var showsCpu = false
 
@@ -563,6 +573,8 @@ final class AppModel: ObservableObject {
         h?.onChange = { [weak self] keys, library in self?.changed(keys, library: library) }
         if let h { CoreCommands.load(h.core) }
         rescanNow()
+        restoreWorkspace()
+        watchWindows()
         // A safety net for an exit the core does not announce: look at machines that should be
         // up every two seconds. Machines at rest cost nothing.
         watchdog = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -574,10 +586,12 @@ final class AppModel: ObservableObject {
         PointerMode(rawValue: AppModel.defaults.string(forKey: "pointerMode") ?? "") ?? .follow
     }
 
-    /// The tab bar shows once a second machine is open.
-    var showsTabBar: Bool { tabs.count > 1 }
-
+    /// The machine the focused window shows: the library's selection, or the machine window's machine.
+    var active: String? { workspace.selection(window: focus) }
     var current: MachineModel? { models.first { $0.id == active } }
+    /// What the library window selects, shown or not.
+    var selectedModel: MachineModel? { models.first { $0.id == selected } }
+    func windowOf(_ key: String) -> UInt32? { machineWindows.first { $0.key == key }?.window }
     func model(named name: String) -> MachineModel? { models.first { $0.name == name } }
 
     // MARK: library and events
@@ -624,10 +638,251 @@ final class AppModel: ObservableObject {
             models = next
             // A change in any machine redraws what shows the app's state: menus, toolbar.
             forwards = models.map { m in m.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() } }
-            let kept = tabs.filter { id in models.contains { $0.id == id } }
-            if kept != tabs { tabs = kept }
+            stateWatchers = models.map { m in
+                m.$state.removeDuplicates().dropFirst().sink { [weak self, weak m] now in
+                    if now == .stoppedUnexpectedly, let m { self?.stoppedOutOfSight(m) }
+                }
+            }
         }
-        if active == nil || !tabs.contains(active!) { active = tabs.first }
+        syncWorkspace()
+    }
+
+    private var stateWatchers: [AnyCancellable] = []
+
+    // MARK: selection and windows
+
+    /// The core is told the rows in order, with which are up; it moves the selection off a machine that went.
+    private func syncWorkspace() {
+        let before = workspace.machineWindows()
+        let gone = workspace.libraryChanged(rows: models.map { OrigamiWorkspaceRow(key: $0.id, running: $0.isRunning) })
+        for w in gone {
+            guard let key = before.first(where: { $0.window == w })?.key else { continue }
+            machineNS[key]?.window?.close(); machineNS[key] = nil
+        }
+        publishWorkspace()
+        if !gone.isEmpty { saveWorkspace() }
+    }
+
+    private func publishWorkspace() {
+        if selected != workspace.selection(window: origamiLibraryWindow()) { selected = workspace.selection(window: origamiLibraryWindow()) }
+        let windows = workspace.machineWindows()
+        if windows != machineWindows { machineWindows = windows }
+        if focus != origamiLibraryWindow(), !windows.contains(where: { $0.window == focus }) { focus = origamiLibraryWindow() }
+    }
+
+    /// Show the machine in the library window, as the core's selection says.
+    func select(_ id: String) {
+        _ = workspace.select(window: origamiLibraryWindow(), key: id)
+        afterSelect()
+    }
+
+    /// A click, an arrow or a shortcut in the library: the keyboard stays where the person has it.
+    func userSelect(_ id: String) {
+        KeyboardFocus.beginSwitch()
+        select(id)
+    }
+
+    /// Row `n` of the library, counting from 1; from a machine window it comes to the library.
+    func selectRow(_ n: Int) {
+        syncWorkspace()
+        KeyboardFocus.beginSwitch()
+        raiseLibrary()
+        guard workspace.selectIndex(window: origamiLibraryWindow(), n: UInt32(n)) != nil else { return }
+        afterSelect(announce: true)
+    }
+
+    /// The next (1) or previous (-1) running machine that is not in a window of its own.
+    func step(_ delta: Int) {
+        syncWorkspace()
+        KeyboardFocus.beginSwitch()
+        raiseLibrary()
+        guard workspace.step(window: origamiLibraryWindow(), delta: Int32(delta)) != nil else { return }
+        afterSelect(announce: true)
+    }
+
+    private func afterSelect(announce: Bool = false) {
+        publishWorkspace()
+        // The guide is the sidebar of the machine being installed; any other machine shows the library.
+        if guideKey != nil { sidebarGuide = selected == guideKey }
+        saveWorkspace()
+        if announce, let m = selectedModel {
+            Self.speak(origamiShowing(name: m.name, state: m.shown))
+        }
+    }
+
+    private static func speak(_ text: String) {
+        guard let element = NSApp.mainWindow ?? NSApp.keyWindow else { return }
+        NSAccessibility.post(element: element, notification: .announcementRequested,
+                             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
+    /// Return on a row: the machine takes the keyboard, or its window comes forward.
+    func activateSelection() {
+        guard let key = selected else { return }
+        if windowOf(key) != nil { raiseMachineWindow(key); return }
+        KeyboardFocus.given()
+        if let v = selectedModel?.view { v.window?.makeFirstResponder(v) }
+    }
+
+    // MARK: machine windows
+
+    /// A weak hold on each machine window's NSWindow, by the machine's key.
+    private var machineNS: [String: WeakWindow] = [:]
+    private(set) weak var libraryWindow: NSWindow?
+    private final class WeakWindow { weak var window: NSWindow?; init(_ w: NSWindow) { window = w } }
+
+    func openInNewWindow(_ key: String) {
+        syncWorkspace()
+        guard workspace.openInNewWindow(key: key) != nil else { return }
+        publishWorkspace()
+        if guideKey == key { sidebarGuide = false }
+        saveWorkspace()
+        openMachineWindow?(key)
+    }
+
+    func raiseMachineWindow(_ key: String) {
+        if let w = machineNS[key]?.window { w.makeKeyAndOrderFront(nil) } else { openMachineWindow?(key) }
+    }
+
+    func raiseLibrary() {
+        if let w = libraryWindow { w.makeKeyAndOrderFront(nil) } else { openWindow?("main") }
+    }
+
+    /// Bring the machine back into the library window and show it there, without a question.
+    func bringBack(_ key: String) {
+        guard let id = windowOf(key) else { return }
+        closeNow(window: id)
+        select(key)
+        raiseLibrary()
+    }
+
+    /// A machine window appeared: the scene may have been opened by the system's own restoration, so only a
+    /// running machine of the library keeps one.
+    func registerMachineWindow(_ key: String, _ window: NSWindow) {
+        machineNS[key] = WeakWindow(window)
+        syncWorkspace()
+        if windowOf(key) == nil {
+            guard models.first(where: { $0.id == key })?.isRunning == true, workspace.openInNewWindow(key: key) != nil else {
+                machineNS[key] = nil; window.close(); return
+            }
+            publishWorkspace(); saveWorkspace()
+        }
+        if NSApp.keyWindow === window, let id = windowOf(key) { focus = id; closable = true }
+        guardClose(window) { [weak self] in self?.requestClose(key) }
+    }
+
+    func registerLibraryWindow(_ window: NSWindow) {
+        libraryWindow = window
+        if NSApp.keyWindow === window { focus = origamiLibraryWindow(); closable = false }
+        // The library window is the app's: closing it quits, and quitting asks about running machines.
+        guardClose(window) { NSApp.terminate(nil) }
+    }
+
+    /// The red button runs `action` instead of closing the window.
+    private func guardClose(_ window: NSWindow, _ action: @escaping () -> Void) {
+        let g = CloseGuard(action)
+        closeGuards.append(g)
+        window.standardWindowButton(.closeButton).map { $0.target = g; $0.action = #selector(CloseGuard.fire) }
+    }
+    private var closeGuards: [CloseGuard] = []
+
+    final class CloseGuard: NSObject {
+        let action: () -> Void
+        init(_ action: @escaping () -> Void) { self.action = action }
+        @objc func fire() { action() }
+    }
+
+    /// Set once a quit is going ahead: the windows closing with the app are not the person closing them.
+    private(set) var terminating = false
+
+    /// A quit is accepted: keep the windows of machines still running, then let the windows go.
+    func beginTerminating() {
+        saveWorkspace()
+        terminating = true
+    }
+
+    /// The machine window went away by itself.
+    func machineWindowGone(_ key: String) {
+        machineNS[key] = nil
+        if terminating { return }
+        if let id = windowOf(key) { _ = workspace.closeWindow(window: id); publishWorkspace(); saveWorkspace() }
+    }
+
+    private func closeNow(window id: UInt32) {
+        let keys = workspace.closeWindow(window: id)
+        for k in keys { machineNS[k]?.window?.close(); machineNS[k] = nil }
+        publishWorkspace()
+        saveWorkspace()
+    }
+
+    /// Closing a machine window never ends a machine without asking: Keep running, Power off or Cancel.
+    func requestClose(_ key: String) {
+        guard let id = windowOf(key) else { machineNS[key]?.window?.close(); return }
+        if let install = installs[key], installRunning(key) {
+            if confirmStopInstall(false) { install.stopInstall { self.closeNow(window: id) } }
+            return
+        }
+        guard let m = models.first(where: { $0.id == key }), m.isRunning else { closeNow(window: id); return }
+        let alert = origamiAlert(kind: .closeWindow(name: m.name), platform: thisPlatform)
+        let i = present(alert)
+        guard alert.buttons.indices.contains(i) else { return }
+        switch alert.buttons[i].role {
+        case .safe: closeNow(window: id)
+        case .destructive: m.stop { [weak self] e in if let e { self?.stopFailed(m, e) } else { self?.closeNow(window: id) } }
+        case .cancel: break
+        }
+    }
+
+    /// File > Close: a machine window asks first; Console, Diagnostics and Settings close as they are.
+    func closeKeyWindow() {
+        guard let w = NSApp.keyWindow, w !== libraryWindow else { return }
+        if let key = machineNS.first(where: { $0.value.window === w })?.key { requestClose(key) } else { w.performClose(nil) }
+    }
+
+    /// Which window commands act on, and whether Close can.
+    private func watchWindows() {
+        NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] n in
+            guard let w = n.object as? NSWindow else { return }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if w === self.libraryWindow { self.focus = origamiLibraryWindow() }
+                else if let key = self.machineNS.first(where: { $0.value.window === w })?.key, let id = self.windowOf(key) { self.focus = id }
+                self.closable = w !== self.libraryWindow && w.styleMask.contains(.closable)
+            }
+        }
+    }
+
+    /// A machine that ended by itself while no window shows it says so, with a way to it.
+    private func stoppedOutOfSight(_ m: MachineModel) {
+        let viewed = (selected == m.id && windowOf(m.id) == nil) || windowOf(m.id) != nil
+        guard !viewed else { return }
+        toast(.stoppedUnexpectedly(name: m.name), showMachine: m.id)
+    }
+
+    /// Show the machine where it is: raise its window, or select it in the library.
+    func show(_ key: String) {
+        if windowOf(key) != nil { raiseMachineWindow(key) } else { select(key); raiseLibrary() }
+    }
+
+    // MARK: saved state
+
+    static let workspaceKey = "workspace"
+    /// Self-tests and documentation pictures get no cross-fade and neither read nor leave the person's saved windows.
+    static let underTest = CommandLine.arguments.dropFirst().first.map { $0.hasPrefix("--selftest") || $0 == "--docs-shots" } ?? false
+
+    func saveWorkspace() {
+        guard !Self.underTest else { return }
+        _ = workspace.libraryChanged(rows: models.map { OrigamiWorkspaceRow(key: $0.id, running: $0.isRunning) })
+        AppModel.defaults.set(workspace.state(), forKey: Self.workspaceKey)
+    }
+
+    /// Select what was selected and bring back the windows of machines still running; nothing starts.
+    private func restoreWorkspace() {
+        guard !Self.underTest, let text = AppModel.defaults.string(forKey: Self.workspaceKey) else { return }
+        let r = workspace.restore(text: text)
+        sidebarVisible = r.sidebar
+        pendingWindows = r.windows.map(\.key)
+        publishWorkspace()
     }
 
     /// Re-read every machine that should be running, and the library if one was left running.
@@ -658,52 +913,11 @@ final class AppModel: ObservableObject {
     /// The Input preference changed: every machine follows it at once.
     func defaultPointerChanged() { for m in models { m.pointerMode = defaultPointer } }
 
-    // MARK: tabs
-
-    /// A click in the library: show the machine in the current tab.
-    func select(_ id: String) {
-        if tabs.contains(id) { active = id; return }
-        if let a = active, let i = tabs.firstIndex(of: a) {
-            replaced = (slot: i, old: a, new: id)
-            tabs[i] = id
-        } else { tabs.append(id) }
-        active = id
-    }
-
-    /// The last tab a click took over: (slot, machine it showed, machine now shown there).
-    private var replaced: (slot: Int, old: String, new: String)?
-
-    /// Open the machine in a tab of its own. If a plain click just took over another tab to show
-    /// this machine (the first click of a double-click), give that tab its machine back.
-    func openInNewTab(_ id: String) {
-        if let r = replaced, r.new == id, r.slot < tabs.count, tabs[r.slot] == id, !tabs.contains(r.old) {
-            tabs[r.slot] = r.old
-            tabs.append(id)
-        } else if !tabs.contains(id) {
-            tabs.append(id)
-        }
-        replaced = nil
-        active = id
-    }
-
-    func closeTab(_ id: String) {
-        guard let i = tabs.firstIndex(of: id) else { return }
-        // Closing a tab never ends a machine: the runner owns it.
-        tabs.remove(at: i)
-        if active == id { active = tabs.isEmpty ? nil : tabs[min(i, tabs.count - 1)] }
-    }
-
-    func closeAllTabsForTest() { tabs = []; active = nil; replaced = nil }
-
-    func step(_ delta: Int) {
-        guard tabs.count > 1, let a = active, let i = tabs.firstIndex(of: a) else { return }
-        active = tabs[(i + delta + tabs.count) % tabs.count]
-    }
-
     // MARK: commands
 
-    func isEnabled(_ command: CommandID) -> Bool {
-        let m = current
+    /// `target` is the machine a window's own toolbar acts on; menus and shortcuts use the focused window's.
+    func isEnabled(_ command: CommandID, on target: MachineModel? = nil) -> Bool {
+        let m = target ?? current
         switch command {
         case .start: return m?.canStart ?? false
         case .powerOff: return (m?.canStop ?? false) && m?.state != .starting
@@ -720,8 +934,9 @@ final class AppModel: ObservableObject {
         case .installIrix: return m?.record.runsIrix == true && (m?.state == .stopped || m?.state == .stoppedUnexpectedly)
         case .diagnostics, .showInFinder: return m != nil
         case .remove: return m.map { $0.canRemove } ?? false
-        case .closeTab: return active != nil
-        case .nextTab, .previousTab: return tabs.count > 1
+        case .closeWindow: return closable
+        case .nextMachine, .previousMachine: return models.contains { $0.isRunning && windowOf($0.id) == nil }
+        case .openInNewWindow: return selected != nil && focus == origamiLibraryWindow()
         case .fit, .actualSize, .pointScale, .doubleScale: return m?.state == .running
         case .console: return m.map { $0.isUp && $0.tab?.hasScreen == true && !$0.panelShown } ?? false
         case .consolePanel: return m.map { $0.isUp && $0.tab?.hasScreen == true } ?? false
@@ -739,9 +954,9 @@ final class AppModel: ObservableObject {
         return alert.buttons.indices.contains(i) && alert.buttons[i].role == .destructive
     }
 
-    func invoke(_ command: CommandID) {
-        guard isEnabled(command) else { return }
-        let m = current
+    func invoke(_ command: CommandID, on target: MachineModel? = nil) {
+        guard isEnabled(command, on: target) else { return }
+        let m = target ?? current
         switch command {
         case .start: m?.start()
         case .powerOff:
@@ -781,22 +996,24 @@ final class AppModel: ObservableObject {
         case .consolePanel: m?.consolePanel.toggle()
         case .consoleWindow: if let m { openConsole?(m.id) }
         case .settings: wantSettings = true
-        case .installIrix: if let m { installIrix(m.id) }
+        // The guide takes over the sidebar of the window that shows the machine, so the machine comes back first.
+        case .installIrix: if let m { bringBack(m.id); installIrix(m.id) }
         case .showInFinder:
             if let m { NSWorkspace.shared.activateFileViewerSelecting([root.appendingPathComponent(m.name)]) }
         case .remove: if let m { remove(m.id) }
-        case .closeTab: if let a = active { closeTabAsking(a) }
-        case .nextTab: step(1)
-        case .previousTab: step(-1)
+        case .closeWindow: closeKeyWindow()
+        case .nextMachine: step(1)
+        case .previousMachine: step(-1)
+        case .openInNewWindow: if let id = selected { openInNewWindow(id) }
         case .showLibrary: sidebarVisible.toggle()
-        case .library: sidebarVisible = true; sidebarGuide = false
+        case .library: raiseLibrary(); sidebarVisible = true; sidebarGuide = false
         case .fit: toast(.pictureSize(name: command.title))   // the picture always fills the window
         case .pointScale: m?.fitter?.show(pointsPerPixel: 1); toast(.pictureSize(name: command.title))
         case .doubleScale: m?.fitter?.show(pointsPerPixel: 2); toast(.pictureSize(name: command.title))
         case .actualSize:
             if let f = m?.fitter { f.show(pointsPerPixel: 1 / max(1, f.backing.rounded())); toast(.pictureSize(name: command.title)) }
         case .chooseLibrary: if let url = openFolderPanel() { chooseLibrary(url) }
-        case .newMachine: wantNewMachine = true
+        case .newMachine: raiseLibrary(); wantNewMachine = true
         case .pasteAsTyping: break
         case .keyboardShortcuts: openWindow?("shortcuts")
         }
@@ -821,7 +1038,6 @@ final class AppModel: ObservableObject {
             announce(Self.sentence(of: error))
             return false
         }
-        closeTab(key)
         rescanNow()
         toast(.removed(name: m.name))
         return true
@@ -882,24 +1098,6 @@ final class AppModel: ObservableObject {
         models.first { $0.id == key }.map { $0.installing = false }
     }
 
-    /// Closing a tab whose install server runs asks first, in the core's words; Keep Installing leaves the tab open.
-    /// A running machine asks with the core's alert: closing the tab can leave it running.
-    func closeTabAsking(_ id: String) {
-        if let install = installs[id], installRunning(id) {
-            if confirmStopInstall(false) { install.stopInstall { self.closeTab(id) } }
-            return
-        }
-        guard let m = models.first(where: { $0.id == id }), m.isRunning else { closeTab(id); return }
-        let alert = origamiAlert(kind: .closeTab(name: m.name), platform: thisPlatform)
-        let i = present(alert)
-        guard alert.buttons.indices.contains(i) else { return }
-        switch alert.buttons[i].role {
-        case .safe: closeTab(id)
-        case .destructive: m.stop { [weak self] e in if let e { self?.stopFailed(m, e) } else { self?.closeTab(id) } }
-        case .cancel: break
-        }
-    }
-
     /// Cancel every running server and force-stop its machine, for a quit that was confirmed.
     func stopInstalls(done: @escaping @MainActor () -> Void) {
         let running = installs.filter { installRunning($0.key) }.map { $0.value }
@@ -911,7 +1109,7 @@ final class AppModel: ObservableObject {
     /// Whether any assistant's media server is running, which quitting would stop.
     var installServing: Bool { installs.keys.contains { installRunning($0) } }
 
-    /// Whether the machine's install is running and quitting or closing its tab would stop it.
+    /// Whether the machine's install is running and quitting or closing its window would stop it.
     func installRunning(_ id: String) -> Bool { installs[id]?.busyInstalling ?? false }
 
     // MARK: quit
