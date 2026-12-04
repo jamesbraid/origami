@@ -51,4 +51,11 @@ for sc in $SCEN; do run "$sc" x11 "$sc"; done
 # The behaviour table at 1x and 2x, on a screen big enough for its larger rows.
 [ -n "${SHOTS_ONLY:-}" ] || [ -n "${*:-}" ] || XVFB_SCREEN=3200x2400 run behaviour x11 behaviour
 [ -n "${SHOTS_ONLY:-}" ] || [ -n "${*:-}" ] || GDK_SCALE=2 XVFB_SCREEN=4200x3000 run behaviour-2x x11 behaviour
+# Fractional display scales under sway: Fit resized once at device resolution, then Actual Size fullscreen on an output
+# sized so the view is a device pixel or two over the picture (885x683 logical at 1.5, 1028x821 at 1.25).
+[ -n "${SHOTS_ONLY:-}" ] || [ -n "${*:-}" ] || (SWAY_OUTPUT="resolution 2400x1500 scale 1.25" run hidpi-sway-1.25x sway hidpi)
+[ -n "${SHOTS_ONLY:-}" ] || [ -n "${*:-}" ] || (SWAY_FULLSCREEN=1 SWAY_OUTPUT="resolution 1701x1125 scale 1.5" run sharp-sway-1.5x sway sharp)
+[ -n "${SHOTS_ONLY:-}" ] || [ -n "${*:-}" ] || (SWAY_FULLSCREEN=1 SWAY_OUTPUT="resolution 1635x1110 scale 1.25" run sharp-sway-1.25x sway sharp)
+# Scale 2 under sway, sized so Fit comes out at exactly two device pixels per guest pixel.
+[ -n "${SHOTS_ONLY:-}" ] || [ -n "${*:-}" ] || (SWAY_OUTPUT="resolution 3400x2242 scale 2" run hidpi-sway-2x sway hidpi)
 [ -n "${SHOTS_ONLY:-}" ] || run pointer-sway sway pointer

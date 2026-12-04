@@ -164,6 +164,119 @@ def ppm_to_png(ppm, name):
     return p
 
 
+def read_ppm(path):
+    d = open(path, "rb").read()
+    m = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", d)
+    return int(m[1]), int(m[2]), d[m.end():]
+
+
+def grab_screen(name):
+    """The whole display at device resolution as a PPM: (width, height, RGB, path)."""
+    p = os.path.join(out, name + ".ppm")
+    cmd = ["import", "-window", "root", "-depth", "8", p] if mode == "x11" else ["grim", "-t", "ppm", p]
+    # grim dies of SIGBUS when /dev/shm is briefly full (the guest's picture lives there too).
+    for _ in range(5):
+        if subprocess.run(cmd).returncode == 0:
+            break
+        time.sleep(2)
+    else:
+        raise SystemExit("could not photograph the display: " + " ".join(cmd))
+    return read_ppm(p) + (p,)
+
+
+def steady_pair(a, name, machine):
+    """The guest's screendump (width, height, RGB, path) and a screenshot of the display taken between
+    two identical ones: the PROM's hourglass turns, and a guest that moved in between would count as a blur."""
+    for _ in range(8):
+        c = a.req("compare %s %s" % (name, machine))
+        first = read_ppm(c["ppm"])
+        shot_ = grab_screen(name)
+        if read_ppm(a.req("compare %s-after %s" % (name, machine))["ppm"]) == first:
+            break
+        time.sleep(0.3)
+    return first + (c["ppm"],), shot_
+
+
+def align_picture(want, dw, dh, s, sw, ox, oy, rx=24, ry=90):
+    """Offset from (ox, oy) at which screenshot `s` best shows the picture `want`; window chrome puts
+    it a few pixels off the widget's corner. Coarse score on every offset, fine on the best few."""
+    # Strong edges pin the offset in both axes; flat and gradient areas agree at many offsets.
+    def edge(x, y):
+        a = (y * dw + x) * 3
+        return any(max(abs(want[a + k] - want[a + o + k]) for k in range(3)) > 40 for o in (3, -3, dw * 3, -dw * 3))
+
+    edges = [(x, y) for y in range(16, dh - 16, 2) for x in range(16, dw - 17, 2) if edge(x, y)]
+
+    def points(n):
+        return edges[::max(1, len(edges) // n)] + [(x, y) for y in range(16, dh - 16, max(1, dh // 8)) for x in range(16, dw - 16, max(1, dw // 8))]
+
+    def score(d, pts):
+        t = 0
+        for x, y in pts:
+            a = ((oy + d[1] + y) * sw + ox + d[0] + x) * 3
+            b = (y * dw + x) * 3
+            t += max(0, 3 - max(abs(s[a + k] - want[b + k]) for k in range(3)))
+        return t
+
+    coarse = points(60)
+    fine = points(400)
+    offsets = [(dx, dy) for dx in range(-rx, rx + 1) for dy in range(-ry // 3, ry + 1)]
+    top = sorted(offsets, key=lambda d: (-score(d, coarse), abs(d[0]) + abs(d[1])))[:8]
+    near = {(d[0] + i, d[1] + j) for d in top for i in range(-2, 3) for j in range(-2, 3)}
+    return max(near, key=lambda d: (score(d, fine), -abs(d[0]) - abs(d[1])))
+
+
+def picture_origin(m):
+    """Where the machine's picture starts on the display, as far as the window's own coordinates say."""
+    f = m["scale_factor"]
+    d, s = m["picture"]["device"], m["picture"]["shift"]
+    ox, oy = round(m["screen_bounds"][0] * f + d[0] + s[0]), round(m["screen_bounds"][1] * f + d[1] + s[1])
+    if mode == "x11":
+        info = sh("xwininfo", "-id", app_window()).stdout
+        ox, oy = (v + int(re.search(r"Absolute upper-left %s:\s+(-?\d+)" % k, info)[1]) for v, k in ((ox, "X"), (oy, "Y")))
+    return ox, oy
+
+
+def device_pixels_differing(a, name, machine="octane2"):
+    """Device pixels on screen over 2 off in a channel (rounding moves 1, smoothing tens) from the
+    guest's screendump scaled nearest by the whole step; None when the step is not whole."""
+    m = a.machine(machine)
+    pic = m["picture"]
+    n = round(pic["step"])
+    if n < 1 or abs(pic["step"] - n) > 1e-6:
+        return None
+    (gw, gh, g, _), (sw, sh_, s, _) = steady_pair(a, name, machine)
+    want = b"".join(b"".join(g[i:i + 3] * n for i in range(y * gw * 3, (y + 1) * gw * 3, 3)) * n for y in range(gh))
+    ox, oy = picture_origin(m)
+    dx, dy = align_picture(want, gw * n, gh * n, s, sw, ox, oy)
+    ox, oy = ox + dx, oy + dy
+    print("picture found at %d,%d on screen, %d,%d from the widget's own coordinates" % (ox, oy, dx, dy), flush=True)
+    bad = 0
+    for y in range(gh * n):
+        got = s[((oy + y) * sw + ox) * 3:((oy + y) * sw + ox + gw * n) * 3]
+        exp = want[y * gw * n * 3:(y + 1) * gw * n * 3]
+        if got != exp:
+            bad += sum(1 for i in range(0, len(exp), 3) if any(abs(got[i + k] - exp[i + k]) > 2 for k in range(3)))
+    return bad
+
+
+def device_pixels_resampled(a, name, machine="octane2"):
+    """Fraction of device pixels on screen over 6% off the guest's screendump resized once, bilinear, to
+    the picture's rectangle: a picture stretched twice or sized wrong differs along every edge."""
+    m = a.machine(machine)
+    w, h = m["picture"]["device"][2:]
+    (_, _, _, guest_ppm), (sw, sh_, s, shot_ppm) = steady_pair(a, name, machine)
+    ref = os.path.join(out, name + "-ref.ppm")
+    sh("convert", guest_ppm, "-filter", "triangle", "-resize", "%dx%d!" % (w, h), ref)
+    ox, oy = picture_origin(m)
+    dx, dy = align_picture(read_ppm(ref)[2], w, h, s, sw, ox, oy)
+    print("picture found at %d,%d on screen, %d,%d from the widget's own coordinates" % (ox + dx, oy + dy, dx, dy), flush=True)
+    region = os.path.join(out, name + "-region.ppm")
+    sh("convert", shot_ppm, "-crop", "%dx%d+%d+%d" % (w, h, ox + dx, oy + dy), "+repage", region)
+    r = sh("compare", "-metric", "AE", "-fuzz", "6%", region, ref, "null:")
+    return float(r.stderr.split()[0]) / (w * h)
+
+
 def ocr(png):
     r = sh("tesseract", png, "-", "--psm", "6")
     return r.stdout
@@ -1881,12 +1994,14 @@ def hidpi():
         check("first picture within 15 min", c is not None)
         if not c:
             return
-        r = a.req("invoke window.console octane2")
-        check("the Console in new window command opens the console", r.get("ok"), r)
-        time.sleep(1)
-        shot("console")
-        sh("wmctrl", "-c", ":ACTIVE:")
-        time.sleep(0.5)
+        if mode == "x11":
+            # Closing it needs wmctrl, and under sway it would stay over the picture.
+            r = a.req("invoke window.console octane2")
+            check("the Console in new window command opens the console", r.get("ok"), r)
+            time.sleep(1)
+            shot("console")
+            sh("wmctrl", "-c", ":ACTIVE:")
+            time.sleep(0.5)
         win = app_window()
         time.sleep(1.5)
         first = a.machine("octane2")["picture"]
@@ -1928,6 +2043,12 @@ def hidpi():
         check("fit fills the view at step %.3f" % want, abs(pic["step"] - want) < 0.002 and fills(pic, view_w, view_h, factor), [pic, want])
         check("a fractional step is not drawn nearest", pic["nearest"] == (abs(pic["step"] - round(pic["step"])) < 1e-6 and pic["step"] >= 1), pic)
         shot("hidpi-fit")
+        if mode != "x11" and pic["nearest"]:
+            bad = device_pixels_differing(a, "hidpi-fit-device")
+            check("fit at step %s: every guest pixel is whole device pixels, unsmoothed (%s differ)" % (pic["step"], bad), bad == 0, bad)
+        elif mode != "x11":
+            off = device_pixels_resampled(a, "hidpi-fit-device")
+            check("fit: the picture is the guest resized once, at device resolution (%.2f%% of pixels differ, at most 5)" % (100 * off), off < 0.05, off)
         json.dump(a.machine("octane2"), open(os.path.join(out, "geometry.json"), "w"))
         if win:
             before = win_size()
@@ -1951,9 +2072,16 @@ def hidpi():
             mon = [int(v) / factor for v in (os.environ.get("XVFB_SCREEN") or "1600x1300").split("x")]
             if guest[0] * step / factor <= mon[0] - 32 - 300 and guest[1] * step / factor <= mon[1] - 96 - 100:
                 check("%s: %s device px per guest px" % (cmd, step), abs(pic["step"] - step) < 1e-6, pic)
+            elif not win:
+                check("%s: a fullscreen window is not resized, so the picture keeps filling it" % cmd, fills(pic, m["screen_bounds"][2], m["screen_bounds"][3], factor), [pic, m["screen_bounds"]])
             else:
-                check("%s: does not fit the monitor, so the picture fills what the window can be" % cmd, pic["step"] <= step + 1e-6 and (not win or win_size()[0] <= mon[0] * factor), [pic, mon])
+                check("%s: does not fit the monitor, so the picture fills what the window can be" % cmd, pic["step"] <= step + 1e-6 and win_size()[0] <= mon[0] * factor, [pic, mon])
             shot("hidpi-" + cmd.split(".")[1])
+            bad = device_pixels_differing(a, "hidpi-%s-device" % cmd.split(".")[1]) if mode == "x11" else None
+            if bad is None:
+                skip("%s: device pixels" % cmd, "needs X11 to resize the window" if mode != "x11" else "step %s is not whole" % pic["step"])
+            else:
+                check("%s: every guest pixel is %d x %d device pixels, unsmoothed (%d differ)" % (cmd, round(pic["step"]), round(pic["step"]), bad), bad == 0, bad)
             if win:
                 held = win_size()
                 time.sleep(1)
@@ -1980,6 +2108,43 @@ def hidpi():
         st = a.req("stats")
         json.dump(st, open(os.path.join(out, "stats.json"), "w"), indent=1)
         print(json.dumps(st["machines"][0].get("pump_us")), json.dumps(st["machines"][0].get("gpu_copy_us")))
+    finally:
+        a.stop()
+
+
+def pointer_over_pixel(a, name="octane2"):
+    """A pointer three quarters into device pixel (101, 301) of the drawn picture is over guest pixel 101, 301."""
+    if VPTR is None:
+        skip("pointer maps to the drawn pixel", "no virtual pointer helper")
+        return
+    ox, oy = picture_origin(a.machine(name))
+    w, h = (int(v) for v in re.search(r"resolution (\d+)x(\d+)", os.environ["SWAY_OUTPUT"]).groups())
+    for _ in range(2):
+        vp("abs %d %d %d %d" % (4 * (ox + 101) + 3, 4 * (oy + 301) + 3, 4 * w, 4 * h))
+    got = a.wait("the pointer's pixel", lambda: a.machine(name)["pointer_at"] == [101, 301], 5, 0.2)
+    check("the pointer maps to the guest pixel drawn under it", got is not None, a.machine(name)["pointer_at"])
+
+
+def sharp():
+    """View > Actual Size at a fractional scale (fullscreen sway, SWAY_FULLSCREEN=1): the view is a device
+    pixel or so over the picture, which must still be one device pixel per guest pixel, unsmoothed."""
+    start_vptr()
+    create_machine("octane2")
+    a = App()
+    try:
+        a.wait("library", lambda: a.state()["library"], 30)
+        a.req("open octane2")
+        a.req("invoke machine.start octane2")
+        check("first picture within 15 min", prom_ready(a, "octane2") is not None)
+        a.req("invoke view.actual-size octane2")
+        a.wait("one device pixel per guest pixel", lambda: abs(a.machine("octane2")["picture"]["step"] - 1.0) < 1e-6, 15, 0.5)
+        time.sleep(1.5)
+        m = a.machine("octane2")
+        check("actual size at scale %s is 1 device pixel per guest pixel" % m["scale_factor"], m["picture"]["step"] == 1.0 and m["picture"]["nearest"], m["picture"])
+        shot("actual-size")
+        bad = device_pixels_differing(a, "actual-size-device")
+        check("every guest pixel is one device pixel, unsmoothed (%s differ)" % bad, bad == 0, bad)
+        pointer_over_pixel(a)
     finally:
         a.stop()
 
@@ -2760,7 +2925,7 @@ def gpu_fault():
         a.stop()
 
 
-SCENARIOS = {"library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "versions": versions, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "behaviour": behaviour, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True), "gpu-handoff": lambda: first_light(True, gpu=True), "gpu-fault": gpu_fault}
+SCENARIOS = {"library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "versions": versions, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "sharp": sharp, "behaviour": behaviour, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True), "gpu-handoff": lambda: first_light(True, gpu=True), "gpu-fault": gpu_fault}
 try:
     SCENARIOS[scenario]()
 finally:

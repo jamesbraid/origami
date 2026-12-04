@@ -4,6 +4,8 @@
 set -eu
 OUT=$1; MODE=$2; shift 2
 export COMPOSITOR=$MODE
+# native.sh runs several sessions in one container: stop this one's compositor when it ends.
+trap 'pkill -P $$ 2>/dev/null || true' EXIT
 mkdir -p "$OUT" "$WORK"
 export XDG_RUNTIME_DIR=$(mktemp -d /tmp/xdg.XXXXXX); chmod 700 "$XDG_RUNTIME_DIR"
 unset WAYLAND_DISPLAY DISPLAY || true
@@ -37,6 +39,9 @@ sway)
   # The one test compositor with pointer constraints, relative pointer and a
   # virtual pointer, so capture mode can be checked end to end.
   printf 'output * %s\nfor_window [app_id="fans.irix.Origami"] fullscreen enable\n' "${SWAY_OUTPUT:-resolution 1280x720}" > "$OUT/sway.conf"
+  # A fullscreen window has no client shadow and sits at the origin, so the compositor draws its
+  # buffer one to one; a floating one with a shadow is stretched by a device pixel at 1.5.
+  [ -z "${SWAY_FULLSCREEN:-}" ] || printf 'for_window [app_id=".*"] fullscreen enable\n' >> "$OUT/sway.conf"
   export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=${WLR_RENDERER:-$([ -n "${NVIDIA_RUN:-}" ] && echo gles2 || echo pixman)}
   sway --unsupported-gpu -c "$OUT/sway.conf" >"$OUT/sway.log" 2>&1 &
   sleep 4

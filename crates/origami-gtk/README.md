@@ -45,6 +45,10 @@ Xvfb, wtype under cage, a virtual pointer under sway):
 - `hidpi`: two machines of one product opened by real library clicks; the picture's
   scale step, filter and pointer mapping under `GDK_SCALE=2` (`XVFB_SCREEN`,
   `HIDPI_WINDOW`) or a scaled sway output (`SWAY_OUTPUT`).
+- `sharp`: View > Actual Size on a fullscreen sway output at a fractional scale (`SWAY_FULLSCREEN=1`,
+  `SWAY_OUTPUT`): one device pixel per guest pixel, checked on the screenshot. `hidpi` also
+  compares the screenshot's picture with the guest's own pixels at whole steps, and with one
+  bilinear resize at fractional ones.
 - `frames`: boot to the PROM and print what presenting cost.
 - `sidebar`: real clicks and keys on the library (select, arrows, Ctrl+Shift+digit, row menu),
   Open in new window and its page, and the summary cards.
