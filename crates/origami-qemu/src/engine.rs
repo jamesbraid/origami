@@ -36,6 +36,8 @@ pub struct QemuEngine {
     rt: Runtime,
     catalogue: Mutex<Option<Arc<Catalogue>>>,
     next_id: AtomicU32,
+    /// What `qemu --version` said. A failed ask is made again.
+    version: Mutex<Option<String>>,
 }
 
 impl QemuEngine {
@@ -46,6 +48,7 @@ impl QemuEngine {
             rt,
             catalogue: Mutex::new(None),
             next_id: AtomicU32::new(1),
+            version: Mutex::new(None),
         }
     }
 
@@ -90,6 +93,14 @@ fn display_of(request: DisplayRequest) -> Display {
 }
 
 impl Engine for QemuEngine {
+    fn program_version(&self) -> Option<String> {
+        let mut known = self.version.lock().unwrap_or_else(|e| e.into_inner());
+        if known.is_none() {
+            *known = runtime::version(&self.rt.qemu());
+        }
+        known.clone()
+    }
+
     fn info(&self) -> EngineInfo {
         let formats = |kind, formats: &[DiskFormat], preferred| DriveFormats {
             kind,
@@ -100,7 +111,7 @@ impl Engine for QemuEngine {
             id: ENGINE.into(),
             version: None,
             source: None,
-            program: None,
+            program: Some(self.rt.qemu()),
             capabilities: Capabilities {
                 display: DisplayKind::Socket,
                 max_heads: MAX_HEADS,

@@ -348,6 +348,10 @@ impl Engine for RunnerEngine {
         self.inner.info()
     }
 
+    fn program_version(&self) -> Option<String> {
+        self.inner.program_version()
+    }
+
     fn catalogue(&self) -> Result<Arc<Catalogue>> {
         self.inner.catalogue()
     }

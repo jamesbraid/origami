@@ -7,6 +7,7 @@ use origami_machine::{
 };
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
+use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::fs::FileTypeExt;
 #[cfg(windows)]
@@ -45,6 +46,56 @@ pub enum ShmProtocol {
     V3,
     /// The `display-shm` device.
     V4,
+}
+
+/// The version in `qemu --version` output. A release prints
+/// `QEMU emulator version 11.1.90 (sgi-origami 11.1.90-5)` and is named by
+/// its package, `(sgi-origami 11.1.90-5)`; any other build is given as
+/// printed, such as `11.1.90-gd9ed43f` or `9.2.0 (Debian 1:9.2+ds)`.
+pub fn parse_version(text: &str) -> Option<String> {
+    let line = text
+        .lines()
+        .next()?
+        .strip_prefix("QEMU emulator version ")?
+        .trim();
+    match line.split_once(" (sgi-origami ") {
+        Some((_, package)) if package.ends_with(')') => Some(format!("(sgi-origami {package}")),
+        _ => Some(line).filter(|l| !l.is_empty()).map(str::to_owned),
+    }
+}
+
+/// How long `qemu --version` gets before the QEMU is taken as not answering.
+const VERSION_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_millis(500)
+} else {
+    Duration::from_secs(5)
+};
+
+/// What the QEMU at `qemu` says its version is, or `None` when it will not
+/// run or does not answer in [`VERSION_TIMEOUT`].
+pub fn version(qemu: &Path) -> Option<String> {
+    let mut child = Command::new(qemu)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let end = Instant::now() + VERSION_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let mut text = String::new();
+    child.stdout.take()?.read_to_string(&mut text).ok()?;
+    status.success().then(|| parse_version(&text))?
 }
 
 /// How long a QEMU gets to answer the probe.
@@ -1357,6 +1408,68 @@ mod tests {
     use super::*;
     use crate::test_machines;
     use origami_machine::{preset, Machine, Network, PortForward};
+
+    fn runtime_in(dir: &Path) -> Runtime {
+        Runtime::resolve(Some(dir.to_path_buf()), Path::new("/nowhere/bin/origami")).unwrap()
+    }
+
+    #[test]
+    fn a_release_is_named_by_its_package_and_any_other_build_as_reported() {
+        let said =
+            |v: &str| parse_version(&format!("QEMU emulator version {v}\nCopyright (c) 2026\n"));
+        assert_eq!(
+            said("11.1.90 (sgi-origami 11.1.90-5)").as_deref(),
+            Some("(sgi-origami 11.1.90-5)")
+        );
+        for as_printed in [
+            "11.1.90-gd9ed43f",
+            "9.2.0",
+            "9.2.0 (Debian 1:9.2+ds)",
+            "11.1.90 (v11.2.0-rc0-6704-g18e754ffd255)",
+        ] {
+            assert_eq!(said(as_printed).as_deref(), Some(as_printed));
+        }
+        assert_eq!(parse_version("usage: qemu"), None);
+        assert_eq!(parse_version("QEMU emulator version \n"), None);
+    }
+
+    #[test]
+    fn the_runtimes_qemu_is_asked_for_its_version_and_a_missing_one_has_none() {
+        use origami_engine::Engine;
+        let root = tempfile::tempdir().unwrap();
+        let rt = runtime_in(&crate::test_support::fake_runtime(root.path()));
+        assert_eq!(
+            version(&rt.qemu()).as_deref(),
+            Some("(sgi-origami 11.1.90-5)")
+        );
+        let engine = crate::QemuEngine::new(rt);
+        assert_eq!(
+            engine.program_version().as_deref(),
+            Some("(sgi-origami 11.1.90-5)")
+        );
+        // Telling the engine apart must not run QEMU.
+        assert_eq!(engine.info().version, None);
+        let empty = tempfile::tempdir().unwrap();
+        let missing = runtime_in(empty.path());
+        assert_eq!(version(&missing.qemu()), None);
+        assert_eq!(crate::QemuEngine::new(missing).program_version(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_qemu_that_does_not_answer_gives_no_version_and_is_asked_again() {
+        use origami_engine::Engine;
+        let root = tempfile::tempdir().unwrap();
+        let rt = runtime_in(root.path());
+        crate::test_support::script(&rt.qemu(), "exec sleep 30");
+        let engine = crate::QemuEngine::new(rt.clone());
+        let started = Instant::now();
+        assert_eq!(engine.program_version(), None);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // A failed ask is not kept: the next one sees a QEMU that answers.
+        crate::test_support::script(&rt.qemu(), "echo 'QEMU emulator version 9.2.0'");
+        assert_eq!(engine.program_version().as_deref(), Some("9.2.0"));
+    }
 
     #[test]
     fn a_runner_that_is_exiting_is_waited_for_and_a_running_one_is_not() {

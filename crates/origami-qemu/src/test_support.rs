@@ -7,8 +7,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Write a QEMU that answers `query-sgi-machines` from the test machine list
-/// and an init tool that creates zero-filled storage for each of its
+/// Write a QEMU that says its version and answers `query-sgi-machines` from
+/// the test machine list, and an init tool that creates zero-filled storage for each of its
 /// offerings and records its arguments in `qemu-sgi-machine-init.args`.
 /// Returns the directory to select with `ORIGAMI_RUNTIME_DIR`.
 pub fn fake_runtime(root: &Path) -> PathBuf {
@@ -22,7 +22,8 @@ pub fn fake_runtime(root: &Path) -> PathBuf {
     script(
         &runtime.join("qemu-system-mips64"),
         &format!(
-            r#"case " $* " in *" -qmp stdio "*) ;; *) exit 9 ;; esac
+            r#"[ "$1" = --version ] && {{ echo 'QEMU emulator version 11.1.90 (sgi-origami 11.1.90-5)'; exit 0; }}
+case " $* " in *" -qmp stdio "*) ;; *) exit 9 ;; esac
 printf '{{"QMP": {{"version": {{"qemu": {{"major": 0, "minor": 0, "micro": 0}}, "package": ""}}, "capabilities": []}}}}\n'
 while IFS= read -r line; do
     case "$line" in
@@ -73,7 +74,7 @@ pub fn init_tool(root: &Path) -> PathBuf {
 /// for writing. A child forked meanwhile by another test thread would
 /// inherit such a descriptor, and running the script would then fail with
 /// "Text file busy" until that child calls exec.
-fn script(path: &Path, body: &str) {
+pub(crate) fn script(path: &Path, body: &str) {
     let mut writer = Command::new("sh")
         .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
         .arg(path)
