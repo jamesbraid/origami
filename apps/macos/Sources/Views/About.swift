@@ -46,7 +46,7 @@ struct AboutView: View {
     final class CubeRef { weak var view: CubeNSView? }
 
     private var version: String {
-        origamiVersionLine(version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+        origamiVersionLine(version: origamiAppVersion())
     }
 
     var body: some View {

@@ -42,6 +42,8 @@ let recorder = Recorder()
 let core = try OrigamiCore(libraryRoot: root, observer: recorder)
 expect(try core.listMachines().isEmpty, "an empty library")
 expect(core.engines().first?.id == "fake", "the fake engine")
+expect(core.versions().first?.version == origamiAppVersion(), "the app first in the versions")
+expect(core.versionText().hasPrefix("Origami \(origamiAppVersion())\n"), "the version text starts with the app")
 expect(core.commands().contains { $0.id == "machine.start" }, "a Start command")
 
 let create = try core.createMachine(request: OrigamiCreateRequest(

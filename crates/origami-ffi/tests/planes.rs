@@ -372,3 +372,23 @@ fn a_create_with_an_unknown_ready_disk_fails_and_leaves_no_machine() {
     );
     assert!(!lab.root.path().join("ready").exists());
 }
+
+#[test]
+fn the_versions_and_the_host_cross_the_control_plane() {
+    let lab = Lab::new(None);
+    let parts = lab.core.versions();
+    let ids: Vec<_> = parts.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["app", "fake", "instigator"]);
+    assert_eq!(parts[0].version, Some(origami_app_version()));
+    assert_eq!(parts[1].version.as_deref(), Some("fake"));
+    let text = lab.core.version_text();
+    assert!(
+        text.starts_with(&format!("Origami {}\nfake fake\n", origami_app_version())),
+        "{text}"
+    );
+    assert!(text.trim_end().rsplit_once(", ").is_some(), "{text}");
+
+    let host = lab.core.host();
+    assert!(host.cpus >= 1 && !host.arch.is_empty());
+    assert!(lab.core.host_text().contains("Architecture:"));
+}

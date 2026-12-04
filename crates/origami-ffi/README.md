@@ -58,6 +58,10 @@ it under a lock the observer takes.
   runs; `open_machine` fails `NeedsUpgrade` until then). It may download
   firmware, so call it off the UI thread.
 - `hinv()`: the About egg's text, an IRIX-style inventory of the host and library.
+- `versions()` (app, engines, Instigator: id, name, version, source, path),
+  `version_text()` for a bug report, `host()` and `host_text()` for
+  Diagnostics, and `origami_app_version()`. They run programs or open the
+  GPU: call them off the UI thread.
   Reads the disk and may open the GPU: call off the UI thread.
 - `shutdown()`.
 

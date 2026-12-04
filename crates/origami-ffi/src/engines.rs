@@ -84,6 +84,20 @@ pub(crate) fn gpu_name() -> Option<String> {
     None
 }
 
+/// The graphics API the adapter is reached through, such as `Vulkan` or `Metal`.
+#[cfg(feature = "render")]
+pub(crate) fn gpu_backend() -> Option<String> {
+    Some(format!(
+        "{:?}",
+        gpu::shared().ok()?.adapter.get_info().backend
+    ))
+}
+
+#[cfg(not(feature = "render"))]
+pub(crate) fn gpu_backend() -> Option<String> {
+    None
+}
+
 /// The one GPU device of the process: views draw with it and the display
 /// client imports the guest's picture into it.
 #[cfg(feature = "render")]

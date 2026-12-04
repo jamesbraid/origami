@@ -206,6 +206,36 @@ pub struct OrigamiEngineInfo {
     pub gpu_regions: bool,
 }
 
+/// One part of the product and the version it reports.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OrigamiComponent {
+    /// `app`, `qemu`, `iris` or `instigator`.
+    pub id: String,
+    /// `Origami`, `QEMU`, `Iris` or `Instigator`.
+    pub name: String,
+    /// As the part reports it; absent when it would not run or answer.
+    pub version: Option<String>,
+    /// The full tag or commit when `version` is shortened.
+    pub source: Option<String>,
+    /// The part's executable, where it has one.
+    pub path: Option<String>,
+}
+
+/// What this computer is, for Diagnostics. Absent fields were not told.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OrigamiHost {
+    pub os_name: Option<String>,
+    pub os_version: Option<String>,
+    /// `arm64` or `x86_64`.
+    pub arch: String,
+    pub cpu_model: Option<String>,
+    pub cpus: u32,
+    pub memory_bytes: Option<u64>,
+    /// The graphics adapter's name and the API the renderer draws through.
+    pub gpu: Option<String>,
+    pub gpu_backend: Option<String>,
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct OrigamiOffering {
     pub id: String,
@@ -719,6 +749,12 @@ pub struct OrigamiBridgedSetup {
 #[uniffi::export]
 pub fn origami_check_share_name(name: String) -> Res<()> {
     Ok(f::check_share_name(&name)?)
+}
+
+/// This build's version, such as `0.7.0-17-g73da88b`; every app shows this one.
+#[uniffi::export]
+pub fn origami_app_version() -> String {
+    f::app_version().to_string()
 }
 
 /// The share name to offer for a host folder: its own name, made valid.
@@ -1628,6 +1664,48 @@ impl OrigamiCore {
         Ok(self.core.remove_cached_disk(&key)?)
     }
 
+    /// The app, each engine and the install server with their versions. Runs
+    /// the programs not yet asked: call off the UI thread.
+    pub fn versions(&self) -> Vec<OrigamiComponent> {
+        self.core
+            .versions()
+            .into_iter()
+            .map(|c| OrigamiComponent {
+                id: c.id,
+                name: c.name,
+                version: c.version,
+                source: c.source,
+                path: c.path.map(|p| p.to_string_lossy().into_owned()),
+            })
+            .collect()
+    }
+
+    /// The versions and the system as lines for a bug report. Call off the UI thread.
+    pub fn version_text(&self) -> String {
+        self.core.version_text()
+    }
+
+    /// This computer, for Diagnostics. Reads the disk and may open the GPU:
+    /// call off the UI thread.
+    pub fn host(&self) -> OrigamiHost {
+        let h = self.host_facts();
+        OrigamiHost {
+            os_name: h.os_name,
+            os_version: h.os_version,
+            arch: h.arch,
+            cpu_model: h.model,
+            cpus: h.cpus as u32,
+            memory_bytes: h.memory_bytes,
+            gpu: h.gpu,
+            gpu_backend: h.gpu_backend,
+        }
+    }
+
+    /// [`Self::host`] as `Label:   value` lines in Diagnostics' words.
+    pub fn host_text(&self) -> String {
+        origami_core::hinv::host_text(&self.host_facts())
+    }
+
     /// The About egg's `hinv`-style host inventory. Reads the disk and may
     /// open the GPU: call off the UI thread. Nothing leaves the machine.
     pub fn hinv(&self) -> String {
@@ -1863,6 +1941,14 @@ impl OrigamiCore {
     /// Stop delivering events. Running guests keep running.
     pub fn shutdown(&self) {
         self.core.shutdown();
+    }
+}
+
+impl OrigamiCore {
+    fn host_facts(&self) -> origami_core::hinv::Host {
+        let mut host = origami_core::hinv::gather(&self.core.root(), None, engines::gpu_name());
+        host.gpu_backend = engines::gpu_backend();
+        host
     }
 }
 
