@@ -156,7 +156,8 @@ impl StoreSet {
 pub struct EngineChoice {
     pub id: String,
     /// Opaque to everything but the engine's adapter. QEMU's holds
-    /// `extra-args`, the unsupported options appended to its command line.
+    /// `extra-args`, the unsupported options appended to its command line,
+    /// and `host-gpu`.
     #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
     pub private: toml::Table,
 }
@@ -181,6 +182,25 @@ impl EngineChoice {
             .get("idle-detect")
             .and_then(toml::Value::as_bool)
             .unwrap_or(true)
+    }
+
+    /// Whether QEMU draws on the host GPU, off unless a machine says so.
+    pub fn host_gpu(&self) -> bool {
+        self.private
+            .get("host-gpu")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    /// Turn host GPU drawing on, or off by dropping the key: an off value
+    /// is the default, not a stored choice.
+    pub fn set_host_gpu(&mut self, on: bool) {
+        if on {
+            self.private
+                .insert("host-gpu".into(), toml::Value::Boolean(true));
+        } else {
+            self.private.remove("host-gpu");
+        }
     }
 
     /// QEMU's unsupported options, appended after every option the product
@@ -391,5 +411,23 @@ mod tests {
         let record = FirmwareRecord::from_manifest(&manifest, &boot, Some(&own)).unwrap();
         assert!(record.io_prom.is_none());
         assert_eq!(FirmwareRecord::from_manifest(&manifest, &own, None), None);
+    }
+
+    #[test]
+    fn host_gpu_is_stored_only_when_on() {
+        let mut engine = EngineChoice::qemu(&[]);
+        assert!(!engine.host_gpu());
+        engine.set_host_gpu(true);
+        assert!(engine.host_gpu());
+        assert_eq!(
+            toml::to_string(&engine).unwrap().trim(),
+            "id = \"qemu\"\n\n[private]\nhost-gpu = true"
+        );
+        engine.set_host_gpu(false);
+        assert!(!engine.host_gpu() && engine.private.is_empty());
+        // The key reads back from a saved file.
+        let read: EngineChoice =
+            toml::from_str("id = \"qemu\"\n[private]\nhost-gpu = true\n").unwrap();
+        assert!(read.host_gpu());
     }
 }

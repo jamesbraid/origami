@@ -265,3 +265,106 @@ fn a_report_and_a_change_survive_json() {
     let text = serde_json::to_string(&change).unwrap();
     assert_eq!(serde_json::from_str::<Change>(&text).unwrap(), change);
 }
+
+/// The fixture machine list, whose boards the fake engine cannot give a
+/// machine, with a fake engine that runs whatever it is asked to.
+struct Listed {
+    fake: FakeEngine,
+    catalogue: Arc<Catalogue>,
+}
+
+impl Engine for Listed {
+    fn info(&self) -> EngineInfo {
+        // It stands in for QEMU, whose machines the host GPU is offered to.
+        EngineInfo {
+            id: origami_machine::model::QEMU_ENGINE.into(),
+            ..self.fake.info()
+        }
+    }
+    fn catalogue(&self) -> Result<Arc<Catalogue>> {
+        Ok(self.catalogue.clone())
+    }
+    fn firmware(
+        &self,
+        o: &Offering,
+        boot: Option<&Path>,
+        io: Option<&Path>,
+    ) -> Result<FirmwareSet> {
+        self.fake.firmware(o, boot, io)
+    }
+    fn validate(&self, _: &Machine, _: &MachineDir) -> Findings {
+        Findings::default()
+    }
+    fn prepare_stores(&self, o: &Offering, proms: &FirmwareSet, state: &Path) -> Result<()> {
+        self.fake.prepare_stores(o, proms, state)
+    }
+    fn create_disk(&self, stem: &Path, size_mib: u64) -> Result<PathBuf> {
+        self.fake.create_disk(stem, size_mib)
+    }
+    fn plan(&self, m: &Machine, dir: &MachineDir, w: &Wiring) -> Result<LaunchPlan> {
+        self.fake.plan(m, dir, w)
+    }
+    fn launch(&self, plan: LaunchPlan, wake: Wake) -> Result<Arc<dyn Session>> {
+        self.fake.launch(plan, wake)
+    }
+}
+
+/// A machine of `preset` from the fixture list, made with its default pipes.
+fn listed_machine(root: &Path, engine: &Listed, preset: &str) -> PathBuf {
+    let offering = origami_machine::preset(&engine.catalogue, preset).unwrap();
+    let pipes = origami_machine::graphics::select(
+        &engine.catalogue,
+        &offering.topology,
+        offering.nodes,
+        &Default::default(),
+    )
+    .unwrap();
+    let prom = root.join("prom.bin");
+    fs::write(&prom, vec![0; 1024 * 1024]).unwrap();
+    let dir = root.join(preset);
+    origami_machine::create_configured(
+        &dir,
+        offering,
+        &MachineInit {
+            stores: &EngineStores(engine),
+            boot_prom: &prom,
+            io_prom: None,
+        },
+        None,
+        None,
+        pipes,
+        BTreeMap::new(),
+    )
+    .unwrap();
+    canonical(&dir)
+}
+
+#[test]
+fn the_host_gpu_is_kept_for_a_board_that_can_draw_there_and_refused_for_one_that_cannot() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Listed {
+        fake: FakeEngine::default(),
+        catalogue: Arc::new(
+            serde_json::from_str::<Catalogue>(include_str!(
+                "../../../tests/fixtures/sgi-machines.json"
+            ))
+            .unwrap(),
+        ),
+    };
+    // A VPro board names a gpu-property.
+    let fuel = listed_machine(root.path(), &engine, "fuel-1");
+    assert!(!open(&engine, &fuel).unwrap().file.engine.host_gpu());
+    apply_change(&engine, &fuel, &Change::SetHostGpu(true)).unwrap();
+    assert!(open(&engine, &fuel).unwrap().file.engine.host_gpu());
+    let text = fs::read_to_string(fuel.join("machine.toml")).unwrap();
+    assert!(text.contains("host-gpu = true"), "{text}");
+    apply_change(&engine, &fuel, &Change::SetHostGpu(false)).unwrap();
+    let text = fs::read_to_string(fuel.join("machine.toml")).unwrap();
+    assert!(!text.contains("host-gpu"), "{text}");
+    // An Octane's MGRAS board names none.
+    let octane = listed_machine(root.path(), &engine, "octane-impact");
+    let before = snapshot(&octane);
+    let error = apply_change(&engine, &octane, &Change::SetHostGpu(true)).unwrap_err();
+    assert!(error.to_string().contains("host GPU"), "{error}");
+    assert_eq!(snapshot(&octane), before);
+}

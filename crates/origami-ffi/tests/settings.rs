@@ -99,6 +99,17 @@ fn the_console_line_is_listed_chosen_and_put_back() {
 }
 
 #[test]
+fn host_gpu_is_left_out_for_a_machine_with_no_board_that_can_draw_there() {
+    let lab = Lab::new(None);
+    let machine = lab.core.open_machine(lab.key.clone()).unwrap();
+    assert_eq!(machine.settings().unwrap().host_gpu, None);
+    let error = machine
+        .apply_change(OrigamiChange::SetHostGpu { on: true })
+        .unwrap_err();
+    assert!(error.to_string().contains("host GPU"), "{error}");
+}
+
+#[test]
 fn a_running_machine_refuses_an_edit_with_busy() {
     let lab = Lab::new(None);
     let machine = lab.core.start_machine(lab.key.clone()).unwrap();

@@ -1,7 +1,7 @@
 //! The graphics QEMU is given: the `-M` properties a pipe needs and one
 //! `-device` for each pipe.
 
-use origami_machine::graphics::{record, Pipe, Property};
+use origami_machine::graphics::{self, record, Pipe, Property};
 use origami_machine::{Machines, Result};
 
 /// The `-M` properties `topology` needs once it has a pipe.
@@ -66,6 +66,24 @@ pub fn arguments(machines: &Machines, topology: &str, pipes: &[Pipe]) -> Result<
     Ok(args)
 }
 
+/// `-global DEVICE.PROPERTY=on` for each kind of board in `pipes` that draws
+/// on the host GPU, when the machine asks for it. A failed GPU stops the
+/// machine and never falls back, so this changes where the pixels are made.
+pub fn host_gpu_arguments(
+    machines: &Machines,
+    topology: &str,
+    pipes: &[Pipe],
+    on: bool,
+) -> Vec<String> {
+    if !on {
+        return vec![];
+    }
+    graphics::host_gpu_properties(machines, topology, pipes)
+        .into_iter()
+        .flat_map(|property| ["-global".into(), format!("{property}=on")])
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,5 +144,27 @@ mod tests {
         let args = arguments(&machines, "onyx3400-ir", &pipes).unwrap();
         assert_eq!(args.len(), 8);
         assert!(args[7].starts_with("sgi-kona,slot=gbrick1-pipe1-pipe,product=ir3,"));
+    }
+
+    #[test]
+    fn host_gpu_is_a_global_for_each_board_kind_and_only_when_asked() {
+        let machines = test_machines();
+        let pipes = select(
+            &machines,
+            "onyx3400-ir",
+            4,
+            &Request {
+                pipes: Some(4),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let arguments =
+            |pipes: &[Pipe], on| host_gpu_arguments(&machines, "onyx3400-ir", pipes, on);
+        assert_eq!(arguments(&pipes, true), ["-global", "sgi-kona.x-gpu=on"]);
+        assert!(arguments(&pipes, false).is_empty());
+        assert!(arguments(&[], true).is_empty());
+        let mgras = select(&machines, "octane", 1, &request(None, None)).unwrap();
+        assert!(host_gpu_arguments(&machines, "octane", &mgras, true).is_empty());
     }
 }

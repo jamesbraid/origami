@@ -732,6 +732,12 @@ pub fn arguments_with(
         &offering.topology,
         &file.pipe,
     )?);
+    args.extend(crate::graphics::host_gpu_arguments(
+        machines,
+        &offering.topology,
+        &file.pipe,
+        file.engine.host_gpu(),
+    ));
     // IRIX numbers a keyboard and mouse into /etc/ioconfig.conf at boot, and
     // one plugged in later keeps ID -1, which X never opens. So they are
     // present from power-on on every run. A relative mouse: IRIX reads a
@@ -1687,6 +1693,34 @@ mod tests {
                 "psitech-rad4,bus=pci,addr=5,product=rad4,id=pci-5"
             ]));
         assert!(args.windows(2).any(|pair| pair == ["-serial", "stdio"]));
+    }
+
+    #[test]
+    fn a_machine_draws_on_the_host_gpu_only_when_its_file_says_so() {
+        let machines = test_machines();
+        let offer = preset(&machines, "fuel-1").unwrap();
+        let mut file = machine(offer);
+        file.pipe = origami_machine::graphics::select(
+            &machines,
+            &offer.topology,
+            offer.nodes,
+            &Default::default(),
+        )
+        .unwrap();
+        let globals = |file: &MachineFile| {
+            let args =
+                arguments(&machines, Path::new("/machine"), file, offer, Display::None).unwrap();
+            args.windows(2)
+                .filter(|pair| pair[0] == "-global" && pair[1].contains("x-gpu"))
+                .map(|pair| pair[1].clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(globals(&file).is_empty());
+        file.engine.set_host_gpu(true);
+        assert_eq!(globals(&file), ["sgi-odyssey.x-gpu=on"]);
+        // A machine with no pipe has no board to draw with.
+        file.pipe.clear();
+        assert!(globals(&file).is_empty());
     }
 
     #[test]

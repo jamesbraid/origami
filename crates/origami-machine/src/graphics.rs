@@ -56,6 +56,10 @@ pub struct Family {
     pub family: String,
     /// The `-device` type that builds the family.
     pub device: String,
+    /// The bool property of `device` that draws on the host GPU; absent
+    /// where the board cannot, and from a QEMU that predates it.
+    #[serde(rename = "gpu-property", default)]
+    pub gpu_property: Option<String>,
     pub name: String,
     pub products: Vec<Product>,
 }
@@ -139,6 +143,27 @@ pub fn record<'a>(machines: &'a Machines, topology: &str) -> Option<&'a Graphics
         .iter()
         .find(|t| t.name == topology)
         .and_then(|t| t.graphics.as_ref())
+}
+
+/// The `DEVICE.PROPERTY` of each kind of board in `pipes` that can draw on
+/// the host GPU, once per device type, as `-global` takes it.
+pub fn host_gpu_properties(machines: &Machines, topology: &str, pipes: &[Pipe]) -> Vec<String> {
+    let Some(graphics) = record(machines, topology) else {
+        return vec![];
+    };
+    let found: std::collections::BTreeSet<String> = pipes
+        .iter()
+        .filter_map(|pipe| {
+            let slot = graphics.slots.iter().find(|s| s.name == pipe.slot)?;
+            let (family, _) = slot.offer(&pipe.product)?;
+            Some(format!(
+                "{}.{}",
+                family.device,
+                family.gpu_property.as_ref()?
+            ))
+        })
+        .collect();
+    found.into_iter().collect()
 }
 
 /// The slots a machine of `nodes` nodes has.
@@ -1119,5 +1144,29 @@ mod tests {
         }
         let si = select(&machines, "octane", 1, &request(Some("si"), None, &[])).unwrap();
         assert!(check_change(&machines, "octane", &si, &[]).is_err());
+    }
+
+    #[test]
+    fn the_boards_that_draw_on_the_host_gpu_come_from_the_catalogue() {
+        let machines = crate::test_machines();
+        let gpu = |topology: &str, nodes| {
+            let pipes = select(&machines, topology, nodes, &request(None, None, &[])).unwrap();
+            host_gpu_properties(&machines, topology, &pipes)
+        };
+        assert_eq!(gpu("onyx2-deskside", 2), ["sgi-kona.x-gpu"]);
+        assert_eq!(gpu("fuel", 1), ["sgi-odyssey.x-gpu"]);
+        // MGRAS and RAD4 name no property, and no pipe names none.
+        assert!(gpu("octane", 1).is_empty());
+        assert!(host_gpu_properties(&machines, "octane", &[]).is_empty());
+        // Four pipes of one board are one global.
+        let four = Request {
+            pipes: Some(4),
+            ..Default::default()
+        };
+        let pipes = select(&machines, "onyx3400-ir", 4, &four).unwrap();
+        assert_eq!(
+            host_gpu_properties(&machines, "onyx3400-ir", &pipes),
+            ["sgi-kona.x-gpu"]
+        );
     }
 }

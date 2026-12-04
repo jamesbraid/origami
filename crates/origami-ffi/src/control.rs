@@ -577,6 +577,9 @@ pub struct OrigamiMachineSettings {
     pub console_port: String,
     /// The lines `OrigamiChange::SetConsole` accepts.
     pub console_ports: Vec<OrigamiConsolePort>,
+    /// Whether the machine draws on the host GPU; None where no board it has
+    /// can. `OrigamiChange::SetHostGpu` changes it.
+    pub host_gpu: Option<bool>,
 }
 
 impl From<f::MachineSettings> for OrigamiMachineSettings {
@@ -644,6 +647,7 @@ impl From<f::MachineSettings> for OrigamiMachineSettings {
                     is_default: p.is_default,
                 })
                 .collect(),
+            host_gpu: s.host_gpu,
         }
     }
 }
@@ -828,6 +832,11 @@ pub enum OrigamiChange {
     SetConsole {
         port: Option<String>,
     },
+    /// Draw on the host GPU; refused to turn on where
+    /// `OrigamiMachineSettings::host_gpu` is None.
+    SetHostGpu {
+        on: bool,
+    },
 }
 
 impl From<OrigamiChange> for origami_core::Change {
@@ -861,6 +870,7 @@ impl From<OrigamiChange> for origami_core::Change {
                 overlay,
             } => Self::AttachDrive(drive_request(path, kind, target, overlay)),
             OrigamiChange::SetConsole { port } => Self::SetConsole(port),
+            OrigamiChange::SetHostGpu { on } => Self::SetHostGpu(on),
         }
     }
 }
@@ -1187,6 +1197,7 @@ mirror!(
     Done,
     DownloadThem,
     DownloadedDisks,
+    DrawOnTheHostGpu,
     Drives,
     Eject,
     EraseThisDiskAndInstall,

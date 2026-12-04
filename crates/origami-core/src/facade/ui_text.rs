@@ -69,6 +69,7 @@ ui_strings! {
     Done => "Done",
     DownloadThem => "Download them",
     DownloadedDisks => "Downloaded disks",
+    DrawOnTheHostGpu => "Draw on the host GPU",
     Drives => "Drives",
     Eject => "Eject",
     EraseThisDiskAndInstall => "Erase this disk and install onto it",

@@ -22,6 +22,9 @@ pub enum Change {
     SetGraphics(GraphicsRequest),
     /// The serial line the console uses; none for the machine's default.
     SetConsole(Option<String>),
+    /// Draw on the host GPU. Refused to turn on for a machine whose boards
+    /// cannot, or that another engine runs.
+    SetHostGpu(bool),
     /// PROM environment variables, as name and value.
     SetNvram(Vec<(String, String)>),
     SetNetwork(NetworkChange),
@@ -58,6 +61,7 @@ impl Change {
         match self {
             Self::SetGraphics(_) => "changing its graphics",
             Self::SetConsole(_) => "changing its console",
+            Self::SetHostGpu(_) => "changing where it draws",
             Self::SetNvram(_) => "reading or changing its NVRAM",
             Self::SetNetwork(_) | Self::AddForward(_) | Self::RemoveForward(_) => {
                 "changing its network"
@@ -70,6 +74,16 @@ impl Change {
             Self::SetSettings(_) => "changing its settings",
         }
     }
+}
+
+/// Whether `file`'s engine can draw on the host GPU and one of its boards does.
+pub(crate) fn host_gpu_offered(
+    catalogue: &Catalogue,
+    offer: &Offering,
+    file: &MachineFile,
+) -> bool {
+    file.engine.id == origami_machine::model::QEMU_ENGINE
+        && !graphics::host_gpu_properties(catalogue, &offer.topology, &file.pipe).is_empty()
 }
 
 /// The offerings with `offer`'s topology, nodes and processor module: the
@@ -202,6 +216,7 @@ impl Staged<'_> {
                 self.dirty = true;
                 Ok(())
             }
+            Change::SetHostGpu(on) => self.set_host_gpu(*on),
             Change::SetNvram(settings) => {
                 if self.store.is_none() {
                     let catalogue = self.check()?;
@@ -387,6 +402,27 @@ impl Staged<'_> {
         }
         self.report
             .result("settings changed; the guest sees them at its next boot");
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn set_host_gpu(&mut self, on: bool) -> Result<()> {
+        if on {
+            let catalogue = self.check()?;
+            let offer = self.offering(&catalogue)?;
+            if !host_gpu_offered(&catalogue, offer, &self.file) {
+                return Err("none of this machine's graphics draws on the host GPU".into());
+            }
+        }
+        if self.file.engine.host_gpu() == on {
+            self.report.result("host GPU unchanged");
+            return Ok(());
+        }
+        self.file.engine.set_host_gpu(on);
+        self.report.result(format!(
+            "host GPU: {}; the machine draws there at its next start",
+            if on { "on" } else { "off" }
+        ));
         self.dirty = true;
         Ok(())
     }
@@ -579,5 +615,74 @@ impl Staged<'_> {
             fs::rename(path, self.dir.join("machine.toml"))?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use origami_machine::model::EngineChoice;
+
+    /// The fixture machine list and the file of a new `preset` with its
+    /// default pipes, run by `engine`.
+    fn machine(preset: &str, engine: EngineChoice) -> (Catalogue, MachineFile) {
+        let catalogue: Catalogue =
+            serde_json::from_str(include_str!("../../../tests/fixtures/sgi-machines.json"))
+                .unwrap();
+        let offer = origami_machine::preset(&catalogue, preset).unwrap().clone();
+        let pipe = graphics::select(
+            &catalogue,
+            &offer.topology,
+            offer.nodes,
+            &Default::default(),
+        )
+        .unwrap();
+        let file = MachineFile {
+            format: origami_machine::MACHINE_FORMAT,
+            machine: origami_machine::Machine {
+                topology: Some(offer.topology.clone()),
+                population: offer.cpus_per_node.clone(),
+                inputs: Default::default(),
+                model: offer.product.clone(),
+                nodes: offer.nodes,
+                cpus_per_node: offer.cpus_per_node[0],
+                processor: None,
+                memory_per_node: format!("{}MiB", offer.memory.default),
+                console: None,
+            },
+            identity: None,
+            network: Network::default(),
+            pipe,
+            drive: vec![],
+            share: vec![],
+            firmware: None,
+            firstboot: None,
+            engine,
+        };
+        (catalogue, file)
+    }
+
+    #[test]
+    fn host_gpu_is_offered_for_a_board_that_can_and_an_engine_that_has_it() {
+        for (preset, engine, offered) in [
+            ("fuel-1", EngineChoice::qemu(&[]), true),
+            ("octane-impact", EngineChoice::qemu(&[]), false),
+            (
+                "fuel-1",
+                EngineChoice {
+                    id: "iris".into(),
+                    private: Default::default(),
+                },
+                false,
+            ),
+        ] {
+            let (catalogue, file) = machine(preset, engine);
+            let offer = origami_machine::offering(&catalogue, &file.machine).unwrap();
+            assert_eq!(
+                host_gpu_offered(&catalogue, offer, &file),
+                offered,
+                "{preset}"
+            );
+        }
     }
 }

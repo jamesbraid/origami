@@ -927,6 +927,17 @@ fn the_console_line_is_chosen_from_the_machines_lines_and_put_back() {
 }
 
 #[test]
+fn host_gpu_is_not_offered_where_no_board_can_draw_there() {
+    let f = fixture();
+    let machine = f.core.open_machine(&f.create("g", "fake.1")).unwrap();
+    assert_eq!(machine.settings().unwrap().host_gpu, None);
+    let error = machine.apply_change(&Change::SetHostGpu(true)).unwrap_err();
+    assert!(error.to_string().contains("host GPU"), "{error}");
+    machine.apply_change(&Change::SetHostGpu(false)).unwrap();
+    assert_eq!(machine.settings().unwrap().host_gpu, None);
+}
+
+#[test]
 fn an_edit_takes_hold_on_a_stopped_machine_and_is_refused_on_a_running_one() {
     let f = fixture();
     let key = f.create("e", "fake.1");

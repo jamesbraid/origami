@@ -64,6 +64,10 @@ pub struct MachineSettings {
     /// The serial line in use: the file's choice, else the machine's default.
     pub console_port: String,
     pub console_ports: Vec<ConsolePortSetting>,
+    /// Whether the machine draws on the host GPU; None where no board it
+    /// has can, so a pane shows
+    /// [`UiString::DrawOnTheHostGpu`](super::UiString::DrawOnTheHostGpu) only for Some.
+    pub host_gpu: Option<bool>,
 }
 
 /// One row of the Drives list: its title and what is in it.
@@ -268,5 +272,7 @@ pub(crate) fn read(loaded: &Loaded) -> Result<MachineSettings> {
                 is_default: p.primary,
             })
             .collect(),
+        host_gpu: crate::change::host_gpu_offered(&loaded.catalogue, offer, file)
+            .then(|| file.engine.host_gpu()),
     })
 }
