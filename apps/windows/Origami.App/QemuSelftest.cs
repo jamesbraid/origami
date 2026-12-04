@@ -247,6 +247,8 @@ public static class Selftest
             w.Reload();
             await Until(() => w.LibraryCount == 1, 5000);
         }
+        // A first launch selects nothing; this run picks the machine as a person would.
+        if (w.SelectedKey is null && core.Machines().FirstOrDefault() is { } only) w.SelectForTest(only.Key);
         key = w.SelectedKey ?? "";
         Add("library has a machine to start", key.Length > 0, key);
 

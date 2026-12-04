@@ -14,6 +14,8 @@ public sealed class AppSettings
     public Dictionary<string, bool> ConsolePanelByMachine { get; set; } = new();
     public Dictionary<string, double> ConsolePanelHeightByMachine { get; set; } = new();
     public const double DefaultPanelHeight = 220;
+    /// <summary>The core's text for the library window's selection and the machine windows, kept between launches.</summary>
+    public string WorkspaceState { get; set; } = "";
 
     public static string DefaultLibraryRoot() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Origami", "Machines");

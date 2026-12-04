@@ -16,10 +16,18 @@ public sealed partial class MainWindow : Window
 {
     readonly ICoreClient _core;
     readonly SettingsStore _store;
-    AppSettings _settings;
+    // One settings object for every window: a copy per window would overwrite the others' saves.
+    static AppSettings _shared = new();
+    AppSettings _settings { get => _shared; set => _shared = value; }
     readonly DispatcherQueue _ui;
-    readonly Dictionary<string, ConsoleWindow> _consoles = new();
-    bool _prefsOpen, _closeApproved, _installQuitApproved;
+    // Console, Diagnostics and install windows belong to their machine, whichever window shows it.
+    static readonly Dictionary<string, ConsoleWindow> _consoles = new();
+    /// <summary>What each window shows: the library window's selection and the machine windows, each with one machine. The core owns the rules.</summary>
+    static readonly OrigamiWorkspace Ws = new();
+    static readonly Dictionary<uint, MainWindow> s_windows = new();
+    static bool s_quitting;
+    readonly uint _wid;
+    bool _prefsOpen, _closeApproved, _installQuitApproved, _closed, _syncingList, _restored;
     string? _attachedKey, _modeKey;
     int _refreshQueued;
 
@@ -67,9 +75,12 @@ public sealed partial class MainWindow : Window
         Refresh();
     }
 
-    public MainWindow(ICoreClient core, SettingsStore store)
+    /// <summary>The library window (id 0), or a machine window: one machine, no sidebar.</summary>
+    public MainWindow(ICoreClient core, SettingsStore store, uint window = 0)
     {
-        _core = core; _store = store; _settings = store.Load();
+        _core = core; _store = store; _wid = window;
+        if (IsLibrary) _settings = store.Load();
+        s_windows[_wid] = this;
         _ui = DispatcherQueue.GetForCurrentThread();
         InitializeComponent();
         Title = AppTitleBar.Title = Ui.T(OrigamiUiString.Origami);
@@ -96,27 +107,33 @@ public sealed partial class MainWindow : Window
         LibraryHeading.Text = Labels.SidebarHeading;
         BuildToolbar();
         BuildAccelerators();
-        BuildLibrary();
+        if (IsLibrary) BuildLibrary();
+        else { Pane.Visibility = Visibility.Collapsed; LibraryColumn.Width = new GridLength(0); OpenWindowButton.Visibility = Visibility.Collapsed; }
+        var own = OrigamiFfiMethods.OrigamiInOwnWindow("");
+        OwnWindowShow.Content = own.Show; OwnWindowBring.Content = own.BringBack;
+        OwnWindowShow.Click += (_, _) => { if (SelectedKey is { } k && Ws.WindowOf(k) is { } id) Raise(id); };
+        OwnWindowBring.Click += (_, _) => { if (SelectedKey is { } k && Ws.WindowOf(k) is { } id && s_windows.TryGetValue(id, out var w)) w.BringBack(); };
         ToolTipService.SetToolTip(PaneToggle, Ui.T(OrigamiUiString.ShowOrHideTheLibrary));
         AutomationProperties.SetName(PaneToggle, Ui.T(OrigamiUiString.ShowOrHideTheLibrary));
         ToolTipService.SetToolTip(GuideBack, Labels.SidebarHeading);
         AutomationProperties.SetName(GuideBack, Labels.SidebarHeading);
 
-        Library.SelectionChanged += (_, _) => { if (_rebuilding) return; _prefsOpen = false; if (SelectedKey is { } k) _tabs.Select(k); Refresh(); };
-        TabBar.SelectionChanged += (_, _) =>
+        // A click or an arrow selects and shows; nothing starts, stops or closes.
+        Library.SelectionChanged += (_, _) =>
         {
-            if (_syncingTabs || TabBar.SelectedItem is not TabViewItem { Tag: string k } || RowFor(k) is not { } row) return;
-            if (!ReferenceEquals(Library.SelectedItem, row)) Library.SelectedItem = row;
+            if (_rebuilding || _syncingList) return;
+            if ((Library.SelectedItem as ListViewItem)?.Tag is string k) Select(k); else Refresh();
         };
-        TabBar.TabCloseRequested += async (_, a) => { if (a.Tab.Tag is string k) await CloseTabAsync(k); };
         Sizer.Dragged = dy => ResizePanel(-dy);
         Sizer.Released = () => _store.Save(_settings);
         Library.KeyDown += (_, e) =>
         {
             // Delete is the library's, not the window's: a text box that has focus keeps it.
             if (e.Key == Windows.System.VirtualKey.Delete && SelectedKey != null) { Invoke("machine.remove"); e.Handled = true; }
+            // Return on a row gives the machine the keyboard, or raises the window it is in.
+            else if (e.Key == Windows.System.VirtualKey.Enter && SelectedKey is { } k) { if (Ws.WindowOf(k) is { } id) Raise(id); else FocusGuest(); e.Handled = true; }
         };
-        PaneToggle.Click += (_, _) => Invoke("view.library");
+        PaneToggle.Click += (_, _) => Invoke("window.library");
         Library.AllowDrop = true;
         Library.DragOver += (_, e) => _ = OverAsync(e, OrigamiDropKind.DiskImage);
         Library.Drop += (_, e) => _ = DropAsync(e, OrigamiDropKind.DiskImage);
@@ -138,7 +155,7 @@ public sealed partial class MainWindow : Window
 
         // Core callbacks arrive on the core's thread; hop to the UI thread.
         // One refresh per burst; console output and pictures of an attached screen change nothing it shows.
-        _core.Events += e =>
+        _onEvent = e =>
         {
             if (e.Kind == MachineEventKind.ConsoleOutput && _guideShown && e.Key == SelectedKey) _ui.TryEnqueue(RefreshGuide);
             if (e.Kind == MachineEventKind.ConsoleOutput || (e.Kind == MachineEventKind.DisplayChanged && Display.Attached)) return;
@@ -148,19 +165,20 @@ public sealed partial class MainWindow : Window
                 try { Refresh(); } catch (Exception ex) { App.Log("refresh failed: " + ex); }
             })) _refreshQueued = 0;
         };
+        _core.Events += _onEvent;
 
         Ui.Attach(Root);
         Root.ActualThemeChanged += (_, _) =>
         {
             _ui.TryEnqueue(Ui.Retheme);
             foreach (var (img, id) in _rowStills) img.Source = RowArt(id);
-            ResetTabs(); // their icons are the art for the theme
             _rowSigs.Clear();
             Refresh();
         };
         Activated += (_, a) => { if (a.WindowActivationState == WindowActivationState.Deactivated) Display.LoseFocus(); };
         AppWindow.Closing += OnClosing;
-        Library.SelectedIndex = 0;
+        Closed += (_, _) => OnClosed();
+        if (IsLibrary) _ui.TryEnqueue(DispatcherQueuePriority.Low, FocusLibrary); // no key reaches a guest until the person chooses
         try { Refresh(); } catch (Exception e) { App.Log("first refresh failed: " + e.Message); }
         // A machine can end with no event the app sees (its runner or QEMU dies): look again every two seconds.
         _recheck = _ui.CreateTimer();
@@ -170,6 +188,7 @@ public sealed partial class MainWindow : Window
     }
 
     DispatcherQueueTimer? _recheck;
+    Action<MachineEvent>? _onEvent;
 
     /// <summary>Takes a saved setting into effect at once: pointer mode and quit prompt are read from it; a new library folder is listed now.</summary>
     public void ApplySettings(AppSettings s)
@@ -177,6 +196,13 @@ public sealed partial class MainWindow : Window
         var want = s.LibraryRoot is { Length: > 0 } r ? r : AppSettings.DefaultLibraryRoot();
         var newRoot = want != _core.LibraryRoot ? want : null;
         _settings = s; _modeKey = null;
+        if (newRoot is not null)
+        {
+            // Another folder is another set of machines: the saved selection and windows are for the old one.
+            foreach (var id in Ws.Reset()) CloseMachineWindow(id);
+            _settings.WorkspaceState = "";
+            _restored = true;
+        }
         if (newRoot is not null)
             _ = Task.Run(() => { try { _core.SetLibraryRoot(newRoot); } catch (Exception e) { App.Log("library folder: " + e.Message); } });
         Refresh();
@@ -215,6 +241,7 @@ public sealed partial class MainWindow : Window
     /// <summary>A key pressed over the screen that matches a command's shortcut; true when a command took it.</summary>
     bool OnDisplayShortcut(int vk, bool ctrl, bool shift, bool alt)
     {
+        if (Accelerator.MachineDigit(vk, ctrl, shift, alt) is > 0 and var row) { SelectRow(row); return true; }
         foreach (var c in _commands)
         {
             if (!Accelerator.TryParse(c.WindowsAccelerator, out var a) || !a.TakenOverGuest) continue;
@@ -225,7 +252,9 @@ public sealed partial class MainWindow : Window
         return false;
     }
 
-    public string? SelectedKey => (Library.SelectedItem as ListViewItem)?.Tag as string;
+    /// <summary>The machine this window acts on: the library window's selection, or the one a machine window holds.</summary>
+    public string? SelectedKey => Ws.Selection(_wid);
+    public bool IsLibrary => _wid == 0;
     /// <summary>The state word in the page header.</summary>
     public string PillTextForTest => HeaderState.Text;
     public string LibraryHeadingForTest => LibraryHeading.Text;
@@ -235,6 +264,9 @@ public sealed partial class MainWindow : Window
     /// <summary>The last View menu scale command run, for the self-test: the status line it sets can be replaced at once.</summary>
     public string? LastViewCommand { get; private set; }
     public void FocusLibrary() => Library.Focus(FocusState.Programmatic);
+    /// <summary>The window and the machine windows, library first, for the self-test.</summary>
+    public static IReadOnlyList<MainWindow> AllWindows => s_windows.OrderBy(p => p.Key).Select(p => p.Value).ToList();
+    static MainWindow LibraryWindow => s_windows[0];
     public bool LibraryShown => _paneOpen;
     public IReadOnlyList<CommandInfo> Commands => _commands;
     /// <summary>Command ID to its shortcut text, for the shortcuts check.</summary>
@@ -311,7 +343,7 @@ public sealed partial class MainWindow : Window
 
 
     /// <summary>A library row's parts: the name (cut in the middle to fit), the second line and the dot before it.</summary>
-    sealed record RowParts(ListViewItem Item, Grid Row, TextBlock Name, TextBlock Line, ContentControl DotHost, StackPanel Text, string FullName);
+    sealed record RowParts(ListViewItem Item, Grid Row, TextBlock Name, TextBlock Line, ContentControl DotHost, StackPanel Text, FontIcon Mark, string FullName);
     readonly Dictionary<string, RowParts> _rows = new();
     readonly Dictionary<string, Tone> _rowTone = new();
     readonly Dictionary<string, string> _rowSigs = new();
@@ -330,27 +362,115 @@ public sealed partial class MainWindow : Window
     /// <summary>Rebuilds the library list after machines were added.</summary>
     public void Reload()
     {
+        if (!IsLibrary) { LibraryWindow.Reload(); return; }
         _rebuilding = true;
-        try { Library.Items.Clear(); _rows.Clear(); _rowTone.Clear(); _rowSigs.Clear(); _rowStills.Clear(); BuildLibrary(); Library.SelectedIndex = 0; }
+        try { Library.Items.Clear(); _rows.Clear(); _rowTone.Clear(); _rowSigs.Clear(); _rowStills.Clear(); BuildLibrary(); }
         finally { _rebuilding = false; }
         Refresh();
     }
 
-    /// <summary>Rebuilds the list when the core's library changed (the first read can land after the window opens), keeping the selection.</summary>
+    /// <summary>Rebuilds the list when the core's library changed (the first read can land after the window opens), then tells the
+    /// selection model, which keeps the selection or falls back from a machine that went.</summary>
     void SyncLibrary()
     {
-        var keys = _core.Machines().Select(x => x.Key).ToList();
+        var machines = _core.Machines();
+        var keys = machines.Select(x => x.Key).ToList();
         var shown = Library.Items.OfType<ListViewItem>().Select(i => (string?)i.Tag).ToList();
-        if (keys.SequenceEqual(shown!)) return;
-        var sel = SelectedKey;
-        _rebuilding = true;
-        try
+        if (!keys.SequenceEqual(shown!))
         {
-            Library.Items.Clear(); _rows.Clear(); _rowTone.Clear(); _rowSigs.Clear(); _rowStills.Clear();
-            BuildLibrary();
-            Library.SelectedIndex = sel is not null && keys.IndexOf(sel) is var at and >= 0 ? at : (keys.Count > 0 ? 0 : -1);
+            _rebuilding = true;
+            try { Library.Items.Clear(); _rows.Clear(); _rowTone.Clear(); _rowSigs.Clear(); _rowStills.Clear(); BuildLibrary(); }
+            finally { _rebuilding = false; }
         }
-        finally { _rebuilding = false; }
+        SyncWorkspace(machines);
+    }
+
+    static bool IsUp(MachineState s) => s is MachineState.Running or MachineState.Starting or MachineState.Paused or MachineState.Stopping or MachineState.LeftRunning;
+
+    /// <summary>Gives the selection model the rows in order with which are up; windows of machines that went close.</summary>
+    void SyncWorkspace(IReadOnlyList<MachineSummary> machines)
+    {
+        var rows = machines.Select(m => new OrigamiWorkspaceRow(m.Key, IsUp(m.State))).ToArray();
+        foreach (var id in Ws.LibraryChanged(rows)) CloseMachineWindow(id);
+        if (!_restored && machines.Count > 0) { _restored = true; RestoreWorkspace(); }
+        var want = Ws.Selection(0);
+        if (want == ((Library.SelectedItem as ListViewItem)?.Tag as string)) return;
+        _syncingList = true;
+        try { Library.SelectedItem = want is null ? null : RowFor(want); }
+        finally { _syncingList = false; }
+    }
+
+    /// <summary>The selection and the running machines' windows of the last session. Nothing starts: restoring selects and shows.</summary>
+    void RestoreWorkspace()
+    {
+        var r = Ws.Restore(_settings.WorkspaceState);
+        if (r.Sidebar != _paneOpen) SetPane(r.Sidebar);
+        foreach (var w in r.Windows) OpenMachineWindow(w.Window);
+    }
+
+    /// <summary>Keeps the selection and the machine windows for the next launch, in the settings file.</summary>
+    void SaveWorkspace()
+    {
+        _settings.WorkspaceState = Ws.State();
+        try { _store.Save(_settings); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { App.Log("workspace not saved: " + e.Message); }
+    }
+
+    /// <summary>A click, an arrow or a shortcut in the sidebar: the machine shows at once.</summary>
+    public void Select(string key)
+    {
+        _prefsOpen = false;
+        if (Ws.Select(0, key) is null) { SyncLibrary(); Ws.Select(0, key); } // a machine made a moment ago is not in the model yet
+        SaveWorkspace();
+        Refresh();
+    }
+
+    /// <summary>Selects the machine in row <paramref name="n"/>, 1 to 9, and says so; the keyboard stays where it was.</summary>
+    void SelectRow(int n)
+    {
+        if (!IsLibrary) return;
+        var guest = InGuest();
+        if (Ws.SelectIndex(0, (uint)n) is null) return;
+        Shown();
+        if (guest) FocusGuest();
+    }
+
+    /// <summary>Selects the next or previous running machine.</summary>
+    void StepMachine(int delta)
+    {
+        if (!IsLibrary) return;
+        var guest = InGuest();
+        if (Ws.Step(0, delta) is null) return;
+        Shown();
+        if (guest) FocusGuest();
+    }
+
+    /// <summary>After a switch made by a shortcut: save it, show it and announce it.</summary>
+    void Shown()
+    {
+        _prefsOpen = false;
+        SaveWorkspace();
+        Refresh();
+        if (SelectedKey is { } k) Announce(OrigamiFfiMethods.OrigamiShowing(NameOf(k), Enum.Parse<OrigamiShownState>(_core.Row(k).State.ToString())), "workspace.showing", polite: true);
+    }
+
+    bool InGuest() => Display.HasFocus || ConsoleTabForTest?.Use.Focused == true;
+
+    /// <summary>Gives the machine on show the keyboard once its picture or console is placed. A machine with neither leaves the keys in the
+    /// list, where the next shortcut still works.</summary>
+    void FocusGuest() => _ui.TryEnqueue(DispatcherQueuePriority.Low, () =>
+    {
+        if (Display.Attached) Display.FocusDisplay();
+        else if (_views.GetValueOrDefault(_stageKey ?? "") is { } console) console.FocusWhenReady();
+        else if (IsLibrary) FocusLibrary();
+    });
+
+    bool InSidebar() => Pane.Visibility == Visibility.Visible && FocusManager.GetFocusedElement(Root.XamlRoot) is DependencyObject d && Within(d, Pane);
+
+    static bool Within(DependencyObject d, DependencyObject ancestor)
+    {
+        for (var o = d; o is not null; o = VisualTreeHelper.GetParent(o)) if (ReferenceEquals(o, ancestor)) return true;
+        return false;
     }
 
     readonly TextBlock _probe = new() { FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
@@ -390,29 +510,34 @@ public sealed partial class MainWindow : Window
             var line = new TextBlock { Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"], Foreground = Ui.Secondary, TextTrimming = TextTrimming.CharacterEllipsis };
             var text = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center,
                 Children = { name, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { dotHost, line } } } };
-            var row = new Grid { ColumnSpacing = 10, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) } } };
+            var row = new Grid { ColumnSpacing = 10, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }, new ColumnDefinition { Width = GridLength.Auto } } };
+            // The mark at the trailing edge says the machine is in a window of its own; the row's description says it too.
+            var mark = new FontIcon { Glyph = "\uE8A7", FontSize = 14, Foreground = Ui.Secondary, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+            AutomationProperties.SetAccessibilityView(mark, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
             var art = new Border { Width = Tokens.Size.ArtSidebar, Height = Tokens.Size.ArtSidebar, Child = glyph };
             row.Children.Add(art);
             Grid.SetColumn(text, 1);
             row.Children.Add(text);
+            Grid.SetColumn(mark, 2);
+            row.Children.Add(mark);
             var item = new ListViewItem { Content = row, Tag = m.Key };
             AutomationProperties.SetAutomationId(item, "library." + m.Key);
             AutomationProperties.SetName(item, m.Name);
-            var parts = new RowParts(item, row, name, line, dotHost, text, m.Name);
+            var parts = new RowParts(item, row, name, line, dotHost, text, mark, m.Name);
             _rows[m.Key] = parts;
             row.SizeChanged += (_, _) => TrimName(parts);
             text.Visibility = _paneOpen ? Visibility.Visible : Visibility.Collapsed;
-            item.DoubleTapped += (_, _) => OpenInNewTab(m.Key);
             var menu = new MenuFlyout();
-            var openTab = new MenuFlyoutItem { Text = Ui.T(OrigamiUiString.OpenInNewTab) };
-            openTab.Click += (_, _) => OpenInNewTab(m.Key);
+            var openWindow = new MenuFlyoutItem { Text = Ui.T(OrigamiUiString.OpenInNewWindow) };
+            AutomationProperties.SetAutomationId(openWindow, "row.openwindow");
+            openWindow.Click += (_, _) => OpenInNewWindow(m.Key);
             var show = new MenuFlyoutItem { Text = OrigamiFfiMethods.OrigamiShowInLabel(OrigamiPlatform.Windows) };
             show.Click += (_, _) => ShowMachineInExplorer(m.Key);
             var remove = new MenuFlyoutItem { Text = _commands.FirstOrDefault(c => c.Id == "machine.remove")?.Title ?? "", KeyboardAcceleratorTextOverride = "Delete" };
             AutomationProperties.SetAutomationId(remove, "row.remove");
             remove.Click += (_, _) => _ = RemoveAsync(m.Key);
             menu.Opening += (_, _) => remove.IsEnabled = CommandOn("machine.remove", _core.Status(m.Key).State, m.Key);
-            menu.Items.Add(openTab); menu.Items.Add(show); menu.Items.Add(remove);
+            menu.Items.Add(openWindow); menu.Items.Add(show); menu.Items.Add(remove);
             item.ContextFlyout = menu;
             Library.Items.Add(item);
         }
@@ -425,16 +550,19 @@ public sealed partial class MainWindow : Window
         foreach (var (key, r) in _rows)
         {
             var info = _core.Row(key);
-            var sig = info.Word + "|" + info.Line + "|" + info.LineTone + "|" + info.Description;
+            var own = Ws.WindowOf(key) is not null;
+            var description = own ? OrigamiFfiMethods.OrigamiRowInOwnWindow(info.Description) : info.Description;
+            var sig = info.Word + "|" + info.Line + "|" + info.LineTone + "|" + description + "|" + _paneOpen;
             if (_rowSigs.GetValueOrDefault(key) == sig) continue;
             _rowSigs[key] = sig;
+            r.Mark.Visibility = own && _paneOpen ? Visibility.Visible : Visibility.Collapsed;
             r.Line.Text = info.Line;
             r.DotHost.Visibility = info.LineTone == Tone.None ? Visibility.Collapsed : Visibility.Visible;
             if (info.LineTone == Tone.None) r.DotHost.Content = null;
             else if (!_rowTone.TryGetValue(key, out var was) || was != info.LineTone || r.DotHost.Content is null) r.DotHost.Content = Ui.Dot(info.LineTone);
             _rowTone[key] = info.LineTone;
-            AutomationProperties.SetName(r.Item, info.Description);
-            ToolTipService.SetToolTip(r.Item, info.Description);
+            AutomationProperties.SetName(r.Item, description);
+            ToolTipService.SetToolTip(r.Item, description);
             TrimName(r);
         }
     }
@@ -447,34 +575,16 @@ public sealed partial class MainWindow : Window
         LibraryHeading.Visibility = NewMachineText.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         foreach (var r in _rows.Values) r.Text.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         NewMachineButton.HorizontalContentAlignment = open ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+        Ws.SetSidebarShown(open);
+        RefreshRows();
     }
 
-    // ---- tabs ---------------------------------------------------------------------------------
+    // ---- machine windows ----------------------------------------------------------------------
 
-    readonly TabSet _tabs = new();
-    sealed record TabParts(TabViewItem Item, TextBlock Name, ContentControl Dot);
-    readonly Dictionary<string, TabParts> _tabItems = new();
-    readonly Dictionary<string, Tone> _tabTone = new();
-    bool _syncingTabs; // the strip's own SelectionChanged during our updates is not a click
-    public int TabCount => _tabs.Keys.Count;
-    public string? ActiveTabKey => _tabs.Active;
-    public bool TabBarVisible => TabBar.Visibility == Visibility.Visible;
-    public int SelectedTabCount => TabBar.TabItems.OfType<TabViewItem>().Count(t => t.IsSelected);
-    public string? SelectedTabKey => (TabBar.SelectedItem as TabViewItem)?.Tag as string;
-    public bool TabSetsOwnFill => TabBar.TabItems.OfType<TabViewItem>().Any(t =>
-        t.ReadLocalValue(Control.BackgroundProperty) != DependencyProperty.UnsetValue || t.ReadLocalValue(Control.BorderBrushProperty) != DependencyProperty.UnsetValue);
     public IReadOnlyList<string> RowMenuTexts(string key) =>
         Library.Items.OfType<ListViewItem>().First(i => (string?)i.Tag == key).ContextFlyout is MenuFlyout f ? f.Items.OfType<MenuFlyoutItem>().Select(i => i.Text).ToList() : new List<string>();
 
     ListViewItem? RowFor(string key) => Library.Items.OfType<ListViewItem>().FirstOrDefault(i => (string?)i.Tag == key);
-
-    public void SelectForTabs(string key) { if (RowFor(key) is { } row) Library.SelectedItem = row; }
-
-    public void OpenInNewTab(string key)
-    {
-        _tabs.OpenNew(key);
-        if (RowFor(key) is { } row && !ReferenceEquals(Library.SelectedItem, row)) Library.SelectedItem = row; else Refresh();
-    }
 
     void ShowMachineInExplorer(string key)
     {
@@ -482,89 +592,112 @@ public sealed partial class MainWindow : Window
         if (Directory.Exists(dir)) System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
     }
 
-    /// <summary>Closing a tab never stops anything silently: a live machine asks the core's question, Keep running, Power off or Cancel.</summary>
-    public async Task CloseTabAsync(string key, bool ask = true)
+    /// <summary>Gives a machine a window of its own, or raises the one it has. The picture and the keyboard can be in one place only, so
+    /// this window lets go of the machine first; the library window then shows the machine selected before it.</summary>
+    public void OpenInNewWindow(string key)
     {
-        var m = _core.Machines().FirstOrDefault(x => x.Key == key);
-        if (ask && _installs.GetValueOrDefault(key) is { } install && InstallRunning(install))
-        {
-            if (!await ConfirmStopInstallsAsync(tab: true)) return;
-            await install.StopAndCloseAsync();
-            m = _core.Machines().FirstOrDefault(x => x.Key == key);
-        }
-        if (ask && m is { State: MachineState.Running or MachineState.Starting or MachineState.Paused })
-        {
-            var answer = await AskAsync(new OrigamiAlertKind.CloseTab(m.Name));
-            if (answer is null or { Role: ButtonRole.Cancel }) return;
-            if (answer.Role == ButtonRole.Destructive && !await StopClean(m))
-            {
-                _ = AskAsync(new OrigamiAlertKind.PowerOffFailed(new[] { m.Name })); // the tab stays open; Force quit is on offer
-                return; // the machine is still up: keep the tab
-            }
-        }
-        var next = _tabs.Close(key);
-        if (next != null && RowFor(next) is { } row) Library.SelectedItem = row; else Library.SelectedItem = null;
-        Refresh();
+        if (Ws.OpenInNewWindow(key) is not { } opened) return;
+        if (!opened.Created) { Raise(opened.Window); return; }
+        LibraryWindow.Detach();
+        OpenMachineWindow(opened.Window);
+        LibraryWindow.SaveWorkspace();
+        RefreshWindows();
     }
 
-    /// <summary>Brings the tab strip in step with the set, the active tab and each machine's name and state. Tabs are updated where they
-    /// stand: clearing and rebuilding them on every state change swallowed the first click of a switch.</summary>
-    void SyncTabs()
+    MainWindow OpenMachineWindow(uint id)
     {
-        _tabs.Retain(_core.Machines().Select(x => x.Key));
-        var machines = _core.Machines().ToDictionary(x => x.Key);
-        if (_tabs.Active is null && SelectedKey is { } selected && machines.ContainsKey(selected)) _tabs.Select(selected); // a selection made while rebuilding the list gets its tab too
-        TabBar.Visibility = _tabs.Keys.Count > 1 ? Visibility.Visible : Visibility.Collapsed; // a strip of one tab says nothing the header does not
-        var keys = _tabs.Keys.Where(machines.ContainsKey).ToList();
-        _syncingTabs = true;
+        var w = new MainWindow(_core, _store, id);
+        w.Activate();
+        w.SizeToDips(1100, 780);
+        return w;
+    }
+
+    static void Raise(uint id)
+    {
+        if (!s_windows.TryGetValue(id, out var w)) return;
+        w.Activate();
+        Win.Foreground(w.Hwnd);
+    }
+
+    static void RefreshWindows() { foreach (var w in s_windows.Values.ToList()) w.Refresh(); }
+
+    /// <summary>Shows a machine: raises its window, or selects it in the library window.</summary>
+    public void ShowMachine(string key)
+    {
+        if (Ws.WindowOf(key) is { } id) { Raise(id); return; }
+        var lib = LibraryWindow;
+        lib._prefsOpen = false;
+        Ws.Select(0, key);
+        lib.SaveWorkspace();
+        lib.Activate();
+        lib.Refresh();
+    }
+
+    static void CloseMachineWindow(uint id)
+    {
+        if (s_windows.TryGetValue(id, out var w) && !w.IsLibrary) w.CloseWithoutAsking();
+    }
+
+    void CloseWithoutAsking()
+    {
+        _closeApproved = _closed = true;
+        Display.Detach(); // the view goes before the window it draws into
+        if (!s_quitting) Ws.CloseWindow(_wid);
+        Close();
+    }
+
+    /// <summary>Closes this machine window and shows the machine in the library window again, without a question: the machine keeps running.</summary>
+    public void BringBack()
+    {
+        if (IsLibrary) return;
+        var key = SelectedKey;
+        CloseWithoutAsking();
+        if (key is not null) ShowMachine(key);
+    }
+
+    /// <summary>Closing a machine window never stops anything silently: a machine that is up asks Keep running, Power off or Cancel.</summary>
+    async Task CloseMachineWindowAsync()
+    {
+        if (_quitting) return;
+        _quitting = true;
         try
         {
-            foreach (var gone in _tabItems.Keys.Where(k => !keys.Contains(k)).ToList())
+            var key = SelectedKey;
+            var m = key is null ? null : _core.Machines().FirstOrDefault(x => x.Key == key);
+            if (key is not null && _installs.GetValueOrDefault(key) is { } install && InstallRunning(install))
             {
-                TabBar.TabItems.Remove(_tabItems[gone].Item);
-                _tabItems.Remove(gone); _tabTone.Remove(gone);
+                if (!await ConfirmStopInstallsAsync(window: true)) return;
+                await install.StopAndCloseAsync();
+                m = _core.Machines().FirstOrDefault(x => x.Key == key);
             }
-            for (var i = 0; i < keys.Count; i++)
+            if (m is not null && IsUp(m.State))
             {
-                var key = keys[i];
-                var info = machines[key];
-                if (!_tabItems.TryGetValue(key, out var parts)) _tabItems[key] = parts = MakeTab(key, info);
-                if (TabBar.TabItems.IndexOf(parts.Item) is var at && at != i)
+                var answer = await AskAsync(new OrigamiAlertKind.CloseWindow(m.Name));
+                if (answer is null or { Role: ButtonRole.Cancel }) return;
+                if (answer.Role == ButtonRole.Destructive && !await StopClean(m))
                 {
-                    if (at >= 0) TabBar.TabItems.RemoveAt(at);
-                    TabBar.TabItems.Insert(i, parts.Item);
+                    _ = AskAsync(new OrigamiAlertKind.PowerOffFailed(new[] { m.Name })); // the window stays; Force quit is on offer
+                    return;
                 }
-                if (parts.Name.Text != info.Name) { parts.Name.Text = info.Name; AutomationProperties.SetName(parts.Item, info.Name); }
-                var tone = _core.Row(key).Tone;
-                if (tone == Tone.None) parts.Dot.Content = null;
-                else if (!_tabTone.TryGetValue(key, out var was) || was != tone || parts.Dot.Content is null) parts.Dot.Content = Ui.Dot(tone);
-                _tabTone[key] = tone;
             }
-            var active = _tabs.Active is { } a && _tabItems.TryGetValue(a, out var ap) ? ap.Item : null;
-            if (!ReferenceEquals(TabBar.SelectedItem, active)) TabBar.SelectedItem = active;
+            CloseWithoutAsking();
         }
-        finally { _syncingTabs = false; }
+        finally { _quitting = false; }
     }
 
-    TabParts MakeTab(string key, MachineSummary info)
+    /// <summary>The window is gone: its machine goes back to the list, unselected unless the library showed its page.</summary>
+    void OnClosed()
     {
-        var name = new TextBlock { Text = info.Name, VerticalAlignment = VerticalAlignment.Center };
-        var dot = new ContentControl { VerticalAlignment = VerticalAlignment.Center, IsTabStop = false };
-        var item = new TabViewItem
-        {
-            Header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { name, dot } }, Tag = key,
-            IconSource = StillOf(info) is { } still && RowArt(still.Id) is { } art ? new ImageIconSource { ImageSource = art } : null,
-        };
-        AutomationProperties.SetAutomationId(item, "tab." + key);
-        AutomationProperties.SetName(item, info.Name);
-        return new TabParts(item, name, dot);
-    }
-
-    void ResetTabs()
-    {
-        _syncingTabs = true;
-        try { TabBar.TabItems.Clear(); _tabItems.Clear(); _tabTone.Clear(); }
-        finally { _syncingTabs = false; }
+        _closed = true;
+        _recheck?.Stop();
+        if (_onEvent is not null) _core.Events -= _onEvent;
+        foreach (var v in _views.Values.ToList()) { (v.Parent as Panel)?.Children.Remove(v); v.Dispose(); }
+        _views.Clear();
+        foreach (var (key, term) in _terminals.ToList()) if (!_consoles.ContainsKey(key)) term.Dispose();
+        s_windows.Remove(_wid);
+        if (IsLibrary || s_quitting) return;
+        Ws.CloseWindow(_wid);
+        if (s_windows.ContainsKey(0)) { LibraryWindow.SaveWorkspace(); RefreshWindows(); }
     }
 
     /// <summary>The screen position of a library row's centre, for a real click in a self-test.</summary>
@@ -576,20 +709,6 @@ public sealed partial class MainWindow : Window
         var pt = new Win32.POINT { X = (int)(p.X * s), Y = (int)(p.Y * s) };
         Win32.ClientToScreen(Hwnd, ref pt);
         return (pt.X, pt.Y);
-    }
-
-    /// <summary>The screen position of a tab's centre, for a real click in a self-test.</summary>
-    public (int X, int Y)? TabCenter(string key)
-    {
-        if (_tabItems.TryGetValue(key, out var t) && t.Item.ActualWidth > 0) // a tab made this turn has no size until it is laid out
-        {
-            var s = Root.XamlRoot.RasterizationScale;
-            var p = t.Item.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(t.Item.ActualWidth / 2 - 14, t.Item.ActualHeight / 2));
-            var pt = new Win32.POINT { X = (int)(p.X * s), Y = (int)(p.Y * s) };
-            Win32.ClientToScreen(Hwnd, ref pt);
-            return (pt.X, pt.Y);
-        }
-        return null;
     }
 
     /// <summary>The core's cards (Memory, Model, System, and Nodes where several) as fixed-size cards with a fixed icon box, centred as a group.</summary>
@@ -718,7 +837,6 @@ public sealed partial class MainWindow : Window
     static readonly CommandInfo[] AppOnly =
     {
         new("machine.pointer-mode", "Toggle Follow / Capture", "Ctrl+Shift+M"),
-        new("view.library", "Show library", "F9"),
         new("app.preferences", "Preferences", "Ctrl+,"),
         new("app.about", "About Origami", null),
         new("view.fit", "Fit to window", "Ctrl+9"),
@@ -758,6 +876,7 @@ public sealed partial class MainWindow : Window
 
         ConsoleButton.Label = Ui.T(OrigamiUiString.Console); ConsoleButton.Click += (_, _) => { Invoke("view.console"); Refresh(); }; Tip(ConsoleButton, "view.console");
         ConsolePanelButton.Label = Title("view.console-panel"); ConsolePanelButton.Click += (_, _) => Invoke("view.console-panel"); Tip(ConsolePanelButton, "view.console-panel");
+        OpenWindowButton.Label = Title("window.open-in-new-window"); OpenWindowButton.Click += (_, _) => Invoke("window.open-in-new-window"); Tip(OpenWindowButton, "window.open-in-new-window");
         ConsoleWindowButton.Label = Title("window.console"); ConsoleWindowButton.Click += (_, _) => Invoke("window.console"); Tip(ConsoleWindowButton, "window.console");
         PointerButton.Label = Title("machine.capture-mouse"); PointerButton.Click += (_, _) => Invoke("machine.capture-mouse"); Tip(PointerButton, "machine.capture-mouse");
         SettingsButton.Label = Title("machine.settings"); SettingsButton.Click += (_, _) => Invoke("machine.settings"); Tip(SettingsButton, "machine.settings");
@@ -795,6 +914,14 @@ public sealed partial class MainWindow : Window
             var acc = new KeyboardAccelerator { Key = (Windows.System.VirtualKey)a.VirtualKey, Modifiers = mods };
             var cmd = c.Id;
             acc.Invoked += (_, e) => { Invoke(cmd); e.Handled = true; };
+            Root.KeyboardAccelerators.Add(acc);
+        }
+        // The core has one row for the nine digits; each is bound here. Ctrl+Shift keeps bare Ctrl digits for the guest.
+        for (var n = 1; n <= 9; n++)
+        {
+            var row = n;
+            var acc = new KeyboardAccelerator { Key = (Windows.System.VirtualKey)(0x30 + n), Modifiers = Windows.System.VirtualKeyModifiers.Control | Windows.System.VirtualKeyModifiers.Shift };
+            acc.Invoked += (_, e) => { SelectRow(row); e.Handled = true; };
             Root.KeyboardAccelerators.Add(acc);
         }
     }
@@ -837,7 +964,10 @@ public sealed partial class MainWindow : Window
                     Display.Mode = next;
                     break;
                 }
-            case "view.library": SetPane(!_paneOpen); break;
+            case "window.library": if (IsLibrary) SetPane(!_paneOpen); else Raise(0); break;
+            case "window.next-machine": StepMachine(1); break;
+            case "window.previous-machine": StepMachine(-1); break;
+            case "window.open-in-new-window" when key != null: OpenInNewWindow(key); break;
             case "view.shortcuts" when !_dialogOpen: _ = RunAsync(ShortcutsAsync); break;
             case "view.console" when key != null: ToggleConsole(key); break;
             case "view.console-panel" when key != null && _core.Tab(key) is { HasScreen: true }: SetPanel(key, !_settings.PanelFor(key)); break;
@@ -849,7 +979,7 @@ public sealed partial class MainWindow : Window
             case "view.scale2x": LastViewCommand = id; SizeWindowForPicture(2, "scale 2x"); break;
             case "view.actual-size": LastViewCommand = id; SizeWindowForPicture(1 / Root.XamlRoot.RasterizationScale, "actual size"); break;
             case "app.about": OpenAbout(); break;
-            case "app.quit": Win.RequestClose(Hwnd); break;
+            case "app.quit": Win.RequestClose(LibraryWindow.Hwnd); break;
         }
     }
 
@@ -858,6 +988,20 @@ public sealed partial class MainWindow : Window
     /// <summary>Rounded text containers in the library: the capsules the new rows must not have.</summary>
     public int RowCapsulesForTest => Descend(Library).OfType<Border>().Count(b => b.CornerRadius.TopLeft >= 8 && b.Child is TextBlock);
     public bool PictureWindowVisibleForTest => Display.WindowVisible;
+
+    // ---- self-test hooks for the sidebar and the machine windows ----
+    public bool NoTabWidgetsForTest => !Descend(Root).Any(e => e is TabView or TabViewItem);
+    public bool SidebarFocusedForTest => InSidebar();
+    public bool SidebarShownForTest => Pane.Visibility == Visibility.Visible;
+    public string WorkspaceStateForTest => _settings.WorkspaceState;
+    public bool RowMarkForTest(string key) => _rows.GetValueOrDefault(key)?.Mark.Visibility == Visibility.Visible;
+    public bool OwnWindowPageForTest => OwnWindowPanel.Visibility == Visibility.Visible;
+    public string OwnWindowTitleForTest => OwnWindowTitle.Text;
+    public string[] OwnWindowButtonsForTest => new[] { (string)OwnWindowShow.Content, (string)OwnWindowBring.Content };
+    public Button OwnWindowBringForTest => OwnWindowBring;
+    public double StatusBarHeightForTest => StatusBar.ActualHeight;
+    public void RequestCloseForTest() => _ = CloseMachineWindowAsync();
+    public void CloseWithoutAskingForTest() => CloseWithoutAsking();
 
     public PointerMode PointerModeFor(string key) => _settings.ModeFor(key);
 
@@ -962,8 +1106,8 @@ public sealed partial class MainWindow : Window
         _newMachinePreset = null;
         if (made is not { } m) return;
         _prefsOpen = false;
-        Reload();
-        Library.SelectedItem = Library.Items.Cast<ListViewItem>().FirstOrDefault(i => (string?)i.Tag == m.Key) ?? Library.SelectedItem;
+        LibraryWindow.Reload();
+        LibraryWindow.Select(m.Key);
         if (m.Install) OpenInstall(m.Key);
     }
 
@@ -1080,7 +1224,7 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception e) { Say(e.Message, severity: InfoBarSeverity.Error); return; }
         Say(OrigamiFfiMethods.OrigamiToast(new OrigamiToastKind.Removed(name), OrigamiPlatform.Windows).Text);
-        Reload();
+        LibraryWindow.Reload();
     }
 
     async Task EjectAsync(string key)
@@ -1142,16 +1286,17 @@ public sealed partial class MainWindow : Window
 
     // ---- Install IRIX ------------------------------------------------------------------------
 
-    readonly Dictionary<string, InstallWindow> _installs = new();
+    static readonly Dictionary<string, InstallWindow> _installs = new();
     public InstallWindow? InstallForTest(string key) => _installs.GetValueOrDefault(key);
 
     /// <summary>One assistant per machine: asking again brings the open one forward.</summary>
     void OpenInstall(string key)
     {
+        if (!IsLibrary) { LibraryWindow.OpenInstall(key); return; } // the assistant and its guide belong to the library window
         if (!_installs.TryGetValue(key, out var w))
         {
             var name = _core.Machines().First(m => m.Key == key).Name;
-            w = new InstallWindow(this, (UniffiCoreClient)_core, key, name, () => { SelectForTabs(key); OpenInNewTab(key); Activate(); }, TellAsync);
+            w = new InstallWindow(this, (UniffiCoreClient)_core, key, name, () => { ShowMachine(key); Activate(); }, TellAsync);
             w.Closed += (_, _) => { _installs.Remove(key); _core.SetInstalling(key, false); RefreshGuide(); ReportUse(key); };
             w.GuideChanged += () => { _core.SetInstalling(key, w.GuideSteps is not null && !w.Closing); RefreshGuide(); ReportUse(key); };
             _installs[key] = w;
@@ -1159,17 +1304,17 @@ public sealed partial class MainWindow : Window
         if (w.GuideSteps is null) w.Activate(); else ShowGuide(true);
     }
 
-    /// <summary>Whether an install is under way on this assistant's machine; the one place quit and tab close ask.</summary>
+    /// <summary>Whether an install is under way on this assistant's machine; the one place quit and window close ask.</summary>
     static bool InstallRunning(InstallWindow w) => w.Serving;
 
-    /// <summary>The core's prompt for quitting or closing a tab while an install runs; true to stop it and the machine. Return keeps installing.</summary>
-    async Task<bool> ConfirmStopInstallsAsync(bool tab = false)
+    /// <summary>The core's prompt for quitting or closing a window during an install; true to stop it and the machine.</summary>
+    async Task<bool> ConfirmStopInstallsAsync(bool window = false)
     {
         var t = uniffi.origami_ffi.OrigamiFfiMethods.OrigamiInstallTexts();
         var ask = new ContentDialog
         {
-            XamlRoot = Root.XamlRoot, Title = t.QuitHeading, Content = tab ? t.TabText : t.QuitText,
-            PrimaryButtonText = tab ? t.StopAndClose : t.StopAndQuit, CloseButtonText = t.Keep, DefaultButton = ContentDialogButton.Close,
+            XamlRoot = Root.XamlRoot, Title = t.QuitHeading, Content = window ? t.WindowText : t.QuitText,
+            PrimaryButtonText = window ? t.StopAndClose : t.StopAndQuit, CloseButtonText = t.Keep, DefaultButton = ContentDialogButton.Close,
         };
         if (Ui.Destructive is { } bad) ask.PrimaryButtonStyle = bad;
         return await ShowDialogAsync(ask) == ContentDialogResult.Primary;
@@ -1179,9 +1324,10 @@ public sealed partial class MainWindow : Window
     async Task TellAsync(string text) =>
         await ShowDialogAsync(new ContentDialog { XamlRoot = Root.XamlRoot, Title = Ui.T(OrigamiUiString.InstallIrix), Content = text, CloseButtonText = Ui.T(OrigamiUiString.Done) });
 
-    public void ClearSelectionForTest() => Library.SelectedItem = null;
-    public void SelectForTest(string key) { foreach (ListViewItem i in Library.Items) if ((string?)i.Tag == key) Library.SelectedItem = i; }
-    readonly Dictionary<string, DiagnosticsWindow> _diags = new();
+    /// <summary>Nothing selected, as at a first launch with nothing to restore.</summary>
+    public void ClearSelectionForTest() { foreach (var id in Ws.Reset()) CloseMachineWindow(id); Refresh(); }
+    public void SelectForTest(string key) => Select(key);
+    static readonly Dictionary<string, DiagnosticsWindow> _diags = new();
     public DiagnosticsWindow? DiagnosticsForTest(string key) => _diags.GetValueOrDefault(key);
 
     void OpenDiagnostics(string key)
@@ -1287,7 +1433,7 @@ public sealed partial class MainWindow : Window
     bool _guideShown, _guideWanted = true;
     string _guideSig = "";
     readonly HashSet<string> _guideDone = new();
-    InstallWindow? GuideOwner => SelectedKey is { } k && _installs.GetValueOrDefault(k) is { GuideSteps: not null, Closing: false } w ? w : null;
+    InstallWindow? GuideOwner => IsLibrary && SelectedKey is { } k && _installs.GetValueOrDefault(k) is { GuideSteps: not null, Closing: false } w ? w : null;
     public bool GuideShownForTest => _guideShown;
     public string GuideHeaderForTest => GuideHost.Children.OfType<TextBlock>().FirstOrDefault()?.Text ?? "";
     public int GuideStepsForTest => GuideHost.Children.OfType<FrameworkElement>().Count(e => e.Tag is int);
@@ -1589,7 +1735,8 @@ public sealed partial class MainWindow : Window
         PointerStatus.Text = bar?.Pointer ?? "";
         // Its row is there from the moment the picture shows, so the pane the window is sized from
         // does not lose 24 pixels when the core's first line arrives.
-        StatusBar.Visibility = bar is { Picture: not null } or { Pointer: not null } || Display.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
+        // The library window keeps the row whatever it shows, so switching machines never resizes the picture.
+        StatusBar.Visibility = IsLibrary || bar is { Picture: not null } or { Pointer: not null } || Display.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
     }
 
     public bool StatusBarShownForTest => StatusBar.Visibility == Visibility.Visible;
@@ -1600,12 +1747,10 @@ public sealed partial class MainWindow : Window
 
     void Refresh()
     {
+        if (_closed) return;
         if (Toast.Visibility == Visibility.Visible && Environment.TickCount64 >= _toastUntil) HideToast();
         if (_previewStart) return; // the self-test is showing the starting pane by hand
-        SyncLibrary();
-        SyncTabs();
-        RefreshRows();
-        RefreshGuide();
+        if (IsLibrary) { SyncLibrary(); RefreshRows(); RefreshGuide(); NoteStops(); }
         foreach (var m in _core.Machines())
             if (m.State is MachineState.Stopped or MachineState.Exited) _sized.Remove(m.Key);
         var up = Up().Select(m => m.Key).ToHashSet();
@@ -1613,9 +1758,12 @@ public sealed partial class MainWindow : Window
 
         // A row left over from a library that was just replaced is not a machine to show.
         var key = SelectedKey is { } picked && _core.Machines().Any(m => m.Key == picked) ? picked : null;
+        // The library window's selection may be in a window of its own: its page says so, and this window draws nothing of it.
+        var elsewhere = IsLibrary && key is not null ? Ws.WindowOf(key) : null;
+        OwnWindowPanel.Visibility = Visibility.Collapsed;
         EmptyPanel.Visibility = Visibility.Collapsed;
         // The cube holds a child window and a GPU surface, so it lives only while the starting pane shows.
-        var starting = key != null && !_prefsOpen && _core.Status(key).State == MachineState.Starting;
+        var starting = key != null && elsewhere is null && !_prefsOpen && _core.Status(key).State == MachineState.Starting;
         if (!starting) StartCube.Close();
         if (key is not null || _prefsOpen) EmptyCube.Close();
         HeroScroll.Visibility = StartingPanel.Visibility = Display.Visibility = Tint.Visibility = Visibility.Collapsed;
@@ -1642,6 +1790,8 @@ public sealed partial class MainWindow : Window
         HeaderName.Text = info.Name;
         AutomationProperties.SetName(HeaderName, info.Name);
         HeaderState.Text = row.Word;
+        // A machine window is named for its machine, as the library window is for the app.
+        if (!IsLibrary) { Title = AppTitleBar.Title = info.Name; AppTitleBar.Subtitle = row.Word; }
         if (_headerTone != row.Tone || HeaderDot.Content is null != (row.Tone == Tone.None))
         {
             _headerTone = row.Tone;
@@ -1652,6 +1802,16 @@ public sealed partial class MainWindow : Window
         StageText.Text = st.Note ?? "";
 
         if (_prefsOpen) { Display.Hide(); PlaceConsoles(null, null); RefreshStatusBar(); return; }
+        if (elsewhere is not null)
+        {
+            Detach();
+            var page = OrigamiFfiMethods.OrigamiInOwnWindow(info.Name);
+            OwnWindowTitle.Text = page.Title;
+            OwnWindowPanel.Visibility = Visibility.Visible;
+            PlaceConsoles(null, null);
+            RefreshStatusBar();
+            return;
+        }
         var tab = st.State is MachineState.Running or MachineState.Paused ? _core.Tab(key) : null;
         var panelOn = tab is { HasScreen: true } && _settings.PanelFor(key);
         string? consoleStage = null;
@@ -1699,7 +1859,7 @@ public sealed partial class MainWindow : Window
                     {
                         // The panel must be laid out before the child window is placed over it; a console that took the stage since
                         // this was queued must not be pulled from.
-                        _ui.TryEnqueue(DispatcherQueuePriority.Low, () => { if (_stageKey != key && Display.Attach(_core, key)) { _attachedKey = key; SizeForPicture(key); if (_dialogOpen) Display.Hide(); } });
+                        _ui.TryEnqueue(DispatcherQueuePriority.Low, () => { if (_stageKey != key && SelectedKey == key && !_closed && (!IsLibrary || Ws.WindowOf(key) is null) && Display.Attach(_core, key)) { _attachedKey = key; SizeForPicture(key); if (_dialogOpen) Display.Hide(); } });
                     }
                     break;
             }
@@ -1921,7 +2081,7 @@ public sealed partial class MainWindow : Window
             if (host is null) continue;
             host.Children.Add(v);
             if (host == Stage) FadeIn(v);
-            if (host == Stage) v.FocusWhenReady();
+            if (host == Stage && !InSidebar()) v.FocusWhenReady(); // arrowing down the list never types into a guest
         }
         _panelKey = panel;
         _stageKey = stage;
@@ -1963,13 +2123,36 @@ public sealed partial class MainWindow : Window
         catch (Exception e) { App.Log("console use: " + e.Message); }
     }
 
+    /// <summary>Tells a screen reader what changed; <paramref name="polite"/> waits for what it is already saying.</summary>
+    void Announce(string text, string id, bool polite = false)
+    {
+        AnnouncedForTest = text;
+        Peers.FrameworkElementAutomationPeer.CreatePeerForElement(HeaderName).RaiseNotificationEvent(
+            Peers.AutomationNotificationKind.ActionCompleted, polite ? Peers.AutomationNotificationProcessing.MostRecent : Peers.AutomationNotificationProcessing.ImportantMostRecent, text, id);
+    }
+
+    readonly Dictionary<string, ShownState> _lastShown = new();
+
+    /// <summary>A machine nobody is looking at that ends by itself says so in a toast, once, with a way to it. Only a change counts: a stop from an earlier session is on its row, not a toast.</summary>
+    void NoteStops()
+    {
+        foreach (var m in _core.Machines())
+        {
+            var now = _core.Row(m.Key).State;
+            var had = _lastShown.TryGetValue(m.Key, out var before);
+            _lastShown[m.Key] = now;
+            if (!had || before == ShownState.Exited || now != ShownState.Exited) continue;
+            if (Ws.WindowOf(m.Key) is not null || Ws.Selection(0) == m.Key) continue;
+            var toast = OrigamiFfiMethods.OrigamiToast(new OrigamiToastKind.StoppedUnexpectedly(m.Name), OrigamiPlatform.Windows);
+            Say(toast.Text, toast.Action, () => ShowMachine(m.Key));
+        }
+    }
+
     void NoteTab(string key, TabInfo tab)
     {
         if (_surface.TryGetValue(key, out var was) && was != tab.Surface)
         {
-            AnnouncedForTest = Ui.T(tab.Surface == TabSurface.Screen ? OrigamiUiString.ShowingTheScreen : OrigamiUiString.ShowingTheConsole);
-            Peers.FrameworkElementAutomationPeer.CreatePeerForElement(HeaderName).RaiseNotificationEvent(
-                Peers.AutomationNotificationKind.ActionCompleted, Peers.AutomationNotificationProcessing.ImportantMostRecent, AnnouncedForTest, "tab.surface");
+            Announce(Ui.T(tab.Surface == TabSurface.Screen ? OrigamiUiString.ShowingTheScreen : OrigamiUiString.ShowingTheConsole), "tab.surface");
         }
         _surface[key] = tab.Surface;
         if (!tab.ScreenReady) return;
@@ -2049,6 +2232,7 @@ public sealed partial class MainWindow : Window
     async void OnClosing(Microsoft.UI.Windowing.AppWindow sender, Microsoft.UI.Windowing.AppWindowClosingEventArgs args)
     {
         if (_closeApproved) return;
+        if (!IsLibrary) { args.Cancel = true; await CloseMachineWindowAsync(); return; }
         if (_quitting) { args.Cancel = true; return; } // one prompt at a time, even if closed again while powering off
         if (_installs.Values.Any(InstallRunning) && !_installQuitApproved)
         {
@@ -2065,7 +2249,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         var up = Up(); // live state, so only machines that are up right now are named
-        if (up.Count == 0 || !_settings.ConfirmQuitWithRunningMachines) { _recheck?.Stop(); Display.Detach(); return; }
+        if (up.Count == 0 || !_settings.ConfirmQuitWithRunningMachines) { PrepareQuit(); _recheck?.Stop(); Display.Detach(); return; }
         args.Cancel = true;
         _quitting = true;
         try
@@ -2074,11 +2258,21 @@ public sealed partial class MainWindow : Window
             if (answer is null or { Role: ButtonRole.Cancel }) return;
             if (answer.Role == ButtonRole.Destructive && !await PowerOffAll(up)) return;
             _closeApproved = true;
+            PrepareQuit();
             _recheck?.Stop();
             Display.Detach();
             Close();
         }
         finally { _quitting = false; }
+    }
+
+    /// <summary>Keeps the selection and the running machines' windows for the next launch, then closes the machine windows.</summary>
+    void PrepareQuit()
+    {
+        SyncWorkspace(_core.Machines());
+        SaveWorkspace();
+        s_quitting = true;
+        foreach (var w in s_windows.Values.Where(w => !w.IsLibrary).ToList()) w.CloseWithoutAsking();
     }
 
     /// <summary>Powers machines off one at a time behind a progress panel; on a failure, offers Force Quit. False cancels the quit.</summary>

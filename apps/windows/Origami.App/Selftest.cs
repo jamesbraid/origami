@@ -172,6 +172,8 @@ public static class Selftest
         var missing = coreCommands.Where(c => !w.Shortcuts.ContainsKey(c.Id) || w.Shortcuts[c.Id] != c.WindowsAccelerator).Select(c => c.Id).ToList();
         Check("shortcuts: the window carries every core command with its Windows shortcut", coreCommands.Count > 10 && missing.Count == 0,
             $"{coreCommands.Count} core commands, {w.Commands.Count} in the window, mismatched: {string.Join(",", missing)}");
+        Check("a first launch selects nothing and the page asks to choose a machine", w.SelectedKey is null && w.EmptyTitleForTest == "Choose a machine", $"selected {w.SelectedKey}, page '{w.EmptyTitleForTest}'");
+        w.SelectForTest(core.Machines()[0].Key);
         var key = w.SelectedKey!;
         Check("a machine is selected", !string.IsNullOrEmpty(key), key);
 
@@ -181,7 +183,7 @@ public static class Selftest
         var more = w.SecondaryCommandNamesForTest;
         Check("command bar: Start, Power off, Console, Capture mouse and Settings are on the bar; the rest is under More",
             primary.SequenceEqual(new[] { "StartButton", "PowerHost", "ConsoleButton", "PointerButton", "SettingsButton" })
-            && more.SequenceEqual(new[] { "CpuButton", "ConsolePanelButton", "ConsoleWindowButton", "DiagnosticsButton", "ScreenshotButton", "InstallButton", "ShortcutsButton", "PreferencesButton", "AboutButton" }), string.Join(",", primary) + " | " + string.Join(",", more));
+            && more.SequenceEqual(new[] { "CpuButton", "ConsolePanelButton", "OpenWindowButton", "ConsoleWindowButton", "DiagnosticsButton", "ScreenshotButton", "InstallButton", "ShortcutsButton", "PreferencesButton", "AboutButton" }), string.Join(",", primary) + " | " + string.Join(",", more));
         Check("command bar: the console toggle, panel and window items carry the core's words",
             w.Commands.First(c => c.Id == "view.console").Title == "Show console" && w.ConsolePanelLabelForTest == "Show console panel" && w.Commands.First(c => c.Id == "window.console").Title == "Console in new window",
             $"{w.ConsoleToggleLabelForTest} | {w.ConsolePanelLabelForTest}");
@@ -192,8 +194,8 @@ public static class Selftest
         Check("rows: no capsule in any row, and a stopped row says its model", w.RowCapsulesForTest == 0 && core.Machines().All(m => w.RowLineForTest(m.Key) == core.Row(m.Key).Line && !w.RowHasDotForTest(m.Key)),
             string.Join(",", core.Machines().Select(m => w.RowLineForTest(m.Key))));
         Check("rows: the tooltip and label are the core's description", core.Machines().All(m => w.RowDescriptionForTest(m.Key) == core.Row(m.Key).Description && core.Row(m.Key).Description.StartsWith(m.Name)), w.RowDescriptionForTest(key) ?? "none");
-        Check("page: the header names the machine and its state, the status bar is hidden while stopped",
-            w.PillTextForTest == "Stopped" && !w.StatusBarShownForTest, $"{w.PillTextForTest}, status bar {w.StatusBarShownForTest}");
+        Check("page: the header names the machine and its state, and the status bar keeps its height while stopped",
+            w.PillTextForTest == "Stopped" && w.StatusBarShownForTest && w.StatusBarHeightForTest == Tokens.Size.StatusBarHeight, $"{w.PillTextForTest}, status bar {w.StatusBarShownForTest} {w.StatusBarHeightForTest}");
         await Capture(w, dir, "main-stopped");
         // A toast clears on its timer, is replaced by a newer one (which restarts the time), and never sticks.
         w.SayForTest("First toast");
@@ -688,42 +690,50 @@ public static class Selftest
         await Until(() => FindOpen<ContentDialog>(w, null) == null, 2000);
         if (selected != null) w.SelectForTest(selected);
 
-        // --- tabs ---
+        // --- the sidebar is the one switcher: a click or an arrow selects, and a machine can have a window of its own ---
         var rows = core.Machines().Select(x => x.Key).ToList();
-        Check("tabs: the strip is hidden while one machine is open", w.TabCount == 1 && !w.TabBarVisible, $"tabs {w.TabCount}, bar {w.TabBarVisible}");
+        Check("sidebar: there is no tab strip", w.NoTabWidgetsForTest);
         var first = w.SelectedKey!;
         var other = rows.First(k => k != first);
-        w.OpenInNewTab(other);
-        Check("tabs: Open in New Tab adds a tab beside the first machine's and shows the strip", await Until(() => w.TabCount == 2 && w.ActiveTabKey == other && w.TabBarVisible, 2500), $"tabs {w.TabCount}, active {w.ActiveTabKey}");
-        Check("tabs: exactly one tab has the selected look, it is the active one, and no tab sets a fill of its own",
-            await Until(() => w.SelectedTabCount == 1 && w.SelectedTabKey == other, 2000) && !w.TabSetsOwnFill, $"selected {w.SelectedTabCount} ({w.SelectedTabKey}), own fill {w.TabSetsOwnFill}");
-        w.SelectForTabs(first); await Until(() => w.ActiveTabKey == first, 2000);
-        Check("tabs: selecting the other machine moves the one selected look to its tab", await Until(() => w.SelectedTabCount == 1 && w.SelectedTabKey == first, 2000), $"selected {w.SelectedTabCount} ({w.SelectedTabKey})");
-        w.OpenInNewTab(first);
-        Check("tabs: opening an open machine does not add another tab", w.TabCount == 2, $"tabs {w.TabCount}");
-        await Until(() => w.TabCenter(other) != null, 3000); // the tabs were rebuilt by the select above: wait for their layout
-        if (w.TabCenter(other) is { } tc)
+        var otherName = core.Machines().First(m => m.Key == other).Name;
+        if (w.RowScreenPoint(other) is { } rowAt)
         {
-            Win.MouseAbs(tc.X, tc.Y); await Task.Delay(120); Win.MouseButton(true); Win.MouseButton(false);
-            Check("tabs: clicking a tab selects its machine", await Until(() => w.SelectedKey == other && w.ActiveTabKey == other, 2500), $"selected {w.SelectedKey}");
+            Win.MouseAbs(rowAt.X, rowAt.Y); await Task.Delay(120); Win.MouseButton(true); Win.MouseButton(false);
+            Check("sidebar: one click selects and shows the machine, with no double click", await Until(() => w.SelectedKey == other && w.PillTextForTest.Length > 0, 2500), $"selected {w.SelectedKey}");
         }
-        else Check("tabs: a tab can be clicked", false, "no tab found");
-        await w.CloseTabAsync(other, ask: false);
-        Check("tabs: closing a tab leaves the other one active and hides the strip again", w.TabCount == 1 && w.ActiveTabKey == first && !w.TabBarVisible, $"tabs {w.TabCount}, active {w.ActiveTabKey}");
-        // --- the row: a real double click opens a tab, and its context menu ---
-        var rows2 = core.Machines().Select(x => x.Key).ToList();
-        var first2 = w.SelectedKey!;
-        var other2 = rows2.First(k => k != first2);
-        if (w.RowScreenPoint(other2) is { } rcx)
-        {
-            Win.MouseAbs(rcx.X, rcx.Y); await Task.Delay(120);
-            Win.MouseButton(true); Win.MouseButton(false); await Task.Delay(90); Win.MouseButton(true); Win.MouseButton(false); // a real double click
-            Check("rows: a double click opens a tab and keeps the first machine's", await Until(() => w.TabCount == 2 && w.ActiveTabKey == other2, 2500), $"tabs {w.TabCount}, active {w.ActiveTabKey}");
-        }
-        else Check("rows: a library row can be clicked", false, "no row found");
-        Check("rows: the context menu offers Open in New Tab, Show in Explorer and Delete…", w.RowMenuTexts(first2).SequenceEqual(new[] { "Open in new tab", "Show in Explorer", "Delete…" }), string.Join(",", w.RowMenuTexts(first2)));
-        w.SelectForTabs(first2); await Until(() => w.SelectedKey == first2, 2000);
-        await w.CloseTabAsync(other2, ask: false);
+        else Check("sidebar: a row can be clicked", false, "no row found");
+        w.FocusLibrary();
+        await Task.Delay(200);
+        var at = rows.IndexOf(other);
+        var down = at + 1 < rows.Count;
+        var neighbour = rows[down ? at + 1 : at - 1];
+        Win.Scan(down ? 0x50 : 0x48, true, true); Win.Scan(down ? 0x50 : 0x48, true, false); // Down, or Up from the last row
+        Check("sidebar: an arrow key selects the next row and shows its machine, and the keyboard stays in the list", await Until(() => w.SelectedKey == neighbour, 2500) && w.SidebarFocusedForTest, $"selected {w.SelectedKey}, in sidebar {w.SidebarFocusedForTest}");
+        Check("sidebar: the selection is kept for the next launch", System.Text.Json.JsonDocument.Parse(w.WorkspaceStateForTest).RootElement.GetProperty("selected").GetString() == neighbour, w.WorkspaceStateForTest);
+        w.SelectForTest(first);
+        Check("rows: the context menu offers Open in new window, Show in Explorer and Delete…", w.RowMenuTexts(first).SequenceEqual(new[] { "Open in new window", "Show in Explorer", "Delete…" }), string.Join(",", w.RowMenuTexts(first)));
+        w.OpenInNewWindow(other);
+        Check("windows: Open in new window gives the machine a window of its own, with no sidebar",
+            await Until(() => MainWindow.AllWindows.Count == 2 && MainWindow.AllWindows[1].SelectedKey == other, 4000) && !MainWindow.AllWindows[1].SidebarShownForTest, $"windows {MainWindow.AllWindows.Count}");
+        Check("windows: the row says it is in its own window, in its mark and in its description",
+            await Until(() => w.RowMarkForTest(other) && w.RowDescriptionForTest(other)!.EndsWith(", in its own window"), 3000), w.RowDescriptionForTest(other) ?? "no row");
+        w.OpenInNewWindow(other);
+        Check("windows: asking again for the same machine raises its window and makes no second", MainWindow.AllWindows.Count == 2, $"windows {MainWindow.AllWindows.Count}");
+        Check("windows: the library window keeps its selection when the machine was not selected", w.SelectedKey == first, w.SelectedKey ?? "none");
+        w.SelectForTest(other);
+        var ownPage = OrigamiFfiMethods.OrigamiInOwnWindow(otherName);
+        Check("windows: selecting a machine that is in another window shows the page that says so, with its two buttons",
+            await Until(() => w.OwnWindowPageForTest && w.OwnWindowTitleForTest == ownPage.Title, 3000) && w.OwnWindowButtonsForTest.SequenceEqual(new[] { ownPage.Show, ownPage.BringBack }), $"{w.OwnWindowTitleForTest}");
+        Press(w.OwnWindowBringForTest);
+        Check("windows: Bring back closes the machine window and shows the machine in the library window",
+            await Until(() => MainWindow.AllWindows.Count == 1 && w.SelectedKey == other && !w.OwnWindowPageForTest && !w.RowMarkForTest(other), 4000), $"windows {MainWindow.AllWindows.Count}, selected {w.SelectedKey}");
+        w.SelectForTest(first);
+        w.OpenInNewWindow(other);
+        await Until(() => MainWindow.AllWindows.Count == 2, 3000);
+        MainWindow.AllWindows[^1].CloseWithoutAskingForTest();
+        Check("windows: closing a stopped machine's window asks nothing and returns the machine to the list, unselected",
+            await Until(() => MainWindow.AllWindows.Count == 1 && w.SelectedKey == first && !w.RowMarkForTest(other), 4000), $"windows {MainWindow.AllWindows.Count}, selected {w.SelectedKey}");
+        w.SelectForTest(first);
         Check("cards: Memory and Model show on the stopped machine's card, Nodes only with several", w.CardsText.Contains("Memory") && w.CardsText.Contains("Model") && !w.CardsText.Contains("Node") && !w.CardsText.Contains("Topology"), w.CardsText);
         key = w.SelectedKey!;
         // --- the app icon: embedded in the exe, and copied beside it for the window ---
@@ -906,12 +916,11 @@ public static class Selftest
             for (var n = 0; n < 120; n++) core.FakeSay(key, $"tab line {n}\r\n");
             await Until(() => tabView.TextForTest.Contains("tab line 119"), 5000);
             tabView.ScrollBack(5);
-            w.OpenInNewTab(rows.First(k => k != key));
-            Check("tab console: another tab takes the stage but the console's view and terminal stay", await Until(() => w.ActiveTabKey != key && w.ConsoleTabForTest == null, 3000)
-                && ReferenceEquals(w.ConsoleViewForTest(key), tabView) && term0 is not null && ReferenceEquals(term0, w.TerminalForTest(key)), $"active {w.ActiveTabKey}");
-            w.SelectForTabs(key);
-            Check("tab console: back on the tab it is the same view, still scrolled back", await Until(() => ReferenceEquals(w.ConsoleTabForTest, tabView), 3000) && tabView.ScrollOffset == 5, $"offset {tabView.ScrollOffset}");
-            await w.CloseTabAsync(rows.First(k => k != key), ask: false);
+            w.SelectForTest(rows.First(k => k != key));
+            Check("tab console: another machine takes the stage but the console's view and terminal stay", await Until(() => w.SelectedKey != key && w.ConsoleTabForTest == null, 3000)
+                && ReferenceEquals(w.ConsoleViewForTest(key), tabView) && term0 is not null && ReferenceEquals(term0, w.TerminalForTest(key)), $"selected {w.SelectedKey}");
+            w.SelectForTest(key);
+            Check("tab console: back on the machine it is the same view, still scrolled back", await Until(() => ReferenceEquals(w.ConsoleTabForTest, tabView), 3000) && tabView.ScrollOffset == 5, $"offset {tabView.ScrollOffset}");
             tabView.ScrollBack(-tabView.ScrollOffset);
             // The view's own report of focus, once engaged, is what holds the tab, with no help from the test.
             tabView.FocusTerminal();
@@ -959,7 +968,6 @@ public static class Selftest
         w.CloseConsoles(); // the window would sit over the screen and take the clicks below
 
         // --- toolbar: every button has a tooltip, and pressing one never moves or resizes the window ---
-        Check("toolbar: the tab bar shows the selected machine's tab, not an empty strip", w.TabCount >= 1, $"tabs {w.TabCount}");
         Check("sidebar: the heading is Machines", w.LibraryHeadingForTest == Labels.SidebarHeading, w.LibraryHeadingForTest);
         Check("toolbar: every button has a tooltip", w.ToolbarWithoutTipForTest.Length == 0, string.Join(",", w.ToolbarWithoutTipForTest));
         string Frame() => $"{w.AppWindow.Position.X},{w.AppWindow.Position.Y} {w.AppWindow.Size.Width}x{w.AppWindow.Size.Height}";
@@ -1009,12 +1017,30 @@ public static class Selftest
             quitDialog is { DefaultButton: ContentDialogButton.Primary, PrimaryButtonText: "Keep running", SecondaryButtonText: "Power off", CloseButtonText: "Cancel" } && ((string)quitDialog.Title).StartsWith("Quit Origami while "), quitDialog?.Title as string ?? "no dialog");
         await Capture(w, dir, "alert-quit");
         await Dismiss();
-        _ = w.CloseTabAsync(key);
-        await Until(() => w.OpenDialogForTest != null, 4000);
-        Check("prompts: closing a running machine's tab asks first, and Keep running is the default",
-            w.OpenDialogForTest is { DefaultButton: ContentDialogButton.Primary, PrimaryButtonText: "Keep running", CloseButtonText: "Cancel" } && ((string)w.OpenDialogForTest.Title).StartsWith("Close "), w.OpenDialogForTest?.Title as string ?? "no dialog");
-        await Capture(w, dir, "alert-close-tab");
-        await Dismiss();
+        // A machine window closing asks the same question about its running machine.
+        w.OpenInNewWindow(key);
+        await Until(() => MainWindow.AllWindows.Count == 2, 3000);
+        var machineWindow = MainWindow.AllWindows[^1];
+        Check("windows: a running machine's picture moves to its own window and leaves the library window's",
+            await Until(() => machineWindow.DisplayViewForTest.Attached && !disp.Attached, 10_000), $"machine window attached {machineWindow.DisplayViewForTest.Attached}, library attached {disp.Attached}");
+        Check("windows: the running machine's window is kept for the next launch", w.WorkspaceStateForTest.Contains("\"windows\":[\""), w.WorkspaceStateForTest);
+        machineWindow.RequestCloseForTest();
+        await Until(() => machineWindow.OpenDialogForTest != null, 4000);
+        Check("prompts: closing a running machine's window asks first, and Keep running is the default",
+            machineWindow.OpenDialogForTest is { DefaultButton: ContentDialogButton.Primary, PrimaryButtonText: "Keep running", SecondaryButtonText: "Power off", CloseButtonText: "Cancel" } && ((string)machineWindow.OpenDialogForTest.Title).EndsWith("'s window?"), machineWindow.OpenDialogForTest?.Title as string ?? "no dialog");
+        machineWindow.OpenDialogForTest?.Hide();
+        await Until(() => machineWindow.OpenDialogForTest == null, 4000);
+        Check("prompts: Cancel leaves the window and the machine as they were", MainWindow.AllWindows.Count == 2 && core.Status(key).State == MachineState.Running, $"windows {MainWindow.AllWindows.Count}, {core.Status(key).State}");
+        machineWindow.RequestCloseForTest();
+        await Until(() => machineWindow.OpenDialogForTest != null, 4000);
+        await Until(() => FindWhere<Button>(machineWindow, b => b.Content as string == "Keep running") != null, 3000);
+        await Task.Delay(300); // the dialog has finished opening
+        Press(FindWhere<Button>(machineWindow, b => b.Content as string == "Keep running"));
+        Check("prompts: Keep running closes the window and the machine keeps running",
+            await Until(() => MainWindow.AllWindows.Count == 1, 4000) && core.Status(key).State == MachineState.Running, $"windows {MainWindow.AllWindows.Count}, {core.Status(key).State}");
+        w.SelectForTest(key);
+        Check("windows: the picture comes back to the library window once the machine window is gone", await Until(() => disp.Attached, 10_000), $"attached {disp.Attached}");
+        await Capture(w, dir, "alert-close-window");
         _ = w.AskAsync(new uniffi.origami_ffi.OrigamiAlertKind.PowerOffFailed(new[] { runName }));
         await Until(() => w.OpenDialogForTest != null, 4000);
         Check("prompts: a power off that did not finish offers Force quit with Cancel as the default",
@@ -1079,12 +1105,33 @@ public static class Selftest
         // an app shortcut over the screen must not reach the guest
         bool shown = w.LibraryShown;
         lock (log) log.Clear();
-        Win.Scan(0x43, false, true); Win.Scan(0x43, false, false); // F9: view.library
+        Win.Scan(0x43, false, true); Win.Scan(0x43, false, false); // F9: window.library
         await Task.Delay(300);
         bool leaked; lock (log) leaked = log.Any(e => e.Kind == InputKind.Key);
         Check("shortcut: F9 toggles the library and does not reach the guest", w.LibraryShown != shown && !leaked, $"library {shown} -> {w.LibraryShown}, leaked={leaked}");
-        w.Invoke("view.library");
+        w.Invoke("window.library");
         await Task.Delay(300);
+
+        // Ctrl+Shift and a digit pick the machine in that row, from the guest too; the guest never sees the chord's digit
+        var order = core.Machines().Select(m => m.Key).ToList();
+        foreach (var target in new[] { order.First(k => k != key), key })
+        {
+            var scan = 1 + order.IndexOf(target) + 1; // evdev and scan code of the digit: row 1 is KEY_1, 2
+            lock (log) log.Clear();
+            foreach (var sc in new[] { 0x1D, 0x2A, scan }) Win.Scan(sc, false, true);
+            foreach (var sc in new[] { scan, 0x2A, 0x1D }) Win.Scan(sc, false, false);
+            var picked = await Until(() => w.SelectedKey == target, 2500);
+            await Task.Delay(100);
+            bool rowLeaked; lock (log) rowLeaked = log.Any(e => e.Kind == InputKind.Key && e.A == scan);
+            Check($"shortcut: Ctrl+Shift+{order.IndexOf(target) + 1} over the screen selects row {order.IndexOf(target) + 1} and the digit does not reach the guest", picked && !rowLeaked, $"selected {w.SelectedKey}, leaked={rowLeaked}");
+        }
+        Check("shortcut: back on the running machine its picture attaches again, and the switch was announced", await Until(() => disp.Attached, 8000) && w.AnnouncedForTest.StartsWith("Showing "), $"attached {disp.Attached}, said '{w.AnnouncedForTest}'");
+        disp.FocusDisplay(); // the person clicks the picture to type into the guest again
+        // The next and previous running machine: one machine runs, so there is nowhere to go and the selection stays.
+        Win.Scan(0x1D, false, true); Win.Scan(0x2A, false, true); Win.Scan(0x51, true, true); Win.Scan(0x51, true, false); Win.Scan(0x2A, false, false); Win.Scan(0x1D, false, false); // Ctrl+Shift+Page Down
+        await Task.Delay(300);
+        Check("shortcut: Ctrl+Shift+Page Down with one machine running stays on it", w.SelectedKey == key, w.SelectedKey ?? "none");
+        disp.FocusDisplay();
 
         // the view shortcuts, as real keys over the screen: the app takes them and the guest never sees the digit
         var viewKeys = new (string Name, string Id, int[] Scans, int Digit, double? Target)[]
@@ -1321,7 +1368,7 @@ public static class Selftest
         w.ApplySettings(new AppSettings { LibraryRoot = elsewhere });
         Check("library folder: the list switches to the new, empty folder", await Until(() => w.LibraryCount == 0 && core.LibraryRoot == elsewhere, 5000), $"count {w.LibraryCount}");
         // The machine that was selected is gone from this folder: refreshing must neither throw nor keep a tab for it.
-        Check("library folder: a selected machine that left the list leaves no tab and no crash", await Until(() => w.TabCount == 0 && w.SelectedKey is null, 5000), $"tabs {w.TabCount}, selected {w.SelectedKey}");
+        Check("library folder: a selected machine that left the list leaves nothing selected and no crash", await Until(() => w.SelectedKey is null, 5000), $"selected {w.SelectedKey}");
         await core.CreateMachineAsync("Other folder", core.Catalogue()[0].Id);
         Check("library folder: a machine made there is listed", await Until(() => w.LibraryCount == 1, 5000), $"count {w.LibraryCount}");
         w.ApplySettings(new AppSettings { LibraryRoot = home });

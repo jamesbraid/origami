@@ -235,27 +235,6 @@ Test("new machine: one model per id, engines that offer it", () =>
     Eq("qemu", string.Join(",", NewMachine.EnginesFor(all, "y")), "engines of y");
 });
 
-Test("tabs: select replaces the active tab, open adds, close picks a neighbour", () =>
-{
-    var s = new TabSet();
-    s.Select("a"); Eq(1, s.Keys.Count); Eq("a", s.Active);
-    s.Select("b"); Eq(1, s.Keys.Count, "selecting another machine reuses the active tab"); Eq("b", s.Active);
-    s.OpenNew("a"); Eq(2, s.Keys.Count); Eq("a", s.Active);
-    s.OpenNew("c"); s.Select("b"); Eq("b", s.Active, "selecting a machine that has a tab goes to it"); Eq(3, s.Keys.Count);
-    Eq("a", s.Close("b"), "closing the middle tab selects its left neighbour");
-    Eq("a", s.Active);
-    s.Select("d"); Eq(true, s.Keys.SequenceEqual(new[] { "d", "c" }), "d replaced the active a");
-    Eq("d", s.Close("c") ?? "none", "closing an inactive tab keeps the active one");
-    Eq(true, s.Close("d") is null, "closing the last tab leaves none");
-    // A double click: the first click selects (replacing the active tab), the second opens a new tab and keeps the old one.
-    var d = new TabSet(); d.Select("p"); d.Select("q"); d.OpenNew("q");
-    Eq(true, d.Keys.SequenceEqual(new[] { "p", "q" }), "the replacement is undone, q gets a tab beside p"); Eq("q", d.Active);
-    var e = new TabSet(); e.Select("a"); e.OpenNew("b"); e.Select("c"); e.OpenNew("c");
-    Eq(true, e.Keys.SequenceEqual(new[] { "a", "b", "c" }), "an open right after a select that replaced b keeps b and adds c");
-    var f = new TabSet(); f.Select("a"); f.Select("a"); f.OpenNew("a"); Eq(true, f.Keys.SequenceEqual(new[] { "a" }), "reopening the active machine does not duplicate it");
-    s.OpenNew("x"); s.OpenNew("y"); s.Retain(new[] { "y" }); Eq(true, s.Keys.SequenceEqual(new[] { "y" }), "tabs for removed machines go");
-});
-
 Test("terminal palette: ansi, cube, greys, true colour, default", () =>
 {
     Eq(0xCD3131u, TermPalette.Indexed(1)); Eq(0xFFFFFFu, TermPalette.Indexed(15));
@@ -359,6 +338,17 @@ Test("accelerators: the four view shortcuts reach the app, bare Ctrl digits stay
     { Eq(true, Accelerator.TryParse(s, out var a), s); Eq(true, a.TakenOverGuest, s + " is taken"); }
     foreach (var s in new[] { "Ctrl+1", "Ctrl+2", "Ctrl+Alt+9", "Ctrl+Alt+3", "Alt+1" })
     { Accelerator.TryParse(s, out var a); Eq(false, a.TakenOverGuest, s + " stays with the guest"); }
+});
+
+Test("accelerators: Ctrl+Shift with a digit or Page Up and Down reach the app and pick a machine", () =>
+{
+    for (var n = 1; n <= 9; n++) Eq(n, Accelerator.MachineDigit('0' + n, true, true, false), $"Ctrl+Shift+{n} is row {n}");
+    foreach (var (vk, ctrl, shift, alt) in new[] { ('1', true, false, false), ('1', false, true, false), ('0', true, true, false), ('1', true, true, true) })
+        Eq(0, Accelerator.MachineDigit(vk, ctrl, shift, alt), "any other chord is not a row");
+    foreach (var (s, vk) in new[] { ("Ctrl+Shift+Page Down", 0x22), ("Ctrl+Shift+Page Up", 0x21) })
+    { Eq(true, Accelerator.TryParse(s, out var a), s); Eq(vk, a.VirtualKey, s); Eq(true, a.TakenOverGuest, s + " is taken"); }
+    // The core's one row for all nine digits is not a key to bind.
+    Eq(true, Accelerator.TryParse("Ctrl+Shift+1 to 9", out var all)); Eq(0, all.VirtualKey, "the apps bind the digits themselves");
 });
 
 Test("pane tint: the shared token alphas, strongest at the top", () =>
