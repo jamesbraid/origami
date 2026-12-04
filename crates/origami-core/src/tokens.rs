@@ -30,12 +30,9 @@ pub mod size {
     pub const ART_HERO_H: f64 = 180.0;
     pub const ART_SIDEBAR: f64 = 34.0;
     pub const ART_SUMMARY: f64 = 72.0;
-    pub const ART_TAB: f64 = 20.0;
     pub const CARD_W: f64 = 140.0;
     pub const CARD_H: f64 = 104.0;
     pub const STATUS_BAR_HEIGHT: f64 = 24.0;
-    pub const TAB_BAR_HEIGHT: f64 = 34.0;
-    pub const TAB_HEIGHT: f64 = 26.0;
 }
 pub mod space {
     pub const L: f64 = 20.0;

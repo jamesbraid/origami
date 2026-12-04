@@ -24,9 +24,9 @@ colour role and element, and its check stops new hard-coded colours.
 
 ## Decided
 
-- The tab bar shows only when two or more machines are open. The status bar
-  shows only while a machine runs. Each platform keeps its own toolbar
-  layout. [`design/`](../design/README.md) draws all three.
+- The library is the one switcher: there is no tab bar. The library window
+  keeps the status bar's height; a machine window shows it only while the
+  machine runs. Each platform keeps its own toolbar layout. [`design/`](../design/README.md) draws all three.
 - Paused is amber.
 - "No picture" appears after 30 s on every platform.
 - A fixed scale that does not fit falls back to the same smooth Fit everywhere.

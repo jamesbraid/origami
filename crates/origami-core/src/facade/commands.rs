@@ -282,13 +282,6 @@ pub fn commands_for(platform: Platform) -> Vec<Command> {
             ["Cmd+Backspace", "Delete", "Delete"],
         ),
         command(
-            "window.close-machine",
-            "Close machine",
-            "Close this machine's tab",
-            MachineSelected,
-            ["Cmd+W", "", ""],
-        ),
-        command(
             "window.library",
             "Library",
             "Show or hide the library",
@@ -461,6 +454,22 @@ mod tests {
             capture.tooltip(Platform::Linux),
             "Send the mouse to the machine"
         );
+    }
+
+    #[test]
+    fn no_command_talks_of_tabs_or_merging_windows() {
+        for p in [Platform::Macos, Platform::Windows, Platform::Linux] {
+            for c in commands_for(p) {
+                for text in [&c.title, &c.help] {
+                    let low = text.to_lowercase();
+                    assert!(
+                        !low.contains("tab") && !low.contains("merge"),
+                        "{}: {text}",
+                        c.id
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -3,19 +3,29 @@
 ## Unreleased
 
 - Changed:
-  - A machine's tab holds its console as well as its screen. The Console
+  - The library is the only way to move between machines, on macOS,
+    Windows and Linux: there are no in-window tabs. A click or an arrow
+    key selects a machine and shows it, and the machine you leave keeps
+    running. Cmd+1 to 9 (Ctrl+Shift+1 to 9 elsewhere) pick the first nine
+    rows, and Fit to window on macOS moves to Cmd+Option+9.
+  - Open in new window gives a machine a window of its own, with no
+    library. Closing it with the machine running asks whether to keep it
+    running. The library window's Cmd+W is dimmed instead of quitting.
+  - The library window keeps the status bar's height while a machine is
+    stopped, so the picture no longer resizes when a machine starts.
+  - The app remembers the selected machine and reopens the windows of
+    machines left running.
+  - A machine holds its console as well as its screen. The Console
     button switches between them, Show console panel puts the console
     below the screen, and Console in new window keeps the old window for
-    a second monitor. Each tab keeps its own terminal while the machine
+    a second monitor. Each machine keeps its own terminal while it
     runs, and the install assistant uses it too.
-  - A tab starts on the console and moves to the screen by itself once
-    the screen shows a picture for two seconds, unless you are using the
-    console; then it says the screen is ready and leaves the choice to you.
-  - The selected tab uses each platform's own selected style instead of
-    the machine's colour. Windows moves to WinUI's tab view, which is no
-    longer rebuilt under the pointer, and a macOS tab takes the click that
-    brings the window forward. Both were suspected causes of tabs that
-    needed two clicks.
+  - A machine starts on the console and moves to the screen by itself
+    once the screen shows a picture for two seconds, unless you are using
+    the console; then it says the screen is ready and leaves the choice
+    to you.
+  - The selected row uses each platform's own selected style instead of
+    the machine's colour.
   - The Linux About window shows the full build version, such as
     0.7.0-17-g73da88b, in release builds too, so two builds of one
     version can be told apart.

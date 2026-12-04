@@ -4,9 +4,6 @@ version = 1
 
 [size]
 # Not yet used by any app: every size below.
-tab_bar_height = 34
-tab_height = 26
-art_tab = 20
 art_sidebar = 34
 art_summary = 72
 card = { w = 140, h = 104 }

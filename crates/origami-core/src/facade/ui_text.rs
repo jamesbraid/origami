@@ -108,7 +108,6 @@ ui_strings! {
     NewMachineFromThisDisk => "New machine from this disk",
     NoDownloadedDisks => "No downloaded disks",
     Nodes => "Nodes",
-    OpenInNewTab => "Open in new tab",
     OpenInNewWindow => "Open in new window",
     OpenTheMainMenu => "Open the main menu",
     PackagesToInstallOnePerLine => "Packages to install, one per line",

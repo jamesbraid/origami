@@ -42,9 +42,6 @@ pub enum AlertKind {
     ForceQuit {
         name: String,
     },
-    CloseTab {
-        name: String,
-    },
     /// Closing the window of a machine that is up.
     CloseWindow {
         name: String,
@@ -129,15 +126,6 @@ pub fn alert(kind: &AlertKind, platform: Platform) -> Alert {
             "A clean stop can take a while when a disk is saving its changes. Force quit ends the machine at once, and changes not yet saved to its disk may be lost."
                 .into(),
             vec![cancel(), button("Force quit", Destructive)],
-        ),
-        AlertKind::CloseTab { name } => (
-            format!("Close {name}'s tab?"),
-            format!("{name} can keep running without a tab."),
-            vec![
-                button(UiString::KeepRunning.text(), Safe),
-                button(UiString::PowerOff.text(), Destructive),
-                cancel(),
-            ],
         ),
         AlertKind::CloseWindow { name } => (
             format!("Close {name}'s window?"),

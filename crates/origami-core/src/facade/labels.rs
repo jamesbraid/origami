@@ -334,9 +334,6 @@ mod tests {
                 AlertKind::ForceQuit {
                     name: "Fuel".into(),
                 },
-                AlertKind::CloseTab {
-                    name: "Fuel".into(),
-                },
                 AlertKind::CloseWindow {
                     name: "Fuel".into(),
                 },
@@ -466,7 +463,6 @@ mod tests {
                 texts::FINISHED,
                 texts::QUIT_HEADING,
                 texts::QUIT_TEXT,
-                texts::TAB_TEXT,
                 texts::WINDOW_TEXT,
                 texts::KEEP,
                 texts::STOP_AND_CLOSE,

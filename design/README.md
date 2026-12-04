@@ -32,9 +32,10 @@ light and dark, with what to do and what not to do.
   Never copy one platform's layout into another.
 - **Window layout.** One sidebar at the leading edge holds the library, or
   the install guide while an install runs, with a button back to the
-  library. The tab bar shows only when two or more machines are open. The
-  status bar (`size.status_bar_height`) shows the picture size and pointer
-  mode only while the machine runs, under the content and not the sidebar.
+  library. There is no tab bar: the sidebar is the one switcher. The status
+  bar (`size.status_bar_height`) shows the picture size and pointer mode
+  while the machine runs, under the content and not the sidebar; the library
+  window keeps its height when the machine is stopped.
 - Keys marked "Not yet used" in `tokens.toml` are agreed but not wired into
   the apps yet. Each one is adopted as the apps move to the redesign.
 

@@ -1226,7 +1226,6 @@ mirror!(
     NewMachineFromThisDisk,
     NoDownloadedDisks,
     Nodes,
-    OpenInNewTab,
     OpenInNewWindow,
     OpenTheMainMenu,
     PackagesToInstallOnePerLine,

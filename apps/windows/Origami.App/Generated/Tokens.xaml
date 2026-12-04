@@ -22,12 +22,9 @@
     <x:Double x:Key="Size.ArtHeroH">180</x:Double>
     <x:Double x:Key="Size.ArtSidebar">34</x:Double>
     <x:Double x:Key="Size.ArtSummary">72</x:Double>
-    <x:Double x:Key="Size.ArtTab">20</x:Double>
     <x:Double x:Key="Size.CardW">140</x:Double>
     <x:Double x:Key="Size.CardH">104</x:Double>
     <x:Double x:Key="Size.StatusBarHeight">24</x:Double>
-    <x:Double x:Key="Size.TabBarHeight">34</x:Double>
-    <x:Double x:Key="Size.TabHeight">26</x:Double>
     <x:Double x:Key="Space.L">20</x:Double>
     <x:Double x:Key="Space.M">12</x:Double>
     <x:Double x:Key="Space.S">8</x:Double>

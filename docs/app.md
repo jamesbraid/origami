@@ -70,9 +70,18 @@ shows the machine on the right: its picture and a Start button, with cards
 below for its Memory, its Model, the System on its disk when Origami recognises
 one (such as IRIX 6.5.30), and its Nodes on a machine that has several. The
 machine's name and state head the window, and the state is shown there and in
-its row, and nowhere else. Double-click a row, or use
-Open in new tab in its right-click menu, to keep several machines open in
-tabs. The toolbar has Start or Power off, Pause, the pointer mode, the
+its row, and nowhere else. A click or an arrow key on a row selects it and
+shows the machine at once; the machine you leave keeps running, with its
+console and scrollback. Ctrl+Shift+1 to 9 (Cmd+1 to 9 on macOS) show the first
+nine machines, and Ctrl+Shift+Page Down and Page Up (Ctrl+Tab and
+Ctrl+Shift+Tab on macOS) step through the running ones. To see two machines at
+once, use Open in new window in a row's right-click menu: the machine moves to
+a window of its own with no library, the row keeps a window mark, and selecting
+it in the library says so, with Show window and Bring back. Closing a machine
+window with the machine running asks whether to keep it running, power it off
+or cancel. There is one library window, and closing it quits. The app
+remembers the selection and reopens the windows of machines still running.
+The toolbar has Start or Power off, Pause, the pointer mode, the
 Console, Settings and the main menu. The CPU button shows the
 [CPU panel](#the-cpu-panel). A machine with no graphics opens straight to its
 console, and every machine starts on it; see [The console](#the-console).
@@ -82,9 +91,11 @@ and a word when it is not stopped. The title bar names the open machine with
 its state under it, and its first toolbar button shows or hides the library
 whether it is open or not. The toolbar's Start button becomes the Power off
 menu once the machine is up (Pause or Resume, Reset and Force quit are in the
-menu), the pointer is one Capture mouse toggle, and the tab bar appears only
-when a second machine is open. A status bar under a running machine shows the
-picture's size and the pointer. Help > Keyboard shortcuts lists every shortcut,
+menu), the pointer is one Capture mouse toggle, and Close (Cmd+W) closes a machine or
+Console window and is dimmed in the library window. A status bar under a
+running machine shows the picture's size and the pointer; the library window
+keeps its height while the machine is stopped, so the picture never changes
+size when a machine starts. Help > Keyboard shortcuts lists every shortcut,
 the keys that release the mouse first.
 
 On Windows the title bar holds only the icon and name. The pane at the left
@@ -213,13 +224,13 @@ Keep running leaves them going without it.
 
 ![The Console window showing IRIX booted to its login prompt](images/app/linux-console.png)
 
-A machine's tab shows its screen or its serial console, and the Console
+A machine shows its screen or its serial console, and the Console
 button (Ctrl+Shift+O; Alt+Cmd+C on macOS) switches between them. It is a real
 terminal, so IRIX's tools see colours, function keys and wide characters, and
 it keeps 5000 lines of history. Each run starts with a clean console. On
 Linux, select with the mouse and copy with Ctrl+Shift+C, paste with
 Ctrl+Shift+V or Shift+Insert, and scroll back with the mouse wheel or
-Shift+Page Up. Each tab keeps its own choice and its own terminal, with its
+Shift+Page Up. Each machine keeps its own choice and its own terminal, with its
 scrollback and selection, while the machine runs. A machine with no screen
 has the console only, and the button says so.
 
@@ -228,11 +239,11 @@ screen instead: it is in the View menu on macOS, in More on Windows and in
 the main menu on Linux. Both are then in view and the Console button is off.
 Console in new window (the Window menu on macOS, More on Windows, the main
 menu on Linux) opens the same terminal in a window of its own, for a second
-monitor. It stays where it is when the tab shows the screen, and while it is
+monitor. It stays where it is when the machine shows the screen, and while it is
 open the Console button brings it forward. Whether the panel is open, and
 its height, are remembered for each machine.
 
-A tab whose machine has a screen starts on the console, so the PROM's and
+A machine that has a screen starts on the console, so the PROM's and
 IRIX's startup messages are in front of you, and moves to the screen by
 itself once the screen has shown a picture with some content (more than one
 colour) for two seconds. It never moves while you are using the console: it
@@ -250,12 +261,12 @@ The runner keeps a second QMP monitor open on every QEMU machine and counts
 the `RESET` events QEMU sends into the run record (`resets`), which is how
 the app knows of a reset it did not ask for. A reset from the app or
 `origami reset` is counted. On an Origin 200 with sgi-origami-11.1.90-3 a
-`reboot` typed inside IRIX was not: QEMU sent no `RESET`, so that tab stays
+`reboot` typed inside IRIX was not: QEMU sent no `RESET`, so the machine stays
 where it is. Other boards are not checked.
 
 An iris machine counts the resets its guest makes through the hardware. A
 `reboot` typed inside IRIX on an Indy makes none: the PROM restarts without
-one, so the tab stays on the screen, while the app's own Reset and Start
+one, so the machine stays on the screen, while the app's own Reset and Start
 return to the console. The Indigo2 and Octane2 are not checked.
 
 A machine whose console is set to a serial line prints its PROM and system
@@ -406,8 +417,8 @@ to do: label the disk, start the installer and install the packages. Copy
 puts a command on the clipboard. On a machine whose console is a serial line,
 Type it sends it to the console for you. A machine with graphics keeps its
 screen as the console and is never switched to serial. Show machine brings
-the machine forward; the guide uses the machine's own tab for the console, and
-the tab stays on it while a step waits. The footer shows what the
+the machine forward; the guide uses the machine's own console, and
+the machine stays on it while a step waits. The footer shows what the
 media server is serving, and says how far the machine has loaded the installer
 or the disk tool while it does. It turns red with a Restart button if the
 server stops, and with Instigator 0.6.0 or newer says why in the server's own

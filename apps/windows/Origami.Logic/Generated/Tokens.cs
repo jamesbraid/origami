@@ -40,12 +40,9 @@ public static class Tokens
         public const double ArtHeroH = 180;
         public const double ArtSidebar = 34;
         public const double ArtSummary = 72;
-        public const double ArtTab = 20;
         public const double CardW = 140;
         public const double CardH = 104;
         public const double StatusBarHeight = 24;
-        public const double TabBarHeight = 34;
-        public const double TabHeight = 26;
     }
     public static class Space
     {

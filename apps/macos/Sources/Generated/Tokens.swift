@@ -32,11 +32,8 @@ enum Tokens {
         static let artHero = CGSize(width: 240, height: 180)
         static let artSidebar: CGFloat = 34
         static let artSummary: CGFloat = 72
-        static let artTab: CGFloat = 20
         static let card = CGSize(width: 140, height: 104)
         static let statusBarHeight: CGFloat = 24
-        static let tabBarHeight: CGFloat = 34
-        static let tabHeight: CGFloat = 26
     }
     enum Space {
         static let l: CGFloat = 20

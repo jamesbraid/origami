@@ -239,9 +239,6 @@ pub enum OrigamiAlertKind {
     ForceQuit {
         name: String,
     },
-    CloseTab {
-        name: String,
-    },
     PowerOffFailed {
         names: Vec<String>,
     },
@@ -268,7 +265,6 @@ pub fn origami_alert(kind: OrigamiAlertKind, platform: OrigamiPlatform) -> Origa
         K::PowerOff { name } => f::AlertKind::PowerOff { name },
         K::Reset { name } => f::AlertKind::Reset { name },
         K::ForceQuit { name } => f::AlertKind::ForceQuit { name },
-        K::CloseTab { name } => f::AlertKind::CloseTab { name },
         K::PowerOffFailed { names } => f::AlertKind::PowerOffFailed { names },
         K::CloseWindow { name } => f::AlertKind::CloseWindow { name },
         K::Remove { name, disk_left } => f::AlertKind::Remove { name, disk_left },
