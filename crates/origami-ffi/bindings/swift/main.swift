@@ -44,6 +44,10 @@ expect(try core.listMachines().isEmpty, "an empty library")
 expect(core.engines().first?.id == "fake", "the fake engine")
 expect(core.versions().first?.version == origamiAppVersion(), "the app first in the versions")
 expect(core.versionText().hasPrefix("Origami \(origamiAppVersion())\n"), "the version text starts with the app")
+let groups = origamiDiagnosticsGroups(versionText: core.versionText(), hostText: core.hostText(), machine: nil)
+expect(groups.map(\.title) == ["Versions", "This computer"], "Diagnostics opens with the versions and this computer")
+expect(origamiDiagnosticsText(groups: groups).contains("\n\nThis computer\n"), "the groups read as one report")
+expect(origamiComponentLines(versionText: "A 1\nB 2\nmacOS 26, arm64\n") == "A 1\nB 2\n", "About lists the parts without the system")
 expect(core.commands().contains { $0.id == "machine.start" }, "a Start command")
 
 let create = try core.createMachine(request: OrigamiCreateRequest(

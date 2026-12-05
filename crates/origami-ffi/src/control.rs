@@ -755,6 +755,59 @@ pub fn origami_check_share_name(name: String) -> Res<()> {
     Ok(f::check_share_name(&name)?)
 }
 
+/// One titled block of Diagnostics: the versions, this computer, a machine.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OrigamiDiagnosticsGroup {
+    pub title: String,
+    pub text: String,
+}
+
+/// Diagnostics' groups from [`OrigamiCore::version_text`] and
+/// [`OrigamiCore::host_text`]; `machine` is a selected machine's name and its
+/// [`OrigamiMachine::diagnostics_report`], as a title and text.
+#[uniffi::export]
+pub fn origami_diagnostics_groups(
+    version_text: String,
+    host_text: String,
+    machine: Option<OrigamiDiagnosticsGroup>,
+) -> Vec<OrigamiDiagnosticsGroup> {
+    let machine = machine
+        .as_ref()
+        .map(|g| (g.title.as_str(), g.text.as_str()));
+    f::diagnostics_groups(&version_text, &host_text, machine)
+        .into_iter()
+        .map(|g| OrigamiDiagnosticsGroup {
+            title: g.title,
+            text: g.text,
+        })
+        .collect()
+}
+
+/// The groups as the text Copy report puts on the clipboard.
+#[uniffi::export]
+pub fn origami_diagnostics_text(groups: Vec<OrigamiDiagnosticsGroup>) -> String {
+    let groups: Vec<_> = groups
+        .into_iter()
+        .map(|g| f::DiagnosticsGroup {
+            title: g.title,
+            text: g.text,
+        })
+        .collect();
+    f::diagnostics_text(&groups)
+}
+
+/// The parts of `version_text` without the system line: what About lists.
+#[uniffi::export]
+pub fn origami_component_lines(version_text: String) -> String {
+    f::component_lines(&version_text)
+}
+
+/// A start failure's details with the parts' versions after them.
+#[uniffi::export]
+pub fn origami_details_with_versions(details: String, version_text: String) -> String {
+    f::details_with_versions(&details, &version_text)
+}
+
 /// This build's version, such as `0.7.0-17-g73da88b`; every app shows this one.
 #[uniffi::export]
 pub fn origami_app_version() -> String {
@@ -1183,8 +1236,10 @@ mirror!(
     Console,
     ConsoleInNewWindow,
     ConsoleSerialLine,
+    Copied,
     Copy,
     CopyReport,
+    CopyVersionInformation,
     Cpu,
     CpuLoad,
     Create,
@@ -1266,6 +1321,7 @@ mirror!(
     ShareAFolder,
     ShowConsole,
     ShowDetails,
+    ShowLogs,
     ShowMachine,
     ShowOrHideTheEmulated,
     ShowOrHideTheLibrary,
@@ -1284,6 +1340,7 @@ mirror!(
     Thanks,
     TheConsoleUsesThisLine,
     TheMachineStopped,
+    ThisComputer,
     ThisMachineHasNoScreen,
     ThisMachineIsRunningHardware,
     TypeIt,
@@ -1291,6 +1348,7 @@ mirror!(
     Upgrade,
     UseDiscsIAlreadyHave,
     UseThisAddressInstead,
+    Versions,
     WatchFor,
     WhereShouldTheDiscsComeFrom,
     WhereShouldTheDiskLive

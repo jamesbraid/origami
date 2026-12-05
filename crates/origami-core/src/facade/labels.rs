@@ -1,7 +1,7 @@
 //! Text every app shows the same way: names, summary cards, the pointer
 //! status and the Diagnostics report.
 
-use super::MachineView;
+use super::{MachineView, UiString};
 
 /// The engine as a person knows it; the id stays `qemu` or `iris` in files
 /// and on the command line.
@@ -113,6 +113,50 @@ pub fn diagnostics_report(
     aligned(&rows)
 }
 
+/// One titled block of the Diagnostics window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiagnosticsGroup {
+    pub title: String,
+    pub text: String,
+}
+
+/// The Diagnostics window's groups: the versions, this computer, then the
+/// machine (its name and [`diagnostics_report`]) when one is selected.
+/// `version_text` and `host_text` are the core's own, read once.
+pub fn diagnostics_groups(
+    version_text: &str,
+    host_text: &str,
+    machine: Option<(&str, &str)>,
+) -> Vec<DiagnosticsGroup> {
+    // Until the programs have been run there is nothing to list: say so.
+    let group = |title: &str, text: &str| DiagnosticsGroup {
+        title: title.into(),
+        text: if text.trim().is_empty() {
+            UiString::Reading.text().to_string() + "\n"
+        } else {
+            text.into()
+        },
+    };
+    let mut groups = vec![
+        group(
+            UiString::Versions.text(),
+            &super::versions::component_lines(version_text),
+        ),
+        group(UiString::ThisComputer.text(), host_text),
+    ];
+    groups.extend(machine.map(|(name, report)| group(name, report)));
+    groups
+}
+
+/// The groups as text for Copy report: each title, its lines, a blank line.
+pub fn diagnostics_text(groups: &[DiagnosticsGroup]) -> String {
+    let blocks: Vec<String> = groups
+        .iter()
+        .map(|g| format!("{}\n{}", g.title, g.text))
+        .collect();
+    blocks.join("\n")
+}
+
 /// One `Label:   value` line per row, the values in a column.
 pub(crate) fn aligned(rows: &[(String, String)]) -> String {
     let width = rows.iter().map(|(l, _)| l.len()).max().unwrap_or(0) + 3;
@@ -154,6 +198,33 @@ mod tests {
             },
             operation: None,
         }
+    }
+
+    #[test]
+    fn diagnostics_opens_with_no_machine_and_adds_the_machine_last() {
+        let versions = "Origami 0.7.0\nQEMU (sgi-origami 11.1.90-5)\nmacOS 26.1, arm64\n";
+        let host = "Architecture:   arm64\n";
+        let none = diagnostics_groups(versions, host, None);
+        let titles = |g: &[DiagnosticsGroup]| g.iter().map(|g| g.title.clone()).collect::<Vec<_>>();
+        assert_eq!(titles(&none), ["Versions", "This computer"]);
+        assert!(
+            !none[0].text.contains("arm64"),
+            "the system line is in the host group"
+        );
+        let one = diagnostics_groups(versions, host, Some(("Fuel", "Engine:   QEMU (Origami)\n")));
+        assert_eq!(titles(&one), ["Versions", "This computer", "Fuel"]);
+        assert_eq!(
+            diagnostics_text(&one),
+            "Versions\nOrigami 0.7.0\nQEMU (sgi-origami 11.1.90-5)\n\nThis computer\n\
+             Architecture:   arm64\n\nFuel\nEngine:   QEMU (Origami)\n"
+        );
+    }
+
+    #[test]
+    fn groups_say_reading_until_the_versions_and_host_are_read() {
+        let groups = diagnostics_groups("", "", None);
+        assert_eq!(groups[0].text, "Reading…\n");
+        assert_eq!(groups[1].text, "Reading…\n");
     }
 
     #[test]

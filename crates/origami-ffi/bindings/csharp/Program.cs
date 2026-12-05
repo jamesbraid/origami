@@ -59,6 +59,10 @@ internal static class Program
         Expect(core.ListMachines().Length == 0, "an empty library");
         Expect(core.Engines().First().Id == "fake", "the fake engine");
         Expect(core.Versions().First().Version == OrigamiFfiMethods.OrigamiAppVersion(), "the app first in the versions");
+        var groups = OrigamiFfiMethods.OrigamiDiagnosticsGroups(core.VersionText(), core.HostText(), null);
+        Expect(groups.Select(g => g.Title).SequenceEqual(new[] { "Versions", "This computer" }), "Diagnostics opens with the versions and this computer");
+        Expect(OrigamiFfiMethods.OrigamiDiagnosticsText(groups).Contains("\n\nThis computer\n"), "the groups read as one report");
+        Expect(OrigamiFfiMethods.OrigamiComponentLines("A 1\nB 2\nWindows 11, arm64\n") == "A 1\nB 2\n", "About lists the parts without the system");
         Expect(core.Commands().Any(c => c.Id == "machine.start"), "a Start command");
 
         var create = core.CreateMachine(new OrigamiCreateRequest("alpha", "fake.1", null, null, prom, null, null, new OrigamiSystemDisk.Empty(1), null));

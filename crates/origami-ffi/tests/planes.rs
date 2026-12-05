@@ -391,4 +391,10 @@ fn the_versions_and_the_host_cross_the_control_plane() {
     let host = lab.core.host();
     assert!(host.cpus >= 1 && !host.arch.is_empty());
     assert!(lab.core.host_text().contains("Architecture:"));
+
+    let groups = origami_diagnostics_groups(lab.core.version_text(), lab.core.host_text(), None);
+    let titles: Vec<_> = groups.iter().map(|g| g.title.as_str()).collect();
+    assert_eq!(titles, ["Versions", "This computer"]);
+    assert!(groups[0].text.starts_with("Origami "), "{}", groups[0].text);
+    assert!(origami_diagnostics_text(groups).contains("\n\nThis computer\n"));
 }

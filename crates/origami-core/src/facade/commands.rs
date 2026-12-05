@@ -221,8 +221,8 @@ pub fn commands_for(platform: Platform) -> Vec<Command> {
         command(
             "window.diagnostics",
             "Diagnostics",
-            "Show how the machine is doing",
-            MachineSelected,
+            "Show the versions, this computer and how the machine is doing",
+            Always,
             ["Alt+Cmd+L", "Ctrl+Shift+L", "Ctrl+Shift+L"],
         ),
         command(

@@ -65,7 +65,8 @@ pub use install::{
 };
 pub(crate) use labels::aligned;
 pub use labels::{
-    diagnostics_report, engine_name, memory_label, pointer_status, summary_cards, SummaryCard,
+    diagnostics_groups, diagnostics_report, diagnostics_text, engine_name, memory_label,
+    pointer_status, summary_cards, DiagnosticsGroup, SummaryCard,
 };
 pub use lease::{connect as connect_install_console, Cancel, InstallStart, Starter};
 pub(crate) use machine::classify_exit;
@@ -95,7 +96,10 @@ pub use surface::{
     StageView, Surface,
 };
 pub use ui_text::{capture_hint, machine_id_caption, power_off_progress, version_line, UiString};
-pub use versions::{app_version, components, instigator_version, version_text, Component};
+pub use versions::{
+    app_version, component_lines, components, details_with_versions, instigator_version,
+    version_text, Component,
+};
 pub use workspace::{OpenedWindow, Restored, Shown, WindowId, Workspace, WorkspaceRow};
 
 pub use origami_engine::{

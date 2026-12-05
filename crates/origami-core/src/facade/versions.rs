@@ -128,6 +128,22 @@ fn text(parts: &[Component], system: &str) -> String {
     out + system + "\n"
 }
 
+/// [`version_text`] without its last line, the system's: the parts About lists.
+pub fn component_lines(version_text: &str) -> String {
+    let lines: Vec<&str> = version_text.lines().collect();
+    let parts = lines.split_last().map_or(&[][..], |(_, parts)| parts);
+    parts.iter().map(|l| format!("{l}\n")).collect()
+}
+
+/// A start failure's details with the parts' versions after a blank line.
+pub fn details_with_versions(details: &str, version_text: &str) -> String {
+    let parts = component_lines(version_text);
+    match details.trim_end() {
+        "" => parts,
+        d => format!("{d}\n\n{parts}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,5 +185,18 @@ mod tests {
         assert_eq!(of(None, Some("0123456-dirty")), "0.7.0-g0123456-dirty");
         assert_eq!(of(None, None), "0.7.0");
         assert_eq!(of(Some("v0.8.0"), Some("04e75e4")), "0.8.0");
+    }
+
+    #[test]
+    fn about_lists_the_parts_and_a_failure_ends_with_them() {
+        let text = "Origami 0.7.0\nQEMU (sgi-origami 11.1.90-5)\nmacOS 26.1, arm64\n";
+        let parts = "Origami 0.7.0\nQEMU (sgi-origami 11.1.90-5)\n";
+        assert_eq!(component_lines(text), parts);
+        assert_eq!(component_lines(""), "");
+        assert_eq!(
+            details_with_versions("drive 1 missing\n", text),
+            format!("drive 1 missing\n\n{parts}")
+        );
+        assert_eq!(details_with_versions("", text), parts);
     }
 }
