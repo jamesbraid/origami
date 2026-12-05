@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added:
+  - About lists the versions of Origami, QEMU, iris and Instigator, and
+    clicking them copies them for a bug report. Diagnostics is the app's
+    window: it opens with no machine selected and shows the versions and
+    this computer before the machine, with Show logs. A machine that cannot
+    start has the versions in Show details.
 - Changed:
   - An idle Origin 200, Origin 2000, Onyx2, Octane or Origin 350 now
     parks its idle processors, which cut idle host CPU by half to

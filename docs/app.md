@@ -299,12 +299,22 @@ Finder.
 
 ![The Diagnostics window for a running machine](images/app/linux-diagnostics.png)
 
-Diagnostics (Ctrl+Shift+L; Alt+Cmd+L on macOS, or the row's right-click menu)
-opens a text report for the selected machine, worded by the core so all
-three apps show the same lines: its model, engine, status, details, the last
+Diagnostics (Ctrl+Shift+L; Alt+Cmd+L on macOS, the row's right-click menu, the
+main menu or, on Windows with nothing selected, the empty page) is the app's
+window and opens with no machine selected. It has a Versions
+group (Origami, QEMU, iris and Instigator), a This computer group (operating
+system, processor, architecture, memory, graphics and the renderer), and,
+when a machine is selected, a group for it, worded by the core so all three
+apps show the same lines: its model, engine, status, details, the last
 error, each display with its size and whether it has a picture, the
 console's connection and how many frame updates the screen has received and
-shown. Copy report puts it on the clipboard. Attach it to a bug report.
+shown. Copy report puts all of it on the clipboard, and Show logs reveals the
+machine's logs folder. Attach the report to a bug report.
+
+About lists the same versions under its version line. Clicking them, Ctrl+C
+in About (Cmd+C on macOS) or, on macOS, Help > Copy Version Information
+copies them with the operating system and says Copied. A machine that cannot
+start ends its Show details with the versions.
 
 When a machine stops unexpectedly, the report's Details and Last error say why.
 
