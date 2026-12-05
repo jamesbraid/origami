@@ -1201,8 +1201,8 @@ def install():
         check("the assistant says the machine stopped and holds Continue", banner and widget("install.continue").get("sensitive") is False, [banner, widget("install.continue")])
         # New Machine offers the install only with an empty disk.
         a.req("invoke machine.new")
-        a.wait("the dialog", lambda: widget("new.disk.install").get("found"), 30, 0.5)
-        check("New Machine offers Install IRIX from discs for a machine that runs IRIX", widget("new.disk.install").get("mapped"), widget("new.disk.install"))
+        shown = a.wait("the install row", lambda: widget("new.disk.install").get("mapped"), 30, 0.5)
+        check("New Machine offers Install IRIX from discs for a machine that runs IRIX", shown, widget("new.disk.install"))
         a.req("activate new.dialog")
     finally:
         a.stop()
