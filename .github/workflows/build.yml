@@ -352,6 +352,7 @@ jobs:
           $excuse = @{
             'window is the foreground window' = 'the arm64 desktop never gives the app the foreground'
             'about: the right arrow steps to the next scene' = 'needs keyboard focus'
+            'about: Ctrl+C copies them too' = 'needs keyboard focus'
             'about: typing hinv slides the host inventory over the credits' = 'needs keyboard focus'
           }
           & apps\windows\ci\selftest-verdict.ps1 -Out $out -ExitCode $p.ExitCode -Excuse $excuse
