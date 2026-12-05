@@ -45,6 +45,7 @@ final class CubeNSView: NSView {
     var linkPaused: Bool { link?.isPaused ?? true }
     private var observers: [NSObjectProtocol] = []
     private(set) var presents = 0
+    private var reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     private(set) var lastError = ""
     var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
 
@@ -54,10 +55,12 @@ final class CubeNSView: NSView {
         metalLayer.contentsScale = 1
         metalLayer.isOpaque = false
         metalLayer.backgroundColor = NSColor.clear.cgColor
-        // Reduce Motion can change while the view is up.
+        // Reduce Motion can change while the view is up. This is posted for any display
+        // option, not only Reduce Motion, so redraw only if Reduce Motion itself changed.
         motionObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.applyStyle(); self?.present()
+            guard let self, NSWorkspace.shared.accessibilityDisplayShouldReduceMotion != self.reduceMotion else { return }
+            self.applyStyle(); self.present()
         }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -114,7 +117,8 @@ final class CubeNSView: NSView {
         guard let cube else { return }
         var s = origami_cube_style()
         s.size = UInt32(MemoryLayout<origami_cube_style>.size)
-        s.reduce_motion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : 0
+        reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        s.reduce_motion = reduceMotion ? 1 : 0
         s.horizon_rgb = UInt32.max
         // The cube composites over its host. Metal gives the layer no premultiplied alpha, so the core
         // fills the view with `surround_rgb`, the host's own colour. Only About draws a backdrop.

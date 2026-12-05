@@ -594,10 +594,26 @@ func runSelfTest(library: String, out: String) {
         cube.configure(look: .about, dark: true, machine: nil)
         // The cube settles after the spin; at rest the display link must pause.
         let settled = waitFor(15) { cube.present(); return cube.linkPaused }
+        // Count display-option notifications at rest, so a failure shows whether one arrived and changed Reduce Motion.
+        let center = NSWorkspace.shared.notificationCenter
+        var notified = 0
+        let reduce0 = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let watcher = center.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { _ in notified += 1 }
         let q0 = cube.presents, k0 = cube.ticks, r0 = processCPU(); spin(5); let r1 = processCPU()
+        center.removeObserver(watcher)
         check("perf-cube-at-rest", settled && cube.presents == q0 && cube.ticks == k0 && cube.linkPaused,
               ["presents_at_rest": cube.presents - q0, "link_ticks_at_rest": cube.ticks - k0, "link_paused": cube.linkPaused,
-              "process_cpu_ms": ((r1.user - r0.user) + (r1.sys - r0.sys)) * 1000])
+              "process_cpu_ms": ((r1.user - r0.user) + (r1.sys - r0.sys)) * 1000, "display_option_notifications": notified,
+              "reduce_motion_before": reduce0, "reduce_motion_after": NSWorkspace.shared.accessibilityDisplayShouldReduceMotion])
+        // The notification is also posted for other display options: with Reduce Motion unchanged, an at-rest cube must not draw.
+        let m0 = cube.presents
+        var delivered = 0
+        let posted = center.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { _ in delivered += 1 }
+        center.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        spin(0.5)
+        center.removeObserver(posted)
+        check("cube-ignores-display-option-changes-that-leave-reduce-motion-alone", delivered > 0 && cube.presents == m0 && cube.linkPaused,
+              ["presents_after_notification": cube.presents - m0, "notifications_delivered": delivered])
         cube.detach()
         check("cube-detach-releases-the-core-cube", cube.cube == nil && CubeNSView.attachedCount == 0, ["attached": CubeNSView.attachedCount])
     }
