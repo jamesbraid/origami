@@ -378,7 +378,7 @@ public static class Selftest
         await Grab(dir, "windows-cpu-panel", w.Hwnd);
         w.SetCpuPanel(false);
         w.Invoke("window.diagnostics");
-        if (await Until(() => w.DiagnosticsForTest(key) != null, 5000) && w.DiagnosticsForTest(key) is { } diag)
+        if (await Until(() => w.DiagnosticsForTest() != null, 5000) && w.DiagnosticsForTest() is { } diag)
         {
             await Until(() => diag.ReportText.Contains("Frame updates"), 5000);
             // The main window is always on top for input; Diagnostics must be in front of it to be photographed.

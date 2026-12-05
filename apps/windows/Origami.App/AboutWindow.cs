@@ -28,6 +28,19 @@ public sealed class AboutWindow : Window
     readonly Button _acknowledgements, _licences;
     readonly CreditsDocument? _credits;
     bool _hinvBusy, _closed;
+    readonly Button _versions;
+    readonly TextBlock _versionLines = new() { FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12, TextAlignment = TextAlignment.Center, Opacity = 0.85 };
+    readonly TextBlock _copied = new() { FontSize = 11, Opacity = 0.7, TextAlignment = TextAlignment.Center, MinHeight = 16 };
+    readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _copiedTimer;
+    string _versionText = "";
+
+    /// <summary>The parts' versions as About lists them, once read.</summary>
+    public string VersionLinesText => _versionLines.Text;
+    /// <summary>What copying the versions puts on the clipboard: the lines and the system's.</summary>
+    public string VersionCopyText => _versionText;
+    /// <summary>The feedback under the versions: "Copied" for a moment after a copy.</summary>
+    public string CopiedText => _copied.Text;
+    public void ClickVersions() => Press(_versions);
 
     /// <summary>The Acknowledgements or Licences sheet, while one is open.</summary>
     public CreditsWindow? Sheet { get; private set; }
@@ -67,6 +80,18 @@ public sealed class AboutWindow : Window
         var credits = new StackPanel { Spacing = 4, Padding = new Thickness(24, 16, 24, 24), HorizontalAlignment = HorizontalAlignment.Center };
         credits.Children.Add(new TextBlock { Text = Ui.T(OrigamiUiString.Origami), Style = (Style)Application.Current.Resources["TitleTextBlockStyle"], HorizontalAlignment = HorizontalAlignment.Center });
         credits.Children.Add(new TextBlock { Text = Ui.VersionLine(), Opacity = 0.7, HorizontalAlignment = HorizontalAlignment.Center });
+        _versions = new Button { Content = new StackPanel { Children = { _versionLines, _copied } }, Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Center,
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0) };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(_versions, "about.versions");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_versions, Ui.T(OrigamiUiString.CopyVersionInformation));
+        ToolTipService.SetToolTip(_versions, Ui.T(OrigamiUiString.CopyVersionInformation));
+        _versions.Click += (_, _) => CopyVersions();
+        _copiedTimer = DispatcherQueue.CreateTimer();
+        _copiedTimer.Interval = TimeSpan.FromMilliseconds(1500);
+        _copiedTimer.IsRepeating = false;
+        _copiedTimer.Tick += (_, _) => _copied.Text = "";
+        credits.Children.Add(_versions);
+        _ = LoadVersionsAsync();
         try { _credits = CreditsDocument.Parse(uniffi.origami_ffi.OrigamiFfiMethods.OrigamiCreditsJson()); }
         catch (Exception e) { App.Log("about: no credits: " + e.Message); }
         if (_credits is { } c)
@@ -102,7 +127,7 @@ public sealed class AboutWindow : Window
         grid.Children.Add(Cube); grid.Children.Add(below);
         Content = grid;
         grid.KeyDown += OnKeyDown;
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(520, 660));
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(520, 736));
 
         Cube.ShiftClicked += () => Cube.NextScene();
         Closed += (_, _) => { _closed = true; Sheet?.Close(); Cube.Close(); _frames?.Dispose(); };
@@ -111,9 +136,42 @@ public sealed class AboutWindow : Window
 
     void OnKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        // Ctrl+C copies the versions: there is no text to select for the standard Copy to take.
+        if (e.Key == Windows.System.VirtualKey.C && Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down))
+        { CopyVersions(); e.Handled = true; return; }
         if (e.Key == Windows.System.VirtualKey.Right) { Cube.NextScene(); e.Handled = true; return; }
         if (e.Key == Windows.System.VirtualKey.Escape && HinvShown) { DismissHinv(); e.Handled = true; return; }
         if (e.Key is >= Windows.System.VirtualKey.A and <= Windows.System.VirtualKey.Z && _egg.Feed((char)e.Key)) _ = ShowHinvAsync();
+    }
+
+    /// <summary>The versions run programs, so they come in after the window is up.</summary>
+    async Task LoadVersionsAsync()
+    {
+        string text;
+        try { text = await Task.Run(() => _core.VersionText()); }
+        catch (Exception e) { App.Log("about: no versions: " + e.Message); return; }
+        if (_closed) return;
+        _versionText = text;
+        var lines = OrigamiFfiMethods.OrigamiComponentLines(text).TrimEnd();
+        _versionLines.Text = lines;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetFullDescription(_versions, lines);
+        _versions.Visibility = Visibility.Visible;
+    }
+
+    void CopyVersions()
+    {
+        if (_versionText.Length == 0) return;
+        var pkg = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        pkg.SetText(_versionText);
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(pkg);
+        _copied.Text = Ui.T(OrigamiUiString.Copied);
+        // FromElement is null until something asks for the peer, so make one if there is none.
+        (Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer.FromElement(_copied)
+            ?? Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer.CreatePeerForElement(_copied))?.RaiseNotificationEvent(
+            Microsoft.UI.Xaml.Automation.Peers.AutomationNotificationKind.ActionCompleted,
+            Microsoft.UI.Xaml.Automation.Peers.AutomationNotificationProcessing.ImportantMostRecent, _copied.Text, "about.copied");
+        _copiedTimer.Stop();
+        _copiedTimer.Start();
     }
 
     async Task ShowHinvAsync()

@@ -54,12 +54,15 @@ public sealed class UniffiCoreClient : ICoreClient
     readonly ManualResetEventSlim _first = new(false);
     readonly CancellationTokenSource _stop = new();
     int _tick, _relist;
+    /// <summary>The core's version text, read once off the UI thread; a start failure's details end with it.</summary>
+    volatile string? _versions;
 
     public UniffiCoreClient(string libraryRoot)
     {
         Directory.CreateDirectory(libraryRoot);
         _core = new OrigamiCore(libraryRoot, new Observer(this));
         _ = Task.Run(Loop);
+        _ = Task.Run(() => { try { VersionText(); } catch (Exception e) { App.Log("versions: " + e.Message); } });
         _first.Wait(TimeSpan.FromSeconds(3)); // bounded: the window opens empty and fills in if the first read is slower
     }
 
@@ -496,8 +499,11 @@ public sealed class UniffiCoreClient : ICoreClient
             ? new OrigamiErrorInfo(OrigamiErrorKind.Invalid, p, null, OrigamiErrorFix.None)
             : TryView(key)?.StartError;
         var c = OrigamiFfiMethods.OrigamiMachineCard(Enum.Parse<OrigamiShownState>(state.ToString()), error, name, OrigamiPlatform.Windows);
+        // A start failure ends its details with the versions, once they have been read.
+        var details = state == ShownState.Exited && error is not null && _versions is { } v
+            ? OrigamiFfiMethods.OrigamiDetailsWithVersions(c?.Details ?? "", v) : c?.Details;
         return c is null ? null : new CardInfo(c.Title, c.Body,
-            c.Actions.Select(a => new CardAction(Enum.Parse<CardActionKind>(a.Kind.ToString()), a.Label)).ToList(), c.Details);
+            c.Actions.Select(a => new CardAction(Enum.Parse<CardActionKind>(a.Kind.ToString()), a.Label)).ToList(), details);
     }
 
     public Problem ProblemOf(Exception e)
@@ -732,6 +738,8 @@ public sealed class UniffiCoreClient : ICoreClient
     public void ConsoleSend(string key, ReadOnlySpan<byte> bytes) => M(key).ConsoleSend(bytes.ToArray());
 
     public string Hinv() => _core.Hinv();
+    public string VersionText() => _versions ??= _core.VersionText();
+    public string HostText() => _core.HostText();
 
     public void Dispose()
     {

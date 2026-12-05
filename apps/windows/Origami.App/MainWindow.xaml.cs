@@ -145,6 +145,8 @@ public sealed partial class MainWindow : Window
         ToolTipService.SetToolTip(GuideShow, Ui.T(OrigamiUiString.InstallIrix));
         AutomationProperties.SetName(GuideShow, Ui.T(OrigamiUiString.InstallIrix));
         NewMachineButton.Click += (_, _) => Invoke("machine.new");
+        EmptyDiagnostics.Content = Ui.T(OrigamiUiString.Diagnostics); EmptyDiagnostics.Click += (_, _) => Invoke("window.diagnostics");
+        EmptyAbout.Content = Ui.T(OrigamiUiString.AboutOrigami); EmptyAbout.Click += (_, _) => Invoke("app.about");
         EmptyButton.Click += (_, _) => Invoke("machine.new");
         HeroStart.Click += (_, _) => Invoke("machine.start");
 
@@ -537,7 +539,10 @@ public sealed partial class MainWindow : Window
             AutomationProperties.SetAutomationId(remove, "row.remove");
             remove.Click += (_, _) => _ = RemoveAsync(m.Key);
             menu.Opening += (_, _) => remove.IsEnabled = CommandOn("machine.remove", _core.Status(m.Key).State, m.Key);
-            menu.Items.Add(openWindow); menu.Items.Add(show); menu.Items.Add(remove);
+            var diagnostics = new MenuFlyoutItem { Text = Ui.T(OrigamiUiString.Diagnostics) };
+            AutomationProperties.SetAutomationId(diagnostics, "row.diagnostics");
+            diagnostics.Click += (_, _) => { Select(m.Key); Invoke("window.diagnostics"); };
+            menu.Items.Add(openWindow); menu.Items.Add(show); menu.Items.Add(diagnostics); menu.Items.Add(remove);
             item.ContextFlyout = menu;
             Library.Items.Add(item);
         }
@@ -937,8 +942,6 @@ public sealed partial class MainWindow : Window
         if (key != null) state = _core.Status(key).State;
         // The core gives Pause and Resume one shortcut and enables only one of them: pressing it toggles.
         if (id == "machine.pause" && state == MachineState.Paused) id = "machine.resume";
-        // Diagnostics needs a machine; the shared gate would drop the command silently, so say why first.
-        if (id == "window.diagnostics" && key == null) { Say(Ui.T(OrigamiUiString.SelectAMachineFirst)); return; }
         if (!CommandOn(id, state, key)) return;
         switch (id)
         {
@@ -973,7 +976,7 @@ public sealed partial class MainWindow : Window
             case "view.console-panel" when key != null && _core.Stage(key) is { HasScreen: true }: SetPanel(key, !_settings.PanelFor(key)); break;
             case "window.console" when key != null: OpenConsole(key); break;
             case "machine.new" when !_dialogOpen: _ = RunAsync(NewMachineAsync); break;
-            case "window.diagnostics" when key != null: OpenDiagnostics(key); break;
+            case "window.diagnostics": OpenDiagnostics(); break;
             case "view.fit": LastViewCommand = id; Say(OrigamiFfiMethods.OrigamiToast(new OrigamiToastKind.PictureSize("Fit"), OrigamiPlatform.Windows).Text); break; // it always does
             case "view.scale1x": LastViewCommand = id; SizeWindowForPicture(1, "scale 1x"); break;
             case "view.scale2x": LastViewCommand = id; SizeWindowForPicture(2, "scale 2x"); break;
@@ -987,6 +990,20 @@ public sealed partial class MainWindow : Window
     public void OpenSettingsForTest(string? page) { if (SelectedKey is { } k && !_dialogOpen) _ = RunAsync(() => MachineSettingsAsync(k, page)); }
     /// <summary>Rounded text containers in the library: the capsules the new rows must not have.</summary>
     public int RowCapsulesForTest => Descend(Library).OfType<Border>().Count(b => b.CornerRadius.TopLeft >= 8 && b.Child is TextBlock);
+    /// <summary>The Diagnostics and About buttons on the empty page, the way in with no machine selected.</summary>
+    public bool EmptyRoutesVisibleForTest => EmptyPanel.Visibility == Visibility.Visible && EmptyDiagnostics.IsEnabled && EmptyAbout.IsEnabled;
+    /// <summary>Presses one of them as a click does, through its automation peer.</summary>
+    public void PressEmptyForTest(bool about) =>
+        ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(about ? EmptyAbout : EmptyDiagnostics)
+            .GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
+    /// <summary>Presses the Diagnostics item of a row's context menu, through its automation peer.</summary>
+    public void PressRowDiagnosticsForTest(string key)
+    {
+        var flyout = (MenuFlyout)Library.Items.OfType<ListViewItem>().First(i => (string?)i.Tag == key).ContextFlyout;
+        var item = flyout.Items.OfType<MenuFlyoutItem>().First(i => AutomationProperties.GetAutomationId(i) == "row.diagnostics");
+        ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer(item)
+            .GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
+    }
     public bool PictureWindowVisibleForTest => Display.WindowVisible;
 
     // ---- self-test hooks for the sidebar and the machine windows ----
@@ -1327,18 +1344,18 @@ public sealed partial class MainWindow : Window
     /// <summary>Nothing selected, as at a first launch with nothing to restore.</summary>
     public void ClearSelectionForTest() { foreach (var id in Ws.Reset()) CloseMachineWindow(id); Refresh(); }
     public void SelectForTest(string key) => Select(key);
-    static readonly Dictionary<string, DiagnosticsWindow> _diags = new();
-    public DiagnosticsWindow? DiagnosticsForTest(string key) => _diags.GetValueOrDefault(key);
+    static DiagnosticsWindow? _diag;
+    public DiagnosticsWindow? DiagnosticsForTest() => _diag;
 
-    void OpenDiagnostics(string key)
+    /// <summary>The app's one Diagnostics window; it shows whichever machine this window has selected.</summary>
+    void OpenDiagnostics()
     {
-        if (!_diags.TryGetValue(key, out var w))
+        if (_diag is null)
         {
-            w = new DiagnosticsWindow(_core, key, () => (Display.Wakes, Display.Presents));
-            w.Closed += (_, _) => _diags.Remove(key);
-            _diags[key] = w;
+            var w = _diag = new DiagnosticsWindow(_core, () => SelectedKey, key => (Display.Wakes, Display.Presents));
+            w.Closed += (_, _) => { if (_diag == w) _diag = null; };
         }
-        w.Activate();
+        _diag.Activate();
     }
     public ConsoleView? ConsoleForTest(string key) => _consoles.GetValueOrDefault(key)?.View;
     /// <summary>Machines whose current run has had its first fit; a key leaves when its run ends.</summary>

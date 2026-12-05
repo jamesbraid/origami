@@ -131,6 +131,11 @@ public interface ICoreClient : IDisposable
     byte[] ConsoleRead(string key, ulong from, out ulong next);
     void ConsoleSend(string key, ReadOnlySpan<byte> bytes);
 
+    /// <summary>The app's version and each part's, one line each, then the system's. Runs programs: call off the UI thread.</summary>
+    string VersionText();
+    /// <summary>This computer as Diagnostics words it. Reads the disk and may open the GPU: call off the UI thread.</summary>
+    string HostText();
+
     /// <summary>An IRIX-style inventory of this host, for About's egg. Reads the disk and may open the GPU: call off the UI thread.</summary>
     string Hinv();
 

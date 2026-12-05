@@ -125,7 +125,8 @@ static class IdentityChecks
     public static async Task<List<(string, bool, string)>> About(MainWindow w, Func<Func<bool>, int, Task<bool>> until)
     {
         var steps = new List<(string, bool, string)>();
-        w.Invoke("app.about");
+        // The way a person gets there: the empty page when nothing is selected, else the More menu's command.
+        if (w.EmptyRoutesVisibleForTest) w.PressEmptyForTest(about: true); else w.Invoke("app.about");
         var about = w.AboutForTest;
         if (about is null) { steps.Add(("about: the window opens", false, "no About window")); return steps; }
         var attached = await until(() => about.Cube.Attached, 10_000);
@@ -175,6 +176,22 @@ static class IdentityChecks
         steps.Add(("about: a plain click does not step", about.Cube.CurrentScene == scene1, $"scene {scene1} -> {about.Cube.CurrentScene}"));
         about.Cube.ClickForTest(true);
         steps.Add(("about: a Shift-click steps to the next scene", await until(() => about.Cube.CurrentScene != scene1, 3000), $"scene {scene1} -> {about.Cube.CurrentScene}"));
+        // The versions of the parts, under the version line: one control that copies them all.
+        var read = await until(() => about.VersionLinesText.Length > 0, 30_000);
+        var lines = about.VersionLinesText.Replace("\r", "").Split('\n');
+        steps.Add(("about: the versions start with Origami's, as in the version line", read && lines[0] == "Origami " + uniffi.origami_ffi.OrigamiFfiMethods.OrigamiAppVersion() && Ui.VersionLine().EndsWith(lines[0][8..]), about.VersionLinesText));
+        steps.Add(("about: the versions list the engine and Instigator after it, none with a path", read && lines.Length >= 2 && lines.All(l => !l.Contains('\\') && !l.Contains(":/")), about.VersionLinesText));
+        steps.Add(("about: the copy text is those lines and then the system's", read && about.VersionCopyText.Replace("\r", "").StartsWith(about.VersionLinesText.Replace("\r", "")) && about.VersionCopyText.TrimEnd().Split('\n').Last().Contains(", "), about.VersionCopyText));
+        about.ClickVersions();
+        string pasted = "";
+        try { pasted = await Windows.ApplicationModel.DataTransfer.Clipboard.GetContent().GetTextAsync(); } catch (Exception ex) { pasted = "clipboard: " + ex.Message; }
+        steps.Add(("about: clicking the versions copies all of it", read && pasted == about.VersionCopyText, pasted));
+        steps.Add(("about: and says Copied for a moment", about.CopiedText == Ui.T(uniffi.origami_ffi.OrigamiUiString.Copied) && await until(() => about.CopiedText.Length == 0, 4000), about.CopiedText));
+        Win.Foreground(about.Hwnd);
+        about.FocusForKeys();
+        await Task.Delay(300);
+        Win.Scan(0x1D, false, true); Win.Scan(0x2E, false, true); Win.Scan(0x2E, false, false); Win.Scan(0x1D, false, false); // Ctrl+C
+        steps.Add(("about: Ctrl+C copies them too", await until(() => about.CopiedText.Length > 0, 3000), about.CopiedText));
         // The egg, with real key input to the About window.
         foreach (var sc in new[] { 0x23, 0x17, 0x31, 0x2F }) { Win.Scan(sc, false, true); Win.Scan(sc, false, false); await Task.Delay(40); }
         var shown = await until(() => about.HinvShown && about.HinvText.Length > 0, 15_000);

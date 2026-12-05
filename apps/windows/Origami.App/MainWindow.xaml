@@ -165,6 +165,11 @@
                         <TextBlock x:Name="EmptyHint" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center"/>
                         <Button x:Name="EmptyButton" HorizontalAlignment="Center" Style="{ThemeResource AccentButtonStyle}" Visibility="Collapsed"
                                 AutomationProperties.AutomationId="empty.new"/>
+                        <!-- The page header is hidden with no machine, and with it the More menu: these keep Diagnostics and About in reach. -->
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8">
+                            <Button x:Name="EmptyDiagnostics" AutomationProperties.AutomationId="empty.diagnostics"/>
+                            <Button x:Name="EmptyAbout" AutomationProperties.AutomationId="empty.about"/>
+                        </StackPanel>
                     </StackPanel>
 
                     <!-- The selected machine is in a window of its own: say so, and offer to raise the window or bring the machine back. -->

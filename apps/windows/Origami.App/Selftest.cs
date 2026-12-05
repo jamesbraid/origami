@@ -711,7 +711,7 @@ public static class Selftest
         Check("sidebar: an arrow key selects the next row and shows its machine, and the keyboard stays in the list", await Until(() => w.SelectedKey == neighbour, 2500) && w.SidebarFocusedForTest, $"selected {w.SelectedKey}, in sidebar {w.SidebarFocusedForTest}");
         Check("sidebar: the selection is kept for the next launch", System.Text.Json.JsonDocument.Parse(w.WorkspaceStateForTest).RootElement.GetProperty("selected").GetString() == neighbour, w.WorkspaceStateForTest);
         w.SelectForTest(first);
-        Check("rows: the context menu offers Open in new window, Show in Explorer and Delete…", w.RowMenuTexts(first).SequenceEqual(new[] { "Open in new window", "Show in Explorer", "Delete…" }), string.Join(",", w.RowMenuTexts(first)));
+        Check("rows: the context menu offers Open in new window, Show in Explorer, Diagnostics and Delete…", w.RowMenuTexts(first).SequenceEqual(new[] { "Open in new window", "Show in Explorer", "Diagnostics", "Delete…" }), string.Join(",", w.RowMenuTexts(first)));
         w.OpenInNewWindow(other);
         Check("windows: Open in new window gives the machine a window of its own, with no sidebar",
             await Until(() => MainWindow.AllWindows.Count == 2 && MainWindow.AllWindows[1].SelectedKey == other, 4000) && !MainWindow.AllWindows[1].SidebarShownForTest, $"windows {MainWindow.AllWindows.Count}");
@@ -1220,18 +1220,35 @@ public static class Selftest
         // --- diagnostics ---
         w.ClearSelectionForTest();
         Check("diagnostics: nothing is selected", await Until(() => w.SelectedKey == null, 2000), w.SelectedKey ?? "");
-        w.Invoke("window.diagnostics");
-        Check("diagnostics: with nothing selected the command says to select a machine", w.StatusForTest == "Select a machine first.", w.StatusForTest);
+        Check("diagnostics: with nothing selected the empty page offers Diagnostics and About", await Until(() => w.EmptyRoutesVisibleForTest, 3000));
+        w.PressEmptyForTest(about: false);
+        var bare = await Until(() => w.DiagnosticsForTest() != null, 3000) ? w.DiagnosticsForTest() : null;
+        Check("diagnostics: it opens from the empty page with nothing selected", bare != null);
+        if (bare != null)
+        {
+            Check("diagnostics: with no machine it has the versions and this computer, and no logs to show",
+                await Until(() => bare.ReportText.Contains("Architecture:"), 15_000) && bare.TitlesForTest.SequenceEqual(new[] { Ui.T(OrigamiUiString.Versions), Ui.T(OrigamiUiString.ThisComputer) }) && !bare.ShowLogsEnabledForTest,
+                string.Join(" | ", bare.TitlesForTest) + " / " + bare.ReportText.Replace("\r", "").Replace("\n", " | "));
+            Check("diagnostics: the versions start with Origami's and name QEMU as it names itself",
+                bare.ReportText.StartsWith(Ui.T(OrigamiUiString.Versions) + "\nOrigami " + OrigamiFfiMethods.OrigamiAppVersion() + "\n"), bare.ReportText.Replace("\n", " | "));
+            bare.Close();
+            await Until(() => w.DiagnosticsForTest() == null, 3000);
+        }
+        w.PressEmptyForTest(about: true);
+        Check("about: the empty page opens it too", await Until(() => w.AboutForTest != null, 5000));
+        w.AboutForTest?.Close();
+        await Until(() => w.AboutForTest == null, 3000);
         w.SelectForTest(key);
         await Until(() => w.SelectedKey == key, 2000);
-        w.Invoke("window.diagnostics");
-        var diag = await Until(() => w.DiagnosticsForTest(key) != null, 3000) ? w.DiagnosticsForTest(key) : null;
-        Check("diagnostics: the window opens", diag != null);
+        w.PressRowDiagnosticsForTest(key);
+        var diag = await Until(() => w.DiagnosticsForTest() != null, 3000) ? w.DiagnosticsForTest() : null;
+        Check("diagnostics: the row's context menu opens it", diag != null);
         if (diag != null)
         {
             Check("diagnostics: the report fills in", await Until(() => diag.ReportText.Contains("Frame updates"), 3000));
             var rt = diag.ReportText;
             Check("diagnostics: the report shows the engine, state, heads and screen counts", rt.Contains("fake") && rt.Contains("Running") && rt.Contains("64 x 48") && rt.Contains("Frame updates"), rt.Replace("\r", "").Replace("\n", " | "));
+            Check("diagnostics: the machine's group follows the others", diag.TitlesForTest.Count == 3 && diag.TitlesForTest[2] == core.Diagnostics(key).Name, string.Join(" | ", diag.TitlesForTest));
             diag.Copy();
             string clip = "";
             try { clip = await Windows.ApplicationModel.DataTransfer.Clipboard.GetContent().GetTextAsync(); } catch (Exception e) { clip = "clipboard: " + e.Message; }
