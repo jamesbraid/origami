@@ -17,8 +17,13 @@ const TOO_SOON: Duration = Duration::from_millis(4);
 const EARLY_WAIT: Duration = Duration::from_millis(30);
 /// How often the cursor is read while an answer is due.
 const POLL: Duration = Duration::from_micros(500);
-/// How long a click waits for the cursor to arrive.
-const HOLD: Duration = Duration::from_millis(150);
+/// The longest a click waits for the cursor to arrive. A long move takes a
+/// few packets and 150 to 275 ms to land on IRIX under QEMU's icount; held
+/// for less, the click goes out with the cursor part of the way there. The
+/// target stays where the click was made while it waits, so a pointer that
+/// moves on costs the click no more than the landing; this is only the limit
+/// for a guest that never lands.
+const HOLD: Duration = Duration::from_millis(500);
 /// The most counts one PS/2 packet carries.
 const STEP_MAX: i32 = 127;
 
@@ -80,6 +85,9 @@ pub struct Follow {
     size: [i32; 2],
     held: VecDeque<Vec<u8>>,
     held_since: Option<Instant>,
+    /// Where the host pointer went while a click waited: (x, y, w, h), the
+    /// newest only, followed once the click has gone out.
+    aimed: Option<[i32; 4]>,
 }
 
 impl Default for Follow {
@@ -93,6 +101,7 @@ impl Default for Follow {
             size: [i32::MAX; 2],
             held: VecDeque::new(),
             held_since: None,
+            aimed: None,
         }
     }
 }
@@ -100,6 +109,13 @@ impl Default for Follow {
 impl Follow {
     /// The host pointer is at `x`, `y` on a head of `w` by `h` pixels.
     pub fn aim(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        if !self.held.is_empty() {
+            // A click waits for the cursor to reach where it was made: the
+            // target stays there, or the cursor chases a pointer that has
+            // moved on and the click never goes out where it was pressed.
+            self.aimed = Some([x, y, w, h]);
+            return;
+        }
         let t = [x.clamp(0, w - 1), y.clamp(0, h - 1)];
         if self.target != Some(t) {
             self.close = [false; 2];
@@ -114,6 +130,7 @@ impl Follow {
         self.target = None;
         self.flight = None;
         self.held_since = None;
+        self.aimed = None;
         self.held.drain(..).collect()
     }
 
@@ -197,6 +214,9 @@ impl Follow {
         if !self.held.is_empty() && (!self.moving() || waited) {
             step.release = self.held.drain(..).collect();
             self.held_since = None;
+            if let Some([x, y, w, h]) = self.aimed.take() {
+                self.aim(x, y, w, h);
+            }
         }
         step
     }
@@ -642,6 +662,28 @@ mod tests {
         );
         let s = f.poll(t0 + Duration::from_millis(11) + HOLD, c(2, 100));
         assert_eq!(s.release, vec![b"up".to_vec()]);
+    }
+
+    #[test]
+    fn a_click_keeps_the_place_it_was_pressed_at_while_the_pointer_moves_on() {
+        let t0 = Instant::now();
+        let mut f = Follow::default();
+        let c = |seq, x| Cursor { seq, x, y: 0 };
+        f.poll(t0, c(0, 0));
+        f.aim(100, 0, 1280, 1024);
+        assert!(f.poll(t0, c(0, 0)).packet.is_some());
+        assert_eq!(f.hold(b"down".to_vec(), true, t0), None);
+        // The pointer is already far away; the click still goes out as soon
+        // as the cursor reaches where it was pressed, not after HOLD.
+        f.aim(900, 0, 1280, 1024);
+        let ms = Duration::from_millis;
+        let s = f.poll(t0 + ms(10), c(2, 100));
+        assert_eq!(s.packet, None);
+        assert_eq!(s.release, vec![b"down".to_vec()]);
+        // And the cursor then goes after the pointer where it is now.
+        let s = f.poll(t0 + ms(20), c(2, 100));
+        assert!(s.packet.is_some_and(|(dx, _)| dx > 0));
+        assert!(s.release.is_empty());
     }
 
     #[test]
