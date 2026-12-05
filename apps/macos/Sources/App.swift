@@ -190,7 +190,7 @@ struct OrigamiCommands: Commands {
                     .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: .command)
             }
         }
-        CommandGroup(replacing: .help) { item(.keyboardShortcuts) }
+        CommandGroup(replacing: .help) { item(.keyboardShortcuts); item(.copyVersions) }
     }
 }
 

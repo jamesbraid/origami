@@ -471,6 +471,8 @@ final class MachineModel: ObservableObject, Identifiable {
 final class AppModel: ObservableObject {
     let host: CoreHost?
     let launchError: String?
+    /// The versions and the host, read once off the main actor.
+    let facts = Facts()
     @Published private(set) var root: URL
     @Published private(set) var models: [MachineModel] = []
     /// Which machine each window shows; the core owns the rules.
@@ -557,6 +559,8 @@ final class AppModel: ObservableObject {
     @Published var showsCpu = false
 
     private var forwards: [AnyCancellable] = []
+    /// A change in the versions or the host redraws what shows them: a failed start's details, for one.
+    private var factsForward: AnyCancellable?
     private var watchdog: Timer?
     static let defaults = UserDefaults.standard
 
@@ -571,7 +575,8 @@ final class AppModel: ObservableObject {
         host = h
         launchError = err
         h?.onChange = { [weak self] keys, library in self?.changed(keys, library: library) }
-        if let h { CoreCommands.load(h.core) }
+        factsForward = facts.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        if let h { CoreCommands.load(h.core); facts.load(h.core) }
         rescanNow()
         restoreWorkspace()
         watchWindows()
@@ -932,7 +937,8 @@ final class AppModel: ObservableObject {
         case .followMouse: return m != nil
         case .settings: return m != nil && m?.state != .needsUpgrade
         case .installIrix: return m?.record.runsIrix == true && (m?.state == .stopped || m?.state == .stoppedUnexpectedly)
-        case .diagnostics, .showInFinder: return m != nil
+        case .diagnostics, .copyVersions: return host != nil
+        case .showInFinder: return m != nil
         case .remove: return m.map { $0.canRemove } ?? false
         case .closeWindow: return closable
         case .nextMachine, .previousMachine: return models.contains { $0.isRunning && windowOf($0.id) == nil }
@@ -986,6 +992,7 @@ final class AppModel: ObservableObject {
                 if m.pointerMode == .follow { m.release() }
             }
         case .diagnostics: openWindow?("diagnostics")
+        case .copyVersions: copyVersionInformation { [self] in announce(ui(.copied)) }
         case .console:
             if let m {
                 let toConsole = m.stage?.surface != .console

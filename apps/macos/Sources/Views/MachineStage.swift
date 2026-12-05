@@ -361,7 +361,7 @@ struct StateCard: View {
                     Text(e.message).foregroundStyle(.red).multilineTextAlignment(.center).frame(maxWidth: 420).textSelection(.enabled)
                     if let d = e.detail { DetailsDisclosure(text: d) }
                 }
-                if let d = card.details { DetailsDisclosure(text: d) }
+                if let d = app.facts.details(card.details, failed: model.shown == .exited && model.startError != nil) { DetailsDisclosure(text: d) }
                 HStack {
                     ForEach(Array(buttons(card).enumerated()), id: \.offset) { i, a in
                         if i == 0 {

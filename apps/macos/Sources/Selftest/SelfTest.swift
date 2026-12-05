@@ -345,6 +345,40 @@ func runSelfTest(library: String, out: String) {
           ["commands": CommandID.allCases.count, "clashes": clash])
     let coreCommands = Set(host.core.commands().map(\.id))
     check("core-command-table", coreCommands.contains("machine.start"), ["core_commands": coreCommands.sorted()])
+    // About's versions and Diagnostics' groups: the core's lines, the app first, no paths; one copy puts all of it
+    // on the pasteboard, the Help menu has the command in Title Case, and Diagnostics needs no machine.
+    do {
+        let read = waitFor(30) { app.facts.versionText != nil && app.facts.hostText != nil }
+        let lines = (app.facts.components ?? "").split(separator: "\n").map(String.init)
+        check("about-versions-start-with-the-app-and-have-no-paths",
+              read && lines.first == "Origami \(origamiAppVersion())" && lines.count >= 2 && !lines.contains { $0.contains("/") }, ["lines": lines])
+        NSPasteboard.general.clearContents()
+        app.copyVersionInformation()
+        let pasted = waitFor(5) { NSPasteboard.general.string(forType: .string) == app.facts.versionText }
+        check("about-copy-says-copied-and-it-goes-again", pasted && app.facts.copied && waitFor(5) { !app.facts.copied }, ["copied": app.facts.copied])
+        check("about-copy-puts-every-line-and-the-system-on-the-pasteboard",
+              pasted && (app.facts.versionText ?? "").hasPrefix(app.facts.components ?? "?")
+              && (app.facts.versionText ?? "").split(separator: "\n").last?.contains(", ") == true, ["text": app.facts.versionText ?? "none"])
+        var copied = false
+        app.invoke(.copyVersions)
+        copied = waitFor(5) { app.notice?.text == ui(.copied) && app.facts.copied }
+        check("help-menu-copies-the-versions-and-says-copied",
+              CommandID.copyVersions.title == "Copy Version Information" && CommandID.copyVersions.info.menu == .help && copied, ["title": CommandID.copyVersions.title])
+        let diagnostics = CoreCommands.byID["window.diagnostics"]
+        check("diagnostics-is-enabled-with-no-machine",
+              diagnostics.map { origamiCommandEnabled(when: $0.enabledWhen, state: nil) } == true, [:])
+        let bare = app.diagnosticsGroups(for: nil)
+        check("diagnostics-with-no-machine-is-the-versions-then-this-computer",
+              bare.map(\.title) == [ui(.versions), ui(.thisComputer)] && bare[0].text == app.facts.components && bare[1].text.contains("Architecture:"),
+              ["titles": bare.map(\.title)])
+        let withMachine = app.diagnosticsGroups(for: app.models.first)
+        check("diagnostics-adds-the-selected-machine-last-with-its-report",
+              withMachine.count == 3 && withMachine[2].title == app.models.first?.name && withMachine[2].text.contains("Machine:")
+              && origamiDiagnosticsText(groups: withMachine).contains("\n\n\(ui(.thisComputer))\n"), ["titles": withMachine.map(\.title)])
+        let failed = app.facts.details("graphics slot 7", failed: true) ?? ""
+        check("a-start-failure-ends-its-details-with-the-versions",
+              failed.hasPrefix("graphics slot 7\n\nOrigami ") && app.facts.details("graphics slot 7", failed: false) == "graphics slot 7", ["details": failed])
+    }
     // Every row of a library with machines of one product selects its own machine.
     do {
         let ids = app.models.map(\.id)

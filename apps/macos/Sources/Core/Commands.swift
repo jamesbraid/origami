@@ -10,7 +10,7 @@ enum CommandID: String, CaseIterable {
     case captureInput, followMouse, pasteAsTyping
     case console, consolePanel, consoleWindow, diagnostics, library, settings, installIrix, showInFinder, remove, cancelStart, cpuLoad
     case showLibrary, fit, actualSize, pointScale, doubleScale
-    case openInNewWindow, nextMachine, previousMachine, keyboardShortcuts
+    case openInNewWindow, nextMachine, previousMachine, keyboardShortcuts, copyVersions
 
     enum Menu: String, CaseIterable { case file = "File", machine = "Machine", view = "View", window = "Window", help = "Help" }
 
@@ -89,6 +89,7 @@ enum CommandID: String, CaseIterable {
         case .nextMachine: return Info(title: "Show next running machine", menu: .window, key: .tab, modifiers: .control)
         case .previousMachine: return Info(title: "Show previous running machine", menu: .window, key: .tab, modifiers: [.control, .shift])
         case .keyboardShortcuts: return Info(title: "Keyboard shortcuts", menu: .help, key: nil, modifiers: [])
+        case .copyVersions: return Info(title: menuTitle(ui(.copyVersionInformation)), menu: .help, key: nil, modifiers: [])
         }
     }
 

@@ -17,6 +17,29 @@ struct EggBuffer {
     }
 }
 
+/// The versions of the parts under About's version line. A click, Space on it, Command-C or Help > Copy Version
+/// Information copies them, and every route shows Copied here.
+struct VersionsBlock: View {
+    @ObservedObject var facts: Facts
+    @EnvironmentObject var app: AppModel
+
+    var body: some View {
+        if let lines = facts.components?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            Button { app.copyVersionInformation() } label: {
+                VStack(spacing: 1) {
+                    Text(lines).font(.system(.caption, design: .monospaced)).multilineTextAlignment(.center)
+                    Text(facts.copied ? ui(.copied) : " ").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+            .help(ui(.copyVersionInformation))
+            .accessibilityLabel(ui(.copyVersionInformation))
+            .accessibilityValue(lines)
+            .accessibilityIdentifier("about.versions")
+        }
+    }
+}
+
 struct AboutView: View {
     @EnvironmentObject var app: AppModel
     enum Sheet: String, Identifiable {
@@ -36,6 +59,8 @@ struct AboutView: View {
     }
 
     static let bandHeight: CGFloat = 240
+    /// What the versions add to the credits' height: four caption lines and the "Copied" line.
+    static let versionsHeight: CGFloat = 76
     @State private var hinv: String?
     @State private var egg = EggBuffer()
     @State private var keys: Any?
@@ -69,7 +94,7 @@ struct AboutView: View {
                     credits
                 }
             }
-            .frame(height: 150).clipped()
+            .frame(height: 150 + Self.versionsHeight).clipped()
             HStack(spacing: 10) {
                 Button(ui(.acknowledgements)) { sheet = .acknowledgements }
                 Button(ui(.licences)) { sheet = .licences }
@@ -91,6 +116,7 @@ struct AboutView: View {
         VStack(spacing: 4) {
             Text(ui(.origami)).font(.title.weight(.semibold))
             Text(version).font(.caption).foregroundStyle(.secondary)
+            VersionsBlock(facts: app.facts)
             Text(about?.copyright ?? "").font(.caption).foregroundStyle(.secondary)
             Text(about?.licenceName ?? "").font(.caption).foregroundStyle(.secondary)
             if let site = about?.projectUrl, let url = URL(string: site) {
@@ -115,6 +141,10 @@ struct AboutView: View {
             if e.keyCode == 53, hinv != nil { withAnimation { hinv = nil }; return nil }
             // The right arrow steps through the scenes, as in the GTK About window.
             if e.keyCode == 124, e.modifierFlags.intersection([.command, .control, .option]).isEmpty { cube.view?.stepScene(); return nil }
+            // Command-C copies the versions, as the standard Copy would if they were text to select.
+            if e.keyCode == 8, e.modifierFlags.intersection([.command, .control, .option, .shift]) == .command {
+                app.copyVersionInformation(); return nil
+            }
             if let c = e.charactersIgnoringModifiers?.first, e.modifierFlags.intersection([.command, .control]).isEmpty, egg.feed(c) {
                 showHinv()
             }

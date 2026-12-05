@@ -23,35 +23,49 @@ func diagnosticsReport(_ model: MachineModel) -> String {
 
 struct DiagnosticsView: View {
     @EnvironmentObject var app: AppModel
+    @StateObject private var logs = LogsProbe()
 
     var body: some View {
-        if let model = app.current {
-            // One refresh a second while the window is open; a closed window costs nothing.
-            TimelineView(.periodic(from: .now, by: 1)) { _ in
-                let report = diagnosticsReport(model)
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
+        // One refresh a second while the window is open; a closed window costs nothing.
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let model = app.current
+            let groups = app.diagnosticsGroups(for: model)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    if let model {
                         Text(model.name).font(.headline)
                         Circle().fill(model.tone.colour).frame(width: 8, height: 8).accessibilityHidden(true)
                         Text(model.word).foregroundStyle(.secondary)
-                        Spacer()
-                        Button(ui(.copyReport)) {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(report, forType: .string)
+                    } else {
+                        Text(ui(.diagnostics)).font(.headline)
+                    }
+                    Spacer()
+                    Button(ui(.showLogs)) { if let file = logs.file { NSWorkspace.shared.activateFileViewerSelecting([file]) } }
+                        .disabled(logs.file == nil)
+                    Button(ui(.copyReport)) {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(origamiDiagnosticsText(groups: groups), forType: .string)
+                    }
+                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(Array(groups.enumerated()), id: \.offset) { _, g in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(g.title).font(.headline)
+                                Text(g.text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
                         }
                     }
-                    ScrollView {
-                        Text(report).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .padding(8).background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+                    .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
             }
-            .frame(minWidth: 560, minHeight: 320)
-        } else {
-            Text(ui(.selectAMachineFirst)).foregroundStyle(.secondary).frame(minWidth: 560, minHeight: 320)
+            .padding(12)
+            .task(id: model.map { "\($0.id)|\($0.word)" } ?? "") { logs.look(for: model, in: app) }
         }
+        .frame(minWidth: 560, minHeight: 320)
+        .onAppear { if let core = app.host?.core { app.facts.load(core) } }
     }
 }
 
