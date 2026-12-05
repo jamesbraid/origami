@@ -1,13 +1,16 @@
 //! The Diagnostics window: the app's versions, this computer and, when one is
 //! selected, that machine, each a titled block of text from the core, with
-//! Copy report and Show logs. The machine block refreshes every second.
+//! Copy report and Show logs. The machine block refreshes every second, and its
+//! command line sits in a collapsed expander.
 
 use crate::app::App;
 use crate::machine::MachineUi;
 use crate::window::Win;
 use adw::prelude::*;
 use gtk::{gio, glib};
-use origami_core::facade::{diagnostics_groups, diagnostics_text, Tone, UiString};
+use origami_core::facade::{
+    diagnostics_groups, diagnostics_text, DiagnosticsGroup, Tone, UiString,
+};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -18,8 +21,8 @@ pub struct Window {
     pub win: adw::Window,
     pub copy: gtk::Button,
     pub logs: gtk::Button,
-    /// Title and text of the versions, this computer and machine blocks.
-    pub blocks: Vec<(gtk::Label, gtk::Label)>,
+    /// The versions, this computer and machine blocks.
+    pub blocks: Vec<Block>,
     /// The machine the window shows, and the library window whose selection it follows.
     machine: Rc<RefCell<Option<Rc<MachineUi>>>>,
     from: Weak<Win>,
@@ -33,13 +36,22 @@ pub struct Window {
     logs_for: Rc<RefCell<Option<String>>>,
 }
 
+/// One group: its title, its rows and, folded away, a long value.
+#[derive(Clone)]
+pub struct Block {
+    pub title: gtk::Label,
+    pub text: gtk::Label,
+    pub fold: gtk::Expander,
+    pub folded: gtk::Label,
+}
+
 impl Window {
     /// The report as the window shows it.
     pub fn report(&self) -> String {
         diagnostics_text(&self.groups())
     }
 
-    fn groups(&self) -> Vec<origami_core::facade::DiagnosticsGroup> {
+    fn groups(&self) -> Vec<DiagnosticsGroup> {
         let (versions, host) = self.facts.borrow().clone();
         let machine = self.machine.borrow().clone().map(|m| {
             let word = m.label().word;
@@ -47,16 +59,9 @@ impl Window {
                 let st = m.stats.borrow();
                 (st.wakes, st.presents)
             };
-            (
-                m.name.clone(),
-                m.machine.diagnostics_report(word, wakes, presents),
-            )
+            m.machine.diagnostics_report(word, wakes, presents)
         });
-        diagnostics_groups(
-            &versions,
-            &host,
-            machine.as_ref().map(|(n, r)| (n.as_str(), r.as_str())),
-        )
+        diagnostics_groups(&versions, &host, machine)
     }
 
     /// Starting a machine makes its logs, so look again when its state changes, not every second.
@@ -111,14 +116,21 @@ impl Window {
         self.state.0.set_visible(machine.is_some());
         self.look_for_logs(machine.as_deref());
         let groups = self.groups();
-        for (i, (title, text)) in self.blocks.iter().enumerate() {
+        for (i, b) in self.blocks.iter().enumerate() {
             let g = groups.get(i);
-            title.set_visible(g.is_some());
-            text.set_visible(g.is_some());
+            b.title.set_visible(g.is_some());
+            b.text.set_visible(g.is_some());
+            b.fold.set_visible(g.is_some_and(|g| g.folded.is_some()));
             if let Some(g) = g {
-                title.set_label(&g.title);
-                if text.label() != g.text {
-                    text.set_label(&g.text);
+                b.title.set_label(&g.title);
+                if b.text.label() != g.text {
+                    b.text.set_label(&g.text);
+                }
+                if let Some(f) = &g.folded {
+                    b.fold.set_label(Some(&f.title));
+                    if b.folded.label() != f.text {
+                        b.folded.set_label(&f.text);
+                    }
                 }
             }
         }
@@ -166,14 +178,37 @@ pub fn present(app: &Rc<App>, from: Option<&Rc<Win>>, machine: Option<Rc<Machine
             .margin_start(16)
             .margin_end(16)
             .build();
-        (title, text)
+        // Paths and options run on without spaces, so a line may break anywhere.
+        let folded = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .selectable(true)
+            .focusable(false)
+            .css_classes(["monospace"])
+            .margin_top(4)
+            .build();
+        let fold = gtk::Expander::builder()
+            .visible(false)
+            .margin_top(4)
+            .margin_start(16)
+            .margin_end(16)
+            .child(&folded)
+            .build();
+        Block {
+            title,
+            text,
+            fold,
+            folded,
+        }
     };
     let blocks = vec![block(true), block(false), block(false)];
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.set_margin_bottom(16);
-    for (title, text) in &blocks {
-        content.append(title);
-        content.append(text);
+    for b in &blocks {
+        content.append(&b.title);
+        content.append(&b.text);
+        content.append(&b.fold);
     }
     let copy = gtk::Button::builder()
         .label(UiString::CopyReport.text())

@@ -890,7 +890,7 @@ func runSelfTest(library: String, out: String) {
             }
             let backend = session.machine.displayBackend() ?? "none"
             check("qemu-gpu-backend-says-iosurface", backend == "imported, gpu (iosurface)", ["backend": backend])
-            check("diagnostics-shows-the-backend", diagnosticsReport(model).contains("Display backend: " + backend), [:])
+            check("diagnostics-shows-the-backend", diagnosticsGroup(model).text.contains("Display backend: " + backend), [:])
             check("qemu-gpu-frames-are-imported-without-a-cpu-copy", got && n.copied_bytes == 0,
                   ["frames": n.frames, "lines": n.lines, "imported_lines": n.imported_lines, "copied_bytes": n.copied_bytes])
         }
@@ -1418,8 +1418,16 @@ func runSelfTest(library: String, out: String) {
     }
 
     // 7. The diagnostics report and the running view's card.
-    let report = diagnosticsReport(model)
+    let group = diagnosticsGroup(model)
+    let report = group.text
     check("diagnostics-report", report.contains(model.name) && report.contains("Engine:") && report.contains("Frame updates:"), ["lines": report.split(separator: "\n").count])
+    // The engine's own version, when and how long ago it started, the resets, folder and logs, with the home folder as ~ in all of it.
+    let rowsPresent = ["Started:", "Resets:", "Machine folder:", "Logs:"].allSatisfy { report.contains($0) }
+    check("diagnostics-has-the-run-rows", rowsPresent && report.contains(fake ? "fake 0.1" : "QEMU "), ["report": report])
+    let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+    check("diagnostics-folds-the-command-line-and-hides-the-home-folder",
+          group.folded?.title == ui(.commandLine) && group.folded?.text.isEmpty == false
+          && !report.contains(home) && !(group.folded?.text ?? "").contains(home), ["fold": group.folded?.text ?? "none"])
     let running = snapshot(ScreenView(model: model).environmentObject(app), size: CGSize(width: 900, height: 700), to: "\(out)/ui-screen-view.png")
     check("ui-screen-view-renders", running.ok && running.colours > 5, ["distinct_colours_sampled": running.colours])
     let tips = ToolbarTip.all

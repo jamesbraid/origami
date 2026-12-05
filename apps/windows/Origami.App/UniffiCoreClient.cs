@@ -619,8 +619,12 @@ public sealed class UniffiCoreClient : ICoreClient
         return new MachineDiag(v.Name, Settle(key, v.State));
     }
 
-    public string DiagnosticsReport(string key, MachineState state, long updates, long shown) =>
-        TryView(key) is null ? "No information about this machine yet." : M(key).DiagnosticsReport(Row(key).Word, (ulong)updates, (ulong)shown);
+    public MachineReport DiagnosticsReport(string key, MachineState state, long updates, long shown)
+    {
+        if (TryView(key) is null) return new MachineReport("No information about this machine yet.", null, null);
+        var g = M(key).DiagnosticsReport(Row(key).Word, (ulong)updates, (ulong)shown);
+        return new MachineReport(g.Text, g.Folded?.Title, g.Folded?.Text);
+    }
 
     public Task<OsviewScene> OsviewAsync(string key) => Task.Run(() =>
     {

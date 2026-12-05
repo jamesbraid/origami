@@ -8,6 +8,10 @@
     window: it opens with no machine selected and shows the versions and
     this computer before the machine, with Show logs. A machine that cannot
     start has the versions in Show details.
+  - Diagnostics tells more about the selected machine: the version of the
+    engine that is running it, when it started, how many times it has reset,
+    its CPU use in cores, its folder and logs, and its command line, kept closed
+    until you open it. Home folders show as `~`.
 - Changed:
   - An idle Origin 200, Origin 2000, Onyx2, Octane, Origin 300 or Origin
     350 now parks its idle processors, which cut idle host CPU by half to

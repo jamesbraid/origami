@@ -1248,6 +1248,16 @@ public static class Selftest
             Check("diagnostics: the report fills in", await Until(() => diag.ReportText.Contains("Frame updates"), 3000));
             var rt = diag.ReportText;
             Check("diagnostics: the report shows the engine, state, heads and screen counts", rt.Contains("fake") && rt.Contains("Running") && rt.Contains("64 x 48") && rt.Contains("Frame updates"), rt.Replace("\r", "").Replace("\n", " | "));
+            // The load needs two readings an interval apart.
+            Check("diagnostics: the report fills in the CPU use in cores", await Until(() => diag.ReportText.Contains("CPU use:") && diag.ReportText.Contains(" cores"), 15_000), diag.ReportText.Replace("\r", "").Replace("\n", " | "));
+            rt = diag.ReportText;
+            Check("diagnostics: it names the engine's own version and when the run started",
+                rt.Contains("fake 0.1") && System.Text.RegularExpressions.Regex.IsMatch(rt, @"Started:\s+\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC, "), rt.Replace("\r", "").Replace("\n", " | "));
+            Check("diagnostics: it counts resets and shows the folder and the logs", rt.Contains("Resets:") && rt.Contains("Machine folder:") && rt.Contains("Logs:"), rt.Replace("\r", "").Replace("\n", " | "));
+            var folds = diag.FoldsForTest;
+            Check("diagnostics: the command line is folded away, closed, under its own word",
+                folds.Count == 1 && folds[0].Title == Ui.T(OrigamiUiString.CommandLine) && !folds[0].Expanded && folds[0].Text.StartsWith("fake-engine "), string.Join(" | ", folds.Select(f => f.Title + "/" + f.Expanded + "/" + f.Text)));
+            Check("diagnostics: the report has the command line last", rt.Contains("\nCommand line: fake-engine "), rt.Replace("\r", "").Replace("\n", " | "));
             Check("diagnostics: the machine's group follows the others", diag.TitlesForTest.Count == 3 && diag.TitlesForTest[2] == core.Diagnostics(key).Name, string.Join(" | ", diag.TitlesForTest));
             // The versions and this computer fill in after the machine's group; copy the finished report.
             Check("diagnostics: the report fills in this computer", await Until(() => diag.ReportText.Contains("Architecture:"), 15_000), diag.ReportText.Replace("\r", "").Replace("\n", " | "));

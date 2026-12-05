@@ -457,7 +457,9 @@ def diagnostics_window(a, name=None):
         click()
         time.sleep(0.5)
         text = a.req("clipboard").get("text")
-        check("Copy report puts the report on the clipboard", text and text.strip() == shown()["report"].strip(), text)
+        # Started's age, the load and the log sizes move on their own; the rest must match.
+        steady = lambda t: [l for l in (t or "").strip().splitlines() if not re.match(r"(Started|CPU use|Logs):", l)]
+        check("Copy report puts the report on the clipboard", text and steady(text) == steady(shown()["report"]), text)
     else:
         skip("Copy report", "no Diagnostics window or button to click")
     return shown()["report"]
@@ -515,6 +517,9 @@ def diagnostics():
             check("Show logs waits for a machine that has logs", a.state()["diagnostics"]["logs_enabled"] is False, a.state()["diagnostics"])
             for want in ("Machine:", "octane2", "Engine:", "QEMU (Origami)", "Status:", "Stopped", "Last error:", "none", "Display", "Console:", "Frame updates:"):
                 check("report has " + want.strip(), want in report, report)
+            # A machine that has not run has its folder, and nothing of a run.
+            check("a stopped machine shows its folder and logs", re.search(r"^Machine folder:\s+\S*octane2$", report, re.M) and re.search(r"^Logs:\s+\S", report, re.M), report)
+            check("and no run rows or command line", not re.search(r"^(Started|Resets|CPU use):", report, re.M) and not a.state()["diagnostics"]["folds"], a.state()["diagnostics"]["folds"])
         a.req("invoke window.diagnostics octane2")
         time.sleep(0.5)
         n = len(sh("xdotool", "search", "--onlyvisible", "--name", "Diagnostics").stdout.split())
@@ -789,6 +794,17 @@ def first_light(quick=False, gpu=False):
             report = diagnostics_window(a, "octane2")
             check("diagnostics: a running machine shows its head and state", report and "Running\n" in report and "%d x %d, picture yes" % (w, h) in report, report)
             check("diagnostics: a machine that has run has logs to show", a.state()["diagnostics"]["logs_enabled"] is True, a.state()["diagnostics"])
+            check("diagnostics: the running QEMU names its own version", re.search(r"^Engine:\s+QEMU \(sgi-origami [^)]+\)$", report, re.M), report)
+            check("diagnostics: it says when the run started, how often it reset", re.search(r"^Started:\s+\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC, ", report, re.M) and re.search(r"^Resets:\s+\d+$", report, re.M), report)
+            # The sampler needs two readings of QEMU's /proc entry, so the cores arrive a moment after the window.
+            use = a.wait("the CPU use", lambda: re.search(r"^CPU use:\s+(\d+\.\d cores|less than 0\.1 cores)$", a.state()["diagnostics"]["report"], re.M), 6, 0.5)
+            check("diagnostics: the CPU use is read from the running QEMU, in cores", use, a.state()["diagnostics"]["report"])
+            print("diagnostics: real QEMU %s" % (use.group(0) if use else "no CPU use"))
+            check("diagnostics: it lists the folder and the run's logs", re.search(r"^Machine folder:\s+\S*octane2$", report, re.M) and re.search(r"^Logs:\s+.*runner\.log \d+ (B|KB|MB)", report, re.M), report)
+            folds = a.state()["diagnostics"]["folds"]
+            check("diagnostics: the command line is folded and closed", len(folds) == 1 and folds[0]["title"] == "Command line" and folds[0]["expanded"] is False and "qemu-system" in folds[0]["text"], folds)
+            home = os.environ.get("HOME", "")
+            check("diagnostics: nothing in the report or the command line names the home folder", len(home) < 2 or (home not in report and home not in folds[0]["text"]), home)
             sh("wmctrl", "-c", "Diagnostics")
         st = a.req("stats")["machines"][0]
         sc = st.get("scanout")

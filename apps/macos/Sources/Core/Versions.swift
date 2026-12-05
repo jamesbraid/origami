@@ -71,7 +71,7 @@ extension AppModel {
     func diagnosticsGroups(for machine: MachineModel?) -> [OrigamiDiagnosticsGroup] {
         origamiDiagnosticsGroups(
             versionText: facts.versionText ?? "", hostText: facts.hostText ?? "",
-            machine: machine.map { OrigamiDiagnosticsGroup(title: $0.name, text: diagnosticsReport($0)) })
+            machine: machine.map { diagnosticsGroup($0) })
     }
 }
 

@@ -91,6 +91,9 @@ internal static class Program
         var machine = core.StartMachine(key);
         Expect(machine.View().State == OrigamiMachineState.Running, "a running machine");
         Expect(recorder.Wait(e => e.Machine == key && e.Kinds.Contains(OrigamiEventKind.State)), "a state event");
+        var diagnostics = machine.DiagnosticsReport("Running", 3, 2);
+        Expect(diagnostics.Text.Contains("Resets:") && diagnostics.Text.Contains("Machine folder:"), "the machine's rows");
+        Expect(diagnostics.Folded?.Title == "Command line" && diagnostics.Folded.Text.StartsWith("fake-engine "), "the command line is folded");
 
         core.FakeAdvanceFrame(key);
         Expect(recorder.Wait(e => e.Machine == key && e.Kinds.Contains(OrigamiEventKind.Display)), "a display event");

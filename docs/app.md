@@ -309,8 +309,19 @@ when a machine is selected, a group for it, worded by the core so all three
 apps show the same lines: its model, engine, status, details, the last
 error, each display with its size and whether it has a picture, the
 console's connection and how many frame updates the screen has received and
-shown. Copy report puts all of it on the clipboard, and Show logs reveals the
-machine's logs folder. Attach the report to a bug report.
+shown. A running machine adds the engine's own version (the one that is
+running, which for a machine left running may not be the one bundled), when
+it started and how long ago, how many times it has reset (the guest's own
+resets and the ones you asked for) and the CPU use, how many of the host's
+cores the whole engine process is keeping busy, such as `1.1 cores` (it reads
+Reading... until it has two samples). Every machine adds its folder and its log
+files with their sizes, and a running one has its command line under a
+closed Command line heading, to open and select. Home folders show as `~`.
+The report does not look up your login name, this computer's name or its
+addresses, but the command line carries the machine's own network settings.
+Times are in UTC. Copy report puts all of it on the clipboard, and
+Show logs reveals the machine's logs folder. Attach the report to a bug
+report.
 
 About lists the same versions under its version line. Clicking them, Ctrl+C
 in About (Cmd+C on macOS) or, on macOS, Help > Copy Version Information

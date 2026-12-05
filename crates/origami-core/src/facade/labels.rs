@@ -1,7 +1,9 @@
 //! Text every app shows the same way: names, summary cards, the pointer
 //! status and the Diagnostics report.
 
-use super::{MachineView, UiString};
+use super::diagnostics::{ago, command_line, file_size, utc_time};
+use super::{CpuUse, MachineFacts, MachineView, Redactor, UiString};
+use std::time::UNIX_EPOCH;
 
 /// The engine as a person knows it; the id stays `qemu` or `iris` in files
 /// and on the command line.
@@ -10,6 +12,14 @@ pub fn engine_name(id: &str) -> String {
         "qemu" => "QEMU (Origami)".into(),
         "iris" => "Iris".into(),
         other => other.into(),
+    }
+}
+
+/// The engine's own name where it stands beside a version: `QEMU`, not `QEMU (Origami)`.
+pub(crate) fn component_name(id: &str) -> String {
+    match id {
+        "qemu" => "QEMU".into(),
+        other => engine_name(other),
     }
 }
 
@@ -62,21 +72,25 @@ pub fn pointer_status(follows: bool, captured: bool) -> &'static str {
     }
 }
 
-/// The Diagnostics report: one `Label: value` line per fact, for the window
-/// and its Copy report button. `status` is the word on the status pill, and
-/// `updates` and `shown` are the app's counts of frame updates it received
-/// and pictures it drew.
+/// A machine's Diagnostics group: `Label: value` rows and the command line folded away.
+/// `updates` and `shown` are the app's frame counts; `redact` turns the home folder into `~`.
 pub fn diagnostics_report(
     v: &MachineView,
     model: &str,
     status: &str,
     updates: u64,
     shown: u64,
-) -> String {
+    facts: &MachineFacts,
+    redact: &Redactor,
+) -> DiagnosticsGroup {
+    let engine = match &facts.engine_version {
+        Some(version) => format!("{} {version}", component_name(&v.engine)),
+        None => engine_name(&v.engine),
+    };
     let mut rows: Vec<(String, String)> = vec![
         ("Machine".into(), v.name.clone()),
         ("Model".into(), model.into()),
-        ("Engine".into(), engine_name(&v.engine)),
+        ("Engine".into(), engine),
         ("Status".into(), status.into()),
         ("Details".into(), v.reason.clone()),
         (
@@ -110,7 +124,82 @@ pub fn diagnostics_report(
         "Frame updates".into(),
         format!("{updates} received, {shown} shown"),
     ));
-    aligned(&rows)
+    if let Some(at) = facts.started {
+        let secs =
+            |t: std::time::SystemTime| t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        rows.push((
+            UiString::Started.text().into(),
+            format!(
+                "{}, {}",
+                utc_time(secs(at)),
+                ago(secs(facts.at).saturating_sub(secs(at)))
+            ),
+        ));
+    }
+    if let Some(resets) = facts.resets {
+        rows.push((UiString::Resets.text().into(), resets.to_string()));
+    }
+    if let Some(cpu) = &facts.cpu {
+        rows.push((UiString::CpuUse.text().into(), cpu_row(cpu)));
+    }
+    rows.push((
+        UiString::MachineFolder.text().into(),
+        dunce::simplified(&facts.folder).display().to_string(),
+    ));
+    let logs = facts
+        .logs
+        .iter()
+        .map(|(name, bytes)| format!("{name} {}", file_size(*bytes)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    rows.push((
+        UiString::Logs.text().into(),
+        if logs.is_empty() {
+            "none yet".into()
+        } else {
+            logs
+        },
+    ));
+    for (_, value) in rows.iter_mut() {
+        *value = redact.apply(value);
+    }
+    DiagnosticsGroup {
+        title: v.name.clone(),
+        text: aligned(&rows),
+        folded: (!facts.command_line.is_empty()).then(|| DiagnosticsFold {
+            title: UiString::CommandLine.text().into(),
+            text: redact.apply(&command_line(&facts.command_line)),
+        }),
+    }
+}
+
+/// How many host cores the machine keeps busy, such as `1.1 cores`: the whole engine
+/// process where it can be measured, else the emulated CPUs' threads alone, which leave
+/// out the rest of the engine, and say so.
+fn cpu_row(cpu: &CpuUse) -> String {
+    let report = &cpu.emulated;
+    match (cpu.process_pct, &report.unavailable, report.cpus.is_empty()) {
+        (Some(pct), _, _) => cores(f64::from(pct)),
+        (None, Some(why), _) => why.clone(),
+        (None, None, true) => UiString::Reading.text().to_string(),
+        (None, None, false) => {
+            let total: f64 = report
+                .cpus
+                .iter()
+                .map(|c| f64::from(c.user_pct + c.sys_pct))
+                .sum();
+            format!("{} ({})", cores(total), UiString::EmulatedCpusOnly.text())
+        }
+    }
+}
+
+/// `pct` percent of one CPU as cores in tenths.
+fn cores(pct: f64) -> String {
+    let tenths = (pct / 10.0).round() as u64;
+    if tenths == 0 {
+        return UiString::LessThanATenthOfACore.text().to_string();
+    }
+    format!("{}.{} {}", tenths / 10, tenths % 10, UiString::Cores.text())
 }
 
 /// One titled block of the Diagnostics window.
@@ -118,15 +207,24 @@ pub fn diagnostics_report(
 pub struct DiagnosticsGroup {
     pub title: String,
     pub text: String,
+    /// Shown collapsed under the rows, such as the command line.
+    pub folded: Option<DiagnosticsFold>,
+}
+
+/// A long value kept out of the way until asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiagnosticsFold {
+    pub title: String,
+    pub text: String,
 }
 
 /// The Diagnostics window's groups: the versions, this computer, then the
-/// machine (its name and [`diagnostics_report`]) when one is selected.
-/// `version_text` and `host_text` are the core's own, read once.
+/// machine ([`diagnostics_report`]) when one is selected. `version_text` and
+/// `host_text` are the core's own, read once.
 pub fn diagnostics_groups(
     version_text: &str,
     host_text: &str,
-    machine: Option<(&str, &str)>,
+    machine: Option<DiagnosticsGroup>,
 ) -> Vec<DiagnosticsGroup> {
     // Until the programs have been run there is nothing to list: say so.
     let group = |title: &str, text: &str| DiagnosticsGroup {
@@ -136,6 +234,7 @@ pub fn diagnostics_groups(
         } else {
             text.into()
         },
+        folded: None,
     };
     let mut groups = vec![
         group(
@@ -144,15 +243,19 @@ pub fn diagnostics_groups(
         ),
         group(UiString::ThisComputer.text(), host_text),
     ];
-    groups.extend(machine.map(|(name, report)| group(name, report)));
+    groups.extend(machine);
     groups
 }
 
-/// The groups as text for Copy report: each title, its lines, a blank line.
+/// The groups as text for Copy report: each title, its lines, a folded value
+/// as one more line, a blank line.
 pub fn diagnostics_text(groups: &[DiagnosticsGroup]) -> String {
     let blocks: Vec<String> = groups
         .iter()
-        .map(|g| format!("{}\n{}", g.title, g.text))
+        .map(|g| match &g.folded {
+            Some(f) => format!("{}\n{}{}: {}\n", g.title, g.text, f.title, f.text),
+            None => format!("{}\n{}", g.title, g.text),
+        })
         .collect();
     blocks.join("\n")
 }
@@ -168,7 +271,7 @@ pub(crate) fn aligned(rows: &[(String, String)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::facade::{ConsoleView, HeadView, MachineState};
+    use crate::facade::{ConsoleView, CpuLoadReport, HeadView, MachineState};
 
     fn view() -> MachineView {
         MachineView {
@@ -200,6 +303,54 @@ mod tests {
         }
     }
 
+    fn facts() -> MachineFacts {
+        MachineFacts {
+            at: UNIX_EPOCH + std::time::Duration::from_secs(1_796_504_602 + 185),
+            engine_version: Some("(sgi-origami 11.1.90-6)".into()),
+            started: Some(UNIX_EPOCH + std::time::Duration::from_secs(1_796_504_602)),
+            resets: Some(3),
+            cpu: Some(CpuUse {
+                emulated: CpuLoadReport {
+                    source: crate::facade::CpuLoadSource::Host,
+                    cpus: vec![
+                        origami_engine::CpuLoad {
+                            cpu: 0,
+                            user_pct: 30.0,
+                            sys_pct: 10.0,
+                        },
+                        origami_engine::CpuLoad {
+                            cpu: 1,
+                            user_pct: 60.0,
+                            sys_pct: 5.0,
+                        },
+                    ],
+                    unavailable: None,
+                },
+                process_pct: Some(112.0),
+            }),
+            folder: "/home/jamie/Origami/octane2".into(),
+            logs: vec![
+                ("runner.log".into(), 41_000_000),
+                ("serial.log".into(), 3_000),
+            ],
+            command_line: vec![
+                "/home/jamie/qemu".into(),
+                "-drive".into(),
+                "file=/home/jamie/Origami/octane2/d.img".into(),
+                "-netdev".into(),
+                "user,net=10.98.0.0/24,hostfwd=tcp:127.0.0.1:2222-:22".into(),
+            ],
+        }
+    }
+
+    fn redactor() -> Redactor {
+        Redactor::new(&["/home/jamie"], false)
+    }
+
+    fn report(f: &MachineFacts) -> DiagnosticsGroup {
+        diagnostics_report(&view(), "Octane2", "Running", 48, 47, f, &redactor())
+    }
+
     #[test]
     fn diagnostics_opens_with_no_machine_and_adds_the_machine_last() {
         let versions = "Origami 0.7.0\nQEMU (sgi-origami 11.1.90-5)\nmacOS 26.1, arm64\n";
@@ -211,12 +362,20 @@ mod tests {
             !none[0].text.contains("arm64"),
             "the system line is in the host group"
         );
-        let one = diagnostics_groups(versions, host, Some(("Fuel", "Engine:   QEMU (Origami)\n")));
+        let fuel = DiagnosticsGroup {
+            title: "Fuel".into(),
+            text: "Engine:   QEMU (Origami)\n".into(),
+            folded: Some(DiagnosticsFold {
+                title: "Command line".into(),
+                text: "qemu -S".into(),
+            }),
+        };
+        let one = diagnostics_groups(versions, host, Some(fuel));
         assert_eq!(titles(&one), ["Versions", "This computer", "Fuel"]);
         assert_eq!(
             diagnostics_text(&one),
             "Versions\nOrigami 0.7.0\nQEMU (sgi-origami 11.1.90-5)\n\nThis computer\n\
-             Architecture:   arm64\n\nFuel\nEngine:   QEMU (Origami)\n"
+             Architecture:   arm64\n\nFuel\nEngine:   QEMU (Origami)\nCommand line: qemu -S\n"
         );
     }
 
@@ -229,19 +388,114 @@ mod tests {
 
     #[test]
     fn the_report_is_one_set_of_plain_lines() {
-        let report = diagnostics_report(&view(), "Octane2", "Running", 48, 47);
+        let group = report(&facts());
+        assert_eq!(group.title, "octane2");
         assert_eq!(
-            report,
-            "Machine:        octane2\n\
-             Model:          Octane2\n\
-             Engine:         QEMU (Origami)\n\
-             Status:         Running\n\
-             Details:        The machine is running.\n\
-             Last error:     none\n\
-             Display 0:      1280 x 1024, picture yes, frame 47\n\
-             Console:        connected, 143 bytes\n\
-             Frame updates:  48 received, 47 shown\n"
+            group.text,
+            "Machine:         octane2\n\
+             Model:           Octane2\n\
+             Engine:          QEMU (sgi-origami 11.1.90-6)\n\
+             Status:          Running\n\
+             Details:         The machine is running.\n\
+             Last error:      none\n\
+             Display 0:       1280 x 1024, picture yes, frame 47\n\
+             Console:         connected, 143 bytes\n\
+             Frame updates:   48 received, 47 shown\n\
+             Started:         2026-12-05 21:03:22 UTC, 3 minutes ago\n\
+             Resets:          3\n\
+             CPU use:         1.1 cores\n\
+             Machine folder:  ~/Origami/octane2\n\
+             Logs:            runner.log 41 MB, serial.log 3 KB\n"
         );
+    }
+
+    #[test]
+    fn the_command_line_is_folded_with_the_home_folder_as_a_tilde() {
+        let folded = report(&facts()).folded.unwrap();
+        assert_eq!(folded.title, "Command line");
+        assert_eq!(
+            folded.text,
+            "~/qemu -drive file=~/Origami/octane2/d.img -netdev \
+             user,net=10.98.0.0/24,hostfwd=tcp:127.0.0.1:2222-:22"
+        );
+    }
+
+    #[test]
+    fn copy_report_has_every_row_and_the_command_line_last() {
+        let one = diagnostics_groups("Origami 1\n", "Architecture:   x\n", Some(report(&facts())));
+        let text = diagnostics_text(&one);
+        assert!(text.ends_with(
+            "Logs:            runner.log 41 MB, serial.log 3 KB\n\
+             Command line: ~/qemu -drive file=~/Origami/octane2/d.img -netdev \
+             user,net=10.98.0.0/24,hostfwd=tcp:127.0.0.1:2222-:22\n"
+        ));
+        assert!(!text.contains("/home/jamie"), "{text}");
+    }
+
+    #[test]
+    fn the_engine_is_named_alone_until_the_run_says_its_version() {
+        let mut f = facts();
+        f.engine_version = None;
+        assert!(report(&f)
+            .text
+            .contains("Engine:          QEMU (Origami)\n"));
+        f.engine_version = Some("7c40a3b".into());
+        let mut v = view();
+        v.engine = "iris".into();
+        let text = diagnostics_report(&v, "Octane2", "Running", 0, 0, &f, &redactor()).text;
+        assert!(text.contains("Engine:          Iris 7c40a3b\n"), "{text}");
+    }
+
+    #[test]
+    fn a_machine_that_is_not_running_has_its_folder_and_logs_and_nothing_of_a_run() {
+        let f = MachineFacts {
+            at: UNIX_EPOCH,
+            engine_version: None,
+            started: None,
+            resets: None,
+            cpu: None,
+            folder: "/home/jamie/Origami/octane2".into(),
+            logs: vec![],
+            command_line: vec![],
+        };
+        let group = report(&f);
+        for gone in ["Started", "Resets", "CPU use"] {
+            assert!(!group.text.contains(gone), "{gone} in {}", group.text);
+        }
+        assert!(group.text.contains("Machine folder:  ~/Origami/octane2\n"));
+        assert!(group.text.ends_with("Logs:            none yet\n"));
+        assert_eq!(group.folded, None);
+    }
+
+    #[test]
+    fn the_cpu_use_is_cores_in_tenths_and_says_when_it_is_less_or_not_yet_known() {
+        let cpu_use = |f: &MachineFacts| {
+            let text = report(f).text;
+            let line = text.lines().find(|l| l.starts_with("CPU use:")).unwrap();
+            line.trim_start_matches("CPU use:").trim().to_string()
+        };
+        let mut f = facts();
+        for (pct, want) in [
+            (0.0, "less than 0.1 cores"),
+            (4.9, "less than 0.1 cores"),
+            (5.0, "0.1 cores"),
+            (100.0, "1.0 cores"),
+            (112.0, "1.1 cores"),
+            (1_234.0, "12.3 cores"),
+        ] {
+            f.cpu.as_mut().unwrap().process_pct = Some(pct);
+            assert_eq!(cpu_use(&f), want, "{pct}");
+        }
+        // Without the process, the emulated CPUs stand in and say they are only part.
+        f.cpu.as_mut().unwrap().process_pct = None;
+        assert_eq!(cpu_use(&f), "1.1 cores (emulated CPUs only)");
+        let mut empty = f.cpu.clone().unwrap();
+        empty.emulated.cpus.clear();
+        f.cpu = Some(empty.clone());
+        assert_eq!(cpu_use(&f), "Reading…");
+        empty.emulated = CpuLoadReport::none("this engine does not report CPU load");
+        f.cpu = Some(empty);
+        assert_eq!(cpu_use(&f), "this engine does not report CPU load");
     }
 
     #[test]
@@ -250,11 +504,22 @@ mod tests {
         v.heads.clear();
         v.console.connected = false;
         v.console.down_reason = Some("no serial port".into());
-        let report = diagnostics_report(&v, "Octane2", "Stopped", 0, 0);
-        assert!(report.contains("Display:        none\n"), "{report}");
+        let report = diagnostics_report(&v, "Octane2", "Stopped", 0, 0, &facts(), &redactor()).text;
+        assert!(report.contains("Display:         none\n"), "{report}");
         assert!(
             report.contains("not connected (no serial port), 143 bytes"),
             "{report}"
+        );
+    }
+
+    #[test]
+    fn a_path_in_an_error_shows_the_home_folder_as_a_tilde() {
+        let mut v = view();
+        v.last_error = Some("cannot open /home/jamie/Origami/octane2/d.img".into());
+        let text = diagnostics_report(&v, "Octane2", "Stopped", 0, 0, &facts(), &redactor()).text;
+        assert!(
+            text.contains("cannot open ~/Origami/octane2/d.img"),
+            "{text}"
         );
     }
 
@@ -564,9 +829,11 @@ mod tests {
                 .map(|c| c.title),
         );
         all.extend(new_words());
-        let report = diagnostics_report(&view(), "Octane2", "Running", 1, 1);
+        let report = diagnostics_report(&view(), "Octane2", "Running", 1, 1, &facts(), &redactor());
+        all.push(report.folded.unwrap().title);
         all.extend(
             report
+                .text
                 .lines()
                 .filter_map(|l| l.split_once(':').map(|(label, _)| label.to_string())),
         );

@@ -12,6 +12,7 @@ mod commands;
 mod console;
 mod core;
 mod cpu;
+mod diagnostics;
 mod disks;
 mod error;
 mod event;
@@ -47,6 +48,7 @@ pub use core::{
     Removed, SystemDisk,
 };
 pub use cpu::{CpuLoadReport, CpuLoadSource};
+pub use diagnostics::{CpuUse, MachineFacts, Redactor};
 pub use disks::{
     classify_drop, disk_labels, disk_options, drop_caption, image_verdict, size_label, DiskChoice,
     DiskImageCheck, DiskLabels, DiskOption, DropKind, ImageVerdict,
@@ -66,7 +68,7 @@ pub use install::{
 pub(crate) use labels::aligned;
 pub use labels::{
     diagnostics_groups, diagnostics_report, diagnostics_text, engine_name, memory_label,
-    pointer_status, summary_cards, DiagnosticsGroup, SummaryCard,
+    pointer_status, summary_cards, DiagnosticsFold, DiagnosticsGroup, SummaryCard,
 };
 pub use lease::{connect as connect_install_console, Cancel, InstallStart, Starter};
 pub(crate) use machine::classify_exit;

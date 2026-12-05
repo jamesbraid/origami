@@ -13,6 +13,7 @@ use super::install::GuideSeen;
 use super::operation::{self, Control as OpControl, Operation};
 use super::osview::Osview;
 use super::settings::{self, MachineSettings};
+use super::{CpuUse, DiagnosticsGroup, MachineFacts, Redactor};
 use crate::Change;
 use origami_engine::{
     ConsoleIo, Control, CursorInfo, DisplayEndpoint, DisplayRequest, Engine, Frame, FrameSource,
@@ -23,7 +24,7 @@ use origami_machine::model;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Called from an engine thread when a head has a new picture. It must be
 /// cheap and must not block.
@@ -274,6 +275,8 @@ pub(crate) struct MachineInner {
     pub(crate) step: Mutex<()>,
     /// When the last step ran and what it found, so a UI's calls do no disk reads.
     pub(crate) stepped: Mutex<Option<(Instant, super::Surface)>>,
+    /// What Diagnostics read from disk, so its refresh does not read it each second.
+    pub(crate) diag: Mutex<super::diagnostics::DiagCache>,
     /// Resets this core asked for, which count for an engine that reports none.
     pub(crate) asked_resets: AtomicU32,
     pub(crate) app_visible: AtomicBool,
@@ -340,6 +343,7 @@ impl Machine {
                 stage: Mutex::default(),
                 step: Mutex::new(()),
                 stepped: Mutex::new(None),
+                diag: Mutex::default(),
                 asked_resets: AtomicU32::new(0),
                 app_visible: AtomicBool::new(true),
                 watching: AtomicBool::new(false),
@@ -368,14 +372,60 @@ impl Machine {
         self.inner.view()
     }
 
-    /// The Diagnostics report for the window and its copy button; see
-    /// [`diagnostics_report`](super::diagnostics_report).
-    pub fn diagnostics_report(&self, status: &str, updates: u64, shown: u64) -> String {
+    /// The machine's Diagnostics group for the window and its copy button; see
+    /// [`diagnostics_report`](super::diagnostics_report). Reads the machine's folder
+    /// but never waits on the engine, so a timer on the UI thread may call it.
+    pub fn diagnostics_report(&self, status: &str, updates: u64, shown: u64) -> DiagnosticsGroup {
         let model = {
             let model = self.inner.model.lock().unwrap();
             origami_machine::product_label(&model.product, model.topology.as_deref())
         };
-        super::diagnostics_report(&self.view(), &model, status, updates, shown)
+        let session = self.inner.session().ok();
+        let serial = self.run_serial();
+        let info = session.as_ref().map_or_else(Default::default, |s| {
+            self.inner
+                .diag
+                .lock()
+                .unwrap()
+                .run_info(serial, || s.run_info())
+        });
+        let facts = MachineFacts {
+            at: SystemTime::now(),
+            engine_version: info.version,
+            started: info.started,
+            resets: session
+                .as_ref()
+                .map(|s| s.resets() + self.inner.asked_resets.load(Ordering::Acquire)),
+            cpu: session.is_some().then(|| match self.cpu_monitor() {
+                Ok(monitor) => CpuUse {
+                    emulated: monitor.latest(),
+                    process_pct: monitor.process_pct(),
+                },
+                Err(none) => CpuUse {
+                    emulated: none,
+                    process_pct: None,
+                },
+            }),
+            folder: self.inner.dir.path().to_path_buf(),
+            logs: self
+                .inner
+                .diag
+                .lock()
+                .unwrap()
+                .logs(serial, Instant::now(), || {
+                    super::diagnostics::log_files(&self.inner.dir.logs())
+                }),
+            command_line: info.command_line,
+        };
+        super::diagnostics_report(
+            &self.view(),
+            &model,
+            status,
+            updates,
+            shown,
+            &facts,
+            &Redactor::here(),
+        )
     }
 
     /// Start the guest. Returns at once; the state moves to `Starting`, then
@@ -739,19 +789,26 @@ impl Machine {
     /// and stops a few seconds after the last call. Empty with a reason when
     /// the machine is not running or the engine cannot measure it.
     pub fn cpu_load(&self) -> CpuLoadReport {
+        match self.cpu_monitor() {
+            Ok(monitor) => monitor.latest(),
+            Err(none) => none,
+        }
+    }
+
+    /// The monitor sampling the running session, started by the first ask, or
+    /// the report that says why there is none.
+    fn cpu_monitor(&self) -> Result<Arc<CpuMonitor>, CpuLoadReport> {
         let Ok(session) = self.inner.session() else {
-            return CpuLoadReport::none("the machine is not running");
+            return Err(CpuLoadReport::none("the machine is not running"));
         };
         let mut run = self.inner.run.lock().unwrap();
-        let monitor = match run.cpu.clone().filter(|m| m.serves(&session)) {
-            Some(monitor) => monitor,
+        match run.cpu.clone().filter(|m| m.serves(&session)) {
+            Some(monitor) => Ok(monitor),
             None => match CpuMonitor::start(&session, cpu::INTERVAL) {
-                Some(monitor) => run.cpu.insert(Arc::new(monitor)).clone(),
-                None => return CpuLoadReport::none("the sampler thread did not start"),
+                Some(monitor) => Ok(run.cpu.insert(Arc::new(monitor)).clone()),
+                None => Err(CpuLoadReport::none("the sampler thread did not start")),
             },
-        };
-        drop(run);
-        monitor.latest()
+        }
     }
 
     /// The rows of `head` that changed since the last call, copied into

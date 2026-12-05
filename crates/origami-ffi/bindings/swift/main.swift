@@ -77,6 +77,9 @@ expect(try stopped.bootConsole() == .serial, "a headless machine prints on seria
 let machine = try core.startMachine(key: key)
 expect(machine.view().state == .running, "a running machine")
 expect(recorder.wait { $0.machine == key && $0.kinds.contains(.state) }, "a state event")
+let diagnostics = machine.diagnosticsReport(status: "Running", updates: 3, shown: 2)
+expect(diagnostics.text.contains("Resets:") && diagnostics.text.contains("Machine folder:"), "the machine's rows")
+expect(diagnostics.folded?.title == "Command line" && diagnostics.folded?.text.hasPrefix("fake-engine ") == true, "the command line is folded")
 
 try core.fakeAdvanceFrame(key: key)
 expect(recorder.wait { $0.machine == key && $0.kinds.contains(.display) }, "a display event")

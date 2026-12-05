@@ -1221,6 +1221,100 @@ fn cpu_load_follows_the_engine_and_is_empty_when_the_machine_is_not_running() {
 }
 
 #[test]
+fn a_running_machines_diagnostics_has_the_run_rows_and_a_stopped_ones_only_its_folder() {
+    let f = fixture();
+    let key = f.create("m", "fake.1");
+    let stopped = f
+        .core
+        .open_machine(&key)
+        .unwrap()
+        .diagnostics_report("Stopped", 0, 0);
+    for row in ["Started", "Resets", "CPU use"] {
+        assert!(!stopped.text.contains(row), "{row} in {}", stopped.text);
+    }
+    let folder = Redactor::here().apply(&key);
+    assert!(
+        stopped
+            .text
+            .contains(&format!("Machine folder:  {folder}\n")),
+        "{}",
+        stopped.text
+    );
+    assert!(stopped.text.ends_with("Logs:            none yet\n"));
+    assert_eq!(stopped.folded, None);
+
+    let machine = f.core.start_machine(&key).unwrap();
+    f.session(&key).reset_guest();
+    machine.control(Control::Reset).unwrap();
+    // The load shows once two readings are an interval apart.
+    let group = (0..40)
+        .find_map(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            Some(machine.diagnostics_report("Running", 0, 0)).filter(|g| g.text.contains("cores"))
+        })
+        .expect("a load within four seconds");
+    let text = &group.text;
+    assert!(text.contains("Engine:          fake 0.1\n"), "{text}");
+    assert!(text.contains("UTC, just now\n"), "{text}");
+    assert!(text.contains("Resets:          2\n"), "{text}");
+    // The fake runs at 1.1 cores; a stretched sampling window moves what is read.
+    assert!((0.5..=2.0).contains(&cores_in(text)), "{text}");
+    let command = group.folded.expect("the command line").text;
+    assert!(command.starts_with("fake-engine -drive "), "{command}");
+    assert!(
+        command.contains("net=10.98.0.0/24,hostfwd=tcp:127.0.0.1:2222"),
+        "{command}"
+    );
+}
+
+/// The number in the `CPU use: N.N cores` row.
+fn cores_in(report: &str) -> f64 {
+    let line = report.lines().find(|l| l.starts_with("CPU use:")).unwrap();
+    line.trim_start_matches("CPU use:")
+        .split_whitespace()
+        .next()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no cores in {line}"))
+}
+
+#[test]
+fn a_process_that_cannot_be_read_does_not_keep_its_last_cores_on_show() {
+    let f = fixture();
+    let (machine, session) = f.started("m");
+    let until = |want: &dyn Fn(&str) -> bool| {
+        (0..60).any(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            want(&machine.diagnostics_report("Running", 0, 0).text)
+        })
+    };
+    assert!(
+        until(&|t| t.contains(" cores\n")),
+        "cores within six seconds"
+    );
+    session.fail_process_times(true);
+    assert!(
+        until(&|t| t.contains("(emulated CPUs only)")),
+        "the emulated CPUs stand in once the process cannot be read"
+    );
+}
+
+#[test]
+fn diagnostics_asks_how_a_run_started_once_not_every_second() {
+    let f = fixture();
+    let (machine, session) = f.started("m");
+    for _ in 0..3 {
+        machine.diagnostics_report("Running", 0, 0);
+    }
+    assert_eq!(session.run_info_reads(), 1);
+    // A new run is a new question.
+    machine.stop(StopKind::Force).unwrap().wait(Some(WAIT));
+    let key = machine.key().to_string();
+    let machine = f.core.start_machine(&key).unwrap();
+    machine.diagnostics_report("Running", 0, 0);
+    assert_eq!(f.session(&key).run_info_reads(), 1);
+}
+
+#[test]
 fn offerings_and_machines_say_what_they_are_called_and_whether_they_have_a_display() {
     let f = fixture();
     let offerings = f.core.catalogue().unwrap();

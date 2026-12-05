@@ -365,6 +365,8 @@ impl Engine for FakeEngine {
             born: std::time::Instant::now(),
             started: std::time::SystemTime::now(),
             resets: AtomicU32::new(0),
+            run_info_reads: AtomicU32::new(0),
+            process_times_fail: AtomicBool::new(false),
             record: Mutex::new(Record {
                 state,
                 controls: vec![],
@@ -401,12 +403,24 @@ pub struct FakeSession {
     born: std::time::Instant,
     started: std::time::SystemTime,
     resets: AtomicU32,
+    run_info_reads: AtomicU32,
+    process_times_fail: AtomicBool,
 }
 
 impl FakeSession {
     pub fn set_lit(&self, lit: bool) {
         self.frames.blank.store(!lit, Ordering::Release);
         (self.wake)(self.id);
+    }
+
+    /// Make reading the process's CPU time fail, as it does when the process just exited.
+    pub fn fail_process_times(&self, fail: bool) {
+        self.process_times_fail.store(fail, Ordering::Release);
+    }
+
+    /// How many times the front end asked how the engine was started.
+    pub fn run_info_reads(&self) -> u32 {
+        self.run_info_reads.load(Ordering::Acquire)
     }
 
     pub fn reset_guest(&self) {
@@ -611,6 +625,7 @@ impl Session for FakeSession {
     }
 
     fn run_info(&self) -> crate::RunInfo {
+        self.run_info_reads.fetch_add(1, Ordering::AcqRel);
         crate::RunInfo {
             version: Some("0.1".into()),
             started: Some(self.started),
@@ -627,6 +642,9 @@ impl Session for FakeSession {
     /// The whole process at a steady 90% user and 20% system: 1.1 CPUs, more than
     /// the emulated CPUs' 105%, as a real engine's other threads make it.
     fn process_times(&self) -> Result<Option<CpuTimes>> {
+        if self.process_times_fail.load(Ordering::Acquire) {
+            return Err("the process cannot be read".into());
+        }
         let up = self.born.elapsed();
         Ok(Some(CpuTimes {
             user: up.mul_f64(0.90),

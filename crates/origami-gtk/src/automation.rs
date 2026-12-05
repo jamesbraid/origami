@@ -363,7 +363,8 @@ fn run(app: &Rc<App>, line: &str) -> Value {
                    "machine_windows": machine_windows, "selection": selection,
                    "diagnostics": app.diagnostics.borrow().as_ref().map(|d| {
                        let bounds = |b: &gtk::Button| b.root().and_then(|r| b.compute_bounds(r.upcast_ref::<gtk::Widget>())).map(|b| json!([b.x(), b.y(), b.width(), b.height()]));
-                       json!({"report": d.report(), "titles": d.blocks.iter().filter(|(t, _)| t.is_visible()).map(|(t, _)| t.label().to_string()).collect::<Vec<_>>(),
+                       json!({"report": d.report(), "titles": d.blocks.iter().filter(|b| b.title.is_visible()).map(|b| b.title.label().to_string()).collect::<Vec<_>>(),
+                              "folds": d.blocks.iter().filter(|b| b.fold.is_visible()).map(|b| json!({"title": b.fold.label().map(|l| l.to_string()), "expanded": b.fold.is_expanded(), "text": b.folded.label().to_string()})).collect::<Vec<_>>(),
                               "copy_bounds": bounds(&d.copy), "logs_bounds": bounds(&d.logs), "logs_enabled": d.logs.is_sensitive()})
                    }),
                    "enabled": enabled, "trashed": trashed(), "cpu_s": cpu_seconds(), "settings_builds": crate::settings::builds(),

@@ -6,19 +6,34 @@ import SwiftUI
 
 // MARK: Diagnostics
 
+/// The machine's group: the core's rows and folded command line, then the lines only this app knows.
 @MainActor
-func diagnosticsReport(_ model: MachineModel) -> String {
+func diagnosticsGroup(_ model: MachineModel) -> OrigamiDiagnosticsGroup {
     guard let s = model.session else {
-        return "Machine: \(model.name)\nStatus: \(model.word)\nThe machine has not been opened by this app."
+        return OrigamiDiagnosticsGroup(
+            title: model.name, text: "Machine: \(model.name)\nStatus: \(model.word)\nThe machine has not been opened by this app.", folded: nil)
     }
-    var report = s.machine.diagnosticsReport(status: model.word, updates: UInt64(s.wakes), shown: UInt64(model.view?.presented ?? 0))
-    report += "Display backend: \(s.machine.displayBackend() ?? "none yet")\n"
+    var group = s.machine.diagnosticsReport(status: model.word, updates: UInt64(s.wakes), shown: UInt64(model.view?.presented ?? 0))
+    group.text += "Display backend: \(s.machine.displayBackend() ?? "none yet")\n"
     var n = origami_frame_counters()
     n.size = UInt32(MemoryLayout<origami_frame_counters>.size)
     if origami_frame_stats(s.handle, &n) == 0, n.counted != 0 {
-        report += "Frame counters: \(n.frames) frames taken, \(n.lines) lines (\(n.imported_lines) imported by the GPU), \(n.copied_bytes) bytes copied by the CPU\n"
+        group.text += "Frame counters: \(n.frames) frames taken, \(n.lines) lines (\(n.imported_lines) imported by the GPU), \(n.copied_bytes) bytes copied by the CPU\n"
     }
-    return report
+    return group
+}
+
+/// A long value kept closed until asked for, selectable and wrapped in monospace.
+private struct FoldedValue: View {
+    let fold: OrigamiDiagnosticsFold
+    @State private var open = false
+
+    var body: some View {
+        DisclosureGroup(fold.title, isExpanded: $open) {
+            Text(fold.text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
 }
 
 struct DiagnosticsView: View {
@@ -54,6 +69,7 @@ struct DiagnosticsView: View {
                                 Text(g.title).font(.headline)
                                 Text(g.text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
+                                if let fold = g.folded { FoldedValue(fold: fold) }
                             }
                         }
                     }

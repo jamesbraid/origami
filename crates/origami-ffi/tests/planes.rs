@@ -397,4 +397,25 @@ fn the_versions_and_the_host_cross_the_control_plane() {
     assert_eq!(titles, ["Versions", "This computer"]);
     assert!(groups[0].text.starts_with("Origami "), "{}", groups[0].text);
     assert!(origami_diagnostics_text(groups).contains("\n\nThis computer\n"));
+
+    let machine = lab.core.start_machine(lab.key.clone()).unwrap();
+    let group = machine.diagnostics_report("Running".into(), 3, 2);
+    assert_eq!(group.title, "m");
+    for row in [
+        "Engine:",
+        "fake 0.1",
+        "Started:",
+        "Resets:",
+        "Machine folder:",
+        "Logs:",
+    ] {
+        assert!(group.text.contains(row), "{row} in {}", group.text);
+    }
+    let command = group.folded.clone().expect("the command line to fold");
+    assert_eq!(command.title, "Command line");
+    assert!(command.text.starts_with("fake-engine "), "{}", command.text);
+    let groups =
+        origami_diagnostics_groups(lab.core.version_text(), lab.core.host_text(), Some(group));
+    let text = origami_diagnostics_text(groups);
+    assert!(text.contains("\nCommand line: fake-engine "), "{text}");
 }

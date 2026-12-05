@@ -381,6 +381,8 @@ public static class Selftest
         if (await Until(() => w.DiagnosticsForTest() != null, 5000) && w.DiagnosticsForTest() is { } diag)
         {
             await Until(() => diag.ReportText.Contains("Frame updates"), 5000);
+            Add("diagnostics: the running QEMU names its own version", System.Text.RegularExpressions.Regex.IsMatch(diag.ReportText, @"Engine:\s+QEMU \(sgi-origami [^)]+\)"), diag.ReportText.Replace("\r", "").Replace("\n", " | "));
+            Add("diagnostics: the command line starts with the QEMU program", diag.FoldsForTest.Count == 1 && diag.FoldsForTest[0].Text.Contains("qemu-system"), string.Join(" | ", diag.FoldsForTest.Select(f => f.Text)));
             // The main window is always on top for input; Diagnostics must be in front of it to be photographed.
             if (w.AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter top) top.IsAlwaysOnTop = false;
             // The capture is of the screen where the window is: centred over the main window, only that shows behind the report.

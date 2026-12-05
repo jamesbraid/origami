@@ -2,7 +2,7 @@
 //! thread. It is host CPU time of the emulated CPUs' threads, not the guest's
 //! own user, system or idle time, which would need a guest agent.
 
-use origami_engine::{load_between, CpuLoad, CpuReading, Session};
+use origami_engine::{load_between, process_pct_between, CpuLoad, CpuReading, CpuTimes, Session};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -43,6 +43,8 @@ impl CpuLoadReport {
 pub(crate) struct CpuMonitor {
     session: Weak<dyn Session>,
     latest: Arc<Mutex<CpuLoadReport>>,
+    /// The whole engine process's use in percent of one CPU, once two readings exist.
+    process: Arc<Mutex<Option<f32>>>,
     stop: Arc<AtomicBool>,
     asked: Arc<AtomicU64>,
     start: Instant,
@@ -62,11 +64,13 @@ impl CpuMonitor {
             Instant::now(),
         );
         let weak = Arc::downgrade(session);
+        let process = Arc::new(Mutex::new(None));
         let worker = (
             weak.clone(),
             latest.clone(),
             stop.clone(),
             Arc::clone(&asked),
+            process.clone(),
         );
         let handle = std::thread::Builder::new()
             .name("origami-cpu-load".into())
@@ -75,6 +79,7 @@ impl CpuMonitor {
         Some(Self {
             session: weak,
             latest,
+            process,
             stop,
             asked,
             start,
@@ -85,6 +90,11 @@ impl CpuMonitor {
     /// Whether this monitor samples `session` and is still running.
     pub(crate) fn serves(&self, session: &Arc<dyn Session>) -> bool {
         !self.stop.load(Ordering::Acquire) && Weak::ptr_eq(&self.session, &Arc::downgrade(session))
+    }
+
+    /// The engine process's use in percent of one CPU, if it can be measured and has been twice.
+    pub(crate) fn process_pct(&self) -> Option<f32> {
+        *self.process.lock().unwrap()
     }
 
     pub(crate) fn latest(&self) -> CpuLoadReport {
@@ -106,10 +116,13 @@ type Worker = (
     Arc<Mutex<CpuLoadReport>>,
     Arc<AtomicBool>,
     Arc<AtomicU64>,
+    Arc<Mutex<Option<f32>>>,
 );
 
-fn sample((session, latest, stop, asked): Worker, interval: Duration, start: Instant) {
+fn sample((session, latest, stop, asked, process): Worker, interval: Duration, start: Instant) {
     let mut prev: Option<(Instant, Vec<origami_engine::CpuTimes>)> = None;
+    let mut process_prev: Option<(Instant, CpuTimes)> = None;
+    let (mut measures_process, mut measures_cpus) = (true, true);
     let mut cpus = 0;
     while !stop.load(Ordering::Acquire) {
         let idle = start
@@ -119,6 +132,30 @@ fn sample((session, latest, stop, asked): Worker, interval: Duration, start: Ins
             break;
         };
         let mut wait = interval;
+        if measures_process {
+            match session.process_times() {
+                Ok(Some(now)) => {
+                    let at = Instant::now();
+                    if let Some((then, before)) = process_prev {
+                        *process.lock().unwrap() =
+                            Some(process_pct_between(before, now, at - then));
+                    }
+                    process_prev = Some((at, now));
+                }
+                // The engine has no process of its own to measure, or cannot say.
+                Ok(None) => measures_process = false,
+                // A stale reading would stay on show: clear it until two fresh ones exist.
+                Err(_) => {
+                    process_prev = None;
+                    *process.lock().unwrap() = None;
+                }
+            }
+        }
+        if !measures_cpus {
+            drop(session);
+            std::thread::park_timeout(wait);
+            continue;
+        }
         match session.cpu_times() {
             Ok(CpuReading::Times(mut now)) => {
                 // iris has no thread for a paused CPU: keep its bar.
@@ -137,7 +174,10 @@ fn sample((session, latest, stop, asked): Worker, interval: Duration, start: Ins
             Ok(CpuReading::Unavailable(why)) => {
                 // Final for this session; the report stays until it is replaced.
                 *latest.lock().unwrap() = CpuLoadReport::none(&why);
-                return;
+                if !measures_process {
+                    return;
+                }
+                measures_cpus = false;
             }
             Err(error) => {
                 prev = None;

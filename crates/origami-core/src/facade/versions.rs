@@ -1,7 +1,8 @@
 //! Which versions of its parts a copy of Origami runs, for About and
 //! Diagnostics, and the same as text for a bug report.
 
-use super::{engine_name, serve_events, Core, UiString};
+use super::labels::component_name;
+use super::{serve_events, Core, UiString};
 use origami_engine::Engine;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -89,10 +90,7 @@ pub fn components(
     for engine in engines {
         let info = engine.info();
         parts.push(Component {
-            name: match info.id.as_str() {
-                "qemu" => "QEMU".into(),
-                other => engine_name(other),
-            },
+            name: component_name(&info.id),
             version: engine.program_version(),
             id: info.id,
             source: info.source,

@@ -760,39 +760,63 @@ pub fn origami_check_share_name(name: String) -> Res<()> {
 pub struct OrigamiDiagnosticsGroup {
     pub title: String,
     pub text: String,
+    /// A long value shown collapsed under the rows: the machine's command line.
+    pub folded: Option<OrigamiDiagnosticsFold>,
+}
+
+/// A value kept out of the way until asked for, with its own title.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OrigamiDiagnosticsFold {
+    pub title: String,
+    pub text: String,
+}
+
+impl From<f::DiagnosticsGroup> for OrigamiDiagnosticsGroup {
+    fn from(g: f::DiagnosticsGroup) -> Self {
+        Self {
+            title: g.title,
+            text: g.text,
+            folded: g.folded.map(|f| OrigamiDiagnosticsFold {
+                title: f.title,
+                text: f.text,
+            }),
+        }
+    }
+}
+
+impl From<OrigamiDiagnosticsGroup> for f::DiagnosticsGroup {
+    fn from(g: OrigamiDiagnosticsGroup) -> Self {
+        Self {
+            title: g.title,
+            text: g.text,
+            folded: g.folded.map(|f| f::DiagnosticsFold {
+                title: f.title,
+                text: f.text,
+            }),
+        }
+    }
 }
 
 /// Diagnostics' groups from [`OrigamiCore::version_text`] and
-/// [`OrigamiCore::host_text`]; `machine` is a selected machine's name and its
-/// [`OrigamiMachine::diagnostics_report`], as a title and text.
+/// [`OrigamiCore::host_text`]; `machine` is a selected machine's
+/// [`OrigamiMachine::diagnostics_report`], possibly with lines of the app's own
+/// added to its text.
 #[uniffi::export]
 pub fn origami_diagnostics_groups(
     version_text: String,
     host_text: String,
     machine: Option<OrigamiDiagnosticsGroup>,
 ) -> Vec<OrigamiDiagnosticsGroup> {
-    let machine = machine
-        .as_ref()
-        .map(|g| (g.title.as_str(), g.text.as_str()));
-    f::diagnostics_groups(&version_text, &host_text, machine)
+    f::diagnostics_groups(&version_text, &host_text, machine.map(Into::into))
         .into_iter()
-        .map(|g| OrigamiDiagnosticsGroup {
-            title: g.title,
-            text: g.text,
-        })
+        .map(Into::into)
         .collect()
 }
 
 /// The groups as the text Copy report puts on the clipboard.
 #[uniffi::export]
 pub fn origami_diagnostics_text(groups: Vec<OrigamiDiagnosticsGroup>) -> String {
-    let groups: Vec<_> = groups
-        .into_iter()
-        .map(|g| f::DiagnosticsGroup {
-            title: g.title,
-            text: g.text,
-        })
-        .collect();
+    let groups: Vec<f::DiagnosticsGroup> = groups.into_iter().map(Into::into).collect();
     f::diagnostics_text(&groups)
 }
 
@@ -1233,6 +1257,7 @@ mirror!(
     ChooseFile,
     ChooseFolder,
     ChooseTheFolderThatHoldsYourMachines,
+    CommandLine,
     Console,
     ConsoleInNewWindow,
     ConsoleSerialLine,
@@ -1240,8 +1265,10 @@ mirror!(
     Copy,
     CopyReport,
     CopyVersionInformation,
+    Cores,
     Cpu,
     CpuLoad,
+    CpuUse,
     Create,
     Custom,
     Detach,
@@ -1255,6 +1282,7 @@ mirror!(
     DrawOnTheHostGpu,
     Drives,
     Eject,
+    EmulatedCpusOnly,
     EraseThisDiskAndInstall,
     EthernetAddress,
     Folder,
@@ -1276,8 +1304,11 @@ mirror!(
     InstallIrixAfterCreating,
     KeepRunning,
     KeyboardShortcuts,
+    LessThanATenthOfACore,
     Licences,
+    Logs,
     Machine,
+    MachineFolder,
     MachineId,
     MachineIdRange,
     MemoryPerNode,
@@ -1310,6 +1341,7 @@ mirror!(
     Reading,
     Recommended,
     Remove,
+    Resets,
     Restart,
     RunTheseAsRootIn,
     Screen,
@@ -1332,6 +1364,7 @@ mirror!(
     Start,
     StartAgain,
     StartOver,
+    Started,
     StartingUpTheSystem,
     StartupFirmware,
     StartupMessagesOn,
@@ -2179,11 +2212,15 @@ impl OrigamiMachine {
         self.0.view().into()
     }
 
-    /// The Diagnostics report, the same in every app. `status` is the word
-    /// on the status pill; `updates` and `shown` are the app's counts of
-    /// frame updates received and pictures drawn.
-    pub fn diagnostics_report(&self, status: String, updates: u64, shown: u64) -> String {
-        self.0.diagnostics_report(&status, updates, shown)
+    /// The machine's Diagnostics group; see the core's `diagnostics_report` for the
+    /// arguments. Reads the machine's folder, never waits on the engine.
+    pub fn diagnostics_report(
+        &self,
+        status: String,
+        updates: u64,
+        shown: u64,
+    ) -> OrigamiDiagnosticsGroup {
+        self.0.diagnostics_report(&status, updates, shown).into()
     }
 
     /// Long: returns at once.

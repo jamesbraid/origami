@@ -114,8 +114,8 @@ public interface ICoreClient : IDisposable
 
     DisplayInfo Display(string key, int head);
     MachineDiag Diagnostics(string key);
-    /// <summary>The Diagnostics report, worded by the core and the same in every app.</summary>
-    string DiagnosticsReport(string key, MachineState state, long updates, long shown);
+    /// <summary>The machine's Diagnostics group, worded by the core and the same in every app. Reads the machine's folder, never the engine.</summary>
+    MachineReport DiagnosticsReport(string key, MachineState state, long updates, long shown);
     /// <summary>The activity view for the latest emulated-CPU load,  (the core glides it from the last one); the core samples while this keeps being called, so call it only while the panel is shown.</summary>
     Task<OsviewScene> OsviewAsync(string key);
     IFrames OpenFrames(string key);

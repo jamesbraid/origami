@@ -7,7 +7,8 @@ using Origami.Logic;
 namespace Origami.App;
 
 /// <summary>The app's Diagnostics: the versions and this computer, then the selected machine as the core reports it (from the client's
-/// snapshot, so reads never wait on QEMU). Each is a titled block of the core's text; Copy report copies all of it.</summary>
+/// snapshot, so reads never wait on QEMU). Each is a titled block of the core's text, with the machine's command line folded away
+/// until asked for; Copy report copies all of it.</summary>
 public sealed class DiagnosticsWindow : Window
 {
     readonly ICoreClient _core;
@@ -28,6 +29,10 @@ public sealed class DiagnosticsWindow : Window
     /// <summary>The group titles on show, in order.</summary>
     public IReadOnlyList<string> TitlesForTest => _blocks.Children.OfType<StackPanel>().Select(p => ((TextBlock)p.Children[0]).Text).ToList();
     public bool ShowLogsEnabledForTest => _logs.IsEnabled;
+    /// <summary>The folded values on show: the expander's title, whether it is open, and its text.</summary>
+    public IReadOnlyList<(string Title, bool Expanded, string Text)> FoldsForTest => _blocks.Children.OfType<StackPanel>()
+        .Select(p => (Expander)p.Children[2]).Where(e => e.Visibility == Visibility.Visible)
+        .Select(e => ((string)e.Header, e.IsExpanded, ((TextBlock)e.Content).Text)).ToList();
 
     public DiagnosticsWindow(ICoreClient core, Func<string?> selectedKey, Func<string, (long, long)> screenCounts)
     {
@@ -85,7 +90,8 @@ public sealed class DiagnosticsWindow : Window
                 _title.Text = d.Name;
                 _state.Text = row.Word;
                 if (_tone != row.Tone) { _tone = row.Tone; _dot.Content = row.Tone == Tone.None ? null : Ui.Dot(row.Tone); }
-                machine = new OrigamiDiagnosticsGroup(d.Name, _core.DiagnosticsReport(key, d.State, wakes, presents));
+                var report = _core.DiagnosticsReport(key, d.State, wakes, presents);
+                machine = new OrigamiDiagnosticsGroup(d.Name, report.Text, report.FoldTitle is null ? null : new OrigamiDiagnosticsFold(report.FoldTitle, report.FoldText!));
                 CheckLogs(key, row.Word);
             }
             else
@@ -111,6 +117,15 @@ public sealed class DiagnosticsWindow : Window
                     {
                         new TextBlock { FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
                         new TextBlock { FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas"), IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap },
+                        // Closed until asked for; a command line is long and runs on without spaces.
+                        new Expander
+                        {
+                            Visibility = Visibility.Collapsed,
+                            IsExpanded = false,
+                            HorizontalAlignment = HorizontalAlignment.Stretch,
+                            HorizontalContentAlignment = HorizontalAlignment.Left,
+                            Content = new TextBlock { FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas"), IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap },
+                        },
                     },
                 });
         }
@@ -120,6 +135,14 @@ public sealed class DiagnosticsWindow : Window
             ((TextBlock)block.Children[0]).Text = list[i].Title;
             var text = (TextBlock)block.Children[1];
             if (text.Text != list[i].Text) text.Text = list[i].Text;
+            var fold = (Expander)block.Children[2];
+            fold.Visibility = list[i].Folded is null ? Visibility.Collapsed : Visibility.Visible;
+            if (list[i].Folded is { } folded)
+            {
+                fold.Header = folded.Title;
+                var value = (TextBlock)fold.Content;
+                if (value.Text != folded.Text) value.Text = folded.Text;
+            }
         }
     }
 
