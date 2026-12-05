@@ -1449,6 +1449,10 @@ mod tests {
     fn gpu() -> Option<Gpu> {
         match Gpu::new() {
             Ok(g) => Some(g),
+            // CI sets ORIGAMI_REQUIRE_GPU where it provides an adapter, so a lost one fails.
+            Err(e) if std::env::var_os("ORIGAMI_REQUIRE_GPU").is_some() => {
+                panic!("no GPU adapter: {e}")
+            }
             Err(e) => {
                 eprintln!("skipping: no GPU adapter in this environment ({e})");
                 None
