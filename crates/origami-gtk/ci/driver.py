@@ -328,14 +328,15 @@ def wayland_pointer(a):
     check("the capture command releases the pointer", a.wait("release", lambda: not a.machine("octane2")["captured"], 5, 0.2) is not None)
 
 
-def diagnostics_window(a, name):
+def diagnostics_window(a, name=None):
     """The open diagnostics window's report, its Copy Report button clicked
     with a real click, and what lands on the clipboard (X11 only)."""
-    got = a.wait("diagnostics window", lambda: (a.machine(name) or {}).get("diagnostics"), 30, 0.2)
+    shown = lambda: a.state().get("diagnostics")
+    got = a.wait("diagnostics window", shown, 30, 0.2)
     if not check("the Diagnostics window opens", got):
         return None
     # The button has a size once the window has been laid out.
-    got = a.wait("laid out", lambda: ((a.machine(name) or {}).get("diagnostics") or {}).get("copy_bounds", [0, 0, 0])[2] > 60 and a.machine(name)["diagnostics"], 5, 0.2) or got
+    got = a.wait("laid out", lambda: (shown() or {}).get("copy_bounds", [0, 0, 0])[2] > 60 and shown(), 5, 0.2) or got
     wins = sh("xdotool", "search", "--onlyvisible", "--name", "Diagnostics").stdout.split()
     if wins and got.get("copy_bounds"):
         b = got["copy_bounds"]
@@ -343,10 +344,20 @@ def diagnostics_window(a, name):
         click()
         time.sleep(0.5)
         text = a.req("clipboard").get("text")
-        check("Copy report puts the report on the clipboard", text and text.strip() == got["report"].strip(), text)
+        check("Copy report puts the report on the clipboard", text and text.strip() == shown()["report"].strip(), text)
     else:
         skip("Copy report", "no Diagnostics window or button to click")
-    return got["report"]
+    return shown()["report"]
+
+
+def diagnostics_versions(a, report):
+    """The Versions and This computer groups, which every Diagnostics window opens with."""
+    # The programs and the host are read off the UI thread, so they arrive after the window.
+    report = a.wait("the versions", lambda: (lambda r: r if "Architecture:" in r else None)(a.state()["diagnostics"]["report"]), 60, 0.5) or report
+    check("Diagnostics opens with the versions first", report.startswith("Versions\nOrigami "), report)
+    check("Diagnostics names QEMU as it names itself", re.search(r"^QEMU \(sgi-origami [^)]+\)$", report, re.M), report)
+    check("Diagnostics has the This computer group", "\nThis computer\n" in report and "Architecture:" in report, report)
+    check("Diagnostics names the API the renderer draws through", re.search(r"^Renderer:\s+Vulkan$", report, re.M), report)
 
 
 def diagnostics():
@@ -358,6 +369,15 @@ def diagnostics():
     a = App()
     try:
         a.wait("library", lambda: a.state()["library"], 30)
+        # With no machine selected it still opens, with the app's two groups.
+        check("nothing is selected", a.state()["selection"] is None, a.state()["selection"])
+        a.req("invoke window.diagnostics")
+        report = diagnostics_window(a)
+        if report:
+            diagnostics_versions(a, report)
+            check("with no machine there is no machine group", a.state()["diagnostics"]["titles"] == ["Versions", "This computer"], a.state()["diagnostics"]["titles"])
+            check("and Show logs is off", a.state()["diagnostics"]["logs_enabled"] is False, a.state()["diagnostics"])
+        sh("wmctrl", "-c", "Diagnostics")
         # The menu opens and takes keys a moment after the click on a loaded machine: try the whole
         # gesture up to three times, each waiting for the window.
         for attempt in range(3):
@@ -371,20 +391,23 @@ def diagnostics():
             key("Down")
             key("Down")
             key("Return")
-            if a.wait("diagnostics window", lambda: (a.machine("octane2") or {}).get("diagnostics"), 15, 0.2):
+            if a.wait("diagnostics window", lambda: a.state().get("diagnostics"), 15, 0.2):
                 break
             key("Escape")
         report = diagnostics_window(a, "octane2")
         if report:
             shot("diagnostics")
+            diagnostics_versions(a, report)
+            check("the machine's group follows the others", a.state()["diagnostics"]["titles"] == ["Versions", "This computer", "octane2"], a.state()["diagnostics"]["titles"])
+            check("Show logs waits for a machine that has logs", a.state()["diagnostics"]["logs_enabled"] is False, a.state()["diagnostics"])
             for want in ("Machine:", "octane2", "Engine:", "QEMU (Origami)", "Status:", "Stopped", "Last error:", "none", "Display", "Console:", "Frame updates:"):
                 check("report has " + want.strip(), want in report, report)
         a.req("invoke window.diagnostics octane2")
         time.sleep(0.5)
         n = len(sh("xdotool", "search", "--onlyvisible", "--name", "Diagnostics").stdout.split())
-        check("the command raises the same window, one per machine", n == 1, n)
+        check("the command raises the same window, one for the app", n == 1, n)
         sh("wmctrl", "-c", "Diagnostics")
-        check("closing it forgets it", a.wait("closed", lambda: not a.machine("octane2")["diagnostics"], 5, 0.2) is not None)
+        check("closing it forgets it", a.wait("closed", lambda: not a.state().get("diagnostics"), 5, 0.2) is not None)
     finally:
         a.stop()
 
@@ -652,6 +675,7 @@ def first_light(quick=False, gpu=False):
             w, h = c["width"], c["height"]
             report = diagnostics_window(a, "octane2")
             check("diagnostics: a running machine shows its head and state", report and "Running\n" in report and "%d x %d, picture yes" % (w, h) in report, report)
+            check("diagnostics: a machine that has run has logs to show", a.state()["diagnostics"]["logs_enabled"] is True, a.state()["diagnostics"])
             sh("wmctrl", "-c", "Diagnostics")
         st = a.req("stats")["machines"][0]
         sc = st.get("scanout")
@@ -2323,6 +2347,48 @@ def hinv():
         a.stop()
 
 
+def versions():
+    """About lists the versions of the parts under its version line; a click or the keyboard
+    copies them for a bug report, and the dialog says so."""
+    if mode != "x11":
+        skip("versions", "needs XTest")
+        return
+    create_machine("octane2")
+    a = App()
+    try:
+        a.wait("library", lambda: a.state()["library"], 30)
+        a.req("invoke app.about")
+        about = a.wait("About's versions", lambda: (lambda r: r if r.get("found") and r.get("versions") else None)(a.req("about")), 60, 0.5) or {}
+        lines = (about.get("versions") or "").splitlines()
+        shown = about.get("version", "").replace("Version ", "")
+        check("About starts its versions with Origami's, as in the version line", lines and lines[0] == "Origami " + shown, about)
+        check("About names QEMU as it names itself", len(lines) > 1 and re.fullmatch(r"QEMU \(sgi-origami [^)]+\)", lines[1]), lines)
+        # A runtime without Instigator has no row for it; with one it comes last.
+        check("About lists only the parts, Instigator last", lines and all(re.fullmatch(r"(Origami|QEMU|Iris|Instigator) \S.*", l) for l in lines) and all(not l.startswith("Instigator") for l in lines[:-1]), lines)
+        check("the versions are one focusable control with a name", about.get("versions_focusable") and about.get("versions_label") == "Copy version information", about)
+        time.sleep(1)
+        b = a.req("about").get("versions_bounds")
+        if b:
+            pointer_to(b[0] + b[2] / 2, b[1] + b[3] / 2)
+            click()
+            time.sleep(0.5)
+            text = a.req("clipboard").get("text") or ""
+            check("a click copies every line and the system", text.splitlines()[:len(lines)] == lines and re.search(r", (x86_64|arm64)$", text.strip()), text)
+            check("and says Copied", a.req("about").get("copied") == "Copied", a.req("about"))
+            check("the feedback goes away", a.wait("feedback gone", lambda: a.req("about").get("copied") == "", 6, 0.5) is not None)
+        else:
+            check("the versions have a place in the dialog", False, about)
+        a.req("focus about.versions")
+        key("Return")
+        check("the keyboard copies them too", a.wait("Copied", lambda: a.req("about").get("copied") == "Copied", 5, 0.2) is not None)
+        a.wait("feedback gone", lambda: a.req("about").get("copied") == "", 6, 0.5)
+        key("ctrl+c")
+        check("Ctrl+C copies them from anywhere in the dialog", a.wait("Copied", lambda: a.req("about").get("copied") == "Copied", 5, 0.2) is not None)
+        shot("about-versions")
+    finally:
+        a.stop()
+
+
 def credits():
     """About's Acknowledgements and Licences sheets open, and Licences' search narrows its list."""
     if mode != "x11":
@@ -2688,13 +2754,13 @@ def gpu_fault():
         stopped = a.wait("the machine to stop", lambda: (a.machine("octane2") or {}).get("state") == "Stopped", 900, 2)
         check("a GPU import failure stops the machine", stopped is not None)
         a.req("invoke window.diagnostics octane2")
-        report = a.wait("Diagnostics", lambda: ((a.machine("octane2") or {}).get("diagnostics") or {}).get("report"), 30, 0.5)
+        report = a.wait("Diagnostics", lambda: (a.state().get("diagnostics") or {}).get("report"), 30, 0.5)
         check("Diagnostics says the host GPU could not show the picture", report is not None and "restart it with the host GPU off" in report, report)
     finally:
         a.stop()
 
 
-SCENARIOS = {"library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "behaviour": behaviour, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True), "gpu-handoff": lambda: first_light(True, gpu=True), "gpu-fault": gpu_fault}
+SCENARIOS = {"library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "versions": versions, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "behaviour": behaviour, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True), "gpu-handoff": lambda: first_light(True, gpu=True), "gpu-fault": gpu_fault}
 try:
     SCENARIOS[scenario]()
 finally:

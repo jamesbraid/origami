@@ -57,8 +57,17 @@ pub struct App {
     pub workspace: Workspace,
     /// The saved workspace has been applied, so changes may be saved.
     pub restored: std::cell::Cell<bool>,
+    /// The Diagnostics window, one for the app.
+    pub diagnostics: RefCell<Option<crate::diagnostics::Window>>,
     pub tx: async_channel::Sender<Msg>,
     pub app: adw::Application,
+}
+
+static VERSION_TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The core's version text, once the first read at startup has finished.
+pub fn version_text() -> Option<&'static str> {
+    VERSION_TEXT.get().map(String::as_str)
 }
 
 pub fn run(mut cfg: Config) -> glib::ExitCode {
@@ -147,6 +156,7 @@ pub fn run(mut cfg: Config) -> glib::ExitCode {
         windows: RefCell::new(Vec::new()),
         workspace: Workspace::new(),
         restored: std::cell::Cell::new(false),
+        diagnostics: RefCell::new(None),
         tx,
         app: gapp.clone(),
         cfg,
@@ -176,6 +186,18 @@ pub fn run(mut cfg: Config) -> glib::ExitCode {
             let core = app.core.clone();
             std::thread::spawn(move || {
                 let _ = core.catalogue();
+            });
+            // A start failure's details end with the versions; they run programs.
+            // Pages built before the read finishes are rebuilt with them.
+            let (core, app) = (app.core.clone(), app.clone());
+            glib::spawn_future_local(async move {
+                if let Ok(text) = gio::spawn_blocking(move || core.version_text()).await {
+                    let _ = VERSION_TEXT.set(text);
+                    for m in app.machines.borrow().iter() {
+                        m.hero_state.set(None);
+                    }
+                    window::refresh(&app);
+                }
             });
         }
         if let Some(rx) = rx.borrow_mut().take() {

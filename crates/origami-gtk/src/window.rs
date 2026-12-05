@@ -13,10 +13,11 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use origami_core::facade::console_panel_title;
 use origami_core::facade::{
-    classify_drop, drop_caption, empty_state, in_own_window, library_line_for, machine_card,
-    row_in_own_window, show_in_label, showing, state_label, status_bar, toast as core_toast,
-    ActionKind, AlertKind, ButtonRole, CoreError, DropKind, EmptyKind, ErrorKind, Platform,
-    ShownState, StopKind, Surface, ToastKind, Tone, UiString, WindowId, WorkspaceRow,
+    classify_drop, details_with_versions, drop_caption, empty_state, in_own_window,
+    library_line_for, machine_card, row_in_own_window, show_in_label, showing, state_label,
+    status_bar, toast as core_toast, ActionKind, AlertKind, ButtonRole, CoreError, DropKind,
+    EmptyKind, ErrorKind, Platform, ShownState, StopKind, Surface, ToastKind, Tone, UiString,
+    WindowId, WorkspaceRow,
 };
 use origami_core::Change;
 use origami_engine::Control;
@@ -602,9 +603,9 @@ pub fn build(app: &Rc<App>, id: WindowId) -> Rc<Win> {
 }
 
 /// Reveal a file or folder in the file manager (over the portal when sandboxed).
-pub(crate) fn show_in_files(win: &adw::ApplicationWindow, path: PathBuf) {
+pub(crate) fn show_in_files(win: &impl IsA<gtk::Window>, path: PathBuf) {
     let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&path)));
-    let win = win.clone();
+    let win = win.clone().upcast::<gtk::Window>();
     glib::spawn_future_local(async move {
         if let Err(e) = launcher.open_containing_folder_future(Some(&win)).await {
             eprintln!("origami-gtk: show {} in Files: {e}", path.display());
@@ -793,7 +794,7 @@ fn wire_row_menu(app: &Rc<App>, w: &Rc<Win>) {
             let dir = weak.upgrade().and_then(|w| w.row_dir.borrow().clone());
             let entry = dir.and_then(|d| app.library.borrow().iter().find(|e| e.dir == d).cloned());
             if let Some(m) = entry.and_then(|e| app::ensure(&app, &e)) {
-                crate::diagnostics::present(&app, &m);
+                crate::diagnostics::present(&app, weak.upgrade().as_ref(), Some(m));
             }
         });
     }
@@ -1471,7 +1472,7 @@ pub fn run(app: &Rc<App>, w: &Rc<Win>, id: &str) {
             refresh(app);
         }
         ("window.console", Some(m)) => crate::console::present(app, &m),
-        ("window.diagnostics", Some(m)) => crate::diagnostics::present(app, &m),
+        ("window.diagnostics", _) => crate::diagnostics::present(app, Some(w), None),
         ("view.shortcuts", _) => crate::shortcuts::present(&w.win),
         ("card.show-folder", Some(m)) => show_in_files(&w.win, m.dir.join("machine.toml")),
         ("view.cpu-load", _) => {
@@ -2255,7 +2256,16 @@ pub fn rebuild_hero(m: &Rc<MachineUi>) {
                 });
                 body.append(&bar);
             }
-            if let Some(d) = &c.details {
+            // A start failure ends its details with the versions a bug report needs.
+            let failed =
+                error.is_some() && c.actions.iter().any(|a| a.kind == ActionKind::TryAgain);
+            let details = match (failed, app::version_text()) {
+                (true, Some(v)) => {
+                    Some(details_with_versions(c.details.as_deref().unwrap_or(""), v))
+                }
+                _ => c.details.clone(),
+            };
+            if let Some(d) = &details {
                 body.append(&crate::card::details_row(d));
             }
         }
@@ -2318,6 +2328,8 @@ fn about(app: &Rc<App>, parent: &adw::ApplicationWindow) {
         .application_name(UiString::Origami.text())
         .application_icon("fans.irix.Origami")
         .version(origami_core::facade::version_line(version))
+        // The versions arrive after the dialog opens: it grows to show them.
+        .follows_content_size(true)
         .build();
     if let Some(url) = url {
         dialog.set_website(&url);
@@ -2389,6 +2401,7 @@ fn about(app: &Rc<App>, parent: &adw::ApplicationWindow) {
     dialog.add_controller(keys);
     dialog.add_controller(egg_keys(app, &dialog));
     dialog.present(Some(parent));
+    versions_block(app, &dialog);
     // The stock dialog's icon makes way for the cube, or shows the bundled picture where the theme has none.
     let mut images = Vec::new();
     crate::automation::descendants(
@@ -2409,6 +2422,83 @@ fn about(app: &Rc<App>, parent: &adw::ApplicationWindow) {
         (None, Some(image)) => image.set_paintable(Some(&app_icon())),
         _ => {}
     }
+}
+
+/// The parts' versions under About's version line, as one button that copies them
+/// for a bug report. They run programs, so they come in once the core has them.
+fn versions_block(app: &Rc<App>, about: &adw::AboutDialog) {
+    let (core, about) = (app.core.clone(), about.downgrade());
+    glib::spawn_future_local(async move {
+        let Ok(text) = gio::spawn_blocking(move || core.version_text()).await else {
+            return;
+        };
+        let Some(about) = about.upgrade() else { return };
+        let lines = origami_core::facade::component_lines(&text);
+        let lines = lines.trim_end();
+        // The dialog's own comments sit on a page behind Details; the block goes after the version button.
+        let mut found = Vec::new();
+        crate::automation::descendants(
+            about.upcast_ref(),
+            &|c| c.has_css_class("app-version"),
+            &mut found,
+        );
+        let Some(version) = found.first() else {
+            return eprintln!("origami-gtk: About has no version button for the versions");
+        };
+        let Some(holder) = version.parent().and_then(|p| p.downcast::<gtk::Box>().ok()) else {
+            return eprintln!("origami-gtk: About's version is not in a box");
+        };
+        let label = gtk::Label::builder()
+            .label(lines)
+            .justify(gtk::Justification::Center)
+            .css_classes(["monospace", "caption"])
+            .build();
+        let copied = gtk::Label::builder()
+            .css_classes(["caption", "dim-label"])
+            .name("about.copied")
+            .build();
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        body.append(&label);
+        body.append(&copied);
+        let title = UiString::CopyVersionInformation.text();
+        let button = gtk::Button::builder()
+            .child(&body)
+            .css_classes(["flat"])
+            .halign(gtk::Align::Center)
+            .tooltip_text(title)
+            .name("about.versions")
+            .build();
+        button.update_property(&[
+            gtk::accessible::Property::Label(title),
+            gtk::accessible::Property::Description(lines),
+        ]);
+        holder.insert_child_after(&button, Some(version));
+        // Ctrl+C anywhere in the dialog copies them: there is no text to select for the standard Copy.
+        let keys = gtk::EventControllerKey::new();
+        let weak = button.downgrade();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let copy = matches!(key, gtk::gdk::Key::c | gtk::gdk::Key::C)
+                && state.contains(gtk::gdk::ModifierType::CONTROL_MASK);
+            match (copy, weak.upgrade()) {
+                (true, Some(b)) => {
+                    b.emit_clicked();
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            }
+        });
+        about.add_controller(keys);
+        button.connect_clicked(move |b| {
+            b.clipboard().set_text(&text);
+            let done = UiString::Copied.text();
+            copied.set_label(done);
+            b.announce(done, gtk::AccessibleAnnouncementPriority::Medium);
+            let copied = copied.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+                copied.set_label("")
+            });
+        });
+    });
 }
 
 /// The letters h, i, n, v in a row put the host inventory in About's troubleshooting page.

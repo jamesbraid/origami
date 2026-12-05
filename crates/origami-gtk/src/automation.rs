@@ -274,10 +274,6 @@ fn describe(m: &MachineUi) -> Value {
         "pointer_at": [m.pointer_at.get().0, m.pointer_at.get().1],
         "scale_factor": m.scale_factor(),
         "picture": m.layout().map(|l| json!({"rect": [l.alloc().0, l.alloc().1, l.alloc().2, l.alloc().3], "device": [l.dev.0, l.dev.1, l.dev.2, l.dev.3], "step": l.step, "nearest": l.nearest})),
-        "diagnostics": m.diagnostics.borrow().as_ref().map(|d| json!({
-            "report": d.report.label().to_string(),
-            "copy_bounds": d.copy.root().and_then(|r| d.copy.compute_bounds(r.upcast_ref::<gtk::Widget>())).map(|b| json!([b.x(), b.y(), b.width(), b.height()])),
-        })),
         "console": m.console.borrow().as_ref().map(|c| c.probe()),
         "console_stage": m.console_stage.probe(),
         "keyboard": m.screen.is_focus() || m.console_stage.probe()["focused"].as_bool().unwrap_or(false),
@@ -365,6 +361,11 @@ fn run(app: &Rc<App>, line: &str) -> Value {
                 .collect();
             json!({"machines": ms, "library": lib, "library_rows": rows, "chrome": chrome(app), "windows": app.windows.borrow().len(),
                    "machine_windows": machine_windows, "selection": selection,
+                   "diagnostics": app.diagnostics.borrow().as_ref().map(|d| {
+                       let bounds = |b: &gtk::Button| b.root().and_then(|r| b.compute_bounds(r.upcast_ref::<gtk::Widget>())).map(|b| json!([b.x(), b.y(), b.width(), b.height()]));
+                       json!({"report": d.report(), "titles": d.blocks.iter().filter(|(t, _)| t.is_visible()).map(|(t, _)| t.label().to_string()).collect::<Vec<_>>(),
+                              "copy_bounds": bounds(&d.copy), "logs_bounds": bounds(&d.logs), "logs_enabled": d.logs.is_sensitive()})
+                   }),
                    "enabled": enabled, "trashed": trashed(), "cpu_s": cpu_seconds(), "settings_builds": crate::settings::builds(),
                    "toolbar_tips": window::active(app).map(|w| w.toolbar.iter().map(|b| b.tooltip_text().map(|t| t.to_string())).collect::<Vec<_>>()),
                    "pause_tip": window::active(app).and_then(|w| w.pause_btn.tooltip_text()).map(|t| t.to_string())})
@@ -540,6 +541,14 @@ fn run(app: &Rc<App>, line: &str) -> Value {
             }
             None => json!({"error": "pick PATH"}),
         },
+        "focus" => {
+            // Keyboard focus to a widget by name, for the keys that follow.
+            let found = a1.map(find).unwrap_or_default();
+            match found.first() {
+                Some(w) => json!({"ok": w.grab_focus()}),
+                None => json!({"error": "focus WIDGET"}),
+            }
+        }
         "activate" => {
             // Through the widget, so the dialog's own handler does the work.
             let Some(name) = a1 else {
@@ -761,7 +770,25 @@ fn run(app: &Rc<App>, line: &str) -> Value {
                 .and_then(|d| d.downcast_ref::<adw::AboutDialog>())
             {
                 Some(d) => {
-                    json!({"found": true, "version": d.version().as_str(), "debug_info": d.debug_info().as_str(), "name": d.application_name().as_str()})
+                    let mut block = Vec::new();
+                    descendants(
+                        d.upcast_ref(),
+                        &|c| c.widget_name() == "about.versions",
+                        &mut block,
+                    );
+                    let block = block.first().and_then(|b| b.downcast_ref::<gtk::Button>());
+                    let mut feedback = Vec::new();
+                    descendants(
+                        d.upcast_ref(),
+                        &|c| c.widget_name() == "about.copied",
+                        &mut feedback,
+                    );
+                    json!({"found": true, "version": d.version().as_str(), "debug_info": d.debug_info().as_str(), "name": d.application_name().as_str(),
+                           "versions": block.and_then(|b| b.child()).and_then(|c| c.first_child()).and_then(|l| l.downcast::<gtk::Label>().ok()).map(|l| l.text().to_string()),
+                           "versions_bounds": block.and_then(|b| b.root().and_then(|r| b.compute_bounds(r.upcast_ref::<gtk::Widget>()))).map(|b| json!([b.x(), b.y(), b.width(), b.height()])),
+                           "versions_focusable": block.map(|b| b.is_focusable()),
+                           "versions_label": block.and_then(|b| b.tooltip_text()).map(|t| t.to_string()),
+                           "copied": feedback.first().and_then(|l| l.downcast_ref::<gtk::Label>()).map(|l| l.text().to_string())})
                 }
                 None => json!({"found": false}),
             }

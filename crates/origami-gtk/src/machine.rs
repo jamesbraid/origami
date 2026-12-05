@@ -174,7 +174,6 @@ pub struct MachineUi {
     /// A control call is in flight on a worker; no second one starts until it ends.
     pub busy: Cell<bool>,
     pub console: RefCell<Option<crate::console::Open>>,
-    pub diagnostics: RefCell<Option<crate::diagnostics::Window>>,
 }
 
 /// A window size from the monitor, chrome (window minus picture view), guest and scale factor.
@@ -392,7 +391,6 @@ impl MachineUi {
             inputs: Cell::new(0),
             busy: Cell::new(false),
             console: RefCell::new(None),
-            diagnostics: RefCell::new(None),
         });
         m.place_picture();
         m
