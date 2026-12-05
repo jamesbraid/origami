@@ -38,7 +38,7 @@ jobs:
         run: |
           cargo test --target x86_64-pc-windows-gnu --no-run --message-format=json \
             -p origami-display -p origami-display-producer -p display-conformance \
-            -p origami-render -p origami-iris > build.json
+            -p origami-render -p origami-iris -p origami-engine > build.json
           mkdir win
           python3 - <<'PY'
           import json, shutil
@@ -86,6 +86,7 @@ jobs:
               win/origami_render-test.exe) "$t" d3d12 --nocapture || fail=1 ;;
               win/v4_d3d12-test.exe) "$t" --nocapture || fail=1 ;;
               win/origami_display-test.exe) "$t" v4:: --test-threads=1 || fail=1 ;;
+              win/origami_engine-test.exe) "$t" cpu_load:: --test-threads=1 || fail=1 ;;
               *) "$t" --test-threads=1 || fail=1 ;;
             esac
           done

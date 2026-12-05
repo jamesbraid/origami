@@ -1089,6 +1089,8 @@ pub struct Launched {
     pub display: Option<PathBuf>,
     /// The display protocol the machine speaks, 0 for none: 3 or 4.
     pub display_protocol: u32,
+    /// The program and the arguments it was started with.
+    pub command_line: Vec<String>,
     #[cfg(unix)]
     display_listener: Option<DisplayListener>,
     _lock: run_record::EditLock,
@@ -1324,6 +1326,9 @@ pub fn launch(
                         Display::ShmV4 { .. } => 4,
                         _ => 0,
                     },
+                    command_line: std::iter::once(qemu.display().to_string())
+                        .chain(args.iter().cloned())
+                        .collect(),
                     #[cfg(unix)]
                     display_listener,
                     _lock: lock,

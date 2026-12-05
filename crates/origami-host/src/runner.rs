@@ -80,6 +80,10 @@ pub struct Hosted {
     pub engine_pid: u32,
     /// The shared-memory display protocol, 3 or 4, or 0 for none.
     pub display_protocol: u32,
+    /// The engine's own version, if it says one, for the run record.
+    pub engine_version: Option<String>,
+    /// The engine's program and arguments; empty when it runs inside the runner.
+    pub command_line: Vec<String>,
     /// Removable drives, by guest name.
     pub removable: Vec<String>,
     /// Connect the console line at once, for an engine that keeps no log of
@@ -97,6 +101,8 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
             a.rt, a.machines, a.dir, a.file, a.offering, a.display, a.once, &a.options,
         )?;
         let session = QemuEngine::new(a.rt.clone()).adopt(&mut launched, wake);
+        // Asked of the program just started, so a record names the QEMU that runs.
+        let engine_version = runtime::version(&a.rt.qemu());
         Ok(Hosted {
             session,
             engine: "qemu",
@@ -106,6 +112,8 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
             name: launched.name.clone(),
             engine_pid: launched.pid(),
             display_protocol: launched.display_protocol,
+            engine_version,
+            command_line: launched.command_line.clone(),
             removable: launched.removable.iter().map(|(n, _)| n.clone()).collect(),
             connect_console: false,
             keep: Box::new(launched),
@@ -173,6 +181,11 @@ pub fn host(
         display_protocol: hosted.display_protocol,
         serial_from: link.serial_from(),
         resets: 0,
+        started: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+        engine_version: hosted.engine_version.clone(),
+        command_line: hosted.command_line.clone(),
     };
     record::clear_exit(dir);
     if let Err(e) = record::write(dir, &rec) {
@@ -243,4 +256,61 @@ pub fn host(
     }
     drop(hosted.keep);
     Ok(Exit { code: ended.code })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use origami_engine::fake::FakeEngine;
+    use origami_engine::{Engine, LaunchPlan};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_run_record_says_when_and_how_the_engine_was_started() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("state")).unwrap();
+        let engine = FakeEngine::new();
+        let plan = LaunchPlan::new("fake", dir.path().to_path_buf(), serde_json::json!({}));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = dir.path().to_path_buf();
+        let runner = std::thread::spawn(move || {
+            host(&path, "test", false, |wake| {
+                let session = engine.launch(plan, wake)?;
+                tx.send(session.clone()).unwrap();
+                Ok(Hosted {
+                    session,
+                    engine: "fake",
+                    engine_console: 0,
+                    qmp_port: 0,
+                    events_port: 0,
+                    name: "m".into(),
+                    engine_pid: 0,
+                    display_protocol: 0,
+                    engine_version: Some("1.2".into()),
+                    command_line: vec!["fake".into(), "-S".into()],
+                    removable: vec![],
+                    connect_console: false,
+                    keep: Box::new(()),
+                })
+            })
+        });
+        let session = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let rec = loop {
+            match record::read(dir.path()) {
+                Ok(rec) => break rec,
+                Err(e) => assert!(Instant::now() < deadline, "no run record: {e}"),
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(rec.started + 10 >= before && rec.started <= before + 10);
+        assert_eq!(rec.engine_version.as_deref(), Some("1.2"));
+        assert_eq!(rec.command_line, ["fake", "-S"]);
+        session.stop(Stop::Force).unwrap();
+        runner.join().unwrap().unwrap();
+    }
 }

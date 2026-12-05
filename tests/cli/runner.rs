@@ -127,6 +127,19 @@ fn the_run_record_names_every_port_and_who_started_the_machine() {
     assert!(argv
         .iter()
         .any(|arg| arg.contains(&format!("port={},server=on", r.engine_console))));
+    // The runner says which QEMU it started, when, and with what.
+    assert_eq!(r.engine_version.as_deref(), Some("0.0.0 (origami fake)"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(
+        r.started <= now && now - r.started < 120,
+        "{} vs {now}",
+        r.started
+    );
+    assert_eq!(r.command_line[1..], argv[..]);
+    assert!(!r.command_line[0].is_empty());
     // An older origami's reader sees the fields it knew.
     let old: Value = serde_json::from_str(&text).unwrap();
     assert!(old["console_port"].is_u64() && old["qmp_port"].is_u64());

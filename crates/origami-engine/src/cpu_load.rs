@@ -61,6 +61,14 @@ pub fn load_between(prev: &[CpuTimes], now: &[CpuTimes], wall: Duration) -> Vec<
         .collect()
 }
 
+/// A process's CPU use between two readings `wall` apart, in percent of one CPU:
+/// more than 100 where it kept several busy. A counter that went backwards reads 0.
+pub fn process_pct_between(prev: CpuTimes, now: CpuTimes, wall: Duration) -> f32 {
+    let spent = |t: CpuTimes| t.user + t.sys;
+    let used = spent(now).saturating_sub(spent(prev));
+    (used.as_secs_f64() / wall.as_secs_f64().max(1e-9) * 100.0) as f32
+}
+
 /// The index in an iris CPU thread's name: `MIPS-CPU`, `MIPS-CPU1`, ...
 pub fn iris_cpu_index(name: &str) -> Option<usize> {
     let rest = name.strip_prefix("MIPS-CPU")?;
@@ -92,6 +100,12 @@ pub fn named_thread_times(
         }
     }
     Ok(out)
+}
+
+/// Cumulative times of every thread of process `pid`: what the program as a whole
+/// has cost the host, which the emulated CPUs' threads alone do not add up to.
+pub fn process_times(pid: u32) -> std::io::Result<CpuTimes> {
+    os::process_times(pid)
 }
 
 /// Whether [`named_thread_times`] works on this host.
@@ -139,6 +153,11 @@ mod os {
         parse_stat(&std::fs::read_to_string(path)?, hz()).ok_or_else(|| bad("unreadable stat"))
     }
 
+    pub(super) fn process_times(pid: u32) -> io::Result<CpuTimes> {
+        let path = format!("/proc/{pid}/stat");
+        parse_stat(&std::fs::read_to_string(path)?, hz()).ok_or_else(|| bad("unreadable stat"))
+    }
+
     pub(super) fn threads_of(pid: u32) -> io::Result<Vec<(String, CpuTimes)>> {
         let hz = hz();
         // procfs can cut the task listing short when a thread exits mid-read;
@@ -177,6 +196,23 @@ mod os {
             let t = parse_stat(line, 100).unwrap();
             assert_eq!(t.user, Duration::from_millis(2500));
             assert_eq!(t.sys, Duration::from_millis(750));
+        }
+
+        #[test]
+        fn a_busy_process_accumulates_cpu_time() {
+            let pid = std::process::id();
+            let before = process_times(pid).unwrap();
+            let start = std::time::Instant::now();
+            while start.elapsed() < Duration::from_millis(400) {
+                std::hint::black_box(0);
+            }
+            let after = process_times(pid).unwrap();
+            let spent = |t: CpuTimes| t.user + t.sys;
+            assert!(
+                spent(after) - spent(before) >= Duration::from_millis(200),
+                "{before:?} {after:?}"
+            );
+            assert!(process_times(u32::MAX - 1).is_err());
         }
 
         #[test]
@@ -273,6 +309,29 @@ mod os {
         })
     }
 
+    pub(super) fn process_times(pid: u32) -> io::Result<CpuTimes> {
+        // SAFETY: an all-zero proc_taskinfo is valid; proc_pidinfo fills it.
+        let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+        // SAFETY: the buffer is `size` bytes.
+        let got = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                libc::PROC_PIDTASKINFO,
+                0,
+                (&mut info as *mut libc::proc_taskinfo).cast(),
+                size,
+            )
+        };
+        if got != size {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(CpuTimes {
+            user: nanos(info.pti_total_user),
+            sys: nanos(info.pti_total_system),
+        })
+    }
+
     pub(super) fn threads_of(pid: u32) -> io::Result<Vec<(String, CpuTimes)>> {
         let mut ids = vec![0u64; 1024];
         // SAFETY: the buffer is `len * 8` bytes.
@@ -316,6 +375,22 @@ mod os {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
         use std::time::{Duration, Instant};
+
+        #[test]
+        fn a_busy_process_accumulates_cpu_time() {
+            let spent = |pid| {
+                let t = super::process_times(pid).unwrap();
+                t.user + t.sys
+            };
+            let pid = std::process::id();
+            let before = spent(pid);
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(400) {
+                std::hint::black_box(0);
+            }
+            assert!(spent(pid) - before >= Duration::from_millis(200));
+            assert!(super::process_times(u32::MAX - 1).is_err());
+        }
 
         #[test]
         fn a_named_busy_thread_is_found_and_accumulates_cpu_time() {
@@ -363,7 +438,8 @@ mod os {
     use std::time::Duration;
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
     use windows_sys::Win32::System::Threading::{
-        GetThreadTimes, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+        GetProcessTimes, GetThreadTimes, OpenProcess, OpenThread,
+        PROCESS_QUERY_LIMITED_INFORMATION, THREAD_QUERY_LIMITED_INFORMATION,
     };
 
     /// A FILETIME span is in units of 100 ns.
@@ -397,11 +473,57 @@ mod os {
         }
     }
 
+    pub(super) fn process_times(pid: u32) -> io::Result<CpuTimes> {
+        // SAFETY: plain handle calls; every pointer is a local the call fills.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let zero = FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            };
+            let (mut create, mut exit, mut kernel, mut user) = (zero, zero, zero, zero);
+            let ok = GetProcessTimes(handle, &mut create, &mut exit, &mut kernel, &mut user);
+            let error = io::Error::last_os_error();
+            CloseHandle(handle);
+            if ok == 0 {
+                return Err(error);
+            }
+            Ok(CpuTimes {
+                user: span(user),
+                sys: span(kernel),
+            })
+        }
+    }
+
     pub(super) fn threads_of(_pid: u32) -> io::Result<Vec<(String, CpuTimes)>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "thread names are not read on Windows",
         ))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::time::{Duration, Instant};
+
+        #[test]
+        fn a_busy_process_accumulates_cpu_time() {
+            let spent = |pid| {
+                let t = super::process_times(pid).unwrap();
+                t.user + t.sys
+            };
+            let pid = std::process::id();
+            let before = spent(pid);
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(400) {
+                std::hint::black_box(0);
+            }
+            assert!(spent(pid) - before >= Duration::from_millis(200));
+            assert!(super::process_times(u32::MAX - 1).is_err());
+        }
     }
 }
 
@@ -411,6 +533,13 @@ mod os {
     use std::io;
 
     pub(super) fn thread_times(_: HostThread) -> io::Result<CpuTimes> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "not measured on this host",
+        ))
+    }
+
+    pub(super) fn process_times(_: u32) -> io::Result<CpuTimes> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "not measured on this host",
@@ -464,6 +593,13 @@ mod tests {
         assert_eq!((load[0].user_pct, load[1].user_pct), (0.0, 0.0));
         let load = load_between(&[t(0, 0)], &[t(500, 600)], Duration::from_secs(1));
         assert_eq!((load[0].user_pct, load[0].sys_pct), (50.0, 50.0));
+    }
+
+    #[test]
+    fn a_process_using_one_and_a_half_cpus_reads_150_percent() {
+        let wall = Duration::from_secs(2);
+        assert!((process_pct_between(t(100, 0), t(2100, 1000), wall) - 150.0).abs() < 0.01);
+        assert_eq!(process_pct_between(t(500, 0), t(100, 0), wall), 0.0);
     }
 
     #[test]

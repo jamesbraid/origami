@@ -97,6 +97,8 @@ pub fn serve(
             name,
             engine_pid: 0,
             display_protocol,
+            engine_version: None,
+            command_line: Vec::new(),
             removable: removable.into_iter().map(|(name, _)| name).collect(),
             connect_console: true,
             keep: Box::new(lock),

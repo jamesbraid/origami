@@ -6,7 +6,7 @@
 
 use crate::{
     Capabilities, Catalogue, ConsoleInfo, ConsoleIo, Control, CpuReading, DisplayEndpoint, Facts,
-    InputEvent, LaunchPlan, MachineId, Report, Result, Stop, Wake, Wiring,
+    InputEvent, LaunchPlan, MachineId, Report, Result, RunInfo, Stop, Wake, Wiring,
 };
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
@@ -122,6 +122,19 @@ pub trait Session: Send + Sync {
 
     fn resets(&self) -> u32 {
         0
+    }
+
+    /// How the running engine says it was started. Reads no engine, but may
+    /// read a file: not for a hot path.
+    fn run_info(&self) -> RunInfo {
+        RunInfo::default()
+    }
+
+    /// Cumulative host CPU time of the whole engine process, for a load display
+    /// of what the machine costs the host. `None` where the engine has no process
+    /// of its own to measure. Like `cpu_times`, never on a UI thread.
+    fn process_times(&self) -> Result<Option<crate::CpuTimes>> {
+        Ok(None)
     }
 
     /// Cumulative host CPU time of each emulated CPU's thread, for a load

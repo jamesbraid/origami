@@ -151,6 +151,16 @@ pub struct Facts {
     pub pid: Option<u32>,
 }
 
+/// What the running engine says about its own start, for a bug report.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunInfo {
+    /// The engine's version as the running program prints it.
+    pub version: Option<String>,
+    pub started: Option<std::time::SystemTime>,
+    /// The program and its arguments; empty where the engine runs in process.
+    pub command_line: Vec<String>,
+}
+
 /// A run state kept current by a thread of the session, so `status` never
 /// waits on the engine's program. The thread asks only while someone reads.
 pub struct Polled {

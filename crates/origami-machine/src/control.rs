@@ -38,6 +38,17 @@ pub struct Record {
     pub serial_from: u64,
     #[serde(default)]
     pub resets: u32,
+    /// When the runner started the engine, in seconds since the Unix epoch;
+    /// zero in a record an older origami wrote.
+    #[serde(default)]
+    pub started: u64,
+    /// The engine's own version, as it prints it, when it says one.
+    #[serde(default)]
+    pub engine_version: Option<String>,
+    /// The engine's program and arguments, empty when it runs inside the
+    /// runner or an older origami wrote the record.
+    #[serde(default)]
+    pub command_line: Vec<String>,
 }
 
 /// How a runner's machine ended, left in `state/exit.json` for a viewer; the

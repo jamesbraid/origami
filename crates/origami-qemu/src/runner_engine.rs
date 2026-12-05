@@ -704,6 +704,31 @@ impl Session for RunnerSession {
         self.shown.resets.load(Ordering::Acquire)
     }
 
+    /// The run record is the runner's own account, so a machine left running
+    /// by an older app still names the QEMU it runs.
+    fn run_info(&self) -> origami_engine::RunInfo {
+        let Ok(record) = machine_control::read(&self.shown.dir) else {
+            return Default::default();
+        };
+        origami_engine::RunInfo {
+            version: record.engine_version,
+            started: (record.started != 0)
+                .then(|| std::time::UNIX_EPOCH + Duration::from_secs(record.started)),
+            command_line: record.command_line,
+        }
+    }
+
+    /// QEMU's process, or the runner's own where the engine runs inside it.
+    fn process_times(&self) -> Result<Option<origami_engine::CpuTimes>> {
+        let record = machine_control::read(&self.shown.dir)?;
+        let pid = if record.qemu_pid != 0 {
+            record.qemu_pid
+        } else {
+            record.pid
+        };
+        Ok(Some(origami_engine::process_times(pid)?))
+    }
+
     fn cpu_times(&self) -> Result<CpuReading> {
         let record = machine_control::read(&self.shown.dir)?;
         self.cpus.read(record.qemu_pid, || self.qmp())
@@ -1285,6 +1310,65 @@ mod tests {
         let session = attach(dir.path());
         session.shown.gone.store(true, Ordering::Release);
         assert_eq!(session.status().state, exited(None));
+    }
+
+    #[test]
+    fn a_session_says_how_its_runner_started_the_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("state")).unwrap();
+        let session = RunnerSession {
+            shown: shown(dir.path()),
+            cpus: Default::default(),
+            threads: Mutex::new(vec![]),
+            qmp_timeout: Duration::from_millis(300),
+        };
+        assert_eq!(session.run_info(), Default::default());
+        // A record an older origami wrote has none of it either.
+        let record = machine_control::Record {
+            pid: std::process::id(),
+            ..Default::default()
+        };
+        machine_control::write(dir.path(), &record).unwrap();
+        assert_eq!(session.run_info(), Default::default());
+        let record = machine_control::Record {
+            started: 1_800_000_000,
+            engine_version: Some("(sgi-origami 11.1.90-6)".into()),
+            command_line: vec!["qemu".into(), "-S".into()],
+            ..record
+        };
+        machine_control::write(dir.path(), &record).unwrap();
+        let info = session.run_info();
+        assert_eq!(info.version.as_deref(), Some("(sgi-origami 11.1.90-6)"));
+        assert_eq!(
+            info.started,
+            Some(std::time::UNIX_EPOCH + Duration::from_secs(1_800_000_000))
+        );
+        assert_eq!(info.command_line, ["qemu", "-S"]);
+    }
+
+    #[test]
+    fn a_session_measures_the_process_its_record_names() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("state")).unwrap();
+        let session = RunnerSession {
+            shown: shown(dir.path()),
+            cpus: Default::default(),
+            threads: Mutex::new(vec![]),
+            qmp_timeout: Duration::from_millis(300),
+        };
+        assert!(session.process_times().is_err(), "no record, no process");
+        let mut record = machine_control::Record {
+            pid: u32::MAX - 1,
+            qemu_pid: std::process::id(),
+            ..Default::default()
+        };
+        machine_control::write(dir.path(), &record).unwrap();
+        assert!(session.process_times().unwrap().is_some());
+        // An engine inside the runner is the runner's own process.
+        record.qemu_pid = 0;
+        record.pid = std::process::id();
+        machine_control::write(dir.path(), &record).unwrap();
+        assert!(session.process_times().unwrap().is_some());
     }
 
     #[test]

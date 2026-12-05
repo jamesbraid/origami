@@ -363,6 +363,7 @@ impl Engine for FakeEngine {
             console_taken: AtomicBool::new(false),
             removable,
             born: std::time::Instant::now(),
+            started: std::time::SystemTime::now(),
             resets: AtomicU32::new(0),
             record: Mutex::new(Record {
                 state,
@@ -398,6 +399,7 @@ pub struct FakeSession {
     removable: Vec<String>,
     record: Mutex<Record>,
     born: std::time::Instant,
+    started: std::time::SystemTime,
     resets: AtomicU32,
 }
 
@@ -606,6 +608,30 @@ impl Session for FakeSession {
 
     fn resets(&self) -> u32 {
         self.resets.load(Ordering::Acquire)
+    }
+
+    fn run_info(&self) -> crate::RunInfo {
+        crate::RunInfo {
+            version: Some("0.1".into()),
+            started: Some(self.started),
+            command_line: vec![
+                "fake-engine".into(),
+                "-drive".into(),
+                format!("file={}/drives/disk0.img", self.dir.display()),
+                "-netdev".into(),
+                "user,net=10.98.0.0/24,hostfwd=tcp:127.0.0.1:2222-:22".into(),
+            ],
+        }
+    }
+
+    /// The whole process at a steady 90% user and 20% system: 1.1 CPUs, more than
+    /// the emulated CPUs' 105%, as a real engine's other threads make it.
+    fn process_times(&self) -> Result<Option<CpuTimes>> {
+        let up = self.born.elapsed();
+        Ok(Some(CpuTimes {
+            user: up.mul_f64(0.90),
+            sys: up.mul_f64(0.20),
+        }))
     }
 
     /// Two CPUs at a steady 30% user and 10% system, and 60% and 5%.

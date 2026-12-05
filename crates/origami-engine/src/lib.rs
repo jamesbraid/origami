@@ -25,15 +25,16 @@ pub use caps::{
     Capabilities, ConsoleTransport, DiskFormat, DisplayKind, DriveFormats, DriveKind, IdentityKind,
 };
 pub use cpu_load::{
-    iris_cpu_index, load_between, named_thread_times, thread_times, CpuLoad, CpuReading, CpuTimes,
-    HostThread, CAN_NAME_THREADS,
+    iris_cpu_index, load_between, named_thread_times, process_pct_between, process_times,
+    thread_times, CpuLoad, CpuReading, CpuTimes, HostThread, CAN_NAME_THREADS,
 };
 pub use engine::{Engine, EngineInfo, Session};
 pub use input::{InputEvent, Key, PointerButton};
 pub use plan::{DisplayRequest, LaunchPlan, Wiring};
 pub use report::{Problem, Report, Severity};
 pub use session::{
-    ConsoleInfo, ConsoleIo, Control, DisplayEndpoint, Facts, FrameSource, Polled, RunState, Stop,
+    ConsoleInfo, ConsoleIo, Control, DisplayEndpoint, Facts, FrameSource, Polled, RunInfo,
+    RunState, Stop,
 };
 pub use sink::InputSink;
 pub use stores::EngineStores;

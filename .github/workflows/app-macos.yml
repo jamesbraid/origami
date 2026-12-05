@@ -51,3 +51,4 @@ jobs:
           cargo clippy --locked -p origami-iris -p origami-display-producer --all-targets -- -D warnings
           cargo clippy --locked -p origami-iris --features runner --all-targets -- -D warnings
           cargo test --locked -p origami-iris -p origami-display -p origami-display-producer -p display-conformance
+          cargo test --locked -p origami-engine cpu_load::
