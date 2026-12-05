@@ -9,8 +9,8 @@
     this computer before the machine, with Show logs. A machine that cannot
     start has the versions in Show details.
 - Changed:
-  - An idle Origin 200, Origin 2000, Onyx2, Octane or Origin 350 now
-    parks its idle processors, which cut idle host CPU by half to
+  - An idle Origin 200, Origin 2000, Onyx2, Octane, Origin 300 or Origin
+    350 now parks its idle processors, which cut idle host CPU by half to
     nine tenths in measurements with IRIX 6.5.30. It needs a QEMU that
     offers the `idle-detect` setting. Other machines are unchanged. Set
     `idle-detect = false` under `[engine.private]` in machine.toml to
