@@ -504,13 +504,57 @@ impl MachineUi {
                 self.screen.width(),
                 self.screen.height(),
             );
-            self.check_size(want, ask, (w - chrome.0, h - chrome.1), from, 0, None);
+            self.await_size(want, ask, (w - chrome.0, h - chrome.1), from);
         }
     }
 
-    /// Wait for the window to stop changing size after a request (a loaded machine or the window system
-    /// can take far longer than a fixed delay), then correct a shortfall once: a frame-sized one (libadwaita
-    /// on X11), or the picture's area coming out smaller because the sidebar grew with the window.
+    /// Start `check_size` once the window system sends the requested size, however late. A request that
+    /// changes nothing, or never gets a size (30 s), starts it anyway.
+    fn await_size(
+        self: &Rc<Self>,
+        want: Rc<WindowFor>,
+        ask: (i32, i32),
+        area: (i32, i32),
+        from: (i32, i32, i32, i32),
+    ) {
+        let surface = self.screen.native().and_then(|n| n.surface());
+        let min = self.screen.root().map(|r| r.preferred_size().0);
+        let (Some(surface), Some(min)) = (surface, min) else {
+            self.check_size(want, ask, area, from, 0, None);
+            return;
+        };
+        if (ask.0.max(min.width()), ask.1.max(min.height())) == (from.0, from.1) {
+            self.check_size(want, ask, area, from, 0, None);
+            return;
+        }
+        // The layout handler and the timer share the hook; whichever takes it runs the check.
+        let hook = Rc::new(RefCell::new(None));
+        let weak = Rc::downgrade(self);
+        let id = surface.connect_layout({
+            let (hook, weak, want) = (hook.clone(), weak.clone(), want.clone());
+            move |s, _, _| {
+                let Some(id) = hook.take() else { return };
+                s.disconnect(id);
+                if let Some(m) = weak.upgrade() {
+                    m.check_size(want.clone(), ask, area, from, 0, None);
+                }
+            }
+        });
+        *hook.borrow_mut() = Some(id);
+        let surface_weak = surface.downgrade();
+        glib::timeout_add_local_once(Duration::from_secs(30), move || {
+            let Some(id) = hook.take() else { return };
+            if let Some(s) = surface_weak.upgrade() {
+                s.disconnect(id);
+            }
+            if let Some(m) = weak.upgrade() {
+                m.check_size(want, ask, area, from, 0, None);
+            }
+        });
+    }
+
+    /// Wait for the window to stop changing size, then correct a shortfall once: a frame-sized one
+    /// (libadwaita on X11), or the picture's area coming out smaller because the sidebar grew.
     fn check_size(
         self: &Rc<Self>,
         want: Rc<WindowFor>,
@@ -532,7 +576,7 @@ impl MachineUi {
                 m.screen.width(),
                 m.screen.height(),
             );
-            // Still moving, or not started yet (a loaded host takes seconds): look again, for about 5 s.
+            // Still moving, or the allocation has not caught up with the new size: look again.
             if (last != Some(now) || now == from) && polls < 25 {
                 m.check_size(want, ask, area, from, polls + 1, Some(now));
                 return;

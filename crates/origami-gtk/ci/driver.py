@@ -2202,6 +2202,41 @@ def actual_size_loop():
         a.stop()
 
 
+def late_resize():
+    """A window manager that applies a requested size seconds late (a loaded host) must not leave the
+    picture short: Actual Size asked while openbox is stopped, then openbox resumed 8 s later."""
+    create_machine("octane2")
+    a = App()
+    try:
+        a.wait("library", lambda: a.state()["library"], 30)
+        a.req("open octane2")
+        a.req("invoke machine.start octane2")
+        check("first picture within 15 min", prom_ready(a, "octane2") is not None)
+        win = app_window()
+        wm = sh("pgrep", "-x", "openbox").stdout.split()
+        if not win or not wm:
+            skip("late resize", "needs X11 and openbox")
+            return
+        factor = a.machine("octane2")["scale_factor"]
+        sh("xdotool", "windowsize", win, str(round(900 * factor)), str(round(700 * factor)))
+        time.sleep(2)
+        for pid in wm:
+            os.kill(int(pid), signal.SIGSTOP)
+        try:
+            a.req("invoke view.actual-size octane2")
+            time.sleep(8)
+        finally:
+            for pid in wm:
+                try:
+                    os.kill(int(pid), signal.SIGCONT)
+                except ProcessLookupError:
+                    pass
+        pic = a.wait("Actual Size to land", lambda: (lambda p: p if abs(p["step"] - 1.0) < 1e-6 else None)(a.machine("octane2")["picture"]), 20, 1)
+        check("Actual Size reached after the window manager resumed: 1 device px per guest px", pic, a.machine("octane2")["picture"])
+    finally:
+        a.stop()
+
+
 def behaviour():
     """The core's behaviour table (the `behaviour` request), row by row, on the real window with
     a running machine: the picture rectangle and window frame read back after real commands, resizes
@@ -2998,7 +3033,7 @@ def gpu_fault():
         a.stop()
 
 
-SCENARIOS = {"library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "versions": versions, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "sharp": sharp, "behaviour": behaviour, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "stop-captured": stop_captured, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True), "gpu-handoff": lambda: first_light(True, gpu=True), "gpu-fault": gpu_fault}
+SCENARIOS = {"library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "versions": versions, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "sharp": sharp, "behaviour": behaviour, "late-resize": late_resize, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "stop-captured": stop_captured, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True), "gpu-handoff": lambda: first_light(True, gpu=True), "gpu-fault": gpu_fault}
 try:
     SCENARIOS[scenario]()
 finally:
