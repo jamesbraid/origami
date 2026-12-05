@@ -105,8 +105,9 @@ const PROBE_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(30)
 };
 
-/// Ask `qemu` whether it has the `display-shm` device type. Version 3 for
-/// one that predates it or cannot be asked (not remembered).
+/// Ask `qemu` whether it has the `display-shm` device type. Version 3 only for
+/// one that lacks it; one that cannot be asked gets 4, as the bundled QEMU has
+/// no version 3 (not remembered).
 pub fn shm_protocol(qemu: &Path) -> ShmProtocol {
     static KNOWN: std::sync::Mutex<Vec<(PathBuf, ShmProtocol)>> = std::sync::Mutex::new(Vec::new());
     let known = |qemu: &Path| {
@@ -117,7 +118,7 @@ pub fn shm_protocol(qemu: &Path) -> ShmProtocol {
         return found;
     }
     let Some(has) = has_display_device(qemu) else {
-        return ShmProtocol::V3;
+        return ShmProtocol::V4;
     };
     let found = if has {
         ShmProtocol::V4
@@ -2330,23 +2331,23 @@ mod tests {
             r#"[{"name": "e1000", "parent": "pci-device"}]"#,
         );
         assert_eq!(shm_protocol(&v3), ShmProtocol::V3);
-        // A QEMU that cannot be run, or does not answer, is version 3.
-        assert_eq!(shm_protocol(&dir.path().join("missing")), ShmProtocol::V3);
+        // A QEMU that cannot be run, or does not answer, is version 4.
+        assert_eq!(shm_protocol(&dir.path().join("missing")), ShmProtocol::V4);
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_qemu_that_does_not_answer_is_version_3_for_now_and_asked_again() {
+    fn a_qemu_that_does_not_answer_is_version_4_for_now_and_asked_again() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("qemu");
         fs::write(&path, "#!/bin/sh\nexec sleep 30\n").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         let started = Instant::now();
-        assert_eq!(shm_protocol(&path), ShmProtocol::V3);
+        assert_eq!(shm_protocol(&path), ShmProtocol::V4);
         assert!(started.elapsed() < Duration::from_secs(10));
-        let answering = fake_qemu(dir.path(), r#"[{"name": "display-shm"}]"#);
-        assert_eq!(shm_protocol(&answering), ShmProtocol::V4);
+        let answering = fake_qemu(dir.path(), r#"[{"name": "e1000"}]"#);
+        assert_eq!(shm_protocol(&answering), ShmProtocol::V3);
     }
 
     #[cfg(unix)]
