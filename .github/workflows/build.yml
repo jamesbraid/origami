@@ -71,9 +71,9 @@ jobs:
           exe = os.path.join(root, top, "bin", "origami" + (".exe" if os.name == "nt" else ""))
           out = subprocess.run([exe, "version"], capture_output=True, text=True, check=True).stdout
           print(out)
-          # `origami version` prints "unavailable" for a program that does not run.
-          assert "unavailable" not in out, out
-          assert "qemu " in out and "instigator " in out, out
+          # `origami version` prints "not found" for a part that did not answer.
+          assert "not found" not in out, out
+          assert "\nQEMU (" in out and "\nInstigator " in out, out
           PY
       - uses: actions/upload-artifact@v4
         with:
