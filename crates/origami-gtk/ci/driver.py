@@ -2306,23 +2306,41 @@ def behaviour():
             elif act != "resize":
                 check("behaviour: " + rid, False, "unknown action " + act)
                 continue
-            now = settle()
-            if not now or not was:
+            if not was:
+                check("behaviour: " + rid, False, [was, None, a.state()["windows"]])
+                continue
+
+            def judge():
+                # A loaded host applies the command late: look again, never resend it, or a dropped one is hidden.
+                now = settle()
+                if not now:
+                    return None
+                time.sleep(1)
+                later = seen()
+                # GTK lays the picture out from the widget on every allocation: there is no separate draw to force or to miss.
+                problems = evaluate({
+                    "op": "check", "id": rid, "scale": factor, "pane_dev": list(now["pane_dev"]),
+                    "picture_before": was["pic"], "picture": now["pic"],
+                    "surface": now["pic"][2:], "rendered": [0, 0, now["pic"][2], now["pic"][3]],
+                    "frame_before": list(was["frame"]), "frame": list(now["frame"]),
+                    "later": {"frame": list(later["frame"]), "picture": later["pic"]} if later else None,
+                    "drew": None,
+                })["problems"]
+                verdict.update(now=now, problems=problems)
+                return not problems
+
+            verdict = {}
+            began = time.time()
+            a.wait("the window to reach what " + rid + " expects", judge, 60, 0)
+            took = round(time.time() - began, 1)
+            now = verdict.get("now")
+            if not now:
                 m = a.machine("octane2") or {}
                 check("behaviour: " + rid, False, [was, now, {k: v for k, v in m.items() if k not in ("cards", "cpu_panel", "diagnostics", "console", "console_stage")}, a.state()["windows"]])
                 continue
             ran += 1
-            time.sleep(1)
-            later = seen()
-            # GTK lays the picture out from the widget on every allocation: there is no separate draw to force or to miss.
-            problems = evaluate({
-                "op": "check", "id": rid, "scale": factor, "pane_dev": list(now["pane_dev"]),
-                "picture_before": was["pic"], "picture": now["pic"],
-                "surface": now["pic"][2:], "rendered": [0, 0, now["pic"][2], now["pic"][3]],
-                "frame_before": list(was["frame"]), "frame": list(now["frame"]),
-                "later": {"frame": list(later["frame"]), "picture": later["pic"]} if later else None,
-                "drew": None,
-            })["problems"]
+            problems = verdict["problems"]
+            print("behaviour: %s settled after %ss" % (rid, took), flush=True)
             check("behaviour: " + rid, not problems, {"problems": problems, "picture": now["pic"], "pane": now["pane_dev"], "frame": now["frame"], "scale": factor})
             if act == "zoom":
                 sh("wmctrl", "-i", "-r", hexid, "-b", "remove,maximized_vert,maximized_horz")
