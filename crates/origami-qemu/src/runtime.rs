@@ -480,6 +480,22 @@ pub fn network_hint(file: &MachineFile) -> Option<String> {
     }
 }
 
+/// The `-M` piece that parks an idle guest CPU.
+const IDLE_PARK: &str = ",idle-detect=on";
+
+/// Products where the park is measured on IRIX 6.5.30 to cut idle host CPU by
+/// 52 to 89% with the guest's clock unchanged: IP27, IP30 and IP35. The O2
+/// never engages it; Octane2, Tezro, Fuel and Origin 300 are unmeasured. See
+/// the guest-idle design's Measurements in the Origami repository.
+const IDLE_PARK_PRODUCTS: &[&str] = &["origin200", "origin2000", "onyx2", "octane", "origin350"];
+
+/// Whether a launch turns the park on unasked: a listed product whose QEMU
+/// offers the setting, since an older QEMU would refuse the property.
+fn idle_park_by_default(offering: &Offering) -> bool {
+    IDLE_PARK_PRODUCTS.contains(&offering.product.as_str())
+        && offering.setting("idle-detect").is_some()
+}
+
 /// Append the unsupported QEMU options last, so they override what the CLI
 /// generated: first those in machine.toml, then this run's `--qemu-arg`s.
 pub fn append_extra_args(
@@ -490,6 +506,20 @@ pub fn append_extra_args(
     let extra_args = file.engine.extra_args();
     check_extra_args(&extra_args)?;
     check_extra_args(once)?;
+    // QEMU refuses the park together with instruction counting or replay.
+    if extra_args
+        .iter()
+        .chain(once)
+        .any(|a| matches!(a.as_str(), "-icount" | "--icount"))
+    {
+        if let Some(machine) = args
+            .iter()
+            .position(|a| a == "-M")
+            .and_then(|i| args.get_mut(i + 1))
+        {
+            *machine = machine.replace(IDLE_PARK, "");
+        }
+    }
     args.extend(extra_args);
     args.extend(once.iter().cloned());
     Ok(())
@@ -624,6 +654,13 @@ pub fn arguments_with(
             .default_icount_shift
             .map(|shift| (shift, clock.default_rtc.as_deref().unwrap_or("vm")))
     });
+    if counted_clock.is_none()
+        && idle_park_by_default(offering)
+        && file.engine.idle_detect_default()
+        && !file.machine.inputs.contains_key("idle-detect")
+    {
+        machine.push_str(IDLE_PARK);
+    }
     let mut args = vec![
         // Default devices create a second, empty SDL window beside RAD4.
         "-nodefaults".into(),
@@ -1757,6 +1794,144 @@ mod tests {
         for name in ["fuel-1", "octane-impact", "origin200-1"] {
             assert!(devices(name).is_empty(), "{name}");
         }
+    }
+
+    /// The test machine list as a QEMU that offers `idle-detect` reports it.
+    fn machines_with_idle_detect() -> Machines {
+        let mut wire: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/sgi-machines.json"))
+                .unwrap();
+        wire["setting-definitions"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "name": "idle-detect", "kind": "boolean", "identity": false, "allow-empty": false,
+                "description": "",
+                "target": {"kind": "machine", "property": "idle-detect", "form": "plain"}
+            }));
+        for offering in wire["offerings"].as_array_mut().unwrap() {
+            offering["settings"].as_array_mut().unwrap().push(
+                serde_json::json!({"name": "idle-detect", "required": false, "default": "off"}),
+            );
+        }
+        crate::catalogue::translate(wire).unwrap()
+    }
+
+    fn machine_option(
+        machines: &Machines,
+        id: &str,
+        edit: impl FnOnce(&mut MachineFile),
+    ) -> String {
+        let offering = machines.offerings.iter().find(|o| o.id == id).unwrap();
+        let mut file = machine(offering);
+        if offering.product == "o2" {
+            file.machine.inputs =
+                origami_machine::profiles::preset_inputs("o2", Default::default());
+        }
+        edit(&mut file);
+        let args = arguments(
+            machines,
+            Path::new("/machine"),
+            &file,
+            offering,
+            Display::None,
+        )
+        .unwrap();
+        args[args.iter().position(|a| a == "-M").unwrap() + 1].clone()
+    }
+
+    #[test]
+    fn the_idle_park_is_on_for_the_measured_products_only() {
+        let machines = machines_with_idle_detect();
+        for id in [
+            "origin200.1.r10000-180mhz-1mb",
+            "origin200.2.r10000-180mhz-1mb",
+            "origin2000-rack.2-2-2-2",
+            "onyx2-deskside.2-2",
+            "octane.1",
+            "origin350-ip53.4.r16000-700mhz-4mb",
+            "origin350-ip59.4",
+        ] {
+            assert!(
+                machine_option(&machines, id, |_| {}).contains(",idle-detect=on"),
+                "{id}"
+            );
+        }
+        for id in [
+            "o2.1",
+            "octane2.1",
+            "fuel.1",
+            "origin300.2",
+            "tezro-ip59.4",
+            "onyx350-ip53.4",
+        ] {
+            assert!(
+                !machine_option(&machines, id, |_| {}).contains("idle-detect"),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_idle_park_needs_a_qemu_that_offers_it() {
+        let option = machine_option(&test_machines(), "octane.1", |_| {});
+        assert!(!option.contains("idle-detect"), "{option}");
+    }
+
+    #[test]
+    fn the_idle_park_can_be_turned_off_per_machine() {
+        let machines = machines_with_idle_detect();
+        let id = "origin200.1.r10000-180mhz-1mb";
+        let private = |toml: &str| origami_machine::model::EngineChoice {
+            id: "qemu".into(),
+            private: toml.parse().unwrap(),
+        };
+        let option = machine_option(&machines, id, |f| f.engine = private("idle-detect = false"));
+        assert!(!option.contains("idle-detect"), "{option}");
+        let option = machine_option(&machines, id, |f| f.engine = private("idle-detect = true"));
+        assert!(option.contains(",idle-detect=on"), "{option}");
+        // A setting the user chose is rendered once, as chosen.
+        let option = machine_option(&machines, id, |f| {
+            f.machine.inputs.insert("idle-detect".into(), "off".into());
+        });
+        assert_eq!(option.matches("idle-detect").count(), 1, "{option}");
+        assert!(option.contains(",idle-detect=off"), "{option}");
+    }
+
+    #[test]
+    fn instruction_counting_drops_the_idle_park() {
+        let machines = machines_with_idle_detect();
+        let offering = machines
+            .offerings
+            .iter()
+            .find(|o| o.id == "octane.1")
+            .unwrap();
+        let file = machine(offering);
+        let launch = |file: &MachineFile, once: &[String]| {
+            let mut args = arguments(
+                &machines,
+                Path::new("/machine"),
+                file,
+                offering,
+                Display::None,
+            )
+            .unwrap();
+            append_extra_args(&mut args, file, once).unwrap();
+            args
+        };
+        let counted = ["-icount".to_string(), "shift=3".to_string()];
+        let has_park = |args: &[String]| args.iter().any(|a| a.contains("idle-detect"));
+        assert!(has_park(&launch(&file, &[])));
+        assert!(!has_park(&launch(&file, &counted)));
+        let mut file = file;
+        file.engine = origami_machine::model::EngineChoice::qemu(&counted);
+        assert!(!has_park(&launch(&file, &[])));
+        // A machine that starts with counting never gets the park.
+        let o2 = machines.offerings.iter().find(|o| o.id == "o2.1").unwrap();
+        let mut file = machine(o2);
+        file.machine.inputs = origami_machine::profiles::preset_inputs("o2", Default::default());
+        let args = arguments(&machines, Path::new("/machine"), &file, o2, Display::None).unwrap();
+        assert!(args.iter().any(|a| a == "-icount") && !has_park(&args));
     }
 
     #[test]

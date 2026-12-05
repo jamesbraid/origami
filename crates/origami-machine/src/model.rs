@@ -174,6 +174,15 @@ impl EngineChoice {
         }
     }
 
+    /// False when `idle-detect = false` is in QEMU's private table: the
+    /// launch then leaves the idle park off where it would turn it on.
+    pub fn idle_detect_default(&self) -> bool {
+        self.private
+            .get("idle-detect")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(true)
+    }
+
     /// QEMU's unsupported options, appended after every option the product
     /// generates. Empty for another engine.
     pub fn extra_args(&self) -> Vec<String> {
