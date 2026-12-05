@@ -113,6 +113,7 @@ jobs:
           repository: jamesb/qemu
           ref: ${{ inputs.qemu_ref }}
           token: ${{ secrets.DEPENDENCY_READ_TOKEN }}
+          persist-credentials: false
       - name: docker client
         run: bash scripts/ci/runner-setup docker
       - name: find the workspace volume
