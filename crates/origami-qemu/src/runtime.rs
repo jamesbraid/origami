@@ -579,8 +579,11 @@ pub fn arguments_with(
 ) -> Result<Vec<String>> {
     let data = offering_data(offering)?;
     let mut machine = data.machine_options.clone();
-    // The Octane and O2 machines have one CPU board and no population property.
-    if !matches!(offering.product.as_str(), "octane" | "octane2" | "o2") {
+    // The Octane, O2 and Magnum machines have one CPU board and no population property.
+    if !matches!(
+        offering.product.as_str(),
+        "octane" | "octane2" | "o2" | "o2plus" | "magnum"
+    ) {
         let population = offering
             .cpus_per_node
             .iter()
@@ -1849,23 +1852,14 @@ mod tests {
         }
     }
 
-    /// The test machine list as a QEMU that offers `idle-detect` reports it.
-    fn machines_with_idle_detect() -> Machines {
+    /// The test machine list as an older QEMU, which has no `idle-detect`, reports it.
+    fn machines_without_idle_detect() -> Machines {
         let mut wire: serde_json::Value =
             serde_json::from_str(include_str!("../../../tests/fixtures/sgi-machines.json"))
                 .unwrap();
-        wire["setting-definitions"]
-            .as_array_mut()
-            .unwrap()
-            .push(serde_json::json!({
-                "name": "idle-detect", "kind": "boolean", "identity": false, "allow-empty": false,
-                "description": "",
-                "target": {"kind": "machine", "property": "idle-detect", "form": "plain"}
-            }));
         for offering in wire["offerings"].as_array_mut().unwrap() {
-            offering["settings"].as_array_mut().unwrap().push(
-                serde_json::json!({"name": "idle-detect", "required": false, "default": "off"}),
-            );
+            let settings = offering["settings"].as_array_mut().unwrap();
+            settings.retain(|setting| setting["name"] != "idle-detect");
         }
         crate::catalogue::translate(wire).unwrap()
     }
@@ -1895,7 +1889,7 @@ mod tests {
 
     #[test]
     fn the_idle_park_is_on_for_the_measured_products_only() {
-        let machines = machines_with_idle_detect();
+        let machines = test_machines();
         for id in [
             "origin200.1.r10000-180mhz-1mb",
             "origin200.2.r10000-180mhz-1mb",
@@ -1928,13 +1922,13 @@ mod tests {
 
     #[test]
     fn the_idle_park_needs_a_qemu_that_offers_it() {
-        let option = machine_option(&test_machines(), "octane.1", |_| {});
+        let option = machine_option(&machines_without_idle_detect(), "octane.1", |_| {});
         assert!(!option.contains("idle-detect"), "{option}");
     }
 
     #[test]
     fn the_idle_park_can_be_turned_off_per_machine() {
-        let machines = machines_with_idle_detect();
+        let machines = test_machines();
         let id = "origin200.1.r10000-180mhz-1mb";
         let private = |toml: &str| origami_machine::model::EngineChoice {
             id: "qemu".into(),
@@ -1954,7 +1948,7 @@ mod tests {
 
     #[test]
     fn instruction_counting_drops_the_idle_park() {
-        let machines = machines_with_idle_detect();
+        let machines = test_machines();
         let offering = machines
             .offerings
             .iter()

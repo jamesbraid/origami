@@ -56,22 +56,7 @@ fn octane_uses_embedded_network_and_no_population() {
 fn heterogeneous_cpu_populations_are_explicit() {
     let machines = test_machines();
     for o in machines.offerings.iter() {
-        let mut f = file(o);
-        // The O2 requires its board inputs.
-        for setting in o
-            .settings
-            .iter()
-            .filter(|s| s.required && s.default.is_none())
-        {
-            let definition = machines
-                .setting_definitions
-                .iter()
-                .find(|d| d.name == setting.name)
-                .unwrap();
-            f.machine
-                .inputs
-                .insert(setting.name.clone(), definition.values[0].clone());
-        }
+        let f = file(o);
         let args = runtime::arguments(
             &machines,
             Path::new("/machine"),
@@ -83,8 +68,13 @@ fn heterogeneous_cpu_populations_are_explicit() {
         assert!(args
             .windows(2)
             .any(|p| p[0] == "-smp" && p[1] == o.cpus.to_string()));
-        // The O2 and Octanes have no node count to populate.
-        if !matches!(o.product.as_str(), "o2" | "octane" | "octane2") {
+        // The O2, O2+, Octanes and Magnum have no node count to populate.
+        if matches!(
+            o.product.as_str(),
+            "o2" | "o2plus" | "octane" | "octane2" | "magnum"
+        ) {
+            assert!(!args.iter().any(|a| a.contains("population")), "{}", o.id);
+        } else {
             let counts = o
                 .cpus_per_node
                 .iter()

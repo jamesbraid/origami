@@ -429,8 +429,20 @@ mod tests {
             &inputs(&[("chassis-eeprom.0", &record), ("board-eeprom.0", &record)]),
         )
         .unwrap();
-        let o2 = machines.offerings.iter().find(|o| o.id == "o2.1").unwrap();
-        let error = validate(&machines, o2, &BTreeMap::new())
+        // The machine list no longer requires a setting without a default.
+        let mut o2 = machines
+            .offerings
+            .iter()
+            .find(|o| o.id == "o2.1")
+            .unwrap()
+            .clone();
+        let password = o2
+            .settings
+            .iter_mut()
+            .find(|s| s.name == "password-clear-input")
+            .unwrap();
+        (password.required, password.default) = (true, None);
+        let error = validate(&machines, &o2, &BTreeMap::new())
             .unwrap_err()
             .to_string();
         assert!(

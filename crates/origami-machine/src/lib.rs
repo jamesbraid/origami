@@ -655,7 +655,9 @@ pub fn product_label(product: &str, topology: Option<&str>) -> String {
         "fuel" => "Fuel",
         "indigo2" => "Indigo2",
         "indy" => "Indy",
+        "magnum" => "MIPS Magnum",
         "o2" => "O2",
+        "o2plus" => "O2+",
         "octane" => "Octane",
         "octane2" => "Octane2",
         "onyx2" => "Onyx2",
@@ -1214,7 +1216,7 @@ mod tests {
         let labels = [
             ("fuel.1", "Fuel"),
             ("o2.1", "O2"),
-            ("o2plus.1", "O2"),
+            ("o2plus.1", "O2+"),
             ("octane.1", "Octane"),
             ("octane2.1", "Octane2"),
             ("onyx2-deskside.2-2", "Onyx2"),
@@ -1262,6 +1264,7 @@ mod tests {
             ("tezro-one-processor.1", "Tezro"),
             ("tezro-rack-ip53.4.r16000-700mhz-4mb", "Tezro"),
             ("tezro-rack-ip59.4", "Tezro"),
+            ("magnum.1", "MIPS Magnum"),
         ];
         let machines = test_machines();
         assert_eq!(machines.offerings.len(), labels.len());

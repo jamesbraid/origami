@@ -41,6 +41,7 @@ const NAMES: &[(&str, &str)] = &[
     ("fuel", "Fuel"),
     ("o2", "O2"),
     ("o2plus", "O2+"),
+    ("magnum", "MIPS Magnum"),
     ("tezro-ip53", "Tezro"),
     ("tezro-ip59", "Tezro IP59"),
     ("tezro-one-processor", "Tezro"),
@@ -312,8 +313,9 @@ fn setting_lines(machines: &Machines, name: &str, offering: &Offering) -> Vec<St
             }
             let preset = crate::profiles::starter(name)
                 .and_then(|profile| profile.settings.iter().find(|(n, _)| *n == setting.name));
+            // A preset's value is what a new machine gets, whatever the default.
             match (&setting.default, &setting.default_provenance) {
-                (None, _) if preset.is_some() => {
+                _ if preset.is_some() => {
                     line.push_str(&format!(", preset sets {}", preset.map_or("", |p| p.1)))
                 }
                 (Some(value), Some(how)) => line.push_str(&format!(", default {value} ({how})")),
@@ -576,6 +578,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   flash-select (boolean), default off (approximated)
   flash-strap (boolean), default off (approximated)
   prid (integer), default 0x927 (inferred)
+  idle-detect (boolean), default off (approximated)
 "
         );
         // An Origin 200 takes a processor module and is headless by default.

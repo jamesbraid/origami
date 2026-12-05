@@ -38,6 +38,7 @@ tezro-ip53.4.r16000-700mhz-4mb tezro-ip53.2.r16000-700mhz-4mb
 tezro-ip53.4.r16000-800mhz-8mb-rev22
 tezro-ip59.4 tezro-ip59.2 tezro-one-processor.1
 tezro-rack-ip53.4.r16000-700mhz-4mb tezro-rack-ip59.4
+magnum.1
 """.split()
 
 # What the CLI reads of an offering and of a topology.

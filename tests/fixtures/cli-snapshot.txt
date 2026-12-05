@@ -627,6 +627,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
     local-pod no-mem-pod default-env bypass-io6 no-global-master pod
     skip-prom-diags
   junk-uart (boolean)
+  idle-detect (boolean), default off (approximated)
 
 Processor modules (create --processor ID): r10000-180mhz-1mb (default),
   r10000-180mhz-2mb, r10000-225mhz-2mb, r12000-270mhz-4mb
@@ -646,6 +647,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
     local-pod no-mem-pod default-env bypass-io6 no-global-master pod
     skip-prom-diags
   junk-uart (boolean)
+  idle-detect (boolean), default off (approximated)
 
 Processor modules (create --processor ID): r10000-180mhz-1mb (default),
   r10000-180mhz-2mb, r10000-225mhz-2mb, r12000-270mhz-4mb
@@ -665,6 +667,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
     local-pod no-mem-pod default-env bypass-io6 no-global-master pod
     skip-prom-diags
   junk-uart (boolean)
+  idle-detect (boolean), default off (approximated)
 
 Processor modules (create --processor ID): r10000-180mhz-1mb (default),
   r10000-180mhz-2mb, r10000-225mhz-2mb, r12000-270mhz-4mb
@@ -684,6 +687,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
     local-pod no-mem-pod default-env bypass-io6 no-global-master pod
     skip-prom-diags
   junk-uart (boolean)
+  idle-detect (boolean), default off (approximated)
 
 Processor modules (create --processor ID): r10000-180mhz-1mb (default),
   r10000-180mhz-2mb, r10000-225mhz-2mb, r12000-270mhz-4mb
@@ -715,6 +719,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
     local-pod no-mem-pod default-env bypass-io6 no-global-master pod
     skip-prom-diags
   junk-uart (boolean)
+  idle-detect (boolean), default off (approximated)
 
 Processor modules (create --processor ID): r10000-180mhz-1mb (default),
   r10000-180mhz-2mb, r10000-225mhz-2mb, r12000-270mhz-4mb
@@ -722,17 +727,19 @@ Processor modules (create --processor ID): r10000-180mhz-1mb (default),
 origin2000-impact: Origin 2000 deskside, 2 CPUs, 256 MiB per node, SI in io3
 
 Graphics (create --graphics PRODUCT [--graphics-slot SLOT]; * = default):
-  si     Solid IMPACT (SI) (default)
-  si-t   SI with texture
-  ssi    SSI
-  mxi    MXI
-  esi    ESI
-  esi-t  ESI with texture
-  essi   ESSI
-  emxi   EMXI
+  si       Solid IMPACT (SI) (default)
+  si-t     SI with texture
+  ssi      SSI
+  mxi      MXI
+  esi      ESI
+  esi-t    ESI with texture
+  essi     ESSI
+  emxi     EMXI
+  rad4-km  RAD4-KM
+  rad4     RAD4
   none
 
-Slots: io2, io3, io4, io5, io6
+Slots: io2, io3, io4, io5, io6, io2-pci-0, io2-pci-1, io2-pci-2
 
 Not offered:
   InfiniteReality: an Origin 2000 with an InfiniteReality pipe is an Onyx2, so
@@ -743,21 +750,25 @@ Settings (create --set NAME[.SLOT]=VALUE):
   dip-switches (integer) names no-diag heavy-diag mfg-diag verbose global-pod
     local-pod no-mem-pod default-env bypass-io6 no-global-master pod
     skip-prom-diags
+  idle-detect (boolean), default off (approximated)
 
 origin2000-8: Origin 2000 rack, 8 CPUs, 256 MiB per node, no graphics
 
 Graphics (create --graphics PRODUCT [--graphics-slot SLOT]; * = default):
-  si     Solid IMPACT (SI)
-  si-t   SI with texture
-  ssi    SSI
-  mxi    MXI
-  esi    ESI
-  esi-t  ESI with texture
-  essi   ESSI
-  emxi   EMXI
+  si       Solid IMPACT (SI)
+  si-t     SI with texture
+  ssi      SSI
+  mxi      MXI
+  esi      ESI
+  esi-t    ESI with texture
+  essi     ESSI
+  emxi     EMXI
+  rad4-km  RAD4-KM
+  rad4     RAD4
   none (default)
 
-Slots: io2, io3, io4, io5, io6, io7, io8, io9, io10, io11, io12
+Slots: io2, io3, io4, io5, io6, io7, io8, io9, io10, io11, io12, io2-pci-0,
+  io2-pci-1, io2-pci-2
 
 Not offered:
   InfiniteReality: an Origin 2000 with an InfiniteReality pipe is an Onyx2, so
@@ -768,6 +779,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   dip-switches (integer) names no-diag heavy-diag mfg-diag verbose global-pod
     local-pod no-mem-pod default-env bypass-io6 no-global-master pod
     skip-prom-diags
+  idle-detect (boolean), default off (approximated)
 
 onyx2-infinite-reality: Onyx2 deskside, 4 CPUs, 256 MiB per node,
     InfiniteReality2 in io4
@@ -786,6 +798,10 @@ Not offered:
     pipe, which holds at most two raster managers
   InfiniteReality3: no manual or capture places an InfiniteReality3 in an Onyx2
     deskside
+  InfiniteReality4: not modelled on this topology: the InfiniteReality4 addendum
+    (007-4525-001, printed pages 1-4) covers the Onyx2 deskside and rack, Onyx
+    3000 and Onyx 300, but the one captured InfiniteReality4 is an Onyx 350's
+    and no capture places one here
   No graphics: SGI sold no Onyx2 without an InfiniteReality pipe, and an Onyx2
     with no pipe is an Origin 2000, so use origin2000-deskside or
     origin2000-rack
@@ -795,6 +811,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   dip-switches (integer) names no-diag heavy-diag mfg-diag verbose global-pod
     local-pod no-mem-pod default-env bypass-io6 no-global-master pod
     skip-prom-diags
+  idle-detect (boolean), default off (approximated)
 
 onyx2-rack-infinite-reality: Onyx2 rack, 1 CPU, 256 MiB per node,
     InfiniteReality3 in io3
@@ -813,6 +830,10 @@ Slots: io3
 Not offered:
   InfiniteReality2: no manual or capture places a GE14 InfiniteReality2 in an
     Onyx2 rack
+  InfiniteReality4: not modelled on this topology: the InfiniteReality4 addendum
+    (007-4525-001, printed pages 1-4) covers the Onyx2 deskside and rack, Onyx
+    3000 and Onyx 300, but the one captured InfiniteReality4 is an Onyx 350's
+    and no capture places one here
   No graphics: SGI sold no Onyx2 without an InfiniteReality pipe, and an Onyx2
     with no pipe is an Origin 2000, so use origin2000-deskside or
     origin2000-rack
@@ -822,6 +843,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   dip-switches (integer) names no-diag heavy-diag mfg-diag verbose global-pod
     local-pod no-mem-pod default-env bypass-io6 no-global-master pod
     skip-prom-diags
+  idle-detect (boolean), default off (approximated)
 
 origin300-2: Origin 300, 2 CPUs, 512 MiB per node, no graphics
 
@@ -838,6 +860,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   brick-serial (text)
   debug-switches (integer), default 0 (approximated)
   origin300-l1cmd-compat (boolean), default off (approximated)
+  idle-detect (boolean), default off (approximated)
 
 origin3200: Origin 3200, 8 CPUs, 4096 MiB per node, no graphics
 
@@ -848,7 +871,10 @@ Settings (create --set NAME[.SLOT]=VALUE):
   l1-revision (text)
   prid (integer), default 0xe35 (inferred)
   fpu-id (integer), default 0x935 (inferred)
+  poll-sleep (boolean), default off (approximated)
   l2-controller (boolean), default off (approximated)
+  l1-controller (behavioural|firmware), default behavioural (approximated)
+  idle-detect (boolean), default off (approximated)
 
 Processor modules (create --processor ID): r12000-400mhz-8mb (default),
   r14000-500mhz-8mb, r14000-600mhz-8mb, r16000-800mhz-8mb
@@ -862,7 +888,9 @@ Settings (create --set NAME[.SLOT]=VALUE):
   l1-revision (text)
   prid (integer), default 0xe35 (inferred)
   fpu-id (integer), default 0x935 (inferred)
+  poll-sleep (boolean), default off (approximated)
   l2-controller (boolean), default on (approximated)
+  idle-detect (boolean), default off (approximated)
 
 Processor modules (create --processor ID): r12000-400mhz-8mb (default),
   r14000-500mhz-8mb, r14000-600mhz-8mb, r16000-800mhz-8mb
@@ -875,14 +903,28 @@ Settings (create --set NAME[.SLOT]=VALUE):
   l1-type-code (integer)
   l1-revision (text)
   prid (integer)
+  poll-sleep (boolean), default off (approximated)
+  idle-detect (boolean), default off (approximated)
 
 onyx350: Onyx 350, 4 CPUs, 8192 MiB per node, VPro V12 in widget-12
 
 Graphics (create --graphics PRODUCT [--graphics-slot SLOT]; * = default):
+  ir4   InfiniteReality4
+        settings: rm-count=1*|2|4, display=dg5-2*|dg5-8|dg5-2-gvo
+  ir3   InfiniteReality3
+        settings: rm-count=1*|2|4, display=dg5-2*|dg5-8|dg5-2-gvo
   v12   VPro V12 (default)
   none
 
-Slots: widget-12
+Slots: widget-10, widget-12
+
+Not offered:
+  InfiniteReality2: an Onyx 350 with InfiniteReality is an InfiniteReality3 or
+    InfiniteReality4 pipe; no manual or capture places an InfiniteReality2 in
+    one
+  InfiniteReality2E: an Onyx 350 with InfiniteReality is an InfiniteReality3 or
+    InfiniteReality4 pipe; no manual or capture places an InfiniteReality2E in
+    one
 
 Settings (create --set NAME[.SLOT]=VALUE):
   board-id-word (integer), default 8193 (approximated)
@@ -892,6 +934,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   prid (integer)
   chassis-eeprom (file) slots 0
   board-eeprom (file) slots 0
+  idle-detect (boolean), default off (approximated)
 
 onyx3000-vpro: Onyx 3000, 8 CPUs, 4096 MiB per node, VPro V12 in vbrick-v12
 
@@ -910,7 +953,10 @@ Settings (create --set NAME[.SLOT]=VALUE):
   l1-revision (text)
   prid (integer), default 0xe35 (inferred)
   fpu-id (integer), default 0x935 (inferred)
+  poll-sleep (boolean), default off (approximated)
   l2-controller (boolean), default off (approximated)
+  l1-controller (behavioural|firmware), default behavioural (approximated)
+  idle-detect (boolean), default off (approximated)
 
 Processor modules (create --processor ID): r12000-400mhz-8mb (default),
   r14000-500mhz-8mb, r14000-600mhz-8mb, r16000-800mhz-8mb
@@ -920,7 +966,7 @@ onyx3400-infinite-reality: Onyx 3400, 16 CPUs, 4096 MiB per node,
 
 Graphics (create --graphics PRODUCT [--graphics-slot SLOT]; * = default):
   ir3   InfiniteReality3 (default)
-        settings: rm-count=1*|2|4, display=dg5-2*|dg5-8|dg5-2-gvo
+        settings: rm-count=1|2*|4, display=dg5-2*|dg5-8|dg5-2-gvo
 
 Pipes: 1 to 4 (create --graphics-pipes N); a pipe on a node board the preset
   lacks adds that node
@@ -933,6 +979,11 @@ Not offered:
     other revision is modelled for the G-brick
   InfiniteReality2E: the G-brick pipe layer is an InfiniteReality3 pipe, and no
     other revision is modelled for the G-brick
+  InfiniteReality4: not yet modelled on this topology: the Onyx 3000 manual
+    (007-4264-002 pp. 39-43) and the InfiniteReality4 addendum (007-4525-001,
+    printed pages 1-4) list InfiniteReality4 for the G-brick, but no capture
+    places one in this configuration and the G-brick pipe layer models
+    InfiniteReality3 only
   InfiniteReality3 with rm-count=4: a G-brick's pipe 1 takes one or two raster
     managers; only pipe 0 takes four
   No graphics: an Onyx 3400 with InfiniteReality is sold with G-bricks; a system
@@ -945,7 +996,10 @@ Settings (create --set NAME[.SLOT]=VALUE):
   l1-revision (text)
   prid (integer), default 0xe35 (inferred)
   fpu-id (integer), default 0x935 (inferred)
+  poll-sleep (boolean), default off (approximated)
   l2-controller (boolean), default on (approximated)
+  rm-count (1|2|4), default 2 (inferred)
+  idle-detect (boolean), default off (approximated)
 
 octane-impact: Octane, 1 CPU, 128 MiB per node, SI in widget-11
 
@@ -971,6 +1025,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   flash-select (boolean), default off (approximated)
   flash-strap (boolean), default off (approximated)
   prid (integer), default 0x927 (inferred)
+  idle-detect (boolean), default off (approximated)
 
 octane2-impact: Octane2, 1 CPU, 256 MiB per node, SI in widget-11
 
@@ -993,6 +1048,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   flash-strap (boolean), default on (approximated)
   prid (integer), default 0xe35 (inferred)
   fpu-id (integer), default 0x900 (inferred)
+  idle-detect (boolean), default off (approximated)
 
 octane2-vpro: Octane2, 1 CPU, 256 MiB per node, VPro V12 in widget-11
 
@@ -1015,6 +1071,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   flash-strap (boolean), default on (approximated)
   prid (integer), default 0xe35 (inferred)
   fpu-id (integer), default 0x900 (inferred)
+  idle-detect (boolean), default off (approximated)
 
 fuel-1: Fuel, 1 CPU, 512 MiB per node, VPro V12 in widget-13
 
@@ -1036,6 +1093,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   chassis-eeprom (file) slots 0
   board-eeprom (file) slots 0
   fuel-mac-eeprom (file)
+  idle-detect (boolean), default off (approximated)
 
 o2: O2, 1 CPU, 1024 MiB per node, no graphics
 
@@ -1045,6 +1103,11 @@ Settings (create --set NAME[.SLOT]=VALUE):
   rom-at29c040a-lower-lock (unlocked|locked), preset sets unlocked
   rom-at29c040a-upper-lock (unlocked|locked), preset sets unlocked
   identity-eprom-file (file)
+  big-endian (boolean)
+  idle-detect (boolean), default off (approximated)
+
+Processor modules (create --processor ID): r10000-195mhz-1mb (default),
+  r5000-200mhz-1mb, r12000-270mhz-1mb, r12000-300mhz-1mb, r12000-400mhz-2mb
 
 tezro: Tezro, 4 CPUs, 4096 MiB per node, VPro V12 in widget-12
 
@@ -1062,6 +1125,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   prid (integer), default 0xf41 (inferred)
   chassis-eeprom (file) slots 0
   board-eeprom (file) slots 0
+  idle-detect (boolean), default off (approximated)
 
 Processor modules (create --processor ID): r16000-700mhz-4mb (default),
   r16000-800mhz-4mb-rev22, r16000-800mhz-8mb-rev22
@@ -1084,6 +1148,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
     local-pod no-mem-pod default-env bypass-io6 no-global-master pod
     skip-prom-diags
   junk-uart (boolean)
+  idle-detect (boolean), default off (approximated)
 
 Processor modules (create --processor ID): r10000-180mhz-1mb (default),
   r10000-180mhz-2mb, r10000-225mhz-2mb, r12000-270mhz-4mb
@@ -1109,7 +1174,7 @@ emu-id: 1
 === origami show-command <ROOT>/origin200_1
 exit 0
 --- stdout
-<ROOT>/prefix/libexec/origami/qemu-system-mips64 -L <ROOT>/prefix/libexec/origami/../../share/origami/qemu -nodefaults -accel tcg -M origin200,topology=origin200,nodes=1,population=1,mac=08:00:69:e1:00:10,emu-id=1,debug-leds=off,node0-flash=node0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock,module0-nvram=module0-nvram -cpu R10000 -smp 1 -m 256 -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=<ROOT>/origin200_1/state/node0-flash.raw -blockdev driver=raw,node-name=nvram0,file.driver=file,file.filename=<ROOT>/origin200_1/state/nvram0.raw -blockdev driver=raw,node-name=nvram0-clock,file.driver=file,file.filename=<ROOT>/origin200_1/state/nvram0-clock.raw -blockdev driver=raw,node-name=module0-nvram,file.driver=file,file.filename=<ROOT>/origin200_1/state/module0-nvram.raw -display none -serial stdio -netdev user,id=net0,net=10.98.0.0/24,host=10.98.0.2,dhcpstart=10.98.0.65 -net nic,model=sgi-ioc3-eth,netdev=net0
+<ROOT>/prefix/libexec/origami/qemu-system-mips64 -L <ROOT>/prefix/libexec/origami/../../share/origami/qemu -nodefaults -accel tcg -M origin200,topology=origin200,nodes=1,population=1,mac=08:00:69:e1:00:10,emu-id=1,debug-leds=off,node0-flash=node0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock,module0-nvram=module0-nvram,idle-detect=on -cpu R10000 -smp 1 -m 256 -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=<ROOT>/origin200_1/state/node0-flash.raw -blockdev driver=raw,node-name=nvram0,file.driver=file,file.filename=<ROOT>/origin200_1/state/nvram0.raw -blockdev driver=raw,node-name=nvram0-clock,file.driver=file,file.filename=<ROOT>/origin200_1/state/nvram0-clock.raw -blockdev driver=raw,node-name=module0-nvram,file.driver=file,file.filename=<ROOT>/origin200_1/state/module0-nvram.raw -display none -serial stdio -netdev user,id=net0,net=10.98.0.0/24,host=10.98.0.2,dhcpstart=10.98.0.65 -net nic,model=sgi-ioc3-eth,netdev=net0
 --- stderr
 === origami validate <ROOT>/origin200_1
 exit 0
@@ -1137,7 +1202,7 @@ emu-id: 2
 === origami show-command <ROOT>/origin2000_8
 exit 0
 --- stdout
-<ROOT>/prefix/libexec/origami/qemu-system-mips64 -L <ROOT>/prefix/libexec/origami/../../share/origami/qemu -nodefaults -accel tcg,thread=multi -M origin2000,topology=origin2000-rack,nodes=4,population=2:2:2:2,mac=08:00:69:e1:00:20,emu-id=2,node0-flash=node0-flash,node1-flash=node1-flash,node2-flash=node2-flash,node3-flash=node3-flash,io0-flash=io0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock,module0-nvram=module0-nvram -cpu R10000 -smp 8 -m 1024 -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=<ROOT>/origin2000_8/state/node0-flash.raw -blockdev driver=raw,node-name=node1-flash,file.driver=file,file.filename=<ROOT>/origin2000_8/state/node1-flash.raw -blockdev driver=raw,node-name=node2-flash,file.driver=file,file.filename=<ROOT>/origin2000_8/state/node2-flash.raw -blockdev driver=raw,node-name=node3-flash,file.driver=file,file.filename=<ROOT>/origin2000_8/state/node3-flash.raw -blockdev driver=raw,node-name=io0-flash,file.driver=file,file.filename=<ROOT>/origin2000_8/state/io0-flash.raw -blockdev driver=raw,node-name=nvram0,file.driver=file,file.filename=<ROOT>/origin2000_8/state/nvram0.raw -blockdev driver=raw,node-name=nvram0-clock,file.driver=file,file.filename=<ROOT>/origin2000_8/state/nvram0-clock.raw -blockdev driver=raw,node-name=module0-nvram,file.driver=file,file.filename=<ROOT>/origin2000_8/state/module0-nvram.raw -display none -serial stdio -netdev user,id=net0,net=10.98.0.0/24,host=10.98.0.2,dhcpstart=10.98.0.65 -net nic,model=sgi-ioc3-eth,netdev=net0
+<ROOT>/prefix/libexec/origami/qemu-system-mips64 -L <ROOT>/prefix/libexec/origami/../../share/origami/qemu -nodefaults -accel tcg,thread=multi -M origin2000,topology=origin2000-rack,nodes=4,population=2:2:2:2,mac=08:00:69:e1:00:20,emu-id=2,node0-flash=node0-flash,node1-flash=node1-flash,node2-flash=node2-flash,node3-flash=node3-flash,io0-flash=io0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock,module0-nvram=module0-nvram,idle-detect=on -cpu R10000 -smp 8 -m 1024 -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=<ROOT>/origin2000_8/state/node0-flash.raw -blockdev driver=raw,node-name=node1-flash,file.driver=file,file.filename=<ROOT>/origin2000_8/state/node1-flash.raw -blockdev driver=raw,node-name=node2-flash,file.driver=file,file.filename=<ROOT>/origin2000_8/state/node2-flash.raw -blockdev driver=raw,node-name=node3-flash,file.driver=file,file.filename=<ROOT>/origin2000_8/state/node3-flash.raw -blockdev driver=raw,node-name=io0-flash,file.driver=file,file.filename=<ROOT>/origin2000_8/state/io0-flash.raw -blockdev driver=raw,node-name=nvram0,file.driver=file,file.filename=<ROOT>/origin2000_8/state/nvram0.raw -blockdev driver=raw,node-name=nvram0-clock,file.driver=file,file.filename=<ROOT>/origin2000_8/state/nvram0-clock.raw -blockdev driver=raw,node-name=module0-nvram,file.driver=file,file.filename=<ROOT>/origin2000_8/state/module0-nvram.raw -display none -serial stdio -netdev user,id=net0,net=10.98.0.0/24,host=10.98.0.2,dhcpstart=10.98.0.65 -net nic,model=sgi-ioc3-eth,netdev=net0
 --- stderr
 === origami validate <ROOT>/origin2000_8
 exit 0
@@ -1165,7 +1230,7 @@ emu-id: 3
 === origami show-command <ROOT>/origin300_2
 exit 0
 --- stdout
-<ROOT>/prefix/libexec/origami/qemu-system-mips64 -L <ROOT>/prefix/libexec/origami/../../share/origami/qemu -nodefaults -accel tcg,thread=multi -M origin300,topology=origin300,nodes=1,population=2,mac=08:00:69:e1:00:30,emu-id=3,node0-flash=node0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock -cpu R14000 -smp 2 -m 512 -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=<ROOT>/origin300_2/state/node0-flash.raw -blockdev driver=raw,node-name=nvram0,file.driver=file,file.filename=<ROOT>/origin300_2/state/nvram0.raw -blockdev driver=raw,node-name=nvram0-clock,file.driver=file,file.filename=<ROOT>/origin300_2/state/nvram0-clock.raw -display none -serial stdio -netdev user,id=net0,net=10.98.0.0/24,host=10.98.0.2,dhcpstart=10.98.0.65 -net nic,model=sgi-ioc3-eth,netdev=net0
+<ROOT>/prefix/libexec/origami/qemu-system-mips64 -L <ROOT>/prefix/libexec/origami/../../share/origami/qemu -nodefaults -accel tcg,thread=multi -M origin300,topology=origin300,nodes=1,population=2,mac=08:00:69:e1:00:30,emu-id=3,node0-flash=node0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock,idle-detect=on -cpu R14000 -smp 2 -m 512 -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=<ROOT>/origin300_2/state/node0-flash.raw -blockdev driver=raw,node-name=nvram0,file.driver=file,file.filename=<ROOT>/origin300_2/state/nvram0.raw -blockdev driver=raw,node-name=nvram0-clock,file.driver=file,file.filename=<ROOT>/origin300_2/state/nvram0-clock.raw -display none -serial stdio -netdev user,id=net0,net=10.98.0.0/24,host=10.98.0.2,dhcpstart=10.98.0.65 -net nic,model=sgi-ioc3-eth,netdev=net0
 --- stderr
 === origami validate <ROOT>/origin300_2
 exit 0
@@ -1194,7 +1259,7 @@ emu-id: 4
 === origami show-command <ROOT>/octane_impact
 exit 0
 --- stdout
-<ROOT>/prefix/libexec/origami/qemu-system-mips64 -L <ROOT>/prefix/libexec/origami/../../share/origami/qemu -nodefaults -accel tcg -M octane,topology=octane,nodes=1,mac=08:00:69:e1:00:40,emu-id=4,node0-flash=node0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock -cpu R10000 -smp 1 -m 128 -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=<ROOT>/octane_impact/state/node0-flash.raw -blockdev driver=raw,node-name=nvram0,file.driver=file,file.filename=<ROOT>/octane_impact/state/nvram0.raw -blockdev driver=raw,node-name=nvram0-clock,file.driver=file,file.filename=<ROOT>/octane_impact/state/nvram0-clock.raw -display sdl,window-close=off -device sgi-mgras,slot=widget-11,product=si,id=widget-11 -serial stdio -netdev user,id=net0,net=10.98.0.0/24,host=10.98.0.2,dhcpstart=10.98.0.65 -net nic,model=sgi-ioc3-eth,netdev=net0
+<ROOT>/prefix/libexec/origami/qemu-system-mips64 -L <ROOT>/prefix/libexec/origami/../../share/origami/qemu -nodefaults -accel tcg -M octane,topology=octane,nodes=1,mac=08:00:69:e1:00:40,emu-id=4,node0-flash=node0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock,idle-detect=on -cpu R10000 -smp 1 -m 128 -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=<ROOT>/octane_impact/state/node0-flash.raw -blockdev driver=raw,node-name=nvram0,file.driver=file,file.filename=<ROOT>/octane_impact/state/nvram0.raw -blockdev driver=raw,node-name=nvram0-clock,file.driver=file,file.filename=<ROOT>/octane_impact/state/nvram0-clock.raw -display sdl,window-close=off -device sgi-mgras,slot=widget-11,product=si,id=widget-11 -serial stdio -netdev user,id=net0,net=10.98.0.0/24,host=10.98.0.2,dhcpstart=10.98.0.65 -net nic,model=sgi-ioc3-eth,netdev=net0
 --- stderr
 === origami validate <ROOT>/octane_impact
 exit 0
@@ -1258,7 +1323,7 @@ emu-id: 6
 === origami show-command <ROOT>/onyx2_infinite_reality
 exit 0
 --- stdout
-<ROOT>/prefix/libexec/origami/qemu-system-mips64 -L <ROOT>/prefix/libexec/origami/../../share/origami/qemu -nodefaults -accel tcg,thread=multi -M onyx2,topology=onyx2-deskside,nodes=2,population=2:2,mac=08:00:69:e1:00:60,emu-id=6,node0-flash=node0-flash,node1-flash=node1-flash,io0-flash=io0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock,module0-nvram=module0-nvram,io4-kona-flash=io4-kona-flash -cpu R10000 -smp 4 -m 512 -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/node0-flash.raw -blockdev driver=raw,node-name=node1-flash,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/node1-flash.raw -blockdev driver=raw,node-name=io0-flash,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/io0-flash.raw -blockdev driver=raw,node-name=nvram0,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/nvram0.raw -blockdev driver=raw,node-name=nvram0-clock,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/nvram0-clock.raw -blockdev driver=raw,node-name=module0-nvram,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/module0-nvram.raw -blockdev driver=raw,node-name=io4-kona-flash,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/io4-kona-flash.raw -display sdl,window-close=off -device sgi-kona,slot=io4,product=ir2,geometry=ge14-4,rm-type=rm7,rm-count=2,texture-mb=64,display=dg5-8,id=io4 -serial stdio -netdev user,id=net0,net=10.98.0.0/24,host=10.98.0.2,dhcpstart=10.98.0.65 -net nic,model=sgi-ioc3-eth,netdev=net0
+<ROOT>/prefix/libexec/origami/qemu-system-mips64 -L <ROOT>/prefix/libexec/origami/../../share/origami/qemu -nodefaults -accel tcg,thread=multi -M onyx2,topology=onyx2-deskside,nodes=2,population=2:2,mac=08:00:69:e1:00:60,emu-id=6,node0-flash=node0-flash,node1-flash=node1-flash,io0-flash=io0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock,module0-nvram=module0-nvram,io4-kona-flash=io4-kona-flash,idle-detect=on -cpu R10000 -smp 4 -m 512 -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/node0-flash.raw -blockdev driver=raw,node-name=node1-flash,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/node1-flash.raw -blockdev driver=raw,node-name=io0-flash,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/io0-flash.raw -blockdev driver=raw,node-name=nvram0,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/nvram0.raw -blockdev driver=raw,node-name=nvram0-clock,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/nvram0-clock.raw -blockdev driver=raw,node-name=module0-nvram,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/module0-nvram.raw -blockdev driver=raw,node-name=io4-kona-flash,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/io4-kona-flash.raw -display sdl,window-close=off -device sgi-kona,slot=io4,product=ir2,geometry=ge14-4,rm-type=rm7,rm-count=2,texture-mb=64,display=dg5-8,id=io4 -serial stdio -netdev user,id=net0,net=10.98.0.0/24,host=10.98.0.2,dhcpstart=10.98.0.65 -net nic,model=sgi-ioc3-eth,netdev=net0
 --- stderr
 === origami validate <ROOT>/onyx2_infinite_reality
 exit 0
@@ -1424,7 +1489,7 @@ emu-id: 1
 === origami show-command <ROOT>/origin200_1
 exit 0
 --- stdout
-<ROOT>/prefix/libexec/origami/qemu-system-mips64 -L <ROOT>/prefix/libexec/origami/../../share/origami/qemu -nodefaults -accel tcg -M origin200,topology=origin200,nodes=1,population=1,mac=08:00:69:e1:00:10,emu-id=1,debug-leds=off,node0-flash=node0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock,module0-nvram=module0-nvram -cpu R10000 -smp 1 -m 256 -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=<ROOT>/origin200_1/state/node0-flash.raw -blockdev driver=raw,node-name=nvram0,file.driver=file,file.filename=<ROOT>/origin200_1/state/nvram0.raw -blockdev driver=raw,node-name=nvram0-clock,file.driver=file,file.filename=<ROOT>/origin200_1/state/nvram0-clock.raw -blockdev driver=raw,node-name=module0-nvram,file.driver=file,file.filename=<ROOT>/origin200_1/state/module0-nvram.raw -display none -serial stdio -netdev 'stream,id=net0,server=off,addr.type=inet,addr.host=127.0.0.1,addr.port=<hosted-port>,reconnect-ms=1000' -net nic,model=sgi-ioc3-eth,netdev=net0
+<ROOT>/prefix/libexec/origami/qemu-system-mips64 -L <ROOT>/prefix/libexec/origami/../../share/origami/qemu -nodefaults -accel tcg -M origin200,topology=origin200,nodes=1,population=1,mac=08:00:69:e1:00:10,emu-id=1,debug-leds=off,node0-flash=node0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock,module0-nvram=module0-nvram,idle-detect=on -cpu R10000 -smp 1 -m 256 -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=<ROOT>/origin200_1/state/node0-flash.raw -blockdev driver=raw,node-name=nvram0,file.driver=file,file.filename=<ROOT>/origin200_1/state/nvram0.raw -blockdev driver=raw,node-name=nvram0-clock,file.driver=file,file.filename=<ROOT>/origin200_1/state/nvram0-clock.raw -blockdev driver=raw,node-name=module0-nvram,file.driver=file,file.filename=<ROOT>/origin200_1/state/module0-nvram.raw -display none -serial stdio -netdev 'stream,id=net0,server=off,addr.type=inet,addr.host=127.0.0.1,addr.port=<hosted-port>,reconnect-ms=1000' -net nic,model=sgi-ioc3-eth,netdev=net0
 --- stderr
 === origami console <ROOT>/origin200_1
 exit 1
