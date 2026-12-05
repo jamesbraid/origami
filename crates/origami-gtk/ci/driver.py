@@ -722,8 +722,8 @@ def first_light(quick=False, gpu=False):
             check("capture mode set", a.machine("octane2")["pointer"] == "capture")
             pointer_to(*pos)
             click()
-            time.sleep(0.5)
-            check("a click captures", a.machine("octane2")["captured"])
+            # The press reaches the app through the X server; on a loaded host it can arrive after 0.5 s.
+            check("a click captures", a.wait("capture", lambda: a.machine("octane2")["captured"], 10, 0.1) is not None)
             n0 = a.machine("octane2")["inputs"]
             check("the window system's pointer lock is held", a.machine("octane2")["pointer_locked"])
             t0 = a.machine("octane2")["motion_total"]
