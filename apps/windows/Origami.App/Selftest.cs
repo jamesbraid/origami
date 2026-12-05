@@ -1249,10 +1249,13 @@ public static class Selftest
             var rt = diag.ReportText;
             Check("diagnostics: the report shows the engine, state, heads and screen counts", rt.Contains("fake") && rt.Contains("Running") && rt.Contains("64 x 48") && rt.Contains("Frame updates"), rt.Replace("\r", "").Replace("\n", " | "));
             Check("diagnostics: the machine's group follows the others", diag.TitlesForTest.Count == 3 && diag.TitlesForTest[2] == core.Diagnostics(key).Name, string.Join(" | ", diag.TitlesForTest));
+            // The versions and this computer fill in after the machine's group; copy the finished report.
+            Check("diagnostics: the report fills in this computer", await Until(() => diag.ReportText.Contains("Architecture:"), 15_000), diag.ReportText.Replace("\r", "").Replace("\n", " | "));
+            var copied = diag.ReportText;
             diag.Copy();
             string clip = "";
             try { clip = await Windows.ApplicationModel.DataTransfer.Clipboard.GetContent().GetTextAsync(); } catch (Exception e) { clip = "clipboard: " + e.Message; }
-            Check("diagnostics: Copy report puts the report on the clipboard", clip == diag.ReportText, clip.Length > 80 ? clip[..80] : clip);
+            Check("diagnostics: Copy report puts the report on the clipboard", clip == copied, clip.Length > 80 ? clip[..80] : clip);
             diag.Close();
         }
 
