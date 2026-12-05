@@ -126,7 +126,7 @@ struct OrigamiCommands: Commands {
         let enabled = app.isEnabled(c)
         switch c {
         case .console:
-            Button(app.current?.tab?.toggle ?? c.title) { app.invoke(c) }
+            Button(app.current?.stage?.toggle ?? c.title) { app.invoke(c) }
                 .keyboardShortcut("c", modifiers: [.command, .option]).disabled(!enabled)
         case .consolePanel:
             Button(origamiConsolePanelTitle(shown: app.current?.panelShown ?? false, platform: thisPlatform)) { app.invoke(c) }

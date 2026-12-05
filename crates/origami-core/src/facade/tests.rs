@@ -2741,7 +2741,7 @@ fn a_bridged_machines_device_and_share_address_change_in_one_call() {
 }
 
 /// A started machine with a RAD4 head, whose PROM prints on the console, so
-/// its tab starts there. A picture must last 300 ms to count.
+/// its stage starts there. A picture must last 300 ms to count.
 fn console_first() -> (Fixture, Machine, Arc<FakeSession>) {
     console_first_settling(Duration::from_millis(300))
 }
@@ -2758,7 +2758,7 @@ fn console_first_settling(settle: Duration) -> (Fixture, Machine, Arc<FakeSessio
     .unwrap();
     let engine = Arc::new(FakeEngine::new());
     let mut config = Config::new(f.root.path());
-    config.tab_timing = TabTiming {
+    config.stage_timing = StageTiming {
         settle,
         key_quiet: Duration::from_secs(5),
         fresh: Duration::ZERO,
@@ -2776,90 +2776,96 @@ fn settle() {
 }
 
 #[test]
-fn a_tab_starts_on_the_console_and_shows_the_screen_after_a_lasting_picture() {
+fn a_stage_starts_on_the_console_and_shows_the_screen_after_a_lasting_picture() {
     let (_f, machine, session) = console_first();
     session.set_lit(false);
-    let tab = machine.tab(Platform::Macos);
-    assert_eq!((tab.surface, tab.has_screen), (Surface::Console, true));
-    assert_eq!(tab.toggle, "Show Screen", "Title Case on a Mac");
+    let stage = machine.stage(Platform::Macos);
+    assert_eq!((stage.surface, stage.has_screen), (Surface::Console, true));
+    assert_eq!(stage.toggle, "Show Screen", "Title Case on a Mac");
     session.set_lit(true);
-    assert_eq!(machine.tab(Platform::Macos).surface, Surface::Console);
+    assert_eq!(machine.stage(Platform::Macos).surface, Surface::Console);
     settle();
-    let tab = machine.tab(Platform::Macos);
-    assert_eq!(tab.surface, Surface::Screen);
-    assert_eq!(tab.toggle, "Show Console");
-    assert!(!tab.screen_ready);
+    let stage = machine.stage(Platform::Macos);
+    assert_eq!(stage.surface, Surface::Screen);
+    assert_eq!(stage.toggle, "Show Console");
+    assert!(!stage.screen_ready);
 }
 
 #[test]
-fn a_reset_inside_the_guest_returns_the_tab_to_the_console() {
+fn a_reset_inside_the_guest_returns_the_stage_to_the_console() {
     let (_f, machine, session) = console_first();
     session.set_lit(true);
-    machine.tab(Platform::Linux);
+    machine.stage(Platform::Linux);
     settle();
-    assert_eq!(machine.tab(Platform::Linux).surface, Surface::Screen);
+    assert_eq!(machine.stage(Platform::Linux).surface, Surface::Screen);
     session.reset_guest();
-    assert_eq!(machine.tab(Platform::Linux).surface, Surface::Console);
+    assert_eq!(machine.stage(Platform::Linux).surface, Surface::Console);
 }
 
 #[test]
-fn a_choice_made_before_the_tab_has_seen_the_start_is_kept() {
+fn a_choice_made_before_the_stage_has_seen_the_start_is_kept() {
     let (_f, machine, _session) = console_first();
     machine.show_surface(Surface::Screen);
-    assert_eq!(machine.tab(Platform::Linux).surface, Surface::Screen);
+    assert_eq!(machine.stage(Platform::Linux).surface, Surface::Screen);
 }
 
 #[test]
 fn a_reset_the_core_asks_for_starts_over_on_the_console_whatever_the_engine_reports() {
     let (_f, machine, session) = console_first();
     session.set_lit(true);
-    machine.tab(Platform::Linux);
+    machine.stage(Platform::Linux);
     settle();
-    assert_eq!(machine.tab(Platform::Linux).surface, Surface::Screen);
+    assert_eq!(machine.stage(Platform::Linux).surface, Surface::Screen);
     machine.control(Control::Reset).unwrap();
-    assert_eq!(machine.tab(Platform::Linux).surface, Surface::Console);
+    assert_eq!(machine.stage(Platform::Linux).surface, Surface::Console);
 }
 
 #[test]
-fn a_console_with_focus_or_a_recent_key_keeps_the_tab_and_offers_the_screen() {
+fn a_console_with_focus_or_a_recent_key_keeps_the_stage_and_offers_the_screen() {
     let (_f, machine, session) = console_first();
     machine.set_console_use(ConsoleUse {
         focused: true,
         ..Default::default()
     });
     session.set_lit(true);
-    machine.tab(Platform::Linux);
+    machine.stage(Platform::Linux);
     settle();
-    let tab = machine.tab(Platform::Linux);
-    assert_eq!((tab.surface, tab.screen_ready), (Surface::Console, true));
+    let stage = machine.stage(Platform::Linux);
+    assert_eq!(
+        (stage.surface, stage.screen_ready),
+        (Surface::Console, true)
+    );
     machine.screen_ready_shown();
     machine.set_console_use(ConsoleUse::default());
     settle();
-    let tab = machine.tab(Platform::Linux);
-    assert_eq!((tab.surface, tab.screen_ready), (Surface::Console, false));
+    let stage = machine.stage(Platform::Linux);
+    assert_eq!(
+        (stage.surface, stage.screen_ready),
+        (Surface::Console, false)
+    );
 
     // A key alone, with no focus, does the same on the next start.
     session.reset_guest();
-    machine.tab(Platform::Linux);
+    machine.stage(Platform::Linux);
     machine.console_keyed();
     settle();
-    assert!(machine.tab(Platform::Linux).screen_ready);
+    assert!(machine.stage(Platform::Linux).screen_ready);
     machine.show_surface(Surface::Screen);
-    assert_eq!(machine.tab(Platform::Linux).surface, Surface::Screen);
+    assert_eq!(machine.stage(Platform::Linux).surface, Surface::Screen);
 }
 
 #[test]
 fn the_first_look_after_a_reset_already_sees_the_picture() {
     let (_f, machine, session) = console_first_settling(Duration::ZERO);
     session.set_lit(true);
-    machine.tab(Platform::Linux);
+    machine.stage(Platform::Linux);
     machine.set_console_use(ConsoleUse {
         focused: true,
         ..Default::default()
     });
     session.reset_guest();
     // With no settle time, one look decides; a stale look would need a second.
-    assert!(machine.tab(Platform::Linux).screen_ready);
+    assert!(machine.stage(Platform::Linux).screen_ready);
 }
 
 #[test]
@@ -2867,9 +2873,9 @@ fn a_machine_without_a_screen_stays_on_the_console_and_says_why_it_cannot_toggle
     let f = fixture();
     let key = f.create("blind", "fakeblind.1");
     let machine = f.core.start_machine(&key).unwrap();
-    let tab = machine.tab(Platform::Windows);
-    assert_eq!((tab.surface, tab.has_screen), (Surface::Console, false));
-    assert_eq!(tab.tooltip, "This machine has no screen.");
+    let stage = machine.stage(Platform::Windows);
+    assert_eq!((stage.surface, stage.has_screen), (Surface::Console, false));
+    assert_eq!(stage.tooltip, "This machine has no screen.");
 }
 
 /// Written by a child so that this process never holds the script open for

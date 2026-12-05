@@ -27,7 +27,7 @@ pub struct Config {
     /// How long a clean stop waits for the machine to end before its
     /// operation fails. The machine is not killed; Force Quit ends it.
     pub stop_patience: Duration,
-    pub tab_timing: super::surface::TabTiming,
+    pub stage_timing: super::surface::StageTiming,
     /// The install media server's program. Without it the install calls
     /// that run it fail.
     pub instigator: Option<PathBuf>,
@@ -68,12 +68,12 @@ impl Config {
             stop_patience: Duration::from_secs(30),
             // A self-test build waits less for a picture, so its checks stay short.
             #[cfg(feature = "selftest")]
-            tab_timing: super::surface::TabTiming {
+            stage_timing: super::surface::StageTiming {
                 settle: Duration::from_millis(400),
                 ..Default::default()
             },
             #[cfg(not(feature = "selftest"))]
-            tab_timing: super::surface::TabTiming::default(),
+            stage_timing: super::surface::StageTiming::default(),
             instigator: None,
             #[cfg(feature = "selftest")]
             trash: selftest_trash,
@@ -912,7 +912,7 @@ impl Core {
                 next_operation: self.inner.next_operation.clone(),
                 ring_bytes: self.inner.config.console_ring_bytes,
                 stop_patience: self.inner.config.stop_patience,
-                timing: self.inner.config.tab_timing,
+                timing: self.inner.config.stage_timing,
             },
         );
         // Two threads may open at once; the first one in wins.

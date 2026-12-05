@@ -412,7 +412,7 @@ def console():
         a.req("invoke machine.start octane2")
         a.wait("running", lambda: (a.machine("octane2") or {}).get("state") == "Running", 120, 0.3)
         # A console that came up by itself has the keyboard but is not in use until the person engages it.
-        t = (a.machine("octane2") or {}).get("console_tab") or {}
+        t = (a.machine("octane2") or {}).get("console_stage") or {}
         check("a console-first machine takes the keyboard without counting as use", t.get("focused") and not t.get("engaged"), t)
         use = lambda: (a.machine("octane2") or {}).get("core_use") or {}
         check("the core hears no use from a console that is only focused", not use().get("focused"), use())
@@ -427,7 +427,7 @@ def console():
             qemu_signal("octane2", signal.SIGCONT)
         check("typing in the console engages it, and the core hears the focus without the surface moving", heard and m["surface"] == "console", [use(), m["surface"]])
         # The PROM may start the machine over on a key, which begins the console again; let that settle.
-        a.wait("the console to settle", lambda: not ((a.machine("octane2") or {}).get("console_tab") or {}).get("engaged"), 20, 0.5)
+        a.wait("the console to settle", lambda: not ((a.machine("octane2") or {}).get("console_stage") or {}).get("engaged"), 20, 0.5)
         # The picture's timing is the machine's own, so the rest of the scenario chooses the console
         # rather than racing the core's switch to the screen; the core's rules have their own tests.
         a.req("surface console octane2")
@@ -507,29 +507,29 @@ def console():
         check("Ctrl+Shift+C copies the selection", a.req("clipboard").get("text") == sel, a.req("clipboard"))
 
         # The machine's area shows its one terminal, and keeps its selection and scrollback across a switch to another machine.
-        tab = lambda: (a.machine("octane2") or {}).get("console_tab")
+        stage = lambda: (a.machine("octane2") or {}).get("console_stage")
         m = a.machine("octane2")
         check("the machine stays on the console that was chosen", m["surface"] == "console" and m["page"] == "console", [m["surface"], m["page"], m["screen_ready"]])
         a.req("surface console octane2")
         check("opening the Console window engages the console", probe()["focused"] and probe()["engaged"], probe())
-        check("the machine's area and the window share one terminal", tab()["received"] == probe()["received"] and tab()["selected"] == sel, [tab(), probe()])
+        check("the machine's area and the window share one terminal", stage()["received"] == probe()["received"] and stage()["selected"] == sel, [stage(), probe()])
         a.req("open other")
         time.sleep(0.5)
-        check("another machine hides the console", not tab()["mapped"], tab())
+        check("another machine hides the console", not stage()["mapped"], stage())
         a.req("select octane2")
         time.sleep(0.5)
-        check("coming back finds the selection where it was", tab()["mapped"] and tab()["selected"] == sel, tab())
+        check("coming back finds the selection where it was", stage()["mapped"] and stage()["selected"] == sel, stage())
         w, x, y = at(1, 5)
         sh("xdotool", "mousemove", "--window", w, str(x), str(y))
         sh("xdotool", "click", "--repeat", "3", "--delay", "100", "4")
         time.sleep(0.3)
-        back = tab()["scrolled"]
+        back = stage()["scrolled"]
         check("scrolled back in the shared terminal", back > 0 and probe()["scrolled"] == back, [back, probe()["scrolled"]])
         a.req("select other")
         time.sleep(0.5)
         a.req("select octane2")
         time.sleep(0.5)
-        check("coming back finds the scroll position where it was", tab()["scrolled"] == back, [back, tab()["scrolled"]])
+        check("coming back finds the scroll position where it was", stage()["scrolled"] == back, [back, stage()["scrolled"]])
         sh("xdotool", "click", "--repeat", "20", "--delay", "50", "5")
         time.sleep(0.3)
 
@@ -547,10 +547,10 @@ def console():
         # The page flips at once, but GTK sizes the two halves a frame or more later, and a loaded host takes longer.
         def above():
             m = a.machine("octane2")
-            sb, cb = m["screen_bounds"], m["console_tab"]["bounds"]
-            return bool(sb and cb and sb[3] > 0 and cb[3] > 0 and sb[1] + sb[3] <= cb[1] + 1 and m["console_tab"]["mapped"])
+            sb, cb = m["screen_bounds"], m["console_stage"]["bounds"]
+            return bool(sb and cb and sb[3] > 0 and cb[3] > 0 and sb[1] + sb[3] <= cb[1] + 1 and m["console_stage"]["mapped"])
         laid = a.wait("the panel laid out", above, 15, 0.2)
-        check("the console panel shows the screen above the console", panel is not None and laid is not None, [a.machine("octane2")["page"], a.machine("octane2")["screen_bounds"], tab()])
+        check("the console panel shows the screen above the console", panel is not None and laid is not None, [a.machine("octane2")["page"], a.machine("octane2")["screen_bounds"], stage()])
         check("the screen and console toggle is disabled while both show", not a.state()["enabled"]["view.console"], a.state()["enabled"]["view.console"])
         shot("console-panel")
         a.req("invoke view.console-panel octane2")
@@ -1129,7 +1129,7 @@ def install():
         check("Cancel at Prepare asks and Back keeps the assistant and its server", asked and text("install.step") == "Prepare the disk" and (text("install.footer") or "").startswith("Install files ready"), [text("install.step"), text("install.footer")])
         up = a.wait("up", lambda: (a.machine("origin200") or {}).get("state") in ("Running", "Installing"), 120, 0.5)
         check("the machine starts, and its state reads Installing while the guide runs", up and a.machine("origin200")["state"] == "Installing" and a.state()["chrome"]["title"][1] == "Installing", [a.machine("origin200")["state"], a.state()["chrome"]["title"]])
-        received = lambda: (a.machine("origin200")["console_tab"] or {}).get("received", 0)
+        received = lambda: (a.machine("origin200")["console_stage"] or {}).get("received", 0)
         a.wait("serial output", lambda: received() > 0, 600, 3)
         check("a serial machine has Type It", widget("install.type.6.0").get("found"))
         time.sleep(1)
@@ -2108,7 +2108,7 @@ def behaviour():
             now = settle()
             if not now or not was:
                 m = a.machine("octane2") or {}
-                check("behaviour: " + rid, False, [was, now, {k: v for k, v in m.items() if k not in ("cards", "cpu_panel", "diagnostics", "console", "console_tab")}, a.state()["windows"]])
+                check("behaviour: " + rid, False, [was, now, {k: v for k, v in m.items() if k not in ("cards", "cpu_panel", "diagnostics", "console", "console_stage")}, a.state()["windows"]])
                 continue
             ran += 1
             time.sleep(1)
@@ -2389,8 +2389,8 @@ def headless():
         m = a.machine("origin200")
         check("it shows the console page", m and m["page"] == "console", m and m["page"])
         check("the toggle and the panel are off: there is no screen to swap to", m["surface"] == "console" and not a.state()["enabled"]["view.console"] and not a.state()["enabled"]["view.console-panel"], [m["surface"], a.state()["enabled"]])
-        got = a.wait("serial output", lambda: (a.machine("origin200")["console_tab"] or {}).get("received", 0) > 0, 600, 3)
-        check("the guest's serial output is on it", got is not None, (a.machine("origin200")["console_tab"] or {}).get("screen"))
+        got = a.wait("serial output", lambda: (a.machine("origin200")["console_stage"] or {}).get("received", 0) > 0, 600, 3)
+        check("the guest's serial output is on it", got is not None, (a.machine("origin200")["console_stage"] or {}).get("screen"))
         shot("headless")
     finally:
         a.stop()

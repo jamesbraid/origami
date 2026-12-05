@@ -43,11 +43,11 @@ func readPPM(_ path: String) -> Picture? {
 }
 
 #if FAKE
-/// The fake engine's PROM prints on the console, so a started machine's tab begins there. Tests that need its
+/// The fake engine's PROM prints on the console, so a started machine's stage begins there. Tests that need its
 /// screen show it as soon as the emulator is up, rather than waiting for the core to switch.
 @MainActor
 func showScreenOnceUp(_ m: MachineModel) {
-    if waitFor(60, { m.emulatorUp && m.tab != nil }) { m.showSurface(.screen) }
+    if waitFor(60, { m.emulatorUp && m.stage != nil }) { m.showSurface(.screen) }
 }
 
 /// A machine on the fake engine, with its stand-in firmware file in `library`; the error if the core refuses it.

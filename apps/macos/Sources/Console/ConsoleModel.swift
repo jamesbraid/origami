@@ -1,5 +1,5 @@
 // A machine's serial console: the core's terminal model on the machine's console. One per machine,
-// shared by its tab, its panel and its Console window, and kept for as long as the machine runs.
+// shared by its stage, its panel and its Console window, and kept for as long as the machine runs.
 
 import AppKit
 
@@ -39,7 +39,7 @@ final class ConsoleModel {
     }
 
     /// Make the terminal on first use, at the given grid size, and resize it afterwards. With two views (the
-    /// tab and the Console window) only the newest on screen resizes; the other draws what fits.
+    /// stage and the Console window) only the newest on screen resizes; the other draws what fits.
     func attach(rows: Int, cols: Int, by view: NSView? = nil) {
         let r = UInt16(max(1, min(256, rows))), c = UInt16(max(1, min(512, cols)))
         if let terminal {
@@ -59,7 +59,7 @@ final class ConsoleModel {
     func detach() { terminal = nil; anchor = nil; head = nil; engaged = false; report() }
 
     /// The rows a view has to redraw since its own `seen`, or nil for all of them. Each view keeps its
-    /// own cursor, since the tab and the Console window draw the same terminal.
+    /// own cursor, since the stage and the Console window draw the same terminal.
     func damage(since seen: inout UInt64) -> [UInt16]? {
         guard let terminal else { return [] }
         let d = terminal.changedSince(since: seen)

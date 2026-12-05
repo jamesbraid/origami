@@ -1456,8 +1456,8 @@ pub fn run(app: &Rc<App>, w: &Rc<Win>, id: &str) {
         }
         ("machine.install-irix", Some(m)) => crate::install::open(app, &w.win, &m),
         ("view.console", Some(m)) => {
-            // An open Console window is brought forward instead of swapping the tab.
-            let surface = m.tab.borrow().surface;
+            // An open Console window is brought forward instead of swapping the stage.
+            let surface = m.stage_view.borrow().surface;
             let window = m.console.borrow().is_some();
             match surface {
                 Surface::Screen if window => crate::console::present(app, &m),
@@ -1750,10 +1750,11 @@ pub fn enabled(app: &App, w: &Win, id: &str) -> bool {
             "view.console" => {
                 when.holds(core_state)
                     && m.as_ref()
-                        .is_some_and(|m| m.tab.borrow().has_screen && !m.panel_on())
+                        .is_some_and(|m| m.stage_view.borrow().has_screen && !m.panel_on())
             }
             "view.console-panel" => {
-                when.holds(core_state) && m.as_ref().is_some_and(|m| m.tab.borrow().has_screen)
+                when.holds(core_state)
+                    && m.as_ref().is_some_and(|m| m.stage_view.borrow().has_screen)
             }
             _ => when.holds(core_state),
         };
@@ -1786,7 +1787,7 @@ pub fn sync_accels(app: &Rc<App>) {
 fn sync_console(app: &Rc<App>, w: &Rc<Win>, m: Option<&Rc<MachineUi>>) {
     let (toggle, tooltip, on, panel) = match m {
         Some(m) => {
-            let t = m.tab.borrow();
+            let t = m.stage_view.borrow();
             (
                 t.toggle,
                 t.tooltip.clone(),
@@ -1816,9 +1817,9 @@ fn sync_console(app: &Rc<App>, w: &Rc<Win>, m: Option<&Rc<MachineUi>>) {
         *w.console_words.borrow_mut() = words;
     }
     // The toast waits for the machine to be on show.
-    if let Some(m) = m.filter(|m| m.tab.borrow().screen_ready && m.root.is_mapped()) {
+    if let Some(m) = m.filter(|m| m.stage_view.borrow().screen_ready && m.root.is_mapped()) {
         m.machine.screen_ready_shown();
-        m.tab.borrow_mut().screen_ready = false;
+        m.stage_view.borrow_mut().screen_ready = false;
         let (app, weak) = (app.clone(), Rc::downgrade(m));
         toast_in(w, &ToastKind::ScreenReady, move || {
             if let Some(m) = weak.upgrade() {

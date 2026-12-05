@@ -60,10 +60,10 @@ final class MachineModel: ObservableObject, Identifiable {
     /// Why the last start failed, in the core's words, until the next start.
     @Published private(set) var startError: OrigamiErrorInfo?
     @Published var installing = false { didSet { if oldValue != installing { console().report() } } }
-    @Published private(set) var tab: OrigamiTab?
+    @Published private(set) var stage: OrigamiStage?
     @Published var consolePanel: Bool { didSet { AppModel.defaults.set(consolePanel, forKey: "consolePanel:\(record.key)") } }
-    /// The panel shows only for a machine with a screen; for one without, the console is the whole tab.
-    var panelShown: Bool { consolePanel && tab?.hasScreen == true }
+    /// The panel shows only for a machine with a screen; for one without, the console is the whole stage.
+    var panelShown: Bool { consolePanel && stage?.hasScreen == true }
     /// The panel's saved height; it changes half a second after the last drag, not on every layout pass.
     private(set) var panelHeight: CGFloat = 220
     private var heightSave: DispatchWorkItem?
@@ -157,12 +157,12 @@ final class MachineModel: ObservableObject, Identifiable {
         DispatchQueue.global(qos: .utility).async {
             let view = machine.view()
             let bar = machine.statusBar(follows: follows, captured: captured, platform: thisPlatform)
-            let tab = machine.tab(platform: thisPlatform)
+            let stage = machine.stage(platform: thisPlatform)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self.refreshing = false
-                    // A tab read that began before the person's last choice is stale; the next refresh reads again.
-                    self.apply(view, tab: epoch == self.surfaceEpoch ? tab : self.tab)
+                    // A stage read that began before the person's last choice is stale; the next refresh reads again.
+                    self.apply(view, stage: epoch == self.surfaceEpoch ? stage : self.stage)
                     if self.statusBar != bar { self.statusBar = bar }
                     if self.refreshAgain { self.refreshAgain = false; self.refresh() }
                 }
@@ -170,7 +170,7 @@ final class MachineModel: ObservableObject, Identifiable {
         }
     }
 
-    func apply(_ view: OrigamiMachineView, tab readTab: OrigamiTab? = nil) {
+    func apply(_ view: OrigamiMachineView, stage readStage: OrigamiStage? = nil) {
         coreView = view
         session?.setHead(from: view)
         let head = view.heads.first
@@ -182,9 +182,9 @@ final class MachineModel: ObservableObject, Identifiable {
         if let e = view.startError, startError != e { startError = e }
         let up = view.state == .running || view.state == .paused
         if emulatorUp != up { emulatorUp = up }
-        // What the tab shows means nothing while the emulator is down.
-        let shownTab = up ? readTab : nil
-        if tab != shownTab { tab = shownTab }
+        // What the stage shows means nothing while the emulator is down.
+        let shownStage = up ? readStage : nil
+        if stage != shownStage { stage = shownStage }
         consoleModel?.report()
         let next: MachineState
         if busy == "Saving…" || busy == "Stopping…" || view.state == .stopping {
@@ -195,8 +195,8 @@ final class MachineModel: ObservableObject, Identifiable {
             next = .starting
         } else if up {
             let waited = startedAt.map { Date().timeIntervalSince($0) } ?? .infinity
-            // The core says when the tab shows the console; it is shown whatever the picture does.
-            if active || tab?.surface == .console { next = .running }
+            // The core says when the stage shows the console; it is shown whatever the picture does.
+            if active || stage?.surface == .console { next = .running }
             else if waited > noPictureTimeout { next = .noPicture }
             else { next = .starting; scheduleNoPictureCheck() }
         } else if state == .stoppedUnexpectedly && !expectedStop && !Self.endedCleanly(view) {
@@ -454,13 +454,13 @@ final class MachineModel: ObservableObject, Identifiable {
         if surface == .console { console().engaged = true; release() }
         machine.showSurface(surface: surface)
         surfaceEpoch += 1
-        tab?.surface = surface
+        stage?.surface = surface
         refresh()
     }
 
     func screenReadyShown() {
         session?.machine.screenReadyShown()
-        tab?.screenReady = false
+        stage?.screenReady = false
     }
 
     func consoleKeyed() { session?.machine.consoleKeyed() }
@@ -938,8 +938,8 @@ final class AppModel: ObservableObject {
         case .nextMachine, .previousMachine: return models.contains { $0.isRunning && windowOf($0.id) == nil }
         case .openInNewWindow: return selected != nil && focus == origamiLibraryWindow()
         case .fit, .actualSize, .pointScale, .doubleScale: return m?.state == .running
-        case .console: return m.map { $0.isUp && $0.tab?.hasScreen == true && !$0.panelShown } ?? false
-        case .consolePanel: return m.map { $0.isUp && $0.tab?.hasScreen == true } ?? false
+        case .console: return m.map { $0.isUp && $0.stage?.hasScreen == true && !$0.panelShown } ?? false
+        case .consolePanel: return m.map { $0.isUp && $0.stage?.hasScreen == true } ?? false
         case .consoleWindow: return m?.isUp ?? false
         case .newMachine: return host != nil
         case .pasteAsTyping: return false
@@ -988,8 +988,8 @@ final class AppModel: ObservableObject {
         case .diagnostics: openWindow?("diagnostics")
         case .console:
             if let m {
-                let toConsole = m.tab?.surface != .console
-                // An open Console window comes forward instead of the tab swapping to the console.
+                let toConsole = m.stage?.surface != .console
+                // An open Console window comes forward instead of the stage swapping to the console.
                 if toConsole, let w = m.console().detachedWindow, w.isVisible { w.makeKeyAndOrderFront(nil) }
                 else { m.showSurface(toConsole ? .console : .screen) }
             }

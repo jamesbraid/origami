@@ -91,8 +91,8 @@ pub use shown::{
     StateLabel, StatusBar, Tone,
 };
 pub use surface::{
-    console_in_new_window, console_panel_title, show_console, show_screen, ConsoleUse, Surface,
-    TabTiming, TabView,
+    console_in_new_window, console_panel_title, show_console, show_screen, ConsoleUse, StageTiming,
+    StageView, Surface,
 };
 pub use ui_text::{capture_hint, machine_id_caption, power_off_progress, version_line, UiString};
 pub use versions::{app_version, components, instigator_version, version_text, Component};

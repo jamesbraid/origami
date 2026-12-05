@@ -1,4 +1,4 @@
-// The console's terminal view, in the machine's tab, its panel and the Console window: draws the core's
+// The console's terminal view, in the machine's stage, its panel and the Console window: draws the core's
 // terminal model one dirty row at a time, takes keys, and supports selection, copy, paste and scrollback.
 
 import AppKit

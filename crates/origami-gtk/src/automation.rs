@@ -9,7 +9,7 @@
 //!   ping | behaviour | state | stats | cursor [MACHINE] | release-keys [MACHINE]
 //!   invoke COMMAND [MACHINE]      run a command as a menu item would
 //!   open MACHINE | select MACHINE
-//!   surface screen|console [MACHINE]   what the machine's tab shows, as the toggle would choose it
+//!   surface screen|console [MACHINE]   what the machine's stage shows, as the toggle would choose it
 //!   clipboard | clipboard-set JSON_STRING   read or set the clipboard text
 //!   pick PATH                     answer the next file chooser with PATH
 //!   activate WIDGET [VALUE]       use a control by its widget name, as a click, a
@@ -279,14 +279,14 @@ fn describe(m: &MachineUi) -> Value {
             "copy_bounds": d.copy.root().and_then(|r| d.copy.compute_bounds(r.upcast_ref::<gtk::Widget>())).map(|b| json!([b.x(), b.y(), b.width(), b.height()])),
         })),
         "console": m.console.borrow().as_ref().map(|c| c.probe()),
-        "console_tab": m.console_tab.probe(),
-        "keyboard": m.screen.is_focus() || m.console_tab.probe()["focused"].as_bool().unwrap_or(false),
+        "console_stage": m.console_stage.probe(),
+        "keyboard": m.screen.is_focus() || m.console_stage.probe()["focused"].as_bool().unwrap_or(false),
         "page": m.root.visible_child_name().map(|n| n.to_string()),
-        "surface": if m.tab.borrow().surface == Surface::Console { "console" } else { "screen" },
-        "screen_ready": m.tab.borrow().screen_ready,
+        "surface": if m.stage_view.borrow().surface == Surface::Console { "console" } else { "screen" },
+        "screen_ready": m.stage_view.borrow().screen_ready,
         "core_use": {"focused": used.focused, "selected": used.selected, "scrolled_back": used.scrolled_back, "waiting": used.waiting},
         "panel": m.panel_on(),
-        "toggle": m.tab.borrow().toggle,
+        "toggle": m.stage_view.borrow().toggle,
         "cards": cards.iter().filter_map(|c| c.parent()).map(|c| size(&c)).collect::<Vec<_>>(),
         "presents_while_hidden": m.stats.borrow().presents_while_hidden,
         "screen_bounds": m.screen.root().and_then(|r| m.screen.compute_bounds(r.upcast_ref::<gtk::Widget>())).map(|b| json!([b.x(), b.y(), b.width(), b.height()])),

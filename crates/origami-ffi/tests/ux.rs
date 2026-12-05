@@ -95,15 +95,15 @@ fn a_running_machine_has_a_status_bar_and_is_not_removed() {
 }
 
 #[test]
-fn a_tab_names_its_toggle_and_the_console_panel_is_worded_by_platform() {
+fn a_stage_names_its_toggle_and_the_console_panel_is_worded_by_platform() {
     let lab = Lab::new(None);
     let machine = lab.core.start_machine(lab.key.clone()).unwrap();
     // The fake machine has a head and prints on the console, so it starts there.
-    let tab = machine.tab(OrigamiPlatform::Macos);
-    assert_eq!(tab.surface, OrigamiSurface::Console);
-    assert!(tab.has_screen);
+    let stage = machine.stage(OrigamiPlatform::Macos);
+    assert_eq!(stage.surface, OrigamiSurface::Console);
+    assert!(stage.has_screen);
     assert_eq!(
-        (tab.toggle.as_str(), tab.tooltip.as_str()),
+        (stage.toggle.as_str(), stage.tooltip.as_str()),
         ("Show Screen", "Show the screen (⌥⌘C)")
     );
     machine.set_console_use(true, false, false, false);

@@ -1,5 +1,5 @@
 //! A machine's console as a terminal, drawn with cairo and Pango over the core's
-//! terminal model. One terminal per machine feeds the tab, panel and window.
+//! terminal model. One terminal per machine feeds the stage, panel and window.
 
 use crate::app::App;
 use crate::machine::MachineUi;
@@ -181,7 +181,7 @@ impl View {
     }
 
     /// Whether `area` sizes the terminal: the newest one that shows, so a Console
-    /// window keeps its size and the tab's switches never reflow it.
+    /// window keeps its size and the stage's switches never reflow it.
     fn sizes(&self, area: &gtk::DrawingArea) -> bool {
         let areas = self.areas.borrow();
         let newest = areas
@@ -432,7 +432,7 @@ fn area(view: &Rc<View>, machine: &Machine, name: &str) -> gtk::DrawingArea {
     area
 }
 
-pub fn tab(view: &Rc<View>, machine: &Machine, name: &str) -> Open {
+pub fn stage(view: &Rc<View>, machine: &Machine, name: &str) -> Open {
     Open {
         win: None,
         area: area(view, machine, name),

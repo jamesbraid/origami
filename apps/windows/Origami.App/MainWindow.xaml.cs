@@ -454,7 +454,7 @@ public sealed partial class MainWindow : Window
         if (SelectedKey is { } k) Announce(OrigamiFfiMethods.OrigamiShowing(NameOf(k), Enum.Parse<OrigamiShownState>(_core.Row(k).State.ToString())), "workspace.showing", polite: true);
     }
 
-    bool InGuest() => Display.HasFocus || ConsoleTabForTest?.Use.Focused == true;
+    bool InGuest() => Display.HasFocus || ConsoleStageForTest?.Use.Focused == true;
 
     /// <summary>Gives the machine on show the keyboard once its picture or console is placed. A machine with neither leaves the keys in the
     /// list, where the next shortcut still works.</summary>
@@ -812,7 +812,7 @@ public sealed partial class MainWindow : Window
     {
         switch (kind)
         {
-            case CardActionKind.OpenConsole: Choose(key, TabSurface.Console); break;
+            case CardActionKind.OpenConsole: Choose(key, StageSurface.Console); break;
             case CardActionKind.PowerOff: Invoke("machine.stop"); break;
             case CardActionKind.Reconnect: case CardActionKind.TryAgain: Invoke("machine.start"); break;
             case CardActionKind.Resume: Invoke("machine.resume"); break;
@@ -970,7 +970,7 @@ public sealed partial class MainWindow : Window
             case "window.open-in-new-window" when key != null: OpenInNewWindow(key); break;
             case "view.shortcuts" when !_dialogOpen: _ = RunAsync(ShortcutsAsync); break;
             case "view.console" when key != null: ToggleConsole(key); break;
-            case "view.console-panel" when key != null && _core.Tab(key) is { HasScreen: true }: SetPanel(key, !_settings.PanelFor(key)); break;
+            case "view.console-panel" when key != null && _core.Stage(key) is { HasScreen: true }: SetPanel(key, !_settings.PanelFor(key)); break;
             case "window.console" when key != null: OpenConsole(key); break;
             case "machine.new" when !_dialogOpen: _ = RunAsync(NewMachineAsync); break;
             case "window.diagnostics" when key != null: OpenDiagnostics(key); break;
@@ -1812,10 +1812,10 @@ public sealed partial class MainWindow : Window
             RefreshStatusBar();
             return;
         }
-        var tab = st.State is MachineState.Running or MachineState.Paused ? _core.Tab(key) : null;
-        var panelOn = tab is { HasScreen: true } && _settings.PanelFor(key);
+        var stage = st.State is MachineState.Running or MachineState.Paused ? _core.Stage(key) : null;
+        var panelOn = stage is { HasScreen: true } && _settings.PanelFor(key);
         string? consoleStage = null;
-        if (tab is null) _surface.Remove(key); else NoteTab(key, tab);
+        if (stage is null) _surface.Remove(key); else NoteStage(key, stage);
         if (shown is ShownState.NeedsUpgrade or ShownState.CantOpen)
         {
             Detach();
@@ -1842,7 +1842,7 @@ public sealed partial class MainWindow : Window
                     StartingPanel.Visibility = Visibility.Visible;
                     ShowStartCube(info);
                     break;
-                case var _ when tab is { Surface: TabSurface.Console } && !panelOn: // the core says console: no card or cube over it
+                case var _ when stage is { Surface: StageSurface.Console } && !panelOn: // the core says console: no card or cube over it
                     Detach();
                     consoleStage = key;
                     break;
@@ -1888,14 +1888,14 @@ public sealed partial class MainWindow : Window
         _pauseItem.IsEnabled = On(paused ? "machine.resume" : "machine.pause");
         foreach (var item in PowerMenu.Items.OfType<MenuFlyoutItem>().Skip(1))
             item.IsEnabled = On(AutomationProperties.GetAutomationId(item) == "cmd.reset" ? "machine.reset" : "machine.force-quit");
-        var tab = state is MachineState.Running or MachineState.Paused ? _core.Tab(key) : null;
-        var panel = tab is { HasScreen: true } && _settings.PanelFor(key);
-        ConsoleButton.IsEnabled = On("view.console") && tab is { HasScreen: true } && !panel;
-        ConsoleButton.IsChecked = tab is { Surface: TabSurface.Console };
+        var stage = state is MachineState.Running or MachineState.Paused ? _core.Stage(key) : null;
+        var panel = stage is { HasScreen: true } && _settings.PanelFor(key);
+        ConsoleButton.IsEnabled = On("view.console") && stage is { HasScreen: true } && !panel;
+        ConsoleButton.IsChecked = stage is { Surface: StageSurface.Console };
         ConsoleButton.Label = Ui.T(OrigamiUiString.Console); // the bar keeps the short word; the tooltip says what it will show
-        ToolTipService.SetToolTip(ConsoleButton, tab?.Tooltip ?? Ui.Tooltip("view.console"));
+        ToolTipService.SetToolTip(ConsoleButton, stage?.Tooltip ?? Ui.Tooltip("view.console"));
         ConsolePanelButton.Label = OrigamiFfiMethods.OrigamiConsolePanelTitle(panel, OrigamiPlatform.Windows);
-        ConsolePanelButton.IsEnabled = On("view.console-panel") && tab is { HasScreen: true };
+        ConsolePanelButton.IsEnabled = On("view.console-panel") && stage is { HasScreen: true };
         ConsoleWindowButton.IsEnabled = On("window.console");
         PointerButton.IsEnabled = On("machine.capture-mouse");
         SettingsButton.IsEnabled = On("machine.settings");
@@ -2023,16 +2023,16 @@ public sealed partial class MainWindow : Window
     void Detach() { Display.Detach(); _attachedKey = _modeKey = null; } // also lets go of a captured pointer
 
 
-    // One terminal and one tab view per running machine: both outlive tab switches and go when the machine stops.
+    // One terminal and one stage view per running machine: both outlive stage switches and go when the machine stops.
     readonly Dictionary<string, ITerminal> _terminals = new();
     readonly Dictionary<string, ConsoleView> _views = new();
-    readonly Dictionary<string, TabSurface> _surface = new(); // what each tab last showed, so a switch is announced once
+    readonly Dictionary<string, StageSurface> _surface = new(); // what each stage last showed, so a switch is announced once
     // Machines whose console the person chose, clicked or typed in: until then its focus is not use, so a console that came
     // up by itself at a start does not hold the core's switch to the screen.
     readonly HashSet<string> _engaged = new();
     string? _panelKey, _stageKey;
     public void SetEngagedForTest(string key, bool on) { if (on) _engaged.Add(key); else _engaged.Remove(key); ReportUse(key); }
-    public ConsoleView? ConsoleTabForTest => _views.Values.FirstOrDefault(v => ReferenceEquals(v.Parent, Stage));
+    public ConsoleView? ConsoleStageForTest => _views.Values.FirstOrDefault(v => ReferenceEquals(v.Parent, Stage));
     public ConsoleView? ConsolePanelViewForTest => _views.Values.FirstOrDefault(v => ReferenceEquals(v.Parent, PanelHost));
     public ConsoleView? ConsoleViewForTest(string key) => _views.GetValueOrDefault(key);
     public ITerminal? TerminalForTest(string key) => _terminals.GetValueOrDefault(key);
@@ -2148,33 +2148,33 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    void NoteTab(string key, TabInfo tab)
+    void NoteStage(string key, StageInfo stage)
     {
-        if (_surface.TryGetValue(key, out var was) && was != tab.Surface)
+        if (_surface.TryGetValue(key, out var was) && was != stage.Surface)
         {
-            Announce(Ui.T(tab.Surface == TabSurface.Screen ? OrigamiUiString.ShowingTheScreen : OrigamiUiString.ShowingTheConsole), "tab.surface");
+            Announce(Ui.T(stage.Surface == StageSurface.Screen ? OrigamiUiString.ShowingTheScreen : OrigamiUiString.ShowingTheConsole), "tab.surface");
         }
-        _surface[key] = tab.Surface;
-        if (!tab.ScreenReady) return;
+        _surface[key] = stage.Surface;
+        if (!stage.ScreenReady) return;
         var toast = OrigamiFfiMethods.OrigamiToast(new OrigamiToastKind.ScreenReady(), OrigamiPlatform.Windows);
-        Say(toast.Text, toast.Action, () => Choose(key, TabSurface.Screen));
+        Say(toast.Text, toast.Action, () => Choose(key, StageSurface.Screen));
         _core.ScreenReadyShown(key);
     }
 
-    void Choose(string key, TabSurface surface)
+    void Choose(string key, StageSurface surface)
     {
-        if (surface == TabSurface.Console) _engaged.Add(key);
+        if (surface == StageSurface.Console) _engaged.Add(key);
         _core.ShowSurface(key, surface);
         Refresh();
         // A console takes the keyboard as it is placed; the screen attaches at low priority, so its focus waits behind that.
-        if (surface == TabSurface.Screen) _ui.TryEnqueue(DispatcherQueuePriority.Low, () => { if (Display.Attached) Display.FocusDisplay(); });
+        if (surface == StageSurface.Screen) _ui.TryEnqueue(DispatcherQueuePriority.Low, () => { if (Display.Attached) Display.FocusDisplay(); });
     }
 
     void ToggleConsole(string key)
     {
-        if (_core.Tab(key) is not { HasScreen: true } tab || _settings.PanelFor(key)) return;
-        if (tab.Surface == TabSurface.Screen && _consoles.TryGetValue(key, out var window)) { window.Activate(); return; }
-        Choose(key, tab.Surface == TabSurface.Screen ? TabSurface.Console : TabSurface.Screen);
+        if (_core.Stage(key) is not { HasScreen: true } stage || _settings.PanelFor(key)) return;
+        if (stage.Surface == StageSurface.Screen && _consoles.TryGetValue(key, out var window)) { window.Activate(); return; }
+        Choose(key, stage.Surface == StageSurface.Screen ? StageSurface.Console : StageSurface.Screen);
     }
 
     void SetPanel(string key, bool on)

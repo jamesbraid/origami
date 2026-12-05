@@ -42,7 +42,7 @@ extension MachineModel {
     }
 }
 
-struct MachineTab: View {
+struct MachineStage: View {
     @ObservedObject var model: MachineModel
     @EnvironmentObject var app: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -52,11 +52,11 @@ struct MachineTab: View {
         content
             .dropDestination(for: URL.self) { urls, _ in app.dropOnMachine(urls, model) } isTargeted: { dropping = $0 }
             .overlay { if dropping && model.isRunning { DropHint() } }
-            .onChange(of: model.tab?.surface) { old, surface in
+            .onChange(of: model.stage?.surface) { old, surface in
                 if old != nil, let surface { Self.announce(ui(surface == .console ? .showingTheConsole : .showingTheScreen)) }
             }
             // Only the machine on show is here, so a held-back switch waits until the machine is shown.
-            .onChange(of: model.tab?.screenReady, initial: true) { _, ready in
+            .onChange(of: model.stage?.screenReady, initial: true) { _, ready in
                 guard ready == true else { return }
                 app.toast(.screenReady, screenOf: model.id)
                 model.screenReadyShown()
@@ -73,7 +73,7 @@ struct MachineTab: View {
         if model.panelShown {
             VSplitView {
                 ScreenView(model: model).frame(minHeight: 160)
-                ConsoleTab(model: model, takesKeyboard: false)
+                ConsoleStage(model: model, takesKeyboard: false)
                     .frame(minHeight: 80, idealHeight: model.panelHeight)
                     .background(GeometryReader { g in
                         Color.clear.onChange(of: g.size.height) { _, h in model.panelResized(h) }
@@ -81,13 +81,13 @@ struct MachineTab: View {
             }
         } else {
             ZStack {
-                if model.tab?.surface == .console {
-                    ConsoleTab(model: model).transition(.opacity)
+                if model.stage?.surface == .console {
+                    ConsoleStage(model: model).transition(.opacity)
                 } else {
                     ScreenView(model: model).transition(.opacity)
                 }
             }
-            .animation(reduceMotion || AppModel.underTest ? nil : .easeInOut(duration: 0.15), value: model.tab?.surface)
+            .animation(reduceMotion || AppModel.underTest ? nil : .easeInOut(duration: 0.15), value: model.stage?.surface)
         }
     }
 
@@ -131,7 +131,7 @@ struct PausedOverlay: View {
 
 // MARK: running
 
-struct ConsoleTab: View {
+struct ConsoleStage: View {
     @ObservedObject var model: MachineModel
     var takesKeyboard = true
     var body: some View {

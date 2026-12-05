@@ -363,7 +363,7 @@ fn build_machine_dialog(
                     .drive
                     .iter()
                     .any(|x| x.name == d.name && x.kind == "cdrom");
-                // A disc swapped while the machine runs is not in its file; the tab remembers it.
+                // A disc swapped while the machine runs is not in its file; the stage remembers it.
                 let live = cd.then(|| m.media.borrow().get(&d.name).cloned()).flatten();
                 let caption = match &live {
                     Some(Some(file)) => file.clone(),

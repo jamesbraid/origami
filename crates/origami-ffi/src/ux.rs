@@ -580,7 +580,7 @@ impl OrigamiCore {
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
-pub struct OrigamiTab {
+pub struct OrigamiStage {
     pub surface: OrigamiSurface,
     pub has_screen: bool,
     pub screen_ready: bool,
@@ -595,9 +595,9 @@ pub fn origami_console_panel_title(shown: bool, platform: OrigamiPlatform) -> St
 
 #[uniffi::export]
 impl OrigamiMachine {
-    pub fn tab(&self, platform: OrigamiPlatform) -> OrigamiTab {
-        let t = self.0.tab(platform.into());
-        OrigamiTab {
+    pub fn stage(&self, platform: OrigamiPlatform) -> OrigamiStage {
+        let t = self.0.stage(platform.into());
+        OrigamiStage {
             surface: t.surface.into(),
             has_screen: t.has_screen,
             screen_ready: t.screen_ready,

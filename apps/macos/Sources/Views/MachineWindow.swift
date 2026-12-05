@@ -17,7 +17,7 @@ struct MachineWindow: View {
 
     private func content(_ model: MachineModel) -> some View {
         VStack(spacing: 0) {
-            MachineTab(model: model).id(model.id)
+            MachineStage(model: model).id(model.id)
             if app.showsCpu, model.state == .running { CpuPanelHost(model: model) }
             StatusBar(model: model)
         }
@@ -26,7 +26,7 @@ struct MachineWindow: View {
         .navigationTitle(model.name)
         .navigationSubtitle(model.word)
         .toolbar { MachineToolbar(model: model) }
-        .background(ToolbarTooltips(console: model.tab?.tooltip ?? "").frame(width: 0, height: 0))
+        .background(ToolbarTooltips(console: model.stage?.tooltip ?? "").frame(width: 0, height: 0))
         .background(WindowAccessor { app.registerMachineWindow(key, $0) }.frame(width: 0, height: 0))
         .onDisappear { app.machineWindowGone(key) }
         .onChange(of: app.wantSettings) { _, want in

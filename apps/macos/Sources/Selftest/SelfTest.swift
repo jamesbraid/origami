@@ -748,26 +748,26 @@ func runSelfTest(library: String, out: String) {
         }
         app.select(model.id)
     }
-    // The machine's tab, hosted before the start the way the app has it, so the first picture arrives into a
+    // The machine's stage, hosted before the start the way the app has it, so the first picture arrives into a
     // live layout. Its display must fill the fit rect for that picture at once, not after a reset.
-    let tabWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled, .resizable],
+    let stageWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled, .resizable],
                              backing: .buffered, defer: false)
-    tabWindow.isReleasedWhenClosed = false
+    stageWindow.isReleasedWhenClosed = false
     // The fake engine's frames are for the copy test below, which a hosted display would take; QEMU only.
-    let tabHost = NSHostingView(rootView: fake ? AnyView(EmptyView()) : AnyView(MachineTab(model: model).environmentObject(app)))
-    tabWindow.contentView = tabHost
+    let stageHost = NSHostingView(rootView: fake ? AnyView(EmptyView()) : AnyView(MachineStage(model: model).environmentObject(app)))
+    stageWindow.contentView = stageHost
     func displayViews(_ v: NSView) -> [MachineView] { (v as? MachineView).map { [$0] } ?? v.subviews.flatMap(displayViews) }
     func checkTabFillsTheFitRect(_ name: String) {
         guard let picture = model.picture else { check(name, false, ["error": "no picture"]); return }
         let ok = waitFor(10) {
-            tabHost.layoutSubtreeIfNeeded()
-            guard let v = displayViews(tabHost).first else { return false }
-            let avail = CGSize(width: max(80, tabHost.bounds.width - 60), height: max(80, tabHost.bounds.height - 60))
+            stageHost.layoutSubtreeIfNeeded()
+            guard let v = displayViews(stageHost).first else { return false }
+            let avail = CGSize(width: max(80, stageHost.bounds.width - 60), height: max(80, stageHost.bounds.height - 60))
             let want = Scaling.viewSize(guest: CGSize(width: picture.width, height: picture.height), available: avail)
             return abs(v.frame.width - want.width) < 1.5 && abs(v.frame.height - want.height) < 1.5
         }
-        let got = displayViews(tabHost).first?.frame.size ?? .zero
-        check(name, ok, ["view": "\(Int(got.width))x\(Int(got.height))", "host": "\(Int(tabHost.bounds.width))x\(Int(tabHost.bounds.height))",
+        let got = displayViews(stageHost).first?.frame.size ?? .zero
+        check(name, ok, ["view": "\(Int(got.width))x\(Int(got.height))", "host": "\(Int(stageHost.bounds.width))x\(Int(stageHost.bounds.height))",
                         "picture": "\(picture.width)x\(picture.height)"])
     }
 
@@ -784,22 +784,22 @@ func runSelfTest(library: String, out: String) {
 
     if !fake {
         // The QEMU engine: what the FFI wires so far.
-        // A machine with no screen has a console and no head: the core says so in the tab.
-        _ = waitFor(40) { model.hasPicture || model.tab?.hasScreen == false }
+        // A machine with no screen has a console and no head: the core says so in the stage.
+        _ = waitFor(40) { model.hasPicture || model.stage?.hasScreen == false }
         let picture = model.hasPicture
-        let blind = model.tab?.hasScreen == false
+        let blind = model.stage?.hasScreen == false
         check("qemu-picture-reported", picture || blind, ["heads": session.machine.view().heads.count,
               "picture": "\(String(describing: model.picture))", "state": model.state.word])
         _ = waitFor(10) { model.state == .running }
         if picture {
-            // The tab starts on the console for a machine whose PROM prints there: show the screen to check it.
+            // The stage starts on the console for a machine whose PROM prints there: show the screen to check it.
             model.showSurface(.screen)
             checkTabFillsTheFitRect("tab-display-fills-the-fit-rect-on-the-first-picture")
         } else {
-            // A machine with no display: its tab is its console, with output and input.
+            // A machine with no display: its stage is its console, with output and input.
             func consoleViews(_ v: NSView) -> [ConsoleNSView] { (v as? ConsoleNSView).map { [$0] } ?? v.subviews.flatMap(consoleViews) }
-            check("headless-machine-runs-with-its-console-in-the-tab", waitFor(30) { model.tab?.surface == .console && model.state == .running && !consoleViews(tabHost).isEmpty },
-                  ["state": model.state.word, "surface": "\(String(describing: model.tab?.surface))", "console_views": consoleViews(tabHost).count])
+            check("headless-machine-runs-with-its-console-in-the-tab", waitFor(30) { model.stage?.surface == .console && model.state == .running && !consoleViews(stageHost).isEmpty },
+                  ["state": model.state.word, "surface": "\(String(describing: model.stage?.surface))", "console_views": consoleViews(stageHost).count])
             let console = model.console()
             func screen() -> String { (0..<Int(console.terminal?.size().rows ?? 24)).map { r in ((try? console.terminal?.row(index: UInt16(r))) ?? []).map { $0.text.isEmpty ? " " : $0.text }.joined() }.joined(separator: "\n") }
             check("headless-console-has-output", waitFor(60) { !screen().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty },
@@ -821,13 +821,13 @@ func runSelfTest(library: String, out: String) {
             check("console-first-attach-has-the-real-size", console.firstAttach.map { $0 == (Int(console.terminal?.size().rows ?? 0), Int(console.terminal?.size().cols ?? 0)) } ?? false
                   && (console.firstAttach?.rows ?? 0) > 20,
                   ["first": "\(String(describing: console.firstAttach))", "now": "\(String(describing: console.terminal?.size()))"])
-            if let png = ProcessInfo.processInfo.environment["ORIGAMI_CONSOLE_PNG"], let v = consoleViews(tabHost).first {
+            if let png = ProcessInfo.processInfo.environment["ORIGAMI_CONSOLE_PNG"], let v = consoleViews(stageHost).first {
                 spin(1)
                 if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: rep)
                     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: png)) }
             }
         }
-        tabWindow.contentView = NSView()
+        stageWindow.contentView = NSView()
         // Pixel compare: what the core's renderer drew into our layer, read back from the
         // GPU, against QEMU's own screendump once the guest holds still.
         if let h = session.head, picture {
@@ -987,7 +987,7 @@ func runSelfTest(library: String, out: String) {
         check("console-view-attaches-at-its-real-size", own.firstAttach.map { $0 == want } ?? false,
               ["first": "\(String(describing: own.firstAttach))", "want": "\(want)"])
         // The terminal is the machine's, not the view's: scroll position and selection outlast the view, as when
-        // another tab shows and this one comes back, and a view that takes it up draws it all.
+        // another stage shows and this one comes back, and a view that takes it up draws it all.
         let kept = own.terminal
         for i in 0..<80 { try? host.core.fakeSay(key: model.record.key, text: "history \(i)\r\n") }
         _ = waitFor(10) { (kept?.scrollbackCount() ?? 0) > 20 }
@@ -1031,70 +1031,70 @@ func runSelfTest(library: String, out: String) {
         console.drainInput(); spin(0.2)
         check("console-send-accepted", console.error == nil, ["error": console.error ?? "none"])
         // The toggle needs a screen to toggle to and no panel; the window and the panel need only a running machine.
-        check("console-commands-enabled-when-running", model.tab?.hasScreen == true && app.isEnabled(.consoleWindow) && app.isEnabled(.consolePanel)
-              && app.isEnabled(.console), ["has_screen": "\(String(describing: model.tab?.hasScreen))"])
+        check("console-commands-enabled-when-running", model.stage?.hasScreen == true && app.isEnabled(.consoleWindow) && app.isEnabled(.consolePanel)
+              && app.isEnabled(.console), ["has_screen": "\(String(describing: model.stage?.hasScreen))"])
         model.consolePanel = true
         check("console-toggle-is-off-while-the-panel-shows", !app.isEnabled(.console), [:])
         model.consolePanel = false
     }
-    // The tab follows the core. A console in use is not left, and the screen is offered instead; an idle one
+    // The stage follows the core. A console in use is not left, and the screen is offered instead; an idle one
     // moves to the screen after a picture that lasts. A machine of its own, started and stopped here.
     if makeFakeMachine(host, library: library, name: "tabvic") == nil {
         app.rescanNow()
         if let m = app.model(named: "tabvic") {
             m.start()
-            _ = waitFor(60) { m.emulatorUp && m.tab != nil }
-            let tabKey = m.record.key, console = m.console(), probe = NSObject()
+            _ = waitFor(60) { m.emulatorUp && m.stage != nil }
+            let stageKey = m.record.key, console = m.console(), probe = NSObject()
             // Back to a new start on the console, with the picture dark so nothing counts down yet.
             func startOver() {
                 m.showSurface(.screen)
-                _ = waitFor(10) { m.tab?.surface == .screen }
-                try? host.core.fakeLit(key: tabKey, lit: false)
-                try? host.core.fakeReset(key: tabKey)
-                _ = waitFor(10) { m.tab?.surface == .console }
+                _ = waitFor(10) { m.stage?.surface == .screen }
+                try? host.core.fakeLit(key: stageKey, lit: false)
+                try? host.core.fakeReset(key: stageKey)
+                _ = waitFor(10) { m.stage?.surface == .console }
             }
             func holdsConsole(_ name: String) {
-                try? host.core.fakeLit(key: tabKey, lit: true)
-                let offered = waitFor(10) { m.tab?.screenReady == true }
+                try? host.core.fakeLit(key: stageKey, lit: true)
+                let offered = waitFor(10) { m.stage?.screenReady == true }
                 spin(1)
-                check(name, offered && m.tab?.surface == .console, ["surface": "\(String(describing: m.tab?.surface))", "screen_ready": "\(String(describing: m.tab?.screenReady))"])
+                check(name, offered && m.stage?.surface == .console, ["surface": "\(String(describing: m.stage?.surface))", "screen_ready": "\(String(describing: m.stage?.screenReady))"])
             }
             startOver()
-            try? host.core.fakeLit(key: tabKey, lit: true)
-            check("idle-console-moves-to-the-screen-after-a-lasting-picture", waitFor(10) { m.tab?.surface == .screen } && m.tab?.screenReady == false,
-                  ["surface": "\(String(describing: m.tab?.surface))"])
+            try? host.core.fakeLit(key: stageKey, lit: true)
+            check("idle-console-moves-to-the-screen-after-a-lasting-picture", waitFor(10) { m.stage?.surface == .screen } && m.stage?.screenReady == false,
+                  ["surface": "\(String(describing: m.stage?.surface))"])
             startOver()
             console.engaged = true; console.focus(probe, true)
             holdsConsole("console-with-the-keyboard-keeps-the-tab-and-offers-the-screen")
             console.focus(probe, false); console.engaged = false
-            // A console nobody has used does not hold the tab even when its view has the keyboard.
+            // A console nobody has used does not hold the stage even when its view has the keyboard.
             startOver()
             console.focus(probe, true)
-            try? host.core.fakeLit(key: tabKey, lit: true)
-            check("keyboard-in-an-unused-console-does-not-hold-the-tab", waitFor(10) { m.tab?.surface == .screen }, ["surface": "\(String(describing: m.tab?.surface))"])
+            try? host.core.fakeLit(key: stageKey, lit: true)
+            check("keyboard-in-an-unused-console-does-not-hold-the-tab", waitFor(10) { m.stage?.surface == .screen }, ["surface": "\(String(describing: m.stage?.surface))"])
             console.focus(probe, false)
             startOver()
             console.attach(rows: 24, cols: 80)
             console.send(.text(text: "a")); console.drainInput()
             holdsConsole("a-recent-key-keeps-the-tab-and-offers-the-screen")
-            // The screen is ready and waiting: a tab shown now offers it once, with its action. A tab switch is the
-            // hosted view swapped for nothing and back, as the app builds a machine's tab afresh each time.
-            let (hostView, tabWindow) = hosted(AnyView(MachineTab(model: m).environmentObject(app)), size: CGSize(width: 900, height: 600))
+            // The screen is ready and waiting: a stage shown now offers it once, with its action. A stage switch is the
+            // hosted view swapped for nothing and back, as the app builds a machine's stage afresh each time.
+            let (hostView, stageWindow) = hosted(AnyView(MachineStage(model: m).environmentObject(app)), size: CGSize(width: 900, height: 600))
             func switchAway() { hostView.rootView = AnyView(EmptyView()); spin(0.3) }
-            func switchBack() { hostView.rootView = AnyView(MachineTab(model: m).environmentObject(app)); hostView.layoutSubtreeIfNeeded() }
+            func switchBack() { hostView.rootView = AnyView(MachineStage(model: m).environmentObject(app)); hostView.layoutSubtreeIfNeeded() }
             let ready = origamiToast(kind: .screenReady, platform: .macos)
             check("screen-ready-toast-shows-once-with-show-screen",
                   waitFor(10) { app.notice?.text == ready.text && app.notice?.screenOf == m.id && app.notice?.action == ready.action }
-                  && waitFor(10) { m.tab?.screenReady == false }, ["notice": app.notice?.text ?? "none", "action": app.notice?.action ?? "none"])
+                  && waitFor(10) { m.stage?.screenReady == false }, ["notice": app.notice?.text ?? "none", "action": app.notice?.action ?? "none"])
             switchAway()
             app.showScreen(of: m.id)
-            check("show-screen-on-the-toast-switches-the-tab", waitFor(10) { m.tab?.surface == .screen } && app.notice == nil, [:])
+            check("show-screen-on-the-toast-switches-the-tab", waitFor(10) { m.stage?.surface == .screen } && app.notice == nil, [:])
             m.showSurface(.console)
-            _ = waitFor(10) { m.tab?.surface == .console }
+            _ = waitFor(10) { m.stage?.surface == .console }
             func consoleViews(_ v: NSView) -> [ConsoleNSView] { (v as? ConsoleNSView).map { [$0] } ?? v.subviews.flatMap(consoleViews) }
             switchBack()
             let shown = waitFor(10) { hostView.layoutSubtreeIfNeeded(); return consoleViews(hostView).count == 1 && console.terminal != nil }
-            for i in 0..<60 { try? host.core.fakeSay(key: tabKey, text: "history \(i)\r\n") }
+            for i in 0..<60 { try? host.core.fakeSay(key: stageKey, text: "history \(i)\r\n") }
             let kept = console.terminal
             _ = waitFor(10) { (kept?.scrollbackCount() ?? 0) > 10 }
             spin(0.5)
@@ -1108,7 +1108,7 @@ func runSelfTest(library: String, out: String) {
                   shown && back && kept != nil && console.terminal === kept && kept?.scrollOffset() == 5 && console.hasSelection,
                   ["shown": shown, "back": back, "scroll": Int(kept?.scrollOffset() ?? 0), "selected": console.hasSelection])
             switchAway()
-            tabWindow.contentView = nil; tabWindow.close()
+            stageWindow.contentView = nil; stageWindow.close()
             m.stop(force: true)
             _ = waitFor(60) { m.state == .stopped }
         } else { check("idle-console-moves-to-the-screen-after-a-lasting-picture", false, ["error": "the machine is not listed"]) }
@@ -1244,7 +1244,7 @@ func runSelfTest(library: String, out: String) {
         view.setVisible(true)
     }
 
-    // A running machine in a background tab must not make the UI re-render (a storm of
+    // A running machine in a background stage must not make the UI re-render (a storm of
     // redraws would drop sidebar clicks) or touch the host pointer.
     do {
         var changes = 0
@@ -1371,13 +1371,13 @@ func runSelfTest(library: String, out: String) {
         main.orderFront(nil)
         spin(2)
         let items = main.toolbar?.items ?? []
-        // The console toggle's tooltip is the tab's own, naming what it shows next.
+        // The console toggle's tooltip is the stage's own, naming what it shows next.
         let named = items.filter { ToolbarTip.byLabel[$0.label] != nil && $0.label != ui(.console) }
         check("toolbar-items-have-tooltips", named.count >= 6 && named.allSatisfy { $0.toolTip == ToolbarTip.byLabel[$0.label] },
               ["items": items.map { "\($0.label)|\($0.toolTip ?? "")|\($0.view?.toolTip ?? "")" }])
         let toggle = items.first { $0.label == ui(.console) }
-        check("console-toggle-in-the-toolbar-has-the-tabs-tooltip", toggle != nil && toggle?.toolTip == (app.current?.tab?.tooltip ?? toggle?.toolTip),
-              ["tooltip": toggle?.toolTip ?? "none", "tab": app.current?.tab?.tooltip ?? "none"])
+        check("console-toggle-in-the-toolbar-has-the-tabs-tooltip", toggle != nil && toggle?.toolTip == (app.current?.stage?.tooltip ?? toggle?.toolTip),
+              ["tooltip": toggle?.toolTip ?? "none", "tab": app.current?.stage?.tooltip ?? "none"])
         // The state is the window's subtitle, and the toolbar holds only the commands: no state pill.
         let ours = items.filter { !$0.itemIdentifier.rawValue.hasPrefix("NSToolbar") }
         check("toolbar-has-no-state-pill", ours.allSatisfy { ToolbarTip.byLabel[$0.label] != nil },
@@ -1453,7 +1453,7 @@ func runSelfTest(library: String, out: String) {
         bw.close()
     }
 
-    // 7a1. A 1280x1024 picture on a 2x display, in the real tab: the first window is one point per guest pixel
+    // 7a1. A 1280x1024 picture on a 2x display, in the real stage: the first window is one point per guest pixel
     // or the largest fit, the picture fills every size the window takes, the View menu's scales size the
     // window once, and the core draws fractional scales sharp bilinear.
     do {
@@ -1485,7 +1485,7 @@ func runSelfTest(library: String, out: String) {
                 let lw = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled, .resizable],
                                   backing: .buffered, defer: false)
                 lw.isReleasedWhenClosed = false
-                let lt = NSHostingView(rootView: MachineTab(model: wide).environmentObject(app).environment(\.displayScale, 2))
+                let lt = NSHostingView(rootView: MachineStage(model: wide).environmentObject(app).environment(\.displayScale, 2))
                 lw.contentView = lt
                 var got = CGSize.zero
                 let ok = waitFor(5) {
@@ -1504,13 +1504,13 @@ func runSelfTest(library: String, out: String) {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled, .resizable],
                              backing: .buffered, defer: false)
             w.isReleasedWhenClosed = false
-            let tab = NSHostingView(rootView: MachineTab(model: wide).environmentObject(app).environment(\.displayScale, 2))
-            w.contentView = tab
+            let stage = NSHostingView(rootView: MachineStage(model: wide).environmentObject(app).environment(\.displayScale, 2))
+            w.contentView = stage
             typealias Shown = (view: CGSize, layer: CGSize, drawable: CGSize, avail: CGSize)
             func shown() -> Shown {
-                tab.layoutSubtreeIfNeeded()
-                let v = displayViews(tab).first
-                let a = CGSize(width: tab.bounds.width - 60, height: tab.bounds.height - 60)
+                stage.layoutSubtreeIfNeeded()
+                let v = displayViews(stage).first
+                let a = CGSize(width: stage.bounds.width - 60, height: stage.bounds.height - 60)
                 return (v?.frame.size ?? .zero, v?.metalLayer.frame.size ?? .zero, v?.metalLayer.drawableSize ?? .zero, a)
             }
             func fills(_ s: Shown) -> Bool {
@@ -1518,7 +1518,7 @@ func runSelfTest(library: String, out: String) {
             }
             // The core draws into the view's own pixels.
             func drawn(_ s: Shown) -> Bool {
-                let k = displayViews(tab).first?.metalLayer.contentsScale ?? 0
+                let k = displayViews(stage).first?.metalLayer.contentsScale ?? 0
                 return s.layer == s.view && s.drawable == CGSize(width: (s.view.width * k).rounded(), height: (s.view.height * k).rounded())
             }
             func info(_ s: Shown) -> [String: Any] {
@@ -1549,7 +1549,7 @@ func runSelfTest(library: String, out: String) {
             }
             // At 1.59 output pixels per guest pixel, the fake picture's red channel drops from 255 to 0 every 256
             // guest pixels. Sharp bilinear blends each drop over at most one output pixel; plain bilinear over two.
-            if let v = displayViews(tab).first {
+            if let v = displayViews(stage).first {
                 try? host.core.fakeAdvanceFrame(key: wide.record.key)
                 _ = waitFor(5) { v.presented > 0 && v.readback() != nil }
                 if let rb = v.readback() {
@@ -1698,7 +1698,7 @@ func runSelfTest(library: String, out: String) {
         if let old = app.model(named: "old") {
             check("upgrade-state-has-the-core-word-and-no-start", old.state == .needsUpgrade && old.word == origamiStateLabel(state: .needsUpgrade).word && !old.canStart,
                   ["state": old.state.word])
-            let card = snapshot(MachineTab(model: old).environmentObject(app), size: CGSize(width: 760, height: 560), to: "\(out)/ui-upgrade-card.png")
+            let card = snapshot(MachineStage(model: old).environmentObject(app), size: CGSize(width: 760, height: 560), to: "\(out)/ui-upgrade-card.png")
             check("ui-upgrade-card-renders", card.ok && card.colours > 5, ["distinct_colours_sampled": card.colours])
             old.upgrade()
             check("upgrade-replaces-the-card-with-the-machine", waitFor(60) { old.state == .stopped && !old.upgrading },

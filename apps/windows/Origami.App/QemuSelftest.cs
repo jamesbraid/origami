@@ -254,7 +254,7 @@ public static class Selftest
 
         w.Invoke("machine.start");
         Add("start reaches Running", await Until(() => core.Status(key).State == MachineState.Running, 180_000), core.Status(key).Reason + " " + core.Status(key).LastError);
-        core.ShowSurface(key, TabSurface.Screen); // the PROM may print on the console, and the screen is what this run checks
+        core.ShowSurface(key, StageSurface.Screen); // the PROM may print on the console, and the screen is what this run checks
         var disp = w.DisplayViewForTest;
         var attached = await Until(() => disp.Attached, 120_000);
         var why = disp.LastError ?? "";

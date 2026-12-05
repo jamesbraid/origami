@@ -141,11 +141,11 @@ public static class Selftest
     [System.Runtime.InteropServices.DllImport("shell32", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     static extern uint ExtractIconEx(string file, int index, IntPtr[]? large, IntPtr[]? small, uint n);
 
-    /// <summary>Waits for a machine to run, then puts its tab on the screen: a fake machine's PROM prints on the console, so it starts there.</summary>
+    /// <summary>Waits for a machine to run, then puts its stage on the screen: a fake machine's PROM prints on the console, so it starts there.</summary>
     internal static async Task<bool> RunningOnScreen(UniffiCoreClient core, string key, int ms)
     {
         var up = await Until(() => core.Status(key).State == MachineState.Running, ms);
-        if (up) core.ShowSurface(key, TabSurface.Screen);
+        if (up) core.ShowSurface(key, StageSurface.Screen);
         return up;
     }
 
@@ -869,22 +869,22 @@ public static class Selftest
             Check("terminal: Backspace goes through the core as ^H and moves the echoed cursor left", await Until(() => con.CursorCol == col0 - 1, 3000), $"column {col0} -> {con.CursorCol}");
         }
 
-        // --- the console in the tab: it replaces the screen, keeps its place across tab switches, and a console in use is never left ---
+        // --- the console in the stage: it replaces the screen, keeps its place across stage switches, and a console in use is never left ---
         var offer = OrigamiFfiMethods.OrigamiToast(new uniffi.origami_ffi.OrigamiToastKind.ScreenReady(), uniffi.origami_ffi.OrigamiPlatform.Windows);
-        // The guest resets, so the tab starts over on the console; the core then holds it there or lets it go to the screen.
+        // The guest resets, so the stage starts over on the console; the core then holds it there or lets it go to the screen.
         async Task<bool> ResetHeldBack()
         {
             w.SayForTest("");
             core.FakeReset(key);
-            core.Open(key).Tab(uniffi.origami_ffi.OrigamiPlatform.Windows); // the core sees the new start before a key can be counted against it
-            return await Until(() => w.ToastTextForTest == offer.Text && w.ToastActionForTest == offer.Action, 8000) && core.Tab(key) is { Surface: TabSurface.Console };
+            core.Open(key).Stage(uniffi.origami_ffi.OrigamiPlatform.Windows); // the core sees the new start before a key can be counted against it
+            return await Until(() => w.ToastTextForTest == offer.Text && w.ToastActionForTest == offer.Action, 8000) && core.Stage(key) is { Surface: StageSurface.Console };
         }
         w.SayForTest("");
-        Check("tab console: the machine has a screen, so the toggle is on", core.Tab(key) is { HasScreen: true } && w.CommandEnabledForTest("ConsoleButton"), $"{core.Tab(key)}");
+        Check("tab console: the machine has a screen, so the toggle is on", core.Stage(key) is { HasScreen: true } && w.CommandEnabledForTest("ConsoleButton"), $"{core.Stage(key)}");
         var windowOpen = w.ConsolesOpen == 1;
         w.Invoke("view.console");
         Check("tab console: with a console window open the toggle brings it forward and the tab keeps the screen",
-            windowOpen && w.ConsoleTabForTest == null && core.Tab(key) is { Surface: TabSurface.Screen }, $"window open {windowOpen}, tab {core.Tab(key)?.Surface}");
+            windowOpen && w.ConsoleStageForTest == null && core.Stage(key) is { Surface: StageSurface.Screen }, $"window open {windowOpen}, tab {core.Stage(key)?.Surface}");
         w.CloseConsoles();
         w.Activate();
         w.Invoke("view.console-panel");
@@ -900,45 +900,45 @@ public static class Selftest
         w.AnnouncedForTest = "";
         core.FakeReset(key);
         Check("tab console: a console that came up by itself, keyboard and all, lets the core go to the screen",
-            await Until(() => w.AnnouncedForTest == "Showing the console", 8000) && await Until(() => core.Tab(key) is { Surface: TabSurface.Screen } && w.ConsoleTabForTest == null && w.AnnouncedForTest == "Showing the screen", 8000),
-            $"tab {core.Tab(key)?.Surface}, said '{w.AnnouncedForTest}'");
+            await Until(() => w.AnnouncedForTest == "Showing the console", 8000) && await Until(() => core.Stage(key) is { Surface: StageSurface.Screen } && w.ConsoleStageForTest == null && w.AnnouncedForTest == "Showing the screen", 8000),
+            $"tab {core.Stage(key)?.Surface}, said '{w.AnnouncedForTest}'");
         Check("tab console: the screen attaches again once the console lets go", await Until(() => disp.Attached, 8000), $"attached {disp.Attached}");
         w.SetEngagedForTest(key, true);
         w.AnnouncedForTest = "";
-        Check("tab console: an engaged console in use keeps the tab and the core offers the screen once", await ResetHeldBack(), $"toast '{w.ToastTextForTest}', tab {core.Tab(key)?.Surface}");
-        var tabView = w.ConsoleTabForTest;
+        Check("tab console: an engaged console in use keeps the tab and the core offers the screen once", await ResetHeldBack(), $"toast '{w.ToastTextForTest}', tab {core.Stage(key)?.Surface}");
+        var stageView = w.ConsoleStageForTest;
         Check("tab console: the console takes the screen's place, the picture's window goes, and the switch is announced",
-            tabView != null && !w.PictureWindowVisibleForTest && !w.DisplayViewForTest.Attached && w.AnnouncedForTest == "Showing the console",
-            $"view {tabView != null}, picture window {w.PictureWindowVisibleForTest}, said '{w.AnnouncedForTest}'");
-        if (tabView != null)
+            stageView != null && !w.PictureWindowVisibleForTest && !w.DisplayViewForTest.Attached && w.AnnouncedForTest == "Showing the console",
+            $"view {stageView != null}, picture window {w.PictureWindowVisibleForTest}, said '{w.AnnouncedForTest}'");
+        if (stageView != null)
         {
             var term0 = w.TerminalForTest(key);
             for (var n = 0; n < 120; n++) core.FakeSay(key, $"tab line {n}\r\n");
-            await Until(() => tabView.TextForTest.Contains("tab line 119"), 5000);
-            tabView.ScrollBack(5);
+            await Until(() => stageView.TextForTest.Contains("tab line 119"), 5000);
+            stageView.ScrollBack(5);
             w.SelectForTest(rows.First(k => k != key));
-            Check("tab console: another machine takes the stage but the console's view and terminal stay", await Until(() => w.SelectedKey != key && w.ConsoleTabForTest == null, 3000)
-                && ReferenceEquals(w.ConsoleViewForTest(key), tabView) && term0 is not null && ReferenceEquals(term0, w.TerminalForTest(key)), $"selected {w.SelectedKey}");
+            Check("tab console: another machine takes the stage but the console's view and terminal stay", await Until(() => w.SelectedKey != key && w.ConsoleStageForTest == null, 3000)
+                && ReferenceEquals(w.ConsoleViewForTest(key), stageView) && term0 is not null && ReferenceEquals(term0, w.TerminalForTest(key)), $"selected {w.SelectedKey}");
             w.SelectForTest(key);
-            Check("tab console: back on the machine it is the same view, still scrolled back", await Until(() => ReferenceEquals(w.ConsoleTabForTest, tabView), 3000) && tabView.ScrollOffset == 5, $"offset {tabView.ScrollOffset}");
-            tabView.ScrollBack(-tabView.ScrollOffset);
-            // The view's own report of focus, once engaged, is what holds the tab, with no help from the test.
-            tabView.FocusTerminal();
-            Check("tab console: focus in the console is enough to hold the tab", await Until(() => tabView.Use.Focused, 3000) && await ResetHeldBack(), $"focused {tabView.Use.Focused}, tab {core.Tab(key)?.Surface}");
+            Check("tab console: back on the machine it is the same view, still scrolled back", await Until(() => ReferenceEquals(w.ConsoleStageForTest, stageView), 3000) && stageView.ScrollOffset == 5, $"offset {stageView.ScrollOffset}");
+            stageView.ScrollBack(-stageView.ScrollOffset);
+            // The view's own report of focus, once engaged, is what holds the stage, with no help from the test.
+            stageView.FocusTerminal();
+            Check("tab console: focus in the console is enough to hold the tab", await Until(() => stageView.Use.Focused, 3000) && await ResetHeldBack(), $"focused {stageView.Use.Focused}, tab {core.Stage(key)?.Surface}");
             // A key alone, with the keyboard elsewhere, holds it until the key is five seconds old.
             w.FocusLibrary();
-            await Until(() => !tabView.Use.Focused, 2000);
+            await Until(() => !stageView.Use.Focused, 2000);
             w.SayForTest("");
             core.FakeReset(key);
-            // A tab read under 250 ms after a step reuses it: wait that out so the read sees the reset before the key.
+            // A stage read under 250 ms after a step reuses it: wait that out so the read sees the reset before the key.
             await Task.Delay(300);
-            core.Open(key).Tab(uniffi.origami_ffi.OrigamiPlatform.Windows);
+            core.Open(key).Stage(uniffi.origami_ffi.OrigamiPlatform.Windows);
             core.ConsoleKeyed(key);
-            Check("tab console: a recent key holds the tab too", await Until(() => w.ToastTextForTest == offer.Text, 8000) && core.Tab(key) is { Surface: TabSurface.Console }, $"toast '{w.ToastTextForTest}', tab {core.Tab(key)?.Surface}");
+            Check("tab console: a recent key holds the tab too", await Until(() => w.ToastTextForTest == offer.Text, 8000) && core.Stage(key) is { Surface: StageSurface.Console }, $"toast '{w.ToastTextForTest}', tab {core.Stage(key)?.Surface}");
             await Task.Delay(5500);
             core.FakeReset(key);
             Check("tab console: with nothing holding the console the core goes to the screen, and the switch is announced",
-                await Until(() => core.Tab(key) is { Surface: TabSurface.Screen } && w.ConsoleTabForTest == null && w.AnnouncedForTest == "Showing the screen", 8000), $"tab {core.Tab(key)?.Surface}, said '{w.AnnouncedForTest}'");
+                await Until(() => core.Stage(key) is { Surface: StageSurface.Screen } && w.ConsoleStageForTest == null && w.AnnouncedForTest == "Showing the screen", 8000), $"tab {core.Stage(key)?.Surface}, said '{w.AnnouncedForTest}'");
         }
         Check("tab console: the screen is back and attached", await Until(() => disp.Attached, 8000), $"attached {disp.Attached}");
 
@@ -1334,15 +1334,15 @@ public static class Selftest
         w.Invoke("machine.start");
         Check("headless: the machine starts", await Until(() => core.Status(blind).State == MachineState.Running, 15_000), core.Status(blind).Reason);
         Check("headless: the state says Running, not a word of its own", await Until(() => w.PillTextForTest == "Running", 3000), w.PillTextForTest);
-        Check("headless: the console is the machine's view, with no display attached", await Until(() => w.ConsoleTabForTest != null, 3000) && !w.DisplayViewForTest.Attached && !w.DisplayVisibleForTest);
+        Check("headless: the console is the machine's view, with no display attached", await Until(() => w.ConsoleStageForTest != null, 3000) && !w.DisplayViewForTest.Attached && !w.DisplayVisibleForTest);
         Check("headless: the toggle is off and says why, in the core's words", await Until(() => !w.CommandEnabledForTest("ConsoleButton") && w.ConsoleToggleTipForTest == "This machine has no screen.", 3000), $"{w.CommandEnabledForTest("ConsoleButton")} '{w.ConsoleToggleTipForTest}'");
-        if (w.ConsoleTabForTest is { } pane)
+        if (w.ConsoleStageForTest is { } pane)
         {
             core.FakeSay(blind, "serial only\r\n");
             Check("headless: guest output reaches the pane", await Until(() => pane.TextForTest.Contains("serial only"), 3000), pane.TextForTest.Replace("\n", " | "));
         }
         w.Invoke("machine.stop", true);
-        Check("headless: stopping closes the pane", await Until(() => core.Status(blind).State == MachineState.Stopped && w.ConsoleTabForTest == null && w.TerminalForTest(blind) == null, 8000), core.Status(blind).Reason);
+        Check("headless: stopping closes the pane", await Until(() => core.Status(blind).State == MachineState.Stopped && w.ConsoleStageForTest == null && w.TerminalForTest(blind) == null, 8000), core.Status(blind).Reason);
 
         // --- the stopped machine's pane is tinted with its chassis colour, fading toward the bottom ---
         Check("tint: the summary pane is tinted, strongest at the top", await Until(() => w.TintForTest is not null && w.TintTopAlphaForTest == PaneTint.TopAlpha && w.TintBottomAlphaForTest == PaneTint.BottomAlpha, 3000),
@@ -1367,7 +1367,7 @@ public static class Selftest
         var elsewhere = Path.Combine(dir, "elsewhere-library");
         w.ApplySettings(new AppSettings { LibraryRoot = elsewhere });
         Check("library folder: the list switches to the new, empty folder", await Until(() => w.LibraryCount == 0 && core.LibraryRoot == elsewhere, 5000), $"count {w.LibraryCount}");
-        // The machine that was selected is gone from this folder: refreshing must neither throw nor keep a tab for it.
+        // The machine that was selected is gone from this folder: refreshing must neither throw nor keep a stage for it.
         Check("library folder: a selected machine that left the list leaves nothing selected and no crash", await Until(() => w.SelectedKey is null, 5000), $"selected {w.SelectedKey}");
         await core.CreateMachineAsync("Other folder", core.Catalogue()[0].Id);
         Check("library folder: a machine made there is listed", await Until(() => w.LibraryCount == 1, 5000), $"count {w.LibraryCount}");

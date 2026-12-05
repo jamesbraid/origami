@@ -518,20 +518,20 @@ public sealed class UniffiCoreClient : ICoreClient
     public StatusBarInfo? StatusBar(string key, bool follows, bool captured) =>
         _snap.Bars.TryGetValue(key, out var b) ? new StatusBarInfo(b.Picture, follows ? b.Follow : captured ? b.Capture : null) : null;
 
-    static TabInfo TabOf(OrigamiTab t) => new(Enum.Parse<TabSurface>(t.Surface.ToString()), t.HasScreen, t.ScreenReady, t.Toggle, t.Tooltip);
+    static StageInfo StageOf(OrigamiStage t) => new(Enum.Parse<StageSurface>(t.Surface.ToString()), t.HasScreen, t.ScreenReady, t.Toggle, t.Tooltip);
 
-    /// <summary>Asked of the core each time: it orders tab reads itself and answers from memory, so the window never lags its State event.</summary>
-    public TabInfo? Tab(string key)
+    /// <summary>Asked of the core each time: it orders stage reads itself and answers from memory, so the window never lags its State event.</summary>
+    public StageInfo? Stage(string key)
     {
-        try { return TabOf(M(key).Tab(OrigamiPlatform.Windows)); }
+        try { return StageOf(M(key).Stage(OrigamiPlatform.Windows)); }
         catch (CoreException) { return null; }
     }
 
-    public void ShowSurface(string key, TabSurface surface)
+    public void ShowSurface(string key, StageSurface surface)
     {
         var m = M(key);
-        m.Tab(OrigamiPlatform.Windows); // a choice made before the tab has seen this run would be lost to its reset
-        m.ShowSurface(surface == TabSurface.Console ? OrigamiSurface.Console : OrigamiSurface.Screen);
+        m.Stage(OrigamiPlatform.Windows); // a choice made before the stage has seen this run would be lost to its reset
+        m.ShowSurface(surface == StageSurface.Console ? OrigamiSurface.Console : OrigamiSurface.Screen);
     }
 
     public void SetConsoleUse(string key, bool focused, bool selected, bool scrolledBack, bool waiting)

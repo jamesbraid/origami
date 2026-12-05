@@ -26,7 +26,7 @@ pub enum Action {
     View2x,
     /// The window's zoom button.
     Zoom,
-    /// The machine's tab is left and come back to.
+    /// The machine's stage is left and come back to.
     Reattach,
     /// The machine is stopped and started, so a new run's first picture arrives in a window of the row's pane.
     FirstWindow,

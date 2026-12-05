@@ -45,7 +45,7 @@ struct MainView: View {
                 if let model, app.windowOf(model.id) != nil {
                     OwnWindowPage(model: model)
                 } else if let model {
-                    MachineTab(model: model).id(model.id)
+                    MachineStage(model: model).id(model.id)
                 } else {
                     EmptyDetail()
                 }
@@ -59,7 +59,7 @@ struct MainView: View {
             .toolbar { MachineToolbar(model: model, inLibrary: true) }
         }
         .frame(minWidth: 820, minHeight: 560)
-        .background(ToolbarTooltips(console: app.selectedModel?.tab?.tooltip ?? "").frame(width: 0, height: 0))
+        .background(ToolbarTooltips(console: app.selectedModel?.stage?.tooltip ?? "").frame(width: 0, height: 0))
         .background(WindowAccessor { app.registerLibraryWindow($0) }.frame(width: 0, height: 0))
         .onAppear {
             app.openWindow = { openWindow(id: $0) }
@@ -306,10 +306,10 @@ struct MachineToolbar: ToolbarContent {
             ToolbarItem(placement: .primaryAction) { PointerControl(model: m) }
         }
         ToolbarItem(placement: .primaryAction) {
-            Toggle(isOn: Binding(get: { model?.tab?.surface == .console }, set: { _ in app.invoke(.console, on: model) })) {
+            Toggle(isOn: Binding(get: { model?.stage?.surface == .console }, set: { _ in app.invoke(.console, on: model) })) {
                 Label(ui(.console), systemImage: "terminal")
             }
-            .toggleStyle(.button).disabled(!app.isEnabled(.console, on: model)).help(model?.tab?.tooltip ?? CommandID.console.tooltip ?? "")
+            .toggleStyle(.button).disabled(!app.isEnabled(.console, on: model)).help(model?.stage?.tooltip ?? CommandID.console.tooltip ?? "")
         }
         ToolbarItem(placement: .primaryAction) {
             Toggle(isOn: $app.showsCpu) { Label(ui(.cpuLoad), systemImage: "cpu") }

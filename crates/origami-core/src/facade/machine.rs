@@ -249,7 +249,7 @@ pub(crate) struct Shared {
     pub(crate) next_operation: Arc<AtomicU64>,
     pub(crate) ring_bytes: usize,
     pub(crate) stop_patience: Duration,
-    pub(crate) timing: super::surface::TabTiming,
+    pub(crate) timing: super::surface::StageTiming,
 }
 
 pub(crate) struct MachineInner {
@@ -269,15 +269,15 @@ pub(crate) struct MachineInner {
     guide: Mutex<GuideSeen>,
     /// A picture a front end left behind for the next view, tied to the run it is from.
     kept: Mutex<Option<Kept>>,
-    pub(crate) tab: Mutex<super::surface::Tab>,
-    /// Holds a tab step from its facts to its result, so steps run in order.
+    pub(crate) stage: Mutex<super::surface::Stage>,
+    /// Holds a stage step from its facts to its result, so steps run in order.
     pub(crate) step: Mutex<()>,
     /// When the last step ran and what it found, so a UI's calls do no disk reads.
     pub(crate) stepped: Mutex<Option<(Instant, super::Surface)>>,
     /// Resets this core asked for, which count for an engine that reports none.
     pub(crate) asked_resets: AtomicU32,
     pub(crate) app_visible: AtomicBool,
-    /// The tab needs pictures to decide, shown or not.
+    /// The stage needs pictures to decide, shown or not.
     pub(crate) watching: AtomicBool,
 }
 
@@ -337,7 +337,7 @@ impl Machine {
                 next_hook: AtomicU64::new(1),
                 guide: Mutex::default(),
                 kept: Mutex::new(None),
-                tab: Mutex::default(),
+                stage: Mutex::default(),
                 step: Mutex::new(()),
                 stepped: Mutex::new(None),
                 asked_resets: AtomicU32::new(0),
@@ -632,36 +632,36 @@ impl Machine {
         self.inner.boot_console()
     }
 
-    pub fn tab(&self, platform: super::Platform) -> super::TabView {
-        self.inner.tab_view(platform)
+    pub fn stage(&self, platform: super::Platform) -> super::StageView {
+        self.inner.stage_view(platform)
     }
 
     pub fn show_surface(&self, surface: super::Surface) {
-        // A start the tab has not seen yet would otherwise begin again over this choice.
+        // A start the stage has not seen yet would otherwise begin again over this choice.
         // Under the step lock, so no step that began earlier can write the old surface back.
         let _ordered = self.inner.step.lock().unwrap();
         self.inner.step_locked();
-        self.inner.tab.lock().unwrap().show(surface);
+        self.inner.stage.lock().unwrap().show(surface);
         *self.inner.stepped.lock().unwrap() = None;
         self.inner.apply_visible();
         self.inner.shared.slot.raise(&[EventKind::State]);
     }
 
     pub fn set_console_use(&self, in_use: super::ConsoleUse) {
-        self.inner.tab.lock().unwrap().set_use(in_use);
+        self.inner.stage.lock().unwrap().set_use(in_use);
     }
 
     /// What the apps last reported for the console, for a test of that path.
     pub fn console_use(&self) -> super::ConsoleUse {
-        self.inner.tab.lock().unwrap().console_use()
+        self.inner.stage.lock().unwrap().console_use()
     }
 
     pub fn console_keyed(&self) {
-        self.inner.tab.lock().unwrap().key(Instant::now());
+        self.inner.stage.lock().unwrap().key(Instant::now());
     }
 
     pub fn screen_ready_shown(&self) {
-        self.inner.tab.lock().unwrap().screen_ready_shown();
+        self.inner.stage.lock().unwrap().screen_ready_shown();
     }
 
     /// Run `work` on the stopped machine's directory under the edit guard,

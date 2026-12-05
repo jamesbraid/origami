@@ -151,7 +151,7 @@ private func runDocsShots(out: String) {
             let m = MachineModel(summary: syntheticSummary("octane2", problem: problem), host: host, defaultPointer: .follow)
             prepare(m)
             m.injectStaleState(state)
-            capture(window("octane2", MachineTab(model: m), 700, 460, dark: dark), "macos-card-\(name)\(dark ? "-dark" : "")")
+            capture(window("octane2", MachineStage(model: m), 700, 460, dark: dark), "macos-card-\(name)\(dark ? "-dark" : "")")
         }
         let slot = OrigamiErrorInfo(kind: .invalid, message: "Its graphics board is set to a slot this model doesn't have.", detail: "graphics slot 7", fix: .openSettings)
         for dark in [false, true] {
@@ -287,7 +287,7 @@ private func runDocsShots(out: String) {
     #endif
     guard waitFor(120, { model.state == .running }) else { fail("the machine did not reach Running (\(model.state.word))") }
     // The pictures are of the screen, which a machine whose PROM prints on the console reaches only after a while.
-    if waitFor(60, { model.emulatorUp && model.tab != nil }) { model.showSurface(.screen) }
+    if waitFor(60, { model.emulatorUp && model.stage != nil }) { model.showSurface(.screen) }
     #if !FAKE
     // IRIX boots from the disk: wait until the guest's picture has stopped changing for a minute.
     let bootedAt = Date()

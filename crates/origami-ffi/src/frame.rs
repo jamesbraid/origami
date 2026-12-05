@@ -1299,7 +1299,7 @@ pub(crate) mod present {
     impl Drop for Inner {
         fn drop(&mut self) {
             // The display client gave this view the only copy of the picture; the next view of
-            // the machine (a tab switched back to) starts from it.
+            // the machine (a stage switched back to) starts from it.
             if let Some(t) = self.texture.take() {
                 self.machine
                     .machine

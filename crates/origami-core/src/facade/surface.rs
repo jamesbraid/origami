@@ -1,4 +1,4 @@
-//! What a machine's tab shows, the screen or the console, and when it moves
+//! What a machine's stage shows, the screen or the console, and when it moves
 //! from one to the other by itself. The apps follow; they decide nothing.
 
 use super::commands::{display_keys, Platform};
@@ -24,16 +24,16 @@ pub struct ConsoleUse {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct TabTiming {
+pub struct StageTiming {
     pub settle: Duration,
     pub key_quiet: Duration,
-    /// A tab read this soon after a step reuses it, so a UI's calls read no files.
+    /// A stage read this soon after a step reuses it, so a UI's calls read no files.
     pub fresh: Duration,
 }
 
-impl Default for TabTiming {
+impl Default for StageTiming {
     fn default() -> Self {
-        TabTiming {
+        StageTiming {
             settle: Duration::from_secs(2),
             key_quiet: Duration::from_secs(5),
             fresh: Duration::from_millis(250),
@@ -41,12 +41,12 @@ impl Default for TabTiming {
     }
 }
 
-/// How often the core looks at a running machine's tab: a picture that
+/// How often the core looks at a running machine's stage: a picture that
 /// appears or a reset that happens makes no event of its own.
 const POLL: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TabView {
+pub struct StageView {
     pub surface: Surface,
     pub has_screen: bool,
     pub screen_ready: bool,
@@ -55,7 +55,7 @@ pub struct TabView {
 }
 
 #[derive(Default)]
-pub(crate) struct Tab {
+pub(crate) struct Stage {
     start: Option<(u64, u32)>,
     surface: Option<Surface>,
     undecided: bool,
@@ -66,7 +66,7 @@ pub(crate) struct Tab {
     boot_screen: Option<(u64, bool)>,
 }
 
-impl Tab {
+impl Stage {
     pub(crate) fn surface(&self) -> Surface {
         self.surface.unwrap_or(Surface::Console)
     }
@@ -101,7 +101,7 @@ impl Tab {
         self.screen_ready
     }
 
-    fn quiet(&self, now: Instant, timing: TabTiming, waiting: bool) -> bool {
+    fn quiet(&self, now: Instant, timing: StageTiming, waiting: bool) -> bool {
         let keyed = self
             .key_at
             .is_some_and(|at| now.duration_since(at) < timing.key_quiet);
@@ -109,18 +109,18 @@ impl Tab {
         !(u.focused || u.selected || u.scrolled_back || u.waiting || keyed || waiting)
     }
 
-    pub(crate) fn step(&mut self, facts: &Facts, timing: TabTiming, now: Instant) -> bool {
+    pub(crate) fn step(&mut self, facts: &Facts, timing: StageTiming, now: Instant) -> bool {
         let before = (self.surface(), self.screen_ready);
         if !facts.up {
-            *self = Tab {
+            *self = Stage {
                 in_use: self.in_use,
                 boot_screen: self.boot_screen,
-                ..Tab::default()
+                ..Stage::default()
             };
             return before != (self.surface(), self.screen_ready);
         }
         if self.start != Some(facts.start) {
-            *self = Tab {
+            *self = Stage {
                 start: Some(facts.start),
                 surface: Some(if facts.has_screen && facts.boot_screen {
                     Surface::Screen
@@ -130,7 +130,7 @@ impl Tab {
                 undecided: facts.has_screen && !facts.boot_screen,
                 in_use: self.in_use,
                 boot_screen: self.boot_screen,
-                ..Tab::default()
+                ..Stage::default()
             };
         }
         if self.undecided {
@@ -240,7 +240,7 @@ pub fn console_panel_title(shown: bool, platform: Platform) -> &'static str {
 }
 
 impl MachineInner {
-    fn tab_facts(&self) -> Facts {
+    fn stage_facts(&self) -> Facts {
         let (session, frames, serial) = {
             let run = self.run.lock().unwrap();
             (run.session.clone(), run.frames.clone(), run.serial)
@@ -262,23 +262,23 @@ impl MachineInner {
             session.as_ref().map_or(0, |s| s.resets()) + self.asked_resets.load(Ordering::Acquire);
         let has_screen = self.has_screen();
         let boot_screen = has_screen && {
-            let tab = self.tab.lock().unwrap();
-            match tab.boot_screen {
+            let stage = self.stage.lock().unwrap();
+            match stage.boot_screen {
                 Some((run, screen)) if run == serial => screen,
                 _ => {
-                    drop(tab);
+                    drop(stage);
                     let screen = self.boot_console().ok() == Some(BootConsole::Screen);
-                    self.tab.lock().unwrap().boot_screen = Some((serial, screen));
+                    self.stage.lock().unwrap().boot_screen = Some((serial, screen));
                     screen
                 }
             }
         };
         // The picture and the console are read only while a decision hangs on them.
-        // A start the tab has not seen needs it too, or its first look is blind.
+        // A start the stage has not seen needs it too, or its first look is blind.
         let start = (serial, resets);
         let need = {
-            let tab = self.tab.lock().unwrap();
-            tab.undecided || tab.screen_ready || tab.start != Some(start)
+            let stage = self.stage.lock().unwrap();
+            stage.undecided || stage.screen_ready || stage.start != Some(start)
         };
         let lit = need
             && frames.is_some_and(|frames| {
@@ -315,18 +315,18 @@ impl MachineInner {
                 .is_some_and(|f| !f.heads().is_empty())
     }
 
-    pub(crate) fn tab_step(&self) -> Surface {
+    pub(crate) fn stage_step(&self) -> Surface {
         let _ordered = self.step.lock().unwrap();
         self.step_locked()
     }
 
-    /// A tab step with the `step` lock already held.
+    /// A stage step with the `step` lock already held.
     pub(crate) fn step_locked(&self) -> Surface {
-        let facts = self.tab_facts();
+        let facts = self.stage_facts();
         let (changed, surface, watching) = {
-            let mut tab = self.tab.lock().unwrap();
-            let changed = tab.step(&facts, self.shared.timing, Instant::now());
-            (changed, tab.surface(), tab.watching())
+            let mut stage = self.stage.lock().unwrap();
+            let changed = stage.step(&facts, self.shared.timing, Instant::now());
+            (changed, stage.surface(), stage.watching())
         };
         self.watch_frames(watching);
         *self.stepped.lock().unwrap() = Some((Instant::now(), surface));
@@ -336,7 +336,7 @@ impl MachineInner {
         surface
     }
 
-    /// Keep the picture coming while the tab waits to see it, even with no view.
+    /// Keep the picture coming while the stage waits to see it, even with no view.
     fn watch_frames(&self, watching: bool) {
         self.watching.store(watching, Ordering::Release);
         self.apply_visible();
@@ -355,14 +355,14 @@ impl MachineInner {
 pub(crate) fn spawn_watch(inner: &Arc<MachineInner>, serial: u64) {
     let weak: Weak<MachineInner> = Arc::downgrade(inner);
     let _ = std::thread::Builder::new()
-        .name("origami-tab".into())
+        .name("origami-stage".into())
         .spawn(move || loop {
             std::thread::sleep(POLL);
             let Some(inner) = weak.upgrade() else { return };
             if inner.run.lock().unwrap().serial != serial {
                 return;
             }
-            inner.tab_step();
+            inner.stage_step();
             let run = inner.run.lock().unwrap();
             if !inner.live(&run) {
                 return;
@@ -371,20 +371,20 @@ pub(crate) fn spawn_watch(inner: &Arc<MachineInner>, serial: u64) {
 }
 
 impl MachineInner {
-    pub(crate) fn tab_view(&self, platform: Platform) -> TabView {
+    pub(crate) fn stage_view(&self, platform: Platform) -> StageView {
         let fresh = self
             .stepped
             .lock()
             .unwrap()
             .filter(|(at, _)| at.elapsed() < self.shared.timing.fresh)
             .map(|(_, surface)| surface);
-        let surface = fresh.unwrap_or_else(|| self.tab_step());
+        let surface = fresh.unwrap_or_else(|| self.stage_step());
         let (screen_ready, has_screen) = {
-            let tab = self.tab.lock().unwrap();
-            (tab.screen_ready(), self.has_screen())
+            let stage = self.stage.lock().unwrap();
+            (stage.screen_ready(), self.has_screen())
         };
         let (toggle, tooltip) = words(surface, has_screen, platform);
-        TabView {
+        StageView {
             surface,
             has_screen,
             screen_ready,
@@ -398,7 +398,7 @@ impl MachineInner {
 mod tests {
     use super::*;
 
-    const T: TabTiming = TabTiming {
+    const T: StageTiming = StageTiming {
         settle: Duration::from_secs(2),
         key_quiet: Duration::from_secs(5),
         fresh: Duration::ZERO,
@@ -422,27 +422,27 @@ mod tests {
     #[test]
     fn the_console_comes_first_and_the_screen_follows_two_seconds_of_picture() {
         let t0 = Instant::now();
-        let mut tab = Tab::default();
-        tab.step(&facts(false), T, t0);
-        assert_eq!(tab.surface(), Surface::Console);
-        tab.step(&facts(true), T, secs(t0, 1));
-        tab.step(&facts(true), T, secs(t0, 2));
-        assert_eq!(tab.surface(), Surface::Console, "one second of picture");
-        assert!(tab.step(&facts(true), T, secs(t0, 3)));
-        assert_eq!(tab.surface(), Surface::Screen);
+        let mut stage = Stage::default();
+        stage.step(&facts(false), T, t0);
+        assert_eq!(stage.surface(), Surface::Console);
+        stage.step(&facts(true), T, secs(t0, 1));
+        stage.step(&facts(true), T, secs(t0, 2));
+        assert_eq!(stage.surface(), Surface::Console, "one second of picture");
+        assert!(stage.step(&facts(true), T, secs(t0, 3)));
+        assert_eq!(stage.surface(), Surface::Screen);
     }
 
     #[test]
     fn a_picture_that_goes_dark_starts_the_count_again() {
         let t0 = Instant::now();
-        let mut tab = Tab::default();
-        tab.step(&facts(true), T, t0);
-        tab.step(&facts(false), T, secs(t0, 1));
-        tab.step(&facts(true), T, secs(t0, 2));
-        tab.step(&facts(true), T, secs(t0, 3));
-        assert_eq!(tab.surface(), Surface::Console);
-        tab.step(&facts(true), T, secs(t0, 4));
-        assert_eq!(tab.surface(), Surface::Screen);
+        let mut stage = Stage::default();
+        stage.step(&facts(true), T, t0);
+        stage.step(&facts(false), T, secs(t0, 1));
+        stage.step(&facts(true), T, secs(t0, 2));
+        stage.step(&facts(true), T, secs(t0, 3));
+        assert_eq!(stage.surface(), Surface::Console);
+        stage.step(&facts(true), T, secs(t0, 4));
+        assert_eq!(stage.surface(), Surface::Screen);
     }
 
     #[test]
@@ -466,80 +466,80 @@ mod tests {
             },
         ] {
             let t0 = Instant::now();
-            let mut tab = Tab::default();
-            tab.set_use(hold);
-            tab.step(&facts(true), T, t0);
-            tab.step(&facts(true), T, secs(t0, 2));
-            assert_eq!(tab.surface(), Surface::Console, "{hold:?}");
-            assert!(tab.screen_ready());
+            let mut stage = Stage::default();
+            stage.set_use(hold);
+            stage.step(&facts(true), T, t0);
+            stage.step(&facts(true), T, secs(t0, 2));
+            assert_eq!(stage.surface(), Surface::Console, "{hold:?}");
+            assert!(stage.screen_ready());
             // Released later, it still does not switch by itself.
-            tab.set_use(ConsoleUse::default());
-            tab.step(&facts(true), T, secs(t0, 30));
-            assert_eq!(tab.surface(), Surface::Console);
+            stage.set_use(ConsoleUse::default());
+            stage.step(&facts(true), T, secs(t0, 30));
+            assert_eq!(stage.surface(), Surface::Console);
         }
     }
 
     #[test]
     fn a_recent_key_holds_the_switch_back_and_an_old_one_does_not() {
         let t0 = Instant::now();
-        let mut tab = Tab::default();
-        tab.step(&facts(true), T, t0);
-        tab.key(secs(t0, 1));
-        tab.step(&facts(true), T, secs(t0, 2));
-        assert!(tab.screen_ready());
+        let mut stage = Stage::default();
+        stage.step(&facts(true), T, t0);
+        stage.key(secs(t0, 1));
+        stage.step(&facts(true), T, secs(t0, 2));
+        assert!(stage.screen_ready());
 
-        let mut tab = Tab::default();
-        tab.step(&facts(true), T, t0);
-        tab.key(t0);
-        tab.step(&facts(true), T, secs(t0, 6));
-        assert_eq!(tab.surface(), Surface::Screen);
+        let mut stage = Stage::default();
+        stage.step(&facts(true), T, t0);
+        stage.key(t0);
+        stage.step(&facts(true), T, secs(t0, 6));
+        assert_eq!(stage.surface(), Surface::Screen);
     }
 
     #[test]
     fn a_held_back_toast_goes_when_the_picture_does_and_a_choice_ends_the_watch() {
         let t0 = Instant::now();
-        let mut tab = Tab::default();
-        tab.set_use(ConsoleUse {
+        let mut stage = Stage::default();
+        stage.set_use(ConsoleUse {
             focused: true,
             ..Default::default()
         });
-        tab.step(&facts(true), T, t0);
-        tab.step(&facts(true), T, secs(t0, 2));
-        assert!(tab.screen_ready());
-        tab.step(&facts(false), T, secs(t0, 3));
-        assert!(!tab.screen_ready());
+        stage.step(&facts(true), T, t0);
+        stage.step(&facts(true), T, secs(t0, 2));
+        assert!(stage.screen_ready());
+        stage.step(&facts(false), T, secs(t0, 3));
+        assert!(!stage.screen_ready());
 
-        let mut tab = Tab::default();
-        tab.step(&facts(false), T, t0);
-        tab.show(Surface::Console);
-        tab.step(&facts(true), T, secs(t0, 1));
-        tab.step(&facts(true), T, secs(t0, 9));
-        assert_eq!(tab.surface(), Surface::Console, "a chosen console stays");
+        let mut stage = Stage::default();
+        stage.step(&facts(false), T, t0);
+        stage.show(Surface::Console);
+        stage.step(&facts(true), T, secs(t0, 1));
+        stage.step(&facts(true), T, secs(t0, 9));
+        assert_eq!(stage.surface(), Surface::Console, "a chosen console stays");
     }
 
     #[test]
     fn a_new_start_or_a_reset_begins_again_at_the_console() {
         let t0 = Instant::now();
-        let mut tab = Tab::default();
-        tab.step(&facts(true), T, t0);
-        tab.step(&facts(true), T, secs(t0, 3));
-        assert_eq!(tab.surface(), Surface::Screen);
+        let mut stage = Stage::default();
+        stage.step(&facts(true), T, t0);
+        stage.step(&facts(true), T, secs(t0, 3));
+        assert_eq!(stage.surface(), Surface::Screen);
         let mut reset = facts(true);
         reset.start = (1, 1);
-        tab.step(&reset, T, secs(t0, 4));
-        assert_eq!(tab.surface(), Surface::Console);
+        stage.step(&reset, T, secs(t0, 4));
+        assert_eq!(stage.surface(), Surface::Console);
         let mut screen_first = facts(false);
         screen_first.start = (2, 0);
         screen_first.boot_screen = true;
-        tab.step(&screen_first, T, secs(t0, 5));
-        assert_eq!(tab.surface(), Surface::Screen);
+        stage.step(&screen_first, T, secs(t0, 5));
+        assert_eq!(stage.surface(), Surface::Screen);
         let mut blind = facts(false);
         blind.start = (3, 0);
         blind.has_screen = false;
-        tab.step(&blind, T, secs(t0, 6));
-        assert_eq!(tab.surface(), Surface::Console);
-        tab.step(&Facts { up: false, ..blind }, T, secs(t0, 7));
-        assert_eq!(tab.start, None);
+        stage.step(&blind, T, secs(t0, 6));
+        assert_eq!(stage.surface(), Surface::Console);
+        stage.step(&Facts { up: false, ..blind }, T, secs(t0, 7));
+        assert_eq!(stage.start, None);
     }
 
     #[test]

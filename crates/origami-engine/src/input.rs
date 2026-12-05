@@ -126,7 +126,7 @@ pub enum InputEvent {
         down: bool,
     },
     /// Relative motion in guest pointer counts, for a front end without a
-    /// cursor to place; the tab view uses [`InputEvent::PointerAt`].
+    /// cursor to place; the stage view uses [`InputEvent::PointerAt`].
     #[allow(dead_code)]
     PointerMove {
         dx: i32,

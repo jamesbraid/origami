@@ -93,8 +93,8 @@ public interface ICoreClient : IDisposable
     /// <summary>Tells the core a machine's install guide is on show, so it words the machine Installing.</summary>
     void SetInstalling(string key, bool on);
 
-    TabInfo? Tab(string key);
-    void ShowSurface(string key, TabSurface surface);
+    StageInfo? Stage(string key);
+    void ShowSurface(string key, StageSurface surface);
     void SetConsoleUse(string key, bool focused, bool selected, bool scrolledBack, bool waiting);
     void ConsoleKeyed(string key);
     void ScreenReadyShown(string key);

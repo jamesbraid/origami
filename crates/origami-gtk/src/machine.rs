@@ -12,7 +12,7 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 use origami_core::facade::{state_label, CoreError, ShownState, StateLabel, UiString};
 use origami_core::facade::{HookId, Machine, MachineState, Operation, OperationState};
-use origami_core::facade::{Platform, Surface, TabView};
+use origami_core::facade::{Platform, StageView, Surface};
 use origami_engine::ImportedUpdate;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -21,7 +21,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// How long a machine may run without a picture before the tab says so.
+/// How long a machine may run without a picture before the stage says so.
 const NO_PICTURE_AFTER: Duration = Duration::from_secs(25);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,8 +100,8 @@ pub struct MachineUi {
     /// Called when the console has news; the Console window sets it.
     pub console_notify: RefCell<Option<Box<dyn Fn()>>>,
     pub term: Rc<crate::console::View>,
-    pub console_tab: crate::console::Open,
-    pub tab: RefCell<TabView>,
+    pub console_stage: crate::console::Open,
+    pub stage_view: RefCell<StageView>,
     shown_surface: Cell<Option<Surface>>,
     pub panel: Cell<bool>,
     panel_height: Cell<i32>,
@@ -302,8 +302,8 @@ impl MachineUi {
         with_panel.append(&letterbox);
         with_panel.append(&cpu.root);
         let term = crate::console::View::new(app.cfg.automation.is_some());
-        let console_tab = crate::console::tab(&term, &machine, &entry.name);
-        console_tab.area.set_content_height(80);
+        let console_stage = crate::console::stage(&term, &machine, &entry.name);
+        console_stage.area.set_content_height(80);
         let panel_slot = gtk::Box::builder().visible(false).build();
         let console_slot = gtk::Box::builder().hexpand(true).vexpand(true).build();
         let stage = gtk::Paned::builder()
@@ -316,7 +316,7 @@ impl MachineUi {
             .vexpand(true)
             .build();
         root.add_named(&stage, Some("screen"));
-        console_slot.append(&console_tab.area);
+        console_slot.append(&console_stage.area);
         root.add_named(&console_slot, Some("console"));
         root.set_transition_duration(150);
 
@@ -324,7 +324,7 @@ impl MachineUi {
             let prefs = app.prefs.borrow();
             (prefs.pointer_for(&entry.dir), prefs.panel_for(&entry.dir))
         };
-        let tab = machine.tab(Platform::Linux);
+        let view = machine.stage(Platform::Linux);
         let m = Rc::new(MachineUi {
             dir: entry.dir.clone(),
             name: entry.name.clone(),
@@ -340,8 +340,8 @@ impl MachineUi {
             hook: Cell::new(None),
             console_notify: RefCell::new(None),
             term,
-            console_tab,
-            tab: RefCell::new(tab),
+            console_stage,
+            stage_view: RefCell::new(view),
             shown_surface: Cell::new(None),
             panel: Cell::new(panel.shown),
             panel_height: Cell::new(panel.height),
@@ -625,7 +625,7 @@ impl MachineUi {
             }
             // A machine with no display, or showing its console, has no picture to wait for.
             MachineState::Running
-                if !v.has_display || self.tab.borrow().surface == Surface::Console =>
+                if !v.has_display || self.stage_view.borrow().surface == Surface::Console =>
             {
                 State::Running
             }
@@ -655,27 +655,27 @@ impl MachineUi {
             },
             gtk::AccessibleAnnouncementPriority::Medium,
         );
-        if now == Surface::Screen && self.console_tab.has_focus() {
+        if now == Surface::Screen && self.console_stage.has_focus() {
             self.screen.grab_focus();
         }
     }
 
     pub fn panel_on(&self) -> bool {
-        self.panel.get() && self.tab.borrow().has_screen
+        self.panel.get() && self.stage_view.borrow().has_screen
     }
 
     pub fn screen_alone(&self) -> bool {
-        self.tab.borrow().surface == Surface::Screen && !self.panel_on()
+        self.stage_view.borrow().surface == Surface::Screen && !self.panel_on()
     }
 
     pub fn console_alone(&self) -> bool {
-        self.tab.borrow().surface == Surface::Console && !self.panel_on()
+        self.stage_view.borrow().surface == Surface::Console && !self.panel_on()
     }
 
-    /// A tab coming up gives the keyboard to what it shows; focus is not use until engaged.
+    /// A stage coming up gives the keyboard to what it shows; focus is not use until engaged.
     pub fn take_keyboard(&self) {
-        if self.tab.borrow().surface == Surface::Console {
-            self.console_tab.focus();
+        if self.stage_view.borrow().surface == Surface::Console {
+            self.console_stage.focus();
         } else {
             self.screen.grab_focus();
         }
@@ -688,8 +688,8 @@ impl MachineUi {
     }
 
     pub fn focus_shown(&self) {
-        if self.tab.borrow().surface == Surface::Console || self.panel_slot.is_visible() {
-            self.console_tab.focus();
+        if self.stage_view.borrow().surface == Surface::Console || self.panel_slot.is_visible() {
+            self.console_stage.focus();
             self.term.engage(&self.machine);
         } else {
             self.screen.grab_focus();
@@ -703,8 +703,8 @@ impl MachineUi {
             } else {
                 (&self.panel_slot, &self.console_slot)
             };
-            from.remove(&self.console_tab.area);
-            to.append(&self.console_tab.area);
+            from.remove(&self.console_stage.area);
+            to.append(&self.console_stage.area);
             self.panel_slot.set_visible(panel);
             self.placed.set(false);
         }
@@ -817,8 +817,8 @@ impl MachineUi {
 
     /// Show the page for the current state and the words that belong on it.
     pub fn apply_state(&self) {
-        let tab = self.machine.tab(Platform::Linux);
-        *self.tab.borrow_mut() = tab.clone();
+        let view = self.machine.stage(Platform::Linux);
+        *self.stage_view.borrow_mut() = view.clone();
         let state = self.compute_state();
         let before = self.state.replace(state);
         let up = matches!(
@@ -826,7 +826,7 @@ impl MachineUi {
             MachineState::Running | MachineState::Paused
         );
         let panel = self.panel_on();
-        let prev = self.shown_surface.replace(up.then_some(tab.surface));
+        let prev = self.shown_surface.replace(up.then_some(view.surface));
         self.term.report(&self.machine);
         if state == State::Running && before != State::Running && self.root.is_mapped() {
             self.take_keyboard();
@@ -835,7 +835,7 @@ impl MachineUi {
         let page = match state {
             State::Stopped | State::Crashed | State::LeftRunning | State::Stopping => "hero",
             _ if up && panel => "screen",
-            _ if up && tab.surface == Surface::Console => "console",
+            _ if up && view.surface == Surface::Console => "console",
             State::Starting => "starting",
             _ => "screen",
         };
@@ -860,8 +860,8 @@ impl MachineUi {
                 },
             );
         }
-        if prev.is_some_and(|p| p != tab.surface) && up && self.root.is_mapped() {
-            self.follow_surface(tab.surface);
+        if prev.is_some_and(|p| p != view.surface) && up && self.root.is_mapped() {
+            self.follow_surface(view.surface);
         }
         let note = self.machine.view().note().unwrap_or_default().to_string();
         match state {

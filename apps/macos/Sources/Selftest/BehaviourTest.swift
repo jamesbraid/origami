@@ -75,7 +75,7 @@ func runDisplaySelfTest(library: String, out: String) {
         showScreenOnceUp(m)
         try? host.core.fakeAdvanceFrame(key: m.record.key)
         guard waitFor(30, { m.picture?.width == guest.w && m.view?.lastDraw() != nil }) else { fail("\(m.name) has no picture") }
-        // A tab's first picture sizes the window once; let that happen here, not when a row first shows the tab.
+        // A stage's first picture sizes the window once; let that happen here, not when a row first shows the stage.
         guard waitFor(10, { FitView.fittedCount > fitted }) else { fail("\(m.name) was never fitted") }
     }
     func stop(_ m: MachineModel) {
@@ -225,7 +225,7 @@ func runDisplaySelfTest(library: String, out: String) {
                                         "frame": [Int(now.frame.width), Int(now.frame.height)], "draw_forced": forced])
     }
     if let png = model.view?.readback() { writePNG(png, to: "\(out)/display-picture.png") }
-    // A view attached before the one it replaces detaches, as SwiftUI may do on a tab switch, shows the
+    // A view attached before the one it replaces detaches, as SwiftUI may do on a stage switch, shows the
     // picture the old one leaves behind: the machine keeps it and wakes the new view.
     if let first = model.view {
         let second = MachineView(session: model.session!)
