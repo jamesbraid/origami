@@ -485,9 +485,9 @@ pub fn network_hint(file: &MachineFile) -> Option<String> {
 const IDLE_PARK: &str = ",idle-detect=on";
 
 /// Products where the park is measured on IRIX 6.5.30 to cut idle host CPU by
-/// 52 to 92% with the guest's clock unchanged: IP27, IP30 and IP35. The O2
-/// never engages it; Octane2, Tezro and Fuel are unmeasured. See the
-/// guest-idle design's Measurements in the Origami repository.
+/// 43 to 92% with the guest's clock unchanged: IP27, IP30 and IP35. The O2
+/// never engages it. See the guest-idle design's Measurements in the Origami
+/// repository.
 const IDLE_PARK_PRODUCTS: &[&str] = &[
     "origin200",
     "origin2000",
@@ -495,6 +495,9 @@ const IDLE_PARK_PRODUCTS: &[&str] = &[
     "octane",
     "origin350",
     "origin300",
+    "octane2",
+    "fuel",
+    "tezro",
 ];
 
 /// Whether a launch turns the park on unasked: a listed product whose QEMU
@@ -1900,19 +1903,17 @@ mod tests {
             "origin350-ip59.4",
             "origin300.2",
             "origin300.4",
+            "octane2.1",
+            "fuel.1",
+            "tezro-ip53.4.r16000-700mhz-4mb",
+            "tezro-ip59.4",
         ] {
             assert!(
                 machine_option(&machines, id, |_| {}).contains(",idle-detect=on"),
                 "{id}"
             );
         }
-        for id in [
-            "o2.1",
-            "octane2.1",
-            "fuel.1",
-            "tezro-ip59.4",
-            "onyx350-ip53.4",
-        ] {
+        for id in ["o2.1", "onyx350-ip53.4"] {
             assert!(
                 !machine_option(&machines, id, |_| {}).contains("idle-detect"),
                 "{id}"

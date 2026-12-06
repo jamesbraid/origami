@@ -18,12 +18,12 @@
     Onyx4 graphics boards, an Android arm64 build, and fixes such as
     lost scheduler ticks on older IRIX 6.5 kernels on Octane and VPro's
     1920x1200 mode scanning out whole.
-  - An idle Origin 200, Origin 2000, Onyx2, Octane, Origin 300 or Origin
-    350 now parks its idle processors, which cut idle host CPU by half to
-    nine tenths in measurements with IRIX 6.5.30. It needs a QEMU that
-    offers the `idle-detect` setting. Other machines are unchanged. Set
-    `idle-detect = false` under `[engine.private]` in machine.toml to
-    leave it off for one machine.
+  - An idle Origin 200, Origin 2000, Onyx2, Octane, Octane2, Fuel, Tezro,
+    Origin 300 or Origin 350 now parks its idle processors, which cut idle
+    host CPU by two fifths to nine tenths in measurements with IRIX
+    6.5.30. It needs a QEMU that offers the `idle-detect` setting. Other
+    machines are unchanged. Set `idle-detect = false` under
+    `[engine.private]` in machine.toml to leave it off for one machine.
   - The library is the only way to move between machines, on macOS,
     Windows and Linux: there are no in-window tabs. A click or an arrow
     key selects a machine and shows it, and the machine you leave keeps
