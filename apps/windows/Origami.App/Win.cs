@@ -54,6 +54,7 @@ internal static class Win
         try { using var p = System.Diagnostics.Process.GetProcessById((int)pid); proc = p.ProcessName; } catch { proc = "?"; }
         return $"0x{h.ToInt64():x} {proc}[{pid}] {cls} '{title}' visible={IsWindowVisible(h)}";
     }
+
     public static bool IsForeground(IntPtr h) => GetForegroundWindow() == h;
 
     /// <summary>Closes a window as the close button does; Window.Close() skips AppWindow.Closing, so a quit prompt would never show.</summary>
@@ -64,11 +65,47 @@ internal static class Win
         // Windows refuses this unless the caller got the last input: an Alt tap counts. Retry; the step's console steals it back.
         for (int i = 0; i < 5 && !IsForeground(h); i++)
         {
-            keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
-            SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040); // TOPMOST, NOSIZE|NOMOVE|SHOWWINDOW
-            ForegroundOnce(h);
+            Retake(h);
             System.Threading.Thread.Sleep(150);
         }
+    }
+
+    static void Retake(IntPtr h)
+    {
+        keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
+        SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040); // TOPMOST, NOSIZE|NOMOVE|SHOWWINDOW
+        ForegroundOnce(h);
+    }
+
+    /// <summary>The last HoldForeground's retake count and where each break in the hold went.</summary>
+    public static int Retakes;
+    public static string Trace = "";
+
+    /// <summary>Self-test only: true once the window held the foreground for settleMs, retaking it at most four times.</summary>
+    public static async System.Threading.Tasks.Task<bool> HoldForeground(IntPtr h, int settleMs)
+    {
+        Retakes = 0; Trace = "";
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        long since = -1;
+        while (clock.ElapsedMilliseconds < 8000)
+        {
+            var retook = false;
+            if (IsForeground(h))
+            {
+                if (since < 0) since = clock.ElapsedMilliseconds;
+                if (clock.ElapsedMilliseconds - since >= settleMs) return true;
+            }
+            else
+            {
+                if (since >= 0) Trace += $"+{clock.ElapsedMilliseconds}ms lost to 0x{GetForegroundWindow().ToInt64():x}; ";
+                since = -1;
+                if (Retakes == 4) return false;
+                Retakes++; retook = true;
+                Retake(h);
+            }
+            await System.Threading.Tasks.Task.Delay(retook ? 150 : 50);
+        }
+        return false;
     }
 
     static void ForegroundOnce(IntPtr h)

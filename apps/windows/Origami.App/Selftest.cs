@@ -165,9 +165,9 @@ public static class Selftest
         if (w.AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter op) op.IsAlwaysOnTop = true;
         w.Activate();
         Win.Foreground(w.Hwnd);
-        await Task.Delay(500);
-        var front = Win.IsForeground(w.Hwnd);
-        Check("window is the foreground window", front, front ? $"fg=0x{Win.ForegroundHandle().ToInt64():x}" : $"fg={Win.Describe(Win.ForegroundHandle())} ours={Win.Describe(w.Hwnd)}");
+        var front = await Win.HoldForeground(w.Hwnd, 500) && Win.IsForeground(w.Hwnd);
+        Check("window is the foreground window", front, front ? $"fg=0x{Win.ForegroundHandle().ToInt64():x} retakes={Win.Retakes}"
+            : $"fg={Win.Describe(Win.ForegroundHandle())} ours={Win.Describe(w.Hwnd)} retakes={Win.Retakes} {Win.Trace}");
         Check("library lists two machines", w.LibraryCount == 2, $"count={w.LibraryCount} engines={core.EngineIds}");
         var coreCommands = core.Commands();
         var missing = coreCommands.Where(c => !w.Shortcuts.ContainsKey(c.Id) || w.Shortcuts[c.Id] != c.WindowsAccelerator).Select(c => c.Id).ToList();
