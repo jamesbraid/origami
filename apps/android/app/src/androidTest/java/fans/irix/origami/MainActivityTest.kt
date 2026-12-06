@@ -1,0 +1,64 @@
+package fans.irix.origami
+
+import android.content.ComponentName
+import android.content.ServiceConnection
+import android.os.Bundle
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+class MainActivityTest {
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test fun opensTheMachineLibrary() {
+        compose.onNodeWithText("Machines").assertIsDisplayed()
+    }
+
+    @Test fun diagnosticsOpensWithoutMachineAndSurvivesRecreation() {
+        fun assertReport() {
+            val groups = hasText("Versions", substring = true) and hasText("This computer", substring = true)
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(groups).fetchSemanticsNodes().isNotEmpty() &&
+                    compose.onAllNodesWithText("Copy report").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("Copy report").assertIsDisplayed()
+        }
+        compose.onNodeWithContentDescription(androidText("library.more")).performClick()
+        compose.onNodeWithText("Diagnostics").performClick()
+        assertReport()
+        compose.activityRule.scenario.recreate()
+        assertReport()
+        val close = if (compose.activity.resources.configuration.screenWidthDp >= 600) "Close" else "Back"
+        compose.onNodeWithText(close).performClick()
+        compose.onNodeWithText("Machines").assertIsDisplayed()
+        compose.onNodeWithContentDescription(androidText("library.more")).performClick()
+        compose.onNodeWithText("Diagnostics").performClick()
+        assertReport()
+    }
+    @Test fun restoresDiagnosticsWhenServiceIsUnavailable() {
+        compose.onNodeWithContentDescription(androidText("library.more")).performClick()
+        compose.onNodeWithText("Diagnostics").performClick()
+        compose.activityRule.scenario.onActivity { activity ->
+            val saved = Bundle().apply { putBoolean("diagnostics-open", true) }
+            MainActivity::class.java.getDeclaredMethod("closeDetail")
+                .apply { isAccessible = true }.invoke(activity)
+            MainActivity::class.java.getDeclaredMethod("restoreDiagnostics", Bundle::class.java)
+                .apply { isAccessible = true }.invoke(activity, saved)
+            val connection = MainActivity::class.java.getDeclaredField("connection")
+                .apply { isAccessible = true }.get(activity) as ServiceConnection
+            connection.onServiceDisconnected(ComponentName(activity, SessionService::class.java))
+        }
+        compose.onNodeWithText("Diagnostics").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText(androidText("error.service")).fetchSemanticsNodes().isNotEmpty())
+        compose.onNodeWithText("Copy report").assertDoesNotExist()
+    }
+
+}
