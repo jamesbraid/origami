@@ -1,0 +1,1000 @@
+//! Private qcow2 overlays over protected CHD bases.
+
+use origami_machine::protected_media::BaseIdentity;
+use origami_machine::Result;
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::path::{Path, PathBuf};
+
+trait Tool {
+    fn create(&self, base: &Path, overlay: &Path) -> Result<()>;
+    fn backing(&self, overlay: &Path) -> Result<PathBuf>;
+    fn valid(&self, overlay: &Path, base: &Path) -> Result<bool> {
+        Ok(self.backing(overlay)? == base)
+    }
+}
+
+struct QemuImg<'a> {
+    binary: &'a Path,
+    adopt_backingless: bool,
+}
+
+impl Tool for QemuImg<'_> {
+    fn create(&self, base: &Path, overlay: &Path) -> Result<()> {
+        let output = crate::runtime::packaged_command(self.binary)
+            .args(["create", "-f", "qcow2", "-F", "chd", "-b"])
+            .arg(base)
+            .arg(overlay)
+            .output()?;
+        if !output.status.success() {
+            return Err(format!(
+                "qemu-img create failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    fn backing(&self, overlay: &Path) -> Result<PathBuf> {
+        Self::chd_parent(&self.chain(overlay)?)
+    }
+
+    fn valid(&self, overlay: &Path, base: &Path) -> Result<bool> {
+        let chain = self.chain(overlay)?;
+        if let [image] = chain.as_slice() {
+            if self.adopt_backingless
+                && image["format"] == "qcow2"
+                && image.get("backing-filename").is_none()
+            {
+                let size = disk_detect::image::ChdDev::open(base)?.size;
+                if size == 0 || image["virtual-size"].as_u64() != Some(size) {
+                    return Ok(false);
+                }
+                return self.attach_parent(overlay, base);
+            }
+        }
+        Ok(Self::chd_parent(&chain)? == base)
+    }
+}
+
+impl QemuImg<'_> {
+    fn chain(&self, overlay: &Path) -> Result<Vec<serde_json::Value>> {
+        let output = crate::runtime::packaged_command(self.binary)
+            .args(["info", "--backing-chain", "--output=json"])
+            .arg(overlay)
+            .output()?;
+        if !output.status.success() {
+            return Err(format!(
+                "qemu-img info failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .into());
+        }
+        Ok(serde_json::from_slice(&output.stdout)?)
+    }
+
+    fn attach_parent(&self, overlay: &Path, base: &Path) -> Result<bool> {
+        let folder = overlay.parent().ok_or("overlay has no directory")?;
+        let staged = tempfile::NamedTempFile::new_in(folder)?;
+        std::fs::copy(overlay, staged.path())?;
+        let output = crate::runtime::packaged_command(self.binary)
+            .args(["rebase", "-u", "-f", "qcow2", "-F", "chd", "-b"])
+            .arg(base)
+            .arg(staged.path())
+            .output()?;
+        if !output.status.success() {
+            return Err(format!(
+                "qemu-img could not attach the verified CHD base: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .into());
+        }
+        if self.backing(staged.path())? != base {
+            return Ok(false);
+        }
+        staged.as_file().sync_all()?;
+        staged.persist(overlay)?;
+        std::fs::File::open(folder)?.sync_all()?;
+        Ok(true)
+    }
+
+    fn chd_parent(chain: &[serde_json::Value]) -> Result<PathBuf> {
+        if chain.len() != 2
+            || chain[0]["format"] != "qcow2"
+            || chain[0]["backing-filename-format"] != "chd"
+            || chain[1]["format"] != "chd"
+            || !chain[0]["virtual-size"]
+                .as_u64()
+                .is_some_and(|n| n > 0 && Some(n) == chain[1]["virtual-size"].as_u64())
+        {
+            return Err("overlay backing chain is not a qcow2 over a CHD".into());
+        }
+        let path = chain[0]["full-backing-filename"]
+            .as_str()
+            .ok_or("overlay has no backing filename")?;
+        Ok(PathBuf::from(path).canonicalize()?)
+    }
+}
+
+pub(crate) fn rebind_imported(
+    tool: &Path,
+    overlay: &Path,
+    old_base: &Path,
+    base: &Path,
+) -> Result<()> {
+    let folder = overlay.parent().ok_or("overlay has no directory")?;
+    let machine = folder
+        .ancestors()
+        .nth(3)
+        .ok_or("invalid overlay directory")?;
+    let inside = base.strip_prefix(machine)?;
+    let mut components = inside.components();
+    if components.next() != Some(std::path::Component::Normal("drives".as_ref()))
+        || !components.all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err("copied base is outside the machine drives directory".into());
+    }
+    let relative = Path::new("../../..").join(inside);
+    let old_inside = old_base.strip_prefix(machine).ok().or_else(|| {
+        old_base
+            .ancestors()
+            .find(|ancestor| ancestor.join(inside) == old_base)
+            .map(|_| inside)
+    });
+    let old_relative = old_inside.and_then(|path| {
+        let mut parts = path.components();
+        (parts.next() == Some(std::path::Component::Normal("drives".as_ref()))
+            && parts.all(|part| matches!(part, std::path::Component::Normal(_))))
+        .then(|| Path::new("../../..").join(path))
+    });
+    let output = crate::runtime::packaged_command(tool)
+        .args(["info", "--output=json"])
+        .arg(overlay)
+        .output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "qemu-img info failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+    let info: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    let size = disk_detect::image::ChdDev::open(base)?.size;
+    let backing = info
+        .get("backing-filename")
+        .and_then(|value| value.as_str());
+    if info["format"] != "qcow2"
+        || info["virtual-size"].as_u64() != Some(size)
+        || !backing.is_some_and(|path| {
+            info["backing-filename-format"] == "chd"
+                && (Path::new(path) == old_base || old_relative.as_deref() == Some(Path::new(path)))
+        })
+    {
+        return Err("overlay does not match its recorded CHD base".into());
+    }
+    let output = crate::runtime::packaged_command(tool)
+        .args(["rebase", "-u", "-f", "qcow2", "-F", "chd", "-b"])
+        .arg(&relative)
+        .arg(overlay)
+        .output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "qemu-img rebase failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+    let qemu = QemuImg {
+        binary: tool,
+        adopt_backingless: false,
+    };
+    if qemu.backing(overlay)? != base.canonicalize()? {
+        return Err("rebased overlay does not use the copied CHD".into());
+    }
+    std::fs::File::open(overlay)?.sync_all()?;
+    Ok(())
+}
+
+fn validate(tool: &impl Tool, folder: &Path, base: &Path) -> Result<PathBuf> {
+    let meta = std::fs::symlink_metadata(folder)?;
+    if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+        return Err("overlay folder must be private and owned by this user".into());
+    }
+    for path in [folder.join("base.json"), folder.join("disk.qcow2")] {
+        if !std::fs::symlink_metadata(path)?.is_file() {
+            return Err("overlay metadata and image must be regular files".into());
+        }
+    }
+    let identity: BaseIdentity = serde_json::from_slice(&std::fs::read(folder.join("base.json"))?)?;
+    if !identity.matches(base)? {
+        return Err("overlay base has changed or moved".into());
+    }
+    let image = folder.join("disk.qcow2");
+    if !tool.valid(&image, &identity.path)? {
+        return Err("overlay backing path does not match its base".into());
+    }
+    Ok(image)
+}
+
+fn reject_legacy_diff(base: &Path) -> Result<()> {
+    let mut legacy = base.as_os_str().to_os_string();
+    legacy.push(".diff.chd");
+    match std::fs::symlink_metadata(Path::new(&legacy)) {
+        Ok(_) => return Err("existing CHD diff must be migrated before starting".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
+
+fn ensure(tool: &impl Tool, machine: &Path, key: &str, base: &Path) -> Result<PathBuf> {
+    let root = machine.join("state/overlays");
+    match std::fs::DirBuilder::new().mode(0o700).create(&root) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(e) => return Err(e.into()),
+    }
+    let meta = std::fs::symlink_metadata(&root)?;
+    // SAFETY: geteuid has no preconditions.
+    if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+        return Err("overlay root must be private and owned by this user".into());
+    }
+    let name = origami_machine::sha256_hex(key.as_bytes());
+    let folder = root.join(&name);
+    reject_legacy_diff(base)?;
+    let stage = root.join(format!(".{name}.pending"));
+    for entry in std::fs::read_dir(&root)? {
+        let path = entry?.path();
+        if path == folder || path == stage {
+            continue;
+        }
+        if !std::fs::symlink_metadata(&path)?.is_dir()
+            || !std::fs::symlink_metadata(path.join("base.json"))?.is_file()
+        {
+            return Err("invalid older overlay metadata".into());
+        }
+        let identity: BaseIdentity =
+            serde_json::from_slice(&std::fs::read(path.join("base.json"))?)?;
+        if identity.matches(base)? {
+            return Err("an older overlay exists for this base; migration is required".into());
+        }
+    }
+    match std::fs::symlink_metadata(&folder) {
+        Ok(_) => return validate(tool, &folder, base),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    let recover = match std::fs::symlink_metadata(&stage) {
+        Ok(staged)
+            if staged.is_dir() && staged.uid() == meta.uid() && staged.mode() & 0o077 == 0 =>
+        {
+            match std::fs::remove_dir(&stage) {
+                Ok(()) => false,
+                Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => true,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    if recover {
+        validate(tool, &stage, base).map_err(|error| {
+            format!("unfinished overlay staging at {}: {error}", stage.display())
+        })?;
+        std::fs::rename(&stage, &folder)?;
+        std::fs::File::open(&root)?.sync_all()?;
+        return Ok(folder.join("disk.qcow2"));
+    }
+    let identity = match BaseIdentity::read_managed(machine, base)? {
+        Some(identity) => identity,
+        None => BaseIdentity::read(base)?,
+    };
+    std::fs::DirBuilder::new().mode(0o700).create(&stage)?;
+    let image = stage.join("disk.qcow2");
+    tool.create(&identity.path, &image)?;
+    if !identity.matches(base)? || !tool.valid(&image, &identity.path)? {
+        return Err("overlay base changed during creation".into());
+    }
+    std::fs::File::open(&image)?.sync_all()?;
+    let mut metadata = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(stage.join("base.json"))?;
+    metadata.write_all(&serde_json::to_vec(&identity)?)?;
+    metadata.sync_all()?;
+    std::fs::File::open(&stage)?.sync_all()?;
+    std::fs::rename(&stage, &folder)?;
+    std::fs::File::open(&root)?.sync_all()?;
+    Ok(folder.join("disk.qcow2"))
+}
+
+fn overlay_key(machine: &Path, bus: u32, target: u32, name: &str) -> Result<String> {
+    let slot = format!("{bus}:{target}");
+    let old = format!("{slot}:{name}");
+    let root = machine.join("state/overlays");
+    let old_hash = origami_machine::sha256_hex(old.as_bytes());
+    let slot_hash = origami_machine::sha256_hex(slot.as_bytes());
+    let present = |path: &Path| -> Result<bool> {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    };
+    if present(&root.join(format!(".{old_hash}.pending")))? {
+        return Err("unfinished legacy overlay requires inspection".into());
+    }
+    if present(&root.join(old_hash))? {
+        if present(&root.join(&slot_hash))? || present(&root.join(format!(".{slot_hash}.pending")))?
+        {
+            return Err("legacy and slot overlay receipts conflict".into());
+        }
+        return Ok(old);
+    }
+    Ok(slot)
+}
+
+pub(crate) fn prepare(
+    tool: &Path,
+    machine: &Path,
+    file: &origami_machine::MachineFile,
+) -> Result<origami_machine::MachineFile> {
+    let bases: Vec<_> = file
+        .drive
+        .iter()
+        .map(|drive| origami_machine::resolve(machine, &drive.image))
+        .filter(|path| origami_machine::is_chd(path))
+        .collect();
+    origami_machine::protected_media::check_unique(&bases)?;
+    let mut staged = file.clone();
+    for drive in &mut staged.drive {
+        let base = origami_machine::resolve(machine, &drive.image);
+        if origami_machine::is_chd(&base) && !drive.read_only && !drive.overlay {
+            return Err("private CHD disks require a writable overlay".into());
+        }
+        if !drive.overlay || drive.read_only {
+            #[cfg(target_os = "android")]
+            if drive.read_only && origami_machine::is_chd(&base) {
+                reject_legacy_diff(&base)?;
+            }
+            continue;
+        }
+        if !origami_machine::is_chd(&base) {
+            return Err("private overlays currently require a CHD base".into());
+        }
+        let key = overlay_key(machine, drive.bus, drive.target, &drive.name)?;
+        let direct = QemuImg {
+            binary: tool,
+            adopt_backingless: cfg!(target_os = "android"),
+        };
+        let overlay = ensure(&direct, machine, &key, &base)?;
+        drive.image = overlay.to_string_lossy().into_owned();
+        drive.overlay = false;
+    }
+    Ok(staged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FakeTool(std::sync::Mutex<Vec<PathBuf>>);
+    impl Tool for FakeTool {
+        fn create(&self, base: &Path, overlay: &Path) -> Result<()> {
+            self.0.lock().unwrap().push(base.to_path_buf());
+            std::fs::write(overlay, b"overlay")?;
+            Ok(())
+        }
+        fn backing(&self, _overlay: &Path) -> Result<PathBuf> {
+            Ok(self.0.lock().unwrap().last().unwrap().clone())
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a QEMU image tool"]
+    fn copied_overlay_rebinds_to_private_base_without_losing_writes() {
+        let tool = std::env::var_os("ORIGAMI_TEST_QEMU_IMG").unwrap();
+        let tool = Path::new(&tool);
+        let root = tempfile::tempdir().unwrap();
+        let old = root.path().join("old.chd");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/synthetic.chd");
+        std::fs::copy(&fixture, &old).unwrap();
+        let stage = root.path().join("stage");
+        let base = stage.join("drives/disk.chd");
+        let overlay = stage.join("state/overlays/slot/disk.qcow2");
+        std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(overlay.parent().unwrap()).unwrap();
+        std::fs::copy(&old, &base).unwrap();
+        let command = |args: &[&std::ffi::OsStr]| {
+            let output = std::process::Command::new(tool)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        command(&[
+            "create".as_ref(),
+            "-f".as_ref(),
+            "qcow2".as_ref(),
+            "-F".as_ref(),
+            "chd".as_ref(),
+            "-b".as_ref(),
+            old.as_os_str(),
+            overlay.as_os_str(),
+        ]);
+        let raw = root.path().join("data.raw");
+        let mut data = vec![0u8; 8 * 1024 * 1024];
+        data[..10].copy_from_slice(b"guest-data");
+        std::fs::write(&raw, data).unwrap();
+        command(&[
+            "convert".as_ref(),
+            "-n".as_ref(),
+            "-S".as_ref(),
+            "0".as_ref(),
+            "-f".as_ref(),
+            "raw".as_ref(),
+            "-O".as_ref(),
+            "qcow2".as_ref(),
+            raw.as_os_str(),
+            overlay.as_os_str(),
+        ]);
+        let backingless = stage.join("state/overlays/slot/backingless.qcow2");
+        command(&[
+            "create".as_ref(),
+            "-f".as_ref(),
+            "qcow2".as_ref(),
+            backingless.as_os_str(),
+            "8M".as_ref(),
+        ]);
+        assert!(rebind_imported(tool, &backingless, &old, &base).is_err());
+        rebind_imported(tool, &overlay, &old, &base).unwrap();
+        let published = root.path().join("published");
+        std::fs::rename(&stage, &published).unwrap();
+        let moved = published.join("state/overlays/slot/disk.qcow2");
+        command(&[
+            "compare".as_ref(),
+            "-f".as_ref(),
+            "qcow2".as_ref(),
+            "-F".as_ref(),
+            "raw".as_ref(),
+            moved.as_os_str(),
+            raw.as_os_str(),
+        ]);
+        assert_eq!(
+            std::fs::read(published.join("drives/disk.chd")).unwrap(),
+            std::fs::read(fixture).unwrap()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a QEMU image tool"]
+    fn imported_overlay_rebinds_to_nested_private_base() {
+        let tool = std::env::var_os("ORIGAMI_TEST_QEMU_IMG").unwrap();
+        let tool = Path::new(&tool);
+        let root = tempfile::tempdir().unwrap();
+        let old = root.path().join("old.chd");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/synthetic.chd");
+        std::fs::copy(fixture, &old).unwrap();
+        let stage = root.path().join("stage");
+        let base = stage.join("drives/.origami-disk-repair-0-1/drives/disk.chd");
+        let overlay = stage.join("state/overlays/slot/disk.qcow2");
+        std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(overlay.parent().unwrap()).unwrap();
+        std::fs::copy(&old, &base).unwrap();
+        QemuImg {
+            binary: tool,
+            adopt_backingless: false,
+        }
+        .create(&old, &overlay)
+        .unwrap();
+        rebind_imported(tool, &overlay, &old, &base).unwrap();
+        let published = root.path().join("published");
+        std::fs::rename(&stage, &published).unwrap();
+        let qemu = QemuImg {
+            binary: tool,
+            adopt_backingless: false,
+        };
+        assert_eq!(
+            qemu.backing(&published.join("state/overlays/slot/disk.qcow2"))
+                .unwrap(),
+            published
+                .join("drives/.origami-disk-repair-0-1/drives/disk.chd")
+                .canonicalize()
+                .unwrap()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a QEMU image tool"]
+    fn imported_overlay_rebinds_an_old_relative_backing() {
+        let tool = std::env::var_os("ORIGAMI_TEST_QEMU_IMG").unwrap();
+        let tool = Path::new(&tool);
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let old = stage.join("drives/old.chd");
+        let base = stage.join("drives/.origami-disk-repair-0-1-a/drives/disk.chd");
+        let overlay = stage.join("state/overlays/slot/disk.qcow2");
+        std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(overlay.parent().unwrap()).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/synthetic.chd");
+        std::fs::copy(&fixture, &old).unwrap();
+        std::fs::copy(&fixture, &base).unwrap();
+        let qemu = QemuImg {
+            binary: tool,
+            adopt_backingless: false,
+        };
+        qemu.create(&old, &overlay).unwrap();
+        let output = std::process::Command::new(tool)
+            .args([
+                "rebase",
+                "-u",
+                "-f",
+                "qcow2",
+                "-F",
+                "chd",
+                "-b",
+                "../../../drives/old.chd",
+            ])
+            .arg(&overlay)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(rebind_imported(tool, &overlay, &stage.join("drives/wrong.chd"), &base).is_err());
+        rebind_imported(tool, &overlay, &old, &base).unwrap();
+        assert_eq!(
+            qemu.backing(&overlay).unwrap(),
+            base.canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn overlay_is_reused_and_changed_base_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base.chd");
+        std::fs::write(&base, b"base").unwrap();
+        std::fs::create_dir(dir.path().join("state")).unwrap();
+        let tool = FakeTool(Default::default());
+        let path = ensure(&tool, dir.path(), "disk1", &base).unwrap();
+        assert_eq!(ensure(&tool, dir.path(), "disk1", &base).unwrap(), path);
+        assert_eq!(tool.0.lock().unwrap().len(), 1);
+        std::fs::write(&base, b"changed").unwrap();
+        assert!(ensure(&tool, dir.path(), "disk1", &base).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"overlay");
+    }
+
+    #[test]
+    fn existing_overlay_does_not_hide_legacy_diff() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base.chd");
+        std::fs::write(&base, b"base").unwrap();
+        std::fs::create_dir(dir.path().join("state")).unwrap();
+        let tool = FakeTool(Default::default());
+        let image = ensure(&tool, dir.path(), "disk1", &base).unwrap();
+        let legacy = dir.path().join("base.chd.diff.chd");
+        std::fs::write(&legacy, b"old writes").unwrap();
+        assert!(ensure(&tool, dir.path(), "disk1", &base).is_err());
+        assert_eq!(std::fs::read(image).unwrap(), b"overlay");
+        assert_eq!(std::fs::read(legacy).unwrap(), b"old writes");
+    }
+
+    #[test]
+    fn exact_legacy_key_reopens_and_conflicts_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base.chd");
+        std::fs::write(&base, b"base").unwrap();
+        std::fs::create_dir(dir.path().join("state")).unwrap();
+        let tool = FakeTool(Default::default());
+        let old = ensure(&tool, dir.path(), "0:1:disk1", &base).unwrap();
+        let key = overlay_key(dir.path(), 0, 1, "disk1").unwrap();
+        assert_eq!(ensure(&tool, dir.path(), &key, &base).unwrap(), old);
+        let root = dir.path().join("state/overlays");
+        std::fs::create_dir(root.join(origami_machine::sha256_hex(b"0:1"))).unwrap();
+        assert!(overlay_key(dir.path(), 0, 1, "disk1").is_err());
+        assert_eq!(std::fs::read(old).unwrap(), b"overlay");
+    }
+
+    #[test]
+    fn legacy_named_overlay_is_preserved_and_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base.chd");
+        std::fs::write(&base, b"base").unwrap();
+        std::fs::create_dir(dir.path().join("state")).unwrap();
+        let tool = FakeTool(Default::default());
+        let old = ensure(&tool, dir.path(), "0:1:old", &base).unwrap();
+        assert!(ensure(&tool, dir.path(), "0:1", &base).is_err());
+        assert_eq!(std::fs::read(old).unwrap(), b"overlay");
+    }
+
+    #[test]
+    fn complete_staging_is_recovered_after_interruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base.chd");
+        std::fs::write(&base, b"base").unwrap();
+        let root = dir.path().join("state/overlays");
+        let name = origami_machine::sha256_hex(b"disk1");
+        let stage = root.join(format!(".{name}.pending"));
+        std::fs::create_dir_all(&stage).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let tool = FakeTool(Default::default());
+        tool.create(&base.canonicalize().unwrap(), &stage.join("disk.qcow2"))
+            .unwrap();
+        std::fs::write(
+            stage.join("base.json"),
+            serde_json::to_vec(&BaseIdentity::read(&base).unwrap()).unwrap(),
+        )
+        .unwrap();
+        let overlay = ensure(&tool, dir.path(), "disk1", &base).unwrap();
+        assert_eq!(std::fs::read(overlay).unwrap(), b"overlay");
+        assert!(!stage.exists());
+        assert_eq!(tool.0.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn verification_failure_leaves_no_stage_and_an_owned_empty_stage_is_reusable() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base.chd");
+        let root = dir.path().join("state/overlays");
+        let name = origami_machine::sha256_hex(b"disk1");
+        let stage = root.join(format!(".{name}.pending"));
+        let tool = FakeTool(Default::default());
+        std::fs::create_dir(dir.path().join("state")).unwrap();
+
+        assert!(ensure(&tool, dir.path(), "disk1", &base).is_err());
+        assert!(!stage.exists());
+        assert!(tool.0.lock().unwrap().is_empty());
+
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&stage)
+            .unwrap();
+        std::fs::write(&base, b"base").unwrap();
+        assert_eq!(
+            ensure(&tool, dir.path(), "disk1", &base).unwrap(),
+            root.join(name).join("disk.qcow2")
+        );
+        assert!(!stage.exists());
+    }
+
+    #[test]
+    fn incomplete_staging_is_preserved_and_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base.chd");
+        std::fs::write(&base, b"base").unwrap();
+        let root = dir.path().join("state/overlays");
+        let name = origami_machine::sha256_hex(b"disk1");
+        let stage = root.join(format!(".{name}.pending"));
+        std::fs::create_dir_all(&stage).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(stage.join("disk.qcow2"), b"partial").unwrap();
+        let tool = FakeTool(Default::default());
+        assert!(ensure(&tool, dir.path(), "disk1", &base).is_err());
+        assert_eq!(std::fs::read(stage.join("disk.qcow2")).unwrap(), b"partial");
+        assert!(tool.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn legacy_diff_is_preserved_and_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base.chd");
+        std::fs::write(&base, b"base").unwrap();
+        std::fs::create_dir(dir.path().join("state")).unwrap();
+        let diff = dir.path().join("base.chd.diff.chd");
+        std::fs::write(&diff, b"old writes").unwrap();
+        let tool = FakeTool(Default::default());
+        assert!(ensure(&tool, dir.path(), "disk1", &base).is_err());
+        assert_eq!(std::fs::read(diff).unwrap(), b"old writes");
+    }
+
+    #[test]
+    fn writable_chd_without_overlay_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = crate::test_machines();
+        let offering = origami_machine::preset(&catalog, "origin200-1").unwrap();
+        let mut file = origami_machine::model::Machine::from_offering(
+            offering,
+            None,
+            None,
+            vec![],
+            Default::default(),
+        )
+        .to_file();
+        file.drive.push(origami_machine::Drive {
+            name: "disk1".into(),
+            kind: "disk".into(),
+            bus: 0,
+            target: 1,
+            image: "base.chd".into(),
+            read_only: false,
+            overlay: false,
+        });
+        assert!(prepare(Path::new("/unused"), dir.path(), &file).is_err());
+    }
+
+    #[test]
+    fn base_identity_rejects_other_paths_changed_metadata_and_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base.chd");
+        let other = dir.path().join("other.chd");
+        std::fs::write(&base, b"base").unwrap();
+        std::fs::write(&other, b"base").unwrap();
+        let id = BaseIdentity::read(&base).unwrap();
+        assert!(id.matches(&base).unwrap());
+        assert!(!id.matches(&other).unwrap());
+
+        let mtime = std::fs::metadata(&base).unwrap().modified().unwrap();
+        std::fs::write(&base, b"BASE").unwrap();
+        // A same-size write may leave timestamps unchanged.
+        let modified = mtime + std::time::Duration::from_secs(2);
+        let times = std::fs::FileTimes::new().set_modified(modified);
+        std::fs::File::open(&base)
+            .unwrap()
+            .set_times(times)
+            .unwrap();
+        assert!(!id.matches(&base).unwrap());
+
+        let id = BaseIdentity::read(&base).unwrap();
+        std::fs::rename(&base, &other).unwrap();
+        std::fs::write(&base, b"BASE").unwrap();
+        assert!(!id.matches(&base).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod native_overlay_tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires CHD-capable qemu-img"]
+    fn native_overlay_rejects_wrong_backing_and_nonprivate_folder() {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::PermissionsExt;
+        let qemu = std::env::var("ORIGAMI_TEST_QEMU_IMG").unwrap();
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("state")).unwrap();
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/synthetic.chd")
+            .canonicalize()
+            .unwrap();
+        let other = root.path().join("other.chd");
+        std::fs::copy(&base, &other).unwrap();
+        let tool = QemuImg {
+            binary: Path::new(&qemu),
+            adopt_backingless: false,
+        };
+        let image = ensure(&tool, root.path(), "disk", &base).unwrap();
+        let rebase = |format: &str, target: &Path| {
+            let result = std::process::Command::new(&qemu)
+                .args(["rebase", "-u", "-f", "qcow2", "-F", format, "-b"])
+                .arg(target)
+                .arg(&image)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        rebase("chd", &other);
+        let before = Sha256::digest(std::fs::read(&image).unwrap());
+        assert!(ensure(&tool, root.path(), "disk", &base).is_err());
+        assert_eq!(before, Sha256::digest(std::fs::read(&image).unwrap()));
+        rebase("raw", &base);
+        assert!(ensure(&tool, root.path(), "disk", &base).is_err());
+        rebase("chd", &base);
+        std::fs::set_permissions(
+            image.parent().unwrap(),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        assert!(ensure(&tool, root.path(), "disk", &base).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires CHD-capable qemu-img"]
+    fn existing_native_overlay_is_reused_without_changes() {
+        use sha2::{Digest, Sha256};
+        let qemu = std::env::var("ORIGAMI_TEST_QEMU_IMG").unwrap();
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("state")).unwrap();
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/synthetic.chd");
+        let tool = QemuImg {
+            binary: Path::new(&qemu),
+            adopt_backingless: false,
+        };
+        let old = ensure(&tool, root.path(), "disk", &base).unwrap();
+        let before = Sha256::digest(std::fs::read(&old).unwrap());
+        assert_eq!(old, ensure(&tool, root.path(), "disk", &base).unwrap());
+        assert_eq!(before, Sha256::digest(std::fs::read(&old).unwrap()));
+    }
+
+    #[test]
+    #[ignore = "requires CHD-capable qemu-img"]
+    fn desktop_overlay_adopts_an_existing_android_disk() {
+        let qemu = PathBuf::from(std::env::var_os("ORIGAMI_TEST_QEMU_IMG").unwrap());
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("state")).unwrap();
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/synthetic.chd")
+            .canonicalize()
+            .unwrap();
+        let original = std::fs::read(&base).unwrap();
+        let run = |args: &[&str], paths: &[&Path]| {
+            let output = crate::runtime::packaged_command(&qemu)
+                .args(args)
+                .args(paths)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        let folder = root
+            .path()
+            .join("state/overlays")
+            .join(origami_machine::sha256_hex(b"disk"));
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&folder)
+            .unwrap();
+        let identity = BaseIdentity::read(&base).unwrap();
+        std::fs::write(
+            folder.join("base.json"),
+            serde_json::to_vec(&identity).unwrap(),
+        )
+        .unwrap();
+        let image = folder.join("disk.qcow2");
+        let size = disk_detect::image::ChdDev::open(&base).unwrap().size;
+        run(
+            &["create", "-f", "qcow2"],
+            &[&image, Path::new(&size.to_string())],
+        );
+        let payload = root.path().join("writes.raw");
+        let mut writes = std::fs::File::create(&payload).unwrap();
+        writes.set_len(size).unwrap();
+        writes.write_all(&[0xa5; 512]).unwrap();
+        drop(writes);
+        run(
+            &["convert", "-n", "-f", "raw", "-O", "qcow2"],
+            &[&payload, &image],
+        );
+
+        let tool = QemuImg {
+            binary: &qemu,
+            adopt_backingless: true,
+        };
+        assert_eq!(ensure(&tool, root.path(), "disk", &base).unwrap(), image);
+        assert_eq!(tool.backing(&image).unwrap(), base);
+        let observed = root.path().join("observed.raw");
+        let result = crate::runtime::packaged_command(&qemu)
+            .args(["dd", "-f", "qcow2", "-O", "raw", "bs=512", "count=1"])
+            .arg(format!("if={}", image.display()))
+            .arg(format!("of={}", observed.display()))
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(std::fs::read(observed).unwrap(), [0xa5; 512]);
+        assert_eq!(std::fs::read(&base).unwrap(), original);
+        let migrated = std::fs::read(&image).unwrap();
+        assert_eq!(ensure(&tool, root.path(), "disk", &base).unwrap(), image);
+        assert_eq!(std::fs::read(image).unwrap(), migrated);
+    }
+}
+
+#[cfg(test)]
+mod managed_overlay_tests {
+    use super::*;
+    use origami_machine::protected_media::ImportDigest;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    #[test]
+    #[ignore = "requires CHD-capable qemu-img"]
+    fn managed_receipt_and_external_base_both_keep_their_real_digest() {
+        let root = tempfile::tempdir().unwrap();
+        let machine = root.path().join("managed");
+        let drives = machine.join("drives");
+        std::fs::create_dir(&machine).unwrap();
+        std::fs::set_permissions(&machine, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::create_dir(&drives).unwrap();
+        std::fs::set_permissions(&drives, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::create_dir(machine.join("state")).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/synthetic.chd");
+        let bytes = std::fs::read(fixture).unwrap();
+        let base = drives.join("disk.chd");
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&base)
+            .unwrap();
+        file.write_all(&bytes).unwrap();
+        file.sync_all().unwrap();
+        let mut digest = ImportDigest::new();
+        digest.update(&bytes);
+        digest.finish(&machine, &base, &file).unwrap();
+        assert!(BaseIdentity::read_managed(&machine, &base)
+            .unwrap()
+            .is_some());
+        let tool_path = std::env::var("ORIGAMI_TEST_QEMU_IMG").unwrap();
+        let tool = QemuImg {
+            binary: Path::new(&tool_path),
+            adopt_backingless: false,
+        };
+        let image = ensure(&tool, &machine, "managed", &base).unwrap();
+        let receipt: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(image.parent().unwrap().join("base.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            receipt["sha256"],
+            "ae82b9e618d09dedf21b41c509d7629522c123bfe00b55006b4a34982f8b825a"
+        );
+        let external = root.path().join("external.chd");
+        std::fs::write(&external, &bytes).unwrap();
+        let other = root.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::create_dir(other.join("state")).unwrap();
+        assert!(BaseIdentity::read_managed(&other, &external)
+            .unwrap()
+            .is_none());
+        let image = ensure(&tool, &other, "external", &external).unwrap();
+        let receipt: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(image.parent().unwrap().join("base.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            receipt["sha256"],
+            "ae82b9e618d09dedf21b41c509d7629522c123bfe00b55006b4a34982f8b825a"
+        );
+        let stale = root.path().join("stale");
+        let stale_drives = stale.join("drives");
+        std::fs::create_dir(&stale).unwrap();
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::create_dir(&stale_drives).unwrap();
+        std::fs::set_permissions(&stale_drives, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::create_dir(stale.join("state")).unwrap();
+        let stale_base = stale_drives.join("disk.chd");
+        let mut stale_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&stale_base)
+            .unwrap();
+        stale_file.write_all(&bytes).unwrap();
+        stale_file.sync_all().unwrap();
+        let mut old_digest = ImportDigest::new();
+        old_digest.update(&bytes);
+        old_digest.finish(&stale, &stale_base, &stale_file).unwrap();
+        stale_file.write_all(b"!").unwrap();
+        stale_file.sync_all().unwrap();
+        assert!(BaseIdentity::read_managed(&stale, &stale_base)
+            .unwrap()
+            .is_none());
+        let expected = BaseIdentity::read(&stale_base).unwrap();
+        let image = ensure(&tool, &stale, "stale", &stale_base).unwrap();
+        let actual: BaseIdentity = serde_json::from_slice(
+            &std::fs::read(image.parent().unwrap().join("base.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(actual).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+    }
+}

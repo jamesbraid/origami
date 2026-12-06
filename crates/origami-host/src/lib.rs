@@ -12,4 +12,6 @@ mod tty;
 
 pub use host::Host;
 pub use link::{Link, LinkSink};
+#[cfg(unix)]
+pub use runner::host_private;
 pub use runner::{host, serve, Exit, Hosted, ServeArgs};

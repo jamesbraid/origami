@@ -4,6 +4,7 @@
 use origami_machine::console::Console;
 use origami_machine::control::{clear_if_current, is_locked, read, Record};
 use origami_machine::Result;
+use origami_protocol::Stream;
 use qapi::qmp;
 use std::fs;
 use std::io::{self, BufReader};
@@ -18,19 +19,31 @@ pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 /// QEMU must not hold them for the command timeout.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
-fn connect(record: &Record, read_timeout: Duration) -> Result<TcpStream> {
-    let address = SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, record.qmp_port);
-    let stream = TcpStream::connect_timeout(&address.into(), Duration::from_secs(2))?;
-    // The QMP client sends a command and its newline separately: with Nagle's
-    // algorithm the newline waits for the peer's delayed ACK (40 ms on Linux, 200 ms on Windows).
-    stream.set_nodelay(true)?;
+fn connect(record: &Record, read_timeout: Duration) -> Result<Stream> {
+    let stream = if let Some(path) = &record.qmp_socket {
+        #[cfg(unix)]
+        {
+            Stream::Unix(std::os::unix::net::UnixStream::connect(path)?)
+        }
+        #[cfg(not(unix))]
+        {
+            return Err(format!("Unix QMP socket is unsupported: {}", path.display()).into());
+        }
+    } else {
+        let address = SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, record.qmp_port);
+        let stream = TcpStream::connect_timeout(&address.into(), Duration::from_secs(2))?;
+        // The QMP client sends a command and its newline separately: with Nagle's
+        // algorithm the newline waits for the peer's delayed ACK (40 ms on Linux, 200 ms on Windows).
+        stream.set_nodelay(true)?;
+        Stream::Tcp(stream)
+    };
     stream.set_read_timeout(Some(read_timeout))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     Ok(stream)
 }
 
 /// A QMP connection to a running machine.
-pub type Qmp = qapi::Qmp<qapi::Stream<BufReader<TcpStream>, TcpStream>>;
+pub type Qmp = qapi::Qmp<qapi::Stream<BufReader<Stream>, Stream>>;
 
 /// Connect to the QMP endpoint in `record` and check that it belongs to
 /// that machine's QEMU, not another process that reused the port.
@@ -49,6 +62,31 @@ pub fn verified_qmp_within(record: &Record, read_timeout: Duration) -> Result<Qm
         return Err("QMP endpoint belongs to another machine process".into());
     }
     Ok(qmp)
+}
+
+#[cfg(unix)]
+#[derive(serde::Serialize)]
+struct HostAudioMute {
+    path: &'static str,
+    property: &'static str,
+    value: bool,
+}
+
+#[cfg(unix)]
+impl qapi::Command for HostAudioMute {
+    type Ok = serde_json::Value;
+    const NAME: &'static str = "qom-set";
+    const ALLOW_OOB: bool = false;
+}
+
+#[cfg(unix)]
+pub(crate) fn set_host_audio_muted(qmp: &mut Qmp, muted: bool) -> Result<()> {
+    qmp.execute(&HostAudioMute {
+        path: "/audiodevs/hostaudio",
+        property: "muted",
+        value: muted,
+    })?;
+    Ok(())
 }
 
 /// The run record of the machine in `dir`, if its QEMU answers QMP. Use the
@@ -100,9 +138,19 @@ fn stop_until(dir: &Path, deadline: Option<Instant>) -> Result<()> {
     // it is still alive, so keep waiting instead of reporting a dead machine.
     // The lock is read before the attempt: a refused connection takes 2 s to
     // fail on Windows, long enough for the runner to finish and let go.
-    if let Err(error) =
-        verified_qmp(&record).and_then(|mut qmp| Ok(qmp.write_command(&qmp::quit {})?))
-    {
+    let qmp = verified_qmp(&record).or_else(|error| {
+        // A private QMP client can delay the greeting. Retry before writing quit.
+        if !locked
+            || record.qmp_socket.is_none()
+            || !is_locked(dir)?
+            || !read(dir)
+                .is_ok_and(|current| current.pid == record.pid && current.name == record.name)
+        {
+            return Err(error);
+        }
+        verified_qmp_within(&record, PROBE_TIMEOUT)
+    });
+    if let Err(error) = qmp.and_then(|mut qmp| Ok(qmp.write_command(&qmp::quit {})?)) {
         if !locked {
             return Err(error);
         }
@@ -176,6 +224,9 @@ fn wait_until(dir: &Path, deadline: Option<Instant>) -> Result<()> {
 /// not answer `stop`.
 pub fn force_stop(dir: &Path) -> Result<()> {
     let record = read(dir)?;
+    if record.control_socket.is_some() || record.qmp_socket.is_some() {
+        return force_stop_private(dir, &record);
+    }
     // The lock alone does not say QEMU is up: an edit command holds it too.
     // A live runner (the record's pid) does. The runner reaps QEMU just
     // before it exits, so a kill landing in that instant could reach a reused
@@ -196,6 +247,37 @@ pub fn force_stop(dir: &Path) -> Result<()> {
         std::thread::sleep(POLL_INTERVAL);
     }
     Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn force_stop_private(dir: &Path, record: &Record) -> Result<()> {
+    if !is_locked(dir)? {
+        return Err("the machine is not running".into());
+    }
+    let path = record
+        .control_socket
+        .as_deref()
+        .ok_or("private control socket is missing")?;
+    let mut client =
+        origami_protocol::Client::connect_unix_peer(path, record.pid, COMMAND_TIMEOUT)?;
+    origami_machine::control::note_stop(dir, "force");
+    client.call_data(&origami_protocol::Request::Stop {
+        clean: false,
+        timeout: None,
+    })?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while is_locked(dir)? {
+        if Instant::now() >= deadline {
+            return Err("the private runner has not exited after 30 seconds".into());
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn force_stop_private(_dir: &Path, _record: &Record) -> Result<()> {
+    Err("private force stop is unavailable on this platform".into())
 }
 
 #[cfg(unix)]
@@ -329,6 +411,252 @@ pub fn connect_console(dir: &Path) -> Result<Console> {
     Console::open(&record)
 }
 
+#[cfg(all(test, unix))]
+mod private_qmp_tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn private_force_stop_does_not_signal_a_stale_recorded_child() {
+        use origami_machine::control::{lock_for_edit, write};
+        use std::process::Command;
+        let dir = tempfile::tempdir().unwrap();
+        let lock = lock_for_edit(dir.path(), "test").unwrap();
+        let mut unrelated = Command::new("sleep").arg("30").spawn().unwrap();
+        write(
+            dir.path(),
+            &Record {
+                pid: std::process::id(),
+                qemu_pid: unrelated.id(),
+                qmp_socket: Some(dir.path().join("qmp")),
+                control_socket: Some(dir.path().join("missing-control")),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let path = dir.path().to_owned();
+        let worker = std::thread::spawn(move || force_stop(&path));
+        std::thread::sleep(Duration::from_millis(300));
+        drop(lock);
+        let result = worker.join().unwrap();
+        let survived = unrelated.try_wait().unwrap().is_none();
+        if survived {
+            unrelated.kill().unwrap();
+            unrelated.wait().unwrap();
+        }
+        assert!(
+            result.is_err(),
+            "an unavailable private runner must fail closed"
+        );
+        assert!(survived, "an unrelated process was killed");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn private_force_stop_uses_the_runner_control_socket() {
+        use origami_machine::control::{lock_for_edit, write};
+        use std::io::{BufRead, BufReader};
+        let dir = tempfile::tempdir().unwrap();
+        let lock = lock_for_edit(dir.path(), "test").unwrap();
+        let path = dir.path().join("control");
+        let listener = UnixListener::bind(&path).unwrap();
+        write(
+            dir.path(),
+            &Record {
+                pid: std::process::id(),
+                qemu_pid: u32::MAX,
+                qmp_socket: Some(dir.path().join("qmp")),
+                control_socket: Some(path),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let request = origami_protocol::Request::parse(line.trim_end().as_bytes()).unwrap();
+            assert_eq!(
+                request,
+                origami_protocol::Request::Stop {
+                    clean: false,
+                    timeout: None
+                }
+            );
+            stream.write_all(b"{\"ok\":true}\n").unwrap();
+            tx.send(()).unwrap();
+        });
+        let path = dir.path().to_owned();
+        let worker = std::thread::spawn(move || force_stop(&path));
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        drop(lock);
+        assert!(worker.join().unwrap().is_ok());
+        server.join().unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn private_force_stop_rejects_an_unidentified_control_peer() {
+        use origami_machine::control::{lock_for_edit, write};
+        let dir = tempfile::tempdir().unwrap();
+        let _lock = lock_for_edit(dir.path(), "test").unwrap();
+        let path = dir.path().join("control");
+        let _listener = UnixListener::bind(&path).unwrap();
+        write(
+            dir.path(),
+            &Record {
+                pid: std::process::id().wrapping_add(1),
+                control_socket: Some(path),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(force_stop(dir.path()).is_err());
+    }
+
+    #[test]
+    fn host_audio_mute_targets_the_named_backend_over_qmp() {
+        use std::io::{BufRead, BufReader};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("qmp");
+        let listener = UnixListener::bind(&path).unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            stream.write_all(b"{\"QMP\":{\"version\":{\"qemu\":{\"major\":11,\"minor\":1,\"micro\":90},\"package\":\"\"},\"capabilities\":[]}}\n").unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            stream.write_all(b"{\"return\":{}}\n").unwrap();
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            stream
+                .write_all(b"{\"return\":{\"name\":\"test\"}}\n")
+                .unwrap();
+            for (muted, reply) in [
+                (true, r#"{"return":{}}"#),
+                (
+                    false,
+                    r#"{"error":{"class":"GenericError","desc":"mute failed"}}"#,
+                ),
+            ] {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                let command: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(command["execute"], "qom-set");
+                assert_eq!(command["arguments"]["path"], "/audiodevs/hostaudio");
+                assert_eq!(command["arguments"]["property"], "muted");
+                assert_eq!(command["arguments"]["value"], muted);
+                writeln!(stream, "{reply}").unwrap();
+            }
+        });
+        let record = Record {
+            name: "test".into(),
+            qmp_socket: Some(path),
+            ..Default::default()
+        };
+        let mut qmp = verified_qmp(&record).unwrap();
+        set_host_audio_muted(&mut qmp, true).unwrap();
+        assert!(set_host_audio_muted(&mut qmp, false).is_err());
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn clean_stop_retries_a_failed_qmp_handshake() {
+        use origami_machine::control::{lock_for_edit, write};
+        use std::io::{BufRead, BufReader};
+        use std::sync::mpsc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let lock = lock_for_edit(dir.path(), "test").unwrap();
+        let path = dir.path().join("qmp");
+        let listener = UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        write(
+            dir.path(),
+            &Record {
+                pid: std::process::id(),
+                qemu_pid: std::process::id(),
+                name: "expected".into(),
+                qmp_socket: Some(path),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut attempts = 0;
+            while Instant::now() < deadline {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(value) => value,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    Err(error) => panic!("{error}"),
+                };
+                attempts += 1;
+                if attempts == 1 {
+                    continue;
+                }
+                // macOS hands out accepted sockets non-blocking like the listener.
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                stream.write_all(b"{\"QMP\":{\"version\":{\"qemu\":{\"major\":11,\"minor\":1,\"micro\":0},\"package\":\"\"},\"capabilities\":[]}}\n").unwrap();
+                let mut line = String::new();
+                for (command, reply) in [
+                    ("qmp_capabilities", r#"{"return":{}}"#),
+                    ("query-name", r#"{"return":{"name":"expected"}}"#),
+                ] {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                    let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    assert_eq!(request["execute"], command);
+                    writeln!(stream, "{reply}").unwrap();
+                }
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(request["execute"], "quit");
+                ready_tx.send(()).unwrap();
+                return;
+            }
+        });
+        let machine = dir.path().to_owned();
+        let worker = std::thread::spawn(move || stop(&machine));
+        let delivered = ready_rx.recv_timeout(Duration::from_secs(4)).is_ok();
+        drop(lock);
+        let result = worker.join().unwrap();
+        server.join().unwrap();
+        assert!(delivered, "stop did not retry the QMP handshake");
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn qmp_uses_the_explicit_unix_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("qmp");
+        let listener = UnixListener::bind(&path).unwrap();
+        let record = Record {
+            qmp_socket: Some(path),
+            ..Default::default()
+        };
+        let mut stream = connect(&record, Duration::from_secs(1)).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        stream.write_all(b"qmp").unwrap();
+        let mut got = [0; 3];
+        std::io::Read::read_exact(&mut peer, &mut got).unwrap();
+        assert_eq!(&got, b"qmp");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,8 +668,11 @@ mod tests {
             qmp_port: listener.local_addr().unwrap().port(),
             ..Default::default()
         };
-        let stream = connect(&record, Duration::from_secs(1)).unwrap();
-        assert!(stream.nodelay().unwrap());
+        match connect(&record, Duration::from_secs(1)).unwrap() {
+            Stream::Tcp(stream) => assert!(stream.nodelay().unwrap()),
+            #[cfg(unix)]
+            Stream::Unix(_) => panic!("TCP QMP used a Unix socket"),
+        }
     }
 
     #[cfg(unix)]

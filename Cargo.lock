@@ -571,7 +571,7 @@ dependencies = [
 [[package]]
 name = "block"
 version = "0.1.6"
-source = "git+https://github.com/jamesbraid/iris?rev=7c40a3b4c8289052b34f258a194299d183254e94#7c40a3b4c8289052b34f258a194299d183254e94"
+source = "git+https://github.com/jamesbraid/iris?rev=6d11fc625fa3913c566f16e969c953ec5aafab23#6d11fc625fa3913c566f16e969c953ec5aafab23"
 
 [[package]]
 name = "block-buffer"
@@ -3577,7 +3577,7 @@ dependencies = [
 [[package]]
 name = "iris"
 version = "0.1.0"
-source = "git+https://github.com/jamesbraid/iris?rev=7c40a3b4c8289052b34f258a194299d183254e94#7c40a3b4c8289052b34f258a194299d183254e94"
+source = "git+https://github.com/jamesbraid/iris?rev=6d11fc625fa3913c566f16e969c953ec5aafab23#6d11fc625fa3913c566f16e969c953ec5aafab23"
 dependencies = [
  "bitfield",
  "blake3",
@@ -3622,7 +3622,7 @@ dependencies = [
 [[package]]
 name = "iris-audio"
 version = "0.1.0"
-source = "git+https://github.com/jamesbraid/iris?rev=7c40a3b4c8289052b34f258a194299d183254e94#7c40a3b4c8289052b34f258a194299d183254e94"
+source = "git+https://github.com/jamesbraid/iris?rev=6d11fc625fa3913c566f16e969c953ec5aafab23#6d11fc625fa3913c566f16e969c953ec5aafab23"
 dependencies = [
  "pulseaudio",
  "rtrb",
@@ -5088,8 +5088,10 @@ dependencies = [
  "origami-engine",
  "origami-host",
  "origami-machine",
+ "origami-net",
  "origami-protocol",
  "origami-qemu",
+ "rtrb",
  "serde",
  "serde_json",
  "tempfile",
@@ -5150,10 +5152,12 @@ dependencies = [
 name = "origami-qemu"
 version = "0.0.0"
 dependencies = [
+ "disk-detect",
  "libc",
  "origami-display",
  "origami-engine",
  "origami-machine",
+ "origami-protocol",
  "qapi",
  "serde",
  "serde_json",
@@ -8384,7 +8388,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://github.com/jamesbraid/iris?rev=7c40a3b4c8289052b34f258a194299d183254e94#7c40a3b4c8289052b34f258a194299d183254e94"
+source = "git+https://github.com/jamesbraid/iris?rev=6d11fc625fa3913c566f16e969c953ec5aafab23#6d11fc625fa3913c566f16e969c953ec5aafab23"
 dependencies = [
  "ahash",
  "android-activity",

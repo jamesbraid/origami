@@ -32,13 +32,49 @@ use origami_machine::model::Machine;
 use origami_machine::stores::FirmwareSet;
 use origami_machine::Offering;
 use qapi::qmp;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct AndroidLaunchContract {
+    pub engine: String,
+    pub product: String,
+    pub topology: Option<String>,
+    pub nodes: u32,
+    pub memory_per_node_mib: u32,
+}
+
+impl AndroidLaunchContract {
+    pub fn from_model(model: &Machine) -> Self {
+        Self {
+            engine: model.engine.id.clone(),
+            product: model.product.clone(),
+            topology: model.topology.clone(),
+            nodes: model.nodes,
+            memory_per_node_mib: model.memory.per_node_mib,
+        }
+    }
+}
+
+pub fn verify_android_launch_contract(
+    expected: &AndroidLaunchContract,
+    catalogue: &Catalogue,
+    file: &origami_machine::MachineFile,
+) -> std::result::Result<(), String> {
+    let actual = Machine::from_file(catalogue, file).map_err(|error| error.to_string())?;
+    let actual = AndroidLaunchContract::from_model(&actual);
+    if &actual == expected {
+        Ok(())
+    } else {
+        Err("machine settings changed after Android memory admission".into())
+    }
+}
 
 pub use origami_display::{Importer, Stats};
 
@@ -46,6 +82,9 @@ pub struct RunnerEngine {
     inner: QemuEngine,
     /// The `origami` executable that runs machines in the background.
     runner: PathBuf,
+    socket_root: Option<PathBuf>,
+    #[cfg(target_os = "android")]
+    allow_copy: AtomicBool,
     importer: Mutex<Option<Arc<dyn Importer>>>,
     next: AtomicU32,
     /// The latest session of each machine, by directory, for the calls the
@@ -66,6 +105,7 @@ enum Backend {
 struct Shown {
     id: MachineId,
     dir: PathBuf,
+    socket: PathBuf,
     /// Each graphic head's display device id and head number there.
     heads: Vec<(String, u32)>,
     backend: Backend,
@@ -78,14 +118,23 @@ struct Shown {
     /// Why the host GPU could not show the picture; the machine was stopped for it.
     gpu_fault: std::sync::OnceLock<String>,
     paused: AtomicBool,
+    #[cfg(any(target_os = "android", test))]
+    runner_name: Option<String>,
+    #[cfg(any(target_os = "android", test))]
+    disk_write_failed: AtomicBool,
     /// The resets the run record last gave; a failed read keeps it.
     resets: AtomicU32,
-    input: Mutex<Option<Sender<InputEvent>>>,
+    input: Mutex<Option<Sender<QueuedInput>>>,
+    input_batch_pending: Arc<AtomicBool>,
     /// Ends the display thread's blocked read when the session drops.
     interrupt: Mutex<Option<origami_display::Interrupt>>,
 }
 
 impl Shown {
+    fn accepts_paced_input(&self) -> bool {
+        !self.stop.load(Ordering::Acquire) && !self.gone.load(Ordering::Acquire)
+    }
+
     fn set_visible(&self, visible: bool) {
         let wake = match &self.backend {
             Backend::V3 { display, .. } => {
@@ -138,10 +187,25 @@ impl RunnerEngine {
         RunnerEngine {
             inner: QemuEngine::new(runtime),
             runner,
+            socket_root: None,
+            #[cfg(target_os = "android")]
+            allow_copy: AtomicBool::new(false),
             importer: Mutex::new(None),
             next: AtomicU32::new(1),
             shown: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn with_socket_root(runtime: Runtime, runner: PathBuf, root: PathBuf) -> RunnerEngine {
+        let mut engine = Self::new(runtime, runner);
+        engine.socket_root = Some(root);
+        engine
+    }
+
+    /// Permit the Android copy renderer for sessions started after this call.
+    #[cfg(target_os = "android")]
+    pub fn allow_android_copy(&self, allow: bool) {
+        self.allow_copy.store(allow, Ordering::Release);
     }
 
     /// Take regions into the GPU with `importer`, for machines started after
@@ -177,25 +241,31 @@ impl RunnerEngine {
 
     /// Start the machine in `dir` in the background with the shared-memory
     /// display, exporting its scanout memory on the viewer's GPU where it can.
-    fn start_runner(&self, dir: &Path) -> Result<()> {
+    fn start_runner(&self, dir: &Path, android_admission: Option<String>) -> Result<u32> {
         let gpu = lock(&self.importer)
             .as_ref()
             .and_then(|i| i.export_uuid())
             .map(runtime::GpuUuid);
         let start = |gpu| {
-            runtime::start_background_as(&self.runner, dir, runtime::Display::Shm { gpu }, &[])
-                .map_err(|e| e.to_string())
+            runtime::start_background_configured_with_admission(
+                &self.runner,
+                dir,
+                runtime::Display::Shm { gpu },
+                &[],
+                self.inner.runtime(),
+                self.socket_root.as_deref(),
+                android_admission.as_deref(),
+            )
+            .map_err(|e| e.to_string())
         };
-        if let Err(e) = start(gpu) {
-            // A QEMU that predates the GPU export does not know the
-            // property and refuses to start; ask for plain shared memory.
-            if gpu.is_none() || !e.contains("display-shm-gpu") {
-                return Err(e.into());
+        match start(gpu) {
+            Ok(pid) => Ok(pid),
+            Err(e) if gpu.is_some() && e.contains("display-shm-gpu") => {
+                eprintln!("origami: this QEMU cannot export GPU memory; copying instead");
+                Ok(start(None)?)
             }
-            eprintln!("origami: this QEMU cannot export GPU memory; copying instead");
-            start(None)?;
+            Err(e) => Err(e.into()),
         }
-        Ok(())
     }
 
     /// Run the product's `nvram` command on `dir`. Another origami, such as a
@@ -204,7 +274,7 @@ impl RunnerEngine {
     fn nvram(&self, dir: &Path, args: &[&str]) -> Result<String> {
         let mut last = String::new();
         for _ in 0..20 {
-            let out = std::process::Command::new(&self.runner)
+            let out = runtime::packaged_command(&self.runner)
                 .arg("nvram")
                 .arg(dir)
                 .args(args)
@@ -278,7 +348,7 @@ impl RunnerEngine {
         let Some(s) = self.shown(dir) else {
             return DisplayFacts::default();
         };
-        let socket = runtime::display_socket(dir);
+        let socket = s.socket.clone();
         let picture = s
             .heads()
             .into_iter()
@@ -304,7 +374,7 @@ impl RunnerEngine {
         let mut out = vec![
             format!(
                 "protocol: socket {} | connected {} | welcomed {} | regions {} | messages {}",
-                if runtime::display_socket(dir).exists() {
+                if s.socket.exists() {
                     "present"
                 } else {
                     "absent"
@@ -345,6 +415,28 @@ impl RunnerEngine {
     }
 }
 
+fn owns_runner(record: &machine_control::Record, pid: u32) -> bool {
+    record.pid == pid
+}
+
+struct LaunchGuard {
+    dir: PathBuf,
+    pid: u32,
+    armed: bool,
+}
+
+impl Drop for LaunchGuard {
+    fn drop(&mut self) {
+        if self.armed
+            && machine_control::read(&self.dir).is_ok_and(|record| owns_runner(&record, self.pid))
+        {
+            if let Err(error) = qemu_control::force_stop(&self.dir) {
+                eprintln!("origami: cannot stop runner after failed attachment: {error}");
+            }
+        }
+    }
+}
+
 impl Engine for RunnerEngine {
     fn info(&self) -> EngineInfo {
         self.inner.info()
@@ -379,6 +471,10 @@ impl Engine for RunnerEngine {
         self.inner.create_disk(stem, size_mib)
     }
 
+    fn rebind_imported_overlay(&self, overlay: &Path, old_base: &Path, base: &Path) -> Result<()> {
+        self.inner.rebind_imported_overlay(overlay, old_base, base)
+    }
+
     /// The runner plans its own launch, so the plan names the directory and
     /// the display device of each head, which screendump needs.
     fn plan(&self, m: &Machine, dir: &MachineDir, _w: &Wiring) -> Result<LaunchPlan> {
@@ -386,27 +482,66 @@ impl Engine for RunnerEngine {
         let file = m.to_file();
         let offering = origami_machine::offering(&catalogue, &file.machine)?;
         let heads = runtime::head_devices(&catalogue, offering, &file);
-        Ok(LaunchPlan::new(
-            ENGINE,
-            dir.path().to_path_buf(),
-            serde_json::json!({ "heads": heads }),
-        ))
+        #[cfg(target_os = "android")]
+        let payload = {
+            let mut payload = serde_json::json!({ "heads": heads });
+            payload["android_admission"] =
+                serde_json::to_value(AndroidLaunchContract::from_model(m))?;
+            payload
+        };
+        #[cfg(not(target_os = "android"))]
+        let payload = serde_json::json!({ "heads": heads });
+        Ok(LaunchPlan::new(ENGINE, dir.path().to_path_buf(), payload))
     }
 
     fn launch(&self, plan: LaunchPlan, wake: Wake) -> Result<Arc<dyn Session>> {
         let dir = plan.dir().canonicalize()?;
         let heads = serde_json::from_value(plan.payload()["heads"].clone()).unwrap_or_default();
-        if qemu_control::running(&dir)
-            .map_err(|e| e.to_string())?
-            .is_none()
-        {
-            self.start_runner(&dir)?;
+        let running = qemu_control::running(&dir).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        if let (Some(root), Some(record)) = (&self.socket_root, &running) {
+            let paths = machine_control::PrivatePaths::new(root, &dir)?;
+            if record.control_socket.as_deref() != Some(paths.control.as_path())
+                || record.qmp_socket.as_deref() != Some(paths.qmp.as_path())
+            {
+                return Err("running machine does not use the configured private sockets".into());
+            }
         }
+        let started = if running.is_none() {
+            #[cfg(target_os = "android")]
+            let admission = Some(
+                serde_json::to_string(&plan.payload()["android_admission"])
+                    .map_err(|error| error.to_string())?,
+            );
+            #[cfg(not(target_os = "android"))]
+            let admission = None;
+            Some(self.start_runner(&dir, admission)?)
+        } else {
+            None
+        };
+        let mut launch_guard = started.map(|pid| LaunchGuard {
+            dir: dir.clone(),
+            pid,
+            armed: true,
+        });
+        #[cfg(unix)]
+        let socket = match &self.socket_root {
+            Some(root) => machine_control::PrivatePaths::new(root, &dir)?.display,
+            None => runtime::display_socket(&dir),
+        };
+        #[cfg(not(unix))]
+        let socket = runtime::display_socket(&dir);
         let id = MachineId(self.next.fetch_add(1, Ordering::Relaxed));
         let importer = lock(&self.importer).clone();
         let v4 = runs_protocol_4(&dir)?;
         let (backend, sink): (Backend, Box<dyn InputSink>) = if v4 {
-            let viewer = Arc::new(Viewer::new());
+            #[allow(unused_mut)]
+            let mut viewer = Viewer::new();
+            #[cfg(target_os = "android")]
+            if self.allow_copy.load(Ordering::Acquire) {
+                viewer = viewer.allow_android_copy();
+            }
+            let viewer = Arc::new(viewer);
             if let Some(importer) = importer {
                 viewer.set_importer(importer);
             }
@@ -431,6 +566,7 @@ impl Engine for RunnerEngine {
         let shown = Arc::new(Shown {
             id,
             dir: dir.clone(),
+            socket,
             heads,
             backend,
             wake,
@@ -439,18 +575,44 @@ impl Engine for RunnerEngine {
             ended: std::sync::OnceLock::new(),
             gpu_fault: std::sync::OnceLock::new(),
             paused: AtomicBool::new(false),
+            #[cfg(any(target_os = "android", test))]
+            runner_name: machine_control::read(&dir)
+                .ok()
+                .filter(|record| {
+                    Some(record.pid) == started.or_else(|| running.as_ref().map(|r| r.pid))
+                })
+                .map(|record| record.name),
+            #[cfg(any(target_os = "android", test))]
+            disk_write_failed: AtomicBool::new(false),
             resets: AtomicU32::new(0),
             input: Mutex::new(Some(tx)),
+            input_batch_pending: Arc::new(AtomicBool::new(false)),
             interrupt: Mutex::new(None),
         });
+        let input_shown = Arc::downgrade(&shown);
         let input = std::thread::Builder::new()
             .name("display-input".into())
-            .spawn(move || input_worker(sink, rx))?;
+            .spawn(move || {
+                input_worker(sink, rx, || {
+                    input_shown
+                        .upgrade()
+                        .is_some_and(|shown| shown.accepts_paced_input())
+                })
+            })?;
         let reader = {
-            let shown = shown.clone();
-            std::thread::Builder::new()
+            let reader_shown = shown.clone();
+            match std::thread::Builder::new()
                 .name("shm-display".into())
-                .spawn(move || reader_thread(&shown))?
+                .spawn(move || reader_thread(&reader_shown))
+            {
+                Ok(reader) => reader,
+                Err(error) => {
+                    shown.stop.store(true, Ordering::Release);
+                    *lock(&shown.input) = None;
+                    let _ = input.join();
+                    return Err(error.into());
+                }
+            }
         };
         let watcher = {
             let watched = shown.clone();
@@ -462,6 +624,9 @@ impl Engine for RunnerEngine {
                 Err(error) => {
                     // End the threads already running before giving up.
                     shown.stop.store(true, Ordering::Release);
+                    if let Backend::V4(viewer) = &shown.backend {
+                        viewer.close();
+                    }
                     *lock(&shown.input) = None;
                     if let Some(interrupt) = lock(&shown.interrupt).as_ref() {
                         interrupt();
@@ -484,6 +649,9 @@ impl Engine for RunnerEngine {
             shown.paused.store(paused, Ordering::Release);
         }
         lock(&self.shown).insert(dir, shown.clone());
+        if let Some(guard) = &mut launch_guard {
+            guard.armed = false;
+        }
         Ok(Arc::new(RunnerSession {
             shown,
             cpus: Default::default(),
@@ -507,6 +675,9 @@ const SYNC_WINDOW: Duration = Duration::from_secs(15);
 impl Drop for RunnerSession {
     fn drop(&mut self) {
         self.shown.stop.store(true, Ordering::Release);
+        if let Backend::V4(viewer) = &self.shown.backend {
+            viewer.close();
+        }
         if let Some(interrupt) = lock(&self.shown.interrupt).as_ref() {
             interrupt();
         }
@@ -518,6 +689,22 @@ impl Drop for RunnerSession {
 }
 
 impl RunnerSession {
+    #[cfg(any(target_os = "android", test))]
+    fn request_host_audio_mute(&self, muted: bool) -> Result<()> {
+        let record = machine_control::read(&self.shown.dir)?;
+        let mut client = origami_protocol::Client::connect_endpoint(
+            record.control_port,
+            record.control_socket.as_deref(),
+            Duration::from_secs(2),
+        )?;
+        client.ping()?;
+        client.call_data_timeout(
+            &origami_protocol::Request::SetAudioMuted { muted },
+            self.qmp_timeout,
+        )?;
+        Ok(())
+    }
+
     /// QMP is single-client, so each request connects and disconnects.
     fn qmp(&self) -> Result<qemu_control::Qmp> {
         self.qmp_within(self.qmp_timeout)
@@ -580,6 +767,20 @@ impl Session for RunnerSession {
     fn open_console(&self, _name: &str) -> Result<Box<dyn ConsoleIo>> {
         let dir = &self.shown.dir;
         let record = machine_control::read(dir)?;
+        if record.control_socket.is_some() {
+            let mut client = origami_protocol::Client::connect_endpoint(
+                record.control_port,
+                record.control_socket.as_deref(),
+                Duration::from_secs(2),
+            )?;
+            client.ping()?;
+            let (data, stream) = client.console("", false, None)?;
+            let data: origami_protocol::ConsoleData = serde_json::from_value(data)?;
+            return Ok(Box::new(crate::RunnerConsole::new(
+                stream,
+                data.live_from.saturating_sub(data.start),
+            )));
+        }
         // The runner replays the run's log only to its first client, and
         // this connection is what makes it, unless it has already.
         let replay = !machine_control::console_attached_path(dir).exists();
@@ -593,6 +794,11 @@ impl Session for RunnerSession {
         )
         .unwrap_or_default();
         Ok(Box::new(PrimedConsole::new(prime, stream, replay)))
+    }
+
+    #[cfg(target_os = "android")]
+    fn set_host_audio_muted(&self, muted: bool) -> Result<()> {
+        self.request_host_audio_mute(muted)
     }
 
     fn control(&self, c: Control) -> Result<()> {
@@ -626,9 +832,39 @@ impl Session for RunnerSession {
         let tx = lock(&self.shown.input);
         let tx = tx.as_ref().ok_or("the machine is stopping")?;
         for &event in events {
-            tx.send(event).map_err(|_| "the input channel is closed")?;
+            tx.send(QueuedInput::Event(event))
+                .map_err(|_| "the input channel is closed")?;
         }
         Ok(())
+    }
+
+    fn send_input_batch(&self, events: &[InputEvent]) -> Result<()> {
+        let (acknowledge, receipt) = mpsc::sync_channel(1);
+        let pending = Arc::new(AtomicBool::new(true));
+        {
+            let input = lock(&self.shown.input);
+            let tx = input.as_ref().ok_or("the machine is stopping")?;
+            if !self.shown.accepts_paced_input() {
+                return Err("the machine is stopping".into());
+            }
+            let permit = InputBatchPermit::acquire(&self.shown.input_batch_pending)
+                .ok_or("another input report is still waiting to be sent")?;
+            let batch = InputBatch {
+                events: events.to_vec(),
+                pending: pending.clone(),
+                acknowledge,
+                permit,
+            };
+            tx.send(QueuedInput::Batch(batch))
+                .map_err(|_| "the input channel is closed")?;
+        }
+        match receipt.recv_timeout(INPUT_BATCH_TIMEOUT) {
+            Ok(result) => result,
+            Err(error) => {
+                pending.store(false, Ordering::Release);
+                Err(format!("guest input did not finish: {error}").into())
+            }
+        }
     }
 
     // The runner started QEMU from this file, whose drive order names the devices.
@@ -689,12 +925,19 @@ impl Session for RunnerSession {
                 signal: ended.signal,
                 last_error: ended.last_error,
             }
-        } else if self.shown.paused.load(Ordering::Acquire) {
+        } else if self.run_problem().is_some() || self.shown.paused.load(Ordering::Acquire) {
             RunState::Paused
         } else {
             RunState::Running
         };
         Facts { state, pid: None }
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    fn run_problem(&self) -> Option<origami_engine::RunProblem> {
+        (!self.shown.gone.load(Ordering::Acquire)
+            && self.shown.disk_write_failed.load(Ordering::Acquire))
+        .then_some(origami_engine::RunProblem::DiskWriteNoSpace)
     }
 
     fn resets(&self) -> u32 {
@@ -736,6 +979,30 @@ impl Session for RunnerSession {
 }
 
 impl Shown {
+    #[cfg(any(target_os = "android", test))]
+    fn refresh_run_problem(&self) {
+        let Some(name) = self.runner_name.as_deref() else {
+            return;
+        };
+        let Ok(record) = machine_control::read(&self.dir) else {
+            return;
+        };
+        if record.name != name {
+            return;
+        }
+        let Ok(Some(status)) = crate::engine::query_runner_disk_status(&record) else {
+            return;
+        };
+        let failed = matches!(status, crate::engine::RunnerDiskStatus::WriteFailed);
+        if self.disk_write_failed.load(Ordering::Acquire) != failed {
+            if !failed {
+                self.paused.store(false, Ordering::Release);
+            }
+            self.disk_write_failed.store(failed, Ordering::Release);
+            (self.wake)(self.id);
+        }
+    }
+
     /// How the machine ended, or None while its runner still holds the
     /// machine lock: QEMU can stop answering minutes before it exits.
     fn ended(&self) -> Option<machine_control::Exit> {
@@ -753,6 +1020,55 @@ impl Shown {
 }
 
 impl FrameSource for Shown {
+    fn android_display_head(&self, head: usize) -> Option<origami_engine::AndroidDisplayHead> {
+        match &self.backend {
+            Backend::V4(viewer) => viewer.android_display_head(head),
+            Backend::V3 { .. } => None,
+        }
+    }
+
+    fn android_terminal_error(&self) -> Option<String> {
+        match &self.backend {
+            Backend::V4(viewer) => viewer.android_terminal_error(),
+            Backend::V3 { .. } => None,
+        }
+    }
+
+    fn begin_android_display_drain(&self) -> std::io::Result<()> {
+        match &self.backend {
+            Backend::V4(viewer) => viewer.begin_android_drain().map_err(std::io::Error::other),
+            Backend::V3 { .. } => Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "Android display drain unavailable",
+            )),
+        }
+    }
+
+    fn finish_android_display_drain(&self, timeout: Duration) -> std::io::Result<()> {
+        match &self.backend {
+            Backend::V4(viewer) => viewer
+                .finish_android_drain(timeout)
+                .map_err(std::io::Error::other),
+            Backend::V3 { .. } => Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "Android display drain unavailable",
+            )),
+        }
+    }
+
+    fn set_android_renderer_ready(&self, ready: bool) {
+        if let Backend::V4(viewer) = &self.backend {
+            viewer.set_android_renderer_ready(ready);
+        }
+    }
+
+    fn take_pending_import(&self) -> Option<Arc<dyn origami_engine::GpuMemory>> {
+        match &self.backend {
+            Backend::V4(viewer) => viewer.take_pending_import(),
+            Backend::V3 { .. } => None,
+        }
+    }
+
     fn heads(&self) -> Vec<HeadInfo> {
         Shown::heads(self)
     }
@@ -820,7 +1136,7 @@ impl FrameSource for Shown {
         if picture.is_some() {
             return None;
         }
-        let socket = runtime::display_socket(&self.dir);
+        let socket = self.socket.clone();
         Some(origami_engine::status::reason(&DisplayFacts {
             running: true,
             socket_exists: socket.exists(),
@@ -1062,7 +1378,7 @@ fn reader_thread(m: &Arc<Shown>) {
         Backend::V4(viewer) => return reader_thread_v4(m, viewer),
     };
     let mut link = SocketLink {
-        socket: runtime::display_socket(&m.dir),
+        socket: m.socket.clone(),
         dir: m.dir.clone(),
         shown: m.clone(),
     };
@@ -1099,11 +1415,11 @@ fn reader_thread(m: &Arc<Shown>) {
     }
 }
 
-/// The version 4 display thread: connect, serve the session until it ends,
-/// and mark the machine gone when it does. The runner holds the listening
+/// The version 4 display thread: connect, serve sessions, and mark the
+/// machine gone once QMP goes quiet or its runner has exited. The runner holds the listening
 /// socket, so a connection waits for QEMU to accept it.
 fn reader_thread_v4(m: &Arc<Shown>, viewer: &Arc<Viewer>) {
-    let socket = runtime::display_socket(&m.dir);
+    let socket = m.socket.clone();
     let started = std::time::Instant::now();
     let (mut ever, mut misses) = (false, 0u32);
     let wake = || {
@@ -1111,7 +1427,7 @@ fn reader_thread_v4(m: &Arc<Shown>, viewer: &Arc<Viewer>) {
             (m.wake)(m.id);
         }
     };
-    while !m.stop.load(Ordering::Acquire) {
+    while !m.stop.load(Ordering::Acquire) && !m.gone.load(Ordering::Acquire) {
         match origami_display::v4::sys::UnixStream::connect(&socket) {
             Ok(stream) => {
                 misses = 0;
@@ -1137,9 +1453,13 @@ fn reader_thread_v4(m: &Arc<Shown>, viewer: &Arc<Viewer>) {
                     eprintln!("origami: display: {e}");
                     // A producer that breaks the protocol will do it again; one
                     // that says it is quitting leads to the exit check below.
-                    if !producer_quitting(&e)
-                        && matches!(e, SessionError::Protocol(_) | SessionError::Producer(_))
-                    {
+                    if terminal_display_failure(&e) {
+                        return;
+                    }
+                    // A private QMP cannot say QEMU is quitting; the producer does.
+                    if producer_quitting(&e) && has_private_qmp(&m.dir) {
+                        m.gone.store(true, Ordering::Release);
+                        (m.wake)(m.id);
                         return;
                     }
                 }
@@ -1149,13 +1469,19 @@ fn reader_thread_v4(m: &Arc<Shown>, viewer: &Arc<Viewer>) {
                 viewer.connect_failed(e.to_string());
             }
         }
-        if m.stop.load(Ordering::Acquire) {
+        if m.stop.load(Ordering::Acquire) || m.gone.load(Ordering::Acquire) {
             return;
         }
-        // Asking takes the QMP port other clients want, so ask now and then.
-        if (misses == 0 || misses % 10 == 1)
-            && !qemu_control::running(&m.dir).is_ok_and(|r| r.is_some())
-        {
+        // QMP gone quiet means QEMU is quitting, minutes before the runner ends
+        // if a CHD disk folds. Asking takes the QMP port other clients want.
+        if (misses == 0 || misses % 10 == 1) && qmp_quiet(&m.dir) {
+            m.gone.store(true, Ordering::Release);
+            (m.wake)(m.id);
+            return;
+        }
+        // A runner that is gone has quit; the runner watcher takes two ticks to
+        // see it, and QMP may be unreachable while it lives.
+        if !runner_alive(&m.dir) {
             m.gone.store(true, Ordering::Release);
             (m.wake)(m.id);
             return;
@@ -1196,6 +1522,26 @@ fn stop_for_gpu_fault(m: &Arc<Shown>, why: &str) {
 
 const GPU_STOP_LIMIT: Duration = Duration::from_secs(60);
 
+/// QEMU no longer answers QMP. A private QMP socket takes one client and may
+/// stay silent while QEMU lives; today only the Android build creates one.
+fn qmp_quiet(dir: &Path) -> bool {
+    if has_private_qmp(dir) {
+        return false;
+    }
+    !qemu_control::running(dir).is_ok_and(|record| record.is_some())
+}
+
+fn has_private_qmp(dir: &Path) -> bool {
+    machine_control::read(dir).is_ok_and(|record| record.qmp_socket.is_some())
+}
+
+fn terminal_display_failure(error: &SessionError) -> bool {
+    matches!(
+        error,
+        SessionError::Unavailable(_) | SessionError::Protocol(_)
+    ) || matches!(error, SessionError::Producer(_)) && !producer_quitting(error)
+}
+
 /// The producer sent its shutdown error: QEMU is quitting, not misbehaving.
 fn producer_quitting(error: &SessionError) -> bool {
     matches!(error, SessionError::Producer(e) if e.code == origami_display::v4::wire::err::SHUTDOWN)
@@ -1227,6 +1573,10 @@ fn watch_runner(m: &Arc<Shown>, tick: Duration) {
             continue;
         }
         missed = if runner_alive(&m.dir) { 0 } else { missed + 1 };
+        #[cfg(any(target_os = "android", test))]
+        if missed == 0 {
+            m.refresh_run_problem();
+        }
         // Two misses in a row: a runner is never in between for a second.
         if missed == 2 {
             m.gone.store(true, Ordering::Release);
@@ -1236,16 +1586,76 @@ fn watch_runner(m: &Arc<Shown>, tick: Duration) {
     }
 }
 
-fn input_worker(mut sink: Box<dyn InputSink>, rx: Receiver<InputEvent>) {
-    // Everything that arrived while the last batch was being written goes out
-    // together, so one host frame of input is one guest report.
-    while let Ok(first) = rx.recv() {
-        let mut batch = vec![first];
-        while let Ok(e) = rx.try_recv() {
-            batch.push(e);
+const INPUT_BATCH_TIMEOUT: Duration = Duration::from_secs(2);
+
+enum QueuedInput {
+    Event(InputEvent),
+    Batch(InputBatch),
+}
+
+struct InputBatch {
+    events: Vec<InputEvent>,
+    pending: Arc<AtomicBool>,
+    acknowledge: SyncSender<Result<()>>,
+    permit: InputBatchPermit,
+}
+
+struct InputBatchPermit(Arc<AtomicBool>);
+
+impl InputBatchPermit {
+    fn acquire(slot: &Arc<AtomicBool>) -> Option<Self> {
+        if slot.swap(true, Ordering::AcqRel) {
+            return None;
         }
-        if let Err(e) = sink.send(&batch) {
-            eprintln!("origami: input: {e}");
+        Some(Self(slot.clone()))
+    }
+}
+
+impl Drop for InputBatchPermit {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn input_worker(
+    mut sink: Box<dyn InputSink>,
+    rx: Receiver<QueuedInput>,
+    accepts_paced_input: impl Fn() -> bool,
+) {
+    let mut next = None;
+    while let Some(input) = next.take().or_else(|| rx.recv().ok()) {
+        match input {
+            QueuedInput::Event(first) => {
+                // Coalesce ordinary input without crossing a paced report.
+                let mut events = vec![first];
+                while let Ok(input) = rx.try_recv() {
+                    match input {
+                        QueuedInput::Event(event) => events.push(event),
+                        batch => {
+                            next = Some(batch);
+                            break;
+                        }
+                    }
+                }
+                if let Err(error) = sink.send(&events) {
+                    eprintln!("origami: input: {error}");
+                }
+            }
+            QueuedInput::Batch(InputBatch {
+                events,
+                pending,
+                acknowledge,
+                permit,
+            }) => {
+                let result = if pending.swap(false, Ordering::AcqRel) && accepts_paced_input() {
+                    sink.send(&events)
+                } else {
+                    Err("the guest input report was cancelled".into())
+                };
+                // Keep the one slot occupied even if its caller has timed out.
+                drop(permit);
+                let _ = acknowledge.send(result);
+            }
         }
     }
 }
@@ -1259,6 +1669,7 @@ mod tests {
         Arc::new(Shown {
             id: MachineId(1),
             dir: dir.to_path_buf(),
+            socket: runtime::display_socket(dir),
             heads: vec![],
             backend: Backend::V4(Arc::new(Viewer::new())),
             wake: Arc::new(|_| {}),
@@ -1267,10 +1678,163 @@ mod tests {
             ended: std::sync::OnceLock::new(),
             gpu_fault: std::sync::OnceLock::new(),
             paused: AtomicBool::new(false),
+            runner_name: None,
+            disk_write_failed: AtomicBool::new(false),
             resets: AtomicU32::new(0),
             input: Mutex::new(None),
+            input_batch_pending: Arc::new(AtomicBool::new(false)),
             interrupt: Mutex::new(None),
         })
+    }
+
+    #[test]
+    fn queued_typing_keeps_its_report_boundary_and_skips_cancelled_input() {
+        struct Reports(Arc<Mutex<Vec<Vec<InputEvent>>>>);
+
+        impl InputSink for Reports {
+            fn send(&mut self, events: &[InputEvent]) -> Result<()> {
+                lock(&self.0).push(events.to_vec());
+                Ok(())
+            }
+        }
+
+        use origami_engine::Key;
+        let ordinary = InputEvent::Key {
+            key: Key::A,
+            down: true,
+        };
+        let following = InputEvent::Key {
+            key: Key::A,
+            down: false,
+        };
+        let report = vec![
+            InputEvent::Key {
+                key: Key::B,
+                down: true,
+            },
+            InputEvent::Key {
+                key: Key::B,
+                down: false,
+            },
+        ];
+        for (pending, live) in [(true, true), (false, true), (true, false)] {
+            let (tx, rx) = mpsc::channel();
+            let (acknowledge, receipt) = mpsc::sync_channel(1);
+            let slot = Arc::new(AtomicBool::new(false));
+            let permit = InputBatchPermit::acquire(&slot).unwrap();
+            assert!(InputBatchPermit::acquire(&slot).is_none());
+
+            assert!(tx.send(QueuedInput::Event(ordinary)).is_ok());
+            let batch = InputBatch {
+                events: report.clone(),
+                pending: Arc::new(AtomicBool::new(pending)),
+                acknowledge,
+                permit,
+            };
+            assert!(tx.send(QueuedInput::Batch(batch)).is_ok());
+            assert!(tx.send(QueuedInput::Event(following)).is_ok());
+            drop(tx);
+
+            let reports = Arc::new(Mutex::new(Vec::new()));
+            input_worker(Box::new(Reports(reports.clone())), rx, || live);
+
+            let mut expected = vec![vec![ordinary]];
+            if pending && live {
+                expected.push(report.clone());
+            }
+            expected.push(vec![following]);
+            assert_eq!(*lock(&reports), expected);
+            assert_eq!(receipt.try_recv().unwrap().is_ok(), pending && live);
+            assert!(InputBatchPermit::acquire(&slot).is_some());
+        }
+    }
+
+    #[test]
+    fn android_drain_is_forwarded_to_the_v4_viewer() {
+        let dir = tempfile::tempdir().unwrap();
+        let frame_source = shown(dir.path());
+        assert!(frame_source.begin_android_display_drain().is_ok());
+        assert_ne!(
+            frame_source
+                .finish_android_display_drain(Duration::ZERO)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::Unsupported,
+        );
+    }
+
+    #[test]
+    fn runner_write_failure_stays_with_its_machine_until_status_clears() {
+        use origami_engine::RunProblem;
+        use std::io::{BufRead, BufReader};
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("state")).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let record = machine_control::Record {
+            pid: std::process::id(),
+            control_port: listener.local_addr().unwrap().port(),
+            name: "this-run".into(),
+            ..Default::default()
+        };
+        machine_control::write(dir.path(), &record).unwrap();
+        let mut failed = shown(dir.path());
+        Arc::get_mut(&mut failed).unwrap().runner_name = Some(record.name.clone());
+        let mut other = shown(dir.path());
+        Arc::get_mut(&mut other).unwrap().runner_name = Some("previous-run".into());
+
+        let uncertain = [
+            None,
+            Some(serde_json::json!({"pid": record.pid, "state": "paused", "problem": null})),
+            Some(serde_json::json!({"pid": record.pid, "state": "prelaunch", "problem": null})),
+            Some(serde_json::json!({"pid": record.pid, "state": "running"})),
+            Some(serde_json::json!({"pid": record.pid, "state": "running", "problem": "invalid"})),
+        ];
+        let uncertain_count = uncertain.len();
+        let fixture = std::thread::spawn(move || {
+            let failed = Some(serde_json::json!({
+                "pid": record.pid, "state": "paused", "problem": "disk-write-no-space"
+            }));
+            let recovered = Some(serde_json::json!({
+                "pid": record.pid, "state": "running", "problem": null
+            }));
+            for data in std::iter::once(failed)
+                .chain(uncertain)
+                .chain(std::iter::once(recovered))
+            {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut request = String::new();
+                BufReader::new(&stream).read_line(&mut request).unwrap();
+                let request: serde_json::Value = serde_json::from_str(&request).unwrap();
+                assert_eq!(request["cmd"], "status");
+                if let Some(data) = data {
+                    writeln!(stream, r#"{{"ok":true,"data":{data}}}"#).unwrap();
+                }
+            }
+        });
+        let session = RunnerSession {
+            shown: failed,
+            cpus: Default::default(),
+            threads: Mutex::new(vec![]),
+            qmp_timeout: Duration::from_millis(300),
+        };
+        other.refresh_run_problem();
+        assert!(!other.disk_write_failed.load(Ordering::Acquire));
+        session.shown.refresh_run_problem();
+        assert_eq!(session.status().state, RunState::Paused);
+        assert_eq!(session.run_problem(), Some(RunProblem::DiskWriteNoSpace));
+        for _ in 0..uncertain_count {
+            session.shown.refresh_run_problem();
+            assert_eq!(session.status().state, RunState::Paused);
+            assert_eq!(session.run_problem(), Some(RunProblem::DiskWriteNoSpace));
+        }
+        session.shown.refresh_run_problem();
+        assert_eq!(session.status().state, RunState::Running);
+        assert_eq!(session.run_problem(), None);
+        fixture.join().unwrap();
     }
 
     #[test]
@@ -1435,6 +1999,29 @@ mod tests {
     }
 
     #[test]
+    fn android_admission_contract_rejects_machine_file_changes_after_planning() {
+        let catalogue = crate::test_machines();
+        let text = include_str!("../../../tests/fixtures/machines/format5-octane2-everything.toml");
+        let file = origami_machine::MachineFile::parse(text).unwrap();
+        let model = origami_machine::model::Machine::from_file(&catalogue, &file).unwrap();
+        let contract = AndroidLaunchContract::from_model(&model);
+
+        assert!(verify_android_launch_contract(&contract, &catalogue, &file).is_ok());
+        let mut changed_memory = file.clone();
+        changed_memory.machine.memory_per_node = "1024MiB".into();
+        assert!(verify_android_launch_contract(&contract, &catalogue, &changed_memory).is_err());
+        let mut changed_product = file.clone();
+        changed_product.machine.model = "o2".into();
+        assert!(verify_android_launch_contract(&contract, &catalogue, &changed_product).is_err());
+        let mut changed_engine = file.clone();
+        changed_engine.engine.id = "iris".into();
+        assert!(verify_android_launch_contract(&contract, &catalogue, &changed_engine).is_err());
+        let mut changed_nodes = file.clone();
+        changed_nodes.machine.nodes = 2;
+        assert!(verify_android_launch_contract(&contract, &catalogue, &changed_nodes).is_err());
+    }
+
+    #[test]
     fn a_producer_that_says_it_is_quitting_is_not_a_protocol_break() {
         use origami_display::v4::wire::{err, ErrorMsg};
         let said = |code| {
@@ -1448,6 +2035,169 @@ mod tests {
         assert!(producer_quitting(&said(err::SHUTDOWN)));
         assert!(!producer_quitting(&said(err::INTERNAL)));
         assert!(!producer_quitting(&SessionError::Closed));
+    }
+
+    #[test]
+    fn launch_cleanup_targets_only_the_runner_it_started() {
+        let old = machine_control::Record {
+            pid: 1,
+            name: "old".into(),
+            ..Default::default()
+        };
+        let new = machine_control::Record {
+            pid: 2,
+            name: "new".into(),
+            ..Default::default()
+        };
+        assert!(owns_runner(&old, 1));
+        assert!(!owns_runner(&new, 1));
+    }
+
+    #[test]
+    fn unavailable_display_is_terminal_without_stopping_the_machine() {
+        assert!(terminal_display_failure(&SessionError::Unavailable(
+            "copy disabled".into()
+        )));
+        assert!(!terminal_display_failure(&SessionError::Closed));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_display_retries_when_qmp_is_unavailable_and_the_runner_is_alive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let runner = machine_control::lock_for_edit(path, "run").unwrap();
+        let record = machine_control::Record {
+            pid: std::process::id(),
+            qmp_socket: Some(path.join("unavailable-qmp")),
+            ..Default::default()
+        };
+        machine_control::write(path, &record).unwrap();
+        let m = shown(path);
+        let reader = {
+            let m = m.clone();
+            std::thread::spawn(move || reader_thread(&m))
+        };
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while m.link_facts().connect_failures < 2
+            && !m.gone.load(Ordering::Acquire)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        m.stop.store(true, Ordering::Release);
+        reader.join().unwrap();
+
+        assert!(!m.gone.load(Ordering::Acquire));
+        assert!(m.link_facts().connect_failures >= 2);
+        drop(runner);
+    }
+
+    /// The display link drops while the runner, which holds the machine lock,
+    /// is still alive; QMP's TCP port has nobody on it, as when QEMU has quit
+    /// and is folding a CHD disk. Whether the session reads as gone after
+    /// `wait` is what differs between a public and a private QMP. `quitting`
+    /// has the producer say so before it hangs up.
+    #[cfg(unix)]
+    fn session_after_the_display_link_drops(
+        private_qmp: bool,
+        quitting: bool,
+        wait: Duration,
+    ) -> (RunnerSession, machine_control::EditLock) {
+        let dir = tempfile::tempdir().unwrap().keep();
+        std::fs::create_dir_all(dir.join("state")).unwrap();
+        let runner = machine_control::lock_for_edit(&dir, "run").unwrap();
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let record = machine_control::Record {
+            pid: std::process::id(),
+            qmp_port: port,
+            qmp_socket: private_qmp.then(|| dir.join("unavailable-qmp")),
+            ..Default::default()
+        };
+        machine_control::write(&dir, &record).unwrap();
+        let listener =
+            std::os::unix::net::UnixListener::bind(runtime::display_socket(&dir)).unwrap();
+        let session = RunnerSession {
+            shown: shown(&dir),
+            cpus: Default::default(),
+            threads: Mutex::new(vec![]),
+            qmp_timeout: Duration::from_secs(5),
+        };
+        let reader = {
+            let m = session.shown.clone();
+            std::thread::spawn(move || reader_thread(&m))
+        };
+        let (mut producer, _) = listener.accept().unwrap();
+        if quitting {
+            use std::io::{Read, Write};
+            // Take the viewer's hello first, as a real producer does: a close
+            // before it lands turns the viewer's write into EPIPE, not the error.
+            let mut head = [0u8; 8];
+            producer.read_exact(&mut head).unwrap();
+            let len = u32::from_le_bytes(head[4..8].try_into().unwrap()) as usize;
+            producer
+                .read_exact(&mut vec![0u8; len - head.len()])
+                .unwrap();
+            let said = origami_display::v4::wire::ErrorMsg::new(
+                origami_display::v4::wire::err::SHUTDOWN,
+                "quitting",
+            );
+            producer.write_all(&said.encode()).unwrap();
+            producer.shutdown(std::net::Shutdown::Write).unwrap();
+        }
+        drop(producer);
+        let deadline = Instant::now() + wait;
+        while !session.shown.gone.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        session.shown.stop.store(true, Ordering::Release);
+        // A reader that reconnected waits on the listener's backlog.
+        if let Some(interrupt) = lock(&session.shown.interrupt).as_ref() {
+            interrupt();
+        }
+        reader.join().unwrap();
+        (session, runner)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_machine_whose_qemu_has_quit_is_gone_while_its_runner_folds() {
+        let (session, _runner) =
+            session_after_the_display_link_drops(false, false, Duration::from_secs(5));
+        assert!(session.shown.gone.load(Ordering::Acquire));
+        assert!(!session.shown.accepts_paced_input());
+        let started = Instant::now();
+        let error = session.qmp().err().expect("QMP of a gone machine");
+        assert!(machine_is_gone(&*error), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        // The runner's note, not the link, says how it ended.
+        assert_eq!(session.status().state, RunState::Running);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_qmp_that_does_not_answer_does_not_make_a_machine_gone() {
+        let (session, _runner) =
+            session_after_the_display_link_drops(true, false, Duration::from_millis(800));
+        assert!(!session.shown.gone.load(Ordering::Acquire));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_qmp_machine_whose_producer_says_it_is_quitting_is_gone() {
+        let (session, _runner) =
+            session_after_the_display_link_drops(true, true, Duration::from_secs(5));
+        assert!(session.shown.gone.load(Ordering::Acquire));
+        assert!(!session.shown.accepts_paced_input());
+        let started = Instant::now();
+        let error = session.qmp().err().expect("QMP of a gone machine");
+        assert!(machine_is_gone(&*error), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
@@ -1539,6 +2289,40 @@ mod tests {
         assert!(runs_protocol_4(dir.path()).unwrap());
         write("not json");
         assert!(runs_protocol_4(dir.path()).is_err());
+    }
+
+    #[test]
+    fn audio_mute_waits_for_a_slow_runner_reply() {
+        use origami_protocol::{Conn, Handler, Outcome, Reply, Request, Server};
+
+        struct AudioRunner;
+        impl Handler for AudioRunner {
+            fn engine(&self) -> String {
+                "qemu".into()
+            }
+
+            fn handle(&self, _: &Conn, request: Request) -> Outcome {
+                assert_eq!(request, Request::SetAudioMuted { muted: false });
+                std::thread::sleep(Duration::from_secs(3));
+                Outcome::Reply(Reply::ok())
+            }
+        }
+
+        let server = Server::bind("127.0.0.1:0", Arc::new(AudioRunner)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("state")).unwrap();
+        let record = machine_control::Record {
+            control_port: server.local_addr().port(),
+            ..Default::default()
+        };
+        machine_control::write(dir.path(), &record).unwrap();
+        let session = RunnerSession {
+            shown: shown(dir.path()),
+            cpus: Default::default(),
+            threads: Mutex::new(vec![]),
+            qmp_timeout: qemu_control::COMMAND_TIMEOUT,
+        };
+        session.request_host_audio_mute(false).unwrap();
     }
 
     #[test]

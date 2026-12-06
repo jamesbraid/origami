@@ -17,10 +17,15 @@ const CONNECT: Duration = Duration::from_secs(2);
 /// A control connection to the machine's runner, or None when the record
 /// names none or nothing answers there.
 fn connect(record: &Record) -> Option<Client> {
-    if record.control_port == 0 {
+    if record.control_port == 0 && record.control_socket.is_none() {
         return None;
     }
-    let mut client = Client::connect(record.control_port, CONNECT).ok()?;
+    let mut client = Client::connect_endpoint(
+        record.control_port,
+        record.control_socket.as_deref(),
+        CONNECT,
+    )
+    .ok()?;
     client.ping().ok()?;
     Some(client)
 }
@@ -29,7 +34,9 @@ fn connect(record: &Record) -> Option<Client> {
 /// for an engine with no QMP port in its record, the runner answers.
 pub fn running(dir: &Path) -> Result<Option<Record>> {
     match read(dir) {
-        Ok(record) if record.qmp_port == 0 => Ok(connect(&record).map(|_| record)),
+        Ok(record) if record.qmp_port == 0 && record.qmp_socket.is_none() => {
+            Ok(connect(&record).map(|_| record))
+        }
         _ => qemu::running(dir),
     }
 }
@@ -37,7 +44,7 @@ pub fn running(dir: &Path) -> Result<Option<Record>> {
 /// Reset the guest: through the runner for an engine with no QMP, else QMP.
 pub fn reset(dir: &Path) -> Result<()> {
     let record = read(dir)?;
-    if record.qmp_port != 0 {
+    if record.qmp_port != 0 || record.qmp_socket.is_some() {
         return qemu::reset(dir);
     }
     let mut client = connect(&record).ok_or("the machine's runner does not answer")?;
@@ -51,7 +58,7 @@ pub fn reset(dir: &Path) -> Result<()> {
 /// engine that runs inside it.
 pub fn force_stop(dir: &Path) -> Result<()> {
     let record = read(dir)?;
-    if record.qmp_port != 0 {
+    if record.control_socket.is_some() || record.qmp_port != 0 || record.qmp_socket.is_some() {
         return qemu::force_stop(dir);
     }
     if !is_locked(dir)? {
@@ -113,14 +120,17 @@ pub fn stop(dir: &Path) -> Result<()> {
 /// broker goes to standard error.
 pub fn console(dir: &Path) -> Result<()> {
     let record = read(dir)?;
-    if record.qmp_port != 0 {
+    if record.qmp_port != 0 || record.qmp_socket.is_some() {
         qemu::verified_qmp(&record)?;
     }
-    if record.control_port == 0 {
+    if record.control_port == 0 && record.control_socket.is_none() {
         // A record from an older origami: QEMU's own console is the one.
         return qemu::console_direct(&record);
     }
     let Some(client) = connect(&record) else {
+        if record.control_socket.is_some() {
+            return Err("the machine's private control socket does not answer".into());
+        }
         eprintln!(
             "origami: the runner for this machine is gone; connecting to QEMU's console directly, which nothing else can share"
         );
@@ -189,5 +199,43 @@ fn copy_flushing(from: &mut impl Read, to: &mut impl Write) -> io::Result<()> {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod private_stop_tests {
+    use super::*;
+    use origami_machine::control::{lock_for_edit, write};
+    use std::process::Command;
+
+    #[test]
+    fn private_non_qmp_stop_does_not_signal_a_stale_runner_pid() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = lock_for_edit(dir.path(), "test").unwrap();
+        let mut unrelated = Command::new("sleep").arg("30").spawn().unwrap();
+        write(
+            dir.path(),
+            &Record {
+                pid: unrelated.id(),
+                control_socket: Some(dir.path().join("missing-control")),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let path = dir.path().to_owned();
+        let worker = std::thread::spawn(move || force_stop(&path));
+        std::thread::sleep(Duration::from_millis(300));
+        drop(lock);
+        let result = worker.join().unwrap();
+        let survived = unrelated.try_wait().unwrap().is_none();
+        if survived {
+            unrelated.kill().unwrap();
+            unrelated.wait().unwrap();
+        }
+        assert!(
+            result.is_err(),
+            "an unavailable private runner must fail closed"
+        );
+        assert!(survived, "an unrelated process was killed");
     }
 }

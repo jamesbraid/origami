@@ -7,7 +7,6 @@ use origami_machine::{assets, Offering, Result};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The init tool's command line for a new machine whose storage goes in
 /// `state`. The tool refuses an image the machine does not read and a
@@ -34,7 +33,7 @@ pub fn init_arguments(
 
 /// Run QEMU's init tool, which writes every storage file or nothing.
 pub fn create_state(tool: &Path, arguments: &[OsString]) -> Result<()> {
-    let output = Command::new(tool)
+    let output = crate::runtime::packaged_command(tool)
         .args(arguments)
         .output()
         .map_err(|error| format!("cannot run {}: {error}", tool.display()))?;
@@ -57,6 +56,15 @@ pub fn firmware(
     boot_prom: Option<&Path>,
     io_prom: Option<&Path>,
 ) -> Result<(PathBuf, Option<PathBuf>)> {
+    firmware_in(offering, boot_prom, io_prom, None)
+}
+
+fn firmware_in(
+    offering: &Offering,
+    boot_prom: Option<&Path>,
+    io_prom: Option<&Path>,
+    cache: Option<&Path>,
+) -> Result<(PathBuf, Option<PathBuf>)> {
     let data = offering_data(offering)?;
     let image = |name: &str, given: Option<&Path>, option: &str| -> Result<Option<PathBuf>> {
         if let Some(path) = given {
@@ -69,9 +77,12 @@ pub fn firmware(
         else {
             return Ok(None);
         };
-        assets::acquire(&input.kind)
-            .map(Some)
-            .map_err(|error| format!("{error}; supply {option} FILE").into())
+        match cache {
+            Some(root) => assets::acquire_in(&input.kind, root),
+            None => assets::acquire(&input.kind),
+        }
+        .map(Some)
+        .map_err(|error| format!("{error}; supply {option} FILE").into())
     };
     let boot_prom = image("boot-prom", boot_prom, "--prom")?
         .ok_or_else(|| format!("{} reads no boot PROM", offering.topology))?;
@@ -162,7 +173,7 @@ impl StorePreparer for Runtime {
         boot_prom: Option<&Path>,
         io_prom: Option<&Path>,
     ) -> Result<(PathBuf, Option<PathBuf>)> {
-        firmware(offering, boot_prom, io_prom)
+        firmware_in(offering, boot_prom, io_prom, self.cache_dir())
     }
 
     fn stage_boot_prom(

@@ -14,6 +14,8 @@ mod cpus;
 pub mod engine;
 pub mod graphics;
 pub mod init;
+#[cfg(unix)]
+mod overlay;
 #[cfg(test)]
 mod preset_tests;
 mod quiet;
@@ -29,12 +31,20 @@ pub use catalogue::{offering_data, OfferingData};
 pub use control::connect_console;
 pub use engine::QemuEngine;
 pub use init::InitTool;
-pub use runner_engine::RunnerEngine;
+pub use runner_engine::{verify_android_launch_contract, AndroidLaunchContract, RunnerEngine};
 pub use runtime::Runtime;
 
 /// The machine list of the QEMU that launches guests.
 pub fn machines(runtime: &Runtime) -> Result<Machines> {
-    catalogue::load(&runtime.qemu())
+    let qemu = runtime.qemu();
+    #[cfg(target_os = "android")]
+    if let Some(release) = catalogue::load_android_archive(runtime.data())? {
+        release.check_executable(&qemu)?;
+        release.check_helpers(runtime)?;
+    } else if let Some(catalogue) = catalogue::load_android_catalogue(runtime.data())? {
+        return Ok(catalogue);
+    }
+    catalogue::load(&qemu)
 }
 
 /// `path` as QEMU reads it in an option value, where a comma is doubled.
@@ -76,6 +86,46 @@ pub(crate) fn test_machines() -> Machines {
 /// Shell-script stand-ins for QEMU and its init tool.
 #[cfg(all(test, unix))]
 pub(crate) mod test_support;
+
+/// A runner's raw console with the amount replayed from history.
+pub struct RunnerConsole {
+    stream: origami_protocol::RawStream,
+    history: u64,
+}
+
+impl RunnerConsole {
+    pub fn new(stream: origami_protocol::RawStream, history: u64) -> Self {
+        Self { stream, history }
+    }
+}
+
+impl std::io::Read for RunnerConsole {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.read(bytes)
+    }
+}
+impl std::io::Write for RunnerConsole {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.stream.write(bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+impl origami_engine::ConsoleIo for RunnerConsole {
+    fn history_len(&self) -> u64 {
+        self.history
+    }
+    fn split(
+        self: Box<Self>,
+    ) -> std::io::Result<(
+        Box<dyn std::io::Read + Send>,
+        Box<dyn std::io::Write + Send>,
+    )> {
+        let writer = self.stream.try_clone_writer()?;
+        Ok((Box::new(self.stream), Box::new(writer)))
+    }
+}
 
 #[cfg(test)]
 mod tests {

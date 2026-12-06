@@ -47,21 +47,39 @@ fn quote_str(text: &str) -> String {
 
 /// Refuse what iris cannot run, in the model's words.
 pub fn check(file: &MachineFile) -> Result<()> {
-    if !matches!(file.network.mode.as_str(), "user" | "private") {
+    check_mode(file, false)
+}
+
+pub fn check_private(file: &MachineFile) -> Result<()> {
+    check_mode(file, true)
+}
+
+fn check_mode(file: &MachineFile, private: bool) -> Result<()> {
+    if private
+        && (!matches!(file.network.mode.as_str(), "none" | "user" | "private")
+            || (file.network.mode == "private" && file.network.endpoint.is_some()))
+    {
+        return Err(
+            "private Iris runners require offline, user, or hosted private networking".into(),
+        );
+    }
+    if !private && !matches!(file.network.mode.as_str(), "user" | "private") {
         return Err(format!(
             "iris machines take user or private networking only, not {}",
             file.network.mode
         )
         .into());
     }
-    if file.network.mode == "private" && file.network.endpoint.is_none() {
+    if !private && file.network.mode == "private" && file.network.endpoint.is_none() {
         return Err("private network needs endpoint".into());
     }
     if !file.network.forward.is_empty() {
         return Err("iris machines do not take port forwards yet".into());
     }
-    if !file.share.is_empty() {
-        return Err("iris machines do not take host shares yet".into());
+    if !file.share.is_empty()
+        && (!private || !matches!(file.network.mode.as_str(), "user" | "private"))
+    {
+        return Err("iris shares require user or hosted private networking".into());
     }
     for drive in &file.drive {
         if drive.kind == "tape" {
@@ -93,7 +111,97 @@ pub fn iris_toml(
     dir: &MachineDir,
     ports: Ports,
 ) -> Result<String> {
-    check(file)?;
+    iris_toml_for(
+        offering,
+        file,
+        dir,
+        ports,
+        Sockets {
+            serial: None,
+            guest: None,
+        },
+        true,
+        &[],
+    )
+}
+
+/// Build a configuration with one private primary console socket.
+pub fn iris_toml_private(
+    offering: &Offering,
+    file: &MachineFile,
+    dir: &MachineDir,
+    ports: Ports,
+    serial_socket: &Path,
+    no_audio: bool,
+    diffs: &[(u32, std::path::PathBuf)],
+) -> Result<String> {
+    iris_toml_for(
+        offering,
+        file,
+        dir,
+        ports,
+        Sockets {
+            serial: Some(serial_socket),
+            guest: None,
+        },
+        no_audio,
+        diffs,
+    )
+}
+
+#[cfg(any(test, target_os = "android"))]
+pub(crate) struct SharedSockets<'a> {
+    pub serial: &'a Path,
+    pub guest: &'a Path,
+}
+
+struct Sockets<'a> {
+    serial: Option<&'a Path>,
+    guest: Option<&'a Path>,
+}
+
+#[cfg(any(test, target_os = "android"))]
+pub(crate) fn iris_toml_shared(
+    offering: &Offering,
+    file: &MachineFile,
+    dir: &MachineDir,
+    ports: Ports,
+    sockets: SharedSockets<'_>,
+    no_audio: bool,
+    diffs: &[(u32, std::path::PathBuf)],
+) -> Result<String> {
+    iris_toml_for(
+        offering,
+        file,
+        dir,
+        ports,
+        Sockets {
+            serial: Some(sockets.serial),
+            guest: Some(sockets.guest),
+        },
+        no_audio,
+        diffs,
+    )
+}
+
+fn iris_toml_for(
+    offering: &Offering,
+    file: &MachineFile,
+    dir: &MachineDir,
+    ports: Ports,
+    sockets: Sockets<'_>,
+    no_audio: bool,
+    diffs: &[(u32, std::path::PathBuf)],
+) -> Result<String> {
+    let Sockets {
+        serial: serial_socket,
+        guest: guest_socket,
+    } = sockets;
+    if serial_socket.is_some() {
+        check_private(file)?;
+    } else {
+        check(file)?;
+    }
     let Data {
         profile,
         cpu,
@@ -112,8 +220,12 @@ pub fn iris_toml(
         .ok_or_else(|| format!("{memory} MiB cannot be made from {bank_sizes:?} MiB banks"))?;
     filled.resize(4, 0);
     let mut t = String::new();
-    // iris's own PROM runs unless a file is named; the product names none.
-    writeln!(t, "prom = \"(embedded)\"")?;
+    let prom = dir.path().join("state/iris-prom.bin");
+    if prom.is_file() {
+        writeln!(t, "prom = {}", quote(&prom))?;
+    } else {
+        writeln!(t, "prom = \"(embedded)\"")?;
+    }
     // iris saves an NVRAM file even where the machine has none (the
     // Indigo2), by default into the working directory.
     if !offering.storage.iter().any(|item| item.name != "nveeprom") {
@@ -131,23 +243,37 @@ pub fn iris_toml(
         writeln!(t, "{key} = {}", quote(&path))?;
     }
     writeln!(t, "banks = {filled:?}")?;
-    writeln!(t, "no_audio = true")?;
-    writeln!(t, "monitor_port = {}", ports.monitor)?;
-    let (a, b) = if console == "a" {
-        (ports.console, ports.second)
+    writeln!(t, "no_audio = {no_audio}")?;
+    if let Some(path) = serial_socket {
+        writeln!(t, "serial_socket_{console} = {}", quote(path))?;
     } else {
-        (ports.second, ports.console)
-    };
-    writeln!(t, "serial_port_a = {a}")?;
-    writeln!(t, "serial_port_b = {b}")?;
+        writeln!(t, "monitor_port = {}", ports.monitor)?;
+        let (a, b) = if console == "a" {
+            (ports.console, ports.second)
+        } else {
+            (ports.second, ports.console)
+        };
+        writeln!(t, "serial_port_a = {a}")?;
+        writeln!(t, "serial_port_b = {b}")?;
+    }
     writeln!(t, "\n[machine]\nprofile = \"{profile}\"\ncpu = \"{cpu}\"")?;
     if let Some(board) = board {
         // The VPro's raster runs on the CPU threads: no host GPU needed.
         writeln!(t, "\n[graphics]\nboard = \"{board}\"\nraster = \"cpu\"")?;
     }
     // A private network is the install server's, which iris joins as a client.
-    match (file.network.mode.as_str(), file.network.endpoint.as_deref()) {
-        ("private", Some(endpoint)) => {
+    match (
+        file.network.mode.as_str(),
+        file.network.endpoint.as_deref(),
+        guest_socket,
+    ) {
+        ("user" | "private", _, Some(socket)) => writeln!(
+            t,
+            "\n[network]\nmode = \"stream\"\nstream = {}",
+            quote_str(&format!("unix:{}", socket.display()))
+        )?,
+        ("none", _, _) => writeln!(t, "\n[network]\nmode = \"off\"")?,
+        ("private", Some(endpoint), _) => {
             let peer = if endpoint.starts_with("tcp:") {
                 endpoint.to_owned()
             } else {
@@ -176,6 +302,14 @@ pub fn iris_toml(
         }
         if drive.overlay {
             writeln!(t, "overlay = true")?;
+            if serial_socket.is_some() {
+                let path = diffs
+                    .iter()
+                    .find(|(target, _)| *target == drive.target)
+                    .map(|(_, path)| path)
+                    .ok_or("private CHD diff path is missing")?;
+                writeln!(t, "chd_diff_path = {}", quote(path))?;
+            }
         }
     }
     Ok(t)
@@ -213,6 +347,183 @@ mod tests {
         let nvram = quote(&Path::new("/m").join("state").join("nvram.raw"));
         assert!(text.contains(&format!("nvram = {nvram}")));
         text.parse::<toml::Table>().unwrap();
+    }
+
+    #[test]
+    fn a_staged_prom_is_used_by_the_runner() {
+        let (offering, file) = indy();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("state")).unwrap();
+        let prom = dir.path().join("state/iris-prom.bin");
+        std::fs::write(&prom, b"prom").unwrap();
+        let ports = Ports {
+            console: 1,
+            second: 2,
+            monitor: 3,
+        };
+        let text = iris_toml(&offering, &file, &MachineDir::new(dir.path()), ports).unwrap();
+        assert!(text.contains(&format!("prom = {}", quote(&prom))), "{text}");
+    }
+
+    #[test]
+    fn private_indy_console_uses_the_serial_b_socket() {
+        let (offering, mut file) = indy();
+        file.network.mode = "none".into();
+        let ports = Ports {
+            console: 0,
+            second: 0,
+            monitor: 0,
+        };
+        let text = iris_toml_private(
+            &offering,
+            &file,
+            &MachineDir::new("/m"),
+            ports,
+            Path::new("/private/serial"),
+            false,
+            &[],
+        )
+        .unwrap();
+        assert!(
+            text.contains("serial_socket_b = \"/private/serial\""),
+            "{text}"
+        );
+        assert!(!text.contains("serial_socket_a"), "{text}");
+        assert!(text.contains("no_audio = false"), "{text}");
+    }
+
+    #[test]
+    fn private_indy_configuration_names_the_machine_local_diff() {
+        let (offering, mut file) = indy();
+        file.network.mode = "none".into();
+        file.drive.push(origami_machine::Drive {
+            name: "disk1".into(),
+            kind: "disk".into(),
+            bus: 0,
+            target: 1,
+            image: "/base.chd".into(),
+            read_only: false,
+            overlay: true,
+        });
+        let ports = Ports {
+            console: 0,
+            second: 0,
+            monitor: 0,
+        };
+        let diffs = [(1, Path::new("/private/diff.chd").to_path_buf())];
+        let text = iris_toml_private(
+            &offering,
+            &file,
+            &MachineDir::new("/m"),
+            ports,
+            Path::new("/private/serial"),
+            false,
+            &diffs,
+        )
+        .unwrap();
+        assert!(
+            text.contains("chd_diff_path = \"/private/diff.chd\""),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn private_indy_can_disable_host_audio() {
+        let (offering, mut file) = indy();
+        file.network.mode = "none".into();
+        let ports = Ports {
+            console: 0,
+            second: 0,
+            monitor: 0,
+        };
+        let text = iris_toml_private(
+            &offering,
+            &file,
+            &MachineDir::new("/m"),
+            ports,
+            Path::new("/private/serial"),
+            true,
+            &[],
+        )
+        .unwrap();
+        assert!(text.contains("no_audio = true"), "{text}");
+    }
+
+    #[test]
+    fn android_private_shares_keep_user_mode_for_runner_wiring() {
+        let (_, mut file) = indy();
+        file.share.push(origami_machine::Share {
+            name: "shared".into(),
+            path: "/private/shared".into(),
+        });
+        assert!(check_private(&file).is_ok());
+        assert!(check(&file).is_err());
+        let (offering, _) = indy();
+        let ports = Ports {
+            console: 0,
+            second: 0,
+            monitor: 0,
+        };
+        for mode in ["user", "private"] {
+            file.network.mode = mode.into();
+            let text = iris_toml_shared(
+                &offering,
+                &file,
+                &MachineDir::new("/m"),
+                ports,
+                SharedSockets {
+                    serial: Path::new("/private/serial"),
+                    guest: Path::new("/private/switch/guest"),
+                },
+                true,
+                &[],
+            )
+            .unwrap();
+            assert!(text.contains("mode = \"stream\""));
+            assert!(text.contains("stream = \"unix:/private/switch/guest\""));
+        }
+        file.network.mode = "none".into();
+        assert!(check_private(&file).is_err());
+    }
+
+    #[test]
+    fn private_indy_allows_only_saved_offline_or_user_network() {
+        let (offering, mut file) = indy();
+        let ports = Ports {
+            console: 0,
+            second: 0,
+            monitor: 0,
+        };
+        let user = iris_toml_private(
+            &offering,
+            &file,
+            &MachineDir::new("/m"),
+            ports,
+            Path::new("/private/serial"),
+            false,
+            &[],
+        );
+        let text = user.unwrap();
+        assert!(text.contains("mode = \"nat\""), "{text}");
+        file.network.mode = "tap".into();
+        assert!(check_private(&file).is_err());
+        file.network.mode = "private".into();
+        assert!(check_private(&file).is_ok());
+        file.network.endpoint = Some("tcp:127.0.0.1:1234".into());
+        assert!(check_private(&file).is_err());
+        file.network.endpoint = None;
+        file.network.mode = "none".into();
+        let text = iris_toml_private(
+            &offering,
+            &file,
+            &MachineDir::new("/m"),
+            ports,
+            Path::new("/private/serial"),
+            false,
+            &[],
+        )
+        .unwrap();
+        assert!(text.contains("mode = \"off\""), "{text}");
     }
 
     #[test]

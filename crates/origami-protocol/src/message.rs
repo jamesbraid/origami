@@ -21,6 +21,7 @@ pub enum Verb {
     Nmi,
     Pause,
     Resume,
+    SetAudioMuted,
     Stop,
     Console,
     Lease,
@@ -30,7 +31,7 @@ pub enum Verb {
 }
 
 impl Verb {
-    pub const ALL: [Verb; 20] = [
+    pub const ALL: [Verb; 21] = [
         Verb::Ping,
         Verb::Status,
         Verb::Quit,
@@ -45,6 +46,7 @@ impl Verb {
         Verb::Nmi,
         Verb::Pause,
         Verb::Resume,
+        Verb::SetAudioMuted,
         Verb::Stop,
         Verb::Console,
         Verb::Lease,
@@ -69,6 +71,7 @@ impl Verb {
             Verb::Nmi => "nmi",
             Verb::Pause => "pause",
             Verb::Resume => "resume",
+            Verb::SetAudioMuted => "set-audio-muted",
             Verb::Stop => "stop",
             Verb::Console => "console",
             Verb::Lease => "lease",
@@ -132,6 +135,9 @@ pub enum Request {
     Nmi {},
     Pause {},
     Resume {},
+    SetAudioMuted {
+        muted: bool,
+    },
     /// `timeout` is seconds to wait for a clean shutdown before forcing.
     Stop {
         #[serde(default)]
@@ -184,6 +190,7 @@ impl Request {
             Request::Nmi {} => Verb::Nmi,
             Request::Pause {} => Verb::Pause,
             Request::Resume {} => Verb::Resume,
+            Request::SetAudioMuted { .. } => Verb::SetAudioMuted,
             Request::Stop { .. } => Verb::Stop,
             Request::Console { .. } => Verb::Console,
             Request::Lease { .. } => Verb::Lease,

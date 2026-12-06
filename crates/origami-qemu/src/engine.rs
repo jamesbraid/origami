@@ -6,19 +6,22 @@ use crate::ENGINE;
 use origami_engine::{
     Capabilities, Catalogue, ConsoleInfo, ConsoleIo, ConsoleTransport, Control, CpuReading,
     DiskFormat, DisplayEndpoint, DisplayKind, DisplayRequest, DriveFormats, DriveKind, Engine,
-    EngineInfo, Facts, IdentityKind, LaunchPlan, MachineId, Polled, Report, Result, RunState,
-    Session, Stop, Wake, Wiring,
+    EngineInfo, Facts, IdentityKind, LaunchPlan, MachineId, Polled, Report, Result, RunProblem,
+    RunState, Session, Stop, Wake, Wiring,
 };
 use origami_machine::control::Record;
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
 use origami_machine::stores::{FirmwareSet, StorePreparer};
+use origami_machine::supervisor::ManagedChild;
 use origami_machine::Offering;
 use qapi::qmp;
 use serde::{Deserialize, Serialize};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+#[cfg(test)]
+use std::process::Command;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -198,7 +201,7 @@ impl Engine for QemuEngine {
         if path.exists() {
             return Err(format!("disk exists: {}", path.display()).into());
         }
-        let output = Command::new(self.rt.qemu_img())
+        let output = runtime::packaged_command(&self.rt.qemu_img())
             .args(["create", "-f", "qcow2"])
             .arg(&path)
             .arg(format!("{size_mib}M"))
@@ -207,6 +210,18 @@ impl Engine for QemuEngine {
             return Err(format!("qemu-img: {}", String::from_utf8_lossy(&output.stderr)).into());
         }
         Ok(path)
+    }
+
+    fn rebind_imported_overlay(&self, overlay: &Path, old_base: &Path, base: &Path) -> Result<()> {
+        #[cfg(unix)]
+        {
+            crate::overlay::rebind_imported(&self.rt.qemu_img(), overlay, old_base, base)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (overlay, old_base, base);
+            Err("overlay migration is unavailable".into())
+        }
     }
 
     fn plan(&self, m: &Machine, dir: &MachineDir, w: &Wiring) -> Result<LaunchPlan> {
@@ -274,7 +289,7 @@ impl Engine for QemuEngine {
         std::fs::create_dir_all(plan.dir().join("logs"))?;
         let mut attempts = 1;
         'launch: loop {
-            let mut child = Command::new(&spec.program)
+            let mut child = runtime::packaged_command(&spec.program)
                 .args(&spec.args)
                 .current_dir(plan.dir())
                 .stdin(Stdio::null())
@@ -295,6 +310,7 @@ impl Engine for QemuEngine {
                     collapse.flush(&mut out);
                 })
             });
+            let mut child = ManagedChild::from(child);
             let record = Record {
                 pid: std::process::id(),
                 qmp_port: spec.qmp_port,
@@ -351,6 +367,8 @@ impl Engine for QemuEngine {
                 spec.heads,
                 wake,
                 None,
+                #[cfg(any(all(unix, test), target_os = "android"))]
+                false,
             ));
         }
     }
@@ -363,6 +381,8 @@ impl QemuEngine {
         let record = Record {
             pid: std::process::id(),
             qmp_port: launched.qmp_port,
+            #[cfg(unix)]
+            qmp_socket: launched.private.as_ref().map(|p| p.qmp.clone()),
             console_port: launched.engine_console,
             name: launched.name.clone(),
             qemu_pid: launched.pid(),
@@ -378,13 +398,15 @@ impl QemuEngine {
             launched.heads.clone(),
             wake,
             launched.take_display_guard(),
+            #[cfg(any(all(unix, test), target_os = "android"))]
+            launched.host_audio_disabled,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
     fn start_session(
         &self,
-        child: Child,
+        child: ManagedChild,
         pump: Option<std::thread::JoinHandle<()>>,
         last_error: Arc<Mutex<Option<String>>>,
         record: Record,
@@ -393,6 +415,7 @@ impl QemuEngine {
         heads: Vec<(String, u32)>,
         wake: Wake,
         guard: Option<Box<dyn std::any::Any + Send>>,
+        #[cfg(any(all(unix, test), target_os = "android"))] host_audio_disabled: bool,
     ) -> Arc<dyn Session> {
         let id = MachineId(self.next_id.fetch_add(1, Ordering::Relaxed));
         let inner = Arc::new(Inner {
@@ -400,7 +423,7 @@ impl QemuEngine {
             exit: Mutex::new(None),
             exited: Condvar::new(),
             // Asked once here, off any UI thread, so the first status is true.
-            polled: Polled::new(query_state(&record).unwrap_or(RunState::Running)),
+            polled: Polled::new(query_state(&record).unwrap_or((RunState::Running, None))),
             gate: Mutex::new(()),
         });
         let poller = (inner.clone(), record.clone(), wake.clone());
@@ -414,6 +437,8 @@ impl QemuEngine {
             heads,
             console_taken: AtomicBool::new(false),
             cpus: Default::default(),
+            #[cfg(any(all(unix, test), target_os = "android"))]
+            host_audio_disabled,
         });
         std::thread::spawn(move || {
             monitor(&inner, pump, &last_error, &wake, id);
@@ -431,11 +456,11 @@ struct Exit {
 }
 
 struct Inner {
-    child: Mutex<Child>,
+    child: Mutex<ManagedChild>,
     exit: Mutex<Option<Exit>>,
     exited: Condvar,
     /// QEMU's run state, kept by [`poll_state`] so `status` never waits on QMP.
-    polled: Polled,
+    polled: Polled<(RunState, Option<RunProblem>)>,
     /// QMP takes one client at a time: a command holds this, and the poller
     /// skips a round rather than take the connection from it.
     gate: Mutex<()>,
@@ -465,16 +490,55 @@ impl std::ops::DerefMut for Leased<'_> {
 const STATE_POLL: Duration = Duration::from_secs(1);
 const STATE_BACKOFF: Duration = Duration::from_secs(8);
 
-/// What QMP says the run state is.
-fn query_state(record: &Record) -> Result<RunState> {
-    let info = verified_qmp(record)?.execute(&qmp::query_status {})?;
-    Ok(if matches!(info.status, qmp::RunState::prelaunch) {
+fn query_state(record: &Record) -> Result<(RunState, Option<RunProblem>)> {
+    let mut qmp = verified_qmp(record)?;
+    let info = qmp.execute(&qmp::query_status {})?;
+    let state = if matches!(info.status, qmp::RunState::prelaunch) {
         RunState::Prelaunch
     } else if info.running {
         RunState::Running
     } else {
         RunState::Paused
-    })
+    };
+    // QEMU's default read policy reports errors to the guest. The disk write
+    // policy stops the VM on ENOSPC and keeps that status until it resumes.
+    let problem = if !info.running
+        && matches!(info.status, qmp::RunState::io_error)
+        && qmp.execute(&qmp::query_block {})?.iter().any(|disk| {
+            !disk.removable && disk.io_status == Some(qmp::BlockDeviceIoStatus::nospace)
+        }) {
+        Some(RunProblem::DiskWriteNoSpace)
+    } else {
+        None
+    };
+    Ok((state, problem))
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) enum RunnerDiskStatus {
+    WriteFailed,
+    Running,
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn query_runner_disk_status(record: &Record) -> Result<Option<RunnerDiskStatus>> {
+    let mut client = origami_protocol::Client::connect_endpoint(
+        record.control_port,
+        record.control_socket.as_deref(),
+        Duration::from_millis(250),
+    )?;
+    let data = client.call_data(&origami_protocol::Request::Status {})?;
+    if data["pid"].as_u64() != Some(u64::from(record.pid)) {
+        return Ok(None);
+    }
+    match (data["state"].as_str(), data.get("problem")) {
+        (Some("paused"), Some(problem)) => {
+            let problem = serde_json::from_value::<Option<RunProblem>>(problem.clone())?;
+            Ok(problem.map(|RunProblem::DiskWriteNoSpace| RunnerDiskStatus::WriteFailed))
+        }
+        (Some("running"), Some(serde_json::Value::Null)) => Ok(Some(RunnerDiskStatus::Running)),
+        _ => Ok(None),
+    }
 }
 
 /// Keep `inner.polled` current until QEMU exits, only while someone reads
@@ -581,11 +645,21 @@ struct QemuSession {
     heads: Vec<(String, u32)>,
     console_taken: AtomicBool,
     cpus: crate::cpus::VcpuThreads,
+    #[cfg(any(all(unix, test), target_os = "android"))]
+    host_audio_disabled: bool,
 }
 
 impl QemuSession {
     fn exited(&self) -> bool {
         self.inner.exit.lock().unwrap().is_some()
+    }
+
+    #[cfg(any(all(unix, test), target_os = "android"))]
+    fn set_host_audio_muted(&self, muted: bool) -> Result<()> {
+        if self.host_audio_disabled {
+            return Ok(());
+        }
+        crate::control::set_host_audio_muted(&mut *self.qmp()?, muted)
     }
 
     /// QMP is single-client, so each request connects and disconnects.
@@ -654,6 +728,11 @@ impl Session for QemuSession {
         }
     }
 
+    #[cfg(target_os = "android")]
+    fn set_host_audio_muted(&self, muted: bool) -> Result<()> {
+        QemuSession::set_host_audio_muted(self, muted)
+    }
+
     fn control(&self, c: Control) -> Result<()> {
         let mut qmp = self.qmp()?;
         match c {
@@ -663,11 +742,16 @@ impl Session for QemuSession {
             Control::Pause => qmp.execute(&qmp::stop {})?,
             Control::Resume => qmp.execute(&qmp::cont {})?,
         };
-        // The poller would say so within a second; callers expect it now.
-        match c {
-            Control::Pause => self.inner.polled.set_now(RunState::Paused),
-            Control::Resume => self.inner.polled.set_now(RunState::Running),
-            _ => {}
+        // Only a fresh QMP status clears a disk write failure.
+        let state = match c {
+            Control::Pause => Some(RunState::Paused),
+            Control::Resume => Some(RunState::Running),
+            _ => None,
+        };
+        if let Some(state) = state {
+            self.inner
+                .polled
+                .set_now_if((state, None), |(_, problem)| problem.is_none());
         }
         Ok(())
     }
@@ -706,7 +790,16 @@ impl Session for QemuSession {
                 }
             }
             Stop::Force => {
-                let _ = self.inner.child.lock().unwrap().kill();
+                {
+                    let mut child = self.inner.child.lock().unwrap();
+                    if self.record.qmp_socket.is_some() {
+                        if child.try_wait()?.is_none() {
+                            child.kill()?;
+                        }
+                    } else {
+                        let _ = child.kill();
+                    }
+                }
                 if self.wait_exit(Some(Duration::from_secs(30))) {
                     Ok(())
                 } else {
@@ -728,9 +821,16 @@ impl Session for QemuSession {
             };
         }
         Facts {
-            state: self.inner.polled.get(),
+            state: self.inner.polled.get().0,
             pid: Some(self.record.qemu_pid),
         }
+    }
+
+    fn run_problem(&self) -> Option<RunProblem> {
+        if self.inner.exit.lock().unwrap().is_some() {
+            return None;
+        }
+        self.inner.polled.get().1
     }
 
     fn cpu_times(&self) -> Result<CpuReading> {
@@ -773,6 +873,65 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
+    fn stopped_disk_write_reports_typed_storage_failure() {
+        use std::io::{BufRead, BufReader, Write};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let record = Record {
+            qmp_port: listener.local_addr().unwrap().port(),
+            name: "disk-write".into(),
+            ..Default::default()
+        };
+        let server = std::thread::spawn(move || {
+            for (status, io_status) in [
+                ("io-error", Some("nospace")),
+                ("io-error", Some("failed")),
+                ("running", None),
+                ("paused", None),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                writeln!(
+                    stream,
+                    r#"{{"QMP":{{"version":{{"qemu":{{"major":10,"minor":0,"micro":0}},"package":""}},"capabilities":[]}}}}"#
+                )
+                .unwrap();
+                let reader = BufReader::new(stream.try_clone().unwrap());
+                // Windows resets a connection the client closed; that ends it like end-of-file.
+                for line in reader.lines().map_while(|line| line.ok()) {
+                    let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    let response = match request["execute"].as_str().unwrap() {
+                        "qmp_capabilities" => serde_json::json!({}),
+                        "query-name" => serde_json::json!({"name": "disk-write"}),
+                        "query-status" => {
+                            serde_json::json!({"running": status == "running", "singlestep": false, "status": status})
+                        }
+                        "query-block" => serde_json::json!([{
+                            "device": "drive0",
+                            "type": "unknown",
+                            "removable": false,
+                            "locked": false,
+                            "io-status": io_status.expect("only query blocks for an I/O stop")
+                        }]),
+                        other => panic!("unexpected command {other}"),
+                    };
+                    writeln!(stream, r#"{{"return":{response}}}"#).unwrap();
+                }
+            }
+        });
+        assert_eq!(
+            query_state(&record).unwrap(),
+            (RunState::Paused, Some(RunProblem::DiskWriteNoSpace))
+        );
+        assert_eq!(query_state(&record).unwrap(), (RunState::Paused, None));
+        assert_eq!(query_state(&record).unwrap(), (RunState::Running, None));
+        assert_eq!(query_state(&record).unwrap(), (RunState::Paused, None));
+        server.join().unwrap();
+    }
+
+    #[test]
     fn a_head_is_dumped_with_its_display_device() {
         let heads = vec![("io4".to_string(), 0), ("io4".to_string(), 1)];
         assert_eq!(
@@ -788,6 +947,40 @@ mod tests {
     /// A UI thread asks for the status every frame, so a QMP that accepts and
     /// never answers must not hold it up.
     #[cfg(unix)]
+    #[cfg(unix)]
+    #[test]
+    fn host_audio_mute_only_needs_qmp_when_output_is_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let child = Command::new("true").spawn().unwrap();
+        let mut session = QemuSession {
+            id: MachineId(1),
+            inner: Arc::new(Inner {
+                child: Mutex::new(child.into()),
+                exit: Mutex::new(None),
+                exited: Condvar::new(),
+                polled: Polled::new((RunState::Running, None)),
+                gate: Mutex::new(()),
+            }),
+            record: Record {
+                qmp_socket: Some(dir.path().join("missing-qmp")),
+                ..Default::default()
+            },
+            display: None,
+            removable: vec![],
+            heads: vec![],
+            console_taken: AtomicBool::new(false),
+            cpus: Default::default(),
+            #[cfg(any(all(unix, test), target_os = "android"))]
+            host_audio_disabled: false,
+        };
+        session.inner.child.lock().unwrap().wait().unwrap();
+
+        assert!(session.set_host_audio_muted(true).is_err());
+        session.host_audio_disabled = true;
+        session.set_host_audio_muted(true).unwrap();
+        session.set_host_audio_muted(false).unwrap();
+    }
+
     #[test]
     fn status_does_not_wait_for_a_qmp_that_never_answers() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -804,12 +997,12 @@ mod tests {
                 keep.lock().unwrap().push(stream);
             }
         });
-        let child = Command::new("sleep").arg("30").spawn().unwrap();
+        let child = ManagedChild::from(Command::new("sleep").arg("30").spawn().unwrap());
         let inner = Arc::new(Inner {
             child: Mutex::new(child),
             exit: Mutex::new(None),
             exited: Condvar::new(),
-            polled: Polled::new(RunState::Running),
+            polled: Polled::new((RunState::Running, None)),
             gate: Mutex::new(()),
         });
         let wake: Wake = Arc::new(|_| {});
@@ -824,6 +1017,8 @@ mod tests {
             heads: vec![],
             console_taken: AtomicBool::new(false),
             cpus: Default::default(),
+            #[cfg(any(all(unix, test), target_os = "android"))]
+            host_audio_disabled: false,
         };
         // The poller is now stuck waiting on its first answer.
         let deadline = Instant::now() + Duration::from_secs(5);

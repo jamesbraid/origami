@@ -2,6 +2,7 @@
 //! QEMU sends events to connected monitors alone, and other QMP users connect per command.
 
 use origami_machine::control::{self as record, Record};
+use origami_protocol::Stream;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::TcpStream;
@@ -19,12 +20,17 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
-    pub(crate) fn start(dir: &Path, port: u16, rec: Record) -> Option<Watch> {
+    pub(crate) fn start(
+        dir: &Path,
+        port: u16,
+        socket: Option<std::path::PathBuf>,
+        rec: Record,
+    ) -> Option<Watch> {
         let stop = Arc::new(AtomicBool::new(false));
         let (dir, flag) = (dir.to_path_buf(), stop.clone());
         let thread = std::thread::Builder::new()
             .name("origami-resets".into())
-            .spawn(move || run(&dir, port, rec, &flag))
+            .spawn(move || run(&dir, port, socket.as_deref(), rec, &flag))
             .ok()?;
         Some(Watch { stop, thread })
     }
@@ -36,8 +42,8 @@ impl Watch {
     }
 }
 
-fn run(dir: &Path, port: u16, mut rec: Record, stop: &AtomicBool) {
-    let Some(stream) = connect(port, stop) else {
+fn run(dir: &Path, port: u16, socket: Option<&Path>, mut rec: Record, stop: &AtomicBool) {
+    let Some(stream) = connect(port, socket, stop) else {
         eprintln!("origami: cannot read QEMU's events; guest resets are not counted");
         return;
     };
@@ -75,10 +81,17 @@ fn run(dir: &Path, port: u16, mut rec: Record, stop: &AtomicBool) {
     }
 }
 
-fn connect(port: u16, stop: &AtomicBool) -> Option<TcpStream> {
+fn connect(port: u16, socket: Option<&Path>, stop: &AtomicBool) -> Option<Stream> {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
-        if let Ok(s) = TcpStream::connect(("127.0.0.1", port)) {
+        let connected = match socket {
+            #[cfg(unix)]
+            Some(path) => std::os::unix::net::UnixStream::connect(path).map(Stream::Unix),
+            #[cfg(not(unix))]
+            Some(_) => return None,
+            None => TcpStream::connect(("127.0.0.1", port)).map(Stream::Tcp),
+        };
+        if let Ok(s) = connected {
             s.set_read_timeout(Some(TICK)).ok()?;
             return Some(s);
         }
@@ -97,6 +110,36 @@ mod tests {
     use std::io::Read;
     use std::net::TcpListener;
 
+    #[cfg(unix)]
+    #[test]
+    fn qmp_reset_events_arrive_over_a_unix_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("state")).unwrap();
+        let path = dir.path().join("events.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let rec = Record {
+            name: "m".into(),
+            ..Default::default()
+        };
+        record::write(dir.path(), &rec).unwrap();
+        let watch = Watch::start(dir.path(), 0, Some(path), rec).unwrap();
+        let (mut qemu, _) = listener.accept().unwrap();
+        qemu.write_all(b"{\"QMP\":{}}\n").unwrap();
+        let mut ask = String::new();
+        assert!(BufReader::new(&qemu).read_line(&mut ask).unwrap() > 0);
+        assert_eq!(
+            serde_json::from_str::<Value>(&ask).unwrap()["execute"],
+            "qmp_capabilities"
+        );
+        qemu.write_all(b"{\"event\":\"RESET\"}\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while record::read(dir.path()).unwrap().resets < 1 {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        watch.finish();
+    }
+
     #[test]
     fn each_reset_event_is_counted_into_the_run_record() {
         let dir = tempfile::tempdir().unwrap();
@@ -108,7 +151,7 @@ mod tests {
             ..Default::default()
         };
         record::write(dir.path(), &rec).unwrap();
-        let watch = Watch::start(dir.path(), port, rec).unwrap();
+        let watch = Watch::start(dir.path(), port, None, rec).unwrap();
         let (mut qemu, _) = listener.accept().unwrap();
         qemu.write_all(b"{\"QMP\": {\"version\": {}, \"capabilities\": []}}\n")
             .unwrap();

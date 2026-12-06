@@ -71,9 +71,13 @@ pub struct Hosted {
     /// The loopback port of the engine's console line, which only the runner
     /// connects to.
     pub engine_console: u16,
+    /// Private engine console endpoint, when it does not use TCP.
+    pub engine_socket: Option<std::path::PathBuf>,
     /// QMP's port; zero for an engine without one.
     pub qmp_port: u16,
+    pub qmp_socket: Option<std::path::PathBuf>,
     pub events_port: u16,
+    pub events_socket: Option<std::path::PathBuf>,
     pub name: String,
     /// The engine process's id for the run record; zero when the engine runs
     /// inside the runner.
@@ -96,7 +100,14 @@ pub struct Hosted {
 /// Run the machine in this process until it exits. The background runner
 /// and `origami run` in the foreground are this same function.
 pub fn serve(a: ServeArgs) -> Result<Exit> {
-    host(a.dir, a.started_by, a.foreground, |wake| {
+    #[cfg(unix)]
+    let paths = a
+        .options
+        .socket_root
+        .as_deref()
+        .map(|root| record::PrivatePaths::new(root, a.dir))
+        .transpose()?;
+    let start = |wake| {
         let mut launched = runtime::launch(
             a.rt, a.machines, a.dir, a.file, a.offering, a.display, a.once, &a.options,
         )?;
@@ -107,8 +118,20 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
             session,
             engine: "qemu",
             engine_console: launched.engine_console,
+            #[cfg(unix)]
+            engine_socket: launched.private.as_ref().map(|p| p.console.clone()),
+            #[cfg(not(unix))]
+            engine_socket: None,
             qmp_port: launched.qmp_port,
+            #[cfg(unix)]
+            qmp_socket: launched.private.as_ref().map(|p| p.qmp.clone()),
+            #[cfg(not(unix))]
+            qmp_socket: None,
             events_port: launched.events_port,
+            #[cfg(unix)]
+            events_socket: launched.private.as_ref().map(|p| p.events.clone()),
+            #[cfg(not(unix))]
+            events_socket: None,
             name: launched.name.clone(),
             engine_pid: launched.pid(),
             display_protocol: launched.display_protocol,
@@ -118,7 +141,12 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
             connect_console: false,
             keep: Box::new(launched),
         })
-    })
+    };
+    #[cfg(unix)]
+    if let Some(paths) = paths {
+        return host_private(a.dir, a.started_by, &paths.control, start);
+    }
+    host(a.dir, a.started_by, a.foreground, start)
 }
 
 /// Host the session `start` launches until it exits: the console broker,
@@ -128,6 +156,26 @@ pub fn host(
     dir: &Path,
     started_by: &str,
     foreground: bool,
+    start: impl FnOnce(Wake) -> Result<Hosted>,
+) -> Result<Exit> {
+    host_impl(dir, started_by, foreground, None, start)
+}
+
+#[cfg(unix)]
+pub fn host_private(
+    dir: &Path,
+    started_by: &str,
+    control_socket: &Path,
+    start: impl FnOnce(Wake) -> Result<Hosted>,
+) -> Result<Exit> {
+    host_impl(dir, started_by, false, Some(control_socket), start)
+}
+
+fn host_impl(
+    dir: &Path,
+    started_by: &str,
+    foreground: bool,
+    control_socket: Option<&Path>,
     start: impl FnOnce(Wake) -> Result<Hosted>,
 ) -> Result<Exit> {
     let (link, tail) = Link::new(dir);
@@ -143,6 +191,13 @@ pub fn host(
     };
     let hosted = start(wake)?;
     let session = hosted.session.clone();
+    #[cfg(unix)]
+    if let Some(path) = &hosted.engine_socket {
+        link.set_socket(path.clone());
+    } else {
+        link.set_port(hosted.engine_console);
+    }
+    #[cfg(not(unix))]
     link.set_port(hosted.engine_console);
     let host = Host::new(
         hosted.engine,
@@ -153,14 +208,22 @@ pub fn host(
     );
 
     let bound = (|| -> std::io::Result<_> {
+        if let Some(path) = control_socket {
+            #[cfg(unix)]
+            return Ok((None, Server::bind_unix(path, host.clone())?));
+            #[cfg(not(unix))]
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                format!("Unix sockets are not supported: {}", path.display()),
+            ));
+        }
         let attach = link.clone();
         let raw = RawPort::bind_with((Ipv4Addr::LOCALHOST, 0), broker.clone(), move || {
-            // A failure shows as a console that stays silent; the next
-            // client or request tries again.
+            // A failure shows as a console that stays silent; the next client tries again.
             let _ = attach.ensure();
         })?;
         let server = Server::bind((Ipv4Addr::LOCALHOST, 0), host.clone())?;
-        Ok((raw, server))
+        Ok((Some(raw), server))
     })();
     let (mut raw, mut server) = match bound {
         Ok(b) => b,
@@ -172,12 +235,12 @@ pub fn host(
     let mut rec = record::Record {
         pid: std::process::id(),
         qmp_port: hosted.qmp_port,
-        qmp_socket: None,
-        console_port: raw.local_addr().port(),
+        qmp_socket: hosted.qmp_socket,
+        console_port: raw.as_ref().map_or(0, |raw| raw.local_addr().port()),
         name: hosted.name,
         qemu_pid: hosted.engine_pid,
         control_port: server.local_addr().port(),
-        control_socket: None,
+        control_socket: control_socket.map(Path::to_path_buf),
         engine_console: hosted.engine_console,
         started_by: started_by.into(),
         display_protocol: hosted.display_protocol,
@@ -194,8 +257,10 @@ pub fn host(
         let _ = session.stop(Stop::Force);
         return Err(e);
     }
-    let counting = (hosted.events_port != 0)
-        .then(|| crate::resets::Watch::start(dir, hosted.events_port, rec.clone()))
+    let counting = (hosted.events_port != 0 || hosted.events_socket.is_some())
+        .then(|| {
+            crate::resets::Watch::start(dir, hosted.events_port, hosted.events_socket, rec.clone())
+        })
         .flatten();
     if hosted.connect_console {
         let _ = link.ensure();
@@ -252,7 +317,9 @@ pub fn host(
     record::clear_if_current(dir, &rec);
     host.state_changed("exited");
     server.shutdown();
-    raw.shutdown();
+    if let Some(raw) = &mut raw {
+        raw.shutdown();
+    }
     if let Some(t) = terminal {
         t.finish();
     }
@@ -283,8 +350,11 @@ mod tests {
                     session,
                     engine: "fake",
                     engine_console: 0,
+                    engine_socket: None,
                     qmp_port: 0,
+                    qmp_socket: None,
                     events_port: 0,
+                    events_socket: None,
                     name: "m".into(),
                     engine_pid: 0,
                     display_protocol: 0,
@@ -314,5 +384,95 @@ mod tests {
         assert_eq!(rec.command_line, ["fake", "-S"]);
         session.stop(Stop::Force).unwrap();
         runner.join().unwrap().unwrap();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod private_tests {
+    use super::*;
+    use origami_engine::{Engine, LaunchPlan, RunProblem};
+    use origami_protocol::{Client, Request};
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn private_runner_serves_control_and_removes_its_record_on_stop() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::create_dir(root.path().join("state")).unwrap();
+        std::fs::create_dir(root.path().join("logs")).unwrap();
+        let dir = root.path().to_path_buf();
+        let socket = dir.join("control.sock");
+        let serial = dir.join("serial.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&serial).unwrap();
+        let runner_dir = dir.clone();
+        let runner_socket = socket.clone();
+        let thread = std::thread::spawn(move || {
+            host_private(&runner_dir, "app", &runner_socket, |wake| {
+                let fake = origami_engine::fake::FakeEngine::new();
+                let plan = LaunchPlan::new("fake", runner_dir.clone(), serde_json::json!({}));
+                let session = fake.launch(plan, wake)?;
+                fake.sessions()[0].pause_for_problem(RunProblem::DiskWriteNoSpace);
+                Ok(Hosted {
+                    session,
+                    engine: "fake",
+                    engine_console: 0,
+                    engine_socket: Some(serial),
+                    qmp_port: 0,
+                    qmp_socket: None,
+                    events_port: 0,
+                    events_socket: None,
+                    name: "test".into(),
+                    engine_pid: 0,
+                    display_protocol: 0,
+                    engine_version: None,
+                    command_line: Vec::new(),
+                    removable: vec![],
+                    connect_console: false,
+                    keep: Box::new(()),
+                })
+            })
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let rec = loop {
+            if let Ok(rec) = record::read(&dir) {
+                break rec;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(rec.control_port, 0);
+        assert_eq!(rec.console_port, 0);
+        assert_eq!(rec.control_socket.as_deref(), Some(socket.as_path()));
+        let mut client = Client::connect_unix(&socket, Duration::from_secs(2)).unwrap();
+        assert_eq!(client.ping().unwrap().engine, "fake");
+        assert!(!client.offers(origami_protocol::Verb::SetAudioMuted));
+        let status = client.call_data(&Request::Status {}).unwrap();
+        assert_eq!(status["state"], "paused");
+        assert_eq!(
+            serde_json::from_value::<RunProblem>(status["problem"].clone()).unwrap(),
+            RunProblem::DiskWriteNoSpace
+        );
+        client.call(&Request::Resume {}).unwrap();
+        let status = client.call_data(&Request::Status {}).unwrap();
+        assert_eq!(status["state"], "running");
+        assert_eq!(status.get("problem"), Some(&serde_json::Value::Null));
+        let console_client = Client::connect_unix(&socket, Duration::from_secs(2)).unwrap();
+        let (data, raw) = console_client.console("", false, None).unwrap();
+        let data: origami_protocol::ConsoleData = serde_json::from_value(data).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        let console =
+            origami_qemu::RunnerConsole::new(raw, data.live_from.saturating_sub(data.start));
+        assert_eq!(origami_engine::ConsoleIo::history_len(&console), 0);
+        drop(console);
+        drop(peer);
+        client
+            .call_data(&Request::Stop {
+                clean: true,
+                timeout: Some(5),
+            })
+            .unwrap();
+        thread.join().unwrap().unwrap();
+        assert!(!socket.exists());
+        assert!(record::read(&dir).is_err());
     }
 }

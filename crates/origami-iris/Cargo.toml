@@ -10,7 +10,7 @@ license = "BSD-3-Clause"
 [features]
 # Links iris itself, for the runner process (`origami _serve`) that hosts the
 # machine. The engine half, which every front end uses, never needs it.
-runner = ["dep:iris", "dep:origami-host", "dep:winit"]
+runner = ["dep:iris", "dep:origami-host", "dep:origami-net", "dep:rtrb", "dep:winit"]
 
 [dependencies]
 origami-display = { path = "../origami-display" }
@@ -25,9 +25,15 @@ serde_json = "1"
 tempfile = "3"
 toml = "1"
 winit = { version = "0.30", default-features = false, optional = true }
-# iris at an exact commit of our fork (branch origami/zero-copy of
-# jamesbraid/iris), carried here and not sent upstream.
-iris = { git = "https://github.com/jamesbraid/iris", rev = "7c40a3b4c8289052b34f258a194299d183254e94", default-features = false, features = ["lightning", "tlbvmap", "rexdiag", "embedded-proms"], optional = true }
+# Iris and its workspace patches use the same Android integration revision.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+iris = { git = "https://github.com/jamesbraid/iris", rev = "6d11fc625fa3913c566f16e969c953ec5aafab23", default-features = false, features = ["lightning", "tlbvmap", "rexdiag", "embedded-proms"], optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+origami-net = { path = "../origami-net", optional = true }
+rtrb = { version = "0.4", optional = true }
+iris = { git = "https://github.com/jamesbraid/iris", rev = "6d11fc625fa3913c566f16e969c953ec5aafab23", default-features = false, features = ["lightning", "tlbvmap", "rexdiag"], optional = true }
+winit = { version = "0.30", default-features = false, features = ["android-native-activity"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -37,3 +43,5 @@ windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
 
 [dev-dependencies]
 display-conformance = { path = "../display-conformance" }
+origami-net = { path = "../origami-net" }
+rtrb = "0.4"

@@ -37,6 +37,7 @@ fn samples() -> Vec<Request> {
         Request::Nmi {},
         Request::Pause {},
         Request::Resume {},
+        Request::SetAudioMuted { muted: true },
         Request::Stop {
             clean: true,
             timeout: Some(30),
@@ -66,6 +67,15 @@ fn every_verb_round_trips() {
         assert_eq!(Request::parse(line.as_bytes()).unwrap(), req, "{line}");
         assert_eq!(Verb::from_name(req.verb().name()), Some(req.verb()));
     }
+}
+
+#[test]
+fn host_audio_mute_requires_a_boolean_argument() {
+    assert_eq!(
+        Request::parse(br#"{"cmd":"set-audio-muted","args":{"muted":true}}"#).unwrap(),
+        Request::SetAudioMuted { muted: true }
+    );
+    assert!(Request::parse(br#"{"cmd":"set-audio-muted","args":{}}"#).is_err());
 }
 
 #[test]

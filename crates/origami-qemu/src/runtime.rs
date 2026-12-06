@@ -2,6 +2,7 @@ use crate::catalogue::{offering_data, OfferingData};
 use crate::{control, qemu_path_option};
 use origami_machine::addressing::{dhcp_hostname, Addresses};
 use origami_machine::stores::state_path;
+use origami_machine::supervisor::ManagedChild;
 use origami_machine::{
     control as run_record, resolve, tcp_endpoint, Drive, MachineFile, Machines, Offering, Result,
 };
@@ -13,7 +14,7 @@ use std::os::unix::fs::FileTypeExt;
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,7 +75,7 @@ const VERSION_TIMEOUT: Duration = if cfg!(test) {
 /// What the QEMU at `qemu` says its version is, or `None` when it will not
 /// run or does not answer in [`VERSION_TIMEOUT`].
 pub fn version(qemu: &Path) -> Option<String> {
-    let mut child = Command::new(qemu)
+    let mut child = packaged_command(qemu)
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -99,7 +100,7 @@ pub fn version(qemu: &Path) -> Option<String> {
 }
 
 /// How long a QEMU gets to answer the probe.
-const PROBE_TIMEOUT: Duration = if cfg!(test) {
+pub(crate) const PROBE_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_millis(500)
 } else {
     Duration::from_secs(30)
@@ -117,13 +118,8 @@ pub fn shm_protocol(qemu: &Path) -> ShmProtocol {
     if let Some(found) = known(qemu) {
         return found;
     }
-    let Some(has) = has_display_device(qemu) else {
+    let Some((found, _)) = probe_display(qemu, false) else {
         return ShmProtocol::V4;
-    };
-    let found = if has {
-        ShmProtocol::V4
-    } else {
-        ShmProtocol::V3
     };
     KNOWN
         .lock()
@@ -145,23 +141,55 @@ impl qapi::Command for QomListTypes {
     const ALLOW_OOB: bool = false;
 }
 
-/// Whether `qemu` lists the `display-shm` device, or None if it did not
-/// answer in time.
-fn has_display_device(qemu: &Path) -> Option<bool> {
-    let types = crate::catalogue::ask_machineless(qemu, Some(PROBE_TIMEOUT), |qmp| {
-        qmp.execute(&QomListTypes {
-            implements: "device",
-            abstract_: false,
-        })
-        .map_err(|e| e.to_string())
-    })
-    .ok()?;
-    Some(
-        types
-            .as_array()?
+fn android_display(qemu: &Path, expected_sha256: Option<&str>) -> Option<(ShmProtocol, bool)> {
+    if expected_sha256.is_some_and(|expected| {
+        origami_machine::sha256_file(qemu).is_ok_and(|digest| digest == expected)
+    }) {
+        // The pinned Android executable provides protocol 4 and hardware buffers.
+        return Some((ShmProtocol::V4, true));
+    }
+    probe_display(qemu, true)
+}
+
+fn released_android_display(qemu: &Path, qualified: bool) -> Result<ShmProtocol> {
+    if qualified
+        || probe_display(qemu, false).is_some_and(|(version, _)| version == ShmProtocol::V4)
+    {
+        return Ok(ShmProtocol::V4);
+    }
+    Err("The packaged QEMU release did not advertise the protocol 4 display device.".into())
+}
+
+fn probe_display(qemu: &Path, android_ahb: bool) -> Option<(ShmProtocol, bool)> {
+    crate::catalogue::ask_machineless(qemu, Some(PROBE_TIMEOUT), |qmp| {
+        let types = qmp
+            .execute(&QomListTypes {
+                implements: "device",
+                abstract_: false,
+            })
+            .map_err(|error| error.to_string())?;
+        let types = types
+            .as_array()
+            .ok_or("QEMU device list was not an array")?;
+        if !types
             .iter()
-            .any(|ty| ty.get("name").and_then(|n| n.as_str()) == Some("display-shm")),
-    )
+            .any(|ty| ty.get("name").and_then(|n| n.as_str()) == Some("display-shm"))
+        {
+            return Ok((ShmProtocol::V3, false));
+        }
+        let has_ahb = android_ahb
+            && qmp
+                .execute(&qapi::qmp::device_list_properties {
+                    typename: "display-shm".into(),
+                })
+                .is_ok_and(|properties| {
+                    properties
+                        .iter()
+                        .any(|prop| prop.name == "android-ahb" && prop.type_ == "bool")
+                });
+        Ok((ShmProtocol::V4, has_ahb))
+    })
+    .ok()
 }
 
 /// The socket the runner listens on for a version 4 display, removed when
@@ -333,12 +361,79 @@ pub fn vnc_ports(
 /// `libexec/origami` does) and otherwise relative to this executable.
 #[derive(Clone, Debug)]
 pub struct Runtime {
-    dir: PathBuf,
+    qemu: PathBuf,
+    qemu_img: PathBuf,
+    machine_init: PathBuf,
     data: PathBuf,
-    instigator: PathBuf,
+    instigator: Option<PathBuf>,
+    cache_dir: Option<PathBuf>,
 }
 
 impl Runtime {
+    /// Use independently supplied executable and data directories.
+    pub fn with_paths(
+        dir: impl Into<PathBuf>,
+        data: impl Into<PathBuf>,
+        instigator: Option<PathBuf>,
+    ) -> Self {
+        let dir = dir.into();
+        Self::with_executables(
+            dir.join(binary_name("qemu-system-mips64")),
+            dir.join(binary_name("qemu-img")),
+            dir.join(binary_name("qemu-sgi-machine-init")),
+            data,
+            instigator,
+        )
+    }
+
+    pub fn with_executables(
+        qemu: impl Into<PathBuf>,
+        qemu_img: impl Into<PathBuf>,
+        machine_init: impl Into<PathBuf>,
+        data: impl Into<PathBuf>,
+        instigator: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            qemu: qemu.into(),
+            qemu_img: qemu_img.into(),
+            machine_init: machine_init.into(),
+            data: data.into(),
+            instigator,
+            cache_dir: None,
+        }
+    }
+
+    pub fn with_cache_dir(mut self, cache_dir: impl Into<PathBuf>) -> Self {
+        self.cache_dir = Some(cache_dir.into());
+        self
+    }
+
+    pub fn cache_dir(&self) -> Option<&Path> {
+        self.cache_dir.as_deref()
+    }
+
+    fn runner_arguments(&self) -> Vec<std::ffi::OsString> {
+        let mut args = vec![
+            "--qemu-executable".into(),
+            self.qemu.as_os_str().into(),
+            "--qemu-img-executable".into(),
+            self.qemu_img.as_os_str().into(),
+            "--machine-init-executable".into(),
+            self.machine_init.as_os_str().into(),
+            "--qemu-data".into(),
+            self.data.as_os_str().into(),
+        ];
+        if let Some(path) = &self.instigator {
+            args.push("--instigator-executable".into());
+            args.push(path.as_os_str().into());
+        }
+        if let Some(path) = &self.cache_dir {
+            args.push("--cache-dir".into());
+            args.push(path.as_os_str().into());
+        }
+        args
+    }
+
     pub fn locate() -> Result<Self> {
         Self::resolve(
             std::env::var_os("ORIGAMI_RUNTIME_DIR").map(PathBuf::from),
@@ -380,23 +475,19 @@ impl Runtime {
             .join("share")
             .join("origami")
             .join("qemu");
-        Ok(Self {
-            dir,
-            data,
-            instigator,
-        })
+        Ok(Self::with_paths(dir, data, Some(instigator)))
     }
 
     pub fn qemu(&self) -> PathBuf {
-        self.dir.join(binary_name("qemu-system-mips64"))
+        self.qemu.clone()
     }
 
     pub fn qemu_img(&self) -> PathBuf {
-        self.dir.join(binary_name("qemu-img"))
+        self.qemu_img.clone()
     }
 
     pub fn machine_init(&self) -> PathBuf {
-        self.dir.join(binary_name("qemu-sgi-machine-init"))
+        self.machine_init.clone()
     }
 
     /// QEMU's data directory, which holds the keymaps.
@@ -411,13 +502,32 @@ impl Runtime {
 
     /// The bundled Instigator, which must exist.
     pub fn instigator(&self) -> Result<&Path> {
-        if !self.instigator.is_file() {
-            return Err(
-                format!("packaged Instigator missing: {}", self.instigator.display()).into(),
-            );
+        let path = self
+            .instigator
+            .as_deref()
+            .ok_or("packaged Instigator missing")?;
+        if !path.is_file() {
+            return Err(format!("packaged Instigator missing: {}", path.display()).into());
         }
-        Ok(&self.instigator)
+        Ok(path)
     }
+}
+
+#[cfg(any(test, target_os = "android"))]
+fn command_with_library_dir(program: &Path, directory: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.env("LD_LIBRARY_PATH", directory);
+    command
+}
+
+/// Launch an installed executable with its own native library directory.
+pub fn packaged_command(program: &Path) -> Command {
+    #[cfg(target_os = "android")]
+    {
+        return command_with_library_dir(program, program.parent().unwrap_or(Path::new("")));
+    }
+    #[cfg(not(target_os = "android"))]
+    Command::new(program)
 }
 
 fn binary_name(stem: &str) -> String {
@@ -443,8 +553,11 @@ pub(crate) fn product_program(exe_dir: &Path, stem: &str) -> PathBuf {
     }
 }
 
-fn user_network(dir: &Path, file: &MachineFile) -> Result<String> {
+fn user_network(dir: &Path, file: &MachineFile, ipv4_only: bool) -> Result<String> {
     let mut option = crate::user_netdev(&Addresses::of(file)?);
+    if ipv4_only {
+        option.push_str(",ipv6=off");
+    }
     // DHCP offers the directory name as the guest's hostname when it is a
     // valid one; IRIX keeps its own name otherwise.
     if let Some(name) = dhcp_hostname(dir) {
@@ -579,6 +692,20 @@ pub fn arguments_with(
     offering: &Offering,
     display: Display,
     shares: Option<&origami_machine::shares::Ports>,
+) -> Result<Vec<String>> {
+    launch_arguments(machines, dir, file, offering, display, shares, false, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn launch_arguments(
+    machines: &Machines,
+    dir: &Path,
+    file: &MachineFile,
+    offering: &Offering,
+    display: Display,
+    shares: Option<&origami_machine::shares::Ports>,
+    android_ahb: bool,
+    ipv4_only: bool,
 ) -> Result<Vec<String>> {
     let data = offering_data(offering)?;
     let mut machine = data.machine_options.clone();
@@ -729,13 +856,17 @@ pub fn arguments_with(
         Display::Shm { .. } | Display::None => args.extend(["-display".into(), "none".into()]),
         Display::ShmV4 { fd } => {
             args.extend(["-display".into(), "none".into(), "-device".into()]);
-            args.push(match fd {
+            let mut device = match fd {
                 Some(fd) => format!("display-shm,fd={fd}"),
                 None => format!(
                     "display-shm,path={}",
                     qemu_path_option(&display_socket(dir))
                 ),
-            });
+            };
+            if android_ahb {
+                device.push_str(",android-ahb=on");
+            }
+            args.push(device);
         }
     }
     for global in &inputs.globals {
@@ -775,7 +906,7 @@ pub fn arguments_with(
     args.extend(["-serial".into(), "stdio".into()]);
     let backend = match file.network.mode.as_str() {
         "none" => None,
-        "user" => Some(user_network(dir, file)?),
+        "user" => Some(user_network(dir, file, ipv4_only)?),
         mode @ ("private" | "vmnet" | "tap") => Some(if mode == "tap" {
             let interface = file
                 .network
@@ -929,6 +1060,9 @@ pub struct Start {
     pub no_audio: bool,
     /// `cli` or `app`, as `run.json` records it.
     pub started_by: &'static str,
+    pub runtime: Option<Runtime>,
+    pub socket_root: Option<PathBuf>,
+    pub android_admission: Option<String>,
 }
 
 /// Start the machine in a background runner and return the runner's pid.
@@ -951,6 +1085,38 @@ pub fn start_background_as(
 ) -> Result<u32> {
     let start = Start {
         started_by: "app",
+        ..Start::default()
+    };
+    start_background_with(exe, dir, display, once, &start)
+}
+
+/// Start an app runner with explicit runtime paths.
+pub fn start_background_configured(
+    exe: &Path,
+    dir: &Path,
+    display: Display,
+    once: &[String],
+    runtime: &Runtime,
+    socket_root: Option<&Path>,
+) -> Result<u32> {
+    start_background_configured_with_admission(exe, dir, display, once, runtime, socket_root, None)
+}
+
+/// Start an app runner with explicit runtime paths and an Android admission record.
+pub fn start_background_configured_with_admission(
+    exe: &Path,
+    dir: &Path,
+    display: Display,
+    once: &[String],
+    runtime: &Runtime,
+    socket_root: Option<&Path>,
+    android_admission: Option<&str>,
+) -> Result<u32> {
+    let start = Start {
+        started_by: "app",
+        runtime: Some(runtime.clone()),
+        socket_root: socket_root.map(Path::to_path_buf),
+        android_admission: android_admission.map(str::to_owned),
         ..Start::default()
     };
     start_background_with(exe, dir, display, once, &start)
@@ -994,12 +1160,21 @@ pub fn start_background_with(
         Display::Shm { .. } | Display::ShmV4 { .. } => "shm",
         Display::None => "none",
     };
-    let mut child = Command::new(exe);
+    let mut child = packaged_command(exe);
     child
         .arg("_serve")
         .arg(dir)
         .arg("--display")
         .arg(display_name);
+    if let Some(runtime) = &start.runtime {
+        child.args(runtime.runner_arguments());
+    }
+    if let Some(root) = &start.socket_root {
+        child.arg("--socket-root").arg(root);
+    }
+    if let Some(contract) = &start.android_admission {
+        child.arg("--android-admission").arg(contract);
+    }
     if let Display::Vnc { port } = display {
         child.arg("--vnc-port").arg(port.to_string());
     }
@@ -1036,19 +1211,27 @@ pub fn start_background_with(
             )
         };
     }
-    let mut child = child
+    child
         .stdin(Stdio::null())
         .stdout(Stdio::from(log.try_clone()?))
-        .stderr(Stdio::from(log))
-        .spawn()?;
+        .stderr(Stdio::from(log));
+    let mut child = ManagedChild::spawn(child, start.socket_root.is_some())?;
     // The runner process waits qmp_ready_timeout() for QEMU, so wait a little longer.
     let deadline = Instant::now() + qmp_ready_timeout() + Duration::from_secs(10);
     while Instant::now() < deadline {
         if let Ok(record) = run_record::read(dir) {
             // An engine with no QMP is up once its runner has written the record.
             if record.pid == child.id()
-                && (record.qmp_port == 0 || control::verified_qmp(&record).is_ok())
+                && (record.qmp_port == 0 && record.qmp_socket.is_none()
+                    || control::verified_qmp(&record).is_ok())
             {
+                if start.socket_root.is_some() {
+                    std::thread::Builder::new()
+                        .name("runner-reaper".into())
+                        .spawn(move || {
+                            let _ = child.wait();
+                        })?;
+                }
                 return Ok(record.pid);
             }
         }
@@ -1076,18 +1259,21 @@ pub struct LaunchOptions {
     pub hold: bool,
     /// Give the guest no sound. Audio is on unless this is set.
     pub no_audio: bool,
+    pub socket_root: Option<PathBuf>,
 }
 
 /// A QEMU the runner has started and found answering QMP. Dropping it
 /// releases the machine lock and the share switch, so the owner keeps it
 /// for as long as the guest lives.
 pub struct Launched {
-    child: Option<Child>,
+    child: Option<ManagedChild>,
     pid: u32,
     pub qmp_port: u16,
     pub events_port: u16,
     /// QEMU's console chardev, which only the runner connects to.
     pub engine_console: u16,
+    #[cfg(unix)]
+    pub private: Option<run_record::PrivatePaths>,
     pub name: String,
     /// Removable drives: guest name and QEMU block device id.
     pub removable: Vec<(String, String)>,
@@ -1098,6 +1284,8 @@ pub struct Launched {
     pub display_protocol: u32,
     /// The program and the arguments it was started with.
     pub command_line: Vec<String>,
+    #[cfg(any(all(unix, test), target_os = "android"))]
+    pub(crate) host_audio_disabled: bool,
     #[cfg(unix)]
     display_listener: Option<DisplayListener>,
     _lock: run_record::EditLock,
@@ -1123,7 +1311,7 @@ impl Launched {
     }
 
     /// Hand the process to whoever watches it; once.
-    pub(crate) fn take_child(&mut self) -> Child {
+    pub(crate) fn take_child(&mut self) -> ManagedChild {
         self.child.take().expect("the QEMU process is taken once")
     }
 }
@@ -1146,24 +1334,83 @@ pub fn launch(
     if !qemu.is_file() {
         return Err(format!("packaged QEMU missing: {}", qemu.display()).into());
     }
-    let keymap = rt.data().join("keymaps/en-us");
-    if !keymap.is_file() {
-        return Err(format!("packaged QEMU keymap missing: {}", keymap.display()).into());
+    let android_release = if cfg!(target_os = "android") {
+        crate::catalogue::load_android_archive(rt.data())?
+    } else {
+        None
+    };
+    if let Some(release) = &android_release {
+        release.check_executable(&qemu)?;
+        #[cfg(target_os = "android")]
+        {
+            release.check_helpers(rt)?;
+            release.check_chd(&qemu, &rt.qemu_img())?;
+        }
+    } else {
+        let keymap = rt.data().join("keymaps/en-us");
+        if !keymap.is_file() {
+            return Err(format!("packaged QEMU keymap missing: {}", keymap.display()).into());
+        }
     }
     // Asked before the machine lock and the share switch are taken: a QEMU
     // that hangs must not hold them while the probe times out.
-    let protocol = match display {
-        Display::Shm { .. } => shm_protocol(&qemu),
-        _ => ShmProtocol::V3,
-    };
+    let want_android_ahb = cfg!(target_os = "android")
+        && options.socket_root.is_some()
+        && matches!(display, Display::Shm { .. } | Display::ShmV4 { .. })
+        && matches!(offering.product.as_str(), "octane" | "octane2");
+    let (protocol, android_ahb) =
+        if let Some(release) = android_release.as_ref().filter(|_| want_android_ahb) {
+            (released_android_display(&qemu, release.qualified())?, false)
+        } else if want_android_ahb {
+            let digest = crate::catalogue::android_qemu_digest("executable_sha256");
+            android_display(&qemu, digest.as_deref()).unwrap_or((ShmProtocol::V4, false))
+        } else {
+            let protocol = match display {
+                Display::Shm { .. } => shm_protocol(&qemu),
+                _ => ShmProtocol::V3,
+            };
+            (protocol, false)
+        };
     // A machine without its storage is not started, and gains nothing.
     origami_machine::stores::check_state(dir, offering)?;
     let lock = run_record::lock_for_edit(dir, "starting it again")?;
+    #[cfg(target_os = "android")]
+    if options.socket_root.is_none() {
+        return Err("Android requires a private socket root".into());
+    }
+    #[cfg(unix)]
+    let private = options
+        .socket_root
+        .as_deref()
+        .map(|root| run_record::PrivatePaths::new(root, dir))
+        .transpose()?;
+    let android_user_network =
+        cfg!(target_os = "android") && matches!(offering.product.as_str(), "octane" | "octane2");
+    #[cfg(unix)]
+    if let Some(paths) = &private {
+        check_private_launch(file, once, android_user_network)?;
+        if matches!(display, Display::Local | Display::Vnc { .. }) {
+            return Err("private runner requires shared-memory display or no display".into());
+        }
+        if matches!(display, Display::Shm { .. }) && protocol != ShmProtocol::V4 {
+            return Err("private runner requires display protocol 4".into());
+        }
+        paths.prepare()?;
+        paths.clear_stale(&lock)?;
+    }
+    #[cfg(not(unix))]
+    if options.socket_root.is_some() {
+        return Err("private runner requires Unix sockets".into());
+    }
     for warning in origami_machine::emu_id::running_twin_warnings(dir, file) {
         eprintln!("warning: {warning}");
     }
     // The switch runs in the runner, which also waits on QEMU, so it
     // lives exactly as long as the guest.
+    #[cfg(target_os = "android")]
+    let share_net =
+        origami_machine::shares::start_private(dir, file, options.socket_root.as_deref().unwrap())?;
+    #[cfg(not(target_os = "android"))]
     let share_net = origami_machine::shares::start(dir, file)?;
     // A hosted private network is the NIC's own peer; any other switch sits
     // beside the machine's network.
@@ -1186,9 +1433,19 @@ pub fn launch(
         None => file,
     };
     #[cfg(unix)]
+    let private_file = private
+        .as_ref()
+        .map(|_| crate::overlay::prepare(&rt.qemu_img(), dir, file))
+        .transpose()?;
+    #[cfg(unix)]
+    let file = private_file.as_ref().unwrap_or(file);
+    #[cfg(unix)]
     let (display, display_listener) = match display {
         Display::Shm { .. } if protocol == ShmProtocol::V4 => {
-            let listener = DisplayListener::bind(display_socket(dir))?;
+            let path = private
+                .as_ref()
+                .map_or_else(|| display_socket(dir), |p| p.display.clone());
+            let listener = DisplayListener::bind(path)?;
             use std::os::fd::AsRawFd;
             (
                 Display::ShmV4 {
@@ -1205,7 +1462,16 @@ pub fn launch(
         Display::Shm { .. } if protocol == ShmProtocol::V4 => Display::ShmV4 { fd: None },
         other => other,
     };
-    let mut args = arguments_with(machines, dir, file, offering, display, ports.as_ref())?;
+    let mut args = launch_arguments(
+        machines,
+        dir,
+        file,
+        offering,
+        display,
+        ports.as_ref(),
+        android_ahb,
+        android_user_network,
+    )?;
     args.splice(0..0, rt.data_arguments());
     let mode = file.network.mode.as_str();
     if matches!(mode, "private" | "vmnet") {
@@ -1251,25 +1517,32 @@ pub fn launch(
         eprintln!("origami: {note}");
     }
     args.extend(audio);
-    let (mut engine_console, mut qmp_port) = fresh_ports()?;
     let name = format!(
         "sgi-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     );
-    background_arguments(
-        &mut args,
-        file,
-        once,
-        engine_console,
-        qmp_port,
-        &name,
-        options.hold,
-    )?;
-    // A second monitor the runner keeps open to hear RESET, which QEMU sends
-    // only to the monitors connected when it happens.
-    let mut events_port = fresh_port_apart(&[engine_console, qmp_port])?;
-    args.extend(["-qmp".into(), qmp_endpoint(events_port)]);
+    #[cfg(unix)]
+    let (mut engine_console, mut qmp_port, mut events_port, start_muted) =
+        if let Some(paths) = &private {
+            let start_muted =
+                private_background_arguments(&mut args, file, once, paths, &name, options.hold)?;
+            (0, 0, 0, start_muted)
+        } else {
+            let (console, qmp) = fresh_ports()?;
+            background_arguments(&mut args, file, once, console, qmp, &name, options.hold)?;
+            let events = fresh_port_apart(&[console, qmp])?;
+            args.extend(["-qmp".into(), qmp_endpoint(events)]);
+            (console, qmp, events, false)
+        };
+    #[cfg(not(unix))]
+    let (mut engine_console, mut qmp_port, mut events_port) = {
+        let (console, qmp) = fresh_ports()?;
+        background_arguments(&mut args, file, once, console, qmp, &name, options.hold)?;
+        let events = fresh_port_apart(&[console, qmp])?;
+        args.extend(["-qmp".into(), qmp_endpoint(events)]);
+        (console, qmp, events)
+    };
     let removable = file
         .drive
         .iter()
@@ -1280,7 +1553,7 @@ pub fn launch(
     let heads = head_devices(machines, offering, file);
     let mut attempts = 1;
     'launch: loop {
-        let mut command = Command::new(&qemu);
+        let mut command = packaged_command(&qemu);
         // QEMU's error output goes through `quiet::relay`, which collapses repeats.
         command
             .args(&args)
@@ -1301,14 +1574,15 @@ pub fn launch(
                 });
             }
         }
-        let mut child = command.spawn()?;
+        let mut child = ManagedChild::spawn(command, options.socket_root.is_some())?;
         let relay = child
-            .stderr
-            .take()
+            .take_stderr()
             .map(|stderr| std::thread::spawn(move || crate::quiet::relay(stderr)));
         let probe = run_record::Record {
             pid: std::process::id(),
             qmp_port,
+            #[cfg(unix)]
+            qmp_socket: private.as_ref().map(|p| p.qmp.clone()),
             console_port: engine_console,
             name: name.clone(),
             qemu_pid: child.id(),
@@ -1316,18 +1590,39 @@ pub fn launch(
         };
         let deadline = Instant::now() + qmp_ready_timeout();
         while Instant::now() < deadline {
-            if control::verified_qmp(&probe).is_ok() {
+            if let Ok(_qmp) = control::verified_qmp(&probe) {
+                #[cfg(unix)]
+                if start_muted {
+                    let mut qmp = _qmp;
+                    control::set_host_audio_muted(&mut qmp, true).map_err(|error| {
+                        format!("could not mute QEMU host audio at startup: {error}")
+                    })?;
+                    if !options.hold {
+                        qmp.execute(&qapi::qmp::cont {}).map_err(|error| {
+                            format!("could not start QEMU after muting: {error}")
+                        })?;
+                    }
+                }
                 return Ok(Launched {
                     pid: child.id(),
                     child: Some(child),
                     qmp_port,
                     events_port,
                     engine_console,
+                    #[cfg(unix)]
+                    private: private.clone(),
                     name,
                     removable,
                     heads,
-                    display: matches!(display, Display::Shm { .. } | Display::ShmV4 { .. })
-                        .then(|| display_socket(dir)),
+                    display: matches!(display, Display::Shm { .. } | Display::ShmV4 { .. }).then(
+                        || {
+                            #[cfg(unix)]
+                            if let Some(paths) = &private {
+                                return paths.display.clone();
+                            }
+                            display_socket(dir)
+                        },
+                    ),
                     display_protocol: match display {
                         Display::Shm { .. } => 3,
                         Display::ShmV4 { .. } => 4,
@@ -1336,6 +1631,8 @@ pub fn launch(
                     command_line: std::iter::once(qemu.display().to_string())
                         .chain(args.iter().cloned())
                         .collect(),
+                    #[cfg(any(all(unix, test), target_os = "android"))]
+                    host_audio_disabled: options.socket_root.is_some() && !start_muted,
                     #[cfg(unix)]
                     display_listener,
                     _lock: lock,
@@ -1347,7 +1644,7 @@ pub fn launch(
                 let last = relay
                     .and_then(|r| r.join().ok().flatten())
                     .unwrap_or_default();
-                if port_was_taken(&last) && attempts < PORT_ATTEMPTS {
+                if qmp_port != 0 && port_was_taken(&last) && attempts < PORT_ATTEMPTS {
                     attempts += 1;
                     let new = fresh_ports()?;
                     retarget_ports(&mut args, (engine_console, qmp_port), new);
@@ -1392,6 +1689,62 @@ pub(crate) fn background_arguments(
         args.push("-S".into());
     }
     append_extra_args(args, file, once)
+}
+
+#[cfg(unix)]
+fn check_private_launch(
+    file: &MachineFile,
+    once: &[String],
+    allow_user_network: bool,
+) -> Result<()> {
+    if !once.is_empty() || !file.engine.extra_args().is_empty() {
+        return Err("private runner does not allow extra QEMU options".into());
+    }
+    if !file.share.is_empty()
+        && !(allow_user_network && matches!(file.network.mode.as_str(), "user" | "private"))
+    {
+        return Err("private runner shares require user or hosted private networking".into());
+    }
+    if !file.network.forward.is_empty() {
+        return Err("private runner does not allow port forwards".into());
+    }
+    match file.network.mode.as_str() {
+        "none" => Ok(()),
+        "user" if allow_user_network => Ok(()),
+        "private" if allow_user_network && file.network.endpoint.is_none() => Ok(()),
+        _ => Err("private runner requires offline, user, or hosted private networking".into()),
+    }
+}
+
+#[cfg(unix)]
+fn private_background_arguments(
+    args: &mut Vec<String>,
+    file: &MachineFile,
+    once: &[String],
+    paths: &run_record::PrivatePaths,
+    name: &str,
+    paused: bool,
+) -> Result<bool> {
+    let start_muted = args
+        .windows(2)
+        .any(|pair| pair == ["-audio", crate::audio::ANDROID_AAUDIO_OPTION]);
+    let serial = format!(
+        "socket,id=origami-console,path={},server=on,wait=off,logfile=logs/serial.log,logappend=on",
+        qemu_path_option(&paths.console)
+    );
+    log_primary_serial(args, serial)?;
+    for path in [&paths.qmp, &paths.events] {
+        args.extend([
+            "-qmp".into(),
+            format!("unix:{},server=on,wait=off", qemu_path_option(path)),
+        ]);
+    }
+    args.extend(["-name".into(), format!("{name},debug-threads=on")]);
+    if paused || start_muted {
+        args.push("-S".into());
+    }
+    append_extra_args(args, file, once)?;
+    Ok(start_muted)
 }
 
 pub(crate) const PORT_ATTEMPTS: u32 = 4;
@@ -1645,6 +1998,249 @@ mod tests {
         assert_eq!(
             runtime.qemu(),
             selected.join(binary_name("qemu-system-mips64"))
+        );
+    }
+
+    #[test]
+    fn explicitly_selected_runtime_keeps_data_and_executables_separate() {
+        let runtime = Runtime::with_paths("/installed/lib", "/private/data", None);
+        assert_eq!(
+            runtime.qemu(),
+            Path::new("/installed/lib").join(binary_name("qemu-system-mips64"))
+        );
+        assert_eq!(runtime.data(), Path::new("/private/data"));
+        assert!(runtime.instigator().is_err());
+    }
+
+    #[test]
+    fn installed_runtime_uses_the_explicit_package_manager_paths() {
+        let runtime = Runtime::with_executables(
+            "/lib/libqemu.so",
+            "/lib/libimg.so",
+            "/lib/libinit.so",
+            "/data/qemu",
+            None,
+        );
+        assert_eq!(runtime.qemu(), Path::new("/lib/libqemu.so"));
+        assert_eq!(runtime.qemu_img(), Path::new("/lib/libimg.so"));
+        assert_eq!(runtime.machine_init(), Path::new("/lib/libinit.so"));
+        assert_eq!(runtime.data(), Path::new("/data/qemu"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_runner_arguments_use_only_unix_control_channels() {
+        let machine_dir = tempfile::tempdir().unwrap();
+        let paths =
+            run_record::PrivatePaths::new(Path::new("/private"), machine_dir.path()).unwrap();
+        let machines = test_machines();
+        let offering = preset(&machines, "origin200-1").unwrap();
+        let file = machine(offering);
+        let mut args = vec!["-serial".into(), "stdio".into()];
+        private_background_arguments(&mut args, &file, &[], &paths, "test", false).unwrap();
+        let joined = args.join(" ");
+        assert!(joined.contains("path=/private/"), "{joined}");
+        assert!(joined.contains("unix:/private/"), "{joined}");
+        assert!(!joined.contains("127.0.0.1"), "{joined}");
+        assert!(!joined.contains("tcp:"), "{joined}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_runner_pauses_for_aaudio_or_an_explicit_hold() {
+        let machine_dir = tempfile::tempdir().unwrap();
+        let paths =
+            run_record::PrivatePaths::new(Path::new("/private"), machine_dir.path()).unwrap();
+        let machines = test_machines();
+        let file = machine(preset(&machines, "origin200-1").unwrap());
+        for (audio, hold, expected_paused) in [
+            ("driver=aaudio,id=hostaudio", false, true),
+            ("driver=aaudio,id=hostaudio", true, true),
+            ("none", false, false),
+            ("none", true, true),
+            ("driver=pipewire", false, false),
+        ] {
+            let mut args = vec![
+                "-serial".into(),
+                "stdio".into(),
+                "-audio".into(),
+                audio.into(),
+            ];
+            let start_muted =
+                private_background_arguments(&mut args, &file, &[], &paths, "test", hold).unwrap();
+            assert_eq!(start_muted, audio == "driver=aaudio,id=hostaudio");
+            assert_eq!(
+                args.iter().any(|arg| arg == "-S"),
+                expected_paused,
+                "{audio}, hold={hold}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_runner_rejects_network_and_host_listener_options() {
+        let machines = test_machines();
+        let offering = preset(&machines, "origin200-1").unwrap();
+        let mut file = machine(offering);
+        assert!(check_private_launch(&file, &[], false).is_err());
+        file.network.mode = "none".into();
+        assert!(check_private_launch(&file, &[], false).is_ok());
+        file.network.forward.push(PortForward {
+            name: "test".into(),
+            protocol: "tcp".into(),
+            host_port: 1234,
+            guest_port: 23,
+        });
+        assert!(check_private_launch(&file, &[], false).is_err());
+        file.network.forward.clear();
+        assert!(check_private_launch(&file, &["-vnc".into(), ":0".into()], false).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_runner_user_network_is_opt_in_and_ipv4_only() {
+        let machines = test_machines();
+        let offering = preset(&machines, "octane2-vpro").unwrap();
+        let mut file = machine(offering);
+        file.network.mode = "user".into();
+        assert!(check_private_launch(&file, &[], false).is_err());
+        assert!(check_private_launch(&file, &[], true).is_ok());
+        let args = launch_arguments(
+            &machines,
+            Path::new("octane"),
+            &file,
+            offering,
+            Display::None,
+            None,
+            false,
+            true,
+        )
+        .unwrap();
+        let network = args.windows(2).find(|arg| arg[0] == "-netdev").unwrap();
+        assert!(network[1].split(',').any(|item| item == "ipv6=off"));
+        assert!(!network[1].contains("hostfwd"));
+        assert!(!network[1].contains("guestfwd"));
+        file.share.push(origami_machine::Share {
+            name: "shared".into(),
+            path: "/private/shared".into(),
+        });
+        assert!(check_private_launch(&file, &[], true).is_ok());
+        assert!(check_private_launch(&file, &[], false).is_err());
+        let ports = origami_machine::shares::Ports {
+            guest: origami_machine::shares::Listen::Unix("/private/switch/guest".into()),
+            network: origami_machine::shares::Listen::Unix("/private/switch/net".into()),
+        };
+        let args = launch_arguments(
+            &machines,
+            Path::new("octane"),
+            &file,
+            offering,
+            Display::None,
+            Some(&ports),
+            false,
+            true,
+        )
+        .unwrap();
+        assert!(args
+            .iter()
+            .any(|arg| arg.contains("addr.type=unix,addr.path=/private/switch/guest")));
+        assert!(args
+            .iter()
+            .any(|arg| arg.contains("addr.type=unix,addr.path=/private/switch/net")));
+        assert!(args.iter().any(|arg| arg.contains("ipv6=off")));
+        assert!(!args
+            .iter()
+            .any(|arg| arg.contains("hostfwd") || arg.contains("guestfwd")));
+        file.share.clear();
+        file.network.forward.push(PortForward {
+            name: "test".into(),
+            protocol: "tcp".into(),
+            host_port: 1234,
+            guest_port: 23,
+        });
+        assert!(check_private_launch(&file, &[], true).is_err());
+        file.network.forward.clear();
+        file.network.mode = "none".into();
+        assert!(check_private_launch(&file, &[], true).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_runner_hosts_private_network_without_external_endpoints() {
+        let machines = test_machines();
+        let offering = preset(&machines, "octane2-vpro").unwrap();
+        let mut file = machine(offering);
+        file.network.mode = "private".into();
+        file.network.endpoint = None;
+        file.share.push(origami_machine::Share {
+            name: "shared".into(),
+            path: "/private/shared".into(),
+        });
+        assert!(check_private_launch(&file, &[], true).is_ok());
+        assert!(check_private_launch(&file, &[], false).is_err());
+        file.network.endpoint = Some("tcp:127.0.0.1:1234".into());
+        assert!(check_private_launch(&file, &[], true).is_err());
+        file.network.endpoint = Some("/private/switch/guest".into());
+        let args = launch_arguments(
+            &machines,
+            Path::new("octane"),
+            &file,
+            offering,
+            Display::None,
+            None,
+            false,
+            true,
+        )
+        .unwrap();
+        assert!(args
+            .iter()
+            .any(|arg| arg.contains("addr.type=unix,addr.path=/private/switch/guest")));
+        assert!(!args.iter().any(|arg| arg.contains("hostfwd")
+            || arg.contains("guestfwd")
+            || arg.starts_with("user,id=")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn child_library_path_is_set_only_for_that_command() {
+        let before = std::env::var_os("LD_LIBRARY_PATH");
+        let mut command =
+            command_with_library_dir(Path::new("/bin/sh"), Path::new("/app/native lib"));
+        let out = command
+            .args(["-c", "printf %s \"$LD_LIBRARY_PATH\""])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"/app/native lib");
+        assert_eq!(std::env::var_os("LD_LIBRARY_PATH"), before);
+    }
+
+    #[test]
+    fn installed_paths_are_forwarded_to_the_runner() {
+        let runtime = Runtime::with_executables(
+            "/lib/qemu.so",
+            "/lib/img.so",
+            "/lib/init.so",
+            "/data/qemu",
+            None,
+        )
+        .with_cache_dir("/private/cache");
+        let args = runtime.runner_arguments();
+        assert_eq!(
+            args,
+            [
+                "--qemu-executable",
+                "/lib/qemu.so",
+                "--qemu-img-executable",
+                "/lib/img.so",
+                "--machine-init-executable",
+                "/lib/init.so",
+                "--qemu-data",
+                "/data/qemu",
+                "--cache-dir",
+                "/private/cache"
+            ]
         );
     }
 
@@ -2290,6 +2886,21 @@ mod tests {
         let args = build(Display::ShmV4 { fd: None });
         let device = format!("display-shm,path={}", display_socket(dir).display());
         assert!(args.windows(2).any(|p| p == ["-device", device.as_str()]));
+
+        let args = launch_arguments(
+            &machines,
+            dir,
+            &machine(offer),
+            offer,
+            Display::ShmV4 { fd: Some(7) },
+            None,
+            true,
+            false,
+        )
+        .unwrap();
+        assert!(args
+            .windows(2)
+            .any(|p| p == ["-device", "display-shm,fd=7,android-ahb=on"]));
     }
 
     #[cfg(unix)]
@@ -2309,6 +2920,90 @@ mod tests {
         .unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    #[cfg(unix)]
+    fn fake_qemu_with_display_property(dir: &Path, property: &str) -> PathBuf {
+        use std::io::Write as _;
+
+        let qemu = fake_qemu(dir, r#"[{"name": "display-shm"}]"#);
+        writeln!(
+            OpenOptions::new().append(true).open(&qemu).unwrap(),
+            r#"read line; case "$line" in *device-list-properties*) echo '{{"return":[{{"name":"{property}","type":"bool"}}]}}';; esac"#
+        )
+        .unwrap();
+        qemu
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_protocol_and_android_display_property_are_probed_in_one_qemu() {
+        let dir = tempfile::tempdir().unwrap();
+        let types = r#"[{"name": "display-shm"}]"#;
+        for (property, supported) in [("x-android-ahb", false), ("android-ahb", true)] {
+            assert_eq!(
+                probe_display(&fake_qemu_with_display_property(dir.path(), property), true),
+                Some((ShmProtocol::V4, supported))
+            );
+        }
+        assert_eq!(
+            probe_display(&fake_qemu(dir.path(), types), true),
+            Some((ShmProtocol::V4, false))
+        );
+        assert_eq!(probe_display(&dir.path().join("missing"), true), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn released_android_display_uses_the_normal_device_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let qemu = fake_qemu(dir.path(), r#"[{"name": "display-shm"}]"#);
+        let machines = test_machines();
+        let offer = preset(&machines, "octane2-vpro").unwrap();
+        for (qemu, qualified) in [(&dir.path().join("not-needed"), true), (&qemu, false)] {
+            assert_eq!(
+                released_android_display(qemu, qualified).unwrap(),
+                ShmProtocol::V4
+            );
+            let args = launch_arguments(
+                &machines,
+                dir.path(),
+                &machine(offer),
+                offer,
+                Display::ShmV4 { fd: Some(7) },
+                None,
+                false,
+                false,
+            )
+            .unwrap();
+            assert!(args
+                .windows(2)
+                .any(|pair| pair == ["-device", "display-shm,fd=7"]));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn released_android_display_requires_protocol_4_if_unqualified() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(released_android_display(&fake_qemu(dir.path(), "[]"), false).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn android_display_uses_the_known_executable_without_a_qemu_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let qemu = fake_qemu(dir.path(), "[]");
+        let digest = origami_machine::sha256_file(&qemu).unwrap();
+
+        assert_eq!(
+            android_display(&qemu, Some(&digest)),
+            Some((ShmProtocol::V4, true))
+        );
+        assert_eq!(
+            android_display(&qemu, Some(&"0".repeat(64))),
+            Some((ShmProtocol::V3, false))
+        );
     }
 
     #[cfg(unix)]

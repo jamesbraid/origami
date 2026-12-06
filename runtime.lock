@@ -15,6 +15,13 @@ macos-x86_64   = { url = "https://github.com/jamesbraid/qemu-sgi-origami/release
 windows-arm64  = { url = "https://github.com/jamesbraid/qemu-sgi-origami/releases/download/sgi-origami-11.1.90-7/sgi-origami-11.1.90-7-windows-arm64.zip", sha256 = "252c92047497750e4eb1f8fa678b8e894017e25488bc1b2b4f7324c547236a0f" }
 windows-x86_64 = { url = "https://github.com/jamesbraid/qemu-sgi-origami/releases/download/sgi-origami-11.1.90-7/sgi-origami-11.1.90-7-windows-x86_64.zip", sha256 = "1437ebd047cdec2d3befaaf91bcb83f4691391904af2a4aaab845ef9778b48c6" }
 
+[qemu.android]
+chd = true
+tracked_revision = "e07e860b657c1a0cc7554530e3f86830a55a4d6c"
+source_manifest_sha256 = "6fbc886687491d73f8ee7fa38dcafa38f33c2fa3044284c7b9768b409bcc1e50"
+catalogue_sha256 = "48cf41b7c08a4d5800062543474f5e83007706f44b6ed8c9dc06df54c00b06b5"
+executable_sha256 = "80d49e6152c29a8453056b25e7ca122d1f2671d23bd455ae45943489b88001d9"
+
 [instigator]
 tag = "v0.6.0"
 [instigator.platforms]

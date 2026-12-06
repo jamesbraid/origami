@@ -10,6 +10,7 @@ license = "BSD-3-Clause"
 origami-display = { path = "../origami-display" }
 origami-engine = { path = "../origami-engine" }
 origami-machine = { path = "../origami-machine" }
+origami-protocol = { path = "../origami-protocol" }
 qapi = { version = "0.15", features = ["qmp"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -18,6 +19,7 @@ tempfile = "3"
 toml = "1"
 
 [target.'cfg(unix)'.dependencies]
+disk-detect = { path = "../disk/detect" }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]

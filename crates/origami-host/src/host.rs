@@ -5,7 +5,7 @@ use crate::link::{Link, LinkSink};
 use origami_engine::{Control, RunState, Session, Stop};
 use origami_protocol::{
     BootOffsetData, Conn, ConsoleData, ErrorKind, Event, EventSender, Handler, Outcome, RawStream,
-    Reply, Request,
+    Reply, Request, Verb,
 };
 use serde_json::json;
 use std::collections::HashMap;
@@ -168,12 +168,18 @@ impl Host {
             Request::Ping {} => ok(Reply::ok()),
             Request::Status {} => {
                 let facts = self.session.status();
+                let problem = if matches!(facts.state, RunState::Paused) {
+                    self.session.run_problem()
+                } else {
+                    None
+                };
                 ok(Reply::data(json!({
                     "state": state_name(&facts.state),
                     "qemu_pid": facts.pid,
                     "pid": std::process::id(),
                     "engine": self.engine,
                     "boot_offset": self.broker.boot_offset(),
+                    "problem": problem,
                 })))
             }
             Request::Quit {} => {
@@ -263,6 +269,23 @@ impl Host {
             Request::Nmi {} => self.control(Control::Nmi),
             Request::Pause {} => self.control(Control::Pause),
             Request::Resume {} => self.control(Control::Resume),
+            Request::SetAudioMuted { muted } => {
+                #[cfg(target_os = "android")]
+                {
+                    self.session
+                        .set_host_audio_muted(muted)
+                        .map_err(engine_error)?;
+                    ok(Reply::ok())
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    let _ = muted;
+                    ok(Reply::err(
+                        ErrorKind::Unsupported,
+                        "host audio mute is not available",
+                    ))
+                }
+            }
             Request::Cont {} => {
                 if self.state() != RunState::Prelaunch {
                     return ok(Reply::err(
@@ -359,6 +382,13 @@ impl Host {
 impl Handler for Host {
     fn engine(&self) -> String {
         self.engine.clone()
+    }
+
+    fn verbs(&self) -> Vec<Verb> {
+        Verb::ALL
+            .into_iter()
+            .filter(|verb| cfg!(target_os = "android") || *verb != Verb::SetAudioMuted)
+            .collect()
     }
 
     fn handle(&self, conn: &Conn, req: Request) -> Outcome {

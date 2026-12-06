@@ -11,6 +11,8 @@ pub mod config;
 pub mod display;
 mod engine;
 pub mod nvram;
+#[cfg(all(unix, any(test, feature = "runner")))]
+mod overlay;
 mod session;
 
 #[cfg(feature = "runner")]
@@ -24,6 +26,15 @@ pub mod runner;
 pub const ENGINE: &str = "iris";
 
 pub use engine::IrisEngine;
+
+/// Launch options for an Iris machine hosted by the runner.
+pub struct ServeOptions<'a> {
+    pub foreground: bool,
+    pub hold: bool,
+    pub display: bool,
+    pub no_audio: bool,
+    pub socket_root: Option<&'a std::path::Path>,
+}
 
 /// Where a machine in `dir` serves its display, in a directory of its own because the
 /// producer binds only in one nobody else can write; the temp directory when the
@@ -46,3 +57,6 @@ pub fn display_socket(dir: &std::path::Path) -> std::path::PathBuf {
 
 /// The longest socket path the hosts take: a `sockaddr_un` holds 104 bytes on macOS.
 pub(crate) const SOCKET_PATH_MAX: usize = 100;
+
+#[cfg(all(unix, feature = "runner", any(test, target_os = "android")))]
+mod shares_nat;

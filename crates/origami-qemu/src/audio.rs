@@ -6,10 +6,11 @@
 //! machine without sound is better than one that does not start.
 
 use std::path::Path;
-use std::process::Command;
 
 /// The backends each OS offers, best first.
-pub const PREFERRED: &[&str] = if cfg!(target_os = "macos") {
+pub const PREFERRED: &[&str] = if cfg!(target_os = "android") {
+    &["aaudio"]
+} else if cfg!(target_os = "macos") {
     &["coreaudio"]
 } else if cfg!(windows) {
     &["wasapi", "dsound"]
@@ -20,7 +21,7 @@ pub const PREFERRED: &[&str] = if cfg!(target_os = "macos") {
 /// The backend names `qemu` reports under `-audiodev help`, or None if it
 /// could not be asked.
 pub fn available(qemu: &Path) -> Option<Vec<String>> {
-    let output = Command::new(qemu)
+    let output = crate::runtime::packaged_command(qemu)
         .args(["-audiodev", "help"])
         .output()
         .ok()?;
@@ -45,6 +46,16 @@ pub fn choose(available: &[String]) -> Option<&'static str> {
         .find(|name| available.iter().any(|a| a == name))
 }
 
+pub(crate) const ANDROID_AAUDIO_OPTION: &str = "driver=aaudio,id=hostaudio";
+
+fn audio_option(driver: &str, android: bool) -> String {
+    if android && driver == "aaudio" {
+        ANDROID_AAUDIO_OPTION.into()
+    } else {
+        format!("driver={driver}")
+    }
+}
+
 /// The `-audio` option for a launch with `qemu`, and the note to print when
 /// the guest ends up without sound. `enabled` false is the user's choice,
 /// which needs no note.
@@ -58,7 +69,13 @@ pub fn arguments(qemu: &Path, enabled: bool) -> (Vec<String>, Option<String>) {
             "guest audio is off: could not ask QEMU which audio backends it has".into(),
         )),
         Some(list) => match choose(&list) {
-            Some(driver) => (vec!["-audio".into(), format!("driver={driver}")], None),
+            Some(driver) => (
+                vec![
+                    "-audio".into(),
+                    audio_option(driver, cfg!(target_os = "android")),
+                ],
+                None,
+            ),
             None => none(Some(format!(
                 "guest audio is off: this QEMU has none of the {} backends ({})",
                 std::env::consts::OS,
@@ -74,6 +91,12 @@ mod tests {
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn android_audio_uses_the_named_aaudio_backend() {
+        assert_eq!(audio_option("aaudio", true), "driver=aaudio,id=hostaudio");
+        assert_eq!(audio_option("pipewire", false), "driver=pipewire");
     }
 
     #[test]

@@ -8,14 +8,16 @@ use iris::gdb_stub::CpuDebug;
 use iris::gfx_display::GfxDisplay;
 use iris::workstation::Workstation;
 use origami_engine::{
-    ConsoleInfo, ConsoleIo, Control, DisplayEndpoint, Facts, MachineId, Result, RunState, Session,
-    Stop, Wake,
+    ConsoleInfo, ConsoleIo, Control, DisplayEndpoint, Facts, MachineId, Result, RunProblem,
+    RunState, Session, Stop, Wake,
 };
 use origami_host::{Exit, Hosted};
 use origami_machine::control::lock_for_edit;
 use origami_machine::dir::MachineDir;
 use origami_machine::{read_machine, MachineFile};
 use std::path::Path;
+#[cfg(any(target_os = "android", test))]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -32,6 +34,42 @@ pub fn serve(
     hold: bool,
     display: bool,
 ) -> Result<Exit> {
+    serve_with_options(
+        dir,
+        machine_file,
+        started_by,
+        crate::ServeOptions {
+            foreground,
+            hold,
+            display,
+            no_audio: false,
+            socket_root: None,
+        },
+    )
+}
+
+/// Host an Iris machine with explicit launch options.
+pub fn serve_with_options(
+    dir: &Path,
+    machine_file: Option<&Path>,
+    started_by: &str,
+    options: crate::ServeOptions<'_>,
+) -> Result<Exit> {
+    let crate::ServeOptions {
+        foreground,
+        hold,
+        display,
+        no_audio,
+        socket_root,
+    } = options;
+    #[cfg(target_os = "android")]
+    if socket_root.is_none() {
+        return Err("Android requires a private socket root".into());
+    }
+    #[cfg(not(target_os = "android"))]
+    if socket_root.is_some() {
+        return Err("private Iris sockets are supported on Android only".into());
+    }
     install_panic_exit();
     let file = match machine_file {
         Some(path) => MachineFile::parse(&std::fs::read_to_string(path)?)?,
@@ -39,8 +77,50 @@ pub fn serve(
     };
     let catalogue = catalogue::catalogue();
     let offering = origami_machine::validate(&catalogue, dir, &file)?;
-    config::check(&file)?;
+    if socket_root.is_some() {
+        config::check_private(&file)?;
+    } else {
+        config::check(&file)?;
+    }
     let lock = lock_for_edit(dir, "starting it again")?;
+    #[cfg(target_os = "android")]
+    let resolver = if file.network.mode == "user" {
+        let root = socket_root.ok_or("Android requires a private socket root")?;
+        Some(Arc::new(AndroidDns::open(root)?) as Arc<dyn iris::net::DnsResolver>)
+    } else {
+        None
+    };
+    #[cfg(unix)]
+    let private = socket_root
+        .map(|root| origami_machine::control::PrivatePaths::new(root, dir))
+        .transpose()?;
+    #[cfg(unix)]
+    if let Some(paths) = &private {
+        paths.prepare()?;
+        paths.clear_stale(&lock)?;
+    }
+    #[cfg(target_os = "android")]
+    let shares = if file.share.is_empty() && file.network.mode != "private" {
+        None
+    } else {
+        let root = socket_root.ok_or("Android requires a private socket root")?;
+        origami_machine::shares::start_private(dir, &file, root)?
+    };
+    #[cfg(target_os = "android")]
+    let nat_peer = if let Some(shares) = shares.as_ref().filter(|_| file.network.mode == "user") {
+        let addresses = origami_machine::addressing::Addresses::of(&file)?;
+        let mut gateway = iris::net::GatewayConfig::default();
+        gateway.gateway_ip = addresses.host();
+        gateway.client_ip = addresses.guest();
+        gateway.netmask = std::net::Ipv4Addr::new(255, 255, 255, 0);
+        gateway.dns_resolver = resolver.clone();
+        Some(crate::shares_nat::NatPeer::start(
+            &shares.ports().network,
+            gateway,
+        )?)
+    } else {
+        None
+    };
     let mac = file
         .identity
         .as_ref()
@@ -56,7 +136,74 @@ pub fn serve(
             )?;
         }
     }
+    #[cfg(unix)]
+    let overlays = if private.is_some() {
+        crate::overlay::prepare(dir, &file)?
+    } else {
+        Vec::new()
+    };
+    #[cfg(unix)]
+    let diffs: Vec<_> = overlays
+        .iter()
+        .map(|entry| (entry.target, entry.diff.clone()))
+        .collect();
+    #[cfg(unix)]
+    let ports = if private.is_some() {
+        Ports {
+            console: 0,
+            second: 0,
+            monitor: 0,
+        }
+    } else {
+        Ports::free()?
+    };
+    #[cfg(not(unix))]
     let ports = Ports::free()?;
+    #[cfg(unix)]
+    let text = match &private {
+        Some(paths) => {
+            #[cfg(target_os = "android")]
+            if let Some(shares) = &shares {
+                let origami_machine::shares::Listen::Unix(guest) = shares.ports().guest else {
+                    return Err("Android share switch needs a private socket".into());
+                };
+                config::iris_toml_shared(
+                    offering,
+                    &file,
+                    &MachineDir::new(dir),
+                    ports,
+                    config::SharedSockets {
+                        serial: &paths.console,
+                        guest: &guest,
+                    },
+                    no_audio,
+                    &diffs,
+                )?
+            } else {
+                config::iris_toml_private(
+                    offering,
+                    &file,
+                    &MachineDir::new(dir),
+                    ports,
+                    &paths.console,
+                    no_audio,
+                    &diffs,
+                )?
+            }
+            #[cfg(not(target_os = "android"))]
+            config::iris_toml_private(
+                offering,
+                &file,
+                &MachineDir::new(dir),
+                ports,
+                &paths.console,
+                no_audio,
+                &diffs,
+            )?
+        }
+        None => config::iris_toml(offering, &file, &MachineDir::new(dir), ports)?,
+    };
+    #[cfg(not(unix))]
     let text = config::iris_toml(offering, &file, &MachineDir::new(dir), ports)?;
     let removable = file
         .drive
@@ -66,6 +213,13 @@ pub fn serve(
         .collect::<Vec<_>>();
     // A guest power-off ends the machine, not this process: the host reports it.
     iris::workstation::set_process_exit_enabled(false);
+    #[cfg(unix)]
+    let display = display.then(|| {
+        private
+            .as_ref()
+            .map_or_else(|| crate::display_socket(dir), |p| p.display.clone())
+    });
+    #[cfg(not(unix))]
     let display = display.then(|| crate::display_socket(dir));
     if let Some(path) = display
         .as_ref()
@@ -78,22 +232,48 @@ pub fn serve(
         .into());
     }
     let display_protocol = if display.is_some() { 4 } else { 0 };
+    #[cfg(target_os = "android")]
+    let _share_lifetime = (&shares, &nat_peer);
     let name = format!("iris-{}", std::process::id());
-    origami_host::host(dir, started_by, foreground, |wake| {
-        let machine = build(&text)?;
+    #[cfg(unix)]
+    let engine_socket = private.as_ref().map(|p| p.console.clone());
+    #[cfg(not(unix))]
+    let engine_socket = None;
+    let start = |wake| {
+        let mut cfg: iris::config::MachineConfig = toml::from_str(&text)?;
+        #[cfg(target_os = "android")]
+        let disk_write_fault = {
+            let fault = Arc::new(DiskWriteFault::default());
+            cfg.dns_resolver = resolver;
+            cfg.disk_write_observer = Some(fault.clone());
+            fault
+        };
+        cfg.settle_jitv2_threads();
+        #[cfg(target_os = "android")]
+        iris::host_audio::set_muted(true);
+        let machine = build(cfg)?;
+        #[cfg(unix)]
+        for overlay in &overlays {
+            overlay.mark_attached()?;
+        }
         let session = Arc::new(LocalSession::start(
             machine,
             removable.clone(),
             hold,
             wake,
             display.as_deref(),
+            #[cfg(target_os = "android")]
+            disk_write_fault,
         )?);
         Ok(Hosted {
             session,
             engine: ENGINE,
             engine_console: ports.console,
+            engine_socket,
             qmp_port: 0,
+            qmp_socket: None,
             events_port: 0,
+            events_socket: None,
             name,
             engine_pid: 0,
             display_protocol,
@@ -103,7 +283,12 @@ pub fn serve(
             connect_console: true,
             keep: Box::new(lock),
         })
-    })
+    };
+    #[cfg(unix)]
+    if let Some(paths) = private {
+        return origami_host::host_private(dir, started_by, &paths.control, start);
+    }
+    origami_host::host(dir, started_by, foreground, start)
 }
 
 type Published = origami_display_producer::Producer;
@@ -148,21 +333,49 @@ fn install_panic_exit() {
     }));
 }
 
-/// Build the machine on a thread with the stack iris needs; a bad
-/// configuration panics inside iris, which becomes an error here.
-fn build(text: &str) -> Result<Box<dyn Workstation>> {
-    let text = text.to_owned();
+#[cfg(target_os = "android")]
+struct AndroidDns(origami_net::android_dns::DnsClient);
+
+#[cfg(target_os = "android")]
+impl AndroidDns {
+    fn open(root: &Path) -> Result<Self> {
+        use std::os::unix::fs::FileTypeExt;
+
+        let path = root.join("dns");
+        if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) {
+            return Err(format!("Android DNS service is unavailable at {}", path.display()).into());
+        }
+        let client = origami_net::android_dns::DnsClient::new(&path, Duration::from_secs(4))?;
+        client.check_ready().map_err(|error| {
+            format!(
+                "Android DNS service is unavailable at {}: {error}",
+                path.display()
+            )
+        })?;
+        Ok(Self(client))
+    }
+}
+
+#[cfg(target_os = "android")]
+impl std::fmt::Debug for AndroidDns {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AndroidDns")
+    }
+}
+
+#[cfg(target_os = "android")]
+impl iris::net::DnsResolver for AndroidDns {
+    fn query(&self, packet: &[u8]) -> std::io::Result<Vec<u8>> {
+        self.0.query(packet)
+    }
+}
+
+/// Build the machine on a thread with the stack iris needs.
+fn build(cfg: iris::config::MachineConfig) -> Result<Box<dyn Workstation>> {
     let built = std::thread::Builder::new()
         .name("iris-build".into())
         .stack_size(256 << 20)
-        .spawn(
-            move || -> std::result::Result<Box<dyn Workstation>, String> {
-                let mut cfg: iris::config::MachineConfig =
-                    toml::from_str(&text).map_err(|e| e.to_string())?;
-                cfg.settle_jitv2_threads();
-                iris::workstation::build(cfg)
-            },
-        )?
+        .spawn(move || iris::workstation::build(cfg))?
         .join()
         .map_err(|_| "iris panicked while building the machine")?;
     Ok(built?)
@@ -172,11 +385,50 @@ enum Phase {
     /// Built and not yet released.
     Prelaunch,
     Running,
-    Paused,
+    Paused {
+        problem: Option<RunProblem>,
+    },
     Exited {
         code: Option<i32>,
         last_error: Option<String>,
     },
+}
+
+#[cfg(any(target_os = "android", test))]
+#[derive(Debug, Default)]
+struct DiskWriteFault {
+    reported: AtomicU64,
+    acknowledged: AtomicU64,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl iris::block_node::DiskWriteObserver for DiskWriteFault {
+    fn write_failed(&self, error: &std::io::Error) {
+        if error.kind() == std::io::ErrorKind::StorageFull {
+            self.reported.fetch_add(1, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+impl DiskWriteFault {
+    fn pause_pending(&self, pause: impl FnOnce() -> bool) -> bool {
+        let reported = self.reported.load(Ordering::Acquire);
+        if reported == self.acknowledged.load(Ordering::Relaxed) || !pause() {
+            return false;
+        }
+        self.acknowledged.store(reported, Ordering::Relaxed);
+        true
+    }
+
+    fn resume_after_fault(&self, resume: impl FnOnce() -> bool) -> bool {
+        let reported = self.reported.load(Ordering::Acquire);
+        if !resume() {
+            return false;
+        }
+        self.acknowledged.store(reported, Ordering::Relaxed);
+        true
+    }
 }
 
 /// iris's machine as a session, inside the runner.
@@ -190,6 +442,8 @@ pub struct LocalSession {
     /// Held across a transition, so a status read never sees a reset or a
     /// resume half done as a guest power-off.
     phase: Mutex<Phase>,
+    #[cfg(target_os = "android")]
+    disk_write_fault: Arc<DiskWriteFault>,
     wake: Wake,
 }
 
@@ -200,6 +454,7 @@ impl LocalSession {
         hold: bool,
         wake: Wake,
         publish: Option<&Path>,
+        #[cfg(target_os = "android")] disk_write_fault: Arc<DiskWriteFault>,
     ) -> Result<Self> {
         machine.register_system_controller();
         let cpu = machine.get_cpu_debug();
@@ -229,6 +484,8 @@ impl LocalSession {
             } else {
                 Phase::Running
             }),
+            #[cfg(target_os = "android")]
+            disk_write_fault,
             wake,
         })
     }
@@ -265,6 +522,18 @@ impl Session for LocalSession {
         Err("the runner serves the console through its broker".into())
     }
 
+    #[cfg(target_os = "android")]
+    fn set_host_audio_muted(&self, muted: bool) -> Result<()> {
+        iris::host_audio::set_muted(muted);
+        if muted {
+            return Ok(());
+        }
+        if let Some(error) = iris::host_audio::output_error() {
+            return Err(format!("host audio output: {error}").into());
+        }
+        Ok(())
+    }
+
     fn control(&self, c: Control) -> Result<()> {
         let mut phase = self.phase.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(*phase, Phase::Exited { .. }) {
@@ -297,11 +566,22 @@ impl Session for LocalSession {
             Control::Pause => {
                 if matches!(*phase, Phase::Running) {
                     self.cpu.stop();
-                    *phase = Phase::Paused;
+                    *phase = Phase::Paused { problem: None };
                 }
             }
             Control::Resume => {
                 if !matches!(*phase, Phase::Running) {
+                    #[cfg(target_os = "android")]
+                    if matches!(*phase, Phase::Paused { problem: Some(_) }) {
+                        if !self.disk_write_fault.resume_after_fault(|| {
+                            self.cpu.start();
+                            self.cpu.is_running()
+                        }) {
+                            return Err("iris did not resume the guest".into());
+                        }
+                        *phase = Phase::Running;
+                        return Ok(());
+                    }
                     self.cpu.start();
                     *phase = Phase::Running;
                 }
@@ -412,10 +692,22 @@ impl Session for LocalSession {
                 self.end(&mut phase, Some(0), None);
             }
         }
+        #[cfg(target_os = "android")]
+        if matches!(*phase, Phase::Running | Phase::Paused { problem: None })
+            && self.disk_write_fault.pause_pending(|| {
+                self.cpu.stop();
+                !self.cpu.is_running()
+            })
+        {
+            *phase = Phase::Paused {
+                problem: Some(RunProblem::DiskWriteNoSpace),
+            };
+            (self.wake)(MachineId(0));
+        }
         let state = match &*phase {
             Phase::Prelaunch => RunState::Prelaunch,
             Phase::Running => RunState::Running,
-            Phase::Paused => RunState::Paused,
+            Phase::Paused { .. } => RunState::Paused,
             Phase::Exited { code, last_error } => RunState::Exited {
                 code: *code,
                 signal: None,
@@ -427,12 +719,55 @@ impl Session for LocalSession {
             pid: Some(std::process::id()),
         }
     }
+
+    fn run_problem(&self) -> Option<RunProblem> {
+        match &*self.phase.lock().unwrap_or_else(|e| e.into_inner()) {
+            Phase::Paused { problem } => *problem,
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use origami_machine::model::Machine;
+
+    #[test]
+    fn a_disk_write_problem_requires_a_confirmed_pause() {
+        use iris::block_node::DiskWriteObserver;
+        use std::io::{Error, ErrorKind};
+
+        let guest = DiskWriteFault::default();
+        let other = DiskWriteFault::default();
+        guest.write_failed(&Error::from(ErrorKind::PermissionDenied));
+        assert!(!guest.pause_pending(|| panic!("non-space failure paused the machine")));
+        guest.write_failed(&Error::from(ErrorKind::StorageFull));
+        assert!(!other.pause_pending(|| panic!("the wrong machine paused")));
+        assert!(!guest.pause_pending(|| false));
+        assert!(guest.pause_pending(|| true));
+        assert!(!guest.pause_pending(|| panic!("a handled write paused the machine twice")));
+    }
+
+    #[test]
+    fn resuming_does_not_acknowledge_a_concurrent_disk_write_failure() {
+        use iris::block_node::DiskWriteObserver;
+        use std::io::{Error, ErrorKind};
+
+        let disk = DiskWriteFault::default();
+        let full = Error::from(ErrorKind::StorageFull);
+        disk.write_failed(&full);
+        assert!(!disk.resume_after_fault(|| false));
+        assert!(disk.pause_pending(|| true));
+
+        disk.write_failed(&full);
+        assert!(disk.resume_after_fault(|| {
+            disk.write_failed(&full);
+            true
+        }));
+        assert!(disk.pause_pending(|| true));
+        assert!(!disk.pause_pending(|| panic!("the error was already handled")));
+    }
 
     #[test]
     fn the_generated_configuration_is_one_iris_accepts() {

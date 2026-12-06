@@ -4,12 +4,14 @@
 
 use crate::settings::Target;
 use crate::ENGINE;
+use origami_machine::supervisor::ManagedChild;
 use origami_machine::{Machines, Offering, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::io::BufReader;
+use std::collections::BTreeMap;
+use std::io::{BufReader, Read};
 use std::path::Path;
-use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Stdio};
 use std::time::Duration;
 
 /// The machine list version this Origami reads. Version 3 names every
@@ -89,7 +91,12 @@ type Qmp = qapi::Qmp<qapi::Stream<BufReader<ChildStdout>, ChildStdin>>;
 
 /// Ask a short-lived QEMU with no machine for the machine list compiled into it.
 pub fn load(qemu: &Path) -> Result<Machines> {
-    let machines = ask_machineless(qemu, None, |qmp| {
+    let limit = cfg!(target_os = "android").then_some(crate::runtime::PROBE_TIMEOUT);
+    load_with_limit(qemu, limit)
+}
+
+fn load_with_limit(qemu: &Path, limit: Option<Duration>) -> Result<Machines> {
+    let machines = ask_machineless(qemu, limit, |qmp| {
         let wire = qmp
             .execute(&QuerySgiMachines {})
             .map_err(|e| e.to_string())?;
@@ -104,6 +111,236 @@ pub fn load(qemu: &Path) -> Result<Machines> {
     check_version(machines, qemu)
 }
 
+pub(crate) fn android_qemu_digest(field: &str) -> Option<String> {
+    let lock: toml::Table = include_str!("../../../runtime.lock").parse().ok()?;
+    Some(
+        lock.get("qemu")?
+            .get("android")?
+            .get(field)?
+            .as_str()?
+            .to_owned(),
+    )
+}
+
+const ANDROID_QEMU_PROGRAM: &str = "lib/arm64-v8a/libqemu-system-mips64.so";
+const ANDROID_QEMU_IMG: &str = "lib/arm64-v8a/libqemu-img.so";
+const ANDROID_QEMU_INIT: &str = "lib/arm64-v8a/libqemu-sgi-machine-init.so";
+const ANDROID_QEMU_RECEIPT: &str = "assets/qemu/android-build-receipt.json";
+
+#[derive(Deserialize)]
+pub(crate) struct AndroidQemuArchive {
+    archive_sha256: String,
+    files: BTreeMap<String, String>,
+    capabilities: Option<AndroidQemuCapabilities>,
+}
+
+#[derive(Deserialize)]
+struct AndroidQemuCapabilities {
+    direct_chd: bool,
+    display_protocol: u8,
+    android_ahb: bool,
+}
+
+impl AndroidQemuArchive {
+    fn digest(&self, member: &str) -> Result<&str> {
+        self.files
+            .get(member)
+            .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(String::as_str)
+            .ok_or_else(|| {
+                format!("The packaged QEMU release manifest has no checksum for {member}.").into()
+            })
+    }
+
+    pub(crate) fn qualified(&self) -> bool {
+        self.capabilities.is_some()
+    }
+
+    pub(crate) fn check_executable(&self, path: &Path) -> Result<()> {
+        self.check_file(ANDROID_QEMU_PROGRAM, path)
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn check_helpers(&self, runtime: &crate::Runtime) -> Result<()> {
+        self.check_file(ANDROID_QEMU_IMG, &runtime.qemu_img())?;
+        self.check_file(ANDROID_QEMU_INIT, &runtime.machine_init())
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn check_chd(&self, qemu: &Path, qemu_img: &Path) -> Result<()> {
+        if !self.qualified() {
+            probe_chd_format(qemu_img)?;
+            let supported = ask_machineless(qemu, Some(crate::runtime::PROBE_TIMEOUT), |qmp| {
+                qmp.execute(&QueryQmpSchema {})
+                    .map(|schema| qmp_has_chd(&schema))
+                    .map_err(|error| error.to_string())
+            })?;
+            if !supported {
+                return Err(
+                    "The packaged QEMU system emulator did not advertise the CHD driver.".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn check_file(&self, member: &str, path: &Path) -> Result<()> {
+        if origami_machine::sha256_file(path)? != self.digest(member)? {
+            return Err(
+                format!("The packaged QEMU file {member} failed its release checksum.").into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn load_android_archive(data: &Path) -> Result<Option<AndroidQemuArchive>> {
+    let signed_digest = std::env::var("ORIGAMI_ANDROID_QEMU_PROVENANCE_SHA256").ok();
+    read_android_archive(
+        include_str!("../../../runtime.lock"),
+        data,
+        signed_digest.as_deref(),
+    )
+}
+
+fn read_android_archive(
+    lock: &str,
+    data: &Path,
+    signed_digest: Option<&str>,
+) -> Result<Option<AndroidQemuArchive>> {
+    let lock: toml::Table = lock.parse()?;
+    let Some(platform) = lock
+        .get("qemu")
+        .and_then(|qemu| qemu.get("platforms"))
+        .and_then(|platforms| platforms.get("android-arm64"))
+    else {
+        return Ok(None);
+    };
+    let expected = platform
+        .get("sha256")
+        .and_then(toml::Value::as_str)
+        .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("The Android QEMU release pin needs an archive SHA-256.")?;
+    let manifest = std::fs::read(data.join("release.json"))
+        .map_err(|error| format!("Could not read the packaged QEMU release manifest: {error}"))?;
+    if signed_digest != Some(origami_machine::sha256_hex(&manifest).as_str()) {
+        return Err("The packaged QEMU release manifest differs from the signed APK.".into());
+    }
+    let manifest: AndroidQemuArchive = serde_json::from_slice(&manifest)?;
+    if manifest.archive_sha256 != expected {
+        return Err("The packaged QEMU release manifest differs from runtime.lock.".into());
+    }
+    if manifest.capabilities.as_ref().is_some_and(|verified| {
+        !verified.direct_chd || verified.display_protocol != 4 || !verified.android_ahb
+    }) {
+        return Err("The packaged QEMU release has invalid capability evidence.".into());
+    }
+    for member in [
+        ANDROID_QEMU_PROGRAM,
+        ANDROID_QEMU_IMG,
+        ANDROID_QEMU_INIT,
+        ANDROID_QEMU_RECEIPT,
+    ] {
+        manifest.digest(member)?;
+    }
+    Ok(Some(manifest))
+}
+
+#[cfg(target_os = "android")]
+#[derive(Serialize)]
+struct QueryQmpSchema {}
+
+#[cfg(target_os = "android")]
+impl qapi::Command for QueryQmpSchema {
+    type Ok = Value;
+    const NAME: &'static str = "query-qmp-schema";
+    const ALLOW_OOB: bool = false;
+}
+
+#[cfg(any(target_os = "android", test))]
+fn qmp_has_chd(schema: &Value) -> bool {
+    let Some(entries) = schema.as_array() else {
+        return false;
+    };
+    let Some(arguments) = entries
+        .iter()
+        .find(|entry| entry["name"] == "blockdev-add" && entry["meta-type"] == "command")
+        .and_then(|entry| entry["arg-type"].as_str())
+    else {
+        return false;
+    };
+    entries
+        .iter()
+        .find(|entry| entry["name"] == arguments && entry["tag"] == "driver")
+        .and_then(|entry| entry["variants"].as_array())
+        .is_some_and(|variants| variants.iter().any(|variant| variant["case"] == "chd"))
+}
+
+#[cfg(target_os = "android")]
+fn probe_chd_format(qemu_img: &Path) -> Result<()> {
+    let limit = crate::runtime::PROBE_TIMEOUT;
+    let deadline = std::time::Instant::now() + limit;
+    let mut command = crate::runtime::packaged_command(qemu_img);
+    command
+        .arg("--help")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = ManagedChild::spawn(command, true)?;
+    let Some(stdout) = child.take_pipes().1 else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Could not capture the packaged qemu-img formats.".into());
+    };
+    let mut output = Vec::new();
+    let (read, timed_out) = with_probe_deadline(&mut child, Some(limit), || {
+        stdout.take(64 * 1024).read_to_end(&mut output)
+    });
+    if !timed_out && read.is_ok() {
+        while std::time::Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() && qemu_img_lists_chd(&output) => {
+                    return Ok(())
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                _ => break,
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Err("Could not verify CHD support in the packaged qemu-img.".into())
+}
+
+#[cfg(any(target_os = "android", test))]
+fn qemu_img_lists_chd(output: &[u8]) -> bool {
+    String::from_utf8_lossy(output)
+        .split_once("Supported image formats:\n")
+        .is_some_and(|(_, formats)| formats.split_whitespace().any(|name| name == "chd"))
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn load_android_catalogue(data: &Path) -> Result<Option<Machines>> {
+    let expected = android_qemu_digest("catalogue_sha256")
+        .ok_or("runtime.lock has no Android QEMU catalogue digest")?;
+    load_packaged(data, &expected)
+}
+
+#[cfg(any(target_os = "android", test))]
+fn load_packaged(data: &Path, expected_sha256: &str) -> Result<Option<Machines>> {
+    let path = data.join("sgi-machines.json");
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if origami_machine::sha256_hex(&bytes) != expected_sha256 {
+        return Err("The packaged QEMU catalogue failed its checksum.".into());
+    }
+    let machines = translate(serde_json::from_slice(&bytes)?)?;
+    Ok(Some(check_version(machines, &path)?))
+}
+
 /// Run `ask` against a short-lived QEMU with no machine, then stop it. A QEMU
 /// still silent after `limit` is killed, so `ask` fails instead of hanging.
 pub(crate) fn ask_machineless<T>(
@@ -111,7 +348,8 @@ pub(crate) fn ask_machineless<T>(
     limit: Option<Duration>,
     ask: impl FnOnce(&mut Qmp) -> std::result::Result<T, String>,
 ) -> std::result::Result<T, String> {
-    let mut child = Command::new(qemu)
+    let mut command = crate::runtime::packaged_command(qemu);
+    command
         .args([
             "-M",
             "none",
@@ -123,48 +361,59 @@ pub(crate) fn ask_machineless<T>(
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped());
+    let mut child = ManagedChild::spawn(command, cfg!(target_os = "android"))
         .map_err(|error| format!("cannot start {}: {error}", qemu.display()))?;
-    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+    let (Some(stdin), Some(stdout)) = child.take_pipes() else {
         return Err("QEMU's standard streams are not piped".into());
     };
-    let watchdog = limit.map(|limit| kill_after(child.id(), limit));
-    let reply = without_sigpipe(|| {
-        let mut qmp = qapi::Qmp::new(qapi::Stream::new(BufReader::new(stdout), stdin));
-        let reply = qmp
-            .handshake()
-            .map_err(|e| e.to_string())
-            .and_then(|_| ask(&mut qmp));
-        // Stop QEMU only after the reply is read: it can exit with the end of
-        // a long reply still unwritten, so it is killed rather than told to quit.
-        drop(qmp);
-        reply
+    let (reply, timed_out) = with_probe_deadline(&mut child, limit, || {
+        without_sigpipe(|| {
+            let mut qmp = qapi::Qmp::new(qapi::Stream::new(BufReader::new(stdout), stdin));
+            qmp.handshake()
+                .map_err(|e| e.to_string())
+                .and_then(|_| ask(&mut qmp))
+        })
     });
-    drop(watchdog);
     let _ = child.kill();
-    let stderr = child
-        .wait_with_output()
-        .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
-        .unwrap_or_default();
-    reply.map_err(|error| format!("{error} {stderr}"))
+    let _ = child.wait();
+    let reply = match limit.filter(|_| timed_out) {
+        Some(limit) => Err(format!("QEMU's QMP probe timed out after {limit:?}")),
+        None => reply,
+    };
+    reply.map_err(|error| {
+        let mut stderr = Vec::new();
+        if let Some(pipe) = child.take_stderr() {
+            let _ = pipe.take(64 * 1024).read_to_end(&mut stderr);
+        }
+        format!("{error} {}", String::from_utf8_lossy(&stderr).trim())
+    })
 }
 
-/// Kills process `pid` after `limit` unless the returned sender is dropped first.
-fn kill_after(pid: u32, limit: Duration) -> std::sync::mpsc::Sender<()> {
-    let (tx, rx) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || {
-        if rx.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-            #[cfg(unix)]
-            // SAFETY: SIGKILL to a child this process has not yet reaped.
-            unsafe {
-                libc::kill(pid as libc::pid_t, libc::SIGKILL);
-            }
-            #[cfg(not(unix))]
-            let _ = pid;
-        }
-    });
-    tx
+fn with_probe_deadline<T>(
+    child: &mut ManagedChild,
+    limit: Option<Duration>,
+    ask: impl FnOnce() -> T,
+) -> (T, bool) {
+    #[cfg(unix)]
+    if let Some(limit) = limit {
+        return std::thread::scope(|scope| {
+            let (done, stop) = std::sync::mpsc::channel::<()>();
+            let worker = scope.spawn(move || {
+                if stop.recv_timeout(limit) != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    return false;
+                }
+                let _ = child.kill();
+                true
+            });
+            let reply = ask();
+            drop(done);
+            (reply, worker.join().unwrap_or(false))
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = (child, limit);
+    (ask(), false)
 }
 
 /// Run `f` with `SIGPIPE` blocked on this thread. A write to a QEMU that has
@@ -291,6 +540,129 @@ mod tests {
     use origami_machine::preset;
 
     #[test]
+    fn the_system_emulator_must_advertise_chd_as_a_blockdev_driver() {
+        let mut schema = serde_json::json!([
+            { "name": "blockdev-add", "meta-type": "command", "arg-type": "33" },
+            { "name": "33", "tag": "driver", "variants": [{"case": "qcow2"}, {"case": "chd"}] },
+        ]);
+        assert!(qmp_has_chd(&schema));
+        schema[1]["variants"][1]["case"] = "chd-test".into();
+        assert!(!qmp_has_chd(&schema));
+        schema[1]["variants"][1]["case"] = "chd".into();
+        schema[0]["arg-type"] = "missing".into();
+        assert!(!qmp_has_chd(&schema));
+    }
+
+    #[test]
+    fn qemu_img_probe_requires_chd_in_the_supported_formats() {
+        assert!(qemu_img_lists_chd(
+            b"qemu-img --help\nSupported image formats:\nqcow2 chd raw\n"
+        ));
+        assert!(!qemu_img_lists_chd(
+            b"Use chd\nSupported image formats:\nqcow2 raw\n"
+        ));
+        assert!(!qemu_img_lists_chd(
+            b"Supported image formats:\nqcow2 chd-test raw\n"
+        ));
+    }
+
+    #[test]
+    fn android_archive_checks_the_pin_and_packaged_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let pin = "a".repeat(64);
+        let lock = format!("[qemu.platforms.android-arm64]\nsha256 = '{pin}'\n");
+        assert!(read_android_archive("[qemu.android]", data, None)
+            .unwrap()
+            .is_none());
+        assert!(read_android_archive(&lock, data, None).is_err());
+
+        let executable = data.join("qemu");
+        std::fs::write(&executable, b"qemu").unwrap();
+        let mut manifest = serde_json::json!({
+            "archive_sha256": "b".repeat(64),
+            "capabilities": { "direct_chd": true, "display_protocol": 4, "android_ahb": true },
+            "files": {
+                ANDROID_QEMU_PROGRAM: origami_machine::sha256_hex(b"qemu"),
+                ANDROID_QEMU_IMG: origami_machine::sha256_hex(b"image tool"),
+                ANDROID_QEMU_INIT: origami_machine::sha256_hex(b"machine init"),
+                ANDROID_QEMU_RECEIPT: origami_machine::sha256_hex(b"build receipt"),
+            },
+        });
+        let record = data.join("release.json");
+        let write_record = |manifest: &Value| {
+            let bytes = manifest.to_string();
+            std::fs::write(&record, &bytes).unwrap();
+            origami_machine::sha256_hex(bytes.as_bytes())
+        };
+        let signed_digest = write_record(&manifest);
+        assert!(read_android_archive(&lock, data, Some(&signed_digest)).is_err());
+
+        manifest["archive_sha256"] = pin.into();
+        let signed_digest = write_record(&manifest);
+        assert!(read_android_archive(&lock, data, None).is_err());
+        manifest["capabilities"]["android_ahb"] = false.into();
+        let incomplete_digest = write_record(&manifest);
+        assert!(read_android_archive(&lock, data, Some(&incomplete_digest)).is_err());
+        manifest["capabilities"]["android_ahb"] = true.into();
+        assert_eq!(write_record(&manifest), signed_digest);
+        let archive = read_android_archive(&lock, data, Some(&signed_digest))
+            .unwrap()
+            .unwrap();
+        assert!(archive.qualified());
+        archive.check_executable(&executable).unwrap();
+
+        manifest["capabilities"] = Value::Null;
+        let diagnostic_digest = write_record(&manifest);
+        assert!(!read_android_archive(&lock, data, Some(&diagnostic_digest))
+            .unwrap()
+            .unwrap()
+            .qualified());
+
+        std::fs::write(&executable, b"different qemu").unwrap();
+        assert!(archive.check_executable(&executable).is_err());
+
+        manifest["files"][ANDROID_QEMU_IMG] =
+            origami_machine::sha256_hex(b"different image tool").into();
+        write_record(&manifest);
+        assert!(read_android_archive(&lock, data, Some(&signed_digest)).is_err());
+    }
+
+    #[test]
+    fn packaged_catalogue_reads_the_machine_data_without_a_qemu_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = include_bytes!("../../../tests/fixtures/sgi-machines.json");
+        std::fs::write(dir.path().join("sgi-machines.json"), bytes).unwrap();
+        let digest = origami_machine::sha256_hex(bytes);
+        let machines = load_packaged(dir.path(), &digest).unwrap().unwrap();
+        assert_eq!(machines.version, MACHINES_VERSION);
+        assert_eq!(machines.offerings.len(), test_machines().offerings.len());
+        let fuel = preset(&machines, "fuel-1").unwrap();
+        assert_eq!(
+            offering_data(fuel).unwrap().machine_options,
+            "fuel,topology=fuel,nodes=1"
+        );
+    }
+
+    #[test]
+    fn packaged_catalogue_distinguishes_missing_from_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = br#"{"version":999,"offerings":[]}"#;
+        let digest = origami_machine::sha256_hex(bytes);
+        assert!(load_packaged(dir.path(), &digest).unwrap().is_none());
+        std::fs::write(dir.path().join("sgi-machines.json"), b"invalid catalogue").unwrap();
+        assert!(load_packaged(dir.path(), &digest)
+            .unwrap_err()
+            .to_string()
+            .contains("checksum"));
+        std::fs::write(dir.path().join("sgi-machines.json"), bytes).unwrap();
+        assert!(load_packaged(dir.path(), &digest)
+            .unwrap_err()
+            .to_string()
+            .contains("version 999"));
+    }
+
+    #[test]
     fn the_machine_list_gives_the_mac_property() {
         let machines = test_machines();
         let offer = preset(&machines, "onyx350").unwrap();
@@ -345,6 +717,23 @@ mod tests {
         let machines = translate(wire).unwrap();
         let refused = machines.setting_definitions[0].refused.as_deref().unwrap();
         assert!(refused.contains("gpu"), "{refused}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn catalogue_probe_reports_a_qmp_timeout() {
+        let root = tempfile::tempdir().unwrap();
+        let qemu = root.path().join("qemu");
+        crate::test_support::script(&qemu, "exec sleep 10");
+        let started = std::time::Instant::now();
+        let error = load_with_limit(&qemu, Some(Duration::from_millis(100)))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("QMP probe timed out"), "{error}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "probe ran until it exited naturally"
+        );
     }
 
     #[cfg(unix)]

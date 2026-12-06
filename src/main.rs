@@ -5,9 +5,9 @@ use cli::{Action, NvramAction};
 use origami_core::facade::{connect_install_console, InstallStart};
 use origami_core::{Change, DriveRequest, InstallAddon, InstallInit, Report, Status, Stream};
 use origami_engine::Engine;
-use origami_iris::IrisEngine;
+use origami_iris::{IrisEngine, ServeOptions};
 use origami_machine::{control, graphics, install, shares, Result};
-use origami_qemu::{runtime, QemuEngine};
+use origami_qemu::{runtime, verify_android_launch_contract, AndroidLaunchContract, QemuEngine};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
@@ -120,25 +120,50 @@ fn serve_iris(
     dir: &Path,
     machine_file: Option<&Path>,
     started_by: &str,
-    foreground: bool,
-    hold: bool,
-    display: bool,
+    options: ServeOptions<'_>,
 ) -> Result<()> {
     use std::io::Write;
-    let exit =
-        origami_iris::runner::serve(dir, machine_file, started_by, foreground, hold, display)?;
+    let exit = origami_iris::runner::serve_with_options(dir, machine_file, started_by, options)?;
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
     origami_iris::runner::exit_now(if exit.success() { 0 } else { 1 })
 }
 
 #[cfg(not(feature = "iris"))]
-fn serve_iris(_: &Path, _: Option<&Path>, _: &str, _: bool, _: bool, _: bool) -> Result<()> {
+fn serve_iris(_: &Path, _: Option<&Path>, _: &str, _: ServeOptions<'_>) -> Result<()> {
     Err("this origami was built without iris; rebuild it with --features iris".into())
 }
 
 fn command(action: Action) -> Result<()> {
-    let rt = runtime::Runtime::locate()?;
+    let rt = match &action {
+        Action::Serve(args) => match (
+            &args.qemu_executable,
+            &args.qemu_img_executable,
+            &args.machine_init_executable,
+            &args.qemu_data,
+        ) {
+            (Some(qemu), Some(img), Some(init), Some(data)) => {
+                let runtime = runtime::Runtime::with_executables(
+                    qemu.clone(),
+                    img.clone(),
+                    init.clone(),
+                    data.clone(),
+                    args.instigator_executable.clone(),
+                );
+                match &args.cache_dir {
+                    Some(cache) => runtime.with_cache_dir(cache),
+                    None => runtime,
+                }
+            }
+            (None, None, None, None)
+                if args.instigator_executable.is_none() && args.cache_dir.is_none() =>
+            {
+                runtime::Runtime::locate()?
+            }
+            _ => return Err("all QEMU executable and data paths are required together".into()),
+        },
+        _ => runtime::Runtime::locate()?,
+    };
     if matches!(action, Action::Version) {
         version_report(&rt);
         return Ok(());
@@ -254,6 +279,9 @@ fn command(action: Action) -> Result<()> {
                     hold: args.hold,
                     no_audio: args.no_audio,
                     started_by: "cli",
+                    runtime: None,
+                    socket_root: None,
+                    android_admission: None,
                 };
                 let pid = runtime::start_background_with(
                     &std::env::current_exe()?,
@@ -265,7 +293,18 @@ fn command(action: Action) -> Result<()> {
                 println!("running: pid {pid}");
             } else if iris {
                 let shared = matches!(display, runtime::Display::Shm { .. });
-                serve_iris(&dir, None, "cli", true, args.hold, shared)?;
+                serve_iris(
+                    &dir,
+                    None,
+                    "cli",
+                    ServeOptions {
+                        foreground: true,
+                        hold: args.hold,
+                        display: shared,
+                        no_audio: args.no_audio,
+                        socket_root: None,
+                    },
+                )?;
             } else {
                 let exit = origami_host::serve(origami_host::ServeArgs {
                     rt: &rt,
@@ -280,6 +319,7 @@ fn command(action: Action) -> Result<()> {
                     options: runtime::LaunchOptions {
                         hold: args.hold,
                         no_audio: args.no_audio,
+                        socket_root: None,
                     },
                 })?;
                 if !exit.success() {
@@ -299,9 +339,13 @@ fn command(action: Action) -> Result<()> {
                     &dir,
                     args.machine_file.as_deref(),
                     &args.started_by,
-                    false,
-                    args.hold,
-                    shared,
+                    ServeOptions {
+                        foreground: false,
+                        hold: args.hold,
+                        display: shared,
+                        no_audio: args.no_audio,
+                        socket_root: args.socket_root.as_deref(),
+                    },
                 );
             }
             match origami_core::apply_first_boot(engines.of(&dir), &dir) {
@@ -313,9 +357,33 @@ fn command(action: Action) -> Result<()> {
             let loaded = origami_core::open(engines.of(&dir), &dir)?;
             let (machines, file) = (&loaded.catalogue, &loaded.file);
             let offer = loaded.offering()?;
+            #[cfg(target_os = "android")]
+            if file.engine.id == origami_qemu::ENGINE && args.android_admission.is_none() {
+                return Err(origami_core::facade::android_text("machine.memory.check_unavailable")
+                    .unwrap_or("Origami couldn't check the memory available on this device. Try again.")
+                    .into());
+            }
+            if let Some(encoded) = args.android_admission.as_deref() {
+                let expected: AndroidLaunchContract = serde_json::from_str(encoded)?;
+                verify_android_launch_contract(&expected, machines, file).map_err(|_| {
+                    origami_core::facade::android_text("machine.android.start_changed")
+                        .unwrap_or("The machine's settings changed while Origami was preparing to start it. Try Start again.")
+                })?;
+            }
             if file.engine.id == origami_iris::ENGINE {
                 let shared = matches!(launch.display.resolve(false)?, runtime::Display::Shm { .. });
-                return serve_iris(&dir, None, &args.started_by, false, args.hold, shared);
+                return serve_iris(
+                    &dir,
+                    None,
+                    &args.started_by,
+                    ServeOptions {
+                        foreground: false,
+                        hold: args.hold,
+                        display: shared,
+                        no_audio: args.no_audio,
+                        socket_root: args.socket_root.as_deref(),
+                    },
+                );
             }
             let display = launch.display.resolve(!file.pipe.is_empty())?;
             let exit = origami_host::serve(origami_host::ServeArgs {
@@ -331,6 +399,7 @@ fn command(action: Action) -> Result<()> {
                 options: runtime::LaunchOptions {
                     hold: args.hold,
                     no_audio: args.no_audio,
+                    socket_root: args.socket_root.clone(),
                 },
             })?;
             if !exit.success() {

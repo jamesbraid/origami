@@ -15,17 +15,20 @@ use origami_machine::Offering;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub struct IrisEngine {
     /// The `origami` executable that hosts the machine: it is run as
     /// `_serve DIR`, and has iris linked in.
     runner: PathBuf,
+    socket_root: Option<PathBuf>,
+    allow_copy: AtomicBool,
     catalogue: OnceLock<Arc<Catalogue>>,
     next_id: AtomicU32,
     /// Holds the stand-in for the PROM image a create is handed: iris runs
     /// its own. Made when a create asks.
+    #[cfg(not(target_os = "android"))]
     embedded: Mutex<Option<tempfile::TempDir>>,
     /// Whether this process draws the display itself, and with what GPU
     /// import; otherwise the session hands out the runner's socket.
@@ -36,11 +39,27 @@ impl IrisEngine {
     pub fn new(runner: impl Into<PathBuf>) -> Self {
         Self {
             runner: runner.into(),
+            socket_root: None,
+            allow_copy: AtomicBool::new(false),
             catalogue: OnceLock::new(),
             next_id: AtomicU32::new(1),
+            #[cfg(not(target_os = "android"))]
             embedded: Mutex::new(None),
             attach: Mutex::new(None),
         }
+    }
+
+    /// Select an app-owned root for private runner sockets.
+    pub fn with_socket_root(runner: impl Into<PathBuf>, root: impl Into<PathBuf>) -> Self {
+        let mut engine = Self::new(runner);
+        engine.socket_root = Some(root.into());
+        engine
+    }
+
+    /// Permit Android's copy renderer for sessions started after this call.
+    #[cfg(target_os = "android")]
+    pub fn allow_android_copy(&self, allow: bool) {
+        self.allow_copy.store(allow, Ordering::Release);
     }
 
     /// Draw machines' displays in this process: sessions started after this
@@ -54,6 +73,8 @@ impl IrisEngine {
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct IrisPlan {
     pub runner: PathBuf,
+    #[serde(default)]
+    pub socket_root: Option<PathBuf>,
     /// The machine as planned, in machine file form: the runner reads it,
     /// so a launch does not depend on what `machine.toml` says.
     pub machine: String,
@@ -112,22 +133,35 @@ impl Engine for IrisEngine {
         boot_prom: Option<&Path>,
         io_prom: Option<&Path>,
     ) -> Result<FirmwareSet> {
-        if boot_prom.is_some() || io_prom.is_some() {
-            return Err(
-                "iris machines run iris's built-in PROM; a PROM file is not supported".into(),
-            );
+        #[cfg(target_os = "android")]
+        {
+            if io_prom.is_some() {
+                return Err("iris does not take an I/O PROM".into());
+            }
+            Ok(FirmwareSet {
+                boot_prom: boot_prom.ok_or("iris needs a PROM file on Android")?.into(),
+                io_prom: None,
+            })
         }
-        let mut held = self.embedded.lock().unwrap();
-        let dir = match &*held {
-            Some(dir) => dir.path().to_path_buf(),
-            None => held.insert(tempfile::tempdir()?).path().to_path_buf(),
-        };
-        let marker = dir.join("embedded-prom");
-        fs::write(&marker, b"")?;
-        Ok(FirmwareSet {
-            boot_prom: marker,
-            io_prom: None,
-        })
+        #[cfg(not(target_os = "android"))]
+        {
+            if boot_prom.is_some() || io_prom.is_some() {
+                return Err(
+                    "iris machines run iris's built-in PROM; a PROM file is not supported".into(),
+                );
+            }
+            let mut held = self.embedded.lock().unwrap();
+            let dir = match &*held {
+                Some(dir) => dir.path().to_path_buf(),
+                None => held.insert(tempfile::tempdir()?).path().to_path_buf(),
+            };
+            let marker = dir.join("embedded-prom");
+            fs::write(&marker, b"")?;
+            Ok(FirmwareSet {
+                boot_prom: marker,
+                io_prom: None,
+            })
+        }
     }
 
     fn validate(&self, m: &Machine, dir: &MachineDir) -> Report {
@@ -141,7 +175,11 @@ impl Engine for IrisEngine {
         let file = m.to_file();
         let checked =
             origami_machine::validate(&catalogue, dir.path(), &file).and_then(|offering| {
-                crate::config::check(&file)?;
+                if self.socket_root.is_some() {
+                    crate::config::check_private(&file)?;
+                } else {
+                    crate::config::check(&file)?;
+                }
                 let data = catalogue::data(offering)?;
                 let mib = m.memory.per_node_mib;
                 catalogue::banks_for(mib, &data.bank_sizes, data.banks)
@@ -161,14 +199,22 @@ impl Engine for IrisEngine {
             }
         }
         fs::create_dir(state)?;
-        let result = o.storage.iter().try_for_each(|item| -> Result<()> {
-            let bytes = match (item.initial.as_str(), crate::nvram::Kind::of(&item.initial)) {
-                ("zero", _) => vec![0u8; item.size as usize],
-                (_, Some(kind)) => kind.blank(),
-                (other, None) => return Err(format!("iris cannot create a {other} store").into()),
-            };
-            fs::write(state.join(format!("{}.raw", item.name)), bytes)?;
-            Ok(())
+        #[cfg(target_os = "android")]
+        let prom_copy = fs::copy(&proms.boot_prom, state.join("iris-prom.bin")).map(|_| ());
+        #[cfg(not(target_os = "android"))]
+        let prom_copy: std::io::Result<()> = Ok(());
+        let result = prom_copy.map_err(Into::into).and_then(|()| {
+            o.storage.iter().try_for_each(|item| -> Result<()> {
+                let bytes = match (item.initial.as_str(), crate::nvram::Kind::of(&item.initial)) {
+                    ("zero", _) => vec![0u8; item.size as usize],
+                    (_, Some(kind)) => kind.blank(),
+                    (other, None) => {
+                        return Err(format!("iris cannot create a {other} store").into())
+                    }
+                };
+                fs::write(state.join(format!("{}.raw", item.name)), bytes)?;
+                Ok(())
+            })
         });
         if let Err(error) = result {
             let _ = fs::remove_dir_all(state);
@@ -202,6 +248,7 @@ impl Engine for IrisEngine {
         }
         let plan = IrisPlan {
             runner: self.runner.clone(),
+            socket_root: self.socket_root.clone(),
             machine: toml::to_string_pretty(&file)?,
             name: w.name.clone(),
             hold: w.paused,
@@ -227,7 +274,14 @@ impl Engine for IrisEngine {
         let spec: IrisPlan = serde_json::from_value(plan.payload().clone())?;
         let id = MachineId(self.next_id.fetch_add(1, Ordering::Relaxed));
         let attach = self.attach.lock().unwrap().clone();
-        let session: Arc<IrisSession> = session::launch(id, plan.dir(), &spec, wake, attach)?;
+        let session: Arc<IrisSession> = session::launch(
+            id,
+            plan.dir(),
+            &spec,
+            wake,
+            attach,
+            self.allow_copy.load(Ordering::Acquire),
+        )?;
         Ok(session)
     }
 }
@@ -244,5 +298,34 @@ mod tests {
         let info = IrisEngine::new("origami").info();
         assert_eq!(info.version.as_deref(), Some(&commit[..7]));
         assert_eq!(info.source, Some(commit));
+    }
+
+    #[test]
+    fn a_store_write_failure_removes_the_partial_state() {
+        let root = tempfile::tempdir().unwrap();
+        let boot_prom = root.path().join("prom");
+        fs::write(&boot_prom, [0u8]).unwrap();
+        let proms = FirmwareSet {
+            boot_prom,
+            io_prom: None,
+        };
+        let mut offering = catalogue()
+            .offerings
+            .into_iter()
+            .find(|offering| offering.id == "indy.1")
+            .unwrap();
+        let mut broken = offering.storage[0].clone();
+        broken.name = "missing/store".into();
+        offering.storage.push(broken);
+        let state = root.path().join("state");
+
+        let error = IrisEngine::new("unused")
+            .prepare_stores(&offering, &proms, &state)
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert!(!state.exists());
     }
 }

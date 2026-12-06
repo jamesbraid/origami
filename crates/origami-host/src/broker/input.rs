@@ -44,6 +44,13 @@ impl InputSink for TcpStream {
     }
 }
 
+impl InputSink for origami_protocol::Stream {
+    fn write_input(&mut self, data: &[u8], timeout: Duration) -> io::Result<()> {
+        self.set_write_timeout(Some(timeout))?;
+        self.write_all(data).and_then(|()| self.flush())
+    }
+}
+
 #[derive(Debug)]
 pub enum InputError {
     /// The write, or the wait for another sender's write, ran out of time.

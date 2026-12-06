@@ -4,15 +4,16 @@
 use crate::engine::IrisPlan;
 use origami_engine::{
     ConsoleInfo, ConsoleIo, Control, CpuReading, DisplayEndpoint, Facts, MachineId, Polled, Result,
-    RunState, Session, Stop, Wake,
+    RunProblem, RunState, Session, Stop, Wake,
 };
 use origami_machine::control::{read, Record};
+use origami_machine::supervisor::ManagedChild;
 use origami_protocol::{Client, Request};
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -31,7 +32,7 @@ struct Exit {
 }
 
 struct Inner {
-    child: Mutex<Child>,
+    child: Mutex<ManagedChild>,
     exit: Mutex<Option<Exit>>,
     exited: Condvar,
 }
@@ -49,7 +50,7 @@ pub struct IrisSession {
     client: Mutex<Option<Client>>,
     /// The runner's run state, kept by [`poll_state`] so `status` never waits
     /// on the runner, which a UI thread calls.
-    polled: Arc<Polled>,
+    polled: Arc<Polled<(RunState, Option<RunProblem>)>>,
     /// The display drawn in this process, when the engine was asked to.
     attached: Option<Arc<origami_display::v4::attach::Attached>>,
 }
@@ -64,6 +65,7 @@ pub(crate) fn launch(
     plan: &IrisPlan,
     wake: Wake,
     attach: Attach,
+    allow_copy: bool,
 ) -> Result<Arc<IrisSession>> {
     if !plan.runner.is_file() {
         return Err(format!("the runner is missing: {}", plan.runner.display()).into());
@@ -77,7 +79,7 @@ pub(crate) fn launch(
         .append(true)
         .open(&log_path)?;
     let log_start = log.metadata()?.len();
-    let mut command = Command::new(&plan.runner);
+    let mut command = origami_qemu::runtime::packaged_command(&plan.runner);
     command
         .arg("_serve")
         .arg(dir)
@@ -87,11 +89,21 @@ pub(crate) fn launch(
     if plan.hold {
         command.arg("--hold");
     }
-    let child = command
+    if let Some(root) = &plan.socket_root {
+        command.arg("--socket-root").arg(root);
+    }
+    #[cfg(unix)]
+    let display_path = match &plan.socket_root {
+        Some(root) => origami_machine::control::PrivatePaths::new(root, dir)?.display,
+        None => crate::display_socket(dir),
+    };
+    #[cfg(not(unix))]
+    let display_path = crate::display_socket(dir);
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::from(log.try_clone()?))
-        .stderr(Stdio::from(log))
-        .spawn()?;
+        .stderr(Stdio::from(log));
+    let child = ManagedChild::spawn(command, plan.socket_root.is_some())?;
     let pid = child.id();
     let inner = Arc::new(Inner {
         child: Mutex::new(child),
@@ -105,8 +117,12 @@ pub(crate) fn launch(
     let deadline = Instant::now() + READY;
     let (record, client) = loop {
         if let Ok(record) = read(dir) {
-            if record.pid == pid && record.control_port != 0 {
-                if let Ok(mut client) = Client::connect(record.control_port, CONNECT) {
+            if record.pid == pid && (record.control_port != 0 || record.control_socket.is_some()) {
+                if let Ok(mut client) = Client::connect_endpoint(
+                    record.control_port,
+                    record.control_socket.as_deref(),
+                    CONNECT,
+                ) {
                     if client.ping().is_ok() {
                         break (record, client);
                     }
@@ -128,13 +144,27 @@ pub(crate) fn launch(
     let attached = match (plan.display, attach) {
         (true, Some(importer)) => {
             let alive = inner.clone();
-            Some(origami_display::v4::attach::Attached::connect(
-                crate::display_socket(dir),
+            #[cfg(target_os = "android")]
+            let attached = origami_display::v4::attach::Attached::connect_with_android_copy(
+                display_path.clone(),
                 importer,
                 id,
                 wake.clone(),
                 move || alive.exit.lock().unwrap().is_none(),
-            )?)
+                allow_copy,
+            )?;
+            #[cfg(not(target_os = "android"))]
+            let attached = {
+                let _ = allow_copy;
+                origami_display::v4::attach::Attached::connect(
+                    display_path.clone(),
+                    importer,
+                    id,
+                    wake.clone(),
+                    move || alive.exit.lock().unwrap().is_none(),
+                )?
+            };
+            Some(attached)
         }
         _ => None,
     };
@@ -143,20 +173,25 @@ pub(crate) fn launch(
         inner: inner.clone(),
         record,
         removable: plan.removable.clone(),
-        display: plan.display.then(|| crate::display_socket(dir)),
+        display: plan.display.then_some(display_path),
         console_taken: AtomicBool::new(false),
         dir: dir.to_path_buf(),
         resets: AtomicU32::new(0),
         client: Mutex::new(Some(client)),
-        polled: Arc::new(Polled::new(RunState::Running)),
+        polled: Arc::new(Polled::new((RunState::Running, None))),
         attached,
     });
     // Asked once here, off any UI thread, so the first status is true.
     let polled = session.polled.clone();
-    if let Ok(mut client) = Client::connect(session.record.control_port, CONNECT) {
-        polled.set_now(fetch_state(&mut client));
+    if let Ok(mut client) = Client::connect_endpoint(
+        session.record.control_port,
+        session.record.control_socket.as_deref(),
+        CONNECT,
+    ) {
+        let status = fetch_state(&mut client, session.record.pid);
+        polled.set_now((status.state, status.problem));
     }
-    let polling = (inner.clone(), session.record.control_port, wake.clone());
+    let polling = (inner.clone(), session.record.clone(), wake.clone());
     std::thread::spawn(move || poll_state(&polling.0, &polled, polling.1, &polling.2, id));
     std::thread::spawn(move || monitor(&inner, &log_path, log_start, &wake, id));
     Ok(session)
@@ -196,39 +231,92 @@ fn last_line(path: &Path, start: u64) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// What the runner says the run state is.
-fn fetch_state(client: &mut Client) -> RunState {
-    match client.call_data_timeout(&Request::Status {}, Duration::from_secs(2)) {
-        Ok(data) => match data["state"].as_str() {
-            Some("prelaunch") => RunState::Prelaunch,
-            Some("paused") => RunState::Paused,
-            Some("unknown") | None => RunState::Unknown("the runner gave no state".into()),
-            _ => RunState::Running,
+struct RunnerStatus {
+    state: RunState,
+    problem: Option<RunProblem>,
+    problem_reported: bool,
+}
+
+impl RunnerStatus {
+    fn unknown(reason: impl Into<String>) -> Self {
+        Self {
+            state: RunState::Unknown(reason.into()),
+            problem: None,
+            problem_reported: false,
+        }
+    }
+
+    fn can_update(&self, held: Option<RunProblem>) -> bool {
+        held.is_none()
+            || self.problem.is_some()
+            || (self.state == RunState::Running && self.problem_reported)
+    }
+}
+
+fn read_runner_status(data: &Value, pid: u32) -> RunnerStatus {
+    if data["pid"].as_u64() != Some(u64::from(pid)) {
+        return RunnerStatus::unknown("the runner belongs to another session");
+    }
+    let state = match data["state"].as_str() {
+        Some("prelaunch") => RunState::Prelaunch,
+        Some("paused") => RunState::Paused,
+        Some("running") => RunState::Running,
+        _ => return RunnerStatus::unknown("the runner gave no live state"),
+    };
+    let problem = match data.get("problem") {
+        Some(value) => match serde_json::from_value::<Option<RunProblem>>(value.clone()) {
+            Ok(problem) if state == RunState::Paused || problem.is_none() => problem,
+            _ => return RunnerStatus::unknown("the runner gave an invalid problem"),
         },
-        Err(error) => RunState::Unknown(error.to_string()),
+        None => None,
+    };
+    RunnerStatus {
+        state,
+        problem,
+        problem_reported: data.get("problem").is_some(),
+    }
+}
+
+fn fetch_state(client: &mut Client, pid: u32) -> RunnerStatus {
+    match client.call_data_timeout(&Request::Status {}, Duration::from_secs(2)) {
+        Ok(data) => read_runner_status(&data, pid),
+        Err(error) => RunnerStatus::unknown(error.to_string()),
     }
 }
 
 /// Ask the runner for its run state until it exits, on a connection of its own
 /// and only while someone reads it, backing off when it will not connect.
-fn poll_state(inner: &Inner, polled: &Polled, port: u16, wake: &Wake, id: MachineId) {
+fn poll_state(
+    inner: &Inner,
+    polled: &Polled<(RunState, Option<RunProblem>)>,
+    record: Record,
+    wake: &Wake,
+    id: MachineId,
+) {
     let mut client: Option<Client> = None;
     let mut wait = Duration::from_secs(1);
     loop {
         if polled.wanted() {
             if client.is_none() {
-                client = Client::connect(port, CONNECT).ok();
+                client = Client::connect_endpoint(
+                    record.control_port,
+                    record.control_socket.as_deref(),
+                    CONNECT,
+                )
+                .ok();
             }
             match client.as_mut() {
                 Some(live) => {
                     let generation = polled.begin();
-                    let state = fetch_state(live);
+                    let status = fetch_state(live, record.pid);
                     // A failed call leaves the connection suspect.
-                    if matches!(state, RunState::Unknown(_)) {
+                    if matches!(status.state, RunState::Unknown(_)) {
                         client = None;
                     }
                     wait = Duration::from_secs(1);
-                    if polled.finish(generation, state) {
+                    if status.can_update(polled.get().1)
+                        && polled.finish(generation, (status.state, status.problem))
+                    {
                         wake(id);
                     }
                 }
@@ -281,7 +369,11 @@ impl IrisSession {
         let mut slot = self.client.lock().unwrap();
         for attempt in 0..2 {
             if slot.is_none() {
-                *slot = Some(Client::connect(self.record.control_port, CONNECT)?);
+                *slot = Some(Client::connect_endpoint(
+                    self.record.control_port,
+                    self.record.control_socket.as_deref(),
+                    CONNECT,
+                )?);
             }
             let client = slot.as_mut().expect("connected above");
             let result = client.call_data_timeout(request, timeout);
@@ -348,6 +440,26 @@ impl Session for IrisSession {
         if self.console_taken.swap(true, Ordering::SeqCst) {
             return Err("the console is already open".into());
         }
+        if self.record.control_socket.is_some() {
+            let result = (|| -> Result<Box<dyn ConsoleIo>> {
+                let mut client = Client::connect_endpoint(
+                    self.record.control_port,
+                    self.record.control_socket.as_deref(),
+                    CONNECT,
+                )?;
+                client.ping()?;
+                let (data, stream) = client.console("", false, None)?;
+                let data: origami_protocol::ConsoleData = serde_json::from_value(data)?;
+                Ok(Box::new(origami_qemu::RunnerConsole::new(
+                    stream,
+                    data.live_from.saturating_sub(data.start),
+                )))
+            })();
+            if result.is_err() {
+                self.console_taken.store(false, Ordering::SeqCst);
+            }
+            return result;
+        }
         // The runner's raw console port: it connects iris's serial line on
         // the first client and shares it.
         let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.record.console_port);
@@ -368,6 +480,12 @@ impl Session for IrisSession {
         Err("this session's display takes its own input".into())
     }
 
+    #[cfg(target_os = "android")]
+    fn set_host_audio_muted(&self, muted: bool) -> Result<()> {
+        self.call(&Request::SetAudioMuted { muted })?;
+        Ok(())
+    }
+
     fn control(&self, c: Control) -> Result<()> {
         let request = match c {
             Control::Reset => Request::Reset {},
@@ -377,11 +495,15 @@ impl Session for IrisSession {
             Control::Nmi => return Err("iris does not model an NMI".into()),
         };
         self.call(&request)?;
-        // The poller would say so within a second; callers expect it now.
-        match c {
-            Control::Pause => self.polled.set_now(RunState::Paused),
-            Control::Resume => self.polled.set_now(RunState::Running),
-            _ => {}
+        // Wait for the runner to confirm it has resumed after a write failure.
+        let state = match c {
+            Control::Pause => Some(RunState::Paused),
+            Control::Resume => Some(RunState::Running),
+            _ => None,
+        };
+        if let Some(state) = state {
+            self.polled
+                .set_now_if((state, None), |(_, problem)| problem.is_none());
         }
         Ok(())
     }
@@ -433,7 +555,16 @@ impl Session for IrisSession {
                 }
             }
             Stop::Force => {
-                let _ = self.inner.child.lock().unwrap().kill();
+                {
+                    let mut child = self.inner.child.lock().unwrap();
+                    if self.record.control_socket.is_some() {
+                        if child.try_wait()?.is_none() {
+                            child.kill()?;
+                        }
+                    } else {
+                        let _ = child.kill();
+                    }
+                }
                 if self.wait_exit(Some(Duration::from_secs(30))) {
                     Ok(())
                 } else {
@@ -455,9 +586,16 @@ impl Session for IrisSession {
             };
         }
         Facts {
-            state: self.polled.get(),
+            state: self.polled.get().0,
             pid: Some(self.record.pid),
         }
+    }
+
+    fn run_problem(&self) -> Option<RunProblem> {
+        if self.inner.exit.lock().unwrap().is_some() {
+            return None;
+        }
+        self.polled.get().1
     }
 
     fn resets(&self) -> u32 {
@@ -480,4 +618,29 @@ impl Session for IrisSession {
             origami_engine::iris_cpu_index,
         )?))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn only_explicit_running_status_clears_a_known_disk_write_problem() {
+    use serde_json::json;
+
+    let held = Some(RunProblem::DiskWriteNoSpace);
+    for data in [
+        Value::Null,
+        json!({"pid":7,"state":"prelaunch","problem":null}),
+        json!({"pid":7,"state":"paused","problem":null}),
+        json!({"pid":7,"state":"paused"}),
+        json!({"pid":7,"state":"running"}),
+        json!({"pid":7,"state":"running","problem":"invalid"}),
+        json!({"pid":7,"state":"made-up","problem":null}),
+        json!({"pid":8,"state":"running","problem":null}),
+    ] {
+        assert!(!read_runner_status(&data, 7).can_update(held), "{data}");
+    }
+    let status = read_runner_status(&json!({"pid":7,"state":"running","problem":null}), 7);
+    assert!(status.can_update(held));
+    let older = read_runner_status(&json!({"pid":7,"state":"paused"}), 7);
+    assert!(older.can_update(None));
+    assert_eq!(older.state, RunState::Paused);
 }

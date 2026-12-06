@@ -471,6 +471,45 @@ pub struct ServeArgs {
     /// machine only
     #[arg(long, value_name = "FILE")]
     pub machine_file: Option<PathBuf>,
+    #[arg(long, hide = true)]
+    pub socket_root: Option<PathBuf>,
+    #[arg(long, hide = true)]
+    pub android_admission: Option<String>,
+    #[arg(long, hide = true)]
+    pub qemu_executable: Option<PathBuf>,
+    #[arg(long, hide = true)]
+    pub qemu_img_executable: Option<PathBuf>,
+    #[arg(long, hide = true)]
+    pub machine_init_executable: Option<PathBuf>,
+    #[arg(long, hide = true)]
+    pub qemu_data: Option<PathBuf>,
+    #[arg(long, hide = true)]
+    pub cache_dir: Option<PathBuf>,
+    #[arg(long, hide = true)]
+    pub instigator_executable: Option<PathBuf>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Action, Cli};
+    use clap::Parser;
+
+    #[test]
+    fn hidden_serve_arguments_keep_the_android_admission_contract() {
+        let encoded = r#"{"engine":"qemu","product":"octane2","topology":"octane2","nodes":1,"memory_per_node_mib":256}"#;
+        let cli = Cli::try_parse_from([
+            "origami",
+            "_serve",
+            "/machines/octane",
+            "--android-admission",
+            encoded,
+        ])
+        .unwrap();
+        let Some(Action::Serve(args)) = cli.command else {
+            panic!("expected hidden Serve action");
+        };
+        assert_eq!(args.android_admission.as_deref(), Some(encoded));
+    }
 }
 
 #[derive(Debug, Default, Args)]
