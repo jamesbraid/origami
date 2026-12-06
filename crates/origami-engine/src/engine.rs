@@ -6,7 +6,7 @@
 
 use crate::{
     Capabilities, Catalogue, ConsoleInfo, ConsoleIo, Control, CpuReading, DisplayEndpoint, Facts,
-    InputEvent, LaunchPlan, MachineId, Report, Result, RunInfo, Stop, Wake, Wiring,
+    InputEvent, LaunchPlan, MachineId, Report, Result, RunInfo, RunProblem, Stop, Wake, Wiring,
 };
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
@@ -77,6 +77,16 @@ pub trait Engine: Send + Sync {
     /// Refuses a path that exists.
     fn create_disk(&self, stem: &Path, size_mib: u64) -> Result<PathBuf>;
 
+    /// Rebind an imported overlay after its base copy has been verified.
+    fn rebind_imported_overlay(
+        &self,
+        _overlay: &Path,
+        _old_base: &Path,
+        _base: &Path,
+    ) -> Result<()> {
+        Err("this engine cannot migrate disk overlays".into())
+    }
+
     /// What a launch would run. Pure: equal inputs give equal plans, and
     /// nothing on disk or in the network is touched.
     fn plan(&self, m: &Machine, dir: &MachineDir, w: &Wiring) -> Result<LaunchPlan>;
@@ -101,10 +111,21 @@ pub trait Session: Send + Sync {
 
     fn control(&self, c: Control) -> Result<()>;
 
+    /// Mute host output without changing the guest's sound hardware.
+    #[cfg(target_os = "android")]
+    fn set_host_audio_muted(&self, _muted: bool) -> Result<()> {
+        Err("this engine does not expose host audio mute".into())
+    }
+
     /// Deliver `events` to the guest's keyboard and pointer, in order. An
     /// engine whose input goes another way (a display socket) refuses.
     fn send_input(&self, _events: &[InputEvent]) -> Result<()> {
         Err("this engine takes input another way".into())
+    }
+
+    /// Send one report for paced typing and wait for its transport to accept it.
+    fn send_input_batch(&self, events: &[InputEvent]) -> Result<()> {
+        self.send_input(events)
     }
 
     /// Put `image` in the removable drive `drive`, or take the medium out.
@@ -119,6 +140,11 @@ pub trait Session: Send + Sync {
     /// The session's state. A UI thread polls it, so it must not wait on the
     /// engine's program: keep it current from a thread of the session.
     fn status(&self) -> Facts;
+
+    /// The current problem, if the engine reported one. Like status, this is nonblocking.
+    fn run_problem(&self) -> Option<RunProblem> {
+        None
+    }
 
     fn resets(&self) -> u32 {
         0

@@ -33,8 +33,8 @@ pub use input::{InputEvent, Key, PointerButton};
 pub use plan::{DisplayRequest, LaunchPlan, Wiring};
 pub use report::{Problem, Report, Severity};
 pub use session::{
-    ConsoleInfo, ConsoleIo, Control, DisplayEndpoint, Facts, FrameSource, Polled, RunInfo,
-    RunState, Stop,
+    AndroidDisplayHead, ConsoleInfo, ConsoleIo, Control, DisplayEndpoint, Facts, FrameSource,
+    Polled, RunInfo, RunProblem, RunState, Stop,
 };
 pub use sink::InputSink;
 pub use stores::EngineStores;

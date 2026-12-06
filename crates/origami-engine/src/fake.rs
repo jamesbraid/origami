@@ -12,7 +12,8 @@ use crate::{
     Capabilities, Catalogue, ConsoleInfo, ConsoleIo, ConsoleTransport, Control, CpuReading,
     CpuTimes, CursorInfo, DiskFormat, DisplayEndpoint, DisplayKind, DisplayRequest, DriveFormats,
     DriveKind, Engine, EngineInfo, Facts, Frame, FrameSource, FrameUpdate, HeadInfo, IdentityKind,
-    InputEvent, LaunchPlan, MachineId, Report, Result, RunState, Session, Stop, Wake, Wiring,
+    InputEvent, LaunchPlan, MachineId, Report, Result, RunProblem, RunState, Session, Stop, Wake,
+    Wiring,
 };
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
@@ -116,6 +117,8 @@ fn catalogue() -> Catalogue {
             "engine": {ID: {"heads": heads, "display": heads > 0}},
         })
     };
+    let mut blank = offering("fakeblank.1", "fakeblank", 1, 1);
+    blank["engine"][ID]["start-blank"] = json!(true);
     let mut big = offering("fakebig.1", "fakebig", 1, 1);
     big["engine"][ID]["size"] = json!([1280, 1024]);
     // The product of the format 4 machine fixtures, so they can be upgraded here.
@@ -127,11 +130,34 @@ fn catalogue() -> Catalogue {
     indy["irix-releases"] = json!(["6.5.22", "6.2", "5.3"]);
     serde_json::from_value(json!({
         "version": 1,
+        "topologies": [{
+            "name": "fakeblank",
+            "graphics": {
+                "max-pipes": 1,
+                "headless": false,
+                "slots": [{
+                    "name": "display",
+                    "description": "Synthetic display",
+                    "placement": [],
+                    "default": {"family": "fake", "product": "fake-graphics", "settings": []},
+                    "changeable": false,
+                    "families": [{
+                        "family": "fake", "device": "fake", "name": "Synthetic graphics",
+                        "products": [{
+                            "product": "fake-graphics", "name": "Synthetic graphics",
+                            "description": "Starts before its first frame",
+                            "fidelity": "synthetic", "settings": [],
+                        }],
+                    }],
+                }],
+            },
+        }],
         "offerings": [
             offering("fake.1", "fake", 1, 1),
             offering("fake.2", "fake", 2, 1),
             offering("fakeview.1", "fakeview", 1, 2),
             offering("fakeblind.1", "fakeblind", 1, 0),
+            blank,
             big,
             origin,
             indy,
@@ -322,6 +348,7 @@ impl Engine for FakeEngine {
             json!({
                 "heads": heads_of(offering),
                 "size": size_of(offering),
+                "start-blank": offering.engine[ID]["start-blank"].as_bool().unwrap_or(false),
                 "memory_mib": m.memory.per_node_mib,
                 "name": w.name,
                 "paused": w.paused,
@@ -339,6 +366,7 @@ impl Engine for FakeEngine {
         let heads = payload["heads"].as_u64().unwrap_or(1) as usize;
         let dim = |i: usize, or: u32| payload["size"][i].as_u64().map_or(or, |v| v as u32);
         let size = (dim(0, WIDTH), dim(1, HEIGHT));
+        let start_blank = payload["start-blank"].as_bool().unwrap_or(false);
         let removable = payload["removable"]
             .as_array()
             .into_iter()
@@ -358,7 +386,7 @@ impl Engine for FakeEngine {
             dir: plan.dir().to_path_buf(),
             wake,
             has_display: payload["display"].as_bool() == Some(true),
-            frames: Arc::new(Frames::new(heads, size)),
+            frames: Arc::new(Frames::new(heads, size, start_blank)),
             console,
             console_taken: AtomicBool::new(false),
             removable,
@@ -369,6 +397,7 @@ impl Engine for FakeEngine {
             process_times_fail: AtomicBool::new(false),
             record: Mutex::new(Record {
                 state,
+                problem: None,
                 controls: vec![],
                 media: vec![],
                 screendumps: vec![],
@@ -383,6 +412,7 @@ impl Engine for FakeEngine {
 /// What a session was asked to do, and where it stands.
 struct Record {
     state: RunState,
+    problem: Option<RunProblem>,
     controls: Vec<Control>,
     media: Vec<(String, Option<PathBuf>)>,
     screendumps: Vec<(usize, PathBuf)>,
@@ -408,6 +438,14 @@ pub struct FakeSession {
 }
 
 impl FakeSession {
+    pub fn pause_for_problem(&self, problem: RunProblem) {
+        let mut record = self.record.lock().unwrap();
+        record.state = RunState::Paused;
+        record.problem = Some(problem);
+        drop(record);
+        (self.wake)(self.id);
+    }
+
     pub fn set_lit(&self, lit: bool) {
         self.frames.blank.store(!lit, Ordering::Release);
         (self.wake)(self.id);
@@ -509,6 +547,7 @@ impl FakeSession {
             if matches!(record.state, RunState::Exited { .. }) {
                 return;
             }
+            record.problem = None;
             record.state = RunState::Exited {
                 code,
                 signal,
@@ -563,7 +602,10 @@ impl Session for FakeSession {
         record.controls.push(c);
         match c {
             Control::Pause => record.state = RunState::Paused,
-            Control::Resume => record.state = RunState::Running,
+            Control::Resume => {
+                record.state = RunState::Running;
+                record.problem = None;
+            }
             Control::Reset | Control::Nmi | Control::PowerButton => {}
         }
         drop(record);
@@ -572,6 +614,11 @@ impl Session for FakeSession {
             self.exit(Some(0), None, None);
         }
         Ok(())
+    }
+
+    #[cfg(target_os = "android")]
+    fn set_host_audio_muted(&self, _muted: bool) -> Result<()> {
+        self.running()
     }
 
     fn send_input(&self, events: &[InputEvent]) -> Result<()> {
@@ -618,6 +665,10 @@ impl Session for FakeSession {
     fn status(&self) -> Facts {
         let state = self.record.lock().unwrap().state.clone();
         Facts { state, pid: None }
+    }
+
+    fn run_problem(&self) -> Option<RunProblem> {
+        self.record.lock().unwrap().problem
     }
 
     fn resets(&self) -> u32 {
@@ -680,7 +731,7 @@ struct HeadState {
 }
 
 impl Frames {
-    fn new(heads: usize, size: (u32, u32)) -> Self {
+    fn new(heads: usize, size: (u32, u32), start_blank: bool) -> Self {
         Self {
             size,
             cursor: Mutex::new(None),
@@ -689,7 +740,7 @@ impl Frames {
             heads: Mutex::new(
                 (0..heads)
                     .map(|_| HeadState {
-                        seq: 1,
+                        seq: u64::from(!start_blank),
                         taken: 0,
                         sent: false,
                     })
@@ -715,6 +766,9 @@ impl Frames {
 
     fn ppm(&self, head: usize) -> Option<Vec<u8>> {
         let seq = self.heads.lock().unwrap().get(head)?.seq;
+        if seq == 0 {
+            return None;
+        }
         let mut pixels = Vec::new();
         self.fill(seq, &mut pixels);
         let mut ppm = format!("P6\n{} {}\n255\n", self.size.0, self.size.1).into_bytes();
@@ -735,7 +789,7 @@ impl FrameSource for Frames {
                 width: self.size.0,
                 height: self.size.1,
                 seq: head.seq,
-                active: true,
+                active: head.seq != 0,
             })
             .collect()
     }
@@ -744,16 +798,20 @@ impl FrameSource for Frames {
         self.visible.store(visible, Ordering::Release);
     }
 
-    fn lit(&self, _head: usize) -> Option<bool> {
-        Some(!self.blank.load(Ordering::Acquire))
+    fn lit(&self, head: usize) -> Option<bool> {
+        let heads = self.heads.lock().unwrap();
+        Some(heads.get(head)?.seq != 0 && !self.blank.load(Ordering::Acquire))
     }
 
     fn why_blank(&self) -> Option<String> {
-        self.heads
-            .lock()
-            .unwrap()
-            .is_empty()
-            .then(|| "the fake display has no head".into())
+        let heads = self.heads.lock().unwrap();
+        if heads.is_empty() {
+            Some("the fake display has no head".into())
+        } else if heads.iter().all(|head| head.seq == 0) {
+            Some("the fake display is waiting for its first frame".into())
+        } else {
+            None
+        }
     }
 
     fn cursor(&self, _head: usize, known_gen: u32) -> Option<CursorInfo> {

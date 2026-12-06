@@ -27,7 +27,7 @@ pub struct FrameStats {
     pub frames: u64,
     /// Lines handed out, copied or imported.
     pub lines: u64,
-    /// Lines the GPU reads in place, a part of `lines`.
+    /// Lines handed out as imported frames, a part of `lines`.
     pub imported_lines: u64,
     /// Pixel bytes the client copied out of shared memory.
     pub copied_bytes: u64,

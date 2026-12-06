@@ -29,6 +29,15 @@ impl std::fmt::Debug for DisplayEndpoint {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AndroidDisplayHead {
+    pub session_id: u64,
+    pub active: bool,
+    pub mode_serial: u32,
+    pub credit: u32,
+    pub slots: Vec<u32>,
+}
+
 /// An engine's in-process pictures. The caller owns the pixel buffer, so
 /// nothing is copied twice.
 pub trait FrameSource: Send + Sync {
@@ -39,6 +48,38 @@ pub trait FrameSource: Send + Sync {
     /// nothing did. Copied rows go into `pixels` (cleared first). One
     /// consumer per head.
     fn take_frame(&self, head: usize, pixels: &mut Vec<u8>) -> Option<Frame>;
+
+    /// Take one pending GPU import for the render thread.
+    fn take_pending_import(&self) -> Option<Arc<dyn crate::GpuMemory>> {
+        None
+    }
+
+    fn android_display_head(&self, _head: usize) -> Option<AndroidDisplayHead> {
+        None
+    }
+
+    fn android_terminal_error(&self) -> Option<String> {
+        None
+    }
+
+    /// Set whether the Android hardware-buffer renderer owns a live surface.
+    fn set_android_renderer_ready(&self, _ready: bool) {}
+
+    /// Stop Android display delivery before finishing GPU work.
+    fn begin_android_display_drain(&self) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Android display drain unavailable",
+        ))
+    }
+
+    /// Wait for the producer to observe all released Android frames.
+    fn finish_android_display_drain(&self, _timeout: Duration) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Android display drain unavailable",
+        ))
+    }
 
     /// The guest's cursor on `head`; the image only when `known_gen` differs.
     /// None for an engine that draws the cursor into the picture.
@@ -143,6 +184,13 @@ pub enum RunState {
     },
 }
 
+/// A problem reported by the engine while its guest still exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RunProblem {
+    DiskWriteNoSpace,
+}
+
 /// What a session says about itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
@@ -163,8 +211,8 @@ pub struct RunInfo {
 
 /// A run state kept current by a thread of the session, so `status` never
 /// waits on the engine's program. The thread asks only while someone reads.
-pub struct Polled {
-    state: Mutex<RunState>,
+pub struct Polled<T = RunState> {
+    state: Mutex<T>,
     generation: AtomicU64,
     asked: Mutex<Instant>,
 }
@@ -172,8 +220,8 @@ pub struct Polled {
 /// How long after the last read the poller keeps asking.
 const KEEP_ASKING: Duration = Duration::from_secs(5);
 
-impl Polled {
-    pub fn new(state: RunState) -> Self {
+impl<T: Clone + Eq> Polled<T> {
+    pub fn new(state: T) -> Self {
         Self {
             state: Mutex::new(state),
             generation: AtomicU64::new(0),
@@ -182,7 +230,7 @@ impl Polled {
     }
 
     /// The cached state; counts as a read.
-    pub fn get(&self) -> RunState {
+    pub fn get(&self) -> T {
         *self.asked.lock().unwrap() = Instant::now();
         self.state.lock().unwrap().clone()
     }
@@ -194,10 +242,19 @@ impl Polled {
 
     /// Set the state after a change of ours, which an answer already in
     /// flight does not know about.
-    pub fn set_now(&self, state: RunState) {
+    pub fn set_now(&self, state: T) {
+        self.set_now_if(state, |_| true);
+    }
+
+    /// Check and replace the cache under one lock. On success, invalidate polls in flight.
+    pub fn set_now_if(&self, state: T, accept: impl FnOnce(&T) -> bool) -> bool {
         let mut slot = self.state.lock().unwrap();
+        if !accept(&slot) {
+            return false;
+        }
         self.generation.fetch_add(1, Ordering::SeqCst);
         *slot = state;
+        true
     }
 
     /// The number to hand [`Polled::finish`] with an answer asked for now.
@@ -207,11 +264,48 @@ impl Polled {
 
     /// Store an answer begun at `generation`, unless a newer change landed
     /// meanwhile. True when the state changed.
-    pub fn finish(&self, generation: u64, state: RunState) -> bool {
+    pub fn finish(&self, generation: u64, state: T) -> bool {
         let mut slot = self.state.lock().unwrap();
         if self.generation.load(Ordering::SeqCst) != generation {
             return false;
         }
         std::mem::replace(&mut *slot, state.clone()) != state
+    }
+}
+
+#[cfg(test)]
+mod polling_tests {
+    use super::*;
+
+    #[test]
+    fn a_control_acknowledgement_keeps_a_published_disk_failure() {
+        let running = (RunState::Running, None);
+        let failed = (RunState::Paused, Some(RunProblem::DiskWriteNoSpace));
+        let polled = Polled::new(running.clone());
+        let generation = polled.begin();
+
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| assert!(polled.finish(generation, failed.clone())))
+                .join()
+                .unwrap();
+        });
+
+        assert!(!polled.set_now_if(running.clone(), |(_, problem)| problem.is_none()));
+        assert_eq!(polled.get(), failed);
+        assert!(polled.finish(generation, running.clone()));
+        assert_eq!(polled.get(), running);
+    }
+
+    #[test]
+    fn an_accepted_control_acknowledgement_invalidates_an_older_poll() {
+        let running = (RunState::Running, None::<RunProblem>);
+        let paused = (RunState::Paused, None);
+        let polled = Polled::new(running.clone());
+        let older_poll = polled.begin();
+
+        assert!(polled.set_now_if(paused.clone(), |(_, problem)| problem.is_none()));
+        assert!(!polled.finish(older_poll, running));
+        assert_eq!(polled.get(), paused);
     }
 }
