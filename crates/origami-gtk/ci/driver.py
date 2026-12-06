@@ -2924,6 +2924,45 @@ def docs():
         a.stop()
 
 
+def stop_captured():
+    """A machine that has shown no picture for 25 s stops while it holds the mouse: the screen gives way to
+    the hero as input is released. That once looped inside GTK (a Gtk-CRITICAL flood, the app stopped answering)."""
+    if mode != "x11":
+        skip("stop-captured", "needs XTest")
+        return
+    create_machine("octane2")
+    a = App()
+    try:
+        a.wait("library", lambda: a.state()["library"], 30)
+        a.req("open octane2")
+        t0 = time.time()
+        a.req("invoke machine.start octane2")
+        a.wait("up", lambda: (a.machine("octane2") or {}).get("state") == "Running", 120, 0.5)
+        a.wait("a picture", lambda: (a.machine("octane2") or {}).get("size", [0])[0] > 0, 300, 1)
+        # Past 25 s after the start, a machine with no picture shows "No picture", not "Starting".
+        time.sleep(max(0, 27 - (time.time() - t0)))
+        a.req("invoke machine.pointer-capture octane2")
+        pointer_to(*screen_centre(a, "octane2"))
+        time.sleep(0.5)
+        click()
+        check("the mouse is captured", a.wait("capture", lambda: a.machine("octane2")["captured"], 10, 0.2))
+        a.req("invoke machine.force-quit octane2")
+        # The flood blocks the app's main thread, so look at the log before asking it anything.
+        time.sleep(3)
+        size = os.path.getsize(os.path.join(out, "app.log"))
+        if size > 1000000:
+            check("the app log has no Gtk-CRITICAL", False, "app.log grew to %d bytes in 3 s" % size)
+            a.proc.kill()
+            return
+        check("the machine stops while it holds the mouse", a.wait("down", lambda: (a.machine("octane2") or {}).get("state") == "Stopped", 60, 0.5))
+        time.sleep(1)
+        with open(os.path.join(out, "app.log"), errors="replace") as f:
+            log = f.read(1000000)
+        check("the app log has no Gtk-CRITICAL", "-CRITICAL" not in log, log.count("-CRITICAL"))
+    finally:
+        a.stop()
+
+
 def gpu_fault():
     """The app's GPU cannot import the lent picture (run with gpu=all and `--vk-device 1`, so the app is
     on another adapter than QEMU): the machine stops and Diagnostics says why. No shared-memory fallback."""
@@ -2943,7 +2982,7 @@ def gpu_fault():
         a.stop()
 
 
-SCENARIOS = {"library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "versions": versions, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "sharp": sharp, "behaviour": behaviour, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True), "gpu-handoff": lambda: first_light(True, gpu=True), "gpu-fault": gpu_fault}
+SCENARIOS = {"library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "versions": versions, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "sharp": sharp, "behaviour": behaviour, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "stop-captured": stop_captured, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True), "gpu-handoff": lambda: first_light(True, gpu=True), "gpu-fault": gpu_fault}
 try:
     SCENARIOS[scenario]()
 finally:

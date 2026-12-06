@@ -67,7 +67,14 @@ pub fn set_captured(app: &Rc<App>, m: &Rc<MachineUi>, on: bool) {
     }
     // App shortcuts would swallow keys the guest should get.
     crate::window::sync_accels(app);
-    crate::window::refresh(app);
+    if on {
+        crate::window::refresh(app);
+    } else {
+        // Losing focus ends capture, even in the middle of a page switch, and a refresh
+        // there rebuilds widgets under GTK's focus move, which then loops forever.
+        let app = app.clone();
+        gtk::glib::idle_add_local_once(move || crate::window::refresh(&app));
+    }
 }
 
 pub fn wire(app: &Rc<App>, m: &Rc<MachineUi>) {
