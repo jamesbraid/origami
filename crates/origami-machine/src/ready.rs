@@ -63,6 +63,165 @@ fn root() -> Result<PathBuf> {
     Ok(cache_dir()?.join("disks"))
 }
 
+/// A download cache rooted in an explicitly selected directory.
+#[derive(Clone, Debug)]
+pub struct Cache {
+    root: PathBuf,
+}
+
+impl Cache {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into().join("disks"),
+        }
+    }
+    pub fn selected(root: Option<&Path>) -> Result<Self> {
+        Ok(Self::new(match root {
+            Some(path) => path.to_path_buf(),
+            None => cache_dir()?,
+        }))
+    }
+    pub fn cached_index(&self) -> Result<Vec<Disk>> {
+        parse(
+            &std::fs::read_to_string(self.root.join("index.json"))?,
+            &manifest()?.base_url,
+        )
+    }
+    pub fn index(&self) -> Result<Vec<Disk>> {
+        let base = manifest()?.base_url;
+        let fetched = https_agent(Some(std::time::Duration::from_secs(20)))
+            .get(&format!("{base}disks/index.json"))
+            .call()
+            .map_err(crate::Error::from)
+            .and_then(|mut r| Ok(r.body_mut().read_to_string()?));
+        self.index_from_fetch(&base, fetched)
+    }
+
+    fn index_from_fetch(&self, base: &str, fetched: Result<String>) -> Result<Vec<Disk>> {
+        let text = match fetched {
+            Ok(text) => text,
+            Err(fetch_error) => {
+                return self.cached_index().map_err(|cache_error| {
+                    if cache_error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                    {
+                        fetch_error
+                    } else {
+                        cache_error
+                    }
+                });
+            }
+        };
+        let disks = parse(&text, base)?;
+        std::fs::create_dir_all(&self.root)?;
+        let mut temp = tempfile::NamedTempFile::new_in(&self.root)?;
+        temp.write_all(text.as_bytes())?;
+        temp.persist(self.root.join("index.json"))
+            .map_err(|e| e.error)?;
+        Ok(disks)
+    }
+    pub fn dir_of(&self, disk: &Disk) -> PathBuf {
+        self.root.join(&disk.sha256)
+    }
+    pub fn cached_path(&self, disk: &Disk) -> Option<PathBuf> {
+        let path = self.dir_of(disk).join(file_name(disk));
+        std::fs::metadata(&path)
+            .is_ok_and(|m| m.len() == disk.size)
+            .then_some(path)
+    }
+    pub fn hold(&self, disk: &Disk) -> std::result::Result<Lock, DownloadError> {
+        lock_in(&self.dir_of(disk), false)
+    }
+    pub fn bytes_left(&self, disk: &Disk) -> u64 {
+        let part = std::fs::metadata(self.dir_of(disk).join(format!("{}.part", file_name(disk))))
+            .map_or(0, |m| m.len());
+        disk.size.saturating_sub(part)
+    }
+    pub fn download(
+        &self,
+        disk: &Disk,
+        progress: &mut dyn FnMut(Event) -> bool,
+    ) -> std::result::Result<PathBuf, DownloadError> {
+        let dir = self.dir_of(disk);
+        let _lock = lock_in(&dir, true)?;
+        if let Some(path) = self.cached_path(disk) {
+            return Ok(path);
+        }
+        let part = dir.join(format!("{}.part", file_name(disk)));
+        fetch(disk, &part, progress)?;
+        finish(disk, &part, &dir.join(file_name(disk)), progress)
+    }
+    pub fn check(
+        &self,
+        disk: &Disk,
+        progress: &mut dyn FnMut(u64, u64) -> bool,
+    ) -> std::result::Result<(), DownloadError> {
+        use sha2::{Digest, Sha256};
+        let _hold = self.hold(disk)?;
+        let path = self.cached_path(disk).ok_or_else(|| {
+            DownloadError::Failed("The downloaded disk is missing or damaged.".into())
+        })?;
+        let mut file = std::fs::File::open(path)?;
+        let mut hash = Sha256::new();
+        let mut buffer = vec![0; 1 << 20];
+        let mut done = 0;
+        loop {
+            if !progress(done, disk.size) {
+                return Err(DownloadError::Cancelled);
+            }
+            let n = file.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&buffer[..n]);
+            done += n as u64;
+        }
+        let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        if done != disk.size || digest != disk.sha256 {
+            return Err(DownloadError::Failed(
+                "The downloaded disk is damaged.".into(),
+            ));
+        }
+        Ok(())
+    }
+    pub fn cached(&self) -> Result<Vec<Cached>> {
+        cached_in(&self.root)
+    }
+    pub fn cached_for_check(&self) -> Result<Vec<Cached>> {
+        let entries = match std::fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut found = Vec::new();
+        for entry in entries {
+            let dir = entry?;
+            let key = dir.file_name().to_string_lossy().into_owned();
+            if !is_sha256(&key) {
+                continue;
+            }
+            for entry in std::fs::read_dir(dir.path())? {
+                let file = entry?;
+                let name = file.file_name().to_string_lossy().into_owned();
+                if name == "lock" || name.ends_with(".part") {
+                    continue;
+                }
+                found.push(Cached {
+                    key: key.clone(),
+                    file: name,
+                    bytes: file.metadata()?.len(),
+                });
+            }
+        }
+        found.sort_by(|a, b| a.file.cmp(&b.file));
+        Ok(found)
+    }
+    pub fn remove(&self, key: &str) -> Result<()> {
+        remove_in(&self.root, key)
+    }
+}
+
 fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -90,31 +249,12 @@ fn parse(text: &str, base: &str) -> Result<Vec<Disk>> {
 
 /// The last index fetched, without touching the network.
 pub fn cached_index() -> Result<Vec<Disk>> {
-    parse(
-        &std::fs::read_to_string(root()?.join("index.json"))?,
-        &manifest()?.base_url,
-    )
+    Cache::selected(None)?.cached_index()
 }
 
-/// The index from the server, which is kept for next time; the last kept copy
-/// when the server cannot be reached.
+/// Fetch the index, or use the last cached copy when offline.
 pub fn index() -> Result<Vec<Disk>> {
-    let base = manifest()?.base_url;
-    let fetched = https_agent(Some(std::time::Duration::from_secs(20)))
-        .get(&format!("{base}disks/index.json"))
-        .call()
-        .map_err(crate::Error::from)
-        .and_then(|mut r| Ok(r.body_mut().read_to_string()?));
-    let Ok(text) = fetched else {
-        return cached_index();
-    };
-    let disks = parse(&text, &base)?;
-    let dir = root()?;
-    std::fs::create_dir_all(&dir)?;
-    let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
-    temp.write_all(text.as_bytes())?;
-    temp.persist(dir.join("index.json")).map_err(|e| e.error)?;
-    Ok(disks)
+    Cache::selected(None)?.index()
 }
 
 fn file_name(disk: &Disk) -> &str {
@@ -123,15 +263,12 @@ fn file_name(disk: &Disk) -> &str {
 
 /// The folder a disk is cached in, named by its digest as firmware is.
 pub fn dir_of(disk: &Disk) -> Result<PathBuf> {
-    Ok(root()?.join(&disk.sha256))
+    Ok(Cache::selected(None)?.dir_of(disk))
 }
 
 /// The cached file, once the download finished and was checked.
 pub fn cached_path(disk: &Disk) -> Option<PathBuf> {
-    let path = dir_of(disk).ok()?.join(file_name(disk));
-    std::fs::metadata(&path)
-        .is_ok_and(|m| m.len() == disk.size)
-        .then_some(path)
+    Cache::selected(None).ok()?.cached_path(disk)
 }
 
 /// A hold on a disk's cache folder, released when dropped, by the operating
@@ -159,32 +296,20 @@ fn lock_in(dir: &Path, exclusive: bool) -> std::result::Result<Lock, DownloadErr
 
 /// Hold the cached disk while it is copied.
 pub fn hold(disk: &Disk) -> std::result::Result<Lock, DownloadError> {
-    lock_in(&dir_of(disk)?, false)
+    Cache::selected(None)?.hold(disk)
 }
 
 /// Bytes still to download: the size less what a stopped download kept.
 pub fn bytes_left(disk: &Disk) -> u64 {
-    let part = dir_of(disk)
-        .ok()
-        .and_then(|d| std::fs::metadata(d.join(format!("{}.part", file_name(disk)))).ok())
-        .map_or(0, |m| m.len());
-    disk.size.saturating_sub(part)
+    Cache::selected(None).map_or(disk.size, |cache| cache.bytes_left(disk))
 }
 
-/// Download `disk` into the cache, resuming a part left by a stopped download.
-/// `progress` returns false to stop. A file that fails the check is deleted.
+/// Download a disk into the selected cache.
 pub fn download(
     disk: &Disk,
     progress: &mut dyn FnMut(Event) -> bool,
 ) -> std::result::Result<PathBuf, DownloadError> {
-    let dir = dir_of(disk)?;
-    let _lock = lock_in(&dir, true)?;
-    if let Some(path) = cached_path(disk) {
-        return Ok(path);
-    }
-    let part = dir.join(format!("{}.part", file_name(disk)));
-    fetch(disk, &part, progress)?;
-    finish(disk, &part, &dir.join(file_name(disk)), progress)
+    Cache::selected(None)?.download(disk, progress)
 }
 
 /// The response body as an owned reader, so it can move to the reading thread.
@@ -340,8 +465,12 @@ pub struct Cached {
 }
 
 pub fn cached() -> Result<Vec<Cached>> {
+    cached_in(&root()?)
+}
+
+fn cached_in(root: &Path) -> Result<Vec<Cached>> {
     let mut found = Vec::new();
-    let Ok(entries) = std::fs::read_dir(root()?) else {
+    let Ok(entries) = std::fs::read_dir(root) else {
         return Ok(found);
     };
     for dir in entries
@@ -378,13 +507,26 @@ fn remove_in(root: &Path, key: &str) -> Result<()> {
         return Err("not a cached disk".into());
     }
     let dir = root.join(key);
-    if dir.join("lock").exists() {
-        drop(lock_in(&dir, true).map_err(|_| BUSY)?);
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err("not a cached disk".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
     }
-    match std::fs::remove_dir_all(dir) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
+    // Keep the lock inode so concurrent cache users keep locking the same file.
+    let _lock = lock_in(&dir, true).map_err(|_| BUSY)?;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() == "lock" {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -398,6 +540,92 @@ mod tests {
             r#"{{"name":"{name}","url":"{BASE}{name}","sha256":"{sha}","size":3,"version":"6.5.22",
             "board":"ip30","machines":["octane"],"format":"chd","contents":["anything"]}}"#
         )
+    }
+
+    #[test]
+    fn cache_check_reports_unreadable_directory_and_missing_catalogue() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::new(root.path());
+        assert!(cache.cached_index().is_err());
+        std::fs::write(root.path().join("disks"), b"not a directory").unwrap();
+        assert!(cache.cached_for_check().is_err());
+    }
+
+    #[test]
+    fn failed_fetch_reports_network_error_when_cache_is_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::new(root.path());
+        let error = cache
+            .index_from_fetch(BASE, Err("network unavailable".into()))
+            .unwrap_err();
+        assert_eq!(error.to_string(), "network unavailable");
+    }
+
+    #[test]
+    fn failed_fetch_uses_valid_cache_and_reports_invalid_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::new(root.path());
+        std::fs::create_dir_all(&cache.root).unwrap();
+        let path = cache.root.join("index.json");
+        std::fs::write(&path, r#"{"format":1,"disks":[]}"#).unwrap();
+        assert!(cache
+            .index_from_fetch(BASE, Err("network unavailable".into()))
+            .unwrap()
+            .is_empty());
+        std::fs::write(&path, "invalid json").unwrap();
+        let error = cache
+            .index_from_fetch(BASE, Err("network unavailable".into()))
+            .unwrap_err();
+        assert!(error
+            .downcast_ref::<serde_json::Error>()
+            .unwrap()
+            .is_syntax());
+    }
+
+    #[test]
+    fn cached_check_detects_corruption_and_honours_cancellation() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::new(root.path());
+        let disk = disk(&crate::sha256_hex(b"abc"));
+        let dir = cache.dir_of(&disk);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(file_name(&disk)), b"abc").unwrap();
+        assert!(cache.check(&disk, &mut |_, _| true).is_ok());
+        assert!(matches!(
+            cache.check(&disk, &mut |_, _| false),
+            Err(DownloadError::Cancelled)
+        ));
+        std::fs::write(dir.join(file_name(&disk)), b"bad").unwrap();
+        assert!(matches!(
+            cache.check(&disk, &mut |_, _| true),
+            Err(DownloadError::Failed(_))
+        ));
+        assert!(dir.join(file_name(&disk)).exists());
+        std::fs::write(dir.join(file_name(&disk)), b"").unwrap();
+        assert_eq!(cache.cached_for_check().unwrap().len(), 1);
+        assert!(matches!(
+            cache.check(&disk, &mut |_, _| true),
+            Err(DownloadError::Failed(_))
+        ));
+    }
+
+    #[test]
+    fn explicit_caches_are_isolated_from_each_other() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let key = "a".repeat(64);
+        let dir = first.path().join("disks").join(&key);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("disk.chd"), b"disk").unwrap();
+        let a = Cache::new(first.path());
+        let b = Cache::new(second.path());
+        assert_eq!(a.cached().unwrap().len(), 1);
+        assert!(b.cached().unwrap().is_empty());
+        b.remove(&key).unwrap();
+        assert!(dir.exists());
+        a.remove(&key).unwrap();
+        assert!(!dir.join("disk.chd").exists());
+        assert!(a.cached().unwrap().is_empty());
     }
 
     #[test]
@@ -519,7 +747,10 @@ mod tests {
         let dir = root.path().join(&key);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.chd"), b"abc").unwrap();
+        std::fs::write(dir.join("a.chd.part"), b"ab").unwrap();
         let copying = lock_in(&dir, false).unwrap();
+        #[cfg(unix)]
+        let lock_before = std::fs::metadata(dir.join("lock")).unwrap();
         // A second copy may share it; a download or a removal may not.
         drop(lock_in(&dir, false).unwrap());
         assert!(lock_in(&dir, true).is_err());
@@ -528,7 +759,14 @@ mod tests {
         assert!(dir.exists());
         drop(copying);
         remove_in(root.path(), &key).unwrap();
-        assert!(!dir.exists());
+        assert!(!dir.join("a.chd").exists() && !dir.join("a.chd.part").exists());
+        assert!(dir.join("lock").is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let lock_after = std::fs::metadata(dir.join("lock")).unwrap();
+            assert_eq!(lock_before.ino(), lock_after.ino());
+        }
     }
 
     #[test]

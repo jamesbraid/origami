@@ -5121,6 +5121,7 @@ dependencies = [
 name = "origami-net"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "origami-nfs",
  "smoltcp",
  "tempfile",

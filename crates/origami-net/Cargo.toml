@@ -10,6 +10,9 @@ license = "BSD-3-Clause"
 [dependencies]
 origami-nfs = { path = "../origami-nfs" }
 
+[target.'cfg(target_os = "android")'.dependencies]
+libc = "0.2"
+
 [dependencies.smoltcp]
 version = "0.14"
 default-features = false
@@ -31,6 +34,9 @@ features = [
 version = "0.14"
 default-features = false
 features = ["socket-icmp"]
+
+[dev-dependencies]
+libc = "0.2"
 
 [dev-dependencies.tempfile]
 version = "3"

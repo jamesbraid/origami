@@ -11,6 +11,9 @@ pub struct Record {
     pub pid: u32,
     /// QEMU's own QMP endpoint. The runner never holds it open.
     pub qmp_port: u16,
+    /// QEMU's private QMP socket, when it does not use TCP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qmp_socket: Option<std::path::PathBuf>,
     /// The runner's raw console port. An older origami's record has QEMU's
     /// own console here.
     pub console_port: u16,
@@ -21,6 +24,9 @@ pub struct Record {
     /// The runner's control socket, loopback TCP. Zero when absent.
     #[serde(default)]
     pub control_port: u16,
+    /// Private runner control endpoint, when the runner does not use TCP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_socket: Option<std::path::PathBuf>,
     /// QEMU's console chardev, which only the runner connects to. Zero
     /// when absent.
     #[serde(default)]
@@ -130,7 +136,7 @@ pub fn clear_if_current(dir: &Path, record: &Record) {
 }
 
 /// A lock on a machine or the serial minting, released when dropped.
-pub struct EditLock(pub(crate) fs::File);
+pub struct EditLock(pub(crate) fs::File, pub(crate) Option<std::path::PathBuf>);
 
 impl Drop for EditLock {
     // Closing alone is not enough: a child forked meanwhile holds the
@@ -143,6 +149,11 @@ impl Drop for EditLock {
 /// Hold the returned lock for the edit. A running machine holds the same lock
 /// for its whole life, so no separate liveness probe is needed.
 pub fn lock_for_edit(dir: &Path, action: &str) -> Result<EditLock> {
+    try_lock_for_edit(dir)?.ok_or_else(|| format!("stop the machine before {action}").into())
+}
+
+/// Take a machine lock if it is free, or return None when another holder owns it.
+pub fn try_lock_for_edit(dir: &Path) -> Result<Option<EditLock>> {
     fs::create_dir_all(dir.join("state"))?;
     let file = OpenOptions::new()
         .read(true)
@@ -150,10 +161,115 @@ pub fn lock_for_edit(dir: &Path, action: &str) -> Result<EditLock> {
         .create(true)
         .truncate(false)
         .open(dir.join("state/machine.lock"))?;
-    if file.try_lock().is_err() {
-        return Err(format!("stop the machine before {action}").into());
+    if let Err(error) = file.try_lock() {
+        return match error {
+            std::fs::TryLockError::WouldBlock => Ok(None),
+            std::fs::TryLockError::Error(error) => Err(error.into()),
+        };
     }
-    Ok(EditLock(file))
+    Ok(Some(EditLock(file, Some(dunce::canonicalize(dir)?))))
+}
+
+/// Summary of private runs that ended without an exit record.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Interruption {
+    pub detail: String,
+    pub count: u64,
+    pub last_run: String,
+    last_pid: u32,
+    last_qemu_pid: u32,
+}
+
+/// Preserve an interrupted private run before a new runner replaces its record.
+pub fn recover_interrupted(dir: &Path, lock: &EditLock) -> Result<()> {
+    if lock.1.as_deref() != Some(dunce::canonicalize(dir)?.as_path()) {
+        return Err("interrupted run recovery requires this machine's lock".into());
+    }
+    let old = match read(dir) {
+        Ok(record) if record.control_socket.is_some() => record,
+        Ok(_) => return Ok(()),
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+        {
+            return Ok(())
+        }
+        Err(error) => return Err(error),
+    };
+    #[cfg(unix)]
+    for pid in [old.pid, old.qemu_pid].into_iter().filter(|pid| *pid != 0) {
+        let pid = i32::try_from(pid).map_err(|_| "invalid recorded process id")?;
+        // SAFETY: signal zero checks process existence without sending a signal.
+        if unsafe { libc::kill(pid, 0) } == 0 {
+            return Err("a process from the previous run is still alive".into());
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            return Err(error.into());
+        }
+    }
+    #[cfg(unix)]
+    for path in [old.control_socket.as_deref(), old.qmp_socket.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        match fs::symlink_metadata(path) {
+            Ok(meta) => {
+                use std::os::unix::fs::FileTypeExt;
+                if !meta.file_type().is_socket() || !socket_is_stale(path)? {
+                    return Err("the previous private endpoint is still in use or invalid".into());
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let target = dir.join("state/interrupted.json");
+    let existing = read_interruption(dir)?;
+    let same = existing.as_ref().is_some_and(|note| {
+        note.last_run == old.name && note.last_pid == old.pid && note.last_qemu_pid == old.qemu_pid
+    });
+    if !same {
+        let count = existing
+            .map_or(Some(1), |note| note.count.checked_add(1))
+            .ok_or("interruption count overflow")?;
+        let note = Interruption {
+            detail: "The previous run was interrupted before it could report an exit.".into(),
+            count,
+            last_run: old.name.clone(),
+            last_pid: old.pid,
+            last_qemu_pid: old.qemu_pid,
+        };
+        let state = dir.join("state");
+        let mut file = tempfile::NamedTempFile::new_in(&state)?;
+        use std::io::Write;
+        file.write_all(&serde_json::to_vec(&note)?)?;
+        file.as_file().sync_all()?;
+        file.persist(&target).map_err(|e| e.error)?;
+        // Windows cannot open a folder as a file to sync it.
+        #[cfg(unix)]
+        fs::File::open(&state)?.sync_all()?;
+    }
+    clear_if_current(dir, &old);
+    Ok(())
+}
+
+/// The most recent interrupted private run, retained across the next start.
+pub fn read_interruption(dir: &Path) -> Result<Option<Interruption>> {
+    use std::io::Read;
+    match fs::File::open(dir.join("state/interrupted.json")) {
+        Ok(file) => {
+            let mut bytes = Vec::new();
+            file.take(4097).read_to_end(&mut bytes)?;
+            if bytes.len() > 4096 {
+                return Err("interruption receipt is too large".into());
+            }
+            Ok(Some(serde_json::from_slice(&bytes)?))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 pub fn is_locked(dir: &Path) -> Result<bool> {
@@ -175,6 +291,89 @@ pub fn is_locked(dir: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_private_run_is_recorded_and_cleared_under_its_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let lock = lock_for_edit(root.path(), "test").unwrap();
+        let record = Record {
+            pid: 0,
+            name: "old".into(),
+            control_socket: Some(root.path().join("control")),
+            ..Default::default()
+        };
+        write(root.path(), &record).unwrap();
+        recover_interrupted(root.path(), &lock).unwrap();
+        assert!(read(root.path()).is_err());
+        assert_eq!(read_interruption(root.path()).unwrap().unwrap().count, 1);
+    }
+
+    #[test]
+    fn repeated_interruption_is_counted_once_and_retains_history() {
+        let root = tempfile::tempdir().unwrap();
+        let lock = lock_for_edit(root.path(), "test").unwrap();
+        let mut record = Record {
+            pid: 0,
+            name: "first".into(),
+            control_socket: Some(root.path().join("control")),
+            ..Default::default()
+        };
+        write(root.path(), &record).unwrap();
+        recover_interrupted(root.path(), &lock).unwrap();
+        write(root.path(), &record).unwrap();
+        recover_interrupted(root.path(), &lock).unwrap();
+        assert_eq!(read_interruption(root.path()).unwrap().unwrap().count, 1);
+        record.name = "second".into();
+        write(root.path(), &record).unwrap();
+        recover_interrupted(root.path(), &lock).unwrap();
+        let receipt = read_interruption(root.path()).unwrap().unwrap();
+        assert_eq!(receipt.count, 2);
+        assert_eq!(receipt.last_run, "second");
+        assert!(read(root.path()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_live_recorded_process_is_not_an_interruption() {
+        let root = tempfile::tempdir().unwrap();
+        let lock = lock_for_edit(root.path(), "test").unwrap();
+        let record = Record {
+            pid: std::process::id(),
+            name: "live".into(),
+            control_socket: Some(root.path().join("absent")),
+            ..Default::default()
+        };
+        write(root.path(), &record).unwrap();
+        assert!(recover_interrupted(root.path(), &lock).is_err());
+        assert!(read(root.path()).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_live_private_control_socket_is_not_an_interruption() {
+        let root = tempfile::tempdir().unwrap();
+        let lock = lock_for_edit(root.path(), "test").unwrap();
+        let path = root.path().join("live.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let record = Record {
+            pid: std::process::id(),
+            name: "live".into(),
+            control_socket: Some(path),
+            ..Default::default()
+        };
+        write(root.path(), &record).unwrap();
+        assert!(recover_interrupted(root.path(), &lock).is_err());
+        assert!(read(root.path()).is_ok());
+        assert!(read_interruption(root.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn interruption_receipts_are_bounded() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("state")).unwrap();
+        std::fs::write(root.path().join("state/interrupted.json"), vec![b'x'; 4097]).unwrap();
+        assert!(read_interruption(root.path()).is_err());
+    }
 
     #[test]
     fn an_exit_note_is_read_back_and_cleared() {
@@ -218,5 +417,361 @@ mod tests {
         go.write_all(b"x").unwrap();
         assert!(child.join().unwrap().unwrap().success());
         again.unwrap();
+    }
+}
+
+/// Socket names for a machine under an app-owned private directory.
+#[cfg(unix)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrivatePaths {
+    pub control: std::path::PathBuf,
+    pub console: std::path::PathBuf,
+    pub display: std::path::PathBuf,
+    pub qmp: std::path::PathBuf,
+    pub events: std::path::PathBuf,
+    machine: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl PrivatePaths {
+    /// Create or reuse the machine's private socket directory.
+    pub fn prepare(&self) -> io::Result<()> {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        fn check(path: &Path) -> io::Result<()> {
+            let md = fs::symlink_metadata(path)?;
+            // SAFETY: geteuid has no preconditions.
+            if !md.is_dir() || md.uid() != unsafe { libc::geteuid() } || md.mode() & 0o077 != 0 {
+                return Err(io::Error::other(
+                    "socket directory must be private and owned by this user",
+                ));
+            }
+            Ok(())
+        }
+        let dir = self
+            .control
+            .parent()
+            .ok_or_else(|| io::Error::other("socket has no directory"))?;
+        let root = dir
+            .parent()
+            .ok_or_else(|| io::Error::other("socket has no root"))?;
+        check(root)?;
+        match fs::DirBuilder::new().mode(0o700).create(dir) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e),
+        }
+        check(dir)
+    }
+
+    /// Remove sockets left by a previous runner while the machine lock is held.
+    pub fn clear_stale(&self, lock: &EditLock) -> io::Result<()> {
+        if lock.1.as_deref() != Some(self.machine.as_path()) {
+            return Err(io::Error::other(
+                "socket cleanup requires this machine's lock",
+            ));
+        }
+        recover_interrupted(&self.machine, lock).map_err(io::Error::other)?;
+        use std::os::unix::fs::FileTypeExt;
+        let paths = [
+            &self.control,
+            &self.console,
+            &self.display,
+            &self.qmp,
+            &self.events,
+        ];
+        for path in paths {
+            match fs::symlink_metadata(path) {
+                Ok(md) if !md.file_type().is_socket() => {
+                    return Err(io::Error::other(format!(
+                        "not a socket: {}",
+                        path.display()
+                    )))
+                }
+                Ok(_) if socket_is_stale(path)? => (),
+                Ok(_) => {
+                    return Err(io::Error::other(format!(
+                        "socket is in use: {}",
+                        path.display()
+                    )))
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+        }
+        for path in paths {
+            match fs::remove_file(path) {
+                Ok(()) => (),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    pub fn new(root: &Path, machine: &Path) -> io::Result<Self> {
+        use std::os::unix::ffi::OsStrExt;
+        if !root.is_absolute() || !machine.is_absolute() {
+            return Err(io::Error::other(
+                "socket root and machine path must be absolute",
+            ));
+        }
+        let machine = dunce::canonicalize(machine)?;
+        let digest = crate::sha256_hex(machine.as_os_str().as_bytes());
+        let base = root.join(&digest[..32]);
+        let paths = Self {
+            control: base.join("c"),
+            console: base.join("s"),
+            display: base.join("d"),
+            qmp: base.join("q"),
+            events: base.join("e"),
+            machine,
+        };
+        if [
+            &paths.control,
+            &paths.console,
+            &paths.display,
+            &paths.qmp,
+            &paths.events,
+        ]
+        .iter()
+        .any(|p| p.as_os_str().as_bytes().len() > 100)
+        {
+            return Err(io::Error::other("socket root path is too long"));
+        }
+        Ok(paths)
+    }
+}
+
+#[cfg(unix)]
+fn socket_is_stale(path: &Path) -> io::Result<bool> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    let name = path.as_os_str().as_bytes();
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if name.contains(&0) || name.len() >= address.sun_path.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid socket path",
+        ));
+    }
+    address.sun_family = libc::AF_UNIX as _;
+    #[cfg(target_os = "macos")]
+    {
+        address.sun_len =
+            (std::mem::offset_of!(libc::sockaddr_un, sun_path) + name.len() + 1) as u8;
+    }
+    for (out, byte) in address.sun_path.iter_mut().zip(name) {
+        *out = *byte as _;
+    }
+    // Where the kernel has the flags, set them in socket() so no fork sees a window without them.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let kind = libc::SOCK_STREAM;
+    // SAFETY: socket returns an owned descriptor on success.
+    let fd = unsafe { libc::socket(libc::AF_UNIX, kind, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    // SAFETY: fcntl receives a valid descriptor.
+    if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0
+        || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let len =
+        (std::mem::offset_of!(libc::sockaddr_un, sun_path) + name.len() + 1) as libc::socklen_t;
+    let result = unsafe {
+        libc::connect(
+            fd.as_raw_fd(),
+            (&address as *const libc::sockaddr_un).cast(),
+            len,
+        )
+    };
+    if result == 0 {
+        return Ok(false);
+    }
+    match io::Error::last_os_error().raw_os_error() {
+        Some(libc::ECONNREFUSED) | Some(libc::ENOENT) => Ok(true),
+        Some(libc::EINPROGRESS) | Some(libc::EAGAIN) => Ok(false),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod private_socket_tests {
+    use super::*;
+
+    /// A socket file nobody listens on. Binding and dropping a listener is not
+    /// enough: a child another test forks meanwhile keeps it listening until
+    /// it execs.
+    fn dead_socket(path: &Path) {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+            // SAFETY: path is NUL-terminated.
+            assert_eq!(
+                unsafe { libc::mknod(path.as_ptr(), libc::S_IFSOCK | 0o600, 0) },
+                0
+            );
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        drop(std::os::unix::net::UnixListener::bind(path).unwrap());
+    }
+
+    #[test]
+    fn private_paths_are_short_stable_and_distinct_for_machines() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a-very-long-machine-name".repeat(8));
+        let b = root.path().join("other");
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        let paths = PrivatePaths::new(root.path(), &a).unwrap();
+        assert_eq!(paths, PrivatePaths::new(root.path(), &a).unwrap());
+        assert_ne!(paths, PrivatePaths::new(root.path(), &b).unwrap());
+        assert!(paths.control.as_os_str().len() <= 100);
+        assert!(paths.console.as_os_str().len() <= 100);
+        assert!(paths.display.as_os_str().len() <= 100);
+        assert!(paths.qmp.as_os_str().len() <= 100);
+        assert!(paths.events.as_os_str().len() <= 100);
+        assert_ne!(paths.qmp, paths.events);
+        assert_ne!(paths.control, paths.console);
+    }
+
+    #[test]
+    fn old_run_records_have_no_private_control_socket() {
+        let record: Record =
+            serde_json::from_str(r#"{"pid":1,"qmp_port":0,"console_port":0,"name":"old"}"#)
+                .unwrap();
+        assert!(record.control_socket.is_none());
+        assert!(record.qmp_socket.is_none());
+    }
+
+    #[test]
+    fn socket_directory_is_private_and_can_be_reused() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let paths = PrivatePaths::new(root.path(), root.path()).unwrap();
+        paths.prepare().unwrap();
+        paths.prepare().unwrap();
+        assert_eq!(
+            std::fs::metadata(paths.control.parent().unwrap())
+                .unwrap()
+                .mode()
+                & 0o777,
+            0o700
+        );
+    }
+
+    #[test]
+    fn socket_directory_refuses_a_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let paths = PrivatePaths::new(root.path(), root.path()).unwrap();
+        std::os::unix::fs::symlink(root.path(), paths.control.parent().unwrap()).unwrap();
+        assert!(paths.prepare().is_err());
+    }
+
+    #[test]
+    fn stale_cleanup_preserves_socket_when_recorded_process_is_alive() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let paths = PrivatePaths::new(root.path(), root.path()).unwrap();
+        paths.prepare().unwrap();
+        let lock = lock_for_edit(root.path(), "test").unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&paths.control).unwrap();
+        drop(listener);
+        write(
+            root.path(),
+            &Record {
+                pid: std::process::id(),
+                control_socket: Some(paths.control.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(paths.clear_stale(&lock).is_err());
+        assert!(paths.control.exists());
+        assert!(read(root.path()).is_ok());
+    }
+
+    #[test]
+    fn stale_socket_cleanup_keeps_unexpected_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let paths = PrivatePaths::new(root.path(), root.path()).unwrap();
+        paths.prepare().unwrap();
+        std::fs::create_dir(root.path().join("state")).unwrap();
+        let lock = lock_for_edit(root.path(), "testing").unwrap();
+        dead_socket(&paths.control);
+        std::fs::write(&paths.console, b"preserve").unwrap();
+        assert!(paths.clear_stale(&lock).is_err());
+        assert_eq!(std::fs::read(&paths.console).unwrap(), b"preserve");
+        std::fs::remove_file(&paths.console).unwrap();
+        paths.clear_stale(&lock).unwrap();
+        assert!(!paths.control.exists());
+    }
+
+    #[test]
+    fn symlinked_machine_paths_share_the_same_socket_identity() {
+        let root = tempfile::tempdir().unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let real = root.path().join("real");
+        let alias = root.path().join("alias");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let actual = PrivatePaths::new(root.path(), &real).unwrap();
+        let through_link = PrivatePaths::new(root.path(), &alias).unwrap();
+        assert_eq!(actual, through_link);
+        let lock = lock_for_edit(&alias, "testing").unwrap();
+        actual.prepare().unwrap();
+        actual.clear_stale(&lock).unwrap();
+    }
+
+    #[test]
+    fn stale_socket_cleanup_refuses_a_live_endpoint() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let paths = PrivatePaths::new(root.path(), root.path()).unwrap();
+        paths.prepare().unwrap();
+        let lock = lock_for_edit(root.path(), "testing").unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&paths.qmp).unwrap();
+        assert!(paths.clear_stale(&lock).is_err());
+        assert!(paths.qmp.exists());
+        std::fs::remove_file(&paths.qmp).unwrap();
+        dead_socket(&paths.qmp);
+        paths.clear_stale(&lock).unwrap();
+        assert!(!paths.qmp.exists());
+        drop(listener);
+    }
+
+    #[test]
+    fn stale_socket_cleanup_rejects_another_machines_lock() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        std::fs::create_dir(&a).unwrap();
+        let paths = PrivatePaths::new(root.path(), &a).unwrap();
+        paths.prepare().unwrap();
+        let lock = lock_for_edit(&b, "testing").unwrap();
+        assert!(paths.clear_stale(&lock).is_err());
+    }
+
+    #[test]
+    fn private_paths_refuse_an_overlong_root() {
+        let root = std::path::PathBuf::from(format!("/{}", "x".repeat(100)));
+        let machine = tempfile::tempdir().unwrap();
+        assert!(PrivatePaths::new(&root, machine.path()).is_err());
     }
 }

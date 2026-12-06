@@ -172,10 +172,12 @@ pub fn host(
     let mut rec = record::Record {
         pid: std::process::id(),
         qmp_port: hosted.qmp_port,
+        qmp_socket: None,
         console_port: raw.local_addr().port(),
         name: hosted.name,
         qemu_pid: hosted.engine_pid,
         control_port: server.local_addr().port(),
+        control_socket: None,
         engine_console: hosted.engine_console,
         started_by: started_by.into(),
         display_protocol: hosted.display_protocol,

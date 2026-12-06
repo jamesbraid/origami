@@ -423,6 +423,33 @@ fn a_reconnecting_guest_link_is_picked_up() {
 }
 
 #[test]
+fn nfs2_write_updates_the_shared_host_file() {
+    let mut r = rig();
+    let mut mount = rpc_call(0x41, 100005, 1, 1, &[4]);
+    mount.extend_from_slice(b"/src");
+    let reply = r.guest.udp_call(635, &mount);
+    assert_eq!(words(&reply[..28])[6], 0);
+    let mut lookup = rpc_call(0x42, 100003, 2, 4, &[]);
+    lookup.extend_from_slice(&reply[28..60]);
+    lookup.extend_from_slice(&9u32.to_be_bytes());
+    lookup.extend_from_slice(b"hello.txt\0\0\0");
+    let reply = r.guest.udp_call(2049, &lookup);
+    assert_eq!(words(&reply[..28])[6], 0);
+    let mut write = rpc_call(0x43, 100003, 2, 8, &[]);
+    write.extend_from_slice(&reply[28..60]);
+    for value in [0u32, 0, 3, 3] {
+        write.extend_from_slice(&value.to_be_bytes());
+    }
+    write.extend_from_slice(b"NFS\0");
+    let reply = r.guest.udp_call(2049, &write);
+    assert_eq!(words(&reply[..28])[6], 0);
+    assert_eq!(
+        std::fs::read(r._dir.path().join("hello.txt")).unwrap(),
+        b"NFS"
+    );
+}
+
+#[test]
 fn an_nfs2_read_reply_crosses_the_stack_as_fragments() {
     let mut r = rig();
     // MOUNT version 1 of "/src" gives a status and a 32-byte handle.

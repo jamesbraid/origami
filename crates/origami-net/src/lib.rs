@@ -13,6 +13,10 @@
 //!
 //! [`Server`]: origami_nfs::Server
 
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub mod android_dns;
+#[cfg(any(target_os = "android", test))]
+mod dns_limits;
 mod frame;
 mod host;
 mod stack;

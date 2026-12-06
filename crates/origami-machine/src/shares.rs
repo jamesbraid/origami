@@ -197,8 +197,10 @@ impl Running {
 
     /// For a hosted private network, the endpoint the NIC connects to.
     pub fn hosted_endpoint(&self) -> Option<String> {
-        self.hosted
-            .then(|| format!("tcp:{}", self.switch.guest_addr()))
+        self.hosted.then(|| match self.switch.guest_endpoint() {
+            Endpoint::Tcp(address) => format!("tcp:{address}"),
+            Endpoint::Unix(path) => path.to_string_lossy().into_owned(),
+        })
     }
 }
 
@@ -206,7 +208,32 @@ impl Running {
 /// or a private network with no server listening. Returns None for any
 /// other.
 pub fn start(dir: &Path, file: &MachineFile) -> Result<Option<Running>> {
+    start_inner(dir, file, None)
+}
+
+#[cfg(unix)]
+pub fn start_private(
+    dir: &Path,
+    file: &MachineFile,
+    socket_root: &Path,
+) -> Result<Option<Running>> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::symlink_metadata(socket_root)?;
+    if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+        return Err("share socket root must be private and owned by this user".into());
+    }
+    start_inner(dir, file, Some(socket_root))
+}
+
+fn start_inner(
+    dir: &Path,
+    file: &MachineFile,
+    socket_root: Option<&Path>,
+) -> Result<Option<Running>> {
     let private = file.network.mode == "private";
+    if socket_root.is_some() && private && file.network.endpoint.is_some() {
+        return Err("Android private network cannot use an external endpoint".into());
+    }
     let mut guest = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     if private {
         // Hosting means listening where the NIC will connect. Whatever
@@ -267,10 +294,23 @@ pub fn start(dir: &Path, file: &MachineFile) -> Result<Option<Running>> {
     // sends each frame with a call of its own, which a Unix socket makes
     // cheaper than loopback TCP. A hosted private network keeps the
     // address Instigator's contract names.
-    if !private {
+    if let Some(root) = socket_root {
+        let dir = tempfile::Builder::new().prefix("sw-").tempdir_in(root)?;
+        if dir.path().as_os_str().len() > 80 {
+            return Err("share socket path is too long".into());
+        }
+        cfg.socket_dir = Some(dir.keep());
+    } else if !private {
         cfg.socket_dir = origami_net::socket_dir();
     }
-    match Switch::start(cfg, server) {
+    let socket_dir = cfg.socket_dir.clone();
+    let result = Switch::start(cfg, server);
+    if result.is_err() {
+        if let Some(dir) = socket_dir {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+    match result {
         Ok(switch) => Ok(Some(Running {
             switch,
             hosted: private,
@@ -423,6 +463,68 @@ mod tests {
         );
         private.network.subnet = Some("8.8.8.0/24".into());
         assert!(address(&private).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_socket_root_keeps_share_endpoints_inside_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let shared = root.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        let machine = root.path().join("machine");
+        std::fs::create_dir(&machine).unwrap();
+        std::fs::create_dir(machine.join("state")).unwrap();
+        let mut f = file("user");
+        f.share[0].path = shared;
+        let running = start_private(&machine, &f, root.path()).unwrap().unwrap();
+        for endpoint in [running.ports().guest, running.ports().network] {
+            match endpoint {
+                Listen::Unix(path) => assert!(path.starts_with(root.path())),
+                Listen::Tcp(_) => panic!("private share used TCP"),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn android_hosted_private_unix_stack_answers_both_addresses() {
+        use std::io::{Read, Write};
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let machine = root.path().join("machine");
+        std::fs::create_dir(&machine).unwrap();
+        let mut f = file("private");
+        f.share.clear();
+        f.identity = Some(Identity {
+            mac: "08:00:69:12:34:56".into(),
+            emu_id: None,
+        });
+        let running = start_private(&machine, &f, root.path()).unwrap().unwrap();
+        let endpoint = running.hosted_endpoint().unwrap();
+        assert!(Path::new(&endpoint).starts_with(root.path()));
+        let mut nic = std::os::unix::net::UnixStream::connect(&endpoint).unwrap();
+        nic.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        for last in [2u8, 4] {
+            let mut arp = vec![0xff; 6];
+            arp.extend_from_slice(&[8, 0, 0x69, 0x12, 0x34, 0x56, 8, 6]);
+            arp.extend_from_slice(&[0, 1, 8, 0, 6, 4, 0, 1, 8, 0, 0x69, 0x12, 0x34, 0x56]);
+            arp.extend_from_slice(&[10, 98, 0, 65, 0, 0, 0, 0, 0, 0, 10, 98, 0, last]);
+            arp.resize(60, 0);
+            nic.write_all(&(arp.len() as u32).to_be_bytes()).unwrap();
+            nic.write_all(&arp).unwrap();
+            let mut header = [0; 4];
+            nic.read_exact(&mut header).unwrap();
+            let mut reply = vec![0; u32::from_be_bytes(header) as usize];
+            nic.read_exact(&mut reply).unwrap();
+            assert_eq!(&reply[20..22], &[0, 2]);
+            assert_eq!(&reply[28..32], &[10, 98, 0, last]);
+        }
+        f.network.endpoint = Some("tcp:127.0.0.1:1234".into());
+        assert!(start_private(&machine, &f, root.path()).is_err());
     }
 
     #[test]

@@ -19,11 +19,14 @@ pub mod migrate;
 pub mod model;
 pub mod nvram;
 pub mod profiles;
+#[cfg(unix)]
+pub mod protected_media;
 pub mod ready;
 pub mod serial;
 pub mod settings;
 pub mod shares;
 pub mod stores;
+pub mod supervisor;
 
 /// The error every fallible call here returns. It is `Send + Sync`, so it
 /// crosses threads and the facade's event queue; strings, I/O, TOML and JSON
@@ -1107,15 +1110,23 @@ pub fn validate_create_inputs(
     memory_per_node: Option<u32>,
     mac: Option<&str>,
 ) -> Result<()> {
+    validate_create_settings(offering, memory_per_node, mac)?;
+    match fs::symlink_metadata(dir) {
+        Ok(_) => Err(format!("destination already exists: {}", dir.display()).into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub fn validate_create_settings(
+    offering: &Offering,
+    memory_per_node: Option<u32>,
+    mac: Option<&str>,
+) -> Result<()> {
     check_memory(
         offering,
         memory_per_node.unwrap_or(profiles::default_memory(offering)),
     )?;
-    match fs::symlink_metadata(dir) {
-        Ok(_) => return Err(format!("destination already exists: {}", dir.display()).into()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
     if mac.is_some_and(|mac| !valid_mac(mac)) {
         return Err("--mac must contain six hexadecimal bytes".into());
     }
@@ -1133,6 +1144,15 @@ pub struct MachineInit<'a> {
     pub io_prom: Option<&'a Path>,
 }
 
+/// Initial settings written when a machine is created.
+pub struct MachineCreateOptions {
+    pub memory_per_node: Option<u32>,
+    pub identity: Option<Identity>,
+    pub pipes: Vec<graphics::Pipe>,
+    pub inputs: std::collections::BTreeMap<String, String>,
+    pub network: Option<Network>,
+}
+
 pub fn create_configured(
     dir: &Path,
     offering: &Offering,
@@ -1142,13 +1162,63 @@ pub fn create_configured(
     pipes: Vec<graphics::Pipe>,
     inputs: std::collections::BTreeMap<String, String>,
 ) -> Result<()> {
+    create_configured_with_network(
+        dir,
+        offering,
+        init,
+        MachineCreateOptions {
+            memory_per_node,
+            identity,
+            pipes,
+            inputs,
+            network: None,
+        },
+    )
+}
+
+/// Create a machine with an explicit initial network configuration.
+pub fn create_configured_with_network(
+    dir: &Path,
+    offering: &Offering,
+    init: &MachineInit<'_>,
+    options: MachineCreateOptions,
+) -> Result<()> {
+    create_configured_inner(dir, offering, init, options, false)
+}
+
+/// Populate a directory exclusively reserved by the caller.
+pub fn create_configured_in_reserved_dir(
+    dir: &Path,
+    offering: &Offering,
+    init: &MachineInit<'_>,
+    options: MachineCreateOptions,
+) -> Result<()> {
+    create_configured_inner(dir, offering, init, options, true)
+}
+
+fn create_configured_inner(
+    dir: &Path,
+    offering: &Offering,
+    init: &MachineInit<'_>,
+    options: MachineCreateOptions,
+    reserved: bool,
+) -> Result<()> {
+    let MachineCreateOptions {
+        memory_per_node,
+        identity,
+        pipes,
+        inputs,
+        network,
+    } = options;
     let memory_per_node = memory_per_node.unwrap_or(profiles::default_memory(offering));
     let padded = init.stores.stage_boot_prom(offering, init.boot_prom)?;
     let boot_prom = padded.as_ref().map_or(init.boot_prom, |file| file.as_ref());
     if let Some(parent) = dir.parent().filter(|parent| !parent.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
-    fs::create_dir(dir)?;
+    if !reserved {
+        fs::create_dir(dir)?;
+    }
     let result = (|| -> Result<()> {
         for name in ["drives", "logs"] {
             fs::create_dir(dir.join(name))?;
@@ -1157,13 +1227,16 @@ pub fn create_configured(
             .create_stores(offering, boot_prom, init.io_prom, &dir.join("state"))?;
         let mut machine =
             model::Machine::from_offering(offering, Some(memory_per_node), identity, pipes, inputs);
+        if let Some(network) = network {
+            machine.network = network;
+        }
         machine.firmware = model::FirmwareRecord::of(init.boot_prom, init.io_prom);
         machine.engine.id = init.stores.engine_id();
         let file = machine.to_file();
         fs::write(dir.join("machine.toml"), toml::to_string_pretty(&file)?)?;
         Ok(())
     })();
-    if result.is_err() {
+    if result.is_err() && !reserved {
         let _ = fs::remove_dir_all(dir);
     }
     result

@@ -9,7 +9,7 @@ use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,11 @@ const WORKER_QUEUE: usize = 1 << 20;
 /// Idle listeners kept for each TCP port.
 const LISTENERS: usize = 4;
 const SOCKET_BUFFER: usize = 256 * 1024;
+const UDP_CALL_LIMIT: usize = 64;
+const TCP_SOCKETS_PER_PORT: usize = 16;
+const TCP_WORKER_LIMIT: usize = 32;
+const RESPONSE_LIMIT: usize = 1 << 20;
+const RESPONSE_CHUNK: usize = 64 * 1024;
 const MAX_POLL: Duration = Duration::from_millis(50);
 
 /// Where the stack lives on the network.
@@ -60,10 +65,12 @@ enum Event {
     },
     TcpData {
         handle: SocketHandle,
+        budget: Arc<ResponseBudget>,
         data: Vec<u8>,
     },
     TcpDone {
         handle: SocketHandle,
+        budget: Arc<ResponseBudget>,
     },
     Stop,
 }
@@ -175,6 +182,58 @@ struct Conn {
     out: VecDeque<Vec<u8>>,
     out_off: usize,
     worker_done: bool,
+    response: Arc<ResponseBudget>,
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        self.response.close();
+    }
+}
+
+#[derive(Default)]
+struct ResponseBudget {
+    state: Mutex<(usize, bool)>,
+    ready: Condvar,
+}
+
+impl ResponseBudget {
+    fn reserve(&self, requested: usize) -> io::Result<usize> {
+        if requested == 0 {
+            return Ok(0);
+        }
+        let mut state = self.state.lock().unwrap();
+        while state.0 >= RESPONSE_LIMIT && !state.1 {
+            state = self.ready.wait(state).unwrap();
+        }
+        if state.1 {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        let amount = requested.min(RESPONSE_CHUNK).min(RESPONSE_LIMIT - state.0);
+        state.0 += amount;
+        Ok(amount)
+    }
+
+    fn release(&self, amount: usize) {
+        let mut state = self.state.lock().unwrap();
+        state.0 -= amount;
+        self.ready.notify_one();
+    }
+
+    fn close(&self) {
+        self.state.lock().unwrap().1 = true;
+        self.ready.notify_all();
+    }
+}
+
+fn udp_call_queue() -> (SyncSender<UdpCall>, Receiver<UdpCall>) {
+    mpsc::sync_channel(UDP_CALL_LIMIT)
+}
+
+fn listener_additions(total: usize, idle: usize) -> usize {
+    LISTENERS
+        .saturating_sub(idle)
+        .min(TCP_SOCKETS_PER_PORT.saturating_sub(total))
 }
 
 struct Inner {
@@ -191,7 +250,7 @@ struct Inner {
     /// Listeners and accepted connections, by port.
     tcp: Vec<(u16, SocketHandle)>,
     conns: HashMap<SocketHandle, Conn>,
-    udp_calls: Sender<UdpCall>,
+    udp_calls: SyncSender<UdpCall>,
     workers: Vec<JoinHandle<()>>,
 }
 
@@ -255,12 +314,16 @@ impl Inner {
 
         // One thread answers UDP calls in arrival order, as a single
         // socket would.
-        let (udp_calls, udp_rx) = mpsc::channel::<UdpCall>();
+        let (udp_calls, udp_rx) = udp_call_queue();
         let mut workers = Vec::new();
         if let Some(server) = server.clone() {
             let events = events.clone();
+            let stop = stop.clone();
             workers.push(thread::spawn(move || {
                 while let Ok((port, from, to, local, data)) = udp_rx.recv() {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
                     if let Some(reply) = server.handle_datagram(from, &data) {
                         if events
                             .send(Event::UdpReply {
@@ -311,7 +374,8 @@ impl Inner {
             .iter()
             .filter(|(p, h)| *p == port && self.sockets.get::<tcp::Socket>(*h).is_listening())
             .count();
-        for _ in idle..LISTENERS {
+        let total = self.tcp.iter().filter(|(p, _)| *p == port).count();
+        for _ in 0..listener_additions(total, idle) {
             let mut s = tcp::Socket::new(
                 tcp::SocketBuffer::new(vec![0; SOCKET_BUFFER]),
                 tcp::SocketBuffer::new(vec![0; SOCKET_BUFFER]),
@@ -325,7 +389,7 @@ impl Inner {
     }
 
     fn run(mut self, rx: Receiver<Event>) {
-        loop {
+        'running: loop {
             let wait = self
                 .iface
                 .poll_delay(self.now(), &self.sockets)
@@ -340,14 +404,14 @@ impl Inner {
             let mut budget = 256;
             while let Some(ev) = next {
                 if !self.handle(ev) {
-                    self.shutdown();
-                    return;
+                    break 'running;
                 }
                 budget -= 1;
                 next = if budget > 0 { rx.try_recv().ok() } else { None };
             }
             self.pump();
         }
+        drop(rx);
         self.shutdown();
     }
 
@@ -355,7 +419,7 @@ impl Inner {
         self.stop.store(true, Ordering::Relaxed);
         // Closing every channel lets each worker's read end.
         self.conns.clear();
-        let (dead, _) = mpsc::channel();
+        let (dead, _) = mpsc::sync_channel(0);
         self.udp_calls = dead;
         for w in self.workers.drain(..) {
             let _ = w.join();
@@ -388,13 +452,27 @@ impl Inner {
                         .send_slice(&data, meta);
                 }
             }
-            Event::TcpData { handle, data } => {
-                if let Some(c) = self.conns.get_mut(&handle) {
+            Event::TcpData {
+                handle,
+                budget,
+                data,
+            } => {
+                if let Some(c) = self
+                    .conns
+                    .get_mut(&handle)
+                    .filter(|c| Arc::ptr_eq(&c.response, &budget))
+                {
                     c.out.push_back(data);
+                } else {
+                    budget.release(data.len());
                 }
             }
-            Event::TcpDone { handle } => {
-                if let Some(c) = self.conns.get_mut(&handle) {
+            Event::TcpDone { handle, budget } => {
+                if let Some(c) = self
+                    .conns
+                    .get_mut(&handle)
+                    .filter(|c| Arc::ptr_eq(&c.response, &budget))
+                {
                     c.worker_done = true;
                 }
             }
@@ -435,12 +513,13 @@ impl Inner {
                 let ep = meta.endpoint;
                 let IpAddress::Ipv4(a) = ep.addr;
                 let from = SocketAddr::new(IpAddr::V4(a), ep.port);
-                let _ = self
-                    .udp_calls
-                    .send((port, from, ep, meta.local_address, data.to_vec()));
+                let _ =
+                    self.udp_calls
+                        .try_send((port, from, ep, meta.local_address, data.to_vec()));
                 moved = true;
             }
         }
+        self.workers.retain(|worker| !worker.is_finished());
         let handles: Vec<(u16, SocketHandle)> = self.tcp.clone();
         let mut gone = Vec::new();
         for (port, h) in handles {
@@ -460,7 +539,9 @@ impl Inner {
                 let Some(ep) = ep else { continue };
                 let IpAddress::Ipv4(a) = ep.addr;
                 let peer = SocketAddr::new(IpAddr::V4(a), ep.port);
-                if !self.server.as_ref().is_some_and(|s| s.admits(peer)) {
+                if self.workers.len() > TCP_WORKER_LIMIT
+                    || !self.server.as_ref().is_some_and(|s| s.admits(peer))
+                {
                     s.abort();
                     continue;
                 }
@@ -498,6 +579,7 @@ impl Inner {
                 }
                 moved = true;
                 c.out_off += n;
+                c.response.release(n);
                 if c.out_off == front.len() {
                     c.out.pop_front();
                     c.out_off = 0;
@@ -529,22 +611,28 @@ impl Inner {
     fn accept(&mut self, handle: SocketHandle, peer: SocketAddr) {
         let (to_worker, from_stack) = mpsc::channel();
         let queued = Arc::new(AtomicUsize::new(0));
+        let response = Arc::new(ResponseBudget::default());
         let mut stream = ConnStream {
             handle,
             input: from_stack,
             pending: Vec::new(),
             pos: 0,
             queued: queued.clone(),
+            response: response.clone(),
             events: self.events.clone(),
         };
         let Some(server) = self.server.clone() else {
             return;
         };
         let (stop, events) = (self.stop.clone(), self.events.clone());
+        let worker_response = response.clone();
         self.workers.retain(|w| !w.is_finished());
         self.workers.push(thread::spawn(move || {
             let _ = server.serve_stream(peer, &mut stream, Some(&stop));
-            let _ = events.send(Event::TcpDone { handle });
+            let _ = events.send(Event::TcpDone {
+                handle,
+                budget: worker_response,
+            });
         }));
         self.conns.insert(
             handle,
@@ -554,6 +642,7 @@ impl Inner {
                 out: VecDeque::new(),
                 out_off: 0,
                 worker_done: false,
+                response,
             },
         );
         // Replenish the listener this connection used.
@@ -569,6 +658,7 @@ struct ConnStream {
     pending: Vec<u8>,
     pos: usize,
     queued: Arc<AtomicUsize>,
+    response: Arc<ResponseBudget>,
     events: SyncSender<Event>,
 }
 
@@ -596,16 +686,107 @@ impl Read for ConnStream {
 
 impl Write for ConnStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.events
+        let count = self.response.reserve(buf.len())?;
+        if count == 0 {
+            return Ok(0);
+        }
+        if self
+            .events
             .send(Event::TcpData {
                 handle: self.handle,
-                data: buf.to_vec(),
+                budget: self.response.clone(),
+                data: buf[..count].to_vec(),
             })
-            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
-        Ok(buf.len())
+            .is_err()
+        {
+            self.response.release(count);
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(count)
     }
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    #[test]
+    fn udp_queue_stays_bounded_when_worker_stalls() {
+        let (tx, rx) = udp_call_queue();
+        for _ in 0..UDP_CALL_LIMIT {
+            assert!(tx
+                .try_send((
+                    0,
+                    "127.0.0.1:1".parse().unwrap(),
+                    IpEndpoint::new(IpAddress::Ipv4(Ipv4Addr::LOCALHOST), 1),
+                    None,
+                    vec![0; 8]
+                ))
+                .is_ok());
+        }
+        assert!(matches!(
+            tx.try_send((
+                0,
+                "127.0.0.1:1".parse().unwrap(),
+                IpEndpoint::new(IpAddress::Ipv4(Ipv4Addr::LOCALHOST), 1),
+                None,
+                vec![0; 8]
+            )),
+            Err(mpsc::TrySendError::Full(_))
+        ));
+        rx.recv().unwrap();
+        assert!(tx
+            .try_send((
+                0,
+                "127.0.0.1:1".parse().unwrap(),
+                IpEndpoint::new(IpAddress::Ipv4(Ipv4Addr::LOCALHOST), 1),
+                None,
+                vec![0; 8]
+            ))
+            .is_ok());
+    }
+
+    #[test]
+    fn response_budget_blocks_then_recovers_and_closes() {
+        let budget = Arc::new(ResponseBudget::default());
+        for _ in 0..(RESPONSE_LIMIT / RESPONSE_CHUNK) {
+            assert_eq!(budget.reserve(RESPONSE_CHUNK).unwrap(), RESPONSE_CHUNK);
+        }
+        let other = budget.clone();
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            tx.send(other.reserve(1)).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        budget.release(1);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap(), 1);
+        worker.join().unwrap();
+        budget.close();
+        assert!(budget.reserve(1).is_err());
+    }
+
+    #[test]
+    fn socket_admission_recovers_after_a_slot_frees() {
+        assert_eq!(listener_additions(0, 0), LISTENERS);
+        assert_eq!(listener_additions(TCP_SOCKETS_PER_PORT, 0), 0);
+        assert_eq!(listener_additions(TCP_SOCKETS_PER_PORT - 1, 0), 1);
+    }
+
+    #[test]
+    fn dropping_event_receiver_releases_blocked_response_sender() {
+        let (tx, rx) = mpsc::sync_channel::<Event>(1);
+        tx.send(Event::Frame(vec![])).unwrap();
+        let (done, result) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            done.send(tx.send(Event::Frame(vec![])).is_err()).unwrap();
+        });
+        assert!(result.recv_timeout(Duration::from_millis(100)).is_err());
+        drop(rx);
+        assert!(result.recv_timeout(Duration::from_secs(2)).unwrap());
+        worker.join().unwrap();
     }
 }

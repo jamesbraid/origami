@@ -4,6 +4,7 @@
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
@@ -48,7 +49,20 @@ impl SwitchConfig {
 
 /// One QEMU connection, replaced when QEMU reconnects.
 #[derive(Default)]
-struct Slot(Mutex<Option<Conn>>);
+struct Slot(Mutex<SlotState>);
+
+#[derive(Default)]
+struct SlotState {
+    connection: Option<SlotConnection>,
+    /// Set by `close`: a connection accepted just before the switch stopped
+    /// must not be installed after it, or nothing would wake its reader.
+    closed: bool,
+}
+
+struct SlotConnection {
+    writer: Arc<Mutex<Conn>>,
+    shutdown: Conn,
+}
 
 impl Slot {
     /// Sends frames already carrying their lengths, in one write.
@@ -56,26 +70,55 @@ impl Slot {
         if framed.is_empty() {
             return;
         }
-        let mut g = self.0.lock().unwrap();
-        if let Some(s) = g.as_mut() {
-            if s.write_all(framed).is_err() {
-                // The peer went away; its reader notices and clears the
-                // slot. Frames sent meanwhile are lost, as on a dead link.
-                let _ = s.shutdown(Shutdown::Both);
-                *g = None;
+        let writer = self
+            .0
+            .lock()
+            .unwrap()
+            .connection
+            .as_ref()
+            .map(|c| c.writer.clone());
+        if let Some(writer) = writer {
+            let failed = writer.lock().unwrap().write_all(framed).is_err();
+            if failed {
+                let mut slot = self.0.lock().unwrap();
+                if slot
+                    .connection
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(&current.writer, &writer))
+                {
+                    if let Some(old) = slot.connection.take() {
+                        let _ = old.shutdown.shutdown(Shutdown::Both);
+                    }
+                }
             }
         }
     }
 
     fn replace(&self, s: Conn) {
-        if let Some(old) = self.0.lock().unwrap().replace(s) {
-            let _ = old.shutdown(Shutdown::Both);
+        let Ok(shutdown) = s.try_clone() else {
+            let _ = s.shutdown(Shutdown::Both);
+            return;
+        };
+        let connection = SlotConnection {
+            writer: Arc::new(Mutex::new(s)),
+            shutdown,
+        };
+        let mut slot = self.0.lock().unwrap();
+        if slot.closed {
+            let _ = connection.shutdown.shutdown(Shutdown::Both);
+            return;
+        }
+        if let Some(old) = slot.connection.replace(connection) {
+            let _ = old.shutdown.shutdown(Shutdown::Both);
         }
     }
 
+    /// Drops the connection and refuses any later one.
     fn close(&self) {
-        if let Some(s) = self.0.lock().unwrap().take() {
-            let _ = s.shutdown(Shutdown::Both);
+        let mut slot = self.0.lock().unwrap();
+        slot.closed = true;
+        if let Some(connection) = slot.connection.take() {
+            let _ = connection.shutdown.shutdown(Shutdown::Both);
         }
     }
 }
@@ -204,7 +247,10 @@ fn spawn_accept(
     stop: Arc<std::sync::atomic::AtomicBool>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
+        // A superseded reader may be blocked writing to a stalled peer, so
+        // join readers when the switch stops, not before the next connection.
         let mut readers: Vec<JoinHandle<()>> = Vec::new();
+        let current = Arc::new(AtomicU64::new(0));
         loop {
             let conn = listener.accept();
             if stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -219,9 +265,14 @@ fn spawn_accept(
             } else {
                 &shared.network
             };
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            readers.retain(|r| !r.is_finished());
+            let id = current.fetch_add(1, Ordering::SeqCst) + 1;
             slot.replace(conn);
             let shared = shared.clone();
-            readers.retain(|r| !r.is_finished());
+            let current = current.clone();
             readers.push(thread::spawn(move || {
                 let mut framer = Framer::new();
                 let mut out = Vec::new();
@@ -232,6 +283,9 @@ fn spawn_accept(
                         break;
                     }
                     let Ok(whole) = framer.whole() else { break };
+                    if current.load(Ordering::SeqCst) != id {
+                        break;
+                    }
                     if guest {
                         from_guest(&shared, whole, &mut out);
                     } else {
@@ -242,8 +296,8 @@ fn spawn_accept(
                 }
             }));
         }
-        for r in readers {
-            let _ = r.join();
+        for reader in readers {
+            let _ = reader.join();
         }
     })
 }
@@ -263,12 +317,203 @@ fn from_guest(shared: &Shared, whole: &[u8], out: &mut Vec<u8>) {
             to_stack.push(frame.to_vec());
         }
     }
-    shared.network.send_framed(out);
+    // The stack first: a network peer that has stopped reading blocks the
+    // write below, and must not keep the stack from answering the guest.
     if !to_stack.is_empty() {
         if let Some(s) = shared.stack.lock().unwrap().as_ref() {
             for frame in to_stack {
                 s.receive(frame);
             }
         }
+    }
+    shared.network.send_framed(out);
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixStream;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn switch_stops_with_stalled_peer_and_reconnecting_guest() {
+        let root = tempfile::tempdir().unwrap();
+        let sockets = root.path().join("switch");
+        std::fs::create_dir(&sockets).unwrap();
+        let mut cfg = SwitchConfig::new(StackConfig {
+            mac: [8, 0, 0x69, 0, 0, 4],
+            ip: Ipv4Addr::new(10, 98, 0, 4),
+            prefix: 24,
+            aliases: vec![],
+            addressing: None,
+        });
+        cfg.socket_dir = Some(sockets);
+        let switch = Switch::start(cfg, None).unwrap();
+        let Endpoint::Unix(network) = switch.network_endpoint() else {
+            panic!("network is not Unix")
+        };
+        let peer = UnixStream::connect(network).unwrap();
+        let Endpoint::Unix(guest) = switch.guest_endpoint() else {
+            panic!("guest is not Unix")
+        };
+        let guest_path = guest.clone();
+        let mut guest = UnixStream::connect(&guest_path).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        let writer = thread::spawn(move || {
+            let mut frame = vec![0; 1514];
+            frame[..6].copy_from_slice(&[0x52, 0x55, 0, 0, 0, 2]);
+            frame[12..14].copy_from_slice(&[8, 0]);
+            let mut packet = (frame.len() as u32).to_be_bytes().to_vec();
+            packet.extend_from_slice(&frame);
+            for _ in 0..10_000 {
+                if guest.write_all(&packet).is_err() {
+                    break;
+                }
+            }
+        });
+        thread::sleep(Duration::from_millis(100));
+        let reconnects: Vec<_> = (0..8)
+            .map(|_| UnixStream::connect(&guest_path).unwrap())
+            .collect();
+        let (done_tx, done_rx) = mpsc::channel();
+        let shutdown = thread::spawn(move || {
+            drop(switch);
+            done_tx.send(()).unwrap();
+        });
+        let stopped = done_rx.recv_timeout(Duration::from_secs(3)).is_ok();
+        drop(reconnects);
+        drop(peer);
+        writer.join().unwrap();
+        shutdown.join().unwrap();
+        assert!(stopped, "switch stop waited on a stalled peer");
+    }
+
+    #[test]
+    fn reconnecting_guest_is_served_while_the_peer_is_stalled() {
+        use std::io::Read;
+        let root = tempfile::tempdir().unwrap();
+        let sockets = root.path().join("switch");
+        std::fs::create_dir(&sockets).unwrap();
+        let mut cfg = SwitchConfig::new(StackConfig {
+            mac: [8, 0, 0x69, 0, 0, 4],
+            ip: Ipv4Addr::new(10, 98, 0, 4),
+            prefix: 24,
+            aliases: vec![],
+            addressing: None,
+        });
+        cfg.socket_dir = Some(sockets);
+        let switch = Switch::start(cfg, None).unwrap();
+        let Endpoint::Unix(network) = switch.network_endpoint() else {
+            panic!("network is not Unix")
+        };
+        // Connects and never reads.
+        let peer = UnixStream::connect(network).unwrap();
+        let Endpoint::Unix(guest_path) = switch.guest_endpoint().clone() else {
+            panic!("guest is not Unix")
+        };
+        let mut first = UnixStream::connect(&guest_path).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        let flood = thread::spawn(move || {
+            let mut frame = vec![0; 1514];
+            frame[..6].copy_from_slice(&[0x52, 0x55, 0, 0, 0, 2]);
+            frame[12..14].copy_from_slice(&[8, 0]);
+            let mut packet = (frame.len() as u32).to_be_bytes().to_vec();
+            packet.extend_from_slice(&frame);
+            for _ in 0..10_000 {
+                if first.write_all(&packet).is_err() {
+                    break;
+                }
+            }
+        });
+        thread::sleep(Duration::from_millis(300));
+        let mut second = UnixStream::connect(&guest_path).unwrap();
+        second
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut arp = vec![0xff; 6];
+        arp.extend_from_slice(&[0x52, 0x55, 0, 0, 0, 3, 8, 6, 0, 1, 8, 0, 6, 4, 0, 1]);
+        arp.extend_from_slice(&[0x52, 0x55, 0, 0, 0, 3, 10, 98, 0, 9]);
+        arp.extend_from_slice(&[0; 6]);
+        arp.extend_from_slice(&[10, 98, 0, 4]);
+        let mut packet = (arp.len() as u32).to_be_bytes().to_vec();
+        packet.extend_from_slice(&arp);
+        second.write_all(&packet).unwrap();
+        let mut len = [0; 4];
+        let reply = second.read_exact(&mut len);
+        drop(peer);
+        drop(second);
+        flood.join().unwrap();
+        drop(switch);
+        reply.expect("the reconnected guest got no ARP reply");
+    }
+
+    #[test]
+    fn old_writer_failure_does_not_clear_replacement() {
+        use std::io::Read;
+        let (first, first_peer) = UnixStream::pair().unwrap();
+        let slot = Arc::new(Slot::default());
+        slot.replace(Conn::Unix(first));
+        let writing = slot.clone();
+        let (started_tx, started_rx) = mpsc::channel();
+        let writer = thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            writing.send_framed(&vec![0; 8 * 1024 * 1024]);
+        });
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        let (second, mut second_peer) = UnixStream::pair().unwrap();
+        second_peer
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        slot.replace(Conn::Unix(second));
+        writer.join().unwrap();
+        slot.send_framed(b"new");
+        let mut got = [0; 3];
+        second_peer.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"new");
+        drop(first_peer);
+    }
+
+    #[test]
+    fn a_connection_replaced_in_after_close_is_shut() {
+        use std::io::Read;
+        let (ours, mut peer) = UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let slot = Slot::default();
+        slot.close();
+        slot.replace(Conn::Unix(ours));
+        let mut byte = [0; 1];
+        assert_eq!(
+            peer.read(&mut byte).unwrap(),
+            0,
+            "the late connection stayed open"
+        );
+    }
+
+    #[test]
+    fn close_interrupts_a_backpressured_writer() {
+        let (sender, peer) = UnixStream::pair().unwrap();
+        let slot = Arc::new(Slot::default());
+        slot.replace(Conn::Unix(sender));
+        let (started_tx, started_rx) = mpsc::channel();
+        let writing = slot.clone();
+        let writer = thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            writing.send_framed(&vec![0; 8 * 1024 * 1024]);
+        });
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        let (closed_tx, closed_rx) = mpsc::channel();
+        let closing = slot.clone();
+        let closer = thread::spawn(move || {
+            closing.close();
+            closed_tx.send(()).unwrap();
+        });
+        let closed = closed_rx.recv_timeout(Duration::from_secs(2)).is_ok();
+        drop(peer);
+        writer.join().unwrap();
+        closer.join().unwrap();
+        assert!(closed, "slot close waited for the blocked writer");
     }
 }

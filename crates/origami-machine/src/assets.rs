@@ -1,6 +1,6 @@
 use crate::Result;
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Deserialize)]
 pub struct Manifest {
@@ -109,21 +109,35 @@ pub(crate) fn https_agent(global: Option<std::time::Duration>) -> ureq::Agent {
         .into()
 }
 
+fn cached_prom(root: &Path, prom: &Prom) -> Result<Option<PathBuf>> {
+    let name = prom.path.rsplit('/').next().unwrap_or(&prom.path);
+    let path = root.join("proms").join(&prom.sha256).join(name);
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() == prom.size)
+        && crate::sha256_file(&path)? == prom.sha256
+    {
+        Ok(Some(path))
+    } else {
+        Ok(None)
+    }
+}
+
 /// Download the registry's image of kind `kind`, or reuse a
 /// verified cached copy.
 pub fn acquire(kind: &str) -> Result<PathBuf> {
+    acquire_in(kind, &cache_dir()?)
+}
+
+pub fn acquire_in(kind: &str, root: &Path) -> Result<PathBuf> {
     use std::io::{Read, Write};
     let manifest = manifest()?;
     let prom = manifest.get(kind)?;
     let name = prom.path.rsplit('/').next().unwrap_or(&prom.path);
     // Each image keeps SGI's file name, under a directory named by its digest.
-    let cache = cache_dir()?.join("proms").join(&prom.sha256);
+    let cache = root.join("proms").join(&prom.sha256);
     let fetch = || -> Result<PathBuf> {
         std::fs::create_dir_all(&cache)?;
         let path = cache.join(name);
-        if std::fs::metadata(&path).is_ok_and(|m| m.len() == prom.size)
-            && crate::sha256_file(&path)? == prom.sha256
-        {
+        if let Some(path) = cached_prom(root, prom)? {
             return Ok(path);
         }
         eprintln!(
@@ -171,6 +185,27 @@ mod tests {
             PathBuf::from("/home/me/.cache/origami")
         );
         assert!(cache_dir_in(None, None).is_err());
+    }
+
+    #[test]
+    fn explicit_prom_cache_checks_bytes_and_keeps_roots_separate() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let bytes = b"synthetic firmware";
+        let prom = Prom {
+            kind: "test".into(),
+            path: "x/test.bin".into(),
+            size: bytes.len() as u64,
+            sha256: crate::sha256_hex(bytes),
+            version: String::new(),
+        };
+        let folder = a.path().join("proms").join(&prom.sha256);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("test.bin"), bytes).unwrap();
+        assert!(cached_prom(a.path(), &prom).unwrap().is_some());
+        assert!(cached_prom(b.path(), &prom).unwrap().is_none());
+        std::fs::write(folder.join("test.bin"), b"synthetic firmwarE").unwrap();
+        assert!(cached_prom(a.path(), &prom).unwrap().is_none());
     }
 
     #[test]

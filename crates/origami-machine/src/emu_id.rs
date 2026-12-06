@@ -53,7 +53,7 @@ pub fn lock(dir: &Path) -> Result<crate::control::EditLock> {
         .truncate(false)
         .open(parent.join(".origami-serials.lock"))?;
     file.lock()?;
-    Ok(crate::control::EditLock(file))
+    Ok(crate::control::EditLock(file, None))
 }
 
 /// A warning for each running machine beside `dir` that holds the same
