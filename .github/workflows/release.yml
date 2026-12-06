@@ -139,6 +139,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -148,13 +149,76 @@ jobs:
           pattern: origami-*
           path: assets
           merge-multiple: true
+      - name: Verify the Android candidate run
+        if: vars.ORIGAMI_ANDROID_CANDIDATE_TAG == github.ref_name
+        env:
+          CANDIDATE_RUN_ID: ${{ vars.ORIGAMI_ANDROID_CANDIDATE_RUN_ID }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          workflow=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/android-candidate.yml" --jq .id)
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN_ID" \
+            --jq '[.workflow_id, .head_sha, .event, .conclusion] | @tsv')
+          expected=$(printf '%s\t%s\tworkflow_dispatch\tsuccess' "$workflow" "$(git rev-parse HEAD)")
+          if [ "$run" != "$expected" ]; then
+            echo "The Android candidate run does not match the release checkout." >&2
+            exit 1
+          fi
+      - name: Download the qualified Android candidate
+        if: vars.ORIGAMI_ANDROID_CANDIDATE_TAG == github.ref_name
+        uses: actions/download-artifact@v4
+        with:
+          name: android-signed-candidate
+          path: ${{ runner.temp }}/android-candidate
+          run-id: ${{ vars.ORIGAMI_ANDROID_CANDIDATE_RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: Match the Android candidate to the release tag
+        if: vars.ORIGAMI_ANDROID_CANDIDATE_TAG == github.ref_name
+        env:
+          TAG: ${{ github.ref_name }}
+          QUALIFIED_APK_SHA256: ${{ vars.ORIGAMI_ANDROID_QUALIFIED_APK_SHA256 }}
+        run: |
+          set -euo pipefail
+          candidate="$RUNNER_TEMP/android-candidate"
+          version=${TAG#v}
+          [[ "$QUALIFIED_APK_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          if [ "$(cat "$candidate/product-revision")" != "$(git rev-parse HEAD)" ]; then
+            echo "The Android candidate was built from a different revision." >&2
+            exit 1
+          fi
+          apk="origami-$version-android-arm64.apk"
+          printf '%s  %s\n' "$QUALIFIED_APK_SHA256" "$candidate/$apk" | sha256sum --strict -c -
+          for asset in "$candidate"/origami-"$version"-android-*; do
+            if [ -e "assets/${asset##*/}" ] || [ -L "assets/${asset##*/}" ]; then
+              echo "The release already contains ${asset##*/}." >&2
+              exit 1
+            fi
+            cp -- "$asset" assets/
+          done
       - name: Checksums and release notes
         env:
           TAG: ${{ github.ref_name }}
+          ORIGAMI_ANDROID_CERT_SHA256: ${{ vars.ORIGAMI_ANDROID_CERT_SHA256 }}
         run: |
           set -eu
           version=${TAG#v}
-          .github/scripts/release-assets.sh "$version" assets
+          if [ -f "assets/origami-$version-android-arm64.apk" ]; then
+            proof="$RUNNER_TEMP/android-candidate/qemu-system-mips64-unstripped"
+            if [ -f "$proof" ]; then
+              export ORIGAMI_ANDROID_QEMU_UNSTRIPPED="$proof"
+            fi
+            archive=$(python3 apps/android/verify-apk.py --fetch-qemu-archive "$RUNNER_TEMP/android-qemu.tar.gz" --require-qemu-capabilities)
+            if [ -n "$archive" ]; then
+              export ORIGAMI_ANDROID_QEMU_ARCHIVE="$archive"
+            fi
+            tools="${ANDROID_HOME:?}/build-tools/37.0.0"
+            if [ ! -x "$tools/apksigner" ] || [ ! -x "$tools/aapt2" ] || [ ! -x "$tools/zipalign" ]; then
+              sdkmanager --sdk_root="$ANDROID_HOME" "build-tools;37.0.0"
+            fi
+            export ORIGAMI_ANDROID_BUILD_TOOLS="$tools"
+          fi
+          .github/scripts/release-assets.sh "$version" assets --verify-android
           # The section under "## <version> - <date>" (or a bare "## <version>"
           # for releases before dated headings), up to the next "## ".
           awk -v v="$version" '$0 == "## " v || index($0, "## " v " - ") == 1 {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
@@ -171,7 +235,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" assets/* --verify-tag --title "Origami $TAG" --notes-file notes.md
+          gh release create "$TAG" assets/origami-* assets/SHA256SUMS --verify-tag --title "Origami $TAG" --notes-file notes.md
 
   # The tap's cask and formula follow the release just published. Only v*
   # tags reach the release environment, which holds the tap token. A tag with
