@@ -6,6 +6,9 @@ edition = "2021"
 rust-version = "1.95"
 license = "BSD-3-Clause"
 
+[features]
+android-vulkan-diagnostic = []
+
 [build-dependencies]
 serde_json = "1"
 
@@ -31,7 +34,7 @@ libc = "0.2"
 
 # Importing QEMU's memory needs the same ash (Vulkan: Linux and Windows) and
 # Metal bindings wgpu-hal 30 builds against, to name their types.
-[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "android", windows))'.dependencies]
 ash = "0.38"
 
 [target.'cfg(target_os = "macos")'.dependencies]

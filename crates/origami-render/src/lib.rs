@@ -3,6 +3,8 @@
 //! the area of the view that shows it. Toolkit-free: it speaks wgpu, and a
 //! window toolkit or a native host supplies the surfaces.
 
+#[cfg(target_os = "android")]
+pub mod android_vulkan;
 mod blit;
 mod compose;
 mod cube;

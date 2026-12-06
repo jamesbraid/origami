@@ -217,24 +217,37 @@ impl Blit {
         mode: ScaleMode,
         cursor: Option<&CursorDraw>,
     ) {
-        let l = layout(area, (head.width, head.height), mode);
-        let params: [f32; 12] = [
-            area.0 as f32,
-            area.1 as f32,
-            head.width as f32,
-            head.height as f32,
-            f32::from_bits(match mode {
-                ScaleMode::Fit => 0,
-                ScaleMode::Integer => 1,
-            }),
-            f32::from_bits(u32::from(cursor.is_some())),
-            l.x,
-            l.y,
-            cursor.map_or(0.0, |c| c.x as f32),
-            cursor.map_or(0.0, |c| c.y as f32),
-            cursor.map_or(0.0, |c| c.width as f32),
-            cursor.map_or(0.0, |c| c.height as f32),
-        ];
+        let params = desktop_params(area, (head.width, head.height), mode, cursor);
+        self.encode_params(gpu, enc, target, head, cursor, params);
+    }
+
+    /// [`Blit::encode`] with the picture's place chosen by the caller: the
+    /// shader fits the picture to `out` pixels, which `l` must agree with.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_layout(
+        &self,
+        gpu: &Gpu,
+        enc: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        out: (f32, f32),
+        head: &HeadTexture,
+        mode: ScaleMode,
+        cursor: Option<&CursorDraw>,
+        l: Layout,
+    ) {
+        let params = shader_params(out, (head.width, head.height), mode, cursor, &l);
+        self.encode_params(gpu, enc, target, head, cursor, params);
+    }
+
+    fn encode_params(
+        &self,
+        gpu: &Gpu,
+        enc: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        head: &HeadTexture,
+        cursor: Option<&CursorDraw>,
+        params: [f32; 12],
+    ) {
         let bits = params.map(f32::to_bits);
         let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
         if *written != Some(bits) {
@@ -301,6 +314,44 @@ impl Blit {
         pass.set_bind_group(0, group, &[]);
         pass.draw(0..3, 0..1);
     }
+}
+
+/// What `blit.wgsl` reads. `out` is the size the shader scales the picture to.
+fn shader_params(
+    out: (f32, f32),
+    head: (u32, u32),
+    mode: ScaleMode,
+    cursor: Option<&CursorDraw>,
+    l: &Layout,
+) -> [f32; 12] {
+    [
+        out.0,
+        out.1,
+        head.0 as f32,
+        head.1 as f32,
+        f32::from_bits(match mode {
+            ScaleMode::Fit => 0,
+            ScaleMode::Integer => 1,
+        }),
+        f32::from_bits(u32::from(cursor.is_some())),
+        l.x,
+        l.y,
+        cursor.map_or(0.0, |c| c.x as f32),
+        cursor.map_or(0.0, |c| c.y as f32),
+        cursor.map_or(0.0, |c| c.width as f32),
+        cursor.map_or(0.0, |c| c.height as f32),
+    ]
+}
+
+/// The parameters for a picture fitted to a `area`-sized target.
+fn desktop_params(
+    area: (u32, u32),
+    head: (u32, u32),
+    mode: ScaleMode,
+    cursor: Option<&CursorDraw>,
+) -> [f32; 12] {
+    let l = layout(area, head, mode);
+    shader_params((area.0 as f32, area.1 as f32), head, mode, cursor, &l)
 }
 
 /// A texture for a cursor image: the largest cursor the protocol has.
@@ -432,6 +483,15 @@ mod layout_tests {
         );
         let l = layout((1000, 3000), (1000, 1000), ScaleMode::Fit);
         assert_eq!((l.scale, l.y), (1.0, 1000.0));
+    }
+
+    #[test]
+    fn the_shader_is_given_the_area_not_the_scaled_picture() {
+        // Fitting by one side leaves head * scale short of the area on the other.
+        for (area, head) in [((1000, 777), (1280, 1024)), ((1919, 1079), (1024, 768))] {
+            let p = desktop_params(area, head, ScaleMode::Fit, None);
+            assert_eq!((p[0], p[1]), (area.0 as f32, area.1 as f32));
+        }
     }
 
     #[test]

@@ -163,13 +163,14 @@ impl ImportSupport {
             Some(Kind::Metal) => "metal no-copy".to_string(),
             #[cfg(windows)]
             Some(Kind::D3d12) => "d3d12 section heap".to_string(),
-            None => format!("none: {}", self.why_not),
+            _ => format!("none: {}", self.why_not),
         }
     }
 }
 
 /// Imports QEMU's regions into the device the GUI draws with.
 pub struct GpuImporter {
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     device: wgpu::Device,
     support: Arc<ImportSupport>,
 }
@@ -222,7 +223,7 @@ impl Importer for GpuImporter {
             // QEMU's plain sections are what Direct3D opens: no export asked.
             #[cfg(windows)]
             Some(Kind::D3d12) => 0,
-            None => 0,
+            _ => 0,
         }
     }
 
@@ -360,7 +361,7 @@ impl Importer for GpuImporter {
             Some(Kind::Metal) => "metal no-copy",
             #[cfg(windows)]
             Some(Kind::D3d12) => "d3d12 section heap",
-            None => "none",
+            _ => "none",
         }
     }
 }
