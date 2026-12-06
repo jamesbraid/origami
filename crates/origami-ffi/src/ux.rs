@@ -206,6 +206,20 @@ pub fn origami_machine_card(
     })
 }
 
+#[cfg(target_os = "android")]
+#[uniffi::export]
+pub fn origami_summary_card(
+    summary: OrigamiMachineSummary,
+    platform: OrigamiPlatform,
+) -> Option<OrigamiCard> {
+    let state = summary_in(summary.clone()).shown(false);
+    let mut card = origami_machine_card(state.into(), None, summary.name, platform)?;
+    if state == f::ShownState::CantOpen {
+        card.details = summary.problem;
+    }
+    Some(card)
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct OrigamiStatusBar {
     pub picture: Option<String>,

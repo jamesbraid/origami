@@ -256,6 +256,63 @@ pub struct OrigamiOffering {
     pub memory_accepted_mib: Vec<u32>,
 }
 
+#[cfg(target_os = "android")]
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OrigamiAndroidHostMemory {
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+    pub low_memory: bool,
+}
+
+#[cfg(target_os = "android")]
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OrigamiAndroidMemoryAdmission {
+    pub memory_per_node_mib: u32,
+    pub allowed: bool,
+    pub budget_bytes: u64,
+    pub required_bytes: u64,
+    pub problem: Option<String>,
+}
+
+#[cfg(target_os = "android")]
+impl From<f::AndroidMemoryAdmission> for OrigamiAndroidMemoryAdmission {
+    fn from(value: f::AndroidMemoryAdmission) -> Self {
+        Self {
+            memory_per_node_mib: value.memory_per_node_mib,
+            allowed: value.allowed,
+            budget_bytes: value.budget_bytes,
+            required_bytes: value.required_bytes,
+            problem: value.problem,
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OrigamiAndroidOffering {
+    pub offering: OrigamiOffering,
+    pub memory: Vec<OrigamiAndroidMemoryAdmission>,
+}
+
+impl From<f::OfferingSummary> for OrigamiOffering {
+    fn from(o: f::OfferingSummary) -> Self {
+        Self {
+            id: o.id,
+            label: o.label,
+            engine: o.engine,
+            product: o.product,
+            topology: o.topology,
+            topology_name: o.topology_name,
+            has_display: o.has_display,
+            runs_irix: o.runs_irix,
+            nodes: o.nodes,
+            cpus: o.cpus,
+            memory_default_mib: o.memory_default_mib,
+            memory_accepted_mib: o.memory_accepted_mib,
+        }
+    }
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct OrigamiSummaryCard {
     pub title: String,
@@ -1006,6 +1063,19 @@ impl From<f::ExitReason> for OrigamiExitReason {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum OrigamiRunProblem {
+    DiskWriteNoSpace,
+}
+
+impl From<f::RunProblem> for OrigamiRunProblem {
+    fn from(problem: f::RunProblem) -> Self {
+        match problem {
+            f::RunProblem::DiskWriteNoSpace => Self::DiskWriteNoSpace,
+        }
+    }
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct OrigamiMachineView {
     pub key: String,
@@ -1016,12 +1086,14 @@ pub struct OrigamiMachineView {
     /// against a serial-only machine whose display is not up yet.
     pub has_display: bool,
     pub state: OrigamiMachineState,
+    pub shown: crate::ux::OrigamiShownState,
     pub exit_code: Option<i32>,
     /// How the engine's program ended, once the state is `Exited`.
     pub exit_reason: Option<OrigamiExitReason>,
     /// What it said or how it ended, such as `signal 9` or its last error.
     pub exit_detail: Option<String>,
     pub last_error: Option<String>,
+    pub problem: Option<OrigamiRunProblem>,
     /// Why the last start failed, until the next start.
     pub start_error: Option<OrigamiErrorInfo>,
     pub reason: String,
@@ -1035,6 +1107,7 @@ pub struct OrigamiMachineView {
 impl From<f::MachineView> for OrigamiMachineView {
     fn from(v: f::MachineView) -> Self {
         let note = v.note().map(str::to_string);
+        let shown = v.shown(false).into();
         Self {
             key: v.key,
             name: v.name,
@@ -1042,10 +1115,12 @@ impl From<f::MachineView> for OrigamiMachineView {
             engine: v.engine,
             has_display: v.has_display,
             state: v.state.into(),
+            shown,
             exit_code: v.exit_code,
             exit_reason: v.exit_reason.map(Into::into),
             exit_detail: v.exit_detail,
             last_error: v.last_error,
+            problem: v.problem.map(Into::into),
             start_error: v.start_error.map(Into::into),
             note,
             reason: v.reason,
@@ -1394,6 +1469,12 @@ pub fn origami_ui_string(id: OrigamiUiString) -> String {
     f::UiString::from(id).text().to_string()
 }
 
+/// Android product copy, with named placeholders left for the caller.
+#[uniffi::export]
+pub fn origami_android_text(key: String) -> String {
+    f::android_text(&key).map(str::to_owned).unwrap_or(key)
+}
+
 /// The About version line, such as `Version 0.6.2`.
 #[uniffi::export]
 pub fn origami_version_line(version: String) -> String {
@@ -1604,8 +1685,185 @@ pub fn origami_install_media_folder(
 #[derive(uniffi::Object)]
 pub struct OrigamiCore {
     pub(crate) core: f::Core,
+    #[cfg(all(target_os = "android", feature = "qemu", not(feature = "fake")))]
+    android: engines::AndroidEngines,
     #[cfg(feature = "fake")]
     fake: Arc<origami_engine::fake::FakeEngine>,
+}
+
+impl OrigamiCore {
+    fn create_machine_request(
+        &self,
+        request: OrigamiCreateRequest,
+        android: bool,
+    ) -> Res<Arc<OrigamiOperation>> {
+        let request = f::CreateRequest {
+            name: request.name,
+            offering: request.offering,
+            memory_per_node_mib: request.memory_per_node_mib,
+            graphics: request.graphics,
+            boot_prom: request.boot_prom.map(PathBuf::from),
+            io_prom: request.io_prom.map(PathBuf::from),
+            engine: request.engine,
+            emu_id: request.identity.as_ref().and_then(|i| i.emu_id.clone()),
+            mac: request.identity.and_then(|i| i.mac),
+            system_disk: request.system_disk.map(|d| match d {
+                OrigamiSystemDisk::Empty { gb } => f::SystemDisk::Empty { gb },
+                OrigamiSystemDisk::Image {
+                    path,
+                    copy,
+                    overlay,
+                } => f::SystemDisk::Image {
+                    file: PathBuf::from(path),
+                    copy,
+                    overlay,
+                },
+                OrigamiSystemDisk::Ready { name } => f::SystemDisk::Ready { name },
+            }),
+        };
+        let operation = if android {
+            self.core.create_android_machine(request)?
+        } else {
+            self.core.create_machine(request)?
+        };
+        Ok(Arc::new(OrigamiOperation(operation)))
+    }
+
+    fn from_engines(
+        mut config: f::Config,
+        engines: engines::Engines,
+        observer: Option<Arc<dyn OrigamiObserver>>,
+    ) -> Res<Arc<Self>> {
+        let observer = observer.map(|o| Arc::new(ObserverBridge(o)) as Arc<dyn f::Observer>);
+        config.instigator = engines.instigator;
+        let core = f::Core::new(config, engines.list, observer)?;
+        Ok(Arc::new(Self {
+            core,
+            #[cfg(all(target_os = "android", feature = "qemu", not(feature = "fake")))]
+            android: engines.android,
+            #[cfg(feature = "fake")]
+            fake: engines.fake,
+        }))
+    }
+}
+
+#[cfg(target_os = "android")]
+#[uniffi::export]
+impl OrigamiCore {
+    /// Open the installed engines with paths owned by the Android application.
+    #[uniffi::constructor(default(media_cache_dir = None))]
+    pub fn open_android(
+        library_root: String,
+        native_library_dir: String,
+        qemu_data_dir: String,
+        cache_dir: String,
+        observer: Option<Arc<dyn OrigamiObserver>>,
+        media_cache_dir: Option<String>,
+    ) -> Res<Arc<Self>> {
+        use std::os::unix::fs::DirBuilderExt;
+
+        let cache_dir = PathBuf::from(cache_dir);
+        let socket_root = cache_dir.join("s");
+        match std::fs::DirBuilder::new().mode(0o700).create(&socket_root) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(error) => {
+                return Err(f::CoreError::new(
+                    f::ErrorKind::Io,
+                    "Could not prepare the socket directory.",
+                )
+                .with_detail(error.to_string())
+                .into());
+            }
+        }
+        let media_cache = media_cache_dir.map_or_else(|| cache_dir.join("media"), PathBuf::from);
+        let engines = engines::build_android(
+            &PathBuf::from(native_library_dir),
+            &PathBuf::from(qemu_data_dir),
+            &socket_root,
+            &media_cache,
+        )?;
+        let mut config = f::Config::new(library_root);
+        config.cache_dir = Some(media_cache);
+        Self::from_engines(config, engines, observer)
+    }
+
+    /// Permit the copy renderer for subsequent starts after the user enables it.
+    pub fn set_android_copy_mode(&self, enabled: bool) {
+        #[cfg(all(target_os = "android", feature = "qemu", not(feature = "fake")))]
+        self.android.set_copy_mode(enabled);
+        #[cfg(any(feature = "fake", not(feature = "qemu")))]
+        let _ = enabled;
+    }
+}
+
+#[cfg(target_os = "android")]
+#[uniffi::export]
+impl OrigamiCore {
+    pub fn set_android_memory_info(&self, memory: OrigamiAndroidHostMemory) {
+        self.core.set_android_memory_info(f::AndroidHostMemory {
+            total_bytes: memory.total_bytes,
+            available_bytes: memory.available_bytes,
+            low_memory: memory.low_memory,
+        });
+    }
+
+    pub fn android_catalogue(&self) -> Res<Vec<OrigamiAndroidOffering>> {
+        Ok(self
+            .core
+            .android_catalogue()?
+            .into_iter()
+            .map(|entry| OrigamiAndroidOffering {
+                offering: entry.offering.into(),
+                memory: entry.memory.into_iter().map(Into::into).collect(),
+            })
+            .collect())
+    }
+
+    pub fn android_memory_options(
+        &self,
+        nodes: u32,
+        accepted_mib: Vec<u32>,
+    ) -> Vec<OrigamiAndroidMemoryAdmission> {
+        self.core
+            .android_memory_options(nodes, &accepted_mib)
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    pub fn check_android_media(
+        &self,
+        disk_path: String,
+        prom_path: String,
+        offering: String,
+        engine: String,
+    ) -> Res<()> {
+        Ok(self.core.check_android_media(
+            std::path::Path::new(&disk_path),
+            std::path::Path::new(&prom_path),
+            &offering,
+            &engine,
+        )?)
+    }
+
+    pub fn create_android_machine(
+        &self,
+        request: OrigamiCreateRequest,
+    ) -> Res<Arc<OrigamiOperation>> {
+        self.create_machine_request(request, true)
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uniffi::export]
+impl OrigamiCore {
+    pub fn import_snapshot(&self, source: String, name: String) -> Res<Arc<OrigamiOperation>> {
+        Ok(Arc::new(OrigamiOperation(
+            self.core
+                .import_snapshot(std::path::Path::new(&source), &name)?,
+        )))
+    }
 }
 
 #[uniffi::export]
@@ -1616,16 +1874,8 @@ impl OrigamiCore {
         library_root: String,
         observer: Option<Arc<dyn OrigamiObserver>>,
     ) -> Res<Arc<OrigamiCore>> {
-        let engines = engines::build()?;
-        let observer = observer.map(|o| Arc::new(ObserverBridge(o)) as Arc<dyn f::Observer>);
-        let mut config = f::Config::new(library_root);
-        config.instigator = engines.instigator;
-        let core = f::Core::new(config, engines.list, observer)?;
-        Ok(Arc::new(OrigamiCore {
-            core,
-            #[cfg(feature = "fake")]
-            fake: engines.fake,
-        }))
+        let config = f::Config::new(library_root);
+        Self::from_engines(config, engines::build()?, observer)
     }
 
     pub fn library_root(&self) -> String {
@@ -1655,25 +1905,11 @@ impl OrigamiCore {
     /// What can be created. The first call may start the engine's program:
     /// call it off the UI thread.
     pub fn catalogue(&self) -> Res<Vec<OrigamiOffering>> {
-        Ok(self
-            .core
-            .catalogue()?
-            .into_iter()
-            .map(|o| OrigamiOffering {
-                id: o.id,
-                label: o.label,
-                engine: o.engine,
-                product: o.product,
-                topology: o.topology,
-                topology_name: o.topology_name,
-                has_display: o.has_display,
-                runs_irix: o.runs_irix,
-                nodes: o.nodes,
-                cpus: o.cpus,
-                memory_default_mib: o.memory_default_mib,
-                memory_accepted_mib: o.memory_accepted_mib,
-            })
-            .collect())
+        Ok(self.core.catalogue()?.into_iter().map(Into::into).collect())
+    }
+
+    pub fn machine_name_problem(&self, name: String) -> Option<String> {
+        self.core.machine_name_problem(&name)
     }
 
     /// The machines in the library. Reads the disk: off the UI thread.
@@ -1764,6 +2000,10 @@ impl OrigamiCore {
             .collect())
     }
 
+    pub fn check_cached_disks(&self, thorough: bool) -> Arc<OrigamiOperation> {
+        Arc::new(OrigamiOperation(self.core.check_cached_disks(thorough)))
+    }
+
     pub fn remove_cached_disk(&self, key: String) -> Res<()> {
         Ok(self.core.remove_cached_disk(&key)?)
     }
@@ -1828,31 +2068,7 @@ impl OrigamiCore {
 
     /// Long. The finished operation's `result_machine` is the new key.
     pub fn create_machine(&self, request: OrigamiCreateRequest) -> Res<Arc<OrigamiOperation>> {
-        let operation = self.core.create_machine(f::CreateRequest {
-            name: request.name,
-            offering: request.offering,
-            memory_per_node_mib: request.memory_per_node_mib,
-            graphics: request.graphics,
-            boot_prom: request.boot_prom.map(PathBuf::from),
-            io_prom: request.io_prom.map(PathBuf::from),
-            engine: request.engine,
-            emu_id: request.identity.as_ref().and_then(|i| i.emu_id.clone()),
-            mac: request.identity.and_then(|i| i.mac),
-            system_disk: request.system_disk.map(|d| match d {
-                OrigamiSystemDisk::Empty { gb } => f::SystemDisk::Empty { gb },
-                OrigamiSystemDisk::Image {
-                    path,
-                    copy,
-                    overlay,
-                } => f::SystemDisk::Image {
-                    file: PathBuf::from(path),
-                    copy,
-                    overlay,
-                },
-                OrigamiSystemDisk::Ready { name } => f::SystemDisk::Ready { name },
-            }),
-        })?;
-        Ok(Arc::new(OrigamiOperation(operation)))
+        self.create_machine_request(request, false)
     }
 
     /// The ID and Ethernet address a new machine of `offering` would get
@@ -2199,6 +2415,112 @@ impl From<f::Osview> for OrigamiOsview {
 #[derive(uniffi::Object)]
 pub struct OrigamiMachine(pub(crate) f::Machine);
 
+#[cfg(target_os = "android")]
+#[derive(uniffi::Record)]
+pub struct OrigamiDisplayCounters {
+    pub frames: u64,
+    pub lines: u64,
+    pub imported_lines: u64,
+    pub copied_bytes: u64,
+}
+
+#[cfg(target_os = "android")]
+#[uniffi::export]
+pub fn origami_typed_text_problem(text: String) -> Option<String> {
+    f::typed_text_problem(&text)
+}
+
+#[cfg(target_os = "android")]
+#[derive(uniffi::Record)]
+pub struct OrigamiInterruption {
+    pub count: u64,
+    pub detail: String,
+}
+
+#[cfg(target_os = "android")]
+#[uniffi::export]
+impl OrigamiMachine {
+    /// Whether the running machine has an in-process display source.
+    pub fn android_has_frame_source(&self) -> bool {
+        self.0.has_frame_source()
+    }
+
+    /// Check for a previous interruption from a background thread.
+    pub fn interruption(&self) -> Res<Option<OrigamiInterruption>> {
+        Ok(self.0.interruption()?.map(|receipt| OrigamiInterruption {
+            count: receipt.count,
+            detail: receipt.detail,
+        }))
+    }
+
+    /// Request host audio mute. Call off the UI thread.
+    pub fn set_host_audio_muted(&self, muted: bool) -> Res<()> {
+        Ok(self.0.set_host_audio_muted(muted)?)
+    }
+
+    /// Counts frames and bytes when the current display path can measure them.
+    pub fn android_display_counters(&self) -> Option<OrigamiDisplayCounters> {
+        self.0.frame_stats().map(|stats| OrigamiDisplayCounters {
+            frames: stats.frames,
+            lines: stats.lines,
+            imported_lines: stats.imported_lines,
+            copied_bytes: stats.copied_bytes,
+        })
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uniffi::export]
+impl OrigamiMachine {
+    pub fn export_snapshot(&self, destination: String) -> Res<Arc<OrigamiOperation>> {
+        Ok(Arc::new(OrigamiOperation(
+            self.0.export_snapshot(std::path::Path::new(&destination))?,
+        )))
+    }
+}
+
+#[cfg(target_os = "android")]
+#[uniffi::export]
+impl OrigamiMachine {
+    pub fn android_memory_admission(&self) -> OrigamiAndroidMemoryAdmission {
+        self.0.android_memory_admission().into()
+    }
+
+    pub fn replace_android_cd(&self, source: String, drive: String) -> Res<Arc<OrigamiOperation>> {
+        Ok(Arc::new(OrigamiOperation(self.0.replace_android_cd(
+            std::path::Path::new(&source),
+            &drive,
+        )?)))
+    }
+
+    pub fn android_cd_change_blocked(&self, drive: String) -> Res<bool> {
+        Ok(self.0.android_cd_change_blocked(&drive)?)
+    }
+
+    pub fn eject_android_cd(&self, drive: String) -> Res<()> {
+        Ok(self.0.eject_android_cd(&drive)?)
+    }
+
+    pub fn import_android_cd(&self, path: String, target: u32) -> Res<Arc<OrigamiOperation>> {
+        Ok(Arc::new(OrigamiOperation(
+            self.0
+                .import_android_cd(std::path::Path::new(&path), target)?,
+        )))
+    }
+
+    pub fn android_cd_slot_pending(&self, target: u32) -> Res<bool> {
+        Ok(self.0.android_cd_slot_pending(target)?)
+    }
+
+    pub fn discard_android_cd_slot(&self, target: u32) -> Res<()> {
+        Ok(self.0.discard_android_cd_slot(target)?)
+    }
+
+    pub fn detach_android_cd(&self, drive: String) -> Res<()> {
+        Ok(self.0.detach_android_cd(&drive)?)
+    }
+}
+
 #[uniffi::export]
 impl OrigamiMachine {
     pub fn key(&self) -> String {
@@ -2207,6 +2529,17 @@ impl OrigamiMachine {
 
     pub fn name(&self) -> String {
         self.0.name().to_string()
+    }
+
+    pub fn missing_disk_for_repair(&self) -> Res<Option<String>> {
+        Ok(self.0.missing_disk_for_repair()?)
+    }
+
+    pub fn repair_missing_disk(&self, source: String, drive: String) -> Res<Arc<OrigamiOperation>> {
+        Ok(Arc::new(OrigamiOperation(self.0.repair_missing_disk(
+            std::path::Path::new(&source),
+            &drive,
+        )?)))
     }
 
     /// Never blocks: the engine's run state is a cached copy that a thread of
@@ -2224,6 +2557,16 @@ impl OrigamiMachine {
         shown: u64,
     ) -> OrigamiDiagnosticsGroup {
         self.0.diagnostics_report(&status, updates, shown).into()
+    }
+
+    /// The machine's Diagnostics group when frame update counts are unavailable.
+    pub fn diagnostics_report_without_frame_counts(
+        &self,
+        status: String,
+    ) -> OrigamiDiagnosticsGroup {
+        self.0
+            .diagnostics_report_without_frame_counts(&status)
+            .into()
     }
 
     /// Long: returns at once.
@@ -2322,6 +2665,10 @@ impl OrigamiMachine {
         Ok(self
             .0
             .screendump(head as usize, std::path::Path::new(&path))?)
+    }
+
+    pub fn type_text(&self, text: String) -> Res<()> {
+        Ok(self.0.type_text(&text)?)
     }
 
     pub fn send_key(&self, key: OrigamiKey, down: bool) -> Res<()> {
@@ -2429,5 +2776,52 @@ impl OrigamiOperation {
     /// The machine a finished create or start produced.
     pub fn result_machine(&self) -> Option<String> {
         self.0.result_machine()
+    }
+}
+
+#[cfg(test)]
+mod machine_view_tests {
+    use super::*;
+
+    fn view(state: f::MachineState, no_picture: bool) -> f::MachineView {
+        f::MachineView {
+            key: "k".into(),
+            name: "fuel".into(),
+            product: "fuel".into(),
+            engine: "qemu".into(),
+            has_display: true,
+            state,
+            no_picture,
+            exit_code: None,
+            exit_reason: None,
+            exit_detail: None,
+            last_error: None,
+            problem: None,
+            start_error: None,
+            reason: String::new(),
+            heads: vec![],
+            console: f::ConsoleView {
+                connected: false,
+                down_reason: None,
+                total: 0,
+            },
+            operation: None,
+        }
+    }
+
+    #[test]
+    fn ffi_view_keeps_the_core_no_picture_decision() {
+        assert_eq!(
+            OrigamiMachineView::from(view(f::MachineState::Running, false)).shown,
+            crate::OrigamiShownState::Running
+        );
+        assert_eq!(
+            OrigamiMachineView::from(view(f::MachineState::Running, true)).shown,
+            crate::OrigamiShownState::NoPicture
+        );
+        assert_eq!(
+            OrigamiMachineView::from(view(f::MachineState::Paused, true)).shown,
+            crate::OrigamiShownState::Paused
+        );
     }
 }

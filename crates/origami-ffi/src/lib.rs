@@ -20,6 +20,10 @@ macro_rules! mirror {
     };
 }
 
+#[cfg(all(target_os = "android", feature = "render"))]
+mod android_cube;
+#[cfg(target_os = "android")]
+mod android_view;
 mod control;
 #[cfg(feature = "render")]
 mod cube;

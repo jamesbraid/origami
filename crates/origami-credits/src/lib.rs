@@ -18,6 +18,10 @@ const QEMU_REPO: &str = "https://github.com/jamesbraid/qemu-sgi-origami";
 const TEXTS: &[(&str, &str)] = &[
     ("../../LICENSE", ORIGAMI_LICENCE),
     (
+        "../../apps/android/app/src/main/res/raw/jetbrains_mono_ofl.txt",
+        include_str!("../../../apps/android/app/src/main/res/raw/jetbrains_mono_ofl.txt"),
+    ),
+    (
         "instigator.LICENSE",
         include_str!("../../../resources/credits/instigator.LICENSE"),
     ),
@@ -184,6 +188,57 @@ fn qemu_source(tag: &str) -> QemuSource {
             label = qemu_label(tag)
         ),
     }
+}
+
+fn android_qemu_source(lock: &str) -> Result<QemuSource, String> {
+    let lock: toml::Table = lock.parse().map_err(|e| format!("runtime.lock: {e}"))?;
+    let qemu = lock.get("qemu").ok_or("runtime.lock has no qemu")?;
+    if qemu
+        .get("platforms")
+        .and_then(|p| p.get("android-arm64"))
+        .is_some()
+    {
+        let tag = qemu
+            .get("tag")
+            .and_then(toml::Value::as_str)
+            .ok_or("runtime.lock has no qemu.tag")?;
+        let mut source = qemu_source(tag);
+        source.note = format!(
+            "QEMU is licensed under the GNU General Public License, version 2. \
+             The source of this Android build, {}, is linked below. \
+             The libraries built into QEMU have their licences listed under Licences.",
+            source.label
+        );
+        return Ok(source);
+    }
+    let android = qemu
+        .get("android")
+        .ok_or("runtime.lock has no qemu.android")?;
+    let pin = |key: &str, length: usize| {
+        android
+            .get(key)
+            .and_then(|value| value.as_str())
+            .filter(|text| {
+                text.len() == length
+                    && text
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
+            .ok_or_else(|| format!("runtime.lock: qemu.android.{key} needs {length} hex digits"))
+    };
+    let revision = pin("tracked_revision", 40)?;
+    let manifest = pin("source_manifest_sha256", 64)?;
+    Ok(QemuSource {
+        tag: revision.into(),
+        label: "QEMU for Android".into(),
+        url: String::new(),
+        archive_url: String::new(),
+        note: format!(
+            "QEMU is licensed under the GNU General Public License, version 2. \
+             The Android source manifest has SHA-256 {manifest}. \
+             QEMU commit {revision} records the tracked Android emulator changes."
+        ),
+    })
 }
 
 /// The licence text of a Creative Commons licence name, as a link.
@@ -355,7 +410,11 @@ pub fn build(
         thanks: source.thanks,
         photographs,
         artwork: source.artwork,
-        qemu: qemu_source(&qemu_tag_of(runtime_lock)?),
+        qemu: if cfg!(target_os = "android") {
+            android_qemu_source(runtime_lock)?
+        } else {
+            qemu_source(&qemu_tag_of(runtime_lock)?)
+        },
         licences,
     })
 }

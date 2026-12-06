@@ -1,0 +1,13 @@
+# Kotlin exceptions already expose Exception.message.
+[bindings.kotlin.rename]
+"CoreError.NotFound.message" = "summary"
+"CoreError.Invalid.message" = "summary"
+"CoreError.Busy.message" = "summary"
+"CoreError.NotRunning.message" = "summary"
+"CoreError.Unsupported.message" = "summary"
+"CoreError.NeedsUpgrade.message" = "summary"
+"CoreError.Io.message" = "summary"
+"CoreError.Protocol.message" = "summary"
+"CoreError.Engine.message" = "summary"
+"CoreError.Cancelled.message" = "summary"
+"CoreError.Internal.message" = "summary"

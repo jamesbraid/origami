@@ -9,7 +9,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
 type Res<T> = Result<T, CoreError>;
@@ -22,6 +22,7 @@ const POLL: Duration = Duration::from_millis(15);
 const CHUNK: usize = 1 << 16;
 /// Sends waiting for the console's writer before a caller is told it is busy.
 const QUEUE: usize = 256;
+const MAX_INPUT_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum OrigamiTerminalColour {
@@ -279,10 +280,132 @@ fn key_bytes(
     term_key_bytes(key, shift, ctrl, alt, modes)
 }
 
+#[derive(Debug)]
+struct Input {
+    generation: u64,
+    bytes: Vec<u8>,
+    reply_end: Option<u64>,
+}
+
+fn offer_reply(tx: &SyncSender<Input>, input: Input) -> Option<Input> {
+    match tx.try_send(input) {
+        Err(TrySendError::Full(input)) => Some(input),
+        _ => None,
+    }
+}
+
+struct Broker {
+    machine: Arc<OrigamiMachine>,
+    tx: SyncSender<Input>,
+    state: Mutex<State>,
+    pending: Mutex<Option<Input>>,
+}
+
+impl Broker {
+    fn shared(machine: Arc<OrigamiMachine>, rows: u16, cols: u16) -> Res<Arc<Self>> {
+        static BROKERS: OnceLock<Mutex<Vec<Weak<Broker>>>> = OnceLock::new();
+        let mut brokers = BROKERS
+            .get_or_init(|| Mutex::new(Vec::new()))
+            .lock()
+            .unwrap();
+        brokers.retain(|b| b.strong_count() > 0);
+        if let Some(found) = brokers
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|b| b.machine.0.same_instance(&machine.0))
+        {
+            return Ok(found);
+        }
+        let (tx, rx) = sync_channel(QUEUE);
+        let snapshot = machine.console_read(u64::MAX, 0);
+        let mut state = State::new(rows, cols);
+        state.generation = Some(snapshot.generation);
+        let broker = Arc::new(Self {
+            machine: machine.clone(),
+            tx,
+            state: Mutex::new(state),
+            pending: Mutex::new(None),
+        });
+        let weak = Arc::downgrade(&broker);
+        let writer = weak.clone();
+        std::thread::Builder::new()
+            .name("origami-terminal-tx".into())
+            .spawn(move || send_loop(writer, rx))
+            .map_err(|e| f::CoreError::new(f::ErrorKind::Internal, e.to_string()))?;
+        std::thread::Builder::new()
+            .name("origami-terminal-replies".into())
+            .spawn(move || Self::pump(weak))
+            .map_err(|e| f::CoreError::new(f::ErrorKind::Internal, e.to_string()))?;
+        brokers.push(Arc::downgrade(&broker));
+        Ok(broker)
+    }
+
+    fn pump(weak: Weak<Self>) {
+        loop {
+            let Some(broker) = weak.upgrade() else {
+                break;
+            };
+            let pending = broker.pending.lock().unwrap().take();
+            if let Some(input) = pending {
+                if broker.machine.console_read(u64::MAX, 0).generation == input.generation {
+                    if let Some(input) = offer_reply(&broker.tx, input) {
+                        *broker.pending.lock().unwrap() = Some(input);
+                        drop(broker);
+                        std::thread::sleep(POLL);
+                        continue;
+                    }
+                }
+            }
+            let from = broker.state.lock().unwrap().next;
+            let chunk = broker.machine.console_read(from, CHUNK as u32);
+            let mut s = broker.state.lock().unwrap();
+            if s.generation.is_some_and(|g| g != chunk.generation) {
+                s.reset();
+                s.next = 0;
+                s.generation = Some(chunk.generation);
+                continue;
+            }
+            s.generation = Some(chunk.generation);
+            if chunk.dropped > 0 {
+                s.reset();
+            }
+            s.next = chunk.next;
+            let seen = broker
+                .machine
+                .0
+                .console_reply_position(chunk.generation)
+                .unwrap_or(0);
+            s.term.set_history_end(chunk.live_from.max(seen));
+            let replies = s.feed_at(chunk.next - chunk.bytes.len() as u64, &chunk.bytes);
+            if !replies.is_empty() {
+                let input = Input {
+                    generation: chunk.generation,
+                    bytes: replies,
+                    reply_end: Some(chunk.next),
+                };
+                if let Some(input) = offer_reply(&broker.tx, input) {
+                    *broker.pending.lock().unwrap() = Some(input);
+                }
+            }
+            let full = chunk.bytes.len() == CHUNK;
+            drop(s);
+            drop(broker);
+            if full {
+                std::thread::yield_now();
+            } else {
+                std::thread::sleep(POLL);
+            }
+        }
+    }
+
+    fn resize(&self, rows: u16, cols: u16) {
+        self.state.lock().unwrap().resize(rows, cols);
+    }
+}
+
 struct Shared {
     machine: Arc<OrigamiMachine>,
-    /// Input for the console's writer.
-    tx: SyncSender<Vec<u8>>,
+    broker: Arc<Broker>,
     state: Mutex<State>,
     closed: AtomicBool,
 }
@@ -298,8 +421,6 @@ impl Shared {
                 let from = self.lock().next;
                 let chunk = self.machine.console_read(from, CHUNK as u32);
                 let mut s = self.lock();
-                // A restart rewinds the offsets, and lost bytes leave the
-                // screen wrong: start over in both cases.
                 if s.generation.is_some_and(|g| g != chunk.generation) {
                     s.reset();
                     s.next = 0;
@@ -313,11 +434,7 @@ impl Shared {
                 s.next = chunk.next;
                 s.term.set_history_end(chunk.live_from);
                 let start = chunk.next - chunk.bytes.len() as u64;
-                // Answers to the guest's queries (device attributes and the like).
-                let replies = s.feed_at(start, &chunk.bytes);
-                if !replies.is_empty() {
-                    let _ = self.tx.try_send(replies);
-                }
+                s.feed_at(start, &chunk.bytes);
                 if chunk.bytes.len() < CHUNK {
                     break;
                 }
@@ -329,18 +446,32 @@ impl Shared {
     }
 }
 
-/// Writes queued input to the console, so a stalled guest blocks this
-/// thread and no caller. Ends when the terminal is dropped.
-fn send_loop(machine: Arc<OrigamiMachine>, queue: Receiver<Vec<u8>>) {
-    for bytes in queue {
-        let _ = machine.console_send(bytes);
+fn send_input(machine: &OrigamiMachine, input: Input) {
+    if machine
+        .0
+        .console_send_generation(input.generation, &input.bytes)
+        .is_ok()
+    {
+        if let Some(end) = input.reply_end {
+            machine.0.console_mark_replies(input.generation, end);
+        }
+    }
+}
+
+/// Keep a stalled console write off the UI thread.
+fn send_loop(broker: Weak<Broker>, queue: Receiver<Input>) {
+    for input in queue {
+        let Some(broker) = broker.upgrade() else {
+            break;
+        };
+        send_input(&broker.machine, input);
     }
 }
 
 /// A terminal on a machine's console. The pump runs on its own thread, so
 /// every call is quick and safe from a UI thread.
 #[derive(uniffi::Object)]
-pub struct OrigamiTerminal(Arc<Shared>, SyncSender<Vec<u8>>);
+pub struct OrigamiTerminal(Arc<Shared>);
 
 #[uniffi::export]
 impl OrigamiTerminal {
@@ -348,28 +479,21 @@ impl OrigamiTerminal {
     /// console already holds is replayed into it.
     #[uniffi::constructor]
     pub fn new(machine: Arc<OrigamiMachine>, rows: u16, cols: u16) -> Res<Arc<OrigamiTerminal>> {
-        let (tx, rx) = sync_channel(QUEUE);
+        let broker = Broker::shared(machine.clone(), rows, cols)?;
+        broker.resize(rows, cols);
         let state = State::new(rows, cols);
         let shared = Arc::new(Shared {
             machine,
-            tx: tx.clone(),
+            broker,
             state: Mutex::new(state),
             closed: AtomicBool::new(false),
         });
-        let (pump, machine) = (shared.clone(), shared.machine.clone());
-        let spawn = |name: &str, run: Box<dyn FnOnce() + Send>| {
-            std::thread::Builder::new()
-                .name(name.into())
-                .spawn(run)
-                .map_err(|e| f::CoreError::new(f::ErrorKind::Internal, e.to_string()))
-        };
-        // The pump ends by `closed`, which Drop sets before the sender goes.
-        let term = Arc::new(OrigamiTerminal(shared, tx));
-        spawn("origami-terminal", Box::new(move || pump.pump()))?;
-        spawn(
-            "origami-terminal-tx",
-            Box::new(move || send_loop(machine, rx)),
-        )?;
+        let pump = shared.clone();
+        let term = Arc::new(OrigamiTerminal(shared));
+        std::thread::Builder::new()
+            .name("origami-terminal".into())
+            .spawn(move || pump.pump())
+            .map_err(|e| f::CoreError::new(f::ErrorKind::Internal, e.to_string()))?;
         Ok(term)
     }
 
@@ -381,6 +505,7 @@ impl OrigamiTerminal {
     /// Clamped like the constructor's.
     pub fn resize(&self, rows: u16, cols: u16) {
         self.0.lock().resize(rows, cols);
+        self.0.broker.resize(rows, cols);
     }
 
     /// Rows of the view, `0..size().rows`; scrolled back, they show history.
@@ -456,7 +581,16 @@ impl OrigamiTerminal {
         ctrl: bool,
         alt: bool,
     ) -> Res<()> {
-        let modes = self.0.lock().term.key_modes();
+        if matches!(&key, OrigamiTerminalKey::Text { text } if text.len() > MAX_INPUT_BYTES) {
+            return Err(
+                f::CoreError::new(f::ErrorKind::Invalid, "The console input is too long.").into(),
+            );
+        }
+        let (modes, size) = {
+            let state = self.0.lock();
+            (state.term.key_modes(), state.term.size())
+        };
+        self.0.broker.resize(size.0, size.1);
         match key_bytes(&key, shift, ctrl, alt, modes) {
             Some(bytes) => self.queue(bytes),
             None => Ok(()),
@@ -466,25 +600,45 @@ impl OrigamiTerminal {
     /// Paste text: line ends become `\r`, and the guest's bracketed-paste
     /// mode is honoured. Never blocks, like `send_key`.
     pub fn paste(&self, text: String) -> Res<()> {
-        let bytes = self.0.lock().term.paste_bytes(&text);
+        if text.len() > MAX_INPUT_BYTES {
+            return Err(
+                f::CoreError::new(f::ErrorKind::Invalid, "The console input is too long.").into(),
+            );
+        }
+        let (bytes, size) = {
+            let state = self.0.lock();
+            (state.term.paste_bytes(&text), state.term.size())
+        };
+        self.0.broker.resize(size.0, size.1);
         self.queue(bytes)
     }
 }
 
 impl OrigamiTerminal {
     fn queue(&self, bytes: Vec<u8>) -> Res<()> {
+        let generation = self.0.machine.console_read(u64::MAX, 0).generation;
         let console = self.0.machine.view().console;
         if !console.connected {
             let why = console.down_reason.unwrap_or_default();
             return Err(f::CoreError::new(f::ErrorKind::NotRunning, why).into());
         }
-        self.1.try_send(bytes).map_err(|e| {
-            let (kind, why) = match e {
-                TrySendError::Full(_) => (f::ErrorKind::Busy, "the console is not taking input"),
-                TrySendError::Disconnected(_) => (f::ErrorKind::Internal, "the sender stopped"),
-            };
-            f::CoreError::new(kind, why).into()
-        })
+        self.0
+            .broker
+            .tx
+            .try_send(Input {
+                generation,
+                bytes,
+                reply_end: None,
+            })
+            .map_err(|e| {
+                let (kind, why) = match e {
+                    TrySendError::Full(_) => {
+                        (f::ErrorKind::Busy, "the console is not taking input")
+                    }
+                    TrySendError::Disconnected(_) => (f::ErrorKind::Internal, "the sender stopped"),
+                };
+                f::CoreError::new(kind, why).into()
+            })
     }
 }
 
@@ -507,6 +661,275 @@ mod tests {
 
     fn text(row: &[OrigamiTerminalCell]) -> String {
         row.iter().map(|c| c.text.as_str()).collect::<String>()
+    }
+
+    #[cfg(all(unix, feature = "fake"))]
+    #[test]
+    fn two_views_share_console_input_and_answer_queries_once() {
+        use crate::control::{OrigamiCore, OrigamiCreateRequest, OrigamiOperationState};
+        let root = tempfile::tempdir().unwrap();
+        let core = OrigamiCore::new(root.path().to_string_lossy().into_owned(), None).unwrap();
+        let prom = root.path().join("prom");
+        std::fs::write(&prom, [0u8; 16]).unwrap();
+        let op = core
+            .create_machine(OrigamiCreateRequest {
+                name: "m".into(),
+                offering: "fake.1".into(),
+                memory_per_node_mib: None,
+                graphics: None,
+                boot_prom: Some(prom.to_string_lossy().into_owned()),
+                io_prom: None,
+                engine: None,
+                system_disk: None,
+                identity: None,
+            })
+            .unwrap();
+        assert_eq!(op.wait(Some(60_000)), OrigamiOperationState::Succeeded);
+        let key = op.result_machine().unwrap();
+        let machine = core.start_machine(key.clone()).unwrap();
+        #[cfg(feature = "ghostty")]
+        {
+            core.fake_say(key.clone(), "\x1b[c".into()).unwrap();
+            let end = std::time::Instant::now() + Duration::from_secs(10);
+            while !machine
+                .console_read(0, 4096)
+                .bytes
+                .windows(3)
+                .any(|w| w == b"\x1b[c")
+            {
+                assert!(std::time::Instant::now() < end);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let other = core.open_machine(key.clone()).unwrap();
+        let first = OrigamiTerminal::new(machine.clone(), 10, 40).unwrap();
+        let second = OrigamiTerminal::new(other, 10, 40).unwrap();
+        let wait = |predicate: &mut dyn FnMut() -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !predicate() {
+                assert!(std::time::Instant::now() < deadline, "timed out");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait(&mut || first.0.lock().next > 0 && second.0.lock().next > 0);
+        assert!(Arc::ptr_eq(&first.0.broker, &second.0.broker));
+        second.resize(7, 30);
+        assert_eq!(first.size().rows, 10);
+        assert_eq!(first.size().cols, 40);
+        assert_eq!(second.0.broker.state.lock().unwrap().term.size(), (7, 30));
+        core.fake_say(key.clone(), "line\r\n".repeat(24)).unwrap();
+        wait(&mut || second.scrollback_count() > 2 && first.scrollback_count() > 2);
+        second.scroll(2);
+        assert!(second.scroll_offset() > 0);
+        assert_eq!(first.scroll_offset(), 0);
+        assert!(first.paste("x".repeat(MAX_INPUT_BYTES + 1)).is_err());
+        #[cfg(feature = "ghostty")]
+        wait(&mut || {
+            machine
+                .console_read(0, 4096)
+                .bytes
+                .windows(3)
+                .any(|w| w == b"\x1b[?")
+        });
+        first.paste("a".into()).unwrap();
+        second.paste("b".into()).unwrap();
+        wait(&mut || {
+            machine
+                .console_read(0, 4096)
+                .bytes
+                .windows(2)
+                .any(|w| w == b"ab")
+        });
+        #[cfg(feature = "ghostty")]
+        {
+            core.fake_say(key.clone(), "\x1b[c".into()).unwrap();
+            wait(&mut || {
+                machine
+                    .console_read(0, 4096)
+                    .bytes
+                    .windows(3)
+                    .filter(|w| *w == b"\x1b[?")
+                    .count()
+                    == 2
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(
+                machine
+                    .console_read(0, 4096)
+                    .bytes
+                    .windows(3)
+                    .filter(|w| *w == b"\x1b[?")
+                    .count(),
+                2
+            );
+        }
+        drop(first);
+        let before_c = machine.view().console.total;
+        second.paste("c".into()).unwrap();
+        wait(&mut || machine.console_read(before_c, 4096).bytes.contains(&b'c'));
+        #[cfg(feature = "ghostty")]
+        {
+            let old = Arc::downgrade(&second.0.broker);
+            drop(second);
+            wait(&mut || old.upgrade().is_none());
+            let reopened = OrigamiTerminal::new(machine.clone(), 10, 40).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(
+                machine
+                    .console_read(0, 4096)
+                    .bytes
+                    .windows(3)
+                    .filter(|w| *w == b"\x1b[?")
+                    .count(),
+                2
+            );
+            drop(reopened);
+        }
+        #[cfg(feature = "ghostty")]
+        let second = OrigamiTerminal::new(machine.clone(), 10, 40).unwrap();
+        let generation = machine.console_read(0, 4096).generation;
+        machine
+            .stop(crate::control::OrigamiStopKind::Force)
+            .unwrap()
+            .wait(Some(60_000));
+        machine.start().unwrap().wait(Some(60_000));
+        wait(&mut || {
+            machine.console_read(0, 4096).generation != generation
+                && second.0.lock().generation != Some(generation)
+        });
+        second.paste("d".into()).unwrap();
+        wait(&mut || machine.console_read(0, 4096).bytes.contains(&b'd'));
+        #[cfg(feature = "ghostty")]
+        {
+            core.fake_say(key, "\x1b[c".into()).unwrap();
+            wait(&mut || {
+                machine
+                    .console_read(0, 4096)
+                    .bytes
+                    .windows(3)
+                    .any(|w| w == b"\x1b[?")
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(
+                machine
+                    .console_read(0, 4096)
+                    .bytes
+                    .windows(3)
+                    .filter(|w| *w == b"\x1b[?")
+                    .count(),
+                1
+            );
+        }
+        core.shutdown();
+    }
+
+    #[cfg(all(unix, feature = "fake", feature = "ghostty"))]
+    #[test]
+    fn reply_watermark_waits_for_the_writer() {
+        use crate::control::{OrigamiCore, OrigamiCreateRequest, OrigamiOperationState};
+        let root = tempfile::tempdir().unwrap();
+        let core = OrigamiCore::new(root.path().to_string_lossy().into_owned(), None).unwrap();
+        let prom = root.path().join("prom");
+        std::fs::write(&prom, [0u8; 16]).unwrap();
+        let op = core
+            .create_machine(OrigamiCreateRequest {
+                name: "m".into(),
+                offering: "fake.1".into(),
+                memory_per_node_mib: None,
+                graphics: None,
+                boot_prom: Some(prom.to_string_lossy().into_owned()),
+                io_prom: None,
+                engine: None,
+                system_disk: None,
+                identity: None,
+            })
+            .unwrap();
+        assert_eq!(op.wait(Some(60_000)), OrigamiOperationState::Succeeded);
+        let key = op.result_machine().unwrap();
+        let machine = core.start_machine(key.clone()).unwrap();
+        let generation = machine.console_read(u64::MAX, 0).generation;
+        let (tx, rx) = sync_channel(1);
+        tx.try_send(Input {
+            generation,
+            bytes: b"a".to_vec(),
+            reply_end: None,
+        })
+        .unwrap();
+        let broker = Arc::new(Broker {
+            machine: machine.clone(),
+            tx,
+            state: Mutex::new(State::new(10, 40)),
+            pending: Mutex::new(None),
+        });
+        let weak = Arc::downgrade(&broker);
+        let pump = std::thread::spawn(move || Broker::pump(weak));
+        core.fake_say(key, "\x1b[c".into()).unwrap();
+        let wait = |predicate: &mut dyn FnMut() -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !predicate() {
+                assert!(std::time::Instant::now() < deadline, "timed out");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait(&mut || broker.pending.lock().unwrap().is_some());
+        assert_eq!(machine.0.console_reply_position(generation), Some(0));
+        assert_eq!(rx.recv().unwrap().bytes, b"a");
+        wait(&mut || broker.pending.lock().unwrap().is_none());
+        let weak = Arc::downgrade(&broker);
+        let writer = std::thread::spawn(move || send_loop(weak, rx));
+        wait(&mut || machine.0.console_reply_position(generation).unwrap() > 0);
+        drop(broker);
+        pump.join().unwrap();
+        writer.join().unwrap();
+        let acknowledged = machine.0.console_reply_position(generation).unwrap();
+        assert_eq!(
+            machine
+                .stop(crate::control::OrigamiStopKind::Force)
+                .unwrap()
+                .wait(Some(60_000)),
+            OrigamiOperationState::Succeeded
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while machine.view().console.connected {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        send_input(
+            &machine,
+            Input {
+                generation,
+                bytes: b"b".to_vec(),
+                reply_end: Some(acknowledged + 1),
+            },
+        );
+        assert_eq!(
+            machine.0.console_reply_position(generation),
+            Some(acknowledged)
+        );
+        core.shutdown();
+    }
+
+    #[test]
+    fn a_full_input_queue_retains_the_reply_until_space_is_available() {
+        let (tx, rx) = sync_channel(1);
+        tx.try_send(Input {
+            generation: 1,
+            bytes: b"input".to_vec(),
+            reply_end: None,
+        })
+        .unwrap();
+        let reply = offer_reply(
+            &tx,
+            Input {
+                generation: 1,
+                bytes: b"reply".to_vec(),
+                reply_end: Some(1),
+            },
+        )
+        .unwrap();
+        assert_eq!(rx.recv().unwrap().bytes, b"input");
+        assert!(offer_reply(&tx, reply).is_none());
+        assert_eq!(rx.recv().unwrap().bytes, b"reply");
     }
 
     #[test]

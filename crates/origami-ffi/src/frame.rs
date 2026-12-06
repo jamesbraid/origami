@@ -105,7 +105,14 @@ pub(crate) fn guard(body: impl FnOnce() -> Result<(), Fail>) -> origami_status {
     let (status, message) = match catch_unwind(AssertUnwindSafe(body)) {
         Ok(Ok(())) => return ORIGAMI_OK,
         Ok(Err(Fail(status, message))) => (status, message),
-        Err(_) => (Status::Panic, "a panic was caught at the boundary".into()),
+        Err(payload) => {
+            let message = payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "a panic was caught at the boundary".into());
+            (Status::Panic, message)
+        }
     };
     LAST_ERROR.with(|last| *last.borrow_mut() = message);
     status.code()
@@ -193,6 +200,13 @@ impl origami_machine {
             *slot = None;
         }
         found
+    }
+}
+
+#[cfg(all(target_os = "android", feature = "android-hardware-buffer"))]
+impl origami_machine {
+    pub(crate) fn core_machine(&self) -> Machine {
+        self.machine.clone()
     }
 }
 
@@ -990,6 +1004,8 @@ pub const ORIGAMI_SURFACE_XLIB_WINDOW: u32 = 5;
 pub const ORIGAMI_SURFACE_XCB_WINDOW: u32 = 6;
 pub const ORIGAMI_SURFACE_WAYLAND_SURFACE: u32 = 7;
 pub const ORIGAMI_SURFACE_WIN32_COMPOSITION_VISUAL: u32 = 8;
+#[cfg(any(target_os = "android", feature = "render"))]
+pub(crate) const ANDROID_NATIVE_WINDOW: u32 = 9;
 
 /// Where to draw. Fields by `kind`:
 /// COCOA_VIEW: `window` is the `NSView*`.
@@ -1098,6 +1114,16 @@ pub unsafe extern "C" fn origami_view_set_scale_mode(
     mode: u32,
 ) -> origami_status {
     guard(|| present::with(view, |v| v.set_scale_mode(mode)))
+}
+
+#[cfg(target_os = "android")]
+pub(crate) unsafe fn android_view_set_picture(
+    view: *mut origami_view,
+    scale: f32,
+    x: f32,
+    y: f32,
+) -> origami_status {
+    guard(|| present::with(view, |v| v.set_picture(scale, x, y)))
 }
 
 /// Where the picture is drawn, in window physical pixels; guest x is
@@ -1286,9 +1312,10 @@ pub unsafe extern "C" fn origami_view_detach(view: *mut origami_view) {
 pub(crate) mod present {
     use super::*;
     use origami_render::raw_window_handle::{
-        AppKitDisplayHandle, AppKitWindowHandle, RawDisplayHandle, RawWindowHandle,
-        WaylandDisplayHandle, WaylandWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
-        XcbDisplayHandle, XcbWindowHandle, XlibDisplayHandle, XlibWindowHandle,
+        AndroidDisplayHandle, AndroidNdkWindowHandle, AppKitDisplayHandle, AppKitWindowHandle,
+        RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
+        Win32WindowHandle, WindowsDisplayHandle, XcbDisplayHandle, XcbWindowHandle,
+        XlibDisplayHandle, XlibWindowHandle,
     };
     use origami_render::{
         cursor_texture, Compose, Composition, CursorDraw, Drawn, Gpu, HeadTexture, Host,
@@ -1325,6 +1352,8 @@ pub(crate) mod present {
         size: (u32, u32),
         scale: f64,
         mode: ScaleMode,
+        #[cfg(target_os = "android")]
+        picture: Option<(f32, f32, f32)>,
         #[cfg(feature = "fake")]
         last: Option<origami_view_last_draw>,
     }
@@ -1404,8 +1433,38 @@ pub(crate) mod present {
                 )?)),
                 metal_layer: false,
             },
+            ANDROID_NATIVE_WINDOW => HostSurface {
+                display: Some(RawDisplayHandle::Android(AndroidDisplayHandle::new())),
+                window: RawWindowHandle::AndroidNdk(AndroidNdkWindowHandle::new(pointer(
+                    s.window,
+                    "native window",
+                )?)),
+                metal_layer: false,
+            },
             _ => return fail(Status::InvalidArgument, "unknown surface kind"),
         })
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn android_window_surface_uses_android_handles() {
+        let window = NonNull::<u8>::dangling().cast();
+        let surface = origami_surface {
+            size: std::mem::size_of::<origami_surface>() as u32,
+            kind: ANDROID_NATIVE_WINDOW,
+            window: window.as_ptr(),
+            display: std::ptr::null_mut(),
+            window_id: 0,
+            screen: 0,
+        };
+        assert!(matches!(
+            host(&surface),
+            Ok(Host::Window(HostSurface {
+                display: Some(RawDisplayHandle::Android(_)),
+                window: RawWindowHandle::AndroidNdk(handle),
+                ..
+            })) if handle.a_native_window == window
+        ));
     }
 
     pub(super) unsafe fn attach(
@@ -1437,6 +1496,8 @@ pub(crate) mod present {
                 size: (width, height),
                 scale,
                 mode: ScaleMode::Integer,
+                #[cfg(target_os = "android")]
+                picture: None,
                 #[cfg(feature = "fake")]
                 last: None,
             }),
@@ -1481,6 +1542,15 @@ pub(crate) mod present {
             self.scale = scale.unwrap_or(self.scale);
             self.view
                 .resize(&self.gpu, self.size.0, self.size.1, self.scale);
+            Ok(())
+        }
+
+        #[cfg(target_os = "android")]
+        pub(super) fn set_picture(&mut self, scale: f32, x: f32, y: f32) -> Result<(), Fail> {
+            if !scale.is_finite() || scale <= 0.0 || !x.is_finite() || !y.is_finite() {
+                return fail(Status::InvalidArgument, "invalid picture viewport");
+            }
+            self.picture = Some((scale, x, y));
             Ok(())
         }
 
@@ -1658,16 +1728,53 @@ pub(crate) mod present {
             }
             let reflect = wanted.filter(|r| fresh && r.take_due());
             let mut rows = None;
+            #[cfg(target_os = "android")]
+            let picture = self.picture;
+            #[cfg(not(target_os = "android"))]
+            let picture: Option<(f32, f32, f32)> = None;
+            let mode = self.mode;
             let drawn = self
                 .view
-                .draw_with(gpu, texture, self.mode, draw.as_ref(), |enc| {
-                    if let Some(frame) = &pending {
-                        rows = Some(texture.encode_imported(gpu, compose, enc, frame));
-                    }
-                    if let Some(r) = &reflect {
-                        r.encode(gpu, enc, &texture.texture);
-                    }
-                })
+                .draw_pass(
+                    gpu,
+                    true,
+                    |enc| {
+                        if let Some(frame) = &pending {
+                            rows = Some(texture.encode_imported(gpu, compose, enc, frame));
+                        }
+                        if let Some(r) = &reflect {
+                            r.encode(gpu, enc, &texture.texture);
+                        }
+                    },
+                    |blit, enc, target, area| {
+                        if let Some((scale, x, y)) = picture {
+                            let mode = if scale >= 1.0 && scale.fract() == 0.0 {
+                                ScaleMode::Integer
+                            } else {
+                                ScaleMode::Fit
+                            };
+                            let layout = origami_render::Layout {
+                                x,
+                                y,
+                                width: texture.width as f32 * scale,
+                                height: texture.height as f32 * scale,
+                                scale,
+                            };
+                            blit.encode_layout(
+                                gpu,
+                                enc,
+                                target,
+                                (layout.width, layout.height),
+                                texture,
+                                mode,
+                                draw.as_ref(),
+                                layout,
+                            );
+                        } else {
+                            blit.encode(gpu, enc, target, area, texture, mode, draw.as_ref());
+                        }
+                    },
+                )
                 .map_err(|e| Fail(Status::Internal, e))?;
             if let Some(r) = &reflect {
                 r.done();
@@ -1762,6 +1869,10 @@ mod present {
         pub(super) fn resize(&mut self, _: Option<(u32, u32)>, _: Option<f64>) -> Result<(), Fail> {
             unreachable!()
         }
+        #[cfg(target_os = "android")]
+        pub(super) fn set_picture(&mut self, _: f32, _: f32, _: f32) -> Result<(), Fail> {
+            unreachable!()
+        }
         pub(super) fn set_visible(&mut self, _: bool) -> Result<(), Fail> {
             unreachable!()
         }
@@ -1831,8 +1942,31 @@ mod tests {
 
     #[test]
     fn a_panic_becomes_a_status_and_a_message() {
-        let status = guard(|| panic!("boom"));
-        assert_eq!(status, ORIGAMI_ERR_PANIC);
-        LAST_ERROR.with(|last| assert!(last.borrow().contains("panic")));
+        for payload in ["literal panic", "owned panic"] {
+            let status = guard(|| {
+                if payload == "literal panic" {
+                    std::panic::panic_any("literal panic");
+                }
+                std::panic::panic_any(String::from(payload));
+            });
+            assert_eq!(status, ORIGAMI_ERR_PANIC);
+            let mut buf = [0; 128];
+            let len = unsafe { origami_last_error(buf.as_mut_ptr(), buf.len()) };
+            assert_eq!(len, payload.len());
+            assert_eq!(
+                unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(),
+                payload
+            );
+        }
+    }
+
+    #[test]
+    fn a_non_string_panic_has_a_fallback_message() {
+        assert_eq!(guard(|| std::panic::panic_any(42_u32)), ORIGAMI_ERR_PANIC);
+        let mut buf = [0; 128];
+        let len = unsafe { origami_last_error(buf.as_mut_ptr(), buf.len()) };
+        let message = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap();
+        assert_eq!(len, message.len());
+        assert!(message.contains("panic"));
     }
 }

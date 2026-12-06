@@ -228,3 +228,29 @@ fn a_share_carries_its_mount_commands_and_names_are_checked() {
     assert!(share.mount_problem.is_none() && !share.needs_address);
     assert!(origami_check_share_name("a/b".into()).is_err());
 }
+
+#[cfg(target_os = "android")]
+#[test]
+fn interruption_receipt_survives_a_read_through_ffi() {
+    let lab = Lab::new(None);
+    let machine = lab.core.open_machine(lab.key.clone()).unwrap();
+    assert!(machine.interruption().unwrap().is_none());
+    let dir = std::path::Path::new(&lab.key);
+    let lock = ::origami_machine::control::lock_for_edit(dir, "testing").unwrap();
+    ::origami_machine::control::write(
+        dir,
+        &::origami_machine::control::Record {
+            name: "old".into(),
+            control_socket: Some(dir.join("socket")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    drop(lock);
+    let receipt = machine.interruption().unwrap().unwrap();
+    assert!(receipt.detail.contains("interrupted"));
+    assert_eq!(
+        machine.interruption().unwrap().unwrap().detail,
+        receipt.detail
+    );
+}

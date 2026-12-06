@@ -11,7 +11,7 @@ mod imp {
 
     impl WakeHandle {
         pub fn new() -> Result<Self, String> {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             {
                 // SAFETY: plain syscall.
                 let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
@@ -23,7 +23,7 @@ mod imp {
                     write: fd,
                 })
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
             {
                 let mut fds = [0 as libc::c_int; 2];
                 // SAFETY: `fds` has room for the two descriptors.
@@ -47,7 +47,7 @@ mod imp {
         /// Make the handle readable.
         pub fn signal(&self) {
             let one: u64 = 1;
-            let (ptr, len) = if cfg!(target_os = "linux") {
+            let (ptr, len) = if cfg!(any(target_os = "linux", target_os = "android")) {
                 (&one as *const u64 as *const libc::c_void, 8)
             } else {
                 (&one as *const u64 as *const libc::c_void, 1)
@@ -64,7 +64,7 @@ mod imp {
                 // SAFETY: `sink` is writable for its length.
                 let n = unsafe { libc::read(self.read, sink.as_mut_ptr().cast(), sink.len()) };
                 // An eventfd resets on one read; a pipe is read until empty.
-                if n <= 0 || cfg!(target_os = "linux") {
+                if n <= 0 || cfg!(any(target_os = "linux", target_os = "android")) {
                     break;
                 }
             }

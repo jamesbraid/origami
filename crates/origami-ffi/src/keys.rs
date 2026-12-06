@@ -130,6 +130,8 @@ macro_rules! keys {
         }
 
         const ALL: &[Key] = &[$(Key::$name),*];
+        #[cfg(all(target_os = "android", feature = "render"))]
+        const UNIFFI_KEYS: &[OrigamiKey] = &[$(OrigamiKey::$name),*];
         const CODES: &[u32] = &[$(origami_key::$name as u32),*];
     };
 }
@@ -255,4 +257,27 @@ const _: () = {
 /// The key a frame-plane code names.
 pub(crate) fn from_code(code: u32) -> Option<Key> {
     ALL.get(code as usize).copied()
+}
+
+#[cfg(all(target_os = "android", feature = "render"))]
+#[uniffi::export]
+pub fn origami_key_from_evdev(code: u32) -> Option<OrigamiKey> {
+    if code == 0 {
+        return None;
+    }
+    ALL.iter()
+        .position(|&key| origami_display::input::evdev(key) == code)
+        .map(|index| UNIFFI_KEYS[index])
+}
+
+#[cfg(all(test, target_os = "android", feature = "render"))]
+mod evdev_tests {
+    use super::*;
+
+    #[test]
+    fn maps_physical_positions_and_rejects_unknown_codes() {
+        assert_eq!(origami_key_from_evdev(21), Some(OrigamiKey::Y));
+        assert_eq!(origami_key_from_evdev(0), None);
+        assert_eq!(origami_key_from_evdev(u32::MAX), None);
+    }
 }

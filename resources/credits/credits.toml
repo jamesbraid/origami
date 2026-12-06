@@ -31,6 +31,13 @@ url = "https://github.com/jamesbraid/instigator"
 licence = "BSD-3-Clause"
 note = "Installs IRIX from the install media."
 
+[[built_on]]
+name = "JetBrains Mono"
+by = "The JetBrains Mono Project Authors"
+url = "https://github.com/JetBrains/JetBrainsMono"
+licence = "OFL-1.1"
+note = "The Android console font."
+
 [[thanks]]
 name = "jrra.zone"
 for = "The archive of SGI software"
@@ -81,3 +88,8 @@ file = "iris.LICENSE"
 licence = "GNU General Public License"
 components = ["QEMU (Origami)"]
 file = "GPL-2.0.txt"
+
+[[licence_text]]
+licence = "SIL Open Font License 1.1"
+components = ["JetBrains Mono"]
+file = "../../apps/android/app/src/main/res/raw/jetbrains_mono_ofl.txt"

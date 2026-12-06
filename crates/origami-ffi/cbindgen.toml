@@ -37,6 +37,7 @@ parse_deps = false
 
 [export]
 include = ["origami_key"]
+exclude = ["ANativeWindow_fromSurface", "ANativeWindow_release", "__android_log_write"]
 
 [export.rename]
 "CoreHandle" = "origami_core"

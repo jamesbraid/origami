@@ -128,6 +128,7 @@ fn what_we_ship_and_depend_on_is_listed_with_its_text() {
     assert_eq!(c.licences[0].name, "GNU General Public License");
 }
 
+#[cfg(not(target_os = "android"))]
 #[test]
 fn qemu_source_is_the_tag_in_the_lock() {
     let tag = qemu_tag().unwrap();
@@ -144,6 +145,57 @@ fn qemu_source_is_the_tag_in_the_lock() {
 }
 
 #[test]
+fn android_qemu_credit_uses_the_release_tag_for_a_published_archive() {
+    let tag = "sgi-origami-test";
+    let lock = format!(
+        "[qemu]\ntag = '{tag}'\n[qemu.platforms.android-arm64]\nsha256 = '{}'\n",
+        "a".repeat(64)
+    );
+    let source = android_qemu_source(&lock).unwrap();
+    assert_eq!(source.tag, tag);
+    assert_eq!(source.url, format!("{QEMU_REPO}/tree/{tag}"));
+    assert_eq!(
+        source.archive_url,
+        format!("{QEMU_REPO}/archive/refs/tags/{tag}.tar.gz")
+    );
+    assert!(source.note.contains("Android"));
+}
+
+#[test]
+fn android_qemu_credit_identifies_the_built_source() {
+    let revision = "0123456789".repeat(4);
+    let manifest = "abcdef01".repeat(8);
+    let lock = format!(
+        "[qemu]\ntag = 'desktop'\n[qemu.android]\ntracked_revision = '{revision}'\nsource_manifest_sha256 = '{manifest}'\n"
+    );
+    let qemu = android_qemu_source(&lock).unwrap();
+    assert_eq!(qemu.label, "QEMU for Android");
+    assert_eq!(qemu.tag, revision);
+    assert!(qemu.note.contains(&manifest));
+    assert!(qemu.note.contains(&revision));
+    assert!(qemu.url.is_empty() && qemu.archive_url.is_empty());
+    assert!(android_qemu_source("[qemu]\ntag = 'desktop'\n").is_err());
+}
+
+#[test]
+fn android_console_font_has_its_ofl_text() {
+    let credits = all();
+    let font = credits
+        .licences
+        .iter()
+        .flat_map(|group| &group.entries)
+        .find(|entry| {
+            entry
+                .components
+                .iter()
+                .any(|component| component == "JetBrains Mono")
+        })
+        .expect("JetBrains Mono licence");
+    assert!(font.text.contains("SIL OPEN FONT LICENSE Version 1.1"));
+    assert!(font.text.contains("JetBrains Mono Project Authors"));
+}
+
+#[test]
 fn the_people_are_credited() {
     let c = all();
     let built: Vec<_> = c.built_on.iter().map(|p| p.name.as_str()).collect();
@@ -153,7 +205,8 @@ fn the_people_are_credited() {
             "QEMU (Origami)",
             "Iris",
             "Ghostty's terminal library",
-            "Instigator"
+            "Instigator",
+            "JetBrains Mono"
         ]
     );
     assert_eq!(c.built_on[1].by, "Dominik Behr and contributors");
@@ -242,11 +295,15 @@ fn credit_text_is_plain_capitalised_and_has_no_raw_paths_or_ids() {
     }
     // Names such as jrra.zone are the people's own spelling; the rest is prose.
     assert!(c.built_on.iter().all(|p| !p.name.contains("libghostty")));
-    assert_eq!(
-        c.qemu.label,
-        format!(
-            "QEMU {}, Origami build",
-            &c.qemu.tag["sgi-origami-".len()..]
-        )
-    );
+    if cfg!(target_os = "android") {
+        assert_eq!(c.qemu.label, "QEMU for Android");
+    } else {
+        assert_eq!(
+            c.qemu.label,
+            format!(
+                "QEMU {}, Origami build",
+                &c.qemu.tag["sgi-origami-".len()..]
+            )
+        );
+    }
 }
