@@ -141,6 +141,32 @@ pub const STARTERS: &[Profile] = &[
     ),
 ];
 
+/// An engine's offering that the Android app runs, with the product and
+/// topology a machine made from it stores.
+pub struct AndroidOffering {
+    pub engine: &'static str,
+    pub offering: &'static str,
+    pub product: &'static str,
+    pub topology: &'static str,
+}
+
+/// The offerings the Android app creates and starts. Each is one a starter
+/// profile names.
+pub const ANDROID_OFFERINGS: &[AndroidOffering] = &[
+    AndroidOffering {
+        engine: "iris",
+        offering: "indy.1",
+        product: "indy",
+        topology: "indy",
+    },
+    AndroidOffering {
+        engine: "qemu",
+        offering: "octane2.1",
+        product: "octane2",
+        topology: "octane2",
+    },
+];
+
 pub fn presets(machines: &Machines) -> Vec<(String, &Offering)> {
     STARTERS
         .iter()
@@ -374,6 +400,17 @@ mod tests {
             firmware: None,
             firstboot: None,
             engine: crate::model::EngineChoice::qemu(&[]),
+        }
+    }
+
+    #[test]
+    fn every_android_offering_is_one_a_starter_names() {
+        for android in ANDROID_OFFERINGS {
+            assert!(
+                STARTERS.iter().any(|p| p.offering == android.offering),
+                "{}",
+                android.offering
+            );
         }
     }
 

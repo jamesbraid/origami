@@ -6,7 +6,7 @@ use crate::{Change, Report};
 use origami_engine::{Engine, EngineStores};
 use origami_machine::{
     graphics, nvram, preset, profiles, read_machine, validate_create_inputs, write_machine,
-    Identity, MachineInit, Offering, Result,
+    Identity, MachineCreateOptions, MachineInit, Offering, Result,
 };
 use std::fs;
 
@@ -26,6 +26,25 @@ pub(crate) fn create_from(
     machines: &origami_machine::Machines,
     spec: &MachineSpec,
     preset_offer: &Offering,
+) -> Result<Report> {
+    create_from_inner(engine, machines, spec, preset_offer, false)
+}
+
+pub(crate) fn create_from_reserved(
+    engine: &dyn Engine,
+    machines: &origami_machine::Machines,
+    spec: &MachineSpec,
+    preset_offer: &Offering,
+) -> Result<Report> {
+    create_from_inner(engine, machines, spec, preset_offer, true)
+}
+
+fn create_from_inner(
+    engine: &dyn Engine,
+    machines: &origami_machine::Machines,
+    spec: &MachineSpec,
+    preset_offer: &Offering,
+    reserved: bool,
 ) -> Result<Report> {
     let offer = match &spec.processor {
         Some(processor) => profiles::with_processor(machines, preset_offer, processor)?,
@@ -60,12 +79,20 @@ pub(crate) fn create_from(
         offer,
         profiles::preset_inputs(&spec.preset, spec.settings.clone()),
     )?;
-    validate_create_inputs(
-        &spec.dir,
-        offer,
-        spec.memory_per_node_mib,
-        spec.identity.mac.as_deref(),
-    )?;
+    if reserved {
+        origami_machine::validate_create_settings(
+            offer,
+            spec.memory_per_node_mib,
+            spec.identity.mac.as_deref(),
+        )?;
+    } else {
+        validate_create_inputs(
+            &spec.dir,
+            offer,
+            spec.memory_per_node_mib,
+            spec.identity.mac.as_deref(),
+        )?;
+    }
     if let Some(emu_id) = spec.identity.emu_id {
         origami_machine::emu_id::check_range(emu_id)?;
     }
@@ -93,7 +120,20 @@ pub(crate) fn create_from(
         spec.identity.mac.as_deref(),
         Some(emu_id),
     )?;
-    origami_machine::create_configured(
+    let initial_network = spec
+        .network
+        .as_ref()
+        .filter(|network| network.mode == crate::NetworkMode::None)
+        .map(|_| origami_machine::Network {
+            mode: "none".into(),
+            ..Default::default()
+        });
+    let create_configured = if reserved {
+        origami_machine::create_configured_in_reserved_dir
+    } else {
+        origami_machine::create_configured_with_network
+    };
+    create_configured(
         &spec.dir,
         offer,
         &MachineInit {
@@ -101,10 +141,13 @@ pub(crate) fn create_from(
             boot_prom: &firmware.boot_prom,
             io_prom: firmware.io_prom.as_deref(),
         },
-        spec.memory_per_node_mib,
-        mac.map(|mac| Identity::new(&mac, Some(emu_id))),
-        pipes,
-        inputs,
+        MachineCreateOptions {
+            memory_per_node: spec.memory_per_node_mib,
+            identity: mac.map(|mac| Identity::new(&mac, Some(emu_id))),
+            pipes,
+            inputs,
+            network: initial_network,
+        },
     )?;
     drop(emu_ids);
     // A machine that can have graphics but has none shows nothing on the
@@ -114,7 +157,9 @@ pub(crate) fn create_from(
         match prefer_serial_console(&spec.dir, offer) {
             Ok(console) => Some(console),
             Err(error) => {
-                let _ = fs::remove_dir_all(&spec.dir);
+                if !reserved {
+                    let _ = fs::remove_dir_all(&spec.dir);
+                }
                 return Err(error);
             }
         }
@@ -130,7 +175,9 @@ pub(crate) fn create_from(
     changes.extend(spec.drives.iter().cloned().map(Change::AttachDrive));
     if !changes.is_empty() {
         if let Err(error) = apply_changes(engine, &spec.dir, &changes) {
-            let _ = fs::remove_dir_all(&spec.dir);
+            if !reserved {
+                let _ = fs::remove_dir_all(&spec.dir);
+            }
             return Err(error);
         }
     }

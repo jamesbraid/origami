@@ -61,13 +61,30 @@ impl Core {
             }
             (path, known.clone())
         });
-        components(&self.inner.engines, instigator)
+        let parts = components(&self.inner.engines, instigator);
+        #[cfg(target_os = "android")]
+        let parts = android_components(parts);
+        parts
     }
 
     /// [`Core::versions`] and the host's system as lines to paste into a bug report.
     pub fn version_text(&self) -> String {
         version_text(&self.versions())
     }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn android_components(mut parts: Vec<Component>) -> Vec<Component> {
+    if !parts.iter().any(|part| part.id == "instigator") {
+        parts.push(Component {
+            id: "instigator".into(),
+            name: "Instigator".into(),
+            version: None,
+            source: None,
+            path: None,
+        });
+    }
+    parts
 }
 
 /// What the Instigator at `path` says its version is, if it answers in a few seconds.
@@ -167,6 +184,23 @@ mod tests {
             text(&parts, "macOS 26.1, arm64"),
             "Origami 0.7.0-17-g73da88b\nQEMU (sgi-origami 11.1.90-5)\nInstigator not found\nmacOS 26.1, arm64\n"
         );
+    }
+
+    #[test]
+    fn copied_versions_stay_name_and_version_even_with_a_source_commit() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let mut iris = part("Iris", Some("0123456"));
+        iris.source = Some(commit.into());
+        assert_eq!(text(&[iris], "macOS"), "Iris 0123456\nmacOS\n");
+    }
+
+    #[test]
+    fn android_lists_unconfigured_instigator_without_a_fake_path() {
+        let parts = android_components(components(&[], None));
+        let instigator = parts.iter().find(|part| part.id == "instigator").unwrap();
+        assert_eq!(instigator.version, None);
+        assert_eq!(instigator.path, None);
+        assert!(text(&parts, "Android").contains("Instigator not found\n"));
     }
 
     #[test]

@@ -61,6 +61,7 @@ impl From<OrigamiPlatform> for f::Platform {
             OrigamiPlatform::Macos => Self::Macos,
             OrigamiPlatform::Windows => Self::Windows,
             OrigamiPlatform::Linux => Self::Linux,
+            OrigamiPlatform::Android => Self::Android,
         }
     }
 }

@@ -21,6 +21,7 @@ public sealed partial class SettingsPane : UserControl
         PrefsTitle.Text = Ui.T(OrigamiUiString.Preferences);
         ModeButtons.Header = Ui.T(OrigamiUiString.Pointer);
         DownloadedTitle.Text = Ui.T(OrigamiUiString.DownloadedDisks);
+        CloseButton.Content = Ui.T(OrigamiUiString.Close);
         var release = OrigamiFfiMethods.OrigamiShortcutGroups(OrigamiPlatform.Windows).First().Items.First();
         ReleaseNote.Text = $"{release.Label}: {release.Keys}";
         SaveButton.Click += (_, _) =>

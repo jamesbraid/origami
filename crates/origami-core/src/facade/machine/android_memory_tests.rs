@@ -1,0 +1,612 @@
+use super::super::android_machines::AndroidHostMemory;
+use super::super::{Config, Core, CreateRequest, ErrorKind, OperationState};
+use crate::Change;
+use origami_engine::fake::FakeEngine;
+use origami_engine::{
+    Catalogue, Engine, EngineInfo, LaunchPlan, Report, Result, Session, Wake, Wiring,
+};
+use origami_machine::dir::MachineDir;
+use origami_machine::model::Machine as MachineModel;
+use origami_machine::stores::FirmwareSet;
+use origami_machine::Offering;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+struct QemuTestEngine {
+    fake: FakeEngine,
+    catalogue: Arc<Catalogue>,
+    embedded_prom: tempfile::TempDir,
+    engine_id: &'static str,
+    plan_gate:
+        std::sync::Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+}
+
+impl QemuTestEngine {
+    fn new() -> Self {
+        Self::with_engine("qemu", "octane2.1", "octane2")
+    }
+
+    fn iris() -> Self {
+        Self::with_engine("iris", "indy.1", "indy")
+    }
+
+    fn with_engine(engine_id: &'static str, offering_id: &str, product: &str) -> Self {
+        let fake = FakeEngine::new();
+        let embedded_prom = tempfile::tempdir().unwrap();
+        let embedded_prom_file = embedded_prom.path().join("prom.bin");
+        std::fs::write(&embedded_prom_file, [0u8; 16]).unwrap();
+        let mut catalogue = (*fake.catalogue().unwrap()).clone();
+        let base = catalogue
+            .offerings
+            .iter()
+            .find(|offering| offering.id == "fake.1")
+            .unwrap()
+            .clone();
+        let offerings = if engine_id == "qemu" {
+            vec![(offering_id, product), ("o2.1", "o2")]
+        } else {
+            vec![(offering_id, product)]
+        };
+        catalogue.offerings = offerings
+            .into_iter()
+            .map(|(id, product)| {
+                let mut offering = base.clone();
+                offering.id = id.into();
+                offering.product = product.into();
+                offering.topology = product.into();
+                offering.engines = vec![engine_id.into()];
+                offering.memory.default = 64;
+                offering.memory.accepted = vec![64, 128];
+                let fake_data = offering.engine.remove("fake").unwrap();
+                offering.engine.clear();
+                offering.engine.insert(engine_id.into(), fake_data);
+                offering
+            })
+            .collect();
+        Self {
+            fake,
+            catalogue: Arc::new(catalogue),
+            embedded_prom,
+            engine_id,
+            plan_gate: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn as_fake_model(model: &MachineModel) -> MachineModel {
+        let mut model = model.clone();
+        model.engine.id = "fake".into();
+        model.product = "fake".into();
+        model.topology = Some("fake".into());
+        model
+    }
+}
+
+impl Engine for QemuTestEngine {
+    fn info(&self) -> EngineInfo {
+        let mut info = self.fake.info();
+        info.id = self.engine_id.into();
+        info
+    }
+
+    fn catalogue(&self) -> Result<Arc<Catalogue>> {
+        Ok(self.catalogue.clone())
+    }
+
+    fn firmware(
+        &self,
+        offering: &Offering,
+        boot_prom: Option<&Path>,
+        io_prom: Option<&Path>,
+    ) -> Result<FirmwareSet> {
+        let embedded = self.embedded_prom.path().join("prom.bin");
+        let boot_prom = if self.engine_id == "iris" {
+            boot_prom
+        } else {
+            boot_prom.or(Some(embedded.as_path()))
+        };
+        self.fake.firmware(offering, boot_prom, io_prom)
+    }
+
+    fn validate(&self, model: &MachineModel, dir: &MachineDir) -> Report {
+        self.fake.validate(&Self::as_fake_model(model), dir)
+    }
+
+    fn prepare_stores(&self, offering: &Offering, proms: &FirmwareSet, state: &Path) -> Result<()> {
+        self.fake.prepare_stores(offering, proms, state)
+    }
+
+    fn create_disk(&self, stem: &Path, size_mib: u64) -> Result<PathBuf> {
+        self.fake.create_disk(stem, size_mib)
+    }
+
+    fn plan(&self, model: &MachineModel, dir: &MachineDir, wiring: &Wiring) -> Result<LaunchPlan> {
+        let gate = self.plan_gate.lock().unwrap().take();
+        if let Some((entered, release)) = gate {
+            entered.send(()).unwrap();
+            release.recv().unwrap();
+        }
+        self.fake.plan(&Self::as_fake_model(model), dir, wiring)
+    }
+
+    fn launch(&self, plan: LaunchPlan, wake: Wake) -> Result<Arc<dyn Session>> {
+        self.fake.launch(plan, wake)
+    }
+}
+
+fn android_config(root: &Path) -> Config {
+    let mut config = Config::new(root);
+    config.android_policy = true;
+    config
+}
+
+fn host_memory() -> AndroidHostMemory {
+    AndroidHostMemory {
+        total_bytes: 800 * 1024 * 1024,
+        available_bytes: 800 * 1024 * 1024,
+        low_memory: false,
+    }
+}
+
+fn shared_qemu_machine(root: &Path) -> (Core, Core, String) {
+    let first = Core::new(
+        android_config(root),
+        vec![Arc::new(QemuTestEngine::new())],
+        None,
+    )
+    .unwrap();
+    let second = Core::new(
+        android_config(root),
+        vec![Arc::new(QemuTestEngine::new())],
+        None,
+    )
+    .unwrap();
+    first.set_android_memory_info(host_memory());
+    let prom = root.join("prom.bin");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    let created = first
+        .create_machine(CreateRequest {
+            name: "shared".into(),
+            offering: "octane2.1".into(),
+            engine: Some("qemu".into()),
+            boot_prom: Some(prom),
+            memory_per_node_mib: Some(64),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        created.wait(Some(Duration::from_secs(10))),
+        OperationState::Succeeded
+    );
+    (first, second, created.result_machine().unwrap())
+}
+
+#[test]
+fn core_create_rejects_an_unapproved_qemu_product() {
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::new(
+        android_config(root.path()),
+        vec![Arc::new(QemuTestEngine::new())],
+        None,
+    )
+    .unwrap();
+    core.set_android_memory_info(host_memory());
+
+    let result = core.create_machine(CreateRequest {
+        name: "unsupported".into(),
+        offering: "o2.1".into(),
+        engine: Some("qemu".into()),
+        memory_per_node_mib: Some(64),
+        ..Default::default()
+    });
+
+    match result {
+        Err(error) => assert_eq!(error.kind, ErrorKind::Unsupported),
+        Ok(_) => panic!("Core created a QEMU product outside the Android allowlist"),
+    }
+    assert!(!root.path().join("unsupported").exists());
+}
+
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn android_atomic_qemu_disk_copy_can_resolve_firmware_without_a_local_prom() {
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::new(
+        android_config(root.path()),
+        vec![Arc::new(QemuTestEngine::new())],
+        None,
+    )
+    .unwrap();
+    core.set_android_memory_info(host_memory());
+    let disk = root.path().join("system.raw");
+    std::fs::write(&disk, [0u8; 512]).unwrap();
+
+    let operation = core
+        .create_android_machine(CreateRequest {
+            name: "qemu-no-local-prom".into(),
+            offering: "octane2.1".into(),
+            engine: Some("qemu".into()),
+            system_disk: Some(super::super::SystemDisk::Image {
+                file: disk,
+                copy: true,
+                overlay: false,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        operation.wait(Some(Duration::from_secs(10))),
+        OperationState::Succeeded
+    );
+    assert_eq!(
+        core.open_machine(&operation.result_machine().unwrap())
+            .unwrap()
+            .settings()
+            .unwrap()
+            .drives
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn android_firmware_only_iris_failure_cleans_its_atomic_stage() {
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::new(
+        android_config(root.path()),
+        vec![Arc::new(QemuTestEngine::iris())],
+        None,
+    )
+    .unwrap();
+    core.set_android_memory_info(host_memory());
+    let operation = core
+        .create_android_machine(CreateRequest {
+            name: "iris-needs-prom".into(),
+            offering: "indy.1".into(),
+            engine: Some("iris".into()),
+            system_disk: None,
+            ..Default::default()
+        })
+        .unwrap();
+
+    match operation.wait(Some(Duration::from_secs(10))) {
+        OperationState::Failed(error) => {
+            assert!(error.message.to_ascii_lowercase().contains("prom"));
+        }
+        other => panic!("firmware-only Iris create without its PROM should fail: {other:?}"),
+    }
+    assert!(!root.path().join("iris-needs-prom").exists());
+    assert!(root
+        .path()
+        .read_dir()
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .all(|entry| !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".origami-create-")));
+}
+
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn android_atomic_image_copy_can_use_engine_resolved_qemu_firmware() {
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::new(
+        android_config(root.path()),
+        vec![Arc::new(QemuTestEngine::new())],
+        None,
+    )
+    .unwrap();
+    core.set_android_memory_info(host_memory());
+    let disk = root.path().join("system.raw");
+    std::fs::write(&disk, [0u8; 512]).unwrap();
+
+    let operation = core
+        .create_android_machine(CreateRequest {
+            name: "qemu-no-local-prom".into(),
+            offering: "octane2.1".into(),
+            engine: Some("qemu".into()),
+            system_disk: Some(super::super::SystemDisk::Image {
+                file: disk,
+                copy: true,
+                overlay: false,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        operation.wait(Some(Duration::from_secs(10))),
+        OperationState::Succeeded
+    );
+    let machine = core
+        .open_machine(&operation.result_machine().unwrap())
+        .unwrap();
+    assert_eq!(machine.settings().unwrap().drives.len(), 1);
+}
+
+#[test]
+fn an_open_core_checks_start_memory_after_another_core_edits_machine_toml() {
+    let root = tempfile::tempdir().unwrap();
+    let (first, second, key) = shared_qemu_machine(root.path());
+    let stale = first.open_machine(&key).unwrap();
+    let editing = second.open_machine(&key).unwrap();
+    assert!(stale.android_memory_admission().allowed);
+
+    editing.apply_change(&Change::SetMemory(128)).unwrap();
+    assert_eq!(stale.inner.model.lock().unwrap().memory.per_node_mib, 64);
+    assert!(!stale.android_memory_admission().allowed);
+}
+
+#[test]
+fn start_refuses_a_machine_whose_on_disk_memory_changed_after_open() {
+    let root = tempfile::tempdir().unwrap();
+    let (first, second, key) = shared_qemu_machine(root.path());
+    let stale = first.open_machine(&key).unwrap();
+    let editing = second.open_machine(&key).unwrap();
+    editing.apply_change(&Change::SetMemory(128)).unwrap();
+
+    let operation = stale.start().unwrap();
+    match operation.wait(Some(Duration::from_secs(10))) {
+        OperationState::Failed(error) => {
+            assert!(
+                error.message.contains("enough free memory"),
+                "{}",
+                error.message
+            );
+        }
+        other => panic!("stale Core start was not refused: {other:?}"),
+    }
+}
+
+#[test]
+fn start_refuses_an_unapproved_product_changed_after_open() {
+    let root = tempfile::tempdir().unwrap();
+    let (first, second, key) = shared_qemu_machine(root.path());
+    let stale = first.open_machine(&key).unwrap();
+    let editing = second.open_machine(&key).unwrap();
+    let _lock = origami_machine::control::lock_for_edit(Path::new(&key), "testing").unwrap();
+    let mut file = origami_machine::read_machine(Path::new(&key)).unwrap();
+    file.machine.model = "o2".into();
+    file.machine.topology = Some("o2".into());
+    origami_machine::write_machine(Path::new(&key), &file).unwrap();
+    drop(_lock);
+
+    let operation = stale.start().unwrap();
+    match operation.wait(Some(Duration::from_secs(10))) {
+        OperationState::Failed(error) => assert_eq!(error.kind, ErrorKind::Unsupported),
+        other => panic!("start launched an unapproved model: {other:?}"),
+    }
+    assert!(editing.view().state == super::super::MachineState::NotRunning);
+}
+
+#[test]
+fn concurrent_starts_hold_memory_through_pause_and_release_on_exit() {
+    use super::super::{Control, StopKind};
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::new(
+        android_config(root.path()),
+        vec![Arc::new(QemuTestEngine::new())],
+        None,
+    )
+    .unwrap();
+    core.set_android_memory_info(AndroidHostMemory {
+        total_bytes: 1000 * 1024 * 1024,
+        available_bytes: 1000 * 1024 * 1024,
+        low_memory: false,
+    });
+    let prom = root.path().join("prom.bin");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    let mut machines = Vec::new();
+    for name in ["first", "second"] {
+        let created = core
+            .create_machine(CreateRequest {
+                name: name.into(),
+                offering: "octane2.1".into(),
+                engine: Some("qemu".into()),
+                boot_prom: Some(prom.clone()),
+                memory_per_node_mib: Some(64),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            created.wait(Some(Duration::from_secs(10))),
+            OperationState::Succeeded
+        );
+        machines.push(
+            core.open_machine(&created.result_machine().unwrap())
+                .unwrap(),
+        );
+    }
+    let gate = Arc::new(std::sync::Barrier::new(3));
+    let threads: Vec<_> = machines
+        .iter()
+        .cloned()
+        .map(|machine| {
+            let gate = gate.clone();
+            std::thread::spawn(move || {
+                gate.wait();
+                machine.start().unwrap().wait(Some(Duration::from_secs(10)))
+            })
+        })
+        .collect();
+    gate.wait();
+    let states: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+    assert_eq!(
+        states
+            .iter()
+            .filter(|s| **s == OperationState::Succeeded)
+            .count(),
+        1
+    );
+    let winner = states
+        .iter()
+        .position(|s| *s == OperationState::Succeeded)
+        .unwrap();
+    let loser = 1 - winner;
+    machines[winner].control(Control::Pause).unwrap();
+    assert!(!machines[loser].android_memory_admission().allowed);
+    assert_eq!(
+        machines[winner]
+            .stop(StopKind::Force)
+            .unwrap()
+            .wait(Some(Duration::from_secs(10))),
+        OperationState::Succeeded
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !machines[loser].android_memory_admission().allowed {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "exited reservation was not released"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        machines[loser]
+            .start()
+            .unwrap()
+            .wait(Some(Duration::from_secs(10))),
+        OperationState::Succeeded
+    );
+}
+
+#[test]
+fn cancelled_start_releases_its_pending_memory_reservation() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Arc::new(QemuTestEngine::new());
+    let core = Core::new(android_config(root.path()), vec![engine.clone()], None).unwrap();
+    core.set_android_memory_info(AndroidHostMemory {
+        total_bytes: 1000 * 1024 * 1024,
+        available_bytes: 1000 * 1024 * 1024,
+        low_memory: false,
+    });
+    let prom = root.path().join("prom.bin");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    let created = core
+        .create_machine(CreateRequest {
+            name: "cancel".into(),
+            offering: "octane2.1".into(),
+            engine: Some("qemu".into()),
+            boot_prom: Some(prom),
+            memory_per_node_mib: Some(64),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        created.wait(Some(Duration::from_secs(10))),
+        OperationState::Succeeded
+    );
+    let machine = core
+        .open_machine(&created.result_machine().unwrap())
+        .unwrap();
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    *engine.plan_gate.lock().unwrap() = Some((entered_tx, release_rx));
+    let start = machine.start().unwrap();
+    entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(!core.android_memory_options(1, &[64])[0].allowed);
+    assert!(start.cancel());
+    release_tx.send(()).unwrap();
+    assert_eq!(
+        start.wait(Some(Duration::from_secs(10))),
+        OperationState::Cancelled
+    );
+    assert!(core.android_memory_options(1, &[64])[0].allowed);
+}
+
+#[test]
+fn watcher_spawn_failure_releases_memory_before_engine_launch() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Arc::new(QemuTestEngine::new());
+    let core = Core::new(android_config(root.path()), vec![engine.clone()], None).unwrap();
+    core.set_android_memory_info(AndroidHostMemory {
+        total_bytes: 1000 * 1024 * 1024,
+        available_bytes: 1000 * 1024 * 1024,
+        low_memory: false,
+    });
+    let prom = root.path().join("prom.bin");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    let created = core
+        .create_machine(CreateRequest {
+            name: "watch".into(),
+            offering: "octane2.1".into(),
+            engine: Some("qemu".into()),
+            boot_prom: Some(prom),
+            memory_per_node_mib: Some(64),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        created.wait(Some(Duration::from_secs(10))),
+        OperationState::Succeeded
+    );
+    let machine = core
+        .open_machine(&created.result_machine().unwrap())
+        .unwrap();
+    machine
+        .inner
+        .shared
+        .fail_watch_spawn
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert!(matches!(
+        machine.start().unwrap().wait(Some(Duration::from_secs(10))),
+        OperationState::Failed(_)
+    ));
+    assert!(engine.fake.sessions().is_empty());
+    assert!(core.android_memory_options(1, &[64])[0].allowed);
+}
+
+#[test]
+fn failed_watcher_handoff_reaps_exited_session_before_next_admission() {
+    use super::super::StopKind;
+    let root = tempfile::tempdir().unwrap();
+    let engine = Arc::new(QemuTestEngine::new());
+    let core = Core::new(android_config(root.path()), vec![engine], None).unwrap();
+    core.set_android_memory_info(AndroidHostMemory {
+        total_bytes: 1000 * 1024 * 1024,
+        available_bytes: 1000 * 1024 * 1024,
+        low_memory: false,
+    });
+    let prom = root.path().join("prom.bin");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    let created = core
+        .create_machine(CreateRequest {
+            name: "handoff".into(),
+            offering: "octane2.1".into(),
+            engine: Some("qemu".into()),
+            boot_prom: Some(prom),
+            memory_per_node_mib: Some(64),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        created.wait(Some(Duration::from_secs(10))),
+        OperationState::Succeeded
+    );
+    let machine = core
+        .open_machine(&created.result_machine().unwrap())
+        .unwrap();
+    machine
+        .inner
+        .shared
+        .fail_watch_handoff
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(
+        machine.start().unwrap().wait(Some(Duration::from_secs(10))),
+        OperationState::Succeeded
+    );
+    assert!(!core.android_memory_options(1, &[64])[0].allowed);
+    assert_eq!(
+        machine
+            .stop(StopKind::Force)
+            .unwrap()
+            .wait(Some(Duration::from_secs(10))),
+        OperationState::Succeeded
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !core.android_memory_options(1, &[64])[0].allowed {
+        assert!(std::time::Instant::now() < deadline, "exit was not reaped");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

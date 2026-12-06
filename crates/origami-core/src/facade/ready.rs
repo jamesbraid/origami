@@ -64,17 +64,19 @@ fn same_volume(a: &std::path::Path, b: &std::path::Path) -> bool {
 }
 
 /// The cached file for `name`, downloading and checking it first when needed,
-/// and a hold on it that the caller keeps while the machine copies it. The
-/// disk must fit the offering, and both volumes must have room before a byte
-/// is fetched. `library` is where the machine's folder will be made.
+/// with the catalogue checksum and a hold the caller keeps while copying. Both
+/// volumes must have room, and the disk must fit the offering before download.
 pub(crate) fn acquire(
     name: &str,
     product: &str,
     topology: &str,
     library: &std::path::Path,
+    cache_dir: Option<&std::path::Path>,
     control: &Control,
-) -> CoreResult<(PathBuf, ready::Lock)> {
-    let disk = ready::cached_index()
+) -> CoreResult<(PathBuf, ready::Lock, String)> {
+    let cache = ready::Cache::selected(cache_dir).map_err(CoreError::machine)?;
+    let disk = cache
+        .cached_index()
         .map_err(CoreError::machine)?
         .into_iter()
         .find(|d| d.name == name)
@@ -85,15 +87,15 @@ pub(crate) fn acquire(
             "That disk is not for the machine you chose. Pick the disk again.",
         ));
     }
-    let hold = |disk: &ready::Disk| ready::hold(disk).map_err(failure);
-    if ready::cached_path(&disk).is_none() {
-        let cache = ready::dir_of(&disk).map_err(CoreError::machine)?;
-        std::fs::create_dir_all(&cache)?;
+    let hold = |disk: &ready::Disk| cache.hold(disk).map_err(failure);
+    if cache.cached_path(&disk).is_none() {
+        let cache_folder = cache.dir_of(&disk);
+        std::fs::create_dir_all(&cache_folder)?;
         let mut room = library.to_path_buf();
         while !room.exists() && room.pop() {}
-        let (cache_free, library_free) = (free_space(&cache), free_space(&room));
-        let (fetch, copy) = (ready::bytes_left(&disk), disk.size);
-        let shared = same_volume(&cache, &room);
+        let (cache_free, library_free) = (free_space(&cache_folder), free_space(&room));
+        let (fetch, copy) = (cache.bytes_left(&disk), disk.size);
+        let shared = same_volume(&cache_folder, &room);
         if fetch > cache_free || (shared && fetch + copy > cache_free) {
             return Err(CoreError::new(
                 ErrorKind::Io,
@@ -114,30 +116,31 @@ pub(crate) fn acquire(
                 ),
             ));
         }
-        ready::download(&disk, &mut |event| {
-            match event {
-                Event::Downloading { done, total } => {
-                    control.progress(format!(
-                        "Downloading {} of {}",
-                        size_label(done),
-                        size_label(total)
-                    ));
-                    control.fraction(done as f32 / total.max(1) as f32);
+        cache
+            .download(&disk, &mut |event| {
+                match event {
+                    Event::Downloading { done, total } => {
+                        control.progress(format!(
+                            "Downloading {} of {}",
+                            size_label(done),
+                            size_label(total)
+                        ));
+                        control.fraction(done as f32 / total.max(1) as f32);
+                    }
+                    Event::Checking => control.progress("Checking the download"),
                 }
-                Event::Checking => control.progress("Checking the download"),
-            }
-            !control.is_cancelled()
-        })
-        .map_err(failure)?;
+                !control.is_cancelled()
+            })
+            .map_err(failure)?;
     }
     let held = hold(&disk)?;
-    let path = ready::cached_path(&disk).ok_or_else(|| {
+    let path = cache.cached_path(&disk).ok_or_else(|| {
         CoreError::new(
             ErrorKind::NotFound,
             "The downloaded disk is gone. Try again.",
         )
     })?;
-    Ok((path, held))
+    Ok((path, held, disk.sha256))
 }
 
 impl Core {
@@ -146,12 +149,15 @@ impl Core {
     /// and an error says there is none.
     pub fn ready_disks(&self, offering: &str) -> CoreResult<Vec<ReadyDisk>> {
         let (_, offering) = self.inner.find_offering(offering, None)?;
-        Ok(ready::index()
+        let cache = ready::Cache::selected(self.inner.config.cache_dir.as_deref())
+            .map_err(CoreError::machine)?;
+        Ok(cache
+            .index()
             .map_err(CoreError::machine)?
             .iter()
             .filter(|d| fits(d, &offering.product, &offering.topology))
             .map(|d| {
-                let cached = ready::cached_path(d).is_some();
+                let cached = cache.cached_path(d).is_some();
                 ReadyDisk {
                     name: d.name.clone(),
                     version: d.version.clone(),
@@ -169,8 +175,11 @@ impl Core {
     }
 
     pub fn cached_disks(&self) -> CoreResult<Vec<CachedDisk>> {
-        let index = ready::cached_index().unwrap_or_default();
-        Ok(ready::cached()
+        let cache = ready::Cache::selected(self.inner.config.cache_dir.as_deref())
+            .map_err(CoreError::machine)?;
+        let index = cache.cached_index().unwrap_or_default();
+        Ok(cache
+            .cached()
             .map_err(CoreError::machine)?
             .into_iter()
             .map(|c| {
@@ -187,8 +196,72 @@ impl Core {
             .collect())
     }
 
+    pub fn check_cached_disks(&self, thorough: bool) -> super::operation::Operation {
+        let cache_dir = self.inner.config.cache_dir.clone();
+        self.inner.operation(
+            "Checking downloaded disks",
+            None,
+            true,
+            self.inner.slot.clone(),
+            move |control| {
+                let cache =
+                    ready::Cache::selected(cache_dir.as_deref()).map_err(CoreError::machine)?;
+                let cached = cache.cached_for_check().map_err(CoreError::machine)?;
+                if cached.is_empty() {
+                    return Ok(None);
+                }
+                let index = cache.cached_index().map_err(CoreError::machine)?;
+                for (i, item) in cached.iter().enumerate() {
+                    if control.is_cancelled() {
+                        return Err(CoreError::new(
+                            ErrorKind::Cancelled,
+                            "The check was cancelled.",
+                        ));
+                    }
+                    let disk = index
+                        .iter()
+                        .find(|d| {
+                            d.sha256 == item.key
+                                && d.name.rsplit('/').next() == Some(item.file.as_str())
+                        })
+                        .ok_or_else(|| {
+                            CoreError::new(
+                                ErrorKind::Invalid,
+                                "A downloaded disk is not in the saved catalogue.",
+                            )
+                        })?;
+                    control.progress(format!("Checking {}", item.file));
+                    if thorough {
+                        cache
+                            .check(disk, &mut |done, total| {
+                                control.fraction(
+                                    (i as f32 + done as f32 / total.max(1) as f32)
+                                        / cached.len() as f32,
+                                );
+                                !control.is_cancelled()
+                            })
+                            .map_err(failure)?;
+                    } else {
+                        let _hold = cache.hold(disk).map_err(failure)?;
+                        if cache.cached_path(disk).is_none() {
+                            return Err(CoreError::new(
+                                ErrorKind::Invalid,
+                                "A downloaded disk is missing or damaged.",
+                            ));
+                        }
+                        control.fraction((i + 1) as f32 / cached.len() as f32);
+                    }
+                }
+                Ok(None)
+            },
+        )
+    }
+
     pub fn remove_cached_disk(&self, key: &str) -> CoreResult<()> {
-        ready::remove(key).map_err(CoreError::machine)
+        ready::Cache::selected(self.inner.config.cache_dir.as_deref())
+            .map_err(CoreError::machine)?
+            .remove(key)
+            .map_err(CoreError::machine)
     }
 }
 
@@ -206,6 +279,42 @@ mod tests {
             board: board.into(),
             machines: machines.iter().map(|m| m.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn check_rejects_an_unknown_file_in_a_known_cache_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("cache");
+        let key = origami_machine::sha256_hex(b"abc");
+        let folder = cache.join("disks").join(&key);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("x.chd"), b"abc").unwrap();
+        std::fs::write(folder.join("unexpected.chd"), b"abc").unwrap();
+        let index = format!(
+            r#"{{"format":1,"disks":[{{"name":"irix/x.chd","url":"https://origami-dist.irix.fans/irix/x.chd","sha256":"{key}","size":3,"version":"6.5.22","board":"ip30","machines":["octane"]}}]}}"#
+        );
+        std::fs::write(cache.join("disks/index.json"), index).unwrap();
+        let mut config = super::super::Config::new(root.path().join("library"));
+        config.cache_dir = Some(cache);
+        let core = Core::new(
+            config,
+            vec![std::sync::Arc::new(origami_engine::fake::FakeEngine::new())],
+            None,
+        )
+        .unwrap();
+        for thorough in [false, true] {
+            assert!(matches!(
+                core.check_cached_disks(thorough)
+                    .wait(Some(std::time::Duration::from_secs(10))),
+                super::super::OperationState::Failed(_)
+            ));
+        }
+        std::fs::remove_file(folder.join("unexpected.chd")).unwrap();
+        assert_eq!(
+            core.check_cached_disks(true)
+                .wait(Some(std::time::Duration::from_secs(10))),
+            super::super::OperationState::Succeeded
+        );
     }
 
     #[test]

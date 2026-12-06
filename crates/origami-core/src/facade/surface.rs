@@ -26,6 +26,9 @@ pub struct ConsoleUse {
 #[derive(Clone, Copy, Debug)]
 pub struct StageTiming {
     pub settle: Duration,
+    /// How long a blank screen waits before it counts as no picture. `None`
+    /// means at once, as on a desktop; Android waits for a slow first frame.
+    pub no_picture_after: Option<Duration>,
     pub key_quiet: Duration,
     /// A stage read this soon after a step reuses it, so a UI's calls read no files.
     pub fresh: Duration,
@@ -35,6 +38,7 @@ impl Default for StageTiming {
     fn default() -> Self {
         StageTiming {
             settle: Duration::from_secs(2),
+            no_picture_after: cfg!(target_os = "android").then_some(Duration::from_secs(90)),
             key_quiet: Duration::from_secs(5),
             fresh: Duration::from_millis(250),
         }
@@ -57,6 +61,8 @@ pub struct StageView {
 #[derive(Default)]
 pub(crate) struct Stage {
     start: Option<(u64, u32)>,
+    no_picture_since: Option<Instant>,
+    no_picture: bool,
     surface: Option<Surface>,
     undecided: bool,
     lit_since: Option<Instant>,
@@ -73,6 +79,10 @@ impl Stage {
 
     pub(crate) fn watching(&self) -> bool {
         self.undecided
+    }
+
+    pub(crate) fn no_picture_for(&self, start: (u64, u32)) -> bool {
+        self.start == Some(start) && self.no_picture
     }
 
     pub(crate) fn console_use(&self) -> ConsoleUse {
@@ -110,18 +120,26 @@ impl Stage {
     }
 
     pub(crate) fn step(&mut self, facts: &Facts, timing: StageTiming, now: Instant) -> bool {
-        let before = (self.surface(), self.screen_ready);
+        let before = (self.surface(), self.screen_ready, self.no_picture);
         if !facts.up {
             *self = Stage {
                 in_use: self.in_use,
                 boot_screen: self.boot_screen,
                 ..Stage::default()
             };
-            return before != (self.surface(), self.screen_ready);
+            return before != (self.surface(), self.screen_ready, self.no_picture);
         }
         if self.start != Some(facts.start) {
+            let reset = self
+                .start
+                .is_some_and(|(serial, _)| serial == facts.start.0);
             *self = Stage {
                 start: Some(facts.start),
+                no_picture_since: Some(if reset {
+                    now
+                } else {
+                    facts.started_at.unwrap_or(now)
+                }),
                 surface: Some(if facts.has_screen && facts.boot_screen {
                     Surface::Screen
                 } else {
@@ -148,20 +166,32 @@ impl Stage {
                 self.lit_since = None;
             }
         }
+        self.no_picture = facts.running
+            && facts.has_screen
+            && self.surface() == Surface::Screen
+            && !facts.picture_active
+            && self.no_picture_since.is_some_and(|since| {
+                now.checked_duration_since(since)
+                    .zip(timing.no_picture_after)
+                    .is_some_and(|(elapsed, after)| elapsed >= after)
+            });
         // A held-back switch is offered only while there is still a picture.
         if self.screen_ready && !facts.lit {
             self.screen_ready = false;
         }
-        before != (self.surface(), self.screen_ready)
+        before != (self.surface(), self.screen_ready, self.no_picture)
     }
 }
 
 pub(crate) struct Facts {
     pub up: bool,
+    pub running: bool,
     pub start: (u64, u32),
+    pub started_at: Option<Instant>,
     pub has_screen: bool,
     pub boot_screen: bool,
     pub lit: bool,
+    pub picture_active: bool,
     pub waiting: bool,
 }
 
@@ -241,26 +271,41 @@ pub fn console_panel_title(shown: bool, platform: Platform) -> &'static str {
 
 impl MachineInner {
     fn stage_facts(&self) -> Facts {
-        let (session, frames, serial) = {
+        let (phase_allows_picture, session, frames, serial, started_at) = {
             let run = self.run.lock().unwrap();
-            (run.session.clone(), run.frames.clone(), run.serial)
+            (
+                run.phase == super::machine::Phase::Idle,
+                run.session.clone(),
+                run.frames.clone(),
+                run.serial,
+                run.start_requested_at,
+            )
         };
-        let up = session
+        let state = session.as_ref().map(|s| s.status().state);
+        let up = state
             .as_ref()
-            .is_some_and(|s| !matches!(s.status().state, RunState::Exited { .. }));
+            .is_some_and(|state| !matches!(state, RunState::Exited { .. }));
+        let running = phase_allows_picture && matches!(state, Some(RunState::Running));
         if !up {
             return Facts {
                 up,
+                running,
                 start: (0, 0),
+                started_at,
                 has_screen: false,
                 boot_screen: false,
                 lit: false,
+                picture_active: false,
                 waiting: false,
             };
         }
         let resets =
             session.as_ref().map_or(0, |s| s.resets()) + self.asked_resets.load(Ordering::Acquire);
-        let has_screen = self.has_screen();
+        let heads = frames
+            .as_ref()
+            .map_or_else(Vec::new, |frames| frames.heads());
+        let picture_active = heads.iter().any(|head| head.active);
+        let has_screen = !self.model.lock().unwrap().graphics.is_empty() || !heads.is_empty();
         let boot_screen = has_screen && {
             let stage = self.stage.lock().unwrap();
             match stage.boot_screen {
@@ -282,8 +327,7 @@ impl MachineInner {
         };
         let lit = need
             && frames.is_some_and(|frames| {
-                frames
-                    .heads()
+                heads
                     .iter()
                     .enumerate()
                     .any(|(i, h)| frames.lit(i).unwrap_or(h.active))
@@ -294,10 +338,13 @@ impl MachineInner {
         };
         Facts {
             up,
+            running,
             start,
+            started_at,
             has_screen,
             boot_screen,
             lit,
+            picture_active,
             waiting,
         }
     }
@@ -352,6 +399,46 @@ impl MachineInner {
     }
 }
 
+pub(crate) fn prepare_watch(
+    inner: &Arc<MachineInner>,
+) -> std::io::Result<std::sync::mpsc::Sender<u64>> {
+    #[cfg(test)]
+    if inner
+        .shared
+        .fail_watch_handoff
+        .swap(false, Ordering::AcqRel)
+    {
+        let (send, receive) = std::sync::mpsc::channel();
+        drop(receive);
+        return Ok(send);
+    }
+    #[cfg(test)]
+    if inner.shared.fail_watch_spawn.swap(false, Ordering::AcqRel) {
+        return Err(std::io::Error::other("watcher could not start"));
+    }
+    let (ready, start) = std::sync::mpsc::channel();
+    let weak: Weak<MachineInner> = Arc::downgrade(inner);
+    std::thread::Builder::new()
+        .name("origami-stage".into())
+        .spawn(move || {
+            let Ok(serial) = start.recv() else { return };
+            loop {
+                std::thread::sleep(POLL);
+                let Some(inner) = weak.upgrade() else { return };
+                if inner.run.lock().unwrap().serial != serial {
+                    return;
+                }
+                inner.stage_step();
+                let mut run = inner.run.lock().unwrap();
+                if !inner.live(&run) {
+                    run.reservation.take();
+                    return;
+                }
+            }
+        })?;
+    Ok(ready)
+}
+
 pub(crate) fn spawn_watch(inner: &Arc<MachineInner>, serial: u64) {
     let weak: Weak<MachineInner> = Arc::downgrade(inner);
     let _ = std::thread::Builder::new()
@@ -400,6 +487,7 @@ mod tests {
 
     const T: StageTiming = StageTiming {
         settle: Duration::from_secs(2),
+        no_picture_after: Some(Duration::from_secs(10)),
         key_quiet: Duration::from_secs(5),
         fresh: Duration::ZERO,
     };
@@ -407,12 +495,39 @@ mod tests {
     fn facts(lit: bool) -> Facts {
         Facts {
             up: true,
+            running: true,
             start: (1, 0),
+            started_at: None,
             has_screen: true,
             boot_screen: false,
             lit,
+            picture_active: lit,
             waiting: false,
         }
+    }
+
+    fn screen_facts(
+        start: (u64, u32),
+        started_at: Option<Instant>,
+        running: bool,
+        has_screen: bool,
+        picture_active: bool,
+    ) -> Facts {
+        Facts {
+            up: true,
+            running,
+            start,
+            started_at,
+            has_screen,
+            boot_screen: true,
+            lit: picture_active,
+            picture_active,
+            waiting: false,
+        }
+    }
+
+    fn no_picture(stage: &Stage) -> bool {
+        stage.start.is_some_and(|start| stage.no_picture_for(start))
     }
 
     fn secs(base: Instant, n: u64) -> Instant {
@@ -540,6 +655,119 @@ mod tests {
         assert_eq!(stage.surface(), Surface::Console);
         stage.step(&Facts { up: false, ..blind }, T, secs(t0, 7));
         assert_eq!(stage.start, None);
+    }
+
+    #[test]
+    fn a_blank_screen_waits_until_the_core_deadline_and_emits_one_transition() {
+        let start = Instant::now();
+        let facts = screen_facts((1, 0), Some(start), true, true, false);
+        let mut stage = Stage::default();
+
+        stage.step(&facts, T, start);
+        assert!(!no_picture(&stage));
+        stage.step(&facts, T, secs(start, 9));
+        assert!(!no_picture(&stage));
+        assert!(stage.step(&facts, T, secs(start, 10)));
+        assert!(no_picture(&stage));
+        assert!(!stage.step(&facts, T, secs(start, 11)));
+    }
+
+    #[test]
+    fn a_picture_arrival_counts_even_when_its_pixels_are_uniform() {
+        let start = Instant::now();
+        let mut facts = screen_facts((1, 0), Some(start), true, true, true);
+        facts.lit = false;
+        let mut stage = Stage::default();
+
+        stage.step(&facts, T, start);
+        stage.step(&facts, T, secs(start, 10));
+        assert!(!no_picture(&stage));
+    }
+
+    #[test]
+    fn a_reset_or_new_run_restarts_the_deadline() {
+        let start = Instant::now();
+        let mut stage = Stage::default();
+        let mut facts = screen_facts((1, 0), Some(start), true, true, false);
+        stage.step(&facts, T, start);
+        stage.step(&facts, T, secs(start, 10));
+        assert!(no_picture(&stage));
+
+        let reset = secs(start, 11);
+        facts.start = (1, 1);
+        stage.step(&facts, T, reset);
+        assert!(!no_picture(&stage));
+        stage.step(&facts, T, secs(reset, 9));
+        assert!(!no_picture(&stage));
+        stage.step(&facts, T, secs(reset, 10));
+        assert!(no_picture(&stage));
+
+        let next_start = secs(reset, 11);
+        facts.start = (2, 0);
+        facts.started_at = Some(next_start);
+        stage.step(&facts, T, next_start);
+        assert!(!no_picture(&stage));
+    }
+
+    #[test]
+    fn an_unknown_start_time_uses_a_fresh_deadline_and_same_generation_keeps_it() {
+        let attached = Instant::now();
+        let facts = screen_facts((7, 0), None, true, true, false);
+        let mut stage = Stage::default();
+
+        stage.step(&facts, T, attached);
+        stage.step(&facts, T, secs(attached, 9));
+        assert!(!no_picture(&stage));
+        stage.step(&facts, T, secs(attached, 10));
+        assert!(no_picture(&stage));
+        stage.step(&facts, T, secs(attached, 20));
+        assert!(no_picture(&stage));
+    }
+
+    #[test]
+    fn a_picture_clears_no_picture_and_console_selection_suppresses_it() {
+        let start = Instant::now();
+        let mut facts = screen_facts((1, 0), Some(start), true, true, false);
+        let mut stage = Stage::default();
+        stage.step(&facts, T, start);
+        stage.step(&facts, T, secs(start, 10));
+        assert!(no_picture(&stage));
+
+        facts.picture_active = true;
+        facts.lit = true;
+        stage.step(&facts, T, secs(start, 11));
+        assert!(!no_picture(&stage));
+
+        facts.picture_active = false;
+        facts.lit = false;
+        stage.show(Surface::Console);
+        stage.step(&facts, T, secs(start, 12));
+        assert!(!no_picture(&stage));
+        stage.show(Surface::Screen);
+        stage.step(&facts, T, secs(start, 13));
+        assert!(no_picture(&stage));
+    }
+
+    #[test]
+    fn headless_paused_stopping_and_exited_states_never_show_no_picture() {
+        let start = Instant::now();
+        let mut facts = screen_facts((1, 0), Some(start), true, false, false);
+        let mut stage = Stage::default();
+        stage.step(&facts, T, start);
+        stage.step(&facts, T, secs(start, 10));
+        assert!(!no_picture(&stage));
+
+        facts.has_screen = true;
+        facts.running = true;
+        stage.show(Surface::Screen);
+        stage.step(&facts, T, secs(start, 11));
+        assert!(no_picture(&stage));
+        facts.running = false;
+        stage.step(&facts, T, secs(start, 12));
+        assert!(!no_picture(&stage));
+        facts.up = false;
+        stage.step(&facts, T, secs(start, 13));
+        assert!(!no_picture(&stage));
     }
 
     #[test]

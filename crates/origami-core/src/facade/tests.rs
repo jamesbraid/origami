@@ -101,6 +101,29 @@ impl Fixture {
 }
 
 #[test]
+fn machine_diagnostics_without_frame_counts_keeps_machine_facts() {
+    let f = fixture();
+    let key = f.create("indy", "fake.1");
+    let machine = f.core.open_machine(&key).unwrap();
+    let counted = machine.diagnostics_report("Stopped", 48, 47);
+    let uncounted = machine.diagnostics_report_without_frame_counts("Stopped");
+    let facts = |report: &str| {
+        report
+            .lines()
+            .filter_map(|line| {
+                let (label, value) = line.split_once(':')?;
+                (label != "Frame updates").then(|| (label.to_owned(), value.trim().to_owned()))
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(counted.text.contains("48 received, 47 shown"));
+    assert!(!uncounted.text.contains("Frame updates:"));
+    assert_eq!(facts(&counted.text), facts(&uncounted.text));
+    assert_eq!(counted.title, uncounted.title);
+    assert_eq!(counted.folded, uncounted.folded);
+}
+
+#[test]
 fn the_library_lists_created_machines_and_the_catalogue_lists_offerings() {
     let f = fixture();
     assert!(f.core.list_machines().unwrap().is_empty());
@@ -112,6 +135,7 @@ fn the_library_lists_created_machines_and_the_catalogue_lists_offerings() {
             "fake.2",
             "fakeview.1",
             "fakeblind.1",
+            "fakeblank.1",
             "fakebig.1",
             "origin200.1",
             "indy.1"
@@ -242,6 +266,81 @@ fn a_created_machine_gets_the_identity_the_cli_gives() {
     let key = f.create("i", "fake.1");
     let file = origami_machine::read_machine(Path::new(&key)).unwrap();
     assert!(file.identity.is_some_and(|i| i.emu_id.is_some()));
+}
+
+#[test]
+fn a_frame_source_is_available_before_its_first_head() {
+    struct WaitingForHead;
+    impl origami_engine::FrameSource for WaitingForHead {
+        fn heads(&self) -> Vec<origami_engine::HeadInfo> {
+            Vec::new()
+        }
+        fn take_frame(&self, _: usize, _: &mut Vec<u8>) -> Option<origami_engine::Frame> {
+            None
+        }
+    }
+
+    let f = fixture();
+    let (machine, _) = f.started("waiting");
+    machine.inner.run.lock().unwrap().frames = Some(Arc::new(WaitingForHead));
+    assert!(machine.view().heads.is_empty());
+    assert!(!f.core.list_machines().unwrap()[0].has_display);
+    assert!(machine.has_frame_source());
+
+    machine.inner.run.lock().unwrap().frames = None;
+    assert!(!machine.has_frame_source());
+}
+
+#[test]
+fn a_live_picture_clears_the_cached_no_picture_state_before_the_tab_poll() {
+    struct DelayedPicture(AtomicU32);
+    impl origami_engine::FrameSource for DelayedPicture {
+        fn heads(&self) -> Vec<origami_engine::HeadInfo> {
+            let active = self.0.load(Ordering::Acquire) != 0;
+            vec![origami_engine::HeadInfo {
+                width: 64,
+                height: 48,
+                seq: u64::from(active),
+                active,
+            }]
+        }
+
+        fn take_frame(&self, _: usize, _: &mut Vec<u8>) -> Option<origami_engine::Frame> {
+            None
+        }
+
+        fn lit(&self, _: usize) -> Option<bool> {
+            Some(false)
+        }
+    }
+
+    let f = fixture_tuned(None, |config| {
+        config.stage_timing.no_picture_after = Some(Duration::ZERO);
+    });
+    let key = f.create("delayed", "fakeblank.1");
+    let machine = f.core.open_machine(&key).unwrap();
+    assert_eq!(
+        machine.start().unwrap().wait(Some(WAIT)),
+        OperationState::Succeeded
+    );
+    let frames = Arc::new(DelayedPicture(AtomicU32::new(0)));
+    machine.inner.run.lock().unwrap().frames = Some(frames.clone());
+
+    machine.show_surface(Surface::Screen);
+    let epoch = {
+        let run = machine.inner.run.lock().unwrap();
+        let resets = run.session.as_ref().unwrap().resets()
+            + machine.inner.asked_resets.load(Ordering::Acquire);
+        (run.serial, resets)
+    };
+    let blank = machine.view();
+    assert!(blank.has_display, "{blank:?}");
+    assert!(machine.inner.stage.lock().unwrap().no_picture_for(epoch));
+    assert_eq!(blank.shown(false), ShownState::NoPicture);
+    frames.0.store(1, Ordering::Release);
+    assert_eq!(machine.view().shown(false), ShownState::Running);
+    machine.inner.stage_step();
+    assert!(!machine.inner.stage.lock().unwrap().no_picture_for(epoch));
 }
 
 #[test]
@@ -382,6 +481,29 @@ fn a_clean_stop_and_a_forced_stop_end_the_machine_differently() {
     // An exited machine starts again.
     clean.start().unwrap().wait(Some(WAIT));
     assert_eq!(clean.view().state, MachineState::Running);
+}
+
+#[test]
+fn a_disk_write_failure_belongs_to_one_live_machine() {
+    let f = fixture();
+    let (first, failed) = f.started("first");
+    let (second, _) = f.started("second");
+    failed.pause_for_problem(RunProblem::DiskWriteNoSpace);
+
+    let view = first.view();
+    assert_eq!(view.state, MachineState::Paused);
+    assert_eq!(view.problem, Some(RunProblem::DiskWriteNoSpace));
+    assert_eq!(
+        view.last_error.as_deref(),
+        android_text("storage.disk_write_failed")
+    );
+    let other = second.view();
+    assert_eq!((other.problem, other.last_error), (None, None));
+
+    origami_engine::Session::control(failed.as_ref(), Control::Resume).unwrap();
+    let view = first.view();
+    assert_eq!(view.state, MachineState::Running);
+    assert_eq!((view.problem, view.last_error), (None, None));
 }
 
 #[test]
@@ -644,11 +766,27 @@ fn the_command_shortcuts_match_the_design() {
     };
     assert_eq!(
         keys("machine.start"),
-        ["Cmd+R", "Ctrl+Shift+R", "Ctrl+Shift+R"]
+        ["Cmd+R", "Ctrl+Shift+R", "Ctrl+Shift+R", "Ctrl+Shift+R"]
+    );
+    assert_eq!(
+        commands
+            .iter()
+            .find(|c| c.id == "machine.start")
+            .unwrap()
+            .shortcuts
+            .iter()
+            .map(|s| s.platform)
+            .collect::<Vec<_>>(),
+        [
+            Platform::Macos,
+            Platform::Windows,
+            Platform::Linux,
+            Platform::Android
+        ],
     );
     assert_eq!(
         keys("machine.stop"),
-        ["Alt+Cmd+P", "Ctrl+Shift+P", "Ctrl+Shift+P"]
+        ["Alt+Cmd+P", "Ctrl+Shift+P", "Ctrl+Shift+P", "Ctrl+Shift+P"]
     );
     assert_eq!(
         commands
@@ -1814,6 +1952,79 @@ fn a_create_whose_disk_fails_leaves_no_machine_and_a_file_that_is_not_one_is_ref
 }
 
 #[test]
+fn machine_exposes_a_retained_interruption_without_clearing_it() {
+    let f = fixture();
+    let key = f.create("interrupted", "fake.1");
+    let dir = Path::new(&key);
+    let lock = origami_machine::control::lock_for_edit(dir, "testing").unwrap();
+    let rec = origami_machine::control::Record {
+        name: "old".into(),
+        control_socket: Some(dir.join("socket")),
+        ..Default::default()
+    };
+    origami_machine::control::write(dir, &rec).unwrap();
+    origami_machine::control::recover_interrupted(dir, &lock).unwrap();
+    drop(lock);
+    let machine = f.core.open_machine(&key).unwrap();
+    assert!(machine
+        .interruption()
+        .unwrap()
+        .unwrap()
+        .detail
+        .contains("interrupted"));
+    assert!(machine.interruption().unwrap().is_some());
+}
+
+#[test]
+fn opening_an_interrupted_machine_reports_it_before_restart() {
+    let f = fixture();
+    let key = f.create("interrupted-before-start", "fake.1");
+    let dir = Path::new(&key);
+    let rec = origami_machine::control::Record {
+        name: "old".into(),
+        control_socket: Some(dir.join("absent.sock")),
+        ..Default::default()
+    };
+    origami_machine::control::write(dir, &rec).unwrap();
+    let machine = f.core.open_machine(&key).unwrap();
+    assert!(machine
+        .interruption()
+        .unwrap()
+        .unwrap()
+        .detail
+        .contains("interrupted"));
+    assert!(origami_machine::control::read(dir).is_err());
+}
+
+#[test]
+fn offline_default_is_applied_when_creating_a_machine() {
+    let f = fixture_tuned(None, |config| config.offline_by_default = true);
+    let key = f.create("offline", "fake.1");
+    let file = origami_machine::read_machine(std::path::Path::new(&key)).unwrap();
+    assert_eq!(file.network.mode, "none");
+}
+
+#[test]
+fn each_core_uses_its_explicit_cache_directory() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let key = "a".repeat(64);
+    let cached = first.path().join("disks").join(&key);
+    std::fs::create_dir_all(&cached).unwrap();
+    std::fs::write(cached.join("disk.chd"), b"disk").unwrap();
+    let a = fixture_tuned(None, |config| {
+        config.cache_dir = Some(first.path().to_path_buf())
+    });
+    let b = fixture_tuned(None, |config| {
+        config.cache_dir = Some(second.path().to_path_buf())
+    });
+    assert_eq!(a.core.cached_disks().unwrap().len(), 1);
+    assert!(b.core.cached_disks().unwrap().is_empty());
+    b.core.remove_cached_disk(&key).unwrap();
+    assert!(cached.exists());
+}
+
+#[test]
 fn a_cached_ready_disk_is_copied_into_the_machine_and_the_cache_is_left_alone() {
     let cache = tempfile::tempdir().unwrap();
     // Nothing else in this test binary reads the cache directory.
@@ -2398,6 +2609,188 @@ fn a_machine_moves_to_the_trash_unless_it_runs() {
     assert_eq!(names, ["busy"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn android_deletes_only_the_stopped_library_entry() {
+    let f = fixture_tuned(None, |config| config.trash = super::core::android_delete);
+    let (running, _) = f.started("running");
+    assert_eq!(
+        f.core
+            .remove_android_machine(running.key())
+            .unwrap_err()
+            .kind,
+        ErrorKind::Busy
+    );
+    assert!(Path::new(running.key()).exists());
+
+    let disk = f.root.path().join("external.img");
+    std::fs::write(&disk, vec![0u8; 1 << 16]).unwrap();
+    let (key, state) = f.create_with(
+        "idle",
+        SystemDisk::Image {
+            file: disk.clone(),
+            copy: false,
+            overlay: false,
+        },
+    );
+    assert_eq!(state, OperationState::Succeeded);
+    let removed = f.core.remove_android_machine(&key).unwrap();
+    assert!(!Path::new(&key).exists());
+    assert!(disk.exists());
+    assert_eq!(
+        removed.disk_left,
+        [dunce::canonicalize(&disk)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()]
+    );
+    assert!(Path::new(running.key()).exists());
+
+    let real = tempfile::tempdir().unwrap();
+    let key = f.create("real", "fake.1");
+    let moved = real.path().join("moved");
+    std::fs::rename(&key, &moved).unwrap();
+    let link = f.core.root().join("linked");
+    std::os::unix::fs::symlink(&moved, &link).unwrap();
+    f.core
+        .remove_android_machine(&moved.to_string_lossy())
+        .unwrap();
+    assert!(!link.exists());
+    assert!(moved.exists());
+}
+
+#[cfg(unix)]
+static DELETE_GATE: (Mutex<(bool, bool)>, Condvar) = (Mutex::new((false, false)), Condvar::new());
+
+#[cfg(unix)]
+fn blocking_android_delete(path: &Path) -> Result<(), String> {
+    let mut state = DELETE_GATE.0.lock().unwrap();
+    state.0 = true;
+    DELETE_GATE.1.notify_all();
+    let (next, timeout) = DELETE_GATE
+        .1
+        .wait_timeout_while(state, WAIT, |state| !state.1)
+        .unwrap();
+    state = next;
+    if timeout.timed_out() {
+        return Err("Deletion test timed out.".into());
+    }
+    drop(state);
+    super::core::android_delete(path)
+}
+
+#[cfg(unix)]
+#[test]
+fn android_deletion_blocks_a_concurrent_start() {
+    let f = fixture_tuned(None, |config| config.trash = blocking_android_delete);
+    let key = f.create("delete", "fake.1");
+    let machine = f.core.open_machine(&key).unwrap();
+    std::thread::scope(|scope| {
+        let deleting = scope.spawn(|| f.core.remove_android_machine(&key));
+        let mut state = DELETE_GATE.0.lock().unwrap();
+        let (next, timeout) = DELETE_GATE
+            .1
+            .wait_timeout_while(state, WAIT, |state| !state.0)
+            .unwrap();
+        state = next;
+        assert!(!timeout.timed_out());
+        assert!(matches!(machine.start(), Err(error) if error.kind == ErrorKind::Busy));
+        state.1 = true;
+        DELETE_GATE.1.notify_all();
+        drop(state);
+        deleting.join().unwrap().unwrap();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn android_deleted_handles_and_pending_opens_cannot_use_a_recreated_machine() {
+    let f = fixture_tuned(None, |config| config.trash = super::core::android_delete);
+    let key = f.create("retired", "fake.1");
+    let old = f.core.open_machine(&key).unwrap();
+    f.core.remove_android_machine(&key).unwrap();
+    let recreated = f.create("retired", "fake.1");
+    assert!(matches!(old.start(), Err(error) if error.kind == ErrorKind::NotFound));
+    assert!(
+        matches!(f.core.install_operation(&old, "install", |_| Ok(None)), Err(error) if error.kind == ErrorKind::NotFound)
+    );
+    assert!(f.core.open_machine(&recreated).is_ok());
+
+    let pending_key = f.create("pending", "fake.1");
+    let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let hook_gate = gate.clone();
+    *f.core.inner.open_test_hook.lock().unwrap() = Some(Arc::new(move || {
+        let mut state = hook_gate.0.lock().unwrap();
+        state.0 = true;
+        hook_gate.1.notify_all();
+        let (next, timeout) = hook_gate
+            .1
+            .wait_timeout_while(state, WAIT, |state| !state.1)
+            .unwrap();
+        state = next;
+        assert!(!timeout.timed_out());
+        drop(state);
+    }));
+    std::thread::scope(|scope| {
+        let opening = scope.spawn(|| f.core.open_machine(&pending_key));
+        let mut state = gate.0.lock().unwrap();
+        let (next, timeout) = gate
+            .1
+            .wait_timeout_while(state, WAIT, |state| !state.0)
+            .unwrap();
+        state = next;
+        assert!(!timeout.timed_out());
+        f.core.remove_android_machine(&pending_key).unwrap();
+        f.create("pending", "fake.1");
+        state.1 = true;
+        gate.1.notify_all();
+        drop(state);
+        assert!(matches!(opening.join().unwrap(), Err(error) if error.kind == ErrorKind::NotFound));
+    });
+    *f.core.inner.open_test_hook.lock().unwrap() = None;
+    assert!(f.core.open_machine(&pending_key).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn android_stale_delete_does_not_remove_a_recreated_machine() {
+    let f = fixture_tuned(None, |config| config.trash = super::core::android_delete);
+    let key = f.create("stale", "fake.1");
+    let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let hook_gate = gate.clone();
+    *f.core.inner.remove_test_hook.lock().unwrap() = Some(Arc::new(move || {
+        let mut state = hook_gate.0.lock().unwrap();
+        if !state.0 {
+            state.0 = true;
+            hook_gate.1.notify_all();
+            let (_guard, timeout) = hook_gate
+                .1
+                .wait_timeout_while(state, WAIT, |state| !state.1)
+                .unwrap();
+            assert!(!timeout.timed_out());
+        }
+    }));
+    std::thread::scope(|scope| {
+        let stale = scope.spawn(|| f.core.remove_android_machine(&key));
+        let state = gate.0.lock().unwrap();
+        let (state, timeout) = gate
+            .1
+            .wait_timeout_while(state, WAIT, |state| !state.0)
+            .unwrap();
+        assert!(!timeout.timed_out());
+        drop(state);
+        f.core.remove_android_machine(&key).unwrap();
+        let recreated = f.create("stale", "fake.1");
+        let mut state = gate.0.lock().unwrap();
+        state.1 = true;
+        gate.1.notify_all();
+        drop(state);
+        assert!(matches!(stale.join().unwrap(), Err(error) if error.kind == ErrorKind::NotFound));
+        assert!(Path::new(&recreated).join("machine.toml").is_file());
+    });
+    *f.core.inner.remove_test_hook.lock().unwrap() = None;
+}
+
 #[test]
 fn only_a_machine_the_library_lists_is_removed() {
     let f = trashing_fixture();
@@ -2561,7 +2954,10 @@ fn the_errors_people_meet_are_plain_and_keep_the_technical_part_in_detail() {
         let error = create(name, None);
         assert_eq!(error.message, want, "{name:?}");
         plain(&error);
-        assert!(error.detail.as_deref().unwrap().contains("directory"));
+        assert!(
+            error.detail.as_deref().unwrap().contains("directory"),
+            "{name:?}: {error:?}"
+        );
     }
     assert_eq!(super::core::name_problem("a:b", false), None);
     for name in ["a:b", "a?", "end.", "end "] {
@@ -2851,6 +3247,54 @@ fn console_first() -> (Fixture, Machine, Arc<FakeSession>) {
     console_first_settling(Duration::from_millis(300))
 }
 
+/// A running fake machine whose only head has no picture yet.
+fn blank_view(tune: impl FnOnce(&mut Config)) -> MachineView {
+    struct BlankHead;
+    impl origami_engine::FrameSource for BlankHead {
+        fn heads(&self) -> Vec<origami_engine::HeadInfo> {
+            vec![origami_engine::HeadInfo {
+                width: 64,
+                height: 48,
+                seq: 0,
+                active: false,
+            }]
+        }
+
+        fn take_frame(&self, _: usize, _: &mut Vec<u8>) -> Option<origami_engine::Frame> {
+            None
+        }
+
+        fn lit(&self, _: usize) -> Option<bool> {
+            Some(false)
+        }
+    }
+
+    let f = fixture_tuned(None, tune);
+    let key = f.create("blank", "fakeblank.1");
+    let machine = f.core.open_machine(&key).unwrap();
+    assert_eq!(
+        machine.start().unwrap().wait(Some(WAIT)),
+        OperationState::Succeeded
+    );
+    machine.inner.run.lock().unwrap().frames = Some(Arc::new(BlankHead));
+    machine.show_surface(Surface::Screen);
+    machine.view()
+}
+
+#[test]
+fn a_desktop_machine_with_a_blank_screen_shows_no_picture_at_once() {
+    let view = blank_view(|config| config.stage_timing.no_picture_after = None);
+    assert_eq!(view.shown(false), ShownState::NoPicture);
+}
+
+#[test]
+fn an_android_machine_waits_before_showing_no_picture() {
+    let view = blank_view(|config| {
+        config.stage_timing.no_picture_after = Some(Duration::from_secs(90));
+    });
+    assert_eq!(view.shown(false), ShownState::Running);
+}
+
 fn console_first_settling(settle: Duration) -> (Fixture, Machine, Arc<FakeSession>) {
     let f = fixture();
     let key = f.create("rad", "fake.1");
@@ -2865,6 +3309,7 @@ fn console_first_settling(settle: Duration) -> (Fixture, Machine, Arc<FakeSessio
     let mut config = Config::new(f.root.path());
     config.stage_timing = StageTiming {
         settle,
+        no_picture_after: Some(Duration::from_secs(90)),
         key_quiet: Duration::from_secs(5),
         fresh: Duration::ZERO,
     };
@@ -2999,6 +3444,515 @@ fn executable(path: &Path, body: &str) {
     assert!(writer.wait().unwrap().success());
 }
 
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn android_media_checks_format_and_private_create_copies_disk() {
+    let f = fixture();
+    let prom = f.root.path().join("prom.bin");
+    let disk = f.root.path().join("disk.img");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    std::fs::write(&disk, [0u8; 512]).unwrap();
+    assert!(f
+        .core
+        .check_android_media(&disk, &prom, "fake.1", "fake")
+        .is_ok());
+    let operation = f
+        .core
+        .create_android_machine(CreateRequest {
+            name: "private".into(),
+            offering: "fake.1".into(),
+            engine: Some("fake".into()),
+            boot_prom: Some(prom.clone()),
+            system_disk: Some(SystemDisk::Image {
+                file: disk.clone(),
+                copy: true,
+                overlay: false,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(operation.wait(Some(WAIT)), OperationState::Succeeded);
+    assert_eq!(
+        f.core
+            .open_machine(&operation.result_machine().unwrap())
+            .unwrap()
+            .settings()
+            .unwrap()
+            .drives
+            .len(),
+        1
+    );
+    std::fs::write(&disk, b"QFI\xfb disguised").unwrap();
+    assert!(f
+        .core
+        .check_android_media(&disk, &prom, "fake.1", "fake")
+        .is_err());
+    let qcow = f.root.path().join("disk.qcow2");
+    std::fs::write(&qcow, [0u8; 104]).unwrap();
+    assert_eq!(
+        f.core
+            .check_android_media(&qcow, &prom, "fake.1", "fake")
+            .unwrap_err()
+            .kind,
+        ErrorKind::Unsupported
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn android_ready_disk_is_copied_into_a_private_machine() {
+    let cache = tempfile::tempdir().unwrap();
+    let image = irix_disk();
+    let sha = origami_machine::sha256_hex(&image);
+    let folder = cache.path().join("disks").join(&sha);
+    std::fs::create_dir_all(&folder).unwrap();
+    let cached = folder.join("a.img");
+    std::fs::write(&cached, &image).unwrap();
+    std::fs::write(
+        cache.path().join("disks/index.json"),
+        format!(
+            r#"{{"format":1,"disks":[{{"name":"irix/a.img","url":"https://origami-dist.irix.fans/irix/a.img",
+            "sha256":"{sha}","size":{},"version":"6.5.30","board":"ip30","machines":["fake"]}}]}}"#,
+            image.len()
+        ),
+    )
+    .unwrap();
+    let f = fixture_tuned(None, |config| {
+        config.cache_dir = Some(cache.path().into());
+        config.offline_by_default = true;
+    });
+    let prom = f.root.path().join("prom.bin");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+
+    let request = CreateRequest {
+        name: "ready".into(),
+        offering: "fake.1".into(),
+        engine: Some("fake".into()),
+        boot_prom: Some(prom),
+        system_disk: Some(SystemDisk::Ready {
+            name: "irix/a.img".into(),
+        }),
+        ..Default::default()
+    };
+    let operation = f.core.create_android_machine(request.clone()).unwrap();
+    assert_eq!(operation.wait(Some(WAIT)), OperationState::Succeeded);
+    let machine = f.root.path().join("ready");
+    assert_eq!(std::fs::read(machine.join("drives/a.img")).unwrap(), image);
+    assert_eq!(std::fs::read(&cached).unwrap(), image);
+    assert_eq!(
+        origami_machine::read_machine(&machine)
+            .unwrap()
+            .network
+            .mode,
+        "none"
+    );
+
+    let mut altered = image.clone();
+    *altered.last_mut().unwrap() ^= 1;
+    std::fs::write(&cached, altered).unwrap();
+    let operation = f
+        .core
+        .create_android_machine(CreateRequest {
+            name: "corrupt".into(),
+            ..request.clone()
+        })
+        .unwrap();
+    match operation.wait(Some(WAIT)) {
+        OperationState::Failed(error) => assert_eq!(error.kind, ErrorKind::Invalid),
+        state => panic!("{state:?}"),
+    }
+    assert!(!f.root.path().join("corrupt").exists());
+
+    f.core.remove_cached_disk(&sha).unwrap();
+    assert!(!cached.exists());
+    assert_eq!(std::fs::read(machine.join("drives/a.img")).unwrap(), image);
+    std::fs::write(folder.join("a.img.part"), &image).unwrap();
+    let operation = f
+        .core
+        .create_android_machine(CreateRequest {
+            name: "retried".into(),
+            ..request
+        })
+        .unwrap();
+    assert_eq!(operation.wait(Some(WAIT)), OperationState::Succeeded);
+    assert_eq!(
+        std::fs::read(f.root.path().join("retried/drives/a.img")).unwrap(),
+        image
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn private_publish_is_no_clobber_and_cancellation_wins_before_publish() {
+    let f = fixture();
+    let stage = f.root.path().join(".origami-create-test");
+    let dest = f.root.path().join("existing");
+    std::fs::create_dir(&stage).unwrap();
+    std::fs::create_dir(&dest).unwrap();
+    std::fs::write(dest.join("keep"), b"existing").unwrap();
+    assert!(super::core::publish_stage(&stage, &dest).is_err());
+    assert_eq!(std::fs::read(dest.join("keep")).unwrap(), b"existing");
+    assert!(stage.is_dir());
+    let (go, wait) = channel::<()>();
+    let slot = super::event::Dispatcher::new(None).slot(None);
+    let output = f.root.path().join("new");
+    let copied = stage.clone();
+    let op = super::operation::spawn(1, "publish", None, true, slot, move |control| {
+        wait.recv().unwrap();
+        control.publish(|| super::core::publish_stage(&copied, &output))?;
+        Ok(None)
+    });
+    assert!(op.cancel());
+    go.send(()).unwrap();
+    assert_eq!(op.wait(Some(WAIT)), OperationState::Cancelled);
+    assert!(stage.exists());
+    assert!(!f.root.path().join("new").exists());
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn cancellation_cannot_win_after_private_publish() {
+    let f = fixture();
+    let (published, seen) = channel::<()>();
+    let (go, wait) = channel::<()>();
+    let slot = super::event::Dispatcher::new(None).slot(None);
+    let op = super::operation::spawn(1, "publish", None, true, slot, move |control| {
+        control.publish(|| Ok(()))?;
+        published.send(()).unwrap();
+        wait.recv().unwrap();
+        Ok(None)
+    });
+    seen.recv().unwrap();
+    assert!(!op.cancel());
+    go.send(()).unwrap();
+    assert_eq!(op.wait(Some(WAIT)), OperationState::Succeeded);
+    assert!(f.core.list_machines().unwrap().is_empty());
+}
+
+#[test]
+fn private_disk_headers_enforce_formats_and_standalone_qcow() {
+    use origami_engine::DiskFormat::{Chd, Qcow2, Raw};
+    let f = fixture();
+    let chd = f.root.path().join("disk.chd");
+    let mut chd_data = include_bytes!("../../tests/fixtures/private-disk.chd").to_vec();
+    std::fs::write(&chd, &chd_data).unwrap();
+    assert!(super::core::check_private_disk(&chd, &[Chd, Raw]).is_ok());
+    chd_data[104] = 1;
+    std::fs::write(&chd, &chd_data).unwrap();
+    assert!(super::core::check_private_disk(&chd, &[Chd]).is_err());
+    std::fs::write(&chd, &chd_data[..104]).unwrap();
+    assert!(super::core::check_private_disk(&chd, &[Chd]).is_err());
+    let qcow = f.root.path().join("disk.qcow2");
+    let mut qcow_data = include_bytes!("../../tests/fixtures/private-disk.qcow2").to_vec();
+    std::fs::write(&qcow, &qcow_data).unwrap();
+    assert!(super::core::check_private_disk(&qcow, &[Qcow2, Raw]).is_ok());
+    let uppercase = f.root.path().join("disk.QCOW2");
+    std::fs::write(&uppercase, &qcow_data).unwrap();
+    assert!(super::core::check_private_disk(&uppercase, &[Qcow2]).is_err());
+    assert!(super::core::check_private_disk(&qcow, &[Raw, Chd]).is_err());
+    for (offset, bytes) in [
+        (8, 104u64.to_be_bytes()),
+        (72, 2u64.to_be_bytes()),
+        (72, 4u64.to_be_bytes()),
+        (72, 32u64.to_be_bytes()),
+    ] {
+        let original = qcow_data[offset..offset + 8].to_vec();
+        qcow_data[offset..offset + 8].copy_from_slice(&bytes);
+        std::fs::write(&qcow, &qcow_data).unwrap();
+        assert!(super::core::check_private_disk(&qcow, &[Qcow2]).is_err());
+        qcow_data[offset..offset + 8].copy_from_slice(&original);
+    }
+    for offset in [20, 36, 56, 100] {
+        let original = qcow_data[offset..offset + 4].to_vec();
+        qcow_data[offset..offset + 4].fill(0);
+        std::fs::write(&qcow, &qcow_data).unwrap();
+        assert!(
+            super::core::check_private_disk(&qcow, &[Qcow2]).is_err(),
+            "offset {offset}"
+        );
+        qcow_data[offset..offset + 4].copy_from_slice(&original);
+    }
+    let original_l1 = qcow_data[40..48].to_vec();
+    let refs_offset = qcow_data[48..56].to_vec();
+    qcow_data[40..48].copy_from_slice(&refs_offset);
+    std::fs::write(&qcow, &qcow_data).unwrap();
+    assert!(super::core::check_private_disk(&qcow, &[Qcow2]).is_err());
+    qcow_data[40..48].copy_from_slice(&original_l1);
+    qcow_data[72..80].copy_from_slice(&16u64.to_be_bytes());
+    qcow_data[24..32].copy_from_slice(&(512u64 * 1024 * 1024).to_be_bytes());
+    std::fs::write(&qcow, &qcow_data).unwrap();
+    assert!(super::core::check_private_disk(&qcow, &[Qcow2]).is_err());
+    std::fs::write(&qcow, &qcow_data[..104]).unwrap();
+    assert!(super::core::check_private_disk(&qcow, &[Qcow2]).is_err());
+}
+
+// Private creation serves the Android app; its staging is Unix-only.
+#[cfg(unix)]
+#[test]
+fn private_stage_recovery_keeps_active_and_unknown_directories() {
+    let f = fixture();
+    let active = f.root.path().join(".origami-create-active");
+    let held = super::core::CreationStage::reserve(&active).unwrap();
+    std::fs::write(active.join("partial"), b"active").unwrap();
+    let abandoned = f.root.path().join(".origami-create-abandoned");
+    std::fs::create_dir(&abandoned).unwrap();
+    std::fs::write(
+        abandoned.join(".origami-creation"),
+        b"origami-private-create-v1\n",
+    )
+    .unwrap();
+    std::fs::write(abandoned.join("partial"), b"abandoned").unwrap();
+    let existing = f.create("existing", "fake.1");
+    let old_name = f.root.path().join(".origami-create-existing");
+    std::fs::rename(existing, &old_name).unwrap();
+    super::core::recover_creation_stages(f.root.path());
+    assert!(active.join("partial").exists());
+    assert!(!abandoned.exists());
+    assert!(old_name.exists());
+    assert!(f
+        .core
+        .list_machines()
+        .unwrap()
+        .iter()
+        .any(|m| m.name == ".origami-create-existing"));
+    drop(held);
+    assert!(!active.exists());
+}
+
+// Private creation serves the Android app; its staging is Unix-only.
+#[cfg(unix)]
+#[test]
+fn private_stage_recovers_after_creator_process_exits() {
+    const STAGE_ENV: &str = "ORIGAMI_TEST_ABANDONED_STAGE";
+    if let Some(path) = std::env::var_os(STAGE_ENV) {
+        let _stage = super::core::CreationStage::reserve(Path::new(&path)).unwrap();
+        std::fs::write(Path::new(&path).join("partial"), b"partial").unwrap();
+        std::process::exit(0);
+    }
+    let f = fixture();
+    let stage = f.root.path().join(".origami-create-child");
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "facade::tests::private_stage_recovers_after_creator_process_exits",
+        ])
+        .env(STAGE_ENV, &stage)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(stage.join("partial").exists());
+    super::core::recover_creation_stages(f.root.path());
+    assert!(!stage.exists());
+}
+
+// Private creation serves the Android app; its staging is Unix-only.
+#[cfg(unix)]
+#[test]
+fn private_create_cancellation_discards_the_staged_machine() {
+    let f = fixture();
+    let prom = f.root.path().join("prom.bin");
+    let disk = f.root.path().join("disk.img");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    std::fs::write(&disk, [0u8; 512]).unwrap();
+    let (entered, seen) = channel();
+    let (go, wait) = channel();
+    let wait = Mutex::new(wait);
+    f.engine.set_validate_hook(Arc::new(move |call| {
+        if call == 1 {
+            entered.send(()).unwrap();
+            wait.lock().unwrap().recv().unwrap();
+        }
+        None
+    }));
+    let operation = f
+        .core
+        .create_android_machine(CreateRequest {
+            name: "cancelled".into(),
+            offering: "fake.1".into(),
+            engine: Some("fake".into()),
+            boot_prom: Some(prom),
+            system_disk: Some(SystemDisk::Image {
+                file: disk,
+                copy: true,
+                overlay: false,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    seen.recv_timeout(WAIT).unwrap();
+    assert!(f.core.list_machines().unwrap().is_empty());
+    assert!(operation.cancel());
+    go.send(()).unwrap();
+    assert_eq!(operation.wait(Some(WAIT)), OperationState::Cancelled);
+    assert!(!f.root.path().join("cancelled").exists());
+    assert!(f.core.list_machines().unwrap().is_empty());
+    assert!(!std::fs::read_dir(f.root.path())
+        .unwrap()
+        .flatten()
+        .any(|e| e
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".origami-create-")));
+}
+
+#[test]
+fn private_create_failure_discards_the_staged_machine() {
+    let f = fixture();
+    let prom = f.root.path().join("prom.bin");
+    let disk = f.root.path().join("disk.img");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    std::fs::write(&disk, [0u8; 512]).unwrap();
+    f.engine
+        .set_validate_hook(Arc::new(|_| Some("attachment failed".into())));
+    let operation = f
+        .core
+        .create_android_machine(CreateRequest {
+            name: "failed".into(),
+            offering: "fake.1".into(),
+            engine: Some("fake".into()),
+            boot_prom: Some(prom),
+            system_disk: Some(SystemDisk::Image {
+                file: disk,
+                copy: true,
+                overlay: false,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(matches!(
+        operation.wait(Some(WAIT)),
+        OperationState::Failed(_)
+    ));
+    assert!(!f.root.path().join("failed").exists());
+    assert!(f.core.list_machines().unwrap().is_empty());
+    assert!(!std::fs::read_dir(f.root.path())
+        .unwrap()
+        .flatten()
+        .any(|e| e
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".origami-create-")));
+}
+
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn private_publish_waits_for_identity_scan() {
+    let f = fixture();
+    let prom = f.root.path().join("prom.bin");
+    let disk = f.root.path().join("disk.img");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    std::fs::write(&disk, [0u8; 512]).unwrap();
+    let (entered, seen) = channel();
+    let (go, wait) = channel();
+    let wait = Mutex::new(wait);
+    f.engine.set_validate_hook(Arc::new(move |call| {
+        if call == 1 {
+            entered.send(()).unwrap();
+            wait.lock().unwrap().recv().unwrap();
+        }
+        None
+    }));
+    let operation = f
+        .core
+        .create_android_machine(CreateRequest {
+            name: "waiting".into(),
+            offering: "fake.1".into(),
+            engine: Some("fake".into()),
+            boot_prom: Some(prom),
+            system_disk: Some(SystemDisk::Image {
+                file: disk,
+                copy: true,
+                overlay: false,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    seen.recv_timeout(WAIT).unwrap();
+    let lock = origami_machine::emu_id::lock(&f.root.path().join("other")).unwrap();
+    go.send(()).unwrap();
+    assert_eq!(
+        operation.wait(Some(Duration::from_millis(100))),
+        OperationState::Running
+    );
+    assert!(!f.root.path().join("waiting").exists());
+    drop(lock);
+    assert_eq!(operation.wait(Some(WAIT)), OperationState::Succeeded);
+    assert!(f.root.path().join("waiting").is_dir());
+}
+
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn private_create_keeps_its_root_when_the_library_moves() {
+    let f = fixture();
+    let other = tempfile::tempdir().unwrap();
+    let prom = f.root.path().join("prom.bin");
+    let disk = f.root.path().join("disk.img");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    std::fs::write(&disk, [0u8; 512]).unwrap();
+    let (entered, seen) = channel();
+    let (go, wait) = channel();
+    let wait = Mutex::new(wait);
+    f.engine.set_validate_hook(Arc::new(move |call| {
+        if call == 1 {
+            entered.send(()).unwrap();
+            wait.lock().unwrap().recv().unwrap();
+        }
+        None
+    }));
+    let operation = f
+        .core
+        .create_android_machine(CreateRequest {
+            name: "original-root".into(),
+            offering: "fake.1".into(),
+            engine: Some("fake".into()),
+            boot_prom: Some(prom),
+            system_disk: Some(SystemDisk::Image {
+                file: disk,
+                copy: true,
+                overlay: false,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    seen.recv_timeout(WAIT).unwrap();
+    f.core.set_root(other.path());
+    go.send(()).unwrap();
+    assert_eq!(operation.wait(Some(WAIT)), OperationState::Succeeded);
+    assert!(f.root.path().join("original-root/machine.toml").is_file());
+    assert!(!other.path().join("original-root").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelled_private_chd_copy_leaves_no_receipt() {
+    let f = fixture();
+    let stage = f.root.path().join(".origami-create-cancelled-receipt");
+    let held = super::core::CreationStage::reserve(&stage).unwrap();
+    std::fs::create_dir(stage.join("drives")).unwrap();
+    let disk = f.root.path().join("disk.chd");
+    std::fs::write(
+        &disk,
+        include_bytes!("../../tests/fixtures/private-disk.chd"),
+    )
+    .unwrap();
+    let (go, wait) = channel::<()>();
+    let slot = super::event::Dispatcher::new(None).slot(None);
+    let dest = stage.clone();
+    let op = super::operation::spawn(1, "copy", None, true, slot, move |control| {
+        wait.recv().unwrap();
+        super::disks::copy_private_disk(&disk, &dest, control, None).map(|_| None)
+    });
+    assert!(op.cancel());
+    go.send(()).unwrap();
+    assert_eq!(op.wait(Some(WAIT)), OperationState::Cancelled);
+    assert_eq!(std::fs::read_dir(stage.join("drives")).unwrap().count(), 0);
+    drop(held);
+    assert!(!stage.exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn the_versions_list_the_app_the_engines_and_the_install_server() {
@@ -3035,4 +3989,163 @@ fn the_versions_list_the_app_the_engines_and_the_install_server() {
     assert_eq!(f.core.versions()[2].version.as_deref(), Some("0.7.1"));
     executable(&dir.path().join("late"), "echo 'instigator version v0.8.0'");
     assert_eq!(f.core.versions()[2].version.as_deref(), Some("0.7.1"));
+}
+
+#[cfg(unix)]
+#[test]
+fn private_chd_copy_publishes_a_verified_managed_receipt() {
+    let f = fixture();
+    let prom = f.root.path().join("prom.bin");
+    let disk = f.root.path().join("disk.chd");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    std::fs::write(
+        &disk,
+        include_bytes!("../../tests/fixtures/private-disk.chd"),
+    )
+    .unwrap();
+    // The fake engine advertises only raw; exercise the same copy and publish primitives.
+    let stage = f.root.path().join(".origami-create-receipt");
+    let held = super::core::CreationStage::reserve(&stage).unwrap();
+    std::fs::create_dir(stage.join("drives")).unwrap();
+    let slot = super::event::Dispatcher::new(None).slot(None);
+    let source = disk.clone();
+    let dest = stage.clone();
+    let op = super::operation::spawn(1, "copy", None, true, slot, move |control| {
+        super::disks::copy_private_disk(&source, &dest, control, None).map(|_| None)
+    });
+    assert_eq!(op.wait(Some(WAIT)), OperationState::Succeeded);
+    let copied = stage.join("drives/disk.chd");
+    assert!(
+        origami_machine::protected_media::BaseIdentity::read_managed(&stage, &copied)
+            .unwrap()
+            .is_some()
+    );
+    drop(held);
+    assert!(!stage.exists());
+}
+
+#[test]
+fn android_cd_attach_detach_can_repeat_without_leaving_copies() {
+    let f = fixture();
+    let key = f.create("cd-private", "fake.1");
+    let machine = f.core.open_machine(&key).unwrap();
+    let image = f.root.path().join("source.iso");
+    std::fs::write(&image, [1u8; 2048]).unwrap();
+    for _ in 0..2 {
+        let operation = machine.import_android_cd(&image, 4).unwrap();
+        assert_eq!(operation.wait(Some(WAIT)), OperationState::Succeeded);
+        assert_eq!(machine.settings().unwrap().drives.len(), 1);
+        machine.detach_android_cd("cdrom4").unwrap();
+        assert!(machine.settings().unwrap().drives.is_empty());
+    }
+    assert_eq!(std::fs::read(&image).unwrap(), [1u8; 2048]);
+    machine.start().unwrap().wait(Some(WAIT));
+    assert_eq!(
+        machine.import_android_cd(&image, 4).err().unwrap().kind,
+        ErrorKind::Busy
+    );
+    assert_eq!(
+        machine.detach_android_cd("cdrom4").unwrap_err().kind,
+        ErrorKind::Busy
+    );
+    assert!(std::fs::read_dir(Path::new(&key).join("drives"))
+        .unwrap()
+        .all(|e| !e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".android-cd-")));
+}
+
+#[cfg(unix)]
+#[test]
+fn android_cd_detach_preserves_shared_and_symlinked_files() {
+    let f = fixture();
+    let key = f.create("shared-cd", "fake.1");
+    let machine = f.core.open_machine(&key).unwrap();
+    let source = f.root.path().join("source.iso");
+    std::fs::write(&source, [7u8; 2048]).unwrap();
+    assert_eq!(
+        machine
+            .import_android_cd(&source, 4)
+            .unwrap()
+            .wait(Some(WAIT)),
+        OperationState::Succeeded
+    );
+    let image = origami_machine::resolve(
+        Path::new(&key),
+        &machine.settings().unwrap().drives[0].image,
+    );
+    machine
+        .apply_change(&Change::AttachDrive(crate::DriveRequest {
+            file: image.clone(),
+            kind: crate::DriveKind::Cdrom,
+            target: 2,
+            overlay: false,
+        }))
+        .unwrap();
+    machine.detach_android_cd("cdrom4").unwrap();
+    assert!(image.is_file());
+    assert_eq!(std::fs::read(&image).unwrap(), [7u8; 2048]);
+    machine.detach_android_cd("cdrom2").unwrap();
+    assert!(!image.exists());
+    let external = f.root.path().join("external");
+    std::fs::create_dir(&external).unwrap();
+    std::fs::write(external.join("target.iso"), b"keep").unwrap();
+    let fake = Path::new(&key).join("drives/.android-cd-forged");
+    std::fs::create_dir(&fake).unwrap();
+    std::fs::write(fake.join("owner"), b"origami-android-cd-v1\n").unwrap();
+    std::os::unix::fs::symlink(&external, fake.join("drives")).unwrap();
+    super::machine::remove_android_cd_folder(&fake, Some(&fake.join("drives/target.iso")));
+    assert_eq!(std::fs::read(external.join("target.iso")).unwrap(), b"keep");
+}
+
+#[test]
+fn interrupted_android_cd_slot_can_be_discarded_safely() {
+    let f = fixture();
+    let key = f.create("stale-cd", "fake.1");
+    let machine = f.core.open_machine(&key).unwrap();
+    let root = Path::new(&key).join("drives");
+    let folder = root.join(".android-cd-4");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("owner"), b"origami-android-cd-v1\n").unwrap();
+    std::fs::create_dir(folder.join("drives")).unwrap();
+    std::fs::write(folder.join("drives/cd.iso"), b"partial").unwrap();
+    std::fs::write(folder.join("unexpected"), b"keep").unwrap();
+    assert!(machine.android_cd_slot_pending(4).unwrap());
+    assert!(machine.discard_android_cd_slot(4).is_err());
+    assert_eq!(std::fs::read(folder.join("unexpected")).unwrap(), b"keep");
+    std::fs::remove_file(folder.join("unexpected")).unwrap();
+    machine.discard_android_cd_slot(4).unwrap();
+    assert!(!folder.exists());
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("owner"), b"origami-").unwrap();
+    assert!(machine.android_cd_slot_pending(4).unwrap());
+    machine.discard_android_cd_slot(4).unwrap();
+    assert!(!folder.exists());
+    let source = f.root.path().join("source.iso");
+    std::fs::write(&source, [1u8; 2048]).unwrap();
+    assert_eq!(
+        machine
+            .import_android_cd(&source, 4)
+            .unwrap()
+            .wait(Some(WAIT)),
+        OperationState::Succeeded
+    );
+    assert!(!machine.android_cd_slot_pending(4).unwrap());
+    assert!(machine.discard_android_cd_slot(4).is_err());
+    assert!(source.exists());
+}
+
+#[test]
+fn android_cd_failed_attach_preserves_source_and_cleans_slot() {
+    let f = fixture();
+    let key = f.create("bad-cd", "fake.1");
+    let machine = f.core.open_machine(&key).unwrap();
+    let source = f.root.path().join("bad.iso");
+    std::fs::write(&source, [2u8; 2048]).unwrap();
+    let op = machine.import_android_cd(&source, 99).unwrap();
+    assert!(matches!(op.wait(Some(WAIT)), OperationState::Failed(_)));
+    assert_eq!(std::fs::read(&source).unwrap(), [2u8; 2048]);
+    assert!(!Path::new(&key).join("drives/.android-cd-99").exists());
 }

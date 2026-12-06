@@ -26,7 +26,7 @@ struct Inner {
     id: u64,
     title: String,
     machine: Option<String>,
-    cancellable: bool,
+    cancellable: AtomicBool,
     cancelled: AtomicBool,
     state: Mutex<(OperationState, Option<String>)>,
     progress: Mutex<String>,
@@ -67,6 +67,22 @@ pub(crate) struct Control(Arc<Inner>);
 impl Control {
     pub(crate) fn is_cancelled(&self) -> bool {
         self.0.cancelled.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn publish(
+        &self,
+        action: impl FnOnce() -> Result<(), CoreError>,
+    ) -> Result<(), CoreError> {
+        let _state = self.0.state.lock().unwrap();
+        if self.is_cancelled() {
+            return Err(CoreError::new(
+                ErrorKind::Cancelled,
+                "creation was cancelled",
+            ));
+        }
+        action()?;
+        self.0.cancellable.store(false, Ordering::Release);
+        Ok(())
     }
 
     /// Say what the operation is doing now; observers hear an `Operation`
@@ -145,7 +161,8 @@ impl Operation {
     /// Ask the work to stop. True when the operation can be cancelled and was
     /// still running. A stop cannot be cancelled.
     pub fn cancel(&self) -> bool {
-        if !self.inner.cancellable || self.state().is_finished() {
+        let state = self.inner.state.lock().unwrap();
+        if !self.inner.cancellable.load(Ordering::Acquire) || state.0.is_finished() {
             return false;
         }
         self.inner.cancelled.store(true, Ordering::Release);
@@ -185,7 +202,7 @@ where
         id,
         title: title.into(),
         machine,
-        cancellable,
+        cancellable: AtomicBool::new(cancellable),
         cancelled: AtomicBool::new(false),
         state: Mutex::new((OperationState::Running, None)),
         progress: Mutex::new(String::new()),

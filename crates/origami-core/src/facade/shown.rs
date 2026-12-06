@@ -104,12 +104,12 @@ impl MachineSummary {
 }
 
 impl MachineView {
-    /// A machine with a screen whose picture has not come is `NoPicture`; one
-    /// that ended on its own accord is `Stopped`, not `Exited`.
+    /// The timed Core presentation state; a clean guest exit is `Stopped`.
     pub fn shown(&self, installing: bool) -> ShownState {
-        let blank = self.has_display && !self.heads.iter().any(|h| h.active);
         match self.state {
-            MachineState::Running if blank && !installing => ShownState::NoPicture,
+            MachineState::Running if self.has_display && self.no_picture && !installing => {
+                ShownState::NoPicture
+            }
             MachineState::Exited
                 if matches!(
                     self.exit_reason,
@@ -220,7 +220,11 @@ pub fn row(summary: &MachineSummary, installing: bool) -> Row {
 
 /// `Show in Finder`, `Show in Explorer` or `Show in Files`.
 pub fn show_in_label(platform: Platform) -> String {
-    format!("Show in {}", file_manager(platform))
+    if platform == Platform::Android {
+        "Show".into()
+    } else {
+        format!("Show in {}", file_manager(platform))
+    }
 }
 
 /// The file manager's name, for "Show in …".
@@ -228,7 +232,7 @@ pub fn file_manager(platform: Platform) -> &'static str {
     match platform {
         Platform::Macos => "Finder",
         Platform::Windows => "Explorer",
-        Platform::Linux => "Files",
+        Platform::Linux | Platform::Android => "Files",
     }
 }
 
@@ -317,18 +321,16 @@ pub fn machine_card(
         ShownState::LeftRunning => card(
             "Running without Origami".into(),
             &format!("{name} kept running after Origami quit."),
-            vec![
-                act(Reconnect, "Reconnect"),
-                act(PowerOff, UiString::PowerOff.text()),
-            ],
+            if platform == Platform::Android { vec![act(Reconnect, "Reconnect")] } else {
+                vec![act(Reconnect, "Reconnect"), act(PowerOff, UiString::PowerOff.text())]
+            },
         ),
         ShownState::NeedsUpgrade => card(
             "Made by an older Origami".into(),
             "Upgrade this machine once to use it. Its disks, firmware settings, network and Ethernet address stay the same.",
-            vec![
-                act(Upgrade, UiString::Upgrade.text()),
-                act(ShowInFolder, &show_in_label(platform)),
-            ],
+            if platform == Platform::Android { vec![act(Upgrade, UiString::Upgrade.text())] } else {
+                vec![act(Upgrade, UiString::Upgrade.text()), act(ShowInFolder, &show_in_label(platform))]
+            },
         ),
         ShownState::Paused => card(String::new(), "", vec![act(Resume, "Resume")]),
         // Proposed words, not yet approved: the engine's problem goes under details.
@@ -337,7 +339,7 @@ pub fn machine_card(
             ..card(
                 format!("{name} can't be opened"),
                 "Origami couldn't read this machine's settings.",
-                vec![act(ShowInFolder, &show_in_label(platform))],
+                if platform == Platform::Android { vec![] } else { vec![act(ShowInFolder, &show_in_label(platform))] },
             )
         },
         // Installing has a state word but no card: the guide sits beside the picture.
@@ -416,10 +418,12 @@ mod tests {
             engine: "qemu".into(),
             has_display: true,
             state,
+            no_picture: false,
             exit_code: None,
             exit_reason: None,
             exit_detail: None,
             last_error: None,
+            problem: None,
             start_error: None,
             reason: String::new(),
             heads: vec![HeadView {
@@ -436,6 +440,24 @@ mod tests {
             },
             operation: None,
         }
+    }
+
+    #[test]
+    fn android_cards_only_offer_actions_the_app_can_perform() {
+        let actions = |state| {
+            machine_card(state, None, "Fuel", Platform::Android)
+                .unwrap()
+                .actions
+                .into_iter()
+                .map(|a| a.kind)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(actions(ShownState::NeedsUpgrade), vec![ActionKind::Upgrade]);
+        assert!(actions(ShownState::CantOpen).is_empty());
+        assert_eq!(
+            actions(ShownState::LeftRunning),
+            vec![ActionKind::Reconnect]
+        );
     }
 
     #[test]
@@ -502,10 +524,10 @@ mod tests {
     }
 
     #[test]
-    fn a_view_tells_a_blank_screen_and_a_clean_end() {
+    fn a_blank_running_head_uses_the_core_no_picture_fact() {
         assert_eq!(
             view(MachineState::Running, false).shown(false),
-            ShownState::NoPicture
+            ShownState::Running
         );
         assert_eq!(
             view(MachineState::Running, true).shown(false),
@@ -515,6 +537,23 @@ mod tests {
         assert_eq!(ended.shown(false), ShownState::Exited);
         ended.exit_reason = Some(ExitReason::GuestPoweredOff);
         assert_eq!(ended.shown(false), ShownState::Stopped);
+    }
+
+    #[test]
+    fn no_picture_does_not_override_installing_or_other_machine_states() {
+        let mut machine = view(MachineState::Running, false);
+        machine.no_picture = true;
+        assert_eq!(machine.shown(false), ShownState::NoPicture);
+        assert_eq!(machine.shown(true), ShownState::Installing);
+        for state in [
+            MachineState::Starting,
+            MachineState::Paused,
+            MachineState::Stopping,
+            MachineState::Exited,
+        ] {
+            machine.state = state;
+            assert_ne!(machine.shown(false), ShownState::NoPicture, "{state:?}");
+        }
     }
 
     #[test]

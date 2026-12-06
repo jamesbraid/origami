@@ -384,6 +384,38 @@ pub(crate) fn regular_size(path: &Path) -> CoreResult<u64> {
 /// Copy `src` to a new file in `dir/drives`, reporting progress and stopping
 /// when cancelled. A failed or cancelled copy leaves no file behind.
 pub(crate) fn copy_into(src: &Path, dir: &Path, control: &Control) -> CoreResult<PathBuf> {
+    copy_into_inner(
+        src,
+        dir,
+        control,
+        false,
+        #[cfg(unix)]
+        None,
+    )
+}
+
+#[cfg(unix)]
+pub(crate) fn copy_private_disk(
+    src: &Path,
+    dir: &Path,
+    control: &Control,
+    expected_sha256: Option<&str>,
+) -> CoreResult<PathBuf> {
+    let managed = origami_machine::is_chd(src);
+    if managed {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.join("drives"), std::fs::Permissions::from_mode(0o700))?;
+    }
+    copy_into_inner(src, dir, control, managed, expected_sha256)
+}
+
+fn copy_into_inner(
+    src: &Path,
+    dir: &Path,
+    control: &Control,
+    managed: bool,
+    #[cfg(unix)] expected_sha256: Option<&str>,
+) -> CoreResult<PathBuf> {
     let total = regular_size(src)?;
     let drives = dir.join("drives");
     std::fs::create_dir_all(&drives)?;
@@ -414,8 +446,40 @@ pub(crate) fn copy_into(src: &Path, dir: &Path, control: &Control) -> CoreResult
     }
     let from = std::fs::File::open(src)?;
     // A file that was not made here is not ours to delete.
-    let to = std::fs::File::create_new(&dest)?;
-    let result = copy_file(from, to, total, control);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if managed {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut to = options.open(&dest)?;
+    #[cfg(unix)]
+    let mut digest = (managed || expected_sha256.is_some())
+        .then(origami_machine::protected_media::ImportDigest::new);
+    let result = copy_file(
+        from,
+        &mut to,
+        total,
+        control,
+        #[cfg(unix)]
+        digest.as_mut(),
+    )
+    .and_then(|()| {
+        #[cfg(unix)]
+        if let Some(digest) = digest {
+            if expected_sha256.is_some_and(|expected| !digest.matches_sha256(expected)) {
+                return Err(CoreError::new(
+                    ErrorKind::Invalid,
+                    "The downloaded disk is damaged. Remove it in Preferences under Storage, then try again.",
+                ));
+            }
+            if managed {
+                digest.finish(dir, &dest, &to).map_err(CoreError::machine)?;
+            }
+        }
+        Ok(())
+    });
     if result.is_err() {
         let _ = std::fs::remove_file(&dest);
     }
@@ -424,9 +488,10 @@ pub(crate) fn copy_into(src: &Path, dir: &Path, control: &Control) -> CoreResult
 
 fn copy_file(
     mut from: std::fs::File,
-    mut to: std::fs::File,
+    to: &mut std::fs::File,
     total: u64,
     control: &Control,
+    #[cfg(unix)] mut digest: Option<&mut origami_machine::protected_media::ImportDigest>,
 ) -> CoreResult<()> {
     let full = |e: &std::io::Error| e.kind() == std::io::ErrorKind::StorageFull;
     let mut buf = vec![0u8; 4 << 20];
@@ -452,11 +517,27 @@ fn copy_file(
                 e.into()
             }
         })?;
+        #[cfg(unix)]
+        if let Some(digest) = digest.as_deref_mut() {
+            digest.update(&buf[..n]);
+        }
         done += n as u64;
         control.progress(format!("{} of {}", size_label(done), size_label(total)));
         control.fraction(done as f32 / total.max(1) as f32);
     }
     to.sync_all()?;
+    if control.is_cancelled() {
+        return Err(CoreError::new(
+            ErrorKind::Cancelled,
+            "the copy was cancelled",
+        ));
+    }
+    if done != total {
+        return Err(CoreError::new(
+            ErrorKind::Io,
+            "The source disk changed during copying.",
+        ));
+    }
     Ok(())
 }
 

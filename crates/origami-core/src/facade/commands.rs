@@ -2,19 +2,22 @@
 //! Titles are English; a front end localises by `id`.
 
 use super::machine::MachineState;
-use super::ui_text::UiString;
+use super::ui_text::{UiString, RESET_TITLE, RESUME_TITLE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Macos,
     Windows,
     Linux,
+    Android,
 }
 
 impl Platform {
     /// The platform this build runs on.
     pub fn host() -> Self {
-        if cfg!(target_os = "macos") {
+        if cfg!(target_os = "android") {
+            Platform::Android
+        } else if cfg!(target_os = "macos") {
             Platform::Macos
         } else if cfg!(windows) {
             Platform::Windows
@@ -114,7 +117,18 @@ fn command(
     enabled_when: EnabledWhen,
     keys: [&str; 3],
 ) -> Command {
-    let platforms = [Platform::Macos, Platform::Windows, Platform::Linux];
+    let platforms = [
+        Platform::Macos,
+        Platform::Windows,
+        Platform::Linux,
+        Platform::Android,
+    ];
+    let android = match id {
+        "window.next-machine" => "Ctrl+Tab",
+        "window.previous-machine" => "Ctrl+Shift+Tab",
+        "app.quit" => "",
+        _ => keys[2],
+    };
     Command {
         id: id.into(),
         title: title.into(),
@@ -122,7 +136,7 @@ fn command(
         enabled_when,
         shortcuts: platforms
             .into_iter()
-            .zip(keys)
+            .zip([keys[0], keys[1], keys[2], android])
             .filter(|(_, accelerator)| !accelerator.is_empty())
             .map(|(platform, accelerator)| Shortcut {
                 platform,
@@ -139,7 +153,7 @@ pub(crate) fn table() -> Vec<Command> {
 /// The command table as `platform` words it, which differs only in Remove.
 pub fn commands_for(platform: Platform) -> Vec<Command> {
     use EnabledWhen::*;
-    let remove = if platform == Platform::Windows {
+    let remove = if matches!(platform, Platform::Windows | Platform::Android) {
         ("Delete…", "Delete this machine")
     } else {
         ("Move to Trash…", "Move this machine to the Trash")
@@ -163,7 +177,7 @@ pub fn commands_for(platform: Platform) -> Vec<Command> {
         // there is no session to stop until it returns. Cancel the Start instead.
         command(
             "machine.stop",
-            "Power off",
+            UiString::PowerOff.text(),
             "Power off the machine",
             MachineLive,
             ["Alt+Cmd+P", "Ctrl+Shift+P", "Ctrl+Shift+P"],
@@ -185,7 +199,7 @@ pub fn commands_for(platform: Platform) -> Vec<Command> {
         ),
         command(
             "machine.reset",
-            "Reset",
+            RESET_TITLE,
             "Restart the machine as if its reset button was pressed",
             MachineRunning,
             ["", "", ""],
@@ -248,7 +262,7 @@ pub fn commands_for(platform: Platform) -> Vec<Command> {
         ),
         command(
             "machine.resume",
-            "Resume",
+            RESUME_TITLE,
             "Resume the machine",
             MachinePaused,
             ["Cmd+P", "Ctrl+P", "Ctrl+P"],
@@ -373,6 +387,34 @@ pub fn shortcut_groups(platform: Platform) -> Vec<ShortcutGroup> {
             })
             .collect()
     };
+    let window_items = || {
+        let mut items = from(&[
+            "window.library",
+            "window.next-machine",
+            "window.previous-machine",
+            "window.show-machine",
+            "window.open-in-new-window",
+            "machine.new",
+            "app.quit",
+        ]);
+        if platform == Platform::Android {
+            if let Some(index) = items
+                .iter()
+                .position(|item| item.keys == "Ctrl+Shift+1 to 9")
+            {
+                items.splice(
+                    index..=index,
+                    (1..=9).map(|number| {
+                        item(
+                            &format!("Show machine {number}"),
+                            &format!("Ctrl+Shift+{number}"),
+                        )
+                    }),
+                );
+            }
+        }
+        items
+    };
     let release = if platform == Platform::Macos {
         "⌃⌥"
     } else {
@@ -402,18 +444,7 @@ pub fn shortcut_groups(platform: Platform) -> Vec<ShortcutGroup> {
             ]),
         ),
         group("View", from(&["view.console", "view.shortcuts"])),
-        group(
-            "Window",
-            from(&[
-                "window.library",
-                "window.next-machine",
-                "window.previous-machine",
-                "window.show-machine",
-                "window.open-in-new-window",
-                "machine.new",
-                "app.quit",
-            ]),
-        ),
+        group("Window", window_items()),
         group(
             "Console",
             vec![
@@ -512,8 +543,55 @@ mod tests {
     }
 
     #[test]
+    fn android_shortcut_catalog_lists_numbered_machines_without_quit() {
+        let groups = shortcut_groups(Platform::Android);
+        let items: Vec<_> = groups.iter().flat_map(|group| &group.items).collect();
+        for number in 1..=9 {
+            assert!(items
+                .iter()
+                .any(|item| item.label == format!("Show machine {number}")
+                    && item.keys == format!("Ctrl+Shift+{number}")));
+        }
+        assert!(items.iter().any(|item| item.keys == "Ctrl+Shift+Tab"));
+        assert!(!items.iter().any(|item| item.keys == "Ctrl+Q"));
+        assert!(!items.iter().any(|item| item.keys == "Ctrl+Shift+1 to 9"));
+        let desktop = shortcut_groups(Platform::Linux);
+        assert!(desktop
+            .iter()
+            .flat_map(|group| &group.items)
+            .any(|item| item.keys == "Ctrl+Shift+1 to 9"));
+    }
+
+    #[test]
+    fn android_next_machine_uses_ctrl_tab_and_preserves_desktop_shortcuts() {
+        let next = commands_for(Platform::Android)
+            .into_iter()
+            .find(|command| command.id == "window.next-machine")
+            .unwrap();
+        let shortcut = |platform| {
+            next.shortcuts
+                .iter()
+                .find(|shortcut| shortcut.platform == platform)
+                .map(|shortcut| shortcut.accelerator.as_str())
+        };
+        assert_eq!(shortcut(Platform::Android), Some("Ctrl+Tab"));
+        assert_eq!(shortcut(Platform::Macos), Some("Ctrl+Tab"));
+        assert_eq!(shortcut(Platform::Windows), Some("Ctrl+Shift+Page Down"));
+        assert_eq!(shortcut(Platform::Linux), Some("Ctrl+Shift+Page Down"));
+        assert!(shortcut_groups(Platform::Android)
+            .iter()
+            .flat_map(|group| &group.items)
+            .any(|item| item.label == "Show next running machine" && item.keys == "Ctrl+Tab"));
+    }
+
+    #[test]
     fn no_command_repeats_a_shortcut_on_one_platform_but_pause_and_resume() {
-        for p in [Platform::Macos, Platform::Windows, Platform::Linux] {
+        for p in [
+            Platform::Macos,
+            Platform::Windows,
+            Platform::Linux,
+            Platform::Android,
+        ] {
             let mut seen = std::collections::HashMap::new();
             for c in commands_for(p) {
                 for s in c.shortcuts.iter().filter(|s| s.platform == p) {

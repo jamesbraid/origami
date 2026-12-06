@@ -1,6 +1,12 @@
 //! The entry point: a [`Core`] owns the engines it was given, the event
 //! dispatcher and the machines opened through it.
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod archive_import;
+
+use super::android_machines::{
+    self, AndroidHostMemory, AndroidMemoryAdmission, AndroidOfferingSummary,
+};
 use super::commands::{self, Command};
 use super::disks::DiskImageCheck;
 use super::error::{CoreError, CoreResult, ErrorKind};
@@ -22,12 +28,18 @@ pub struct Config {
     /// Where the machine library lives: every child directory holding a
     /// `machine.toml` is a machine.
     pub root: PathBuf,
+    /// Download cache root, or the desktop default when absent.
+    pub cache_dir: Option<PathBuf>,
+    /// Start newly created machines with networking disabled.
+    pub offline_by_default: bool,
     /// How much console output a machine keeps for late readers.
     pub console_ring_bytes: usize,
     /// How long a clean stop waits for the machine to end before its
     /// operation fails. The machine is not killed; Force Quit ends it.
     pub stop_patience: Duration,
     pub stage_timing: super::surface::StageTiming,
+    /// Whether machines are held to the Android launch rules. Tests turn it on.
+    pub(crate) android_policy: bool,
     /// The install media server's program. Without it the install calls
     /// that run it fail.
     pub instigator: Option<PathBuf>,
@@ -35,9 +47,28 @@ pub struct Config {
     pub trash: fn(&Path) -> Result<(), String>,
 }
 
+#[cfg(any(target_os = "android", test))]
+pub(super) fn android_delete(path: &Path) -> Result<(), String> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if metadata.file_type().is_symlink() {
+        std::fs::remove_file(path)
+    } else if metadata.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        return Err("The machine entry is not a directory.".into());
+    }
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "android"))]
 #[cfg_attr(feature = "selftest", allow(dead_code))]
 fn system_trash(path: &Path) -> Result<(), String> {
     trash::delete(path).map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
+fn system_trash(path: &Path) -> Result<(), String> {
+    android_delete(path)
 }
 
 /// With the `selftest` feature, "trashing" deletes the folder and records it,
@@ -45,7 +76,7 @@ fn system_trash(path: &Path) -> Result<(), String> {
 #[cfg(feature = "selftest")]
 static TRASHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-#[cfg(feature = "selftest")]
+#[cfg(all(feature = "selftest", not(target_os = "android")))]
 fn selftest_trash(path: &Path) -> Result<(), String> {
     TRASHED
         .lock()
@@ -64,6 +95,9 @@ impl Config {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
+            cache_dir: None,
+            offline_by_default: cfg!(target_os = "android"),
+            android_policy: cfg!(target_os = "android"),
             console_ring_bytes: 1 << 20,
             stop_patience: Duration::from_secs(30),
             // A self-test build waits less for a picture, so its checks stay short.
@@ -75,9 +109,9 @@ impl Config {
             #[cfg(not(feature = "selftest"))]
             stage_timing: super::surface::StageTiming::default(),
             instigator: None,
-            #[cfg(feature = "selftest")]
+            #[cfg(all(feature = "selftest", not(target_os = "android")))]
             trash: selftest_trash,
-            #[cfg(not(feature = "selftest"))]
+            #[cfg(any(not(feature = "selftest"), target_os = "android"))]
             trash: system_trash,
         }
     }
@@ -244,6 +278,10 @@ fn preset_of(machines: &origami_machine::Machines, offering: &origami_machine::O
 }
 
 pub(crate) struct CoreInner {
+    #[cfg(test)]
+    pub(super) open_test_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    #[cfg(test)]
+    pub(super) remove_test_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     pub(super) config: Config,
     /// The live library root; `config.root` is only where it started.
     root: RwLock<PathBuf>,
@@ -252,9 +290,11 @@ pub(crate) struct CoreInner {
     pub(super) instigator_version: Mutex<Option<String>>,
     catalogues: Mutex<Vec<Option<Arc<Catalogue>>>>,
     dispatcher: Dispatcher,
-    slot: Arc<Slot>,
+    pub(super) slot: Arc<Slot>,
     machines: Mutex<HashMap<PathBuf, Machine>>,
+    machine_epoch: AtomicU64,
     next_operation: Arc<AtomicU64>,
+    pub(super) android_memory: super::android_reservations::Reservations,
     /// Install operations, which own child processes and the console lease.
     installs: Mutex<Vec<Operation>>,
     /// Machines an automated install halted: an Instigator before 0.6.0 then
@@ -294,18 +334,27 @@ impl Core {
                 "a core needs at least one engine",
             ));
         }
+        recover_creation_stages(&config.root);
         let dispatcher = Dispatcher::new(observer);
         let slot = dispatcher.slot(None);
         Ok(Core {
             inner: Arc::new(CoreInner {
                 root: RwLock::new(config.root.clone()),
+                android_memory: super::android_reservations::Reservations::new(
+                    config.android_policy,
+                ),
                 config,
                 catalogues: Mutex::new(vec![None; engines.len()]),
                 engines,
                 instigator_version: Mutex::new(None),
                 dispatcher,
                 slot,
+                #[cfg(test)]
+                open_test_hook: Mutex::new(None),
+                #[cfg(test)]
+                remove_test_hook: Mutex::new(None),
                 machines: Mutex::default(),
+                machine_epoch: AtomicU64::new(0),
                 next_operation: Arc::new(AtomicU64::new(1)),
                 installs: Mutex::default(),
                 halted: Arc::default(),
@@ -329,6 +378,98 @@ impl Core {
     pub fn set_root(&self, root: impl Into<PathBuf>) {
         *self.inner.root.write().unwrap() = root.into();
         self.inner.slot.raise(&[EventKind::Library]);
+    }
+
+    /// An advisory check for the New Machine name field. Create checks the
+    /// name again before reserving and publishing the machine directory.
+    pub fn machine_name_problem(&self, name: &str) -> Option<String> {
+        machine_name_problem_at(&self.inner.root(), name, cfg!(windows))
+    }
+
+    /// Update the latest memory facts supplied by Android's ActivityManager.
+    pub fn set_android_memory_info(&self, memory: AndroidHostMemory) {
+        self.inner.android_memory.set_memory(memory);
+    }
+
+    /// Unlimited memory for a core of the fake engine, which has no phone to ask.
+    #[cfg(any(test, feature = "fake"))]
+    fn fake_memory(&self) -> Option<AndroidHostMemory> {
+        self.inner
+            .engines
+            .iter()
+            .any(|engine| engine.info().id == "fake")
+            .then_some(AndroidHostMemory {
+                total_bytes: u64::MAX,
+                available_bytes: u64::MAX,
+                low_memory: false,
+            })
+    }
+
+    /// The allowed Android offerings with a device-memory result for each
+    /// accepted memory size.
+    pub fn android_catalogue(&self) -> CoreResult<Vec<AndroidOfferingSummary>> {
+        let memory = self.inner.android_memory.memory();
+        #[cfg(any(test, feature = "fake"))]
+        if let Some(unlimited) = self.fake_memory() {
+            return Ok(android_machines::android_test_offerings(
+                &self.catalogue()?,
+                unlimited,
+            ));
+        }
+        let mut entries = android_machines::android_offerings(&self.catalogue()?, memory);
+        for entry in &mut entries {
+            for option in &mut entry.memory {
+                let result = self.inner.android_memory.admission(
+                    None,
+                    entry.offering.nodes,
+                    option.memory_per_node_mib,
+                );
+                option.budget_bytes = result.budget;
+                option.allowed = result.allowed;
+                if !option.allowed && option.problem.is_none() {
+                    option.problem = android_machines::memory_admission(
+                        Some(AndroidHostMemory::default()),
+                        entry.offering.nodes,
+                        option.memory_per_node_mib,
+                    )
+                    .problem;
+                }
+            }
+        }
+        Ok(entries)
+    }
+
+    /// Whether each accepted per-node memory size fits the current Android budget.
+    pub fn android_memory_options(
+        &self,
+        nodes: u32,
+        accepted_mib: &[u32],
+    ) -> Vec<AndroidMemoryAdmission> {
+        #[cfg(any(test, feature = "fake"))]
+        let fake = self.fake_memory();
+        #[cfg(not(any(test, feature = "fake")))]
+        let fake: Option<AndroidHostMemory> = None;
+        let memory = fake.or_else(|| self.inner.android_memory.memory());
+        accepted_mib
+            .iter()
+            .map(|&mib| {
+                let mut option = android_machines::memory_admission(memory, nodes, mib);
+                if memory.is_some() && fake.is_none() {
+                    let result = self.inner.android_memory.admission(None, nodes, mib);
+                    option.budget_bytes = result.budget;
+                    option.allowed = result.allowed;
+                    if !option.allowed && option.problem.is_none() {
+                        option.problem = android_machines::memory_admission(
+                            Some(AndroidHostMemory::default()),
+                            nodes,
+                            mib,
+                        )
+                        .problem;
+                    }
+                }
+                option
+            })
+            .collect()
     }
 
     pub fn engines(&self) -> Vec<EngineSummary> {
@@ -409,6 +550,15 @@ impl Core {
                 });
             }
         }
+        if cfg!(target_os = "android")
+            && !self
+                .inner
+                .engines
+                .iter()
+                .any(|engine| engine.info().id == "fake")
+        {
+            out = android_machines::filter_supported(&out);
+        }
         Ok(out)
     }
 
@@ -423,6 +573,9 @@ impl Core {
         let mut out = Vec::new();
         for entry in entries {
             let path = entry?.path();
+            if is_creation_stage(&path) {
+                continue;
+            }
             if !path.join("machine.toml").is_file() {
                 continue;
             }
@@ -609,13 +762,74 @@ impl Core {
     /// Make a machine in the library. Returns at once; the finished
     /// operation's `result_machine` is the new machine's key.
     pub fn create_machine(&self, request: CreateRequest) -> CoreResult<Operation> {
+        self.create_machine_inner(request, false)
+    }
+
+    /// Validate imported media before creating a private Android machine.
+    pub fn check_android_media(
+        &self,
+        disk: &Path,
+        prom: &Path,
+        offering: &str,
+        engine: &str,
+    ) -> CoreResult<()> {
+        let (index, _) = self.inner.find_offering(offering, Some(engine))?;
+        check_android_inputs(self.inner.engines[index].as_ref(), disk, Some(prom))
+    }
+
+    /// Create from imported media or a catalogue disk and publish after the private copy.
+    pub fn create_android_machine(&self, request: CreateRequest) -> CoreResult<Operation> {
+        if !matches!(
+            (&request.system_disk, &request.engine),
+            (Some(SystemDisk::Image { copy: true, .. }), Some(_))
+                | (Some(SystemDisk::Ready { .. }), Some(_))
+                | (None, Some(_))
+        ) {
+            return Err(CoreError::new(
+                ErrorKind::Invalid,
+                "Choose a catalogue disk, an image to copy, or no system disk.",
+            ));
+        }
+        self.create_machine_inner(request, true)
+    }
+
+    fn create_machine_inner(&self, request: CreateRequest, atomic: bool) -> CoreResult<Operation> {
         let inner = self.inner.clone();
         let name = request.name.clone();
+        #[cfg(any(target_os = "android", test))]
+        {
+            let host_memory = inner.android_memory.memory();
+            if inner.android_memory.active() {
+                let (index, offering) =
+                    inner.find_offering(&request.offering, request.engine.as_deref())?;
+                let engine_id = inner.engines[index].info().id;
+                if inner.android_memory.enforces(&engine_id) {
+                    if !android_machines::is_supported(&engine_id, &offering.id) {
+                        return Err(CoreError::new(
+                            ErrorKind::Unsupported,
+                            android_machines::unsupported_problem(),
+                        ));
+                    }
+                    let memory_mib = request
+                        .memory_per_node_mib
+                        .unwrap_or_else(|| origami_machine::profiles::default_memory(&offering));
+                    android_machines::validate_create(
+                        &engine_id,
+                        &offering.id,
+                        host_memory,
+                        &name,
+                        offering.nodes,
+                        memory_mib,
+                    )?;
+                }
+            }
+        }
+        let root = inner.root();
+        let taken = root.join(&name);
         if let Some(problem) = name_problem(&name, cfg!(windows)) {
             return Err(CoreError::new(ErrorKind::Invalid, problem)
                 .with_detail("a machine name is one plain directory name"));
         }
-        let taken = self.inner.root().join(&name);
         if taken.exists() {
             return Err(CoreError::new(
                 ErrorKind::Invalid,
@@ -641,7 +855,17 @@ impl Core {
         };
         let slot = self.inner.slot.clone();
         // Read now: a switch made while this waits must not move the machine.
-        let dir = inner.root().join(&request.name);
+        let final_dir = root.join(&request.name);
+        static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
+        let dir = if atomic {
+            root.join(format!(
+                ".origami-create-{}-{}",
+                std::process::id(),
+                NEXT_STAGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ))
+        } else {
+            final_dir.clone()
+        };
         Ok(self
             .inner
             .operation("Create machine", None, true, slot, move |control| {
@@ -655,29 +879,52 @@ impl Core {
                     ));
                 }
                 // Before the machine exists, so a cancelled or failed download leaves nothing.
-                let mut _hold = None;
-                let system_disk = match &request.system_disk {
-                    Some(SystemDisk::Ready { name }) => {
-                        let (file, held) = super::ready::acquire(
-                            name,
-                            &offering.product,
-                            &offering.topology,
-                            &dir,
-                            control,
-                        )?;
-                        _hold = Some(held);
-                        Some(SystemDisk::Image {
-                            file,
-                            copy: true,
-                            overlay: true,
-                        })
-                    }
-                    other => other.clone(),
+                let ready_disk = match &request.system_disk {
+                    Some(SystemDisk::Ready { name }) => Some(super::ready::acquire(
+                        name,
+                        &offering.product,
+                        &offering.topology,
+                        &dir,
+                        inner.config.cache_dir.as_deref(),
+                        control,
+                    )?),
+                    _ => None,
                 };
+                let system_disk = match &ready_disk {
+                    Some((file, _, _)) => Some(SystemDisk::Image {
+                        file: file.clone(),
+                        copy: true,
+                        overlay: true,
+                    }),
+                    None => request.system_disk.clone(),
+                };
+                let check_media = |file: &Path| {
+                    check_android_inputs(engine.as_ref(), file, request.boot_prom.as_deref())
+                };
+                if let (true, Some(SystemDisk::Image { file, .. })) = (atomic, &system_disk) {
+                    let checked = check_media(file);
+                    if control.is_cancelled() {
+                        return Err(CoreError::new(
+                            ErrorKind::Cancelled,
+                            "creation was cancelled",
+                        ));
+                    }
+                    checked?;
+                }
                 // The same create the CLI runs, so graphics, the serial
                 // console of a headless machine, identity and settings agree.
                 let machines = inner.catalogue(index)?;
                 let mut spec = crate::MachineSpec::new(&dir, preset_of(&machines, &offering));
+                if inner.config.offline_by_default {
+                    spec.network = Some(crate::NetworkChange {
+                        mode: crate::NetworkMode::None,
+                        endpoint: None,
+                        interface: None,
+                        share_address: None,
+                        subnet: None,
+                        mac: None,
+                    });
+                }
                 spec.memory_per_node_mib = request.memory_per_node_mib;
                 spec.graphics.product = request.graphics.clone();
                 spec.identity.emu_id = emu_id;
@@ -694,9 +941,24 @@ impl Core {
                 {
                     spec.drives.push(attach_request(file, 1, *overlay));
                 }
-                crate::create::create_from(engine.as_ref(), &machines, &spec, &offering)
+                let mut stage = if atomic {
+                    let stage = CreationStage::reserve(&dir)?;
+                    crate::create::create_from_reserved(
+                        engine.as_ref(),
+                        &machines,
+                        &spec,
+                        &offering,
+                    )
                     .map_err(CoreError::machine)?;
-                inner.slot.raise(&[EventKind::Library]);
+                    Some(stage)
+                } else {
+                    crate::create::create_from(engine.as_ref(), &machines, &spec, &offering)
+                        .map_err(CoreError::machine)?;
+                    None
+                };
+                if !atomic {
+                    inner.slot.raise(&[EventKind::Library]);
+                }
                 // A machine whose disk could not be made is removed, so Create works again;
                 // a cancelled copy keeps it.
                 let disk = (|| -> CoreResult<()> {
@@ -718,7 +980,24 @@ impl Core {
                             copy: true,
                             overlay,
                         }) => {
+                            #[cfg(unix)]
+                            let copied = if atomic {
+                                let checksum = ready_disk.as_ref().map(|(_, _, sha)| sha.as_str());
+                                super::disks::copy_private_disk(file, &dir, control, checksum)?
+                            } else {
+                                super::disks::copy_into(file, &dir, control)?
+                            };
+                            #[cfg(not(unix))]
                             let copied = super::disks::copy_into(file, &dir, control)?;
+                            if atomic {
+                                check_media(&copied)?;
+                                if control.is_cancelled() {
+                                    return Err(CoreError::new(
+                                        ErrorKind::Cancelled,
+                                        "creation was cancelled",
+                                    ));
+                                }
+                            }
                             crate::apply_change(
                                 engine.as_ref(),
                                 &dir,
@@ -731,19 +1010,30 @@ impl Core {
                     }
                 })();
                 if let Err(error) = disk {
-                    if error.kind == ErrorKind::Cancelled {
+                    if error.kind == ErrorKind::Cancelled && !atomic {
                         control.kept(
                             dir.canonicalize()
                                 .unwrap_or_else(|_| dir.clone())
                                 .to_string_lossy()
                                 .into_owned(),
                         );
-                    } else {
+                    } else if !atomic {
                         let _ = std::fs::remove_dir_all(&dir);
                     }
                     inner.slot.raise(&[EventKind::Library]);
                     return Err(error);
                 }
+                let dir = if atomic {
+                    let _identities =
+                        origami_machine::emu_id::lock(&final_dir).map_err(CoreError::machine)?;
+                    control.publish(|| publish_stage(&dir, &final_dir))?;
+                    if let Some(stage) = stage.as_mut() {
+                        stage.published(&final_dir);
+                    }
+                    final_dir
+                } else {
+                    dir
+                };
                 inner.slot.raise(&[EventKind::Library]);
                 let key = dir.canonicalize().unwrap_or(dir);
                 Ok(Some(key.to_string_lossy().into_owned()))
@@ -850,35 +1140,98 @@ impl Core {
     /// entry (the link, for a symlinked folder) and everything in it. Disk
     /// images used in place outside the folder stay, and are reported.
     pub fn remove_machine(&self, key: &str) -> CoreResult<Removed> {
-        let (entry, target, removed) = self.removal(key)?;
-        let name = &removed.name;
-        let held = self
-            .inner
-            .machines
-            .lock()
-            .unwrap()
-            .get(&target)
-            .map(|m| m.view().state);
-        let running = !matches!(
-            held,
-            None | Some(MachineState::NotRunning | MachineState::Exited)
-        ) || left_running(&target);
-        if running {
-            return Err(CoreError::new(
-                ErrorKind::Busy,
-                format!("{name} is running. Power off to remove it."),
-            ));
+        #[cfg(target_os = "android")]
+        return self.remove_android_machine(key);
+        #[cfg(not(target_os = "android"))]
+        {
+            let (entry, target, removed) = self.removal(key)?;
+            let name = &removed.name;
+            let held = self
+                .inner
+                .machines
+                .lock()
+                .unwrap()
+                .get(&target)
+                .map(|m| m.view().state);
+            let running = !matches!(
+                held,
+                None | Some(MachineState::NotRunning | MachineState::Exited)
+            ) || left_running(&target);
+            if running {
+                return Err(CoreError::new(
+                    ErrorKind::Busy,
+                    format!("{name} is running. Power off to remove it."),
+                ));
+            }
+            (self.inner.config.trash)(&entry).map_err(|error| {
+                CoreError::new(
+                    ErrorKind::Io,
+                    format!("{name} could not be moved to the trash."),
+                )
+                .with_detail(error)
+            })?;
+            self.inner.machines.lock().unwrap().remove(&target);
+            self.inner.slot.raise(&[EventKind::Library]);
+            Ok(removed)
         }
-        (self.inner.config.trash)(&entry).map_err(|error| {
-            CoreError::new(
-                ErrorKind::Io,
-                format!("{name} could not be moved to the trash."),
-            )
-            .with_detail(error)
-        })?;
-        self.inner.machines.lock().unwrap().remove(&target);
-        self.inner.slot.raise(&[EventKind::Library]);
-        Ok(removed)
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn remove_android_machine(&self, key: &str) -> CoreResult<Removed> {
+        let epoch = self
+            .inner
+            .machine_epoch
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let (entry, target, removed) = self.removal(key)?;
+        #[cfg(test)]
+        {
+            let hook = self.inner.remove_test_hook.lock().unwrap().clone();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        let canonical_key = target.to_string_lossy().into_owned();
+        self.while_no_install(&canonical_key, || {
+            let mut machines = self.inner.machines.lock().unwrap();
+            if self
+                .inner
+                .machine_epoch
+                .load(std::sync::atomic::Ordering::Relaxed)
+                != epoch
+            {
+                return Err(CoreError::new(
+                    ErrorKind::NotFound,
+                    "The machine library changed while deleting it.",
+                ));
+            }
+            let machine = machines.get(&target).cloned();
+            let remove = || {
+                let _lock = origami_machine::control::try_lock_for_edit(&target)
+                    .map_err(CoreError::machine)?
+                    .ok_or_else(|| {
+                        CoreError::new(ErrorKind::Busy, "Stop the machine before deleting it.")
+                    })?;
+                (self.inner.config.trash)(&entry).map_err(|error| {
+                    CoreError::new(
+                        ErrorKind::Io,
+                        format!("{} could not be deleted.", removed.name),
+                    )
+                    .with_detail(error)
+                })?;
+                Ok(())
+            };
+            if let Some(machine) = machine {
+                machine.while_stopped(remove)?;
+            } else {
+                remove()?;
+            }
+            machines.remove(&target);
+            self.inner
+                .machine_epoch
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.inner.slot.raise(&[EventKind::Library]);
+            Ok(removed)
+        })
     }
 
     /// The machine at `key`: a key from [`Core::list_machines`], a directory
@@ -886,9 +1239,15 @@ impl Core {
     /// is the same machine.
     pub fn open_machine(&self, key: &str) -> CoreResult<Machine> {
         let path = self.resolve(key)?;
-        if let Some(machine) = self.inner.machines.lock().unwrap().get(&path) {
-            return Ok(machine.clone());
-        }
+        let epoch = {
+            let machines = self.inner.machines.lock().unwrap();
+            if let Some(machine) = machines.get(&path) {
+                return Ok(machine.clone());
+            }
+            self.inner
+                .machine_epoch
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
         if is_legacy(&path) {
             return Err(CoreError::new(
                 ErrorKind::NeedsUpgrade,
@@ -915,10 +1274,33 @@ impl Core {
                 ring_bytes: self.inner.config.console_ring_bytes,
                 stop_patience: self.inner.config.stop_patience,
                 timing: self.inner.config.stage_timing,
+                android_memory: self.inner.android_memory.clone(),
+                #[cfg(test)]
+                fail_watch_spawn: std::sync::atomic::AtomicBool::new(false),
+                #[cfg(test)]
+                fail_watch_handoff: std::sync::atomic::AtomicBool::new(false),
             },
         );
         // Two threads may open at once; the first one in wins.
+        #[cfg(test)]
+        {
+            let hook = self.inner.open_test_hook.lock().unwrap().clone();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
         let mut machines = self.inner.machines.lock().unwrap();
+        if self
+            .inner
+            .machine_epoch
+            .load(std::sync::atomic::Ordering::Relaxed)
+            != epoch
+        {
+            return Err(CoreError::new(
+                ErrorKind::NotFound,
+                "The machine library changed while opening it.",
+            ));
+        }
         Ok(machines.entry(path).or_insert(machine).clone())
     }
 
@@ -980,6 +1362,7 @@ impl Core {
         F: FnOnce(&operation::Control) -> CoreResult<Option<String>> + Send + 'static,
     {
         let mut installs = self.inner.installs.lock().unwrap();
+        machine.check_not_removed()?;
         installs.retain(|install| !install.state().is_finished());
         // A second ask for what already runs is the same work, not a failure.
         if let Some(running) = installs
@@ -1097,7 +1480,7 @@ impl CoreInner {
         Err(last.expect("a core has an engine"))
     }
 
-    fn operation<F>(
+    pub(super) fn operation<F>(
         &self,
         title: &str,
         machine: Option<String>,
@@ -1115,10 +1498,301 @@ impl CoreInner {
     }
 }
 
+fn check_android_inputs(engine: &dyn Engine, disk: &Path, prom: Option<&Path>) -> CoreResult<()> {
+    let prom_bytes = prom.map(super::disks::regular_size).transpose()?;
+    if prom_bytes == Some(0) {
+        return Err(CoreError::new(
+            ErrorKind::Invalid,
+            "The firmware file is empty.",
+        ));
+    }
+    let info = engine.info();
+    let formats = info
+        .capabilities
+        .disk_formats
+        .iter()
+        .find(|f| f.kind == origami_engine::DriveKind::Disk)
+        .map_or(&[][..], |f| f.formats.as_slice());
+    check_private_disk(disk, formats)
+}
+
 /// Why `name` cannot be a machine's folder, as a sentence for the person.
 /// `windows` adds the characters and endings that platform refuses.
+pub(super) fn check_private_disk(
+    disk: &Path,
+    formats: &[origami_engine::DiskFormat],
+) -> CoreResult<()> {
+    let bytes = super::disks::regular_size(disk)?;
+    if bytes == 0 {
+        return Err(CoreError::new(
+            ErrorKind::Invalid,
+            "The disk image is empty.",
+        ));
+    }
+    let ext = disk
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext == "qcow2"
+        && disk
+            .extension()
+            .is_some_and(|extension| extension != "qcow2")
+    {
+        return Err(CoreError::new(
+            ErrorKind::Invalid,
+            "Use the lowercase .qcow2 filename extension.",
+        ));
+    }
+    let format = match ext.as_str() {
+        "raw" | "img" => origami_engine::DiskFormat::Raw,
+        "chd" => origami_engine::DiskFormat::Chd,
+        "qcow2" => origami_engine::DiskFormat::Qcow2,
+        _ => {
+            return Err(CoreError::new(
+                ErrorKind::Invalid,
+                "Choose a raw, CHD or qcow2 disk image.",
+            ))
+        }
+    };
+    let supported = formats.contains(&format);
+    if !supported {
+        return Err(CoreError::new(
+            ErrorKind::Unsupported,
+            "This engine does not support that disk format.",
+        ));
+    }
+    if format == origami_engine::DiskFormat::Chd {
+        origami_machine::check_chd(disk).map_err(CoreError::machine)?;
+    }
+    let mut header = [0u8; 124];
+    use std::io::Read;
+    let n = bytes.min(header.len() as u64) as usize;
+    std::fs::File::open(disk)
+        .and_then(|mut f| f.read_exact(&mut header[..n]))
+        .map_err(|e| CoreError::new(ErrorKind::Io, e.to_string()))?;
+    let qcow = n >= 4 && &header[..4] == b"QFI\xfb";
+    let be32 = |offset: usize| u32::from_be_bytes(header[offset..offset + 4].try_into().unwrap());
+    let be64 = |offset: usize| u64::from_be_bytes(header[offset..offset + 8].try_into().unwrap());
+    let invalid = || {
+        CoreError::new(
+            ErrorKind::Invalid,
+            "The disk image header or layout is invalid.",
+        )
+    };
+    if format == origami_engine::DiskFormat::Chd {
+        if n < 124 || be32(8) != 124 || header[104..124].iter().any(|b| *b != 0) {
+            return Err(invalid());
+        }
+        let logical = be64(32);
+        let hunk = u64::from(be32(56));
+        if logical == 0 || logical % 512 != 0 || !(512..=1 << 20).contains(&hunk) || hunk % 512 != 0
+        {
+            return Err(invalid());
+        }
+        let hunks = logical.div_ceil(hunk);
+        let map = be64(40);
+        if hunks > (1 << 23) || map < 124 || map >= bytes {
+            return Err(invalid());
+        }
+        disk_detect::image::ChdDev::open(disk).map_err(|e| {
+            CoreError::new(
+                ErrorKind::Invalid,
+                format!("The CHD image cannot be opened: {e}"),
+            )
+        })?;
+    }
+    if format == origami_engine::DiskFormat::Qcow2 {
+        if !qcow || n < 72 {
+            return Err(CoreError::new(
+                ErrorKind::Invalid,
+                "The qcow2 header is invalid.",
+            ));
+        }
+        let version = u32::from_be_bytes(header[4..8].try_into().unwrap());
+        if !(2..=3).contains(&version) || (version == 3 && n < 104) {
+            return Err(CoreError::new(
+                ErrorKind::Invalid,
+                "The qcow2 version or header is invalid.",
+            ));
+        }
+        let bits = be32(20);
+        if !(9..=21).contains(&bits) {
+            return Err(invalid());
+        }
+        let cluster = 1u64 << bits;
+        let size = be64(24);
+        let l1_entries = u64::from(be32(36));
+        let l1_offset = be64(40);
+        let refs_offset = be64(48);
+        let refs_size = u64::from(be32(56)) * cluster;
+        let table_in_file = |offset: u64, length: u64| {
+            offset >= cluster
+                && offset.is_multiple_of(cluster)
+                && offset.checked_add(length).is_some_and(|end| end <= bytes)
+        };
+        let features = if version == 3 { be64(72) } else { 0 };
+        let l2_entry_size = if features & 0x10 != 0 { 16 } else { 8 };
+        let l1_needed = size.div_ceil(cluster * (cluster / l2_entry_size));
+        if size == 0
+            || size % 512 != 0
+            || be32(32) != 0
+            || l1_entries < l1_needed
+            || l1_entries > (32 << 20) / 8
+            || !table_in_file(l1_offset, l1_entries * 8)
+            || refs_size == 0
+            || refs_size > (8 << 20)
+            || !table_in_file(refs_offset, refs_size)
+            || (l1_offset < refs_offset + refs_size && refs_offset < l1_offset + l1_entries * 8)
+            || (features & 0x10 != 0 && bits < 14)
+            || (version == 3 && (be32(96) > 6 || be32(100) < 104 || u64::from(be32(100)) > cluster))
+        {
+            return Err(invalid());
+        }
+        let backing = u64::from_be_bytes(header[8..16].try_into().unwrap());
+        let backing_len = u32::from_be_bytes(header[16..20].try_into().unwrap());
+        if features & 2 != 0 || features & !0x1f != 0 {
+            return Err(invalid());
+        }
+        if backing != 0 || backing_len != 0 || features & 4 != 0 {
+            return Err(CoreError::new(
+                ErrorKind::Invalid,
+                "The qcow2 image must not use a backing or external data file.",
+            ));
+        }
+    } else if format == origami_engine::DiskFormat::Raw
+        && (qcow || (n >= 8 && &header[..8] == b"MComprHD"))
+    {
+        return Err(CoreError::new(
+            ErrorKind::Invalid,
+            "The disk format does not match its filename.",
+        ));
+    }
+    Ok(())
+}
+
+const STAGE_MARKER: &str = ".origami-creation";
+const STAGE_MAGIC: &[u8] = b"origami-private-create-v1\n";
+
+fn is_creation_stage(path: &Path) -> bool {
+    let marker = path.join(STAGE_MARKER);
+    entry_name(path).starts_with(".origami-create-")
+        && std::fs::symlink_metadata(&marker).is_ok_and(|m| m.file_type().is_file())
+        && std::fs::read(marker).is_ok_and(|bytes| bytes == STAGE_MAGIC)
+}
+
+pub(super) struct CreationStage {
+    path: Option<PathBuf>,
+    _lock: std::fs::File,
+}
+
+impl CreationStage {
+    pub(super) fn reserve(path: &Path) -> CoreResult<Self> {
+        use std::io::Write;
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().mode(0o700).create(path)?;
+        }
+        #[cfg(not(unix))]
+        std::fs::create_dir(path)?;
+        let marker = path.join(STAGE_MARKER);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(marker);
+        let result = (|| -> CoreResult<std::fs::File> {
+            let mut file = file?;
+            file.lock()?;
+            file.write_all(STAGE_MAGIC)?;
+            Ok(file)
+        })();
+        match result {
+            Ok(file) => Ok(Self {
+                path: Some(path.into()),
+                _lock: file,
+            }),
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(path);
+                Err(error)
+            }
+        }
+    }
+
+    pub(super) fn published(&mut self, dest: &Path) {
+        self.path = None;
+        let _ = std::fs::remove_file(dest.join(STAGE_MARKER));
+    }
+}
+
+impl Drop for CreationStage {
+    fn drop(&mut self) {
+        if let Some(path) = &self.path {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
+pub(super) fn recover_creation_stages(root: &Path) {
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) || !is_creation_stage(&path) {
+            continue;
+        }
+        let marker = path.join(STAGE_MARKER);
+        if !std::fs::symlink_metadata(&marker).is_ok_and(|m| m.file_type().is_file()) {
+            continue;
+        }
+        let Ok(file) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(marker)
+        else {
+            continue;
+        };
+        if file.try_lock().is_ok() && is_creation_stage(&path) {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(super) fn publish_stage(stage: &Path, dest: &Path) -> CoreResult<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let stage = std::ffi::CString::new(stage.as_os_str().as_bytes())
+        .map_err(|_| CoreError::new(ErrorKind::Invalid, "Invalid staging path."))?;
+    let dest = std::ffi::CString::new(dest.as_os_str().as_bytes())
+        .map_err(|_| CoreError::new(ErrorKind::Invalid, "Invalid destination path."))?;
+    // SAFETY: both paths are NUL-terminated and valid for the duration of the call.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            stage.as_ptr(),
+            libc::AT_FDCWD,
+            dest.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn publish_stage(_: &Path, _: &Path) -> CoreResult<()> {
+    Err(CoreError::new(
+        ErrorKind::Unsupported,
+        "Private creation is not supported on this platform.",
+    ))
+}
+
 pub(super) fn name_problem(name: &str, windows: bool) -> Option<&'static str> {
-    if name.trim().is_empty() {
+    if name.starts_with(".origami-create-") {
+        Some("Choose a name that does not start with .origami-create-.")
+    } else if name.trim().is_empty() {
         Some("Give the machine a name.")
     } else if name.contains(['/', '\\']) {
         Some("Use a name without slashes.")
@@ -1131,4 +1805,13 @@ pub(super) fn name_problem(name: &str, windows: bool) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+fn machine_name_problem_at(root: &Path, name: &str, windows: bool) -> Option<String> {
+    if let Some(problem) = name_problem(name, windows) {
+        return Some(problem.to_owned());
+    }
+    root.join(name)
+        .exists()
+        .then(|| format!("A machine named {name} already exists. Choose another name."))
 }

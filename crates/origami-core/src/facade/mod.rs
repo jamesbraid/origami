@@ -7,6 +7,8 @@
 //! The observer is called on a thread the core owns, with no lock held.
 
 mod alerts;
+mod android_machines;
+mod android_reservations;
 mod child;
 mod commands;
 mod console;
@@ -18,6 +20,7 @@ mod error;
 mod event;
 mod flow;
 mod install;
+mod key_text;
 mod labels;
 mod lease;
 mod machine;
@@ -37,6 +40,7 @@ pub use alerts::{
     alert, empty_state, toast, trash_name, Alert, AlertButton, AlertKind, ButtonRole, EmptyKind,
     EmptyState, Toast, ToastKind,
 };
+pub use android_machines::{AndroidHostMemory, AndroidMemoryAdmission, AndroidOfferingSummary};
 pub use commands::{
     commands_for, display_keys, shortcut_groups, Command, EnabledWhen, Platform, Shortcut,
     ShortcutGroup, ShortcutItem,
@@ -65,6 +69,7 @@ pub use install::{
     InstallPlan, InstallProfile, InstallRelease, InstallSetup, InstallSetupAddon, MediaFolder,
     StepNote, Typed,
 };
+pub use key_text::typed_text_problem;
 pub(crate) use labels::aligned;
 pub use labels::{
     diagnostics_groups, diagnostics_report, diagnostics_text, engine_name, memory_label,
@@ -73,8 +78,8 @@ pub use labels::{
 pub use lease::{connect as connect_install_console, Cancel, InstallStart, Starter};
 pub(crate) use machine::classify_exit;
 pub use machine::{
-    BootConsole, ConsoleChunk, ConsoleView, ExitReason, FrameHook, HeadView, HookId, Machine,
-    MachineState, MachineView, StopKind,
+    BootConsole, ConsoleChunk, ConsoleView, ExitReason, FrameHook, HeadView, HookId, Interruption,
+    Machine, MachineState, MachineView, StopKind,
 };
 pub use network::{
     bridged_setup, host_network_modes, BridgedSetup, IdentityField, IdentityPreview, NetworkChoice,
@@ -97,7 +102,9 @@ pub use surface::{
     console_in_new_window, console_panel_title, show_console, show_screen, ConsoleUse, StageTiming,
     StageView, Surface,
 };
-pub use ui_text::{capture_hint, machine_id_caption, power_off_progress, version_line, UiString};
+pub use ui_text::{
+    android_text, capture_hint, machine_id_caption, power_off_progress, version_line, UiString,
+};
 pub use versions::{
     app_version, component_lines, components, details_with_versions, instigator_version,
     version_text, Component,
@@ -106,7 +113,11 @@ pub use workspace::{OpenedWindow, Restored, Shown, WindowId, Workspace, Workspac
 
 pub use origami_engine::{
     Control, CpuLoad, CursorInfo, Frame, FrameStats, FrameUpdate, InputEvent, Key, PointerButton,
+    RunProblem,
 };
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod android_creation_tests;

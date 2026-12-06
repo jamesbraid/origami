@@ -5,6 +5,24 @@
 //! `take_frame`, `send_*`, `console_*`) are safe on a UI thread; `start` and
 //! `stop` return an [`Operation`].
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(super) mod archive;
+
+pub(super) mod media;
+
+mod repair;
+
+#[cfg(test)]
+mod media_tests;
+
+#[cfg(test)]
+mod android_memory_tests;
+
+#[cfg(test)]
+mod repair_tests;
+
+use super::android_machines;
+use super::android_machines::AndroidHostMemory;
 use super::console::Console;
 use super::cpu::{self, CpuLoadReport, CpuMonitor};
 use super::error::{CoreError, CoreResult, ErrorKind};
@@ -17,7 +35,8 @@ use super::{CpuUse, DiagnosticsGroup, MachineFacts, Redactor};
 use crate::Change;
 use origami_engine::{
     ConsoleIo, Control, CursorInfo, DisplayEndpoint, DisplayRequest, Engine, Frame, FrameSource,
-    FrameStats, InputEvent, Key, PointerButton, RunState, Session, Stop, Wiring,
+    FrameStats, InputEvent, Key, LaunchPlan, PointerButton, RunProblem, RunState, Session, Stop,
+    Wiring,
 };
 use origami_machine::dir::MachineDir;
 use origami_machine::model;
@@ -104,12 +123,15 @@ pub struct MachineView {
     /// serial-only machine is told from a display that is not up yet.
     pub has_display: bool,
     pub state: MachineState,
+    /// Whether the Core's startup deadline elapsed while the selected screen stayed blank.
+    pub no_picture: bool,
     pub exit_code: Option<i32>,
     /// Why the engine's program ended, once it has.
     pub exit_reason: Option<ExitReason>,
     /// What it said or how it ended, such as `signal 9` or its last error.
     pub exit_detail: Option<String>,
     pub last_error: Option<String>,
+    pub problem: Option<RunProblem>,
     /// Why the last start failed, until the next start: what a "couldn't
     /// start" card shows, so it survives a refresh.
     pub start_error: Option<CoreError>,
@@ -140,6 +162,13 @@ impl MachineView {
     pub fn note(&self) -> Option<&str> {
         Some(self.reason.as_str()).filter(|r| !PLAIN.contains(r))
     }
+}
+
+/// A previous private run that ended without an exit record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Interruption {
+    pub count: u64,
+    pub detail: String,
 }
 
 /// Why the engine's program ended; `MachineView::exit_detail` says more.
@@ -182,7 +211,7 @@ pub(crate) fn classify_exit(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase {
+pub(crate) enum Phase {
     Idle,
     Starting,
     Stopping,
@@ -211,8 +240,10 @@ impl Drop for Editing<'_> {
 }
 
 pub(crate) struct Run {
-    phase: Phase,
+    pub(crate) phase: Phase,
+    pub(crate) start_requested_at: Option<Instant>,
     pub(crate) session: Option<Arc<dyn Session>>,
+    pub(crate) reservation: Option<super::android_reservations::Reservation>,
     pub(crate) frames: Option<Arc<dyn FrameSource>>,
     /// The session has a display that is not in this process.
     remote_display: bool,
@@ -236,8 +267,23 @@ pub(crate) struct Run {
 
 #[derive(Default, Clone)]
 struct Held {
-    keys: Vec<Key>,
-    buttons: Vec<PointerButton>,
+    keys: Vec<(Key, u64)>,
+    buttons: Vec<(PointerButton, u64)>,
+    sequence: u64,
+}
+
+impl Held {
+    fn track_press<T: Copy + Eq>(pressed: &mut Vec<(T, u64)>, value: T, down: bool, sequence: u64) {
+        if down {
+            if let Some(press) = pressed.iter_mut().find(|(held, _)| *held == value) {
+                press.1 = sequence;
+            } else {
+                pressed.push((value, sequence));
+            }
+        } else {
+            pressed.retain(|&(held, _)| held != value);
+        }
+    }
 }
 
 struct Hook {
@@ -251,9 +297,15 @@ pub(crate) struct Shared {
     pub(crate) ring_bytes: usize,
     pub(crate) stop_patience: Duration,
     pub(crate) timing: super::surface::StageTiming,
+    pub(crate) android_memory: super::android_reservations::Reservations,
+    #[cfg(test)]
+    pub(crate) fail_watch_spawn: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    pub(crate) fail_watch_handoff: std::sync::atomic::AtomicBool,
 }
 
 pub(crate) struct MachineInner {
+    removed: AtomicBool,
     key: String,
     name: String,
     dir: MachineDir,
@@ -301,6 +353,27 @@ pub struct Machine {
 }
 
 impl Machine {
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn while_stopped<T>(&self, work: impl FnOnce() -> CoreResult<T>) -> CoreResult<T> {
+        self.inner.claim_edit()?;
+        let _editing = Editing(&self.inner.run);
+        let result = work();
+        if result.is_ok() {
+            self.inner.removed.store(true, Ordering::Release);
+        }
+        result
+    }
+
+    pub(super) fn check_not_removed(&self) -> CoreResult<()> {
+        if self.inner.removed.load(Ordering::Acquire) {
+            return Err(CoreError::new(
+                ErrorKind::NotFound,
+                "The machine was removed.",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn new(
         key: String,
         dir: MachineDir,
@@ -314,6 +387,7 @@ impl Machine {
             .map_or_else(|| key.clone(), |n| n.to_string_lossy().into_owned());
         Machine {
             inner: Arc::new(MachineInner {
+                removed: AtomicBool::new(false),
                 console: Console::new(shared.ring_bytes),
                 key,
                 name,
@@ -323,7 +397,9 @@ impl Machine {
                 shared,
                 run: Mutex::new(Run {
                     phase: Phase::Idle,
+                    start_requested_at: None,
                     session: None,
+                    reservation: None,
                     frames: None,
                     remote_display: false,
                     operation: None,
@@ -351,9 +427,85 @@ impl Machine {
         }
     }
 
+    /// Whether two handles share the same in-process machine.
+    pub fn same_instance(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// The machine's canonical directory: its identity in the library.
     pub fn key(&self) -> &str {
         &self.inner.key
+    }
+
+    /// Check whether this machine's configured guest memory fits Android's
+    /// latest host-memory budget.
+    pub fn android_memory_admission(&self) -> android_machines::AndroidMemoryAdmission {
+        let memory = self.inner.shared.android_memory.memory();
+        let cached = self.inner.model.lock().unwrap().clone();
+        let current = (|| -> CoreResult<model::Machine> {
+            let _lock = origami_machine::control::try_lock_for_edit(self.inner.dir.path())
+                .map_err(CoreError::machine)?
+                .ok_or_else(|| CoreError::new(ErrorKind::Busy, "the machine is changing"))?;
+            let file =
+                origami_machine::read_machine(self.inner.dir.path()).map_err(CoreError::machine)?;
+            if file.engine.id != self.inner.engine.info().id {
+                return Err(CoreError::new(
+                    ErrorKind::Invalid,
+                    "The machine's engine changed. Open the machine again before starting it.",
+                ));
+            }
+            let catalogue = self.inner.engine.catalogue().map_err(CoreError::engine)?;
+            model::Machine::from_file(&catalogue, &file).map_err(CoreError::machine)
+        })();
+        let model = match current {
+            Ok(model) => model,
+            Err(_) => {
+                return android_machines::memory_admission(
+                    None,
+                    cached.nodes,
+                    cached.memory.per_node_mib,
+                )
+            }
+        };
+        if self
+            .inner
+            .shared
+            .android_memory
+            .enforces(&self.inner.engine.info().id)
+            && !android_machines::is_supported_machine(
+                &self.inner.engine.info().id,
+                &model.product,
+                model.topology.as_deref(),
+            )
+        {
+            return android_machines::unsupported_admission(model.nodes, model.memory.per_node_mib);
+        }
+        let mut option =
+            android_machines::memory_admission(memory, model.nodes, model.memory.per_node_mib);
+        if self
+            .inner
+            .shared
+            .android_memory
+            .enforces(&self.inner.engine.info().id)
+            && memory.is_some()
+        {
+            let result = self.inner.shared.android_memory.admission(
+                Some(&self.inner.key),
+                model.nodes,
+                model.memory.per_node_mib,
+            );
+            option.budget_bytes = result.budget;
+            option.allowed = result.allowed;
+            if !option.allowed && option.problem.is_none() {
+                option.problem = android_machines::memory_admission(
+                    Some(AndroidHostMemory::default()),
+                    model.nodes,
+                    model.memory.per_node_mib,
+                )
+                .problem;
+            }
+        }
+        option
     }
 
     pub fn name(&self) -> &str {
@@ -368,6 +520,32 @@ impl Machine {
         self.inner.engine.clone()
     }
 
+    /// Read the retained interruption receipt without acknowledging it.
+    pub fn interruption(&self) -> CoreResult<Option<Interruption>> {
+        let dir = self.inner.dir.path();
+        if let Some(lock) =
+            origami_machine::control::try_lock_for_edit(dir).map_err(CoreError::machine)?
+        {
+            origami_machine::control::recover_interrupted(dir, &lock)
+                .map_err(CoreError::machine)?;
+        }
+        Ok(
+            origami_machine::control::read_interruption(self.inner.dir.path())
+                .map_err(CoreError::machine)?
+                .map(|note| Interruption {
+                    count: note.count,
+                    detail: if note.count == 1 {
+                        note.detail
+                    } else {
+                        format!(
+                            "{} runs were interrupted before they could report an exit.",
+                            note.count
+                        )
+                    },
+                }),
+        )
+    }
+
     pub fn view(&self) -> MachineView {
         self.inner.view()
     }
@@ -376,6 +554,19 @@ impl Machine {
     /// [`diagnostics_report`](super::diagnostics_report). Reads the machine's folder
     /// but never waits on the engine, so a timer on the UI thread may call it.
     pub fn diagnostics_report(&self, status: &str, updates: u64, shown: u64) -> DiagnosticsGroup {
+        self.diagnostics_report_with_frame_counts(status, Some((updates, shown)))
+    }
+
+    /// The machine's Diagnostics group when frame update counts are unavailable.
+    pub fn diagnostics_report_without_frame_counts(&self, status: &str) -> DiagnosticsGroup {
+        self.diagnostics_report_with_frame_counts(status, None)
+    }
+
+    fn diagnostics_report_with_frame_counts(
+        &self,
+        status: &str,
+        counts: Option<(u64, u64)>,
+    ) -> DiagnosticsGroup {
         let model = {
             let model = self.inner.model.lock().unwrap();
             origami_machine::product_label(&model.product, model.topology.as_deref())
@@ -417,12 +608,11 @@ impl Machine {
                 }),
             command_line: info.command_line,
         };
-        super::diagnostics_report(
+        super::labels::diagnostics_report_with_frame_counts(
             &self.view(),
             &model,
             status,
-            updates,
-            shown,
+            counts,
             &facts,
             &Redactor::here(),
         )
@@ -435,6 +625,7 @@ impl Machine {
         let inner = &self.inner;
         {
             let mut run = inner.run.lock().unwrap();
+            self.check_not_removed()?;
             if run.phase != Phase::Idle || inner.live(&run) {
                 let message = if run.phase == Phase::Editing {
                     "the machine's settings are being changed"
@@ -444,6 +635,7 @@ impl Machine {
                 return Err(CoreError::new(ErrorKind::Busy, message));
             }
             run.phase = Phase::Starting;
+            run.start_requested_at = Some(Instant::now());
             run.start_error = None;
             run.stop_requested = None;
             run.power_button = None;
@@ -475,6 +667,9 @@ impl Machine {
         let session = {
             let mut run = inner.run.lock().unwrap();
             let session = inner.live_session(&run)?;
+            if run.phase == Phase::Editing && how == StopKind::Clean {
+                return Err(CoreError::new(ErrorKind::Busy, "The machine is busy."));
+            }
             if run.phase == Phase::Stopping && how == StopKind::Clean {
                 return Err(CoreError::new(
                     ErrorKind::Busy,
@@ -532,6 +727,14 @@ impl Machine {
         Ok(())
     }
 
+    #[cfg(target_os = "android")]
+    pub fn set_host_audio_muted(&self, muted: bool) -> CoreResult<()> {
+        self.inner
+            .session()?
+            .set_host_audio_muted(muted)
+            .map_err(CoreError::engine)
+    }
+
     /// Put `image` in the CD drive `drive`, or eject with None. A running
     /// machine changes at once; a stopped one's file changes.
     pub fn change_media(&self, drive: &str, image: Option<&Path>) -> CoreResult<()> {
@@ -540,11 +743,10 @@ impl Machine {
             self.inner.live(&run)
         };
         if live {
-            return self
-                .inner
-                .session()?
-                .media(drive, image)
-                .map_err(CoreError::engine);
+            if self.inner.run.lock().unwrap().phase == Phase::Editing {
+                return Err(CoreError::new(ErrorKind::Busy, "The machine is busy."));
+            }
+            return media::legacy_live(&self.inner, drive, image);
         }
         let file =
             origami_machine::read_machine(self.inner.dir.path()).map_err(CoreError::machine)?;
@@ -568,6 +770,279 @@ impl Machine {
             }));
         }
         self.edit(&changes).map(|_| ())
+    }
+
+    /// Copy a raw CD into private storage and attach it to a stopped machine.
+    pub fn import_android_cd(&self, source: &Path, target: u32) -> CoreResult<Operation> {
+        use std::io::Read;
+        let ext = source
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "iso" | "img" | "raw")
+            || !source.is_file()
+            || std::fs::metadata(source)?.len() == 0
+        {
+            return Err(CoreError::new(ErrorKind::Invalid, "Choose a raw CD image."));
+        }
+        let mut header = [0u8; 8];
+        let count = std::fs::File::open(source)?.read(&mut header)?;
+        if (count >= 4 && &header[..4] == b"QFI\xfb") || (count >= 8 && &header == b"MComprHD") {
+            return Err(CoreError::new(ErrorKind::Invalid, "Choose a raw CD image."));
+        }
+        self.inner.claim_edit()?;
+        let machine = self.inner.clone();
+        let source = source.to_path_buf();
+        Ok(self.spawn("Add CD", true, move |control| {
+            let _editing = Editing(&machine.run);
+            let result = (|| -> CoreResult<()> {
+                let root = machine.dir.path().join("drives");
+                std::fs::create_dir_all(&root)?;
+                if !std::fs::symlink_metadata(&root)?.is_dir() {
+                    return Err(CoreError::new(ErrorKind::Invalid, "The machine's drives directory is invalid."));
+                }
+                let _slot_lock = lock_android_cd(&root, target)?;
+                let folder = root.join(format!(".android-cd-{target}"));
+                std::fs::create_dir(&folder).map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::AlreadyExists {
+                        CoreError::new(ErrorKind::Busy, "This CD slot has an existing private copy. Remove it before importing another.")
+                    } else { error.into() }
+                })?;
+                let mut copied_file = None;
+                let mut committed = false;
+                let result = (|| -> CoreResult<()> {
+                    std::fs::write(folder.join("owner"), b"origami-android-cd-v1\n")?;
+                    let copied = super::disks::copy_into(&source, &folder, control)?;
+                    copied_file = Some(copied.clone());
+                    let request = crate::DriveRequest { file: copied, kind: crate::DriveKind::Cdrom, target, overlay: false };
+                    control.publish(|| {
+                        crate::apply_changes(machine.engine.as_ref(), machine.dir.path(), &[Change::AttachDrive(request)]).map_err(CoreError::machine)?;
+                        committed = true;
+                        Ok(())
+                    })?;
+                    machine.reload()?;
+                    Ok(())
+                })();
+                if result.is_err() && !committed { remove_android_cd_folder(&folder, copied_file.as_deref()); }
+                result
+            })();
+            machine.finish_operation();
+            result.map(|()| None)
+        }))
+    }
+
+    /// Whether a private CD slot remains without a configured drive.
+    pub fn android_cd_slot_pending(&self, target: u32) -> CoreResult<bool> {
+        let dir = self.inner.dir.path();
+        let root = dir.join("drives");
+        if !std::fs::symlink_metadata(&root)?.is_dir() {
+            return Ok(false);
+        }
+        let Ok(_slot_lock) = lock_android_cd(&root, target) else {
+            return Ok(false);
+        };
+        let folder = root.join(format!(".android-cd-{target}"));
+        if !std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir()) {
+            return Ok(false);
+        }
+        let entries: Vec<_> = std::fs::read_dir(&folder)?.collect::<std::io::Result<_>>()?;
+        let marker = folder.join("owner");
+        let bytes = std::fs::symlink_metadata(&marker)
+            .ok()
+            .filter(|m| m.is_file())
+            .and_then(|_| std::fs::read(&marker).ok());
+        let marked = bytes.as_deref() == Some(b"origami-android-cd-v1\n");
+        let interrupted_marker = entries.len() == 1
+            && entries[0].file_name() == "owner"
+            && bytes
+                .as_deref()
+                .is_some_and(|bytes| b"origami-android-cd-v1\n".starts_with(bytes));
+        if !marked && !entries.is_empty() && !interrupted_marker {
+            return Ok(false);
+        }
+        let real = folder.canonicalize()?;
+        let file = origami_machine::read_machine(dir).map_err(CoreError::machine)?;
+        Ok(!file.drive.iter().any(|drive| {
+            origami_machine::resolve(dir, &drive.image)
+                .canonicalize()
+                .is_ok_and(|path| path.starts_with(&real))
+        }))
+    }
+
+    /// Discard an interrupted private CD import when no drive references it.
+    pub fn discard_android_cd_slot(&self, target: u32) -> CoreResult<()> {
+        self.inner.claim_edit()?;
+        let _editing = Editing(&self.inner.run);
+        let dir = self.inner.dir.path();
+        let _lock = origami_machine::control::lock_for_edit(dir, "discarding a CD import")
+            .map_err(CoreError::machine)?;
+        let root = dir.join("drives");
+        if !std::fs::symlink_metadata(&root)?.is_dir() {
+            return Err(CoreError::new(
+                ErrorKind::Invalid,
+                "The machine's drives directory is invalid.",
+            ));
+        }
+        let _slot_lock = lock_android_cd(&root, target)?;
+        let folder = root.join(format!(".android-cd-{target}"));
+        let meta = std::fs::symlink_metadata(&folder)?;
+        if !meta.is_dir() {
+            return Err(CoreError::new(
+                ErrorKind::Invalid,
+                "The CD import folder is invalid.",
+            ));
+        }
+        let real = folder.canonicalize()?;
+        let file = origami_machine::read_machine(dir).map_err(CoreError::machine)?;
+        for drive in &file.drive {
+            let path = origami_machine::resolve(dir, &drive.image);
+            if path
+                .canonicalize()
+                .is_ok_and(|path| path.starts_with(&real))
+            {
+                return Err(CoreError::new(
+                    ErrorKind::Busy,
+                    "A drive still uses this CD import.",
+                ));
+            }
+        }
+        let marker = folder.join("owner");
+        let entries: Vec<_> = std::fs::read_dir(&folder)?.collect::<std::io::Result<_>>()?;
+        if entries.is_empty() {
+            std::fs::remove_dir(&folder)?;
+            return Ok(());
+        }
+        let marker_bytes = std::fs::symlink_metadata(&marker)
+            .ok()
+            .filter(|m| m.is_file())
+            .and_then(|_| std::fs::read(&marker).ok());
+        if entries.len() == 1
+            && entries[0].file_name() == "owner"
+            && marker_bytes
+                .as_deref()
+                .is_some_and(|bytes| b"origami-android-cd-v1\n".starts_with(bytes))
+        {
+            std::fs::remove_file(&marker)?;
+            std::fs::remove_dir(&folder)?;
+            return Ok(());
+        }
+        if marker_bytes.as_deref() != Some(b"origami-android-cd-v1\n") {
+            return Err(CoreError::new(
+                ErrorKind::Invalid,
+                "The CD import folder is not recognised.",
+            ));
+        }
+        if entries
+            .iter()
+            .any(|e| e.file_name() != "owner" && e.file_name() != "drives")
+        {
+            return Err(CoreError::new(
+                ErrorKind::Invalid,
+                "The CD import folder contains unexpected files.",
+            ));
+        }
+        let drives = folder.join("drives");
+        let image = match std::fs::symlink_metadata(&drives) {
+            Ok(meta) if meta.is_dir() => {
+                let entries: Vec<_> =
+                    std::fs::read_dir(&drives)?.collect::<std::io::Result<_>>()?;
+                if entries.len() > 1
+                    || entries
+                        .iter()
+                        .any(|e| !e.file_type().is_ok_and(|t| t.is_file()))
+                {
+                    return Err(CoreError::new(
+                        ErrorKind::Invalid,
+                        "The CD import folder contains unexpected files.",
+                    ));
+                }
+                entries.first().map(|e| e.path())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            _ => {
+                return Err(CoreError::new(
+                    ErrorKind::Invalid,
+                    "The CD import folder is invalid.",
+                ))
+            }
+        };
+        remove_android_cd_folder(&folder, image.as_deref());
+        if folder.exists() {
+            return Err(CoreError::new(
+                ErrorKind::Io,
+                "Could not remove the CD import.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Detach a stopped machine's CD and remove only an owned private copy.
+    pub fn detach_android_cd(&self, drive: &str) -> CoreResult<()> {
+        self.inner.claim_edit()?;
+        let _editing = Editing(&self.inner.run);
+        let dir = self.inner.dir.path();
+        if !std::fs::symlink_metadata(dir.join("drives"))?.is_dir() {
+            return Err(CoreError::new(
+                ErrorKind::Invalid,
+                "The machine's drives directory is invalid.",
+            ));
+        }
+        let cleanup = |original: &origami_machine::MachineFile| {
+            let Some(found) = original
+                .drive
+                .iter()
+                .find(|d| d.name == drive && d.kind == "cdrom")
+            else {
+                return;
+            };
+            let image = origami_machine::resolve(dir, &found.image);
+            let folder = image.parent().and_then(Path::parent).map(Path::to_path_buf);
+            let Ok(file) = origami_machine::read_machine(dir) else {
+                return;
+            };
+            let canonical = image.canonicalize().ok();
+            let shared = canonical.as_ref().is_some_and(|path| {
+                file.drive.iter().any(|other| {
+                    origami_machine::resolve(dir, &other.image)
+                        .canonicalize()
+                        .ok()
+                        .as_ref()
+                        == Some(path)
+                })
+            });
+            if !shared {
+                if let Some(folder) = folder {
+                    if folder.parent() == Some(dir.join("drives").as_path())
+                        && folder
+                            .file_name()
+                            .is_some_and(|n| n.to_string_lossy().starts_with(".android-cd-"))
+                    {
+                        remove_android_cd_folder(&folder, Some(&image));
+                    }
+                }
+            }
+        };
+        crate::change::apply_changes_with(
+            self.inner.engine.as_ref(),
+            dir,
+            &[Change::DetachDrive(drive.into())],
+            |file| {
+                if file
+                    .drive
+                    .iter()
+                    .any(|d| d.name == drive && d.kind == "cdrom")
+                {
+                    Ok(())
+                } else {
+                    Err("There is no CD drive to remove.".into())
+                }
+            },
+            cleanup,
+        )
+        .map_err(CoreError::machine)?;
+        self.inner.reload()?;
+        Ok(())
     }
 
     /// Copy or use the disk image in `request` as a new drive of the stopped
@@ -692,6 +1167,7 @@ impl Machine {
         let _ordered = self.inner.step.lock().unwrap();
         self.inner.step_locked();
         self.inner.stage.lock().unwrap().show(surface);
+        self.inner.step_locked();
         *self.inner.stepped.lock().unwrap() = None;
         self.inner.apply_visible();
         self.inner.shared.slot.raise(&[EventKind::State]);
@@ -749,13 +1225,39 @@ impl Machine {
     /// Lift every key and button the guest believes is down, for a window
     /// that lost focus mid-press. Returns how many it released.
     pub fn release_all_keys(&self) -> CoreResult<u32> {
-        let session = self.inner.session()?;
-        let held = self.inner.held.lock().unwrap().clone();
+        self.release_all_keys_matching(None)
+    }
+
+    pub(super) fn release_all_keys_for_run(
+        &self,
+        serial: u64,
+        session: &Arc<dyn Session>,
+    ) -> CoreResult<u32> {
+        self.release_all_keys_matching(Some((serial, session)))
+    }
+
+    fn release_all_keys_matching(
+        &self,
+        expected: Option<(u64, &Arc<dyn Session>)>,
+    ) -> CoreResult<u32> {
+        let (serial, session, held) = {
+            let run = self.inner.run.lock().unwrap();
+            let session = self.inner.live_session(&run)?;
+            if expected.is_some_and(|(serial, original)| {
+                serial != run.serial || !Arc::ptr_eq(original, &session)
+            }) {
+                return Err(CoreError::new(
+                    ErrorKind::NotRunning,
+                    "the machine restarted",
+                ));
+            }
+            (run.serial, session, self.inner.held.lock().unwrap().clone())
+        };
         let events: Vec<InputEvent> = held
             .keys
             .iter()
-            .map(|&key| InputEvent::Key { key, down: false })
-            .chain(held.buttons.iter().map(|&button| InputEvent::Button {
+            .map(|&(key, _)| InputEvent::Key { key, down: false })
+            .chain(held.buttons.iter().map(|&(button, _)| InputEvent::Button {
                 button,
                 down: false,
             }))
@@ -764,9 +1266,15 @@ impl Machine {
             return Ok(0);
         }
         session.send_input(&events).map_err(CoreError::engine)?;
-        // Forget the keys only once the guest has been told: after a failed
-        // send they are still down.
-        *self.inner.held.lock().unwrap() = Default::default();
+        let run = self.inner.run.lock().unwrap();
+        if run.serial == serial {
+            // A press recorded during the send may have used the same key.
+            let mut current = self.inner.held.lock().unwrap();
+            current.keys.retain(|press| !held.keys.contains(press));
+            current
+                .buttons
+                .retain(|press| !held.buttons.contains(press));
+        }
         Ok(events.len() as u32)
     }
 
@@ -815,6 +1323,21 @@ impl Machine {
     /// `pixels` (cleared first), or None. One consumer per head.
     pub fn take_frame(&self, head: usize, pixels: &mut Vec<u8>) -> CoreResult<Option<Frame>> {
         Ok(self.inner.frames()?.take_frame(head, pixels))
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn take_pending_import(&self) -> CoreResult<Option<Arc<dyn origami_engine::GpuMemory>>> {
+        Ok(self.inner.frames()?.take_pending_import())
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    pub fn has_frame_source(&self) -> bool {
+        self.inner.frames().is_ok()
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn android_frame_source(&self) -> CoreResult<Arc<dyn FrameSource>> {
+        self.inner.frames()
     }
 
     /// Leave `picture` of `head` for the next view of this machine: a view that
@@ -950,6 +1473,18 @@ impl Machine {
         self.inner.console.send(bytes)
     }
 
+    pub fn console_send_generation(&self, generation: u64, bytes: &[u8]) -> CoreResult<()> {
+        self.inner.console.send_generation(generation, bytes)
+    }
+
+    pub fn console_reply_position(&self, generation: u64) -> Option<u64> {
+        self.inner.console.reply_position(generation)
+    }
+
+    pub fn console_mark_replies(&self, generation: u64, offset: u64) {
+        self.inner.console.mark_replies(generation, offset)
+    }
+
     fn spawn<F>(&self, title: &str, cancellable: bool, work: F) -> Operation
     where
         F: FnOnce(&OpControl) -> CoreResult<Option<String>> + Send + 'static,
@@ -994,6 +1529,56 @@ fn stop_within(session: Arc<dyn Session>, patience: Duration) -> CoreResult<()> 
     }
 }
 
+fn lock_android_cd(root: &Path, target: u32) -> CoreResult<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(root.join(format!(".origami-cd-lock-{target}")))?;
+    if !file.metadata()?.is_file() {
+        return Err(CoreError::new(
+            ErrorKind::Invalid,
+            "The CD slot lock is invalid.",
+        ));
+    }
+    file.try_lock()
+        .map_err(|_| CoreError::new(ErrorKind::Busy, "A CD import is already using this slot."))?;
+    Ok(file)
+}
+
+pub(super) fn remove_android_cd_folder(folder: &Path, image: Option<&Path>) {
+    let marker = folder.join("owner");
+    if !std::fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir())
+        || !std::fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file())
+        || std::fs::read(&marker).ok().as_deref() != Some(b"origami-android-cd-v1\n")
+    {
+        return;
+    }
+    let drives = folder.join("drives");
+    if std::fs::symlink_metadata(&drives).is_ok_and(|m| !m.is_dir()) {
+        return;
+    }
+    if let Some(image) = image {
+        if image.parent() != Some(drives.as_path())
+            || !std::fs::symlink_metadata(image).is_ok_and(|m| m.is_file())
+        {
+            return;
+        }
+        if std::fs::remove_file(image).is_err() {
+            return;
+        }
+    }
+    if std::fs::remove_dir(&drives).is_ok() || !drives.exists() {
+        let _ = std::fs::remove_file(marker);
+        let _ = std::fs::remove_dir(folder);
+    }
+}
+
 impl MachineInner {
     pub(crate) fn boot_console(&self) -> CoreResult<BootConsole> {
         let dir = self.dir.path();
@@ -1012,6 +1597,12 @@ impl MachineInner {
     /// Takes the edit phase, or says why not. `Editing` gives it back.
     fn claim_edit(&self) -> CoreResult<()> {
         let mut run = self.run.lock().unwrap();
+        if self.removed.load(Ordering::Acquire) {
+            return Err(CoreError::new(
+                ErrorKind::NotFound,
+                "The machine was removed.",
+            ));
+        }
         if run.phase != Phase::Idle || self.live(&run) {
             return Err(CoreError::new(
                 ErrorKind::Busy,
@@ -1105,22 +1696,17 @@ impl MachineInner {
     fn track(&self, events: &[InputEvent]) {
         let mut held = self.held.lock().unwrap();
         for event in events {
+            let sequence = held.sequence.wrapping_add(1);
             match *event {
-                InputEvent::Key { key, down: true } if !held.keys.contains(&key) => {
-                    held.keys.push(key);
+                InputEvent::Key { key, down } => {
+                    Held::track_press(&mut held.keys, key, down, sequence);
                 }
-                InputEvent::Key { key, down: false } => held.keys.retain(|&k| k != key),
-                InputEvent::Button { button, down: true } if !held.buttons.contains(&button) => {
-                    held.buttons.push(button);
+                InputEvent::Button { button, down } => {
+                    Held::track_press(&mut held.buttons, button, down, sequence);
                 }
-                InputEvent::Button {
-                    button,
-                    down: false,
-                } => {
-                    held.buttons.retain(|&b| b != button);
-                }
-                _ => {}
+                _ => continue,
             }
+            held.sequence = sequence;
         }
     }
 
@@ -1145,7 +1731,7 @@ impl MachineInner {
     }
 
     fn view(&self) -> MachineView {
-        let (phase, session, operation, frames, start_error) = {
+        let (phase, session, operation, frames, start_error, serial) = {
             let run = self.run.lock().unwrap();
             (
                 run.phase,
@@ -1153,9 +1739,15 @@ impl MachineInner {
                 run.operation,
                 run.frames.clone(),
                 run.start_error.clone(),
+                run.serial,
             )
         };
-        let facts = session.map(|s| s.status().state);
+        let facts = session.as_ref().map(|s| s.status().state);
+        let problem = if matches!(facts, Some(RunState::Paused)) {
+            session.as_ref().and_then(|s| s.run_problem())
+        } else {
+            None
+        };
         let requested = if matches!(facts, Some(RunState::Exited { .. })) {
             self.stop_requested()
         } else {
@@ -1166,7 +1758,14 @@ impl MachineInner {
                 code, last_error, ..
             }) => (*code, last_error.clone()),
             Some(RunState::Unknown(why)) => (None, Some(why.clone())),
-            _ => (None, None),
+            _ => (
+                None,
+                problem.map(|problem| match problem {
+                    RunProblem::DiskWriteNoSpace => {
+                        super::ui_text::storage_disk_write_failed().into()
+                    }
+                }),
+            ),
         };
         let (exit_reason, exit_detail) = match &facts {
             Some(RunState::Exited {
@@ -1226,6 +1825,27 @@ impl MachineInner {
             let model = self.model.lock().unwrap();
             (model.product.clone(), !model.graphics.is_empty())
         };
+        let heads = frames.as_ref().map_or_else(Vec::new, |frames| {
+            frames
+                .heads()
+                .into_iter()
+                .enumerate()
+                .map(|(index, head)| HeadView {
+                    index: index as u32,
+                    width: head.width,
+                    height: head.height,
+                    seq: head.seq,
+                    active: head.active,
+                })
+                .collect()
+        });
+        let resets = session.as_ref().map_or(0, |session| session.resets())
+            + self.asked_resets.load(Ordering::Acquire);
+        let blank =
+            state == MachineState::Running && has_display && !heads.iter().any(|h| h.active);
+        let no_picture = blank
+            && (self.shared.timing.no_picture_after.is_none()
+                || self.stage.lock().unwrap().no_picture_for((serial, resets)));
         let (connected, down_reason, total) = self.console.status();
         MachineView {
             key: self.key.clone(),
@@ -1234,13 +1854,15 @@ impl MachineInner {
             engine: self.engine.info().id,
             has_display,
             state,
+            no_picture,
             exit_code,
             exit_reason,
             exit_detail,
             last_error,
+            problem,
             start_error,
             reason,
-            heads: self.heads(),
+            heads,
             console: ConsoleView {
                 connected,
                 down_reason,
@@ -1267,21 +1889,18 @@ impl MachineInner {
         self.shared.slot.raise(&[EventKind::State]);
     }
 
-    fn launch(self: &Arc<Self>, control: &OpControl) -> CoreResult<()> {
-        // A convenience setting must not keep the machine from starting.
-        if let Err(error) = crate::apply_first_boot(self.engine.as_ref(), self.dir.path()) {
-            eprintln!("warning: could not apply the first-boot settings: {error}");
-        }
-        let model = self.model.lock().unwrap().clone();
-        let report = self.engine.validate(&model, &self.dir);
-        if let Some(problem) = report.errors().next() {
-            let dir = self.dir.path();
-            let missing = origami_machine::read_machine(dir).ok().and_then(|file| {
-                file.drive
-                    .into_iter()
-                    .find(|d| !origami_machine::resolve(dir, &d.image).is_file())
-                    .map(|d| d.kind)
-            });
+    fn plan_start(&self, model: &model::Machine) -> CoreResult<LaunchPlan> {
+        if let Some(problem) = self.engine.validate(model, &self.dir).errors().next() {
+            let missing = origami_machine::read_machine(self.dir.path())
+                .ok()
+                .and_then(|file| {
+                    file.drive
+                        .into_iter()
+                        .find(|drive| {
+                            !origami_machine::resolve(self.dir.path(), &drive.image).is_file()
+                        })
+                        .map(|drive| drive.kind)
+                });
             return Err(super::error::plain_start(
                 &self.name,
                 CoreError::new(ErrorKind::Invalid, problem.message.clone()),
@@ -1297,16 +1916,96 @@ impl MachineInner {
             shares: None,
             once: vec![],
         };
-        let plan = self
-            .engine
-            .plan(&model, &self.dir, &wiring)
-            .map_err(CoreError::engine)?;
+        self.engine
+            .plan(model, &self.dir, &wiring)
+            .map_err(CoreError::engine)
+    }
+
+    fn launch(self: &Arc<Self>, control: &OpControl) -> CoreResult<()> {
+        let engine_id = self.engine.info().id;
+        let android_policy = self.shared.android_memory.enforces(&engine_id);
+        {
+            let _lock =
+                origami_machine::control::lock_for_edit(self.dir.path(), "recovering a CD change")
+                    .map_err(CoreError::machine)?;
+            self.reconcile_start_media()?;
+        }
+        // A convenience setting must not keep the machine from starting.
+        if let Err(error) = crate::apply_first_boot(self.engine.as_ref(), self.dir.path()) {
+            eprintln!("warning: could not apply the first-boot settings: {error}");
+        }
+        let mut reservation = None;
+        let plan = {
+            if android_policy {
+                // Reconcile again under the same lock as the fresh admission read.
+                let _lock = origami_machine::control::lock_for_edit(
+                    self.dir.path(),
+                    "checking the machine before it starts",
+                )
+                .map_err(CoreError::machine)?;
+                self.reconcile_start_media()?;
+                let file =
+                    origami_machine::read_machine(self.dir.path()).map_err(CoreError::machine)?;
+                if file.engine.id != engine_id {
+                    return Err(CoreError::new(
+                        ErrorKind::Invalid,
+                        "The machine's engine changed. Open the machine again before starting it.",
+                    ));
+                }
+                let catalogue = self.engine.catalogue().map_err(CoreError::engine)?;
+                let model =
+                    model::Machine::from_file(&catalogue, &file).map_err(CoreError::machine)?;
+                if !android_machines::is_supported_machine(
+                    &engine_id,
+                    &model.product,
+                    model.topology.as_deref(),
+                ) {
+                    return Err(CoreError::new(
+                        ErrorKind::Unsupported,
+                        android_machines::unsupported_problem(),
+                    ));
+                }
+                reservation = Some(
+                    self.shared
+                        .android_memory
+                        .reserve(&self.key, model.nodes, model.memory.per_node_mib)
+                        .map_err(|_| {
+                            if self.shared.android_memory.memory().is_none() {
+                                CoreError::new(
+                                    ErrorKind::Invalid,
+                                    super::android_text("machine.memory.check_unavailable")
+                                        .unwrap_or("Memory is unavailable."),
+                                )
+                            } else {
+                                let message = super::android_text("machine.memory.start_refused")
+                                    .unwrap_or(
+                                        "This device does not have enough free memory for {name}.",
+                                    )
+                                    .replace("{name}", &self.name);
+                                CoreError::new(ErrorKind::Invalid, message)
+                                    .with_fix(super::ErrorFix::OpenSettings)
+                            }
+                        })?,
+                );
+                let plan = self.plan_start(&model)?;
+                *self.model.lock().unwrap() = model.clone();
+                plan
+            } else {
+                let model = self.model.lock().unwrap().clone();
+                self.plan_start(&model)?
+            }
+        };
         if control.is_cancelled() {
             return Err(CoreError::new(
                 ErrorKind::Cancelled,
                 "the start was cancelled",
             ));
         }
+        let watch = if reservation.is_some() {
+            Some(super::surface::prepare_watch(self).map_err(CoreError::from)?)
+        } else {
+            None
+        };
         let weak: Weak<MachineInner> = Arc::downgrade(self);
         let session = self
             .engine
@@ -1319,6 +2018,13 @@ impl MachineInner {
                 }),
             )
             .map_err(CoreError::engine)?;
+        if let Some(lease) = &reservation {
+            let weak = Arc::downgrade(&session);
+            lease.watch(Arc::new(move || {
+                weak.upgrade()
+                    .is_none_or(|session| matches!(session.status().state, RunState::Exited { .. }))
+            }));
+        }
         let (frames, remote_display) = match session.display() {
             DisplayEndpoint::Frames(frames) => (Some(frames), false),
             DisplayEndpoint::Socket(_) => (None, true),
@@ -1334,6 +2040,7 @@ impl MachineInner {
         {
             let mut run = self.run.lock().unwrap();
             run.session = Some(session);
+            run.reservation = reservation;
             run.frames = frames;
             run.serial = RUNS.fetch_add(1, Ordering::Relaxed);
             *self.kept.lock().unwrap() = None;
@@ -1344,13 +2051,27 @@ impl MachineInner {
             self.engine_woke();
         }
         let serial = self.run.lock().unwrap().serial;
-        super::surface::spawn_watch(self, serial);
+        if let Some(watch) = watch {
+            if watch.send(serial).is_err() {
+                eprintln!("warning: could not hand off the machine watcher");
+                super::surface::spawn_watch(self, serial);
+            }
+        } else {
+            super::surface::spawn_watch(self, serial);
+        }
         *self.held.lock().unwrap() = Held::default();
         match opened {
             Some(Ok(io)) => self.attach_console(io),
             Some(Err(error)) => self.console.down(error.to_string()),
             None => self.console.down("the machine has no console".into()),
         }
+        Ok(())
+    }
+
+    fn reconcile_start_media(&self) -> CoreResult<()> {
+        media::reconcile(self.dir.path())?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        repair::reconcile(self.dir.path())?;
         Ok(())
     }
 

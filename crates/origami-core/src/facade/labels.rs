@@ -83,6 +83,17 @@ pub fn diagnostics_report(
     facts: &MachineFacts,
     redact: &Redactor,
 ) -> DiagnosticsGroup {
+    diagnostics_report_with_frame_counts(v, model, status, Some((updates, shown)), facts, redact)
+}
+
+pub(super) fn diagnostics_report_with_frame_counts(
+    v: &MachineView,
+    model: &str,
+    status: &str,
+    counts: Option<(u64, u64)>,
+    facts: &MachineFacts,
+    redact: &Redactor,
+) -> DiagnosticsGroup {
     let engine = match &facts.engine_version {
         Some(version) => format!("{} {version}", component_name(&v.engine)),
         None => engine_name(&v.engine),
@@ -120,10 +131,12 @@ pub fn diagnostics_report(
         (false, None) => "not connected".to_string(),
     };
     rows.push(("Console".into(), format!("{link}, {} bytes", c.total)));
-    rows.push((
-        "Frame updates".into(),
-        format!("{updates} received, {shown} shown"),
-    ));
+    if let Some((updates, shown)) = counts {
+        rows.push((
+            "Frame updates".into(),
+            format!("{updates} received, {shown} shown"),
+        ));
+    }
     if let Some(at) = facts.started {
         let secs =
             |t: std::time::SystemTime| t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -281,10 +294,12 @@ mod tests {
             engine: "qemu".into(),
             has_display: true,
             state: MachineState::Running,
+            no_picture: false,
             exit_code: None,
             exit_reason: None,
             exit_detail: None,
             last_error: None,
+            problem: None,
             start_error: None,
             reason: "The machine is running.".into(),
             heads: vec![HeadView {
@@ -407,6 +422,26 @@ mod tests {
              Machine folder:  ~/Origami/octane2\n\
              Logs:            runner.log 41 MB, serial.log 3 KB\n"
         );
+    }
+
+    #[test]
+    fn report_without_frame_counts_preserves_other_facts() {
+        let facts = facts();
+        let actual = diagnostics_report_with_frame_counts(
+            &view(),
+            "Octane2",
+            "Running",
+            None,
+            &facts,
+            &redactor(),
+        );
+        let mut expected = report(&facts);
+        expected.text = expected
+            .text
+            .split_inclusive('\n')
+            .filter(|line| !line.starts_with("Frame updates:"))
+            .collect();
+        assert_eq!(actual, expected);
     }
 
     #[test]

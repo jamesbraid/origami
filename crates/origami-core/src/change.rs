@@ -120,6 +120,16 @@ pub fn apply_change(engine: &dyn Engine, dir: &Path, change: &Change) -> Result<
 /// Apply `changes` in order to the stopped machine in `dir`. Either all of
 /// them take effect, or the machine file and its stores are untouched.
 pub fn apply_changes(engine: &dyn Engine, dir: &Path, changes: &[Change]) -> Result<Report> {
+    apply_changes_with(engine, dir, changes, |_| Ok(()), |_| {})
+}
+
+pub(crate) fn apply_changes_with(
+    engine: &dyn Engine,
+    dir: &Path,
+    changes: &[Change],
+    before: impl FnOnce(&origami_machine::MachineFile) -> Result<()>,
+    after: impl FnOnce(&origami_machine::MachineFile),
+) -> Result<Report> {
     let Some(first) = changes.first() else {
         return Ok(Report::default());
     };
@@ -134,6 +144,8 @@ pub fn apply_changes(engine: &dyn Engine, dir: &Path, changes: &[Change]) -> Res
         locks: vec![],
         report: Report::default(),
     };
+    let original = staged.file.clone();
+    before(&original)?;
     let result = (|| -> Result<()> {
         for change in changes {
             staged.step(change)?;
@@ -141,7 +153,10 @@ pub fn apply_changes(engine: &dyn Engine, dir: &Path, changes: &[Change]) -> Res
         staged.commit()
     })();
     match result {
-        Ok(()) => Ok(staged.report),
+        Ok(()) => {
+            after(&original);
+            Ok(staged.report)
+        }
         Err(error) => {
             for path in &staged.created {
                 let _ = fs::remove_file(path);

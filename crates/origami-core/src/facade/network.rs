@@ -129,26 +129,34 @@ pub fn host_network_modes() -> Vec<NetworkChoice> {
     } else {
         NetworkMode::Tap
     };
-    [
+    let mut choices = vec![
         (
             NetworkMode::User,
             "Shared (NAT)",
-            "Internet through this computer.",
+            if cfg!(target_os = "android") {
+                "Internet through this device."
+            } else {
+                "Internet through this computer."
+            },
         ),
         (
             NetworkMode::Private,
             "Private",
             "Only Origami's own machines.",
         ),
-        (bridged, "Bridged", "Its own address on your network."),
-        (NetworkMode::None, "Off", "No network."),
-    ]
-    .map(|(mode, label, detail)| NetworkChoice {
-        mode,
-        label: label.into(),
-        detail: detail.into(),
-    })
-    .into()
+    ];
+    if !cfg!(target_os = "android") {
+        choices.push((bridged, "Bridged", "Its own address on your network."));
+    }
+    choices.push((NetworkMode::None, "Off", "No network."));
+    choices
+        .into_iter()
+        .map(|(mode, label, detail)| NetworkChoice {
+            mode,
+            label: label.into(),
+            detail: detail.into(),
+        })
+        .collect()
 }
 
 /// The first socket_vmnet socket in Homebrew's usual places.
@@ -273,7 +281,7 @@ pub(crate) fn preview(
     typed_mac: Option<&str>,
 ) -> IdentityPreview {
     let typed_id = typed_id.trim();
-    let typed_mac = typed_mac.map(str::trim).filter(|m| !m.is_empty());
+    let typed_mac = typed_mac.map(str::trim);
     let mut problem = None;
     let mut field = None;
     let id = if typed_id.is_empty() {
@@ -319,5 +327,49 @@ pub(crate) fn preview(
         from_id: made.is_some(),
         problem,
         problem_field: field,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use origami_engine::{fake::FakeEngine, Engine};
+
+    #[test]
+    fn explicit_blank_mac_is_rejected_but_omitted_mac_is_derived() {
+        let engine = FakeEngine::new();
+        let machines = engine.catalogue().unwrap();
+        let offer = &machines.offerings[0];
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("machine");
+        let mut spec = crate::MachineSpec::new(&dir, "");
+        spec.identity.emu_id = Some(77);
+        let prom = root.path().join("prom");
+        std::fs::write(&prom, [0u8; 16]).unwrap();
+        spec.firmware.boot_prom = Some(prom);
+
+        for typed in ["", " \t "] {
+            spec.identity.mac = Some(typed.into());
+            let error = crate::create::create_from(&engine, &machines, &spec, offer).unwrap_err();
+            assert!(error.to_string().contains("six hexadecimal bytes"));
+            assert!(!dir.exists());
+
+            let rejected = preview(&machines, &dir, offer, "77", Some(typed));
+            assert_eq!(rejected.problem_field, Some(IdentityField::Address));
+            assert!(rejected.problem.is_some());
+            assert!(rejected.mac.is_empty());
+        }
+
+        let derived = preview(&machines, &dir, offer, "77", None);
+        assert!(derived.problem.is_none());
+        assert_eq!(derived.mac, mac::from_emu_id(offer, 77).unwrap());
+
+        spec.identity.mac = None;
+        crate::create::create_from(&engine, &machines, &spec, offer).unwrap();
+        let saved = origami_machine::read_machine(&dir)
+            .unwrap()
+            .identity
+            .unwrap();
+        assert_eq!(saved.mac, derived.mac);
     }
 }

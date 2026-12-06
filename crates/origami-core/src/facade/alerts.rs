@@ -136,6 +136,11 @@ pub fn alert(kind: &AlertKind, platform: Platform) -> Alert {
                 cancel(),
             ],
         ),
+        AlertKind::Remove { name, .. } if platform == Platform::Android => (
+            format!("Delete {name}?"),
+            "Its disks, firmware settings and everything in its folder are deleted. This can't be undone.".into(),
+            vec![cancel(), button("Delete", Destructive)],
+        ),
         AlertKind::Remove { name, .. } if platform == Platform::Windows => (
             format!("Delete {name}?"),
             "Its disks, firmware settings and everything in its folder go to the Recycle Bin, where you can restore them."
@@ -208,6 +213,9 @@ pub struct Toast {
 pub fn toast(kind: &ToastKind, platform: Platform) -> Toast {
     let (text, action) = match kind {
         ToastKind::Upgraded { name } => (format!("{name} upgraded"), None),
+        ToastKind::Removed { name } if platform == Platform::Android => {
+            (format!("{name} deleted"), None)
+        }
         ToastKind::Removed { name } => (
             format!("{name} moved to the {}", trash_name(platform)),
             None,

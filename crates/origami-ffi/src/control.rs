@@ -1154,6 +1154,7 @@ pub enum OrigamiPlatform {
     Macos,
     Windows,
     Linux,
+    Android,
 }
 
 /// When a command is available, given the selected machine's state.
@@ -1257,6 +1258,7 @@ mirror!(
     ChooseFile,
     ChooseFolder,
     ChooseTheFolderThatHoldsYourMachines,
+    Close,
     CommandLine,
     Console,
     ConsoleInNewWindow,
@@ -2032,6 +2034,7 @@ impl OrigamiCore {
                             f::Platform::Macos => OrigamiPlatform::Macos,
                             f::Platform::Windows => OrigamiPlatform::Windows,
                             f::Platform::Linux => OrigamiPlatform::Linux,
+                            f::Platform::Android => OrigamiPlatform::Android,
                         },
                         accelerator: s.accelerator,
                     })

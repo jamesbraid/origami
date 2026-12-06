@@ -1,0 +1,295 @@
+use super::*;
+use crate::facade::{Config, Core, CreateRequest, OperationState};
+use origami_engine::fake::FakeEngine;
+use std::sync::Arc;
+use std::time::Duration;
+
+const WAIT: Duration = Duration::from_secs(60);
+
+#[test]
+fn live_android_cd_replacement_owns_its_source_until_stop() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Arc::new(FakeEngine::new());
+    let core = Core::new(Config::new(root.path()), vec![engine.clone()], None).unwrap();
+    let prom = root.path().join("prom.bin");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    let create = core
+        .create_machine(CreateRequest {
+            name: "cd".into(),
+            offering: "fake.1".into(),
+            boot_prom: Some(prom),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(create.wait(Some(WAIT)), OperationState::Succeeded);
+    let key = create.result_machine().unwrap();
+    let machine = core.open_machine(&key).unwrap();
+    let first = root.path().join("first.iso");
+    let next = root.path().join("next.iso");
+    std::fs::write(&first, [1u8; 2048]).unwrap();
+    std::fs::write(&next, [2u8; 2048]).unwrap();
+    assert_eq!(
+        machine
+            .import_android_cd(&first, 4)
+            .unwrap()
+            .wait(Some(WAIT)),
+        OperationState::Succeeded
+    );
+    assert_eq!(
+        machine.start().unwrap().wait(Some(WAIT)),
+        OperationState::Succeeded
+    );
+    let interrupted = Path::new(&key).join("drives/.android-live-cd-4");
+    std::fs::create_dir(&interrupted).unwrap();
+    std::fs::write(interrupted.join("owner"), b"unrelated").unwrap();
+    assert!(matches!(
+        machine
+            .replace_android_cd(&next, "cdrom4")
+            .unwrap()
+            .wait(Some(WAIT)),
+        OperationState::Failed(_)
+    ));
+    assert_eq!(
+        std::fs::read(interrupted.join("owner")).unwrap(),
+        b"unrelated"
+    );
+    std::fs::write(interrupted.join("owner"), b"origami-android-live").unwrap();
+    assert!(!machine.android_cd_change_blocked("cdrom4").unwrap());
+    assert_eq!(
+        machine
+            .replace_android_cd(&next, "cdrom4")
+            .unwrap()
+            .wait(Some(WAIT)),
+        OperationState::Succeeded
+    );
+    let session = engine.session_in(Path::new(&key)).unwrap();
+    let image = session.media_changes().last().unwrap().1.clone().unwrap();
+    std::fs::remove_file(&next).unwrap();
+    assert_eq!(std::fs::read(&image).unwrap(), [2u8; 2048]);
+    std::fs::write(&next, [3u8; 2048]).unwrap();
+    std::fs::create_dir(interrupted.join("b")).unwrap();
+    std::fs::write(interrupted.join("b/owner"), b"origami-android-cd").unwrap();
+    assert!(!machine.android_cd_change_blocked("cdrom4").unwrap());
+    std::fs::create_dir(interrupted.join("b")).unwrap();
+    std::fs::write(interrupted.join("b/owner"), b"origami-android-cd-v1\n").unwrap();
+    assert!(!machine.android_cd_change_blocked("cdrom4").unwrap());
+    assert_eq!(
+        machine
+            .replace_android_cd(&next, "cdrom4")
+            .unwrap()
+            .wait(Some(WAIT)),
+        OperationState::Succeeded
+    );
+    let second = session.media_changes().last().unwrap().1.clone().unwrap();
+    assert!(!image.exists());
+    assert!(second.is_file());
+    machine.eject_android_cd("cdrom4").unwrap();
+    assert!(!second.exists());
+    assert_eq!(session.media_changes().last().unwrap().1, None);
+    assert_eq!(machine.settings().unwrap().drives.len(), 1);
+    assert_eq!(
+        machine.stop(StopKind::Force).unwrap().wait(Some(WAIT)),
+        OperationState::Succeeded
+    );
+    assert_eq!(
+        machine.start().unwrap().wait(Some(WAIT)),
+        OperationState::Succeeded
+    );
+    assert!(!image.exists());
+}
+
+#[test]
+fn stopped_android_cd_replacement_keeps_shared_old_copy_and_reclaims_unshared_copies() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Arc::new(FakeEngine::new());
+    let core = Core::new(Config::new(root.path()), vec![engine], None).unwrap();
+    let prom = root.path().join("prom.bin");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    let create = core
+        .create_machine(CreateRequest {
+            name: "shared".into(),
+            offering: "fake.1".into(),
+            boot_prom: Some(prom),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(create.wait(Some(WAIT)), OperationState::Succeeded);
+    let key = create.result_machine().unwrap();
+    let machine = core.open_machine(&key).unwrap();
+    let a = root.path().join("a.iso");
+    let b = root.path().join("b.iso");
+    let c = root.path().join("c.iso");
+    for (path, byte) in [(&a, 1), (&b, 2), (&c, 3)] {
+        std::fs::write(path, [byte; 2048]).unwrap();
+    }
+    assert_eq!(
+        machine.import_android_cd(&a, 4).unwrap().wait(Some(WAIT)),
+        OperationState::Succeeded
+    );
+    let old = origami_machine::resolve(
+        Path::new(&key),
+        &machine.settings().unwrap().drives[0].image,
+    );
+    machine
+        .apply_change(&Change::AttachDrive(crate::DriveRequest {
+            file: old.clone(),
+            kind: crate::DriveKind::Cdrom,
+            target: 2,
+            overlay: false,
+        }))
+        .unwrap();
+    let interrupted = Path::new(&key).join("drives/.android-cd-4-replacement-a");
+    std::fs::create_dir(&interrupted).unwrap();
+    std::fs::write(interrupted.join("owner"), b"origami-android-cd").unwrap();
+    let order = machine
+        .settings()
+        .unwrap()
+        .drives
+        .iter()
+        .map(|d| d.name.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        machine
+            .replace_android_cd(&b, "cdrom4")
+            .unwrap()
+            .wait(Some(WAIT)),
+        OperationState::Succeeded
+    );
+    assert!(old.is_file());
+    assert_eq!(
+        machine
+            .settings()
+            .unwrap()
+            .drives
+            .iter()
+            .map(|d| d.name.clone())
+            .collect::<Vec<_>>(),
+        order
+    );
+    let first_replacement = machine
+        .settings()
+        .unwrap()
+        .drives
+        .into_iter()
+        .find(|d| d.target == 4)
+        .unwrap()
+        .image;
+    let first_replacement = origami_machine::resolve(Path::new(&key), &first_replacement);
+    assert_eq!(
+        machine
+            .replace_android_cd(&c, "cdrom4")
+            .unwrap()
+            .wait(Some(WAIT)),
+        OperationState::Succeeded
+    );
+    assert!(!first_replacement.exists());
+    assert!(old.exists());
+    assert!(a.exists() && b.exists() && c.exists());
+}
+
+struct LostReply(Arc<origami_engine::fake::FakeSession>);
+
+impl Session for LostReply {
+    fn id(&self) -> origami_engine::MachineId {
+        self.0.id()
+    }
+    fn display(&self) -> DisplayEndpoint {
+        self.0.display()
+    }
+    fn consoles(&self) -> Vec<origami_engine::ConsoleInfo> {
+        self.0.consoles()
+    }
+    fn open_console(&self, name: &str) -> origami_engine::Result<Box<dyn ConsoleIo>> {
+        self.0.open_console(name)
+    }
+    fn control(&self, c: Control) -> origami_engine::Result<()> {
+        self.0.control(c)
+    }
+    fn media(&self, drive: &str, image: Option<&Path>) -> origami_engine::Result<()> {
+        self.0.media(drive, image)?;
+        Err("the reply was lost".into())
+    }
+    fn screendump(&self, head: usize, path: &Path) -> origami_engine::Result<()> {
+        self.0.screendump(head, path)
+    }
+    fn stop(&self, how: Stop) -> origami_engine::Result<()> {
+        self.0.stop(how)
+    }
+    fn status(&self) -> origami_engine::Facts {
+        self.0.status()
+    }
+}
+
+#[test]
+fn a_lost_live_cd_reply_retains_the_possible_medium_and_blocks_retries() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Arc::new(FakeEngine::new());
+    let core = Core::new(Config::new(root.path()), vec![engine.clone()], None).unwrap();
+    let prom = root.path().join("prom.bin");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    let create = core
+        .create_machine(CreateRequest {
+            name: "lost-reply".into(),
+            offering: "fake.1".into(),
+            boot_prom: Some(prom),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(create.wait(Some(WAIT)), OperationState::Succeeded);
+    let key = create.result_machine().unwrap();
+    let machine = core.open_machine(&key).unwrap();
+    let original = root.path().join("original.iso");
+    let replacement = root.path().join("replacement.iso");
+    std::fs::write(&original, [1u8; 2048]).unwrap();
+    std::fs::write(&replacement, [2u8; 2048]).unwrap();
+    assert_eq!(
+        machine
+            .import_android_cd(&original, 4)
+            .unwrap()
+            .wait(Some(WAIT)),
+        OperationState::Succeeded
+    );
+    assert_eq!(
+        machine.start().unwrap().wait(Some(WAIT)),
+        OperationState::Succeeded
+    );
+    let session = engine.session_in(Path::new(&key)).unwrap();
+    assert_eq!(
+        machine
+            .replace_android_cd(&original, "cdrom4")
+            .unwrap()
+            .wait(Some(WAIT)),
+        OperationState::Succeeded
+    );
+    let previous_medium = session.media_changes().last().unwrap().1.clone().unwrap();
+    machine.inner.run.lock().unwrap().session = Some(Arc::new(LostReply(session.clone())));
+    let result = machine.replace_android_cd(&replacement, "cdrom4").unwrap();
+    assert!(matches!(result.wait(Some(WAIT)), OperationState::Failed(_)));
+    let possible_medium = session.media_changes().last().unwrap().1.clone().unwrap();
+    assert!(possible_medium.is_file());
+    assert!(previous_medium.is_file());
+    assert!(machine.android_cd_change_blocked("cdrom4").unwrap());
+    assert!(matches!(
+        machine
+            .replace_android_cd(&replacement, "cdrom4")
+            .unwrap()
+            .wait(Some(WAIT)),
+        OperationState::Failed(_)
+    ));
+    assert_eq!(session.media_changes().len(), 2);
+    assert!(machine.eject_android_cd("cdrom4").is_err());
+    assert!(machine.change_media("cdrom4", None).is_err());
+    std::fs::remove_file(Path::new(&key).join("drives/.android-live-cd-4/pending")).unwrap();
+    assert!(machine.android_cd_change_blocked("cdrom4").unwrap());
+    assert!(machine.eject_android_cd("cdrom4").is_err());
+    assert!(possible_medium.is_file());
+    assert!(previous_medium.is_file());
+    assert_eq!(
+        machine.stop(StopKind::Force).unwrap().wait(Some(WAIT)),
+        OperationState::Succeeded
+    );
+    assert!(!machine.android_cd_change_blocked("cdrom4").unwrap());
+    assert!(!possible_medium.exists());
+    assert!(!previous_medium.exists());
+    assert!(original.exists() && replacement.exists());
+}

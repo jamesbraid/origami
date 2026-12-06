@@ -147,7 +147,7 @@ fn collapse(s: &str) -> String {
         .map_or(s.clone(), str::to_string)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod os {
     use std::path::Path;
 

@@ -164,10 +164,15 @@ fn runner(dir: &Path) -> Result<Client, Failure> {
             error
         }
     })?;
-    if record.control_port == 0 {
+    if record.control_port == 0 && record.control_socket.is_none() {
         return Err("this machine's runner has no control socket; restart the machine".into());
     }
-    let mut client = Client::connect(record.control_port, CONNECT).map_err(remote)?;
+    let mut client = Client::connect_endpoint(
+        record.control_port,
+        record.control_socket.as_deref(),
+        CONNECT,
+    )
+    .map_err(remote)?;
     client.ping().map_err(remote)?;
     Ok(client)
 }
@@ -230,7 +235,9 @@ fn wait_for_runner(dir: &Path, cancel: &Cancel) -> Result<(), Failure> {
         if cancel() {
             return Err(cancelled().into());
         }
-        if control::read(dir).is_ok_and(|record| record.control_port != 0) {
+        if control::read(dir)
+            .is_ok_and(|record| record.control_port != 0 || record.control_socket.is_some())
+        {
             return Ok(());
         }
         std::thread::sleep(POLL);
