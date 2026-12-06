@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use crate::frame::{write_line, FrameError, LineReader, RawStream};
 use crate::message::{ErrorKind, Event, PingData, Reply, Request, Verb};
+use crate::Stream;
 
 #[derive(Debug)]
 pub enum ClientError {
@@ -49,9 +50,87 @@ fn io_err(e: io::Error) -> ClientError {
     }
 }
 
+/// Connects without blocking in the kernel. A full listener backlog refuses
+/// with `EAGAIN`, so retry until `timeout`.
+#[cfg(unix)]
+fn connect_nonblocking(
+    path: &std::path::Path,
+    timeout: Duration,
+) -> io::Result<std::os::unix::net::UnixStream> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    let name = path.as_os_str().as_bytes();
+    // SAFETY: zero is a valid initial value for a Unix socket address.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if name.contains(&0) || name.len() >= addr.sun_path.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid control socket path",
+        ));
+    }
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (dst, src) in addr.sun_path.iter_mut().zip(name) {
+        *dst = *src as libc::c_char;
+    }
+    let len = std::mem::offset_of!(libc::sockaddr_un, sun_path) + name.len() + 1;
+    #[cfg(target_os = "macos")]
+    {
+        addr.sun_len = len as u8;
+    }
+    // SAFETY: socket returns an owned file descriptor or an error.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+            0,
+        )
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fd is a newly created, uniquely owned Unix stream socket.
+    let stream = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        // SAFETY: fcntl receives a valid descriptor.
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        stream.set_nonblocking(true)?;
+    }
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        // SAFETY: addr is initialized and len covers its pathname and terminator.
+        let result = unsafe {
+            libc::connect(
+                stream.as_raw_fd(),
+                (&addr as *const libc::sockaddr_un).cast(),
+                len as libc::socklen_t,
+            )
+        };
+        if result == 0 {
+            return Ok(stream);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::WouldBlock {
+            return Err(error);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the control socket's backlog stayed full",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 pub struct Client {
-    reader: LineReader<TcpStream>,
-    writer: TcpStream,
+    reader: LineReader<Stream>,
+    writer: Stream,
     events: VecDeque<Event>,
     offered: Option<Vec<Verb>>,
     default_timeout: Duration,
@@ -59,6 +138,23 @@ pub struct Client {
 }
 
 impl Client {
+    pub fn connect_endpoint(
+        port: u16,
+        path: Option<&std::path::Path>,
+        timeout: Duration,
+    ) -> Result<Client, ClientError> {
+        if let Some(path) = path {
+            #[cfg(unix)]
+            return Self::connect_unix(path, timeout);
+            #[cfg(not(unix))]
+            return Err(ClientError::Io(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Unix sockets are not supported",
+            )));
+        }
+        Self::connect(port, timeout)
+    }
+
     pub fn connect(port: u16, timeout: Duration) -> Result<Client, ClientError> {
         Self::connect_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, port)), timeout)
     }
@@ -66,6 +162,56 @@ impl Client {
     pub fn connect_addr(addr: SocketAddr, timeout: Duration) -> Result<Client, ClientError> {
         let s = TcpStream::connect_timeout(&addr, timeout).map_err(io_err)?;
         let _ = s.set_nodelay(true);
+        Self::from_stream(Stream::Tcp(s), timeout)
+    }
+
+    #[cfg(unix)]
+    pub fn connect_unix(path: &std::path::Path, timeout: Duration) -> Result<Client, ClientError> {
+        let stream = connect_nonblocking(path, timeout).map_err(io_err)?;
+        stream.set_nonblocking(false).map_err(ClientError::Io)?;
+        Self::from_stream(Stream::Unix(stream), timeout)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn connect_unix_peer(
+        path: &std::path::Path,
+        pid: u32,
+        timeout: Duration,
+    ) -> Result<Client, ClientError> {
+        use std::os::fd::AsRawFd;
+        let stream = connect_nonblocking(path, timeout).map_err(ClientError::Io)?;
+        stream.set_nonblocking(false).map_err(ClientError::Io)?;
+        let mut peer = std::mem::MaybeUninit::<libc::ucred>::uninit();
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: peer and len point to writable storage of the specified size.
+        let result = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                peer.as_mut_ptr().cast(),
+                &mut len,
+            )
+        };
+        if result != 0 {
+            return Err(ClientError::Io(io::Error::last_os_error()));
+        }
+        if len as usize != std::mem::size_of::<libc::ucred>() {
+            return Err(ClientError::Protocol(
+                "invalid private runner credentials".into(),
+            ));
+        }
+        // SAFETY: getsockopt succeeded and returned the complete credentials.
+        let peer = unsafe { peer.assume_init() };
+        if pid == 0 || u32::try_from(peer.pid).ok() != Some(pid) {
+            return Err(ClientError::Protocol(
+                "private control socket belongs to another process".into(),
+            ));
+        }
+        Self::from_stream(Stream::Unix(stream), timeout)
+    }
+
+    fn from_stream(s: Stream, timeout: Duration) -> Result<Client, ClientError> {
         s.set_write_timeout(Some(timeout))
             .map_err(ClientError::Io)?;
         let writer = s.try_clone().map_err(ClientError::Io)?;

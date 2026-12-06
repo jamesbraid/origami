@@ -1,5 +1,6 @@
+use crate::Stream;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::Shutdown;
 use std::time::Duration;
 
 /// The longest line either side accepts. A wait-serial pattern or a
@@ -124,13 +125,13 @@ pub fn write_line(w: &mut impl Write, line: &str) -> io::Result<()> {
 /// A connection after the `console` reply: raw bytes both ways. Reads
 /// return the bytes buffered behind the reply line first.
 pub struct RawStream {
-    stream: TcpStream,
+    stream: Stream,
     pending: Vec<u8>,
     pos: usize,
 }
 
 impl RawStream {
-    pub(crate) fn new(stream: TcpStream, pending: Vec<u8>) -> Self {
+    pub(crate) fn new(stream: Stream, pending: Vec<u8>) -> Self {
         RawStream {
             stream,
             pending,
@@ -140,7 +141,7 @@ impl RawStream {
 
     /// A second handle for the other direction. Only the original carries
     /// the buffered bytes, so take the clone for writing.
-    pub fn try_clone_writer(&self) -> io::Result<TcpStream> {
+    pub fn try_clone_writer(&self) -> io::Result<Stream> {
         self.stream.try_clone()
     }
 

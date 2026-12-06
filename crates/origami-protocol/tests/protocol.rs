@@ -224,6 +224,72 @@ fn start() -> (Server, Arc<Echo>) {
     (Server::bind("127.0.0.1:0", h.clone()).unwrap(), h)
 }
 
+#[cfg(unix)]
+#[test]
+fn unix_control_supports_ping_and_raw_console() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.path().join("control.sock");
+    let h = Arc::new(Echo {
+        seen: Mutex::new(vec![]),
+        closed: Mutex::new(vec![]),
+    });
+    let mut server = Server::bind_unix(&path, h).unwrap();
+    let mut client = Client::connect_endpoint(0, Some(&path), T).unwrap();
+    assert_eq!(client.ping().unwrap().engine, "test");
+    let (_, mut stream) = client.console("a", false, None).unwrap();
+    let mut banner = [0; 6];
+    stream.read_exact(&mut banner).unwrap();
+    assert_eq!(&banner, b"banner");
+    stream.write_all(b"hello").unwrap();
+    let mut echo = [0; 5];
+    stream.read_exact(&mut echo).unwrap();
+    assert_eq!(&echo, b"hello");
+    server.shutdown();
+    assert!(!path.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn private_endpoint_does_not_fall_back_to_a_tcp_port() {
+    let (srv, _) = start();
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.sock");
+    assert!(Client::connect_endpoint(srv.local_addr().port(), Some(&missing), T).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_control_shutdown_keeps_a_replacement_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.path().join("control.sock");
+    let h = Arc::new(Echo {
+        seen: Mutex::new(vec![]),
+        closed: Mutex::new(vec![]),
+    });
+    let mut server = Server::bind_unix(&path, h).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, b"replacement").unwrap();
+    server.shutdown();
+    assert_eq!(std::fs::read(path).unwrap(), b"replacement");
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_control_refuses_a_directory_writable_by_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+    let h = Arc::new(Echo {
+        seen: Mutex::new(vec![]),
+        closed: Mutex::new(vec![]),
+    });
+    assert!(Server::bind_unix(&dir.path().join("control.sock"), h).is_err());
+}
+
 const T: Duration = Duration::from_secs(5);
 
 #[test]
@@ -350,4 +416,37 @@ fn timeout_poisons_the_client() {
     assert!(matches!(first, Err(ClientError::Timeout)), "{first:?}");
     let second = c.call(&Request::Status {});
     assert!(matches!(second, Err(ClientError::Closed)), "{second:?}");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn connects_fail_promptly_on_a_full_backlog(connect: fn(&std::path::Path) -> bool) {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("control");
+    let listener = UnixListener::bind(&path).unwrap();
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+    let _first = UnixStream::connect(&path).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || tx.send(connect(&path)).unwrap());
+    let prompt_failure = rx.recv_timeout(Duration::from_millis(500));
+    drop(listener);
+    worker.join().unwrap();
+    assert!(prompt_failure.unwrap());
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn identified_unix_connect_does_not_block_on_a_full_backlog() {
+    connects_fail_promptly_on_a_full_backlog(|path| {
+        Client::connect_unix_peer(path, std::process::id(), Duration::from_millis(100)).is_err()
+    });
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn unix_connect_does_not_block_on_a_full_backlog() {
+    connects_fail_promptly_on_a_full_backlog(|path| {
+        Client::connect_unix(path, Duration::from_millis(100)).is_err()
+    });
 }

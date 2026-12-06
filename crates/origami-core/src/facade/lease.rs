@@ -5,9 +5,10 @@
 
 use origami_machine::console::{Console, Transport};
 use origami_machine::control;
+use origami_protocol::Stream;
 use origami_protocol::{BootOffsetData, Client, ClientError, ConsoleData, ErrorKind, Request};
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::Shutdown;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
@@ -59,7 +60,7 @@ struct LeaseLink {
     pieces: Receiver<Piece>,
     keys: Option<SyncSender<Vec<u8>>>,
     failure: Arc<Mutex<Option<String>>>,
-    closer: TcpStream,
+    closer: Stream,
     /// Output before this ring offset belongs to an earlier boot.
     gate: u64,
     ready: Vec<u8>,
@@ -260,7 +261,7 @@ fn read_loop(mut stream: impl Read, start: u64, out: &SyncSender<Piece>) {
 }
 
 fn write_loop(
-    mut stream: TcpStream,
+    mut stream: Stream,
     keys: &Receiver<Vec<u8>>,
     failure: &Mutex<Option<String>>,
     closing: &AtomicBool,
@@ -284,7 +285,8 @@ mod tests {
 
     fn read_all(gate: u64, pieces: Vec<Piece>) -> Vec<u8> {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let closer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let closer =
+            Stream::Tcp(std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap());
         let (tx, rx) = sync_channel(pieces.len().max(1));
         for piece in pieces {
             tx.send(piece).unwrap();

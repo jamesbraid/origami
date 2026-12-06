@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use crate::frame::{write_line, FrameError, LineReader, RawStream};
 use crate::message::{ErrorKind, Event, PingData, Reply, Request, Verb, PROTOCOL};
+use crate::Stream;
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const DRAIN: Duration = Duration::from_secs(2);
@@ -46,7 +47,7 @@ pub trait Handler: Send + Sync + 'static {
 }
 
 struct Out {
-    stream: Mutex<TcpStream>,
+    stream: Mutex<Stream>,
     raw: AtomicBool,
 }
 
@@ -69,7 +70,7 @@ impl EventSender {
 
 pub struct Conn {
     pub id: u64,
-    pub peer: SocketAddr,
+    pub peer: Option<SocketAddr>,
     out: Arc<Out>,
 }
 
@@ -83,7 +84,7 @@ struct Shared {
     handler: Arc<dyn Handler>,
     next_id: AtomicU64,
     stop: AtomicBool,
-    live: Mutex<HashMap<u64, TcpStream>>,
+    live: Mutex<HashMap<u64, Stream>>,
     /// Requests being handled or replied to; shutdown lets them finish.
     busy: (Mutex<usize>, Condvar),
 }
@@ -92,6 +93,8 @@ pub struct Server {
     addr: SocketAddr,
     shared: Arc<Shared>,
     accept: Option<thread::JoinHandle<()>>,
+    #[cfg(unix)]
+    unix_path: Option<(std::path::PathBuf, u64, u64, std::os::unix::net::UnixStream)>,
 }
 
 impl Server {
@@ -116,6 +119,80 @@ impl Server {
             addr,
             shared,
             accept: Some(accept),
+            #[cfg(unix)]
+            unix_path: None,
+        })
+    }
+
+    #[cfg(unix)]
+    pub fn bind_unix(path: &std::path::Path, handler: Arc<dyn Handler>) -> io::Result<Server> {
+        use std::os::unix::fs::MetadataExt;
+        let dir = path
+            .parent()
+            .ok_or_else(|| io::Error::other("socket has no directory"))?;
+        let md = std::fs::symlink_metadata(dir)?;
+        // SAFETY: geteuid has no preconditions.
+        if !md.is_dir() || md.uid() != unsafe { libc::geteuid() } || md.mode() & 0o077 != 0 {
+            return Err(io::Error::other(
+                "socket directory must be private and owned by this user",
+            ));
+        }
+        let listener = std::os::unix::net::UnixListener::bind(path)?;
+        let socket = std::fs::symlink_metadata(path)?;
+        let (wake, wake_rx) = std::os::unix::net::UnixStream::pair()?;
+        let shared = Arc::new(Shared {
+            handler,
+            next_id: AtomicU64::new(1),
+            stop: AtomicBool::new(false),
+            live: Mutex::new(HashMap::new()),
+            busy: (Mutex::new(0), Condvar::new()),
+        });
+        let sh = shared.clone();
+        let accept = thread::Builder::new()
+            .name("control-accept".into())
+            .spawn(move || {
+                use std::os::fd::AsRawFd;
+                let mut fds = [
+                    libc::pollfd {
+                        fd: listener.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                    libc::pollfd {
+                        fd: wake_rx.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                ];
+                loop {
+                    // SAFETY: both descriptors and the poll array remain live here.
+                    let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+                    if sh.stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if n < 0 {
+                        if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                            continue;
+                        }
+                        break;
+                    }
+                    if fds[0].revents & libc::POLLIN == 0 {
+                        continue;
+                    }
+                    let Ok((stream, _)) = listener.accept() else {
+                        continue;
+                    };
+                    let sh = sh.clone();
+                    let _ = thread::Builder::new()
+                        .name("control-conn".into())
+                        .spawn(move || serve(Stream::Unix(stream), sh));
+                }
+            })?;
+        Ok(Server {
+            addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            shared,
+            accept: Some(accept),
+            unix_path: Some((path.to_path_buf(), socket.dev(), socket.ino(), wake)),
         })
     }
 
@@ -127,6 +204,13 @@ impl Server {
     pub fn shutdown(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
         // Wake the blocked accept.
+        #[cfg(unix)]
+        if let Some((_, _, _, wake)) = &mut self.unix_path {
+            let _ = wake.write_all(&[1]);
+        } else {
+            let _ = TcpStream::connect_timeout(&self.addr, Duration::from_secs(1));
+        }
+        #[cfg(not(unix))]
         let _ = TcpStream::connect_timeout(&self.addr, Duration::from_secs(1));
         // A request that made the machine exit is still writing its reply.
         let (count, idle) = &self.shared.busy;
@@ -136,6 +220,13 @@ impl Server {
         }
         if let Some(h) = self.accept.take() {
             let _ = h.join();
+        }
+        #[cfg(unix)]
+        if let Some((path, dev, ino, _)) = self.unix_path.take() {
+            use std::os::unix::fs::MetadataExt;
+            if std::fs::symlink_metadata(&path).is_ok_and(|m| m.dev() == dev && m.ino() == ino) {
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
 }
@@ -155,16 +246,24 @@ fn accept_loop(listener: TcpListener, sh: Arc<Shared>) {
         let sh = sh.clone();
         let _ = thread::Builder::new()
             .name("control-conn".into())
-            .spawn(move || serve(stream, sh));
+            .spawn(move || serve(Stream::Tcp(stream), sh));
     }
 }
 
-fn serve(stream: TcpStream, sh: Arc<Shared>) {
-    let _ = stream.set_nodelay(true);
+fn serve(stream: Stream, sh: Arc<Shared>) {
+    if let Stream::Tcp(s) = &stream {
+        let _ = s.set_nodelay(true);
+    }
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
-    let (Ok(peer), Ok(out_stream), Ok(live)) =
-        (stream.peer_addr(), stream.try_clone(), stream.try_clone())
-    else {
+    let peer = match &stream {
+        Stream::Tcp(s) => match s.peer_addr() {
+            Ok(peer) => Some(peer),
+            Err(_) => return,
+        },
+        #[cfg(unix)]
+        Stream::Unix(_) => None,
+    };
+    let (Ok(out_stream), Ok(live)) = (stream.try_clone(), stream.try_clone()) else {
         return;
     };
     let id = sh.next_id.fetch_add(1, Ordering::Relaxed);
@@ -203,7 +302,7 @@ fn reply(conn: &Conn, r: &Reply) -> io::Result<()> {
     write_line(&mut *s, &r.to_line())
 }
 
-fn run(conn: &Conn, stream: TcpStream, sh: &Shared) {
+fn run(conn: &Conn, stream: Stream, sh: &Shared) {
     let handler = &sh.handler;
     let offered = handler.verbs();
     let mut reader = LineReader::new(stream);
