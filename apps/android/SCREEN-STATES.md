@@ -65,6 +65,13 @@ and 640×400 expanded captures. They do not establish actual window dimensions,
 current native runtime qualification or coverage of every design state.
 `android-current-screen-matrix-x86-20261206`
 
+A later actual-window capture experiment is excluded from the integration
+branch. Although its semantic assertions and PNG checks passed, visual review
+found prior-state frames in some images. Its 136-image output does not qualify
+the actual-window matrix. The patch and examples are retained in
+`android-integration-closeout-20261206` and `android-actual-window-matrix-20261206`.
+Complete that check against the final candidate with compositor synchronization.
+
 Separate actual-window tests passed at 720 × 1280 and 1600 × 1280 for the
 library menu, Force quit and startup/exit states, producing 16 images.
 Four guest-panel captures include the completed expanded-light persistent
