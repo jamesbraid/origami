@@ -261,9 +261,13 @@ mod tests {
             text.contains("mode = \"stream\"\nstream = \"tcp:127.0.0.1:4000\""),
             "{text}"
         );
-        file.network.endpoint = Some("install.sock".into());
-        assert!(toml(&file)
-            .unwrap()
-            .contains("stream = \"unix:/m/install.sock\""));
+        // Windows reaches the install server over TCP; only Unix hosts serve a socket.
+        #[cfg(unix)]
+        {
+            file.network.endpoint = Some("install.sock".into());
+            assert!(toml(&file)
+                .unwrap()
+                .contains("stream = \"unix:/m/install.sock\""));
+        }
     }
 }
