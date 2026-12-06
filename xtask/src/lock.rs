@@ -12,6 +12,7 @@ pub const PLATFORMS: [&str; 6] = [
     "windows-x86_64",
     "windows-arm64",
 ];
+pub const QEMU_ANDROID_PLATFORM: &str = "android-arm64";
 pub const QEMU_REPO: &str = "jamesbraid/qemu-sgi-origami";
 pub const INSTIGATOR_REPO: &str = "jamesbraid/instigator";
 
@@ -36,6 +37,39 @@ pub struct Stills {
 pub struct Pin {
     pub tag: String,
     pub platforms: BTreeMap<String, Asset>,
+    pub android: Option<AndroidSource>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+pub struct AndroidSource {
+    pub tracked_revision: String,
+    pub source_manifest_sha256: String,
+    pub catalogue_sha256: Option<String>,
+    pub executable_sha256: Option<String>,
+}
+
+impl Pin {
+    pub fn update_qemu_release(&mut self, release: Pin) -> Result<(), String> {
+        let has_android = release.platforms.contains_key(QEMU_ANDROID_PLATFORM);
+        let requires_android =
+            self.platforms.contains_key(QEMU_ANDROID_PLATFORM) || self.android.is_some();
+        if requires_android && !has_android {
+            return Err(format!(
+                "QEMU release {} has no {QEMU_ANDROID_PLATFORM} archive checksum. The current pin requires Android.",
+                release.tag
+            ));
+        }
+        if has_android {
+            self.android = None;
+        }
+        self.update_release(release);
+        Ok(())
+    }
+
+    pub fn update_release(&mut self, release: Pin) {
+        self.tag = release.tag;
+        self.platforms = release.platforms;
+    }
 }
 
 /// A release archive (`url` and `sha256`), or for a platform the project
@@ -169,6 +203,18 @@ fn table(out: &mut String, name: &str, pin: &Pin) {
             )),
         }
     }
+    if let Some(android) = &pin.android {
+        out.push_str(&format!(
+            "\n[{name}.android]\ntracked_revision = \"{}\"\nsource_manifest_sha256 = \"{}\"\n",
+            android.tracked_revision, android.source_manifest_sha256
+        ));
+        if let Some(digest) = &android.catalogue_sha256 {
+            out.push_str(&format!("catalogue_sha256 = \"{digest}\"\n"));
+        }
+        if let Some(digest) = &android.executable_sha256 {
+            out.push_str(&format!("executable_sha256 = \"{digest}\"\n"));
+        }
+    }
 }
 
 /// The file's text.
@@ -204,6 +250,7 @@ mod tests {
     fn pin(tag: &str, hash: &str) -> Pin {
         Pin {
             tag: tag.into(),
+            android: None,
             platforms: PLATFORMS
                 .iter()
                 .map(|p| {
@@ -223,6 +270,86 @@ mod tests {
             sha256: "ef".repeat(32),
             bytes: 1234,
         }
+    }
+
+    #[test]
+    fn qemu_release_pin_round_trips_without_the_legacy_android_override() {
+        let mut lock = Lock {
+            format: 1,
+            qemu: pin("old", &"ab".repeat(32)),
+            instigator: pin("v0.5.0", &"bc".repeat(32)),
+            stills: stills(),
+        };
+        lock.qemu.android = Some(AndroidSource {
+            tracked_revision: "a".repeat(40),
+            source_manifest_sha256: "b".repeat(64),
+            catalogue_sha256: Some("c".repeat(64)),
+            executable_sha256: Some("d".repeat(64)),
+        });
+        let mut release = pin("new", &"cd".repeat(32));
+        let android = Asset::release(
+            "https://example.invalid/qemu-new-android-arm64.tar.gz".into(),
+            "ef".repeat(32),
+        );
+        release.platforms.insert("android-arm64".into(), android);
+        lock.qemu.update_qemu_release(release).unwrap();
+
+        let rendered = render(&lock);
+        assert!(!rendered.contains("[qemu.android]"));
+        let actual: Lock = toml::from_str(&rendered).unwrap();
+        assert_eq!(actual, lock);
+        assert_eq!(actual.qemu.tag, "new");
+        assert_eq!(actual.qemu.platforms.len(), 7);
+        assert_eq!(
+            actual.qemu.platforms["android-arm64"].sha256,
+            "ef".repeat(32)
+        );
+        assert_eq!(actual.instigator, pin("v0.5.0", &"bc".repeat(32)));
+        assert_eq!(actual.stills, stills());
+    }
+
+    #[test]
+    fn qemu_release_pin_refuses_to_drop_required_android() {
+        let mut legacy = pin("legacy-qemu", &"ab".repeat(32));
+        legacy.android = Some(AndroidSource {
+            tracked_revision: "a".repeat(40),
+            source_manifest_sha256: "b".repeat(64),
+            catalogue_sha256: None,
+            executable_sha256: None,
+        });
+        let mut published = pin("published-qemu", &"bc".repeat(32));
+        published.platforms.insert(
+            QEMU_ANDROID_PLATFORM.into(),
+            Asset::release(
+                "https://example.invalid/android-arm64.tar.gz".into(),
+                "cd".repeat(32),
+            ),
+        );
+
+        for qemu in [legacy, published] {
+            let mut lock = Lock {
+                format: 1,
+                qemu,
+                instigator: pin("instigator", &"de".repeat(32)),
+                stills: stills(),
+            };
+            let before = render(&lock);
+            let error = lock
+                .qemu
+                .update_qemu_release(pin("desktop-qemu", &"ef".repeat(32)))
+                .expect_err("an existing Android pin requires an Android archive");
+            assert!(
+                error.contains("desktop-qemu") && error.contains(QEMU_ANDROID_PLATFORM),
+                "{error}"
+            );
+            assert_eq!(render(&lock), before);
+        }
+
+        let mut desktop = pin("desktop-before", &"12".repeat(32));
+        desktop
+            .update_qemu_release(pin("desktop-after", &"34".repeat(32)))
+            .unwrap();
+        assert_eq!(desktop, pin("desktop-after", &"34".repeat(32)));
     }
 
     #[test]

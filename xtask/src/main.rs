@@ -425,8 +425,9 @@ fn release_pin(
     combined: &str,
     asset_name: &dyn Fn(&str) -> Result<String>,
     source_platform: Option<&str>,
+    read_asset: impl Fn(&str) -> Result<String>,
 ) -> Result<Pin> {
-    let combined_sums = match github_text(repo, tag, combined) {
+    let combined_sums = match read_asset(combined) {
         Ok(text) => lock::parse_checksums(&text),
         Err(error) => {
             eprintln!("note: {repo} {tag} has no usable {combined} ({error}); trying per-archive .sha256 files");
@@ -435,11 +436,12 @@ fn release_pin(
     };
     let mut platforms = BTreeMap::new();
     let mut missing = Vec::new();
-    for platform in PLATFORMS {
+    let android = (repo == lock::QEMU_REPO).then_some(lock::QEMU_ANDROID_PLATFORM);
+    for platform in PLATFORMS.into_iter().chain(android) {
         let asset = asset_name(platform)?;
         let hash = match combined_sums.get(&asset) {
             Some(hash) => Some(hash.clone()),
-            None => github_text(repo, tag, &format!("{asset}.sha256"))
+            None => read_asset(&format!("{asset}.sha256"))
                 .ok()
                 .and_then(|text| lock::parse_checksums(&text).remove(&asset)),
         };
@@ -461,6 +463,7 @@ fn release_pin(
                     },
                 );
             }
+            None if android == Some(platform) => {}
             None => missing.push(asset),
         }
     }
@@ -474,6 +477,7 @@ fn release_pin(
     Ok(Pin {
         tag: tag.into(),
         platforms,
+        android: None,
     })
 }
 
@@ -514,24 +518,26 @@ fn bump(what: &str, tag: &str) -> Result<()> {
     let mut lock = Lock::read(&path)?;
     match what {
         "qemu" => {
-            lock.qemu = release_pin(
+            lock.qemu.update_qemu_release(release_pin(
                 lock::QEMU_REPO,
                 tag,
                 "SHA256SUMS",
                 &|p| Ok(lock::qemu_asset_name(tag, p)),
                 None,
-            )?;
+                |asset| github_text(lock::QEMU_REPO, tag, asset),
+            )?)?;
         }
         "instigator" => {
             // Releases have no Windows arm64 archive yet, so that platform is
             // built from the tag's source.
-            lock.instigator = release_pin(
+            lock.instigator.update_release(release_pin(
                 lock::INSTIGATOR_REPO,
                 tag,
                 "checksums.txt",
                 &|p| lock::instigator_asset_name(tag, p).map_err(Into::into),
                 Some("windows-arm64"),
-            )?;
+                |asset| github_text(lock::INSTIGATOR_REPO, tag, asset),
+            )?);
             // Before the lock changes, so a release that cannot supply the
             // configs leaves both the lock and the configs as they were.
             refresh_configs(&lock.instigator)?;
@@ -612,6 +618,78 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qemu_release_pin_reads_all_seven_published_archives() {
+        let tag = "sgi-origami-11.1.90-6";
+        let expected: BTreeMap<_, _> = PLATFORMS
+            .into_iter()
+            .chain(["android-arm64"])
+            .enumerate()
+            .map(|(n, platform)| (platform, format!("{n:064x}")))
+            .collect();
+        let sums: String = expected
+            .iter()
+            .map(|(platform, hash)| format!("{hash}  {}\n", lock::qemu_asset_name(tag, platform)))
+            .collect();
+        let pin = release_pin(
+            lock::QEMU_REPO,
+            tag,
+            "SHA256SUMS",
+            &|platform| Ok(lock::qemu_asset_name(tag, platform)),
+            None,
+            |asset| {
+                assert_eq!(asset, "SHA256SUMS");
+                Ok(sums.clone())
+            },
+        )
+        .unwrap();
+        assert_eq!(pin.platforms.len(), expected.len());
+        for (platform, hash) in expected {
+            assert_eq!(pin.platforms[platform].sha256, hash);
+        }
+        assert_eq!(
+            pin.platforms["android-arm64"].url,
+            "https://github.com/jamesbraid/qemu-sgi-origami/releases/download/sgi-origami-11.1.90-6/sgi-origami-11.1.90-6-android-arm64.tar.gz"
+        );
+    }
+
+    #[test]
+    fn qemu_release_pin_accepts_android_fallback_and_desktop_only_releases() {
+        let tag = "sgi-origami-test";
+        let hash = "ca".repeat(32);
+        let android = lock::qemu_asset_name(tag, "android-arm64");
+        let sums: String = PLATFORMS
+            .into_iter()
+            .map(|platform| format!("{hash}  {}\n", lock::qemu_asset_name(tag, platform)))
+            .collect();
+        for available in [false, true] {
+            let pin = release_pin(
+                lock::QEMU_REPO,
+                tag,
+                "SHA256SUMS",
+                &|platform| Ok(lock::qemu_asset_name(tag, platform)),
+                None,
+                |asset| {
+                    if asset == "SHA256SUMS" {
+                        return Ok(sums.clone());
+                    }
+                    assert_eq!(asset, format!("{android}.sha256"));
+                    if available {
+                        Ok(format!("{hash}  {android}\n"))
+                    } else {
+                        Err("release has only desktop archives".into())
+                    }
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                pin.platforms.len(),
+                PLATFORMS.len() + usize::from(available)
+            );
+            assert_eq!(pin.platforms.contains_key("android-arm64"), available);
+        }
+    }
 
     /// Packs a synthetic QEMU archive holding a keymap directory at each path
     /// in `keymap_dirs` (paths inside the archive) and unpacks it, so detection
