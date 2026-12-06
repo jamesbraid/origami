@@ -23,7 +23,22 @@ const CANVASES: [(&str, u32, u32, f64, &str); 5] = [
 ];
 const SIZES: [u32; 3] = [128, 256, 512];
 
+/// When set, keep the pictures already in place instead of scaling them again, so
+/// the two macOS builds can ship one copy (scaling rounds differently on each).
+const PREBUILT: &str = "ORIGAMI_STILLS_PREBUILT";
+
 pub fn run() -> Result<()> {
+    let out = root().join("resources/identity/stills");
+    let committed: Value = serde_json::from_slice(&fs::read(out.join("manifest.json"))?)?;
+    let ids: Vec<&str> = committed["stills"]
+        .as_object()
+        .ok_or("the stills manifest has no stills")?
+        .keys()
+        .map(String::as_str)
+        .collect();
+    if std::env::var_os(PREBUILT).is_some() {
+        return check_prebuilt(&ids, &out);
+    }
     let lock = Lock::read(&root().join("runtime.lock"))?;
     let file = archive::fetch(
         &lock.stills.url,
@@ -35,16 +50,24 @@ pub fn run() -> Result<()> {
     }
     let unpacked = target_dir().join("stills").join(&lock.stills.version);
     archive::unpack(&file, &unpacked)?;
-    let committed: Value = serde_json::from_slice(&fs::read(
-        root().join("resources/identity/stills/manifest.json"),
-    )?)?;
-    let ids: Vec<&str> = committed["stills"]
-        .as_object()
-        .ok_or("the stills manifest has no stills")?
-        .keys()
-        .map(String::as_str)
-        .collect();
-    render(&unpacked, &ids, &root().join("resources/identity/stills"))
+    render(&unpacked, &ids, &out)
+}
+
+/// Fails unless every canvas of every machine in `ids` is already under `out`.
+fn check_prebuilt(ids: &[&str], out: &Path) -> Result<()> {
+    for id in ids {
+        for (stem, ..) in CANVASES {
+            for mode in ["light", "dark"] {
+                let file = out.join(id).join(format!("{stem}-{mode}@2x.png"));
+                if !file.is_file() {
+                    return Err(
+                        format!("{PREBUILT} is set but {} is missing", file.display()).into(),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Writes every canvas, light and dark, of every machine in `ids` under `out`.
@@ -144,6 +167,25 @@ mod tests {
     fn a_picture_is_contained_in_its_share_of_the_canvas() {
         assert_eq!(contained((512, 256), (480, 360), 0.92), (442, 221));
         assert_eq!(contained((100, 200), (40, 40), 0.96), (19, 38));
+    }
+
+    #[test]
+    fn prebuilt_stills_are_used_only_when_every_canvas_is_there() {
+        let dir = std::env::temp_dir().join(format!("xtask-prebuilt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let missing = check_prebuilt(&["box"], &dir).unwrap_err().to_string();
+        assert!(missing.contains("20-light@2x.png"), "{missing}");
+        for (stem, ..) in CANVASES {
+            for mode in ["light", "dark"] {
+                let file = dir.join(format!("box/{stem}-{mode}@2x.png"));
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, b"").unwrap();
+            }
+        }
+        check_prebuilt(&["box"], &dir).unwrap();
+        fs::remove_file(dir.join("box/hero-dark@2x.png")).unwrap();
+        assert!(check_prebuilt(&["box"], &dir).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

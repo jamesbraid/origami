@@ -138,8 +138,32 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # The machine pictures are scaled once. Each macOS build scaling its own comes out a few
+  # samples apart, and the universal package joins non-Mach-O files byte for byte.
+  stills:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Scale the pictures
+        run: cargo xtask stills
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: stills
+          path: resources/identity/stills
+          if-no-files-found: error
+          retention-days: 3
+
   app-macos:
     if: github.server_url == 'https://github.com'
+    needs: stills
     strategy:
       fail-fast: false
       matrix:
@@ -159,8 +183,14 @@ jobs:
           rustup default stable
           rustc -Vv
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/download-artifact@v4
+        with:
+          name: stills
+          path: resources/identity/stills
       # xtask runs apps/macos/build.sh with the iris engine, then ad hoc signs the bundle.
       - name: Package
+        env:
+          ORIGAMI_STILLS_PREBUILT: '1'
         run: cargo xtask dist --app --out dist
       - name: Start the extracted package and check its signature
         run: |
