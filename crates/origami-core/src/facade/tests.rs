@@ -1232,7 +1232,7 @@ fn a_running_machines_diagnostics_has_the_run_rows_and_a_stopped_ones_only_its_f
     for row in ["Started", "Resets", "CPU use"] {
         assert!(!stopped.text.contains(row), "{row} in {}", stopped.text);
     }
-    let folder = Redactor::here().apply(&key);
+    let folder = Redactor::here().apply(&dunce::simplified(Path::new(&key)).display().to_string());
     assert!(
         stopped
             .text
