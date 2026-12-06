@@ -39,6 +39,21 @@ internal static class Win
     public static bool ClipIsSmall() { GetClipCursor(out var r); return r.Right - r.Left < GetSystemMetrics(0) || r.Bottom - r.Top < GetSystemMetrics(1); }
 
     public static IntPtr ForegroundHandle() => GetForegroundWindow();
+
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+    [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
+    /// <summary>Names a window's process, class and title; the self-test reports it only when a check fails.</summary>
+    public static string Describe(IntPtr h)
+    {
+        if (h == IntPtr.Zero) return "none";
+        var cls = new System.Text.StringBuilder(80); var title = new System.Text.StringBuilder(80);
+        GetClassName(h, cls, cls.Capacity); GetWindowText(h, title, title.Capacity);
+        GetWindowThreadProcessId(h, out var pid);
+        string proc;
+        try { using var p = System.Diagnostics.Process.GetProcessById((int)pid); proc = p.ProcessName; } catch { proc = "?"; }
+        return $"0x{h.ToInt64():x} {proc}[{pid}] {cls} '{title}' visible={IsWindowVisible(h)}";
+    }
     public static bool IsForeground(IntPtr h) => GetForegroundWindow() == h;
 
     /// <summary>Closes a window as the close button does; Window.Close() skips AppWindow.Closing, so a quit prompt would never show.</summary>

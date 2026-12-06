@@ -166,7 +166,8 @@ public static class Selftest
         w.Activate();
         Win.Foreground(w.Hwnd);
         await Task.Delay(500);
-        Check("window is the foreground window", Win.IsForeground(w.Hwnd), $"fg=0x{Win.ForegroundHandle().ToInt64():x} ours=0x{w.Hwnd.ToInt64():x}");
+        var front = Win.IsForeground(w.Hwnd);
+        Check("window is the foreground window", front, front ? $"fg=0x{Win.ForegroundHandle().ToInt64():x}" : $"fg={Win.Describe(Win.ForegroundHandle())} ours={Win.Describe(w.Hwnd)}");
         Check("library lists two machines", w.LibraryCount == 2, $"count={w.LibraryCount} engines={core.EngineIds}");
         var coreCommands = core.Commands();
         var missing = coreCommands.Where(c => !w.Shortcuts.ContainsKey(c.Id) || w.Shortcuts[c.Id] != c.WindowsAccelerator).Select(c => c.Id).ToList();
