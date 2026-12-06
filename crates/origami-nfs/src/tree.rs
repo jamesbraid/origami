@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::fs::{Attr, DirEntry, Error, FileSystem, Key, Node, Result, Time};
+use crate::fs::{Attr, DirEntry, DirPage, Error, FileSystem, Key, Node, Result, Time};
 
 /// What a tree entry holds.
 #[derive(Clone, Debug)]
@@ -208,6 +208,33 @@ impl FileSystem for MemTree {
                 cookie: 0,
             })
             .collect())
+    }
+
+    fn read_dir_page(&self, dir: &Node, after: u64, limit: usize) -> Result<DirPage> {
+        let d = self
+            .rec(dir)
+            .filter(|r| matches!(r.content, Content::Dir))
+            .ok_or(Error::NotDir)?;
+        let kids = self.children.get(&d.path).map(Vec::as_slice).unwrap_or(&[]);
+        let start = after.min(kids.len() as u64) as usize;
+        let end = start
+            .saturating_add(limit.clamp(1, crate::fs::MAX_DIR_PAGE))
+            .min(kids.len());
+        let entries = kids[start..end]
+            .iter()
+            .enumerate()
+            .map(|(offset, path)| {
+                Ok(DirEntry {
+                    name: path.rsplit('/').next().unwrap().as_bytes().to_vec(),
+                    node: self.node(&self.by_path[path]),
+                    cookie: u32::try_from(start + offset + 1).map_err(|_| Error::FBig)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(DirPage {
+            entries,
+            eof: end == kids.len(),
+        })
     }
 
     fn read_at(&self, n: &Node, buf: &mut [u8], off: u64) -> Result<usize> {

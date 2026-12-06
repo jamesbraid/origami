@@ -142,6 +142,12 @@ impl Host {
 
     /// The names in a directory, in the order the host gives them.
     pub fn list(&self, rel: &[u8]) -> io::Result<Vec<Vec<u8>>> {
+        let mut names = Vec::new();
+        self.for_each_name(rel, |name| names.push(name.to_vec()))?;
+        Ok(names)
+    }
+
+    pub fn for_each_name(&self, rel: &[u8], mut visit: impl FnMut(&[u8])) -> io::Result<()> {
         let comps = split(rel)?;
         let mut cur = self.root.try_clone()?;
         for d in &comps {
@@ -164,7 +170,6 @@ impl Host {
         if dirp.is_null() {
             return Err(io::Error::last_os_error());
         }
-        let mut out = Vec::new();
         loop {
             // readdir returns null at the end and on error alike, and
             // only errno tells them apart.
@@ -174,13 +179,13 @@ impl Host {
                 let e = io::Error::last_os_error();
                 unsafe { libc::closedir(dirp) };
                 return match e.raw_os_error() {
-                    Some(0) | None => Ok(out),
+                    Some(0) | None => Ok(()),
                     _ => Err(e),
                 };
             }
             let name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) }.to_bytes();
             if name != b"." && name != b".." {
-                out.push(name.to_vec());
+                visit(name);
             }
         }
     }
@@ -344,6 +349,11 @@ impl Host {
 #[cfg(target_os = "linux")]
 fn errno_location() -> *mut c_int {
     unsafe { libc::__errno_location() }
+}
+
+#[cfg(target_os = "android")]
+fn errno_location() -> *mut c_int {
+    unsafe { libc::__errno() }
 }
 
 #[cfg(target_os = "macos")]

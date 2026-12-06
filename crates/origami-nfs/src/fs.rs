@@ -195,6 +195,15 @@ pub struct DirEntry {
     pub cookie: u32,
 }
 
+/// A bounded directory page and whether it reaches the end.
+#[derive(Clone, Debug)]
+pub struct DirPage {
+    pub entries: Vec<DirEntry>,
+    pub eof: bool,
+}
+
+pub(crate) const MAX_DIR_PAGE: usize = 2048;
+
 /// The attributes a client asks to change. A `None` field is left alone.
 /// Owners are not here: every file is shown owned by root, and a chown
 /// succeeds without changing anything.
@@ -242,6 +251,39 @@ pub trait FileSystem: Send + Sync {
     fn node_by_id(&self, id: u64) -> Result<Node>;
     fn lookup(&self, dir: &Node, name: &[u8]) -> Result<Node>;
     fn read_dir(&self, dir: &Node) -> Result<Vec<DirEntry>>;
+    fn read_dir_page(&self, dir: &Node, after: u64, limit: usize) -> Result<DirPage> {
+        let entries = self.read_dir(dir)?;
+        if entries
+            .windows(2)
+            .any(|pair| pair[0].cookie != 0 && pair[0].cookie == pair[1].cookie)
+        {
+            return Err(Error::Io);
+        }
+        let limit = limit.clamp(1, MAX_DIR_PAGE);
+        let start = if entries.first().is_some_and(|entry| entry.cookie != 0) {
+            entries
+                .iter()
+                .position(|entry| u64::from(entry.cookie) > after)
+                .unwrap_or(entries.len())
+        } else {
+            after.min(entries.len() as u64) as usize
+        };
+        let end = start.saturating_add(limit).min(entries.len());
+        let eof = end == entries.len();
+        let entries = entries
+            .into_iter()
+            .enumerate()
+            .skip(start)
+            .take(end - start)
+            .map(|(index, mut entry)| {
+                if entry.cookie == 0 {
+                    entry.cookie = u32::try_from(index + 1).map_err(|_| Error::FBig)?;
+                }
+                Ok(entry)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(DirPage { entries, eof })
+    }
     fn read_at(&self, n: &Node, buf: &mut [u8], off: u64) -> Result<usize>;
     fn readlink(&self, n: &Node) -> Result<Vec<u8>>;
 

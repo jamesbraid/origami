@@ -131,11 +131,17 @@ impl Host {
     }
 
     pub fn list(&self, rel: &[u8]) -> io::Result<Vec<Vec<u8>>> {
-        let mut out = Vec::new();
-        for e in fs::read_dir(self.real(rel)?)? {
-            out.push(e?.file_name().to_string_lossy().into_owned().into_bytes());
+        let mut names = Vec::new();
+        self.for_each_name(rel, |name| names.push(name.to_vec()))?;
+        Ok(names)
+    }
+
+    pub fn for_each_name(&self, rel: &[u8], mut visit: impl FnMut(&[u8])) -> io::Result<()> {
+        for entry in fs::read_dir(self.real(rel)?)? {
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            visit(name.as_bytes());
         }
-        Ok(out)
+        Ok(())
     }
 
     fn open_file(&self, rel: &[u8], write: bool) -> io::Result<File> {

@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::fs::{
-    fnv1a32, Attr, CreateHow, DirEntry, Error, FileSystem, Key, Node, Result, SetAttr, Space, Time,
+    fnv1a32, Attr, CreateHow, DirEntry, DirPage, Error, FileSystem, Key, Node, Result, SetAttr,
+    Space, Time,
 };
 
 #[cfg(unix)]
@@ -30,9 +31,14 @@ mod host;
 #[cfg(windows)]
 #[path = "host_windows.rs"]
 mod host;
+mod paging;
 mod table;
 
+#[cfg(test)]
+mod paging_tests;
+
 use host::{map_err, Host, HostStat, BAD_NAME_CHARS, INODES_USABLE};
+use paging::NamePage;
 use table::{under, PathTable};
 
 /// Handle format bytes, so a handle from a share that changed how it names
@@ -495,7 +501,26 @@ impl FileSystem for Share {
             out.push(DirEntry { name, node, cookie });
         }
         out.sort_by(|a, b| (a.cookie, &a.name).cmp(&(b.cookie, &b.name)));
+        if out.windows(2).any(|pair| pair[0].cookie == pair[1].cookie) {
+            return Err(Error::Io);
+        }
         Ok(out)
+    }
+
+    fn read_dir_page(&self, dir: &Node, after: u64, limit: usize) -> Result<DirPage> {
+        let d = self.own_dir(dir)?;
+        paging::collect_page(
+            after,
+            limit,
+            |cursor, limit| {
+                let mut selected = NamePage::new(cursor, limit);
+                self.host
+                    .for_each_name(&d.path, |name| selected.push(name))
+                    .map_err(|e| map_err(&e))?;
+                selected.finish()
+            },
+            |name| self.stat_node(&join(&d.path, name)),
+        )
     }
 
     fn read_at(&self, n: &Node, buf: &mut [u8], off: u64) -> Result<usize> {

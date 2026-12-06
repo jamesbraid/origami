@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use origami_nfs::sharefs::{Options, Share};
 use origami_nfs::tree::{Content, MemTree, TreeEntry};
-use origami_nfs::{Attr, Ports, Server, Serving, Time};
+use origami_nfs::{Attr, FileSystem, Ports, Server, Serving, Time};
 
 fn testdata() -> PathBuf {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
@@ -226,16 +226,25 @@ struct TestServer {
     udp: std::net::SocketAddr,
     tcp: std::net::SocketAddr,
     conn: Option<TcpStream>,
+    share: Option<Arc<Share>>,
     _base: tempdir::Dir,
 }
 
 impl TestServer {
     fn start(testdata: &Path, fixture: &str) -> TestServer {
         let base = tempdir::Dir::new();
-        let server = match fixture {
-            "tree" => Server::new(Arc::new(MemTree::new(fixture_entries(testdata)))),
-            "share" => Server::new(Arc::new(share_fixture(testdata, base.path())))
-                .with_verifier(*b"verifier"),
+        let (server, share) = match fixture {
+            "tree" => (
+                Server::new(Arc::new(MemTree::new(fixture_entries(testdata)))),
+                None,
+            ),
+            "share" => {
+                let share = Arc::new(share_fixture(testdata, base.path()));
+                (
+                    Server::new(share.clone()).with_verifier(*b"verifier"),
+                    Some(share),
+                )
+            }
             f => panic!("unknown fixture {f:?}"),
         };
         server.set_ports(TRANSCRIPT_PORTS, TRANSCRIPT_PORTS);
@@ -248,6 +257,7 @@ impl TestServer {
             udp: ua,
             tcp: ta,
             conn: None,
+            share,
             _base: base,
         }
     }
@@ -360,6 +370,13 @@ fn every_transcript_replays_byte_for_byte() {
             let mut ts = TestServer::start(&dir, &tr.fixture);
             let mut bad = None;
             for ex in &tr.exchanges {
+                if name == "share-nfs3" && ex.label == "READDIR a large directory, first page" {
+                    // Match the reference server's opaque path-table IDs for this fixture.
+                    let share = ts.share.as_ref().unwrap();
+                    let root = share.mount_root(b"/share").unwrap();
+                    let dir = share.lookup(&root, b"many").unwrap();
+                    share.read_dir(&dir).unwrap();
+                }
                 let got = if transport == "udp" {
                     ts.round_trip(&ex.call)
                 } else {

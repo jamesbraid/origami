@@ -1,6 +1,6 @@
 //! Several shares behind one server, each mounted as `/name`.
 
-use crate::fs::{CreateHow, DirEntry, Error, FileSystem, Node, Result, SetAttr, Space};
+use crate::fs::{CreateHow, DirEntry, DirPage, Error, FileSystem, Node, Result, SetAttr, Space};
 use crate::sharefs::Share;
 
 /// A set of [`Share`]s served as one filesystem. A mount path picks the
@@ -47,6 +47,14 @@ impl FileSystem for Shares {
 
     fn read_dir(&self, dir: &Node) -> Result<Vec<DirEntry>> {
         self.of(dir)?.read_dir(dir)
+    }
+
+    fn read_dir_page(&self, dir: &Node, after: u64, limit: usize) -> Result<DirPage> {
+        let mut page = self.of(dir)?.read_dir_page(dir, after, limit)?;
+        for entry in &mut page.entries {
+            entry.node.owner = dir.owner;
+        }
+        Ok(page)
     }
 
     fn read_at(&self, n: &Node, buf: &mut [u8], off: u64) -> Result<usize> {

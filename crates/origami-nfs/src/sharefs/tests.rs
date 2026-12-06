@@ -668,3 +668,19 @@ fn a_table_with_a_next_line_never_reissues_a_freed_id() {
     let t = PathTable::open(&file).unwrap();
     assert_eq!(t.id_for(b"fresh").unwrap(), 9);
 }
+
+#[test]
+fn colliding_directory_cookies_are_reported() {
+    let (share, _, _root) = new_share(Options::default());
+    let dir = root(&share);
+    for name in [
+        b"0c8143812f62cc34".as_slice(),
+        b"409fdf841f164ade".as_slice(),
+    ] {
+        share
+            .create(&dir, name, CreateHow::Guarded, &unset(), [0; 8])
+            .unwrap();
+    }
+    assert_eq!(cookie(b"0c8143812f62cc34"), cookie(b"409fdf841f164ade"));
+    assert_eq!(share.read_dir(&dir).unwrap_err(), Error::Io);
+}

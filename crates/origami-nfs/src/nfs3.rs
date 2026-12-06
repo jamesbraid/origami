@@ -1,9 +1,9 @@
 //! NFS version 3 (RFC 1813).
 
-use crate::fs::{Attr, CreateHow, DirEntry, Error, Node, Result, SetAttr, Time};
+use crate::fs::{Attr, CreateHow, DirEntry, DirPage, Error, Node, Result, SetAttr, Time};
 use crate::nfs2::{
-    entry_cookie, ftype, readdir_start, status_for, NFSERR_NOTDIR, NFSERR_ROFS, NFS_OK, NF_DIR,
-    NF_LNK, NF_REG,
+    ftype, status_for, MAX_READDIR_REPLY, NFSERR_NOTDIR, NFSERR_ROFS, NFS_OK, NF_DIR, NF_LNK,
+    NF_REG,
 };
 use crate::rpc::{Server, MAX_RECORD};
 use crate::xdr::{Reader, Writer};
@@ -405,7 +405,13 @@ impl Server {
 
     /// Resolves a READDIR or READDIRPLUS directory and its entries. On
     /// failure it writes the failure reply into `w` and returns None.
-    fn readdir_start3(&self, w: &mut Writer, fh: &[u8]) -> Option<(Node, Vec<DirEntry>)> {
+    fn readdir_start3(
+        &self,
+        w: &mut Writer,
+        fh: &[u8],
+        cookie: u64,
+        limit: usize,
+    ) -> Option<(Node, DirPage)> {
         let dir = match self.node3(fh) {
             Ok(d) => d,
             Err(st) => {
@@ -419,7 +425,7 @@ impl Server {
             write_post_op(w, Some(&dir));
             return None;
         }
-        match self.fs.read_dir(&dir) {
+        match self.fs.read_dir_page(&dir, cookie, limit) {
             Ok(ents) => Some((dir, ents)),
             Err(e) => {
                 w.u32(status_for(Some(e)));
@@ -433,17 +439,18 @@ impl Server {
         let fh = read_fh3(r);
         let cookie = r.u64();
         r.bytes(8); // cookieverf
-        let count = r.u32() as i64;
+        let count = r.u32().min(MAX_READDIR_REPLY) as i64;
+        let limit = ((count.saturating_sub(READDIR_FIXED).max(0) as usize) / 24 + 1)
+            .min(crate::fs::MAX_DIR_PAGE);
         let mut w = Writer::new();
-        let Some((dir, ents)) = self.readdir_start3(&mut w, fh) else {
+        let Some((dir, page)) = self.readdir_start3(&mut w, fh, cookie, limit) else {
             return w.b;
         };
         let mut body = Writer::new();
         let mut budget = count - READDIR_FIXED;
         let ok = readdir_entries(
             &mut body,
-            &ents,
-            cookie,
+            &page,
             |e| {
                 let n = 4 + 8 + xdr_str_len(&e.name) + 8;
                 if n > budget {
@@ -478,10 +485,14 @@ impl Server {
         let fh = read_fh3(r);
         let cookie = r.u64();
         r.bytes(8); // cookieverf
-        let dircount = r.u32() as i64;
-        let maxcount = r.u32() as i64;
+        let dircount = r.u32().min(MAX_READDIR_REPLY) as i64;
+        let maxcount = r.u32().min(MAX_READDIR_REPLY) as i64;
+        let limit = ((dircount as usize / 20)
+            .min(maxcount.saturating_sub(READDIR_FIXED).max(0) as usize / 148)
+            + 1)
+        .min(crate::fs::MAX_DIR_PAGE);
         let mut w = Writer::new();
-        let Some((dir, ents)) = self.readdir_start3(&mut w, fh) else {
+        let Some((dir, page)) = self.readdir_start3(&mut w, fh, cookie, limit) else {
             return w.b;
         };
         let mut body = Writer::new();
@@ -490,8 +501,7 @@ impl Server {
         let (mut dir_budget, mut max_budget) = (dircount, maxcount - READDIR_FIXED);
         let ok = readdir_entries(
             &mut body,
-            &ents,
-            cookie,
+            &page,
             |e| {
                 let d = 8 + xdr_str_len(&e.name) + 8;
                 let m = 4 + d + 4 + 84 + 4 + 4 + crate::fs::FH_SIZE as i64;
@@ -810,25 +820,24 @@ impl Server {
 /// not even the first remaining entry fits.
 fn readdir_entries(
     w: &mut Writer,
-    ents: &[DirEntry],
-    cookie: u64,
+    page: &DirPage,
     mut fits: impl FnMut(&DirEntry) -> bool,
     mut emit: impl FnMut(&mut Writer, &DirEntry, u64),
 ) -> bool {
-    let start = readdir_start(ents, cookie);
-    let mut i = start;
+    let ents = &page.entries;
+    let mut i = 0;
     while i < ents.len() {
         if !fits(&ents[i]) {
-            if i == start {
+            if i == 0 {
                 return false;
             }
             break;
         }
         w.bool(true);
-        emit(w, &ents[i], entry_cookie(ents, i));
+        emit(w, &ents[i], u64::from(ents[i].cookie));
         i += 1;
     }
     w.bool(false);
-    w.bool(i >= ents.len());
+    w.bool(i >= ents.len() && page.eof);
     true
 }

@@ -23,6 +23,8 @@ pub(crate) const NF_LNK: u32 = 5;
 /// Bounds a single READ reply so it fits a UDP datagram.
 const MAX_READ: u32 = 8192;
 
+pub(crate) const MAX_READDIR_REPLY: u32 = 32768;
+
 /// Maps an error to a status. Most are errno values both versions share;
 /// BADHANDLE and NOTSUPP exist only in NFSv3, and [`status2_for`]
 /// substitutes for them. Also the MOUNT status of either version.
@@ -351,7 +353,7 @@ impl Server {
     fn nfs_readdir(&self, r: &mut Reader) -> Vec<u8> {
         let fh = r.bytes(FH_SIZE);
         let cookie = r.u32();
-        let count = r.u32();
+        let count = r.u32().min(MAX_READDIR_REPLY - 12);
         let mut w = Writer::new();
         let dir = match self.node(fh) {
             Ok(d) => d,
@@ -360,7 +362,8 @@ impl Server {
                 return w.b;
             }
         };
-        let ents = match self.fs.read_dir(&dir) {
+        let limit = (count as usize / 16 + 1).min(crate::fs::MAX_DIR_PAGE);
+        let page = match self.fs.read_dir_page(&dir, u64::from(cookie), limit) {
             Ok(e) => e,
             Err(e) => {
                 w.u32(status2_for(Some(e)));
@@ -369,23 +372,23 @@ impl Server {
         };
         w.u32(NFS_OK);
         let mut budget = count as i64;
-        let start = readdir_start(&ents, cookie as u64);
-        let mut i = start;
+        let ents = &page.entries;
+        let mut i = 0;
         while i < ents.len() {
             let e = &ents[i];
             let entry_size = (4 + 4 + 4 + ((e.name.len() + 3) & !3) + 4) as i64;
-            if budget - entry_size < 0 && i > start {
+            if budget - entry_size < 0 && i > 0 {
                 break;
             }
             budget -= entry_size;
             w.u32(1); // value follows
             w.u32(e.node.attr.fileid as u32);
             w.opaque(&e.name);
-            w.u32(entry_cookie(&ents, i) as u32);
+            w.u32(e.cookie);
             i += 1;
         }
         w.u32(0); // no more entries in this reply
-        w.bool(i >= ents.len());
+        w.bool(i >= ents.len() && page.eof);
         w.b
     }
 
@@ -477,24 +480,4 @@ fn read_sattr2(r: &mut Reader) -> SetAttr {
     a.atime = read_time2(r);
     a.mtime = read_time2(r);
     a
-}
-
-/// The index of the first entry after `cookie`. Entries with their own
-/// cookies resume after the last one the client saw, so a listing
-/// survives entries removed before it; others are numbered by position.
-pub(crate) fn readdir_start(ents: &[crate::fs::DirEntry], cookie: u64) -> usize {
-    if !ents.is_empty() && ents[0].cookie != 0 {
-        return ents
-            .iter()
-            .position(|e| e.cookie as u64 > cookie)
-            .unwrap_or(ents.len());
-    }
-    cookie.min(ents.len() as u64) as usize
-}
-
-pub(crate) fn entry_cookie(ents: &[crate::fs::DirEntry], i: usize) -> u64 {
-    match ents[i].cookie {
-        0 => i as u64 + 1,
-        c => c as u64,
-    }
 }
