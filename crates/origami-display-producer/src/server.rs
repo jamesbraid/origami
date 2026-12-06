@@ -140,16 +140,28 @@ impl Drop for Producer {
 fn serve(inner: Arc<Inner>, listener: UnixListener) {
     loop {
         let mut socks = vec![(listener.sock(), false), (inner.waker.0.sock(), false)];
-        let ids: Vec<u64> = {
+        let (ids, timeout_ms) = {
             let e = inner.engine.lock().unwrap();
             let mut ids = vec![];
             for v in &e.viewers {
                 socks.push((v.sock.sock(), !v.out.is_empty() && !v.hold_writes));
                 ids.push(v.serial());
             }
-            ids
+            #[cfg(target_os = "android")]
+            let timeout_ms = if e.viewers.iter().any(|v| {
+                v.android
+                    .as_ref()
+                    .is_some_and(crate::android::Transport::drain_pending)
+            }) {
+                10
+            } else {
+                -1
+            };
+            #[cfg(not(target_os = "android"))]
+            let timeout_ms = -1;
+            (ids, timeout_ms)
         };
-        let Ok(ready) = plat::poll(&socks) else {
+        let Ok(ready) = plat::poll(&socks, timeout_ms) else {
             return;
         };
         if inner.stop.load(Ordering::SeqCst) {
@@ -172,6 +184,8 @@ fn serve(inner: Arc<Inner>, listener: UnixListener) {
             }
         }
         e.bottom_half();
+        #[cfg(target_os = "android")]
+        e.check_android_drains();
         loop {
             for vi in 0..e.viewers.len() {
                 e.flush(vi);

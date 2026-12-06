@@ -109,10 +109,34 @@ impl Default for Config {
 
 pub(crate) struct Slot {
     pub region: u32,
-    pub shm: Shm,
+    pub pixels: PixelStorage,
     pub stale: Lines,
     pub lent: u32,
     pub retired: bool,
+}
+
+pub(crate) enum PixelStorage {
+    Shm(Shm),
+    #[cfg(target_os = "android")]
+    Android(crate::android::Buffer),
+}
+
+impl PixelStorage {
+    pub(crate) fn size(&self) -> u64 {
+        match self {
+            Self::Shm(shm) => shm.size,
+            #[cfg(target_os = "android")]
+            Self::Android(buffer) => buffer.size(),
+        }
+    }
+
+    pub(crate) fn available(&self, _lent: u32) -> bool {
+        match self {
+            Self::Shm(_) => true,
+            #[cfg(target_os = "android")]
+            Self::Android(buffer) => buffer.ready && _lent == 0,
+        }
+    }
 }
 
 pub(crate) struct Set {
@@ -272,6 +296,8 @@ pub(crate) struct Viewer {
     pub heads: Vec<VHead>,
     pub announced: HashSet<u32>,
     pub test_index: Option<u8>,
+    #[cfg(target_os = "android")]
+    pub android: Option<crate::android::Transport>,
     /// The viewer accepted `qemu.pointer-steering`.
     pub steers: bool,
     pub hold_writes: bool,
@@ -403,6 +429,23 @@ impl Engine {
     /// Whether a live viewer follows the guest's cursor through the steering block.
     pub fn steered(&self) -> bool {
         self.viewers.iter().any(|v| v.live && v.steers)
+    }
+
+    pub(crate) fn viewer_uses_android(&self, _vi: usize) -> bool {
+        #[cfg(target_os = "android")]
+        return self.viewers[_vi].android.is_some();
+        #[cfg(not(target_os = "android"))]
+        false
+    }
+
+    pub(crate) fn is_draining(&self, _vi: usize) -> bool {
+        #[cfg(target_os = "android")]
+        return self.viewers[_vi]
+            .android
+            .as_ref()
+            .is_some_and(crate::android::Transport::draining);
+        #[cfg(not(target_os = "android"))]
+        false
     }
 
     pub fn head_count(&self) -> usize {
@@ -633,6 +676,8 @@ impl Engine {
             heads: vec![],
             announced: HashSet::new(),
             test_index: None,
+            #[cfg(target_os = "android")]
+            android: None,
             steers: false,
             hold_writes: false,
             max_queued: 0,
@@ -757,6 +802,14 @@ impl Engine {
             M::Error(_) => self.viewers[vi].gone = true,
             M::Other { ty, flags, msg } => {
                 let idx = (ty >> 8) as u8;
+                #[cfg(target_os = "android")]
+                if self.viewers[vi]
+                    .android
+                    .as_ref()
+                    .is_some_and(|android| android.index == idx)
+                {
+                    return self.android_message(vi, ty as u8, flags, &msg);
+                }
                 if ty >= 0x0100 && self.viewers[vi].test_index == Some(idx) {
                     self.on_test_message(vi, (ty & 0xFF) as u8, &msg);
                 } else if flags & wire::F_MUST != 0 {
@@ -829,6 +882,23 @@ impl Engine {
                 payload,
             });
         }
+        #[cfg(target_os = "android")]
+        let android_grant = if crate::android::Transport::offered(&hello) {
+            let index = accepts.len() as u8 + 1;
+            match crate::android::Transport::new(index) {
+                Ok((android, grant)) => {
+                    features &= !wire::feat::RW_PIXELS;
+                    accepts.push(android.accept());
+                    self.viewers[vi].android = Some(android);
+                    Some(grant)
+                }
+                Err(_) => {
+                    return self.fail(vi, err::INTERNAL, "cannot create Android buffer socket")
+                }
+            }
+        } else {
+            None
+        };
         let orphans = if cfg!(windows) && hello.prev_viewer_id != 0 {
             match self.recover_orphans(vi, &hello) {
                 Ok(o) => Some(o),
@@ -878,6 +948,11 @@ impl Engine {
             accepts,
         };
         self.plain(vi, welcome.encode());
+        #[cfg(target_os = "android")]
+        if let Some(grant) = android_grant {
+            let side = self.viewers[vi].android.as_ref().unwrap().side_message();
+            self.queue(vi, side, Some(grant), Tag::Plain);
+        }
         if let Some(o) = orphans {
             self.plain(vi, wire::orphans(&o));
         }
@@ -940,17 +1015,26 @@ impl Engine {
         if self.viewers[vi].announced.contains(&s.region) {
             return;
         }
+        #[cfg(not(target_os = "android"))]
+        let PixelStorage::Shm(shm) = &s.pixels;
+        #[cfg(target_os = "android")]
+        let shm = match &s.pixels {
+            PixelStorage::Shm(shm) => shm,
+            PixelStorage::Android(buffer) => {
+                return self.announce_android_slot(vi, u64::from(set.id), s, buffer);
+            }
+        };
         let access = wire::ACCESS_READ | if set.writable { wire::ACCESS_WRITE } else { 0 };
         let r = wire::Region {
             id: s.region,
             kind: wire::KIND_SLOT,
             storage: wire::STORAGE_SHM,
             access,
-            size: s.shm.size,
+            size: shm.size,
             payload: vec![],
         };
         self.viewers[vi].announced.insert(s.region);
-        self.queue(vi, r.encode(), Some(s.shm.grant()), Tag::Region(s.region));
+        self.queue(vi, r.encode(), Some(shm.grant()), Tag::Region(s.region));
     }
 
     /// Remove viewer `vi` (already marked gone): release its input, retire
@@ -1030,7 +1114,7 @@ impl Engine {
                 h.reference.len() as u64
                     + h.sets
                         .iter()
-                        .map(|x| x.slots.iter().map(|s| s.shm.size).sum::<u64>())
+                        .map(|x| x.slots.iter().map(|s| s.pixels.size()).sum::<u64>())
                         .sum::<u64>()
             })
             .sum();

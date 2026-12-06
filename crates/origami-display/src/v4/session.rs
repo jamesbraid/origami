@@ -1,6 +1,12 @@
 //! The viewer side of a version 4 session: handshake, regions, heads, and
 //! frame leases that release themselves.
 
+#[path = "android.rs"]
+pub mod android;
+
+use self::android::{
+    android_generation, android_stream, AndroidFrameLease, AndroidGate, AndroidSlot, AndroidState,
+};
 use super::regions::{Expect, GpuPlane, GpuSlot, Mapping, PortTable, StateView};
 use super::sys::{self, AsSock, Passed, UnixStream};
 use super::transport::{send_all, Fault, Reader};
@@ -18,6 +24,7 @@ pub enum SessionError {
     Protocol(String),
     /// The producer sent `ERROR` and closed.
     Producer(ErrorMsg),
+    Unavailable(String),
     Closed,
 }
 
@@ -27,6 +34,7 @@ impl std::fmt::Display for SessionError {
             SessionError::Io(e) => write!(f, "{e}"),
             SessionError::Protocol(s) => write!(f, "producer broke the protocol: {s}"),
             SessionError::Producer(e) => write!(f, "producer error {}: {}", e.code, e.text),
+            SessionError::Unavailable(s) => f.write_str(s),
             SessionError::Closed => f.write_str("the producer closed the connection"),
         }
     }
@@ -118,24 +126,43 @@ struct HeadState {
     cursor_seen: u32,
 }
 
-struct Shared {
+pub(super) struct Shared {
     sock: Mutex<UnixStream>,
+    interrupt: UnixStream,
     feedback: Mapping,
     heads: Mutex<Vec<HeadState>>,
     closed: Arc<AtomicBool>,
+    closed_by_viewer: AtomicBool,
+    android_draining: AtomicBool,
+    android_request_gate: Mutex<()>,
+    android_drain: Mutex<AndroidDrain>,
+    android_drain_changed: std::sync::Condvar,
+    android_extension: Mutex<Option<(u64, u8)>>,
+    android_gate: Mutex<Arc<AndroidGate>>,
+    android_leases: Mutex<HashMap<(u32, u16), (u64, bool)>>,
+}
+
+#[derive(Default)]
+struct AndroidDrain {
+    serial: Option<u64>,
+    acknowledged: bool,
 }
 
 impl Shared {
-    fn write(&self, m: &[u8]) -> io::Result<()> {
+    pub(super) fn write(&self, m: &[u8]) -> io::Result<()> {
         let s = self.sock.lock().unwrap();
         send_all(&*s, m, None)
     }
 
     /// A write failed: the producer would never hear the request, so end the
     /// session. `recv` then sees the stream end.
-    fn fail(&self) {
+    pub(super) fn fail(&self) {
         self.closed.store(true, Ordering::Release);
-        let _ = self.sock.lock().unwrap().shutdown(std::net::Shutdown::Both);
+        let _ = self.interrupt.shutdown(std::net::Shutdown::Both);
+        {
+            let _drain = self.android_drain.lock().unwrap();
+            self.android_drain_changed.notify_all();
+        }
     }
 
     fn store_release(&self, head: u32, lease: u16, seq: u64) {
@@ -215,29 +242,7 @@ impl FrameLease {
         if !std::mem::replace(&mut self.live, false) {
             return;
         }
-        let f = &self.frame;
-        self.shared.store_release(f.head, f.lease, f.lease_seq);
-        if !resend {
-            return;
-        }
-        let req = {
-            let heads = self.shared.heads.lock().unwrap();
-            heads
-                .get(f.head as usize)
-                .filter(|h| h.want_frame)
-                .map(|h| wire::Request {
-                    head: f.head,
-                    kinds: wire::REQ_FRAME,
-                    frame_seen: h.frame_seen,
-                    cursor_seen: h.cursor_seen,
-                    flags: 0,
-                })
-        };
-        if let Some(r) = req {
-            if self.shared.write(&r.encode()).is_err() {
-                self.shared.fail();
-            }
-        }
+        release_frame(&self.shared, &self.frame, resend);
     }
 }
 
@@ -247,8 +252,74 @@ impl Drop for FrameLease {
     }
 }
 
+pub(super) fn release_android_frame(shared: &Shared, f: &Frame, resend: bool) {
+    let mut leases = shared.android_leases.lock().unwrap();
+    if shared.closed.load(Ordering::Acquire) {
+        return;
+    }
+    if let Some((seq, active)) = leases.get_mut(&(f.head, f.lease)) {
+        if *seq == f.lease_seq {
+            *active = false;
+        }
+    }
+    shared.store_release(f.head, f.lease, f.lease_seq);
+    drop(leases);
+    if resend {
+        resend_frame_request(
+            shared,
+            f,
+            Some(std::time::Instant::now() + Duration::from_millis(250)),
+        );
+    }
+}
+
+fn release_frame(shared: &Shared, f: &Frame, resend: bool) {
+    shared.store_release(f.head, f.lease, f.lease_seq);
+    if resend {
+        resend_frame_request(shared, f, None);
+    }
+}
+
+fn resend_frame_request(shared: &Shared, f: &Frame, deadline: Option<std::time::Instant>) {
+    let _gate = match deadline {
+        Some(deadline) => match android::request_gate_until(shared, deadline) {
+            Ok(gate) => gate,
+            Err(_) => return shared.fail(),
+        },
+        None => shared.android_request_gate.lock().unwrap(),
+    };
+    if shared.android_draining.load(Ordering::Acquire) {
+        return;
+    }
+    let req = {
+        let heads = shared.heads.lock().unwrap();
+        heads
+            .get(f.head as usize)
+            .filter(|h| h.want_frame)
+            .map(|h| wire::Request {
+                head: f.head,
+                kinds: wire::REQ_FRAME,
+                frame_seen: h.frame_seen,
+                cursor_seen: h.cursor_seen,
+                flags: 0,
+            })
+    };
+    if let Some(request) = req {
+        let msg = request.encode();
+        let result = match deadline {
+            Some(deadline) => android::write_drain(shared, &msg, deadline),
+            None => shared.write(&msg),
+        };
+        if result.is_err() {
+            shared.fail();
+        }
+    }
+}
+
 pub enum Event {
     Frame(FrameLease),
+    AndroidFrame(AndroidFrameLease),
+    AndroidRegion(Arc<AndroidSlot>),
     Head(Head),
     CursorNotify {
         head: u32,
@@ -295,6 +366,13 @@ impl SessionHandle {
 
     /// Ask for a frame. Records the request so a release re-sends it.
     pub fn request(&self, head: u32, sample_now: bool) -> io::Result<()> {
+        let _gate = self.0.android_request_gate.lock().unwrap();
+        if self.0.android_draining.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "Android display is draining",
+            ));
+        }
         let r = {
             let mut heads = self.0.heads.lock().unwrap();
             let h = heads
@@ -337,8 +415,127 @@ impl SessionHandle {
         self.0.write(m)
     }
 
+    pub(super) fn begin_android_drain(&self) -> io::Result<()> {
+        self.begin_android_drain_until(std::time::Instant::now() + Duration::from_millis(500))
+    }
+
+    fn begin_android_drain_until(&self, deadline: std::time::Instant) -> io::Result<()> {
+        let _gate = loop {
+            match self.0.android_request_gate.try_lock() {
+                Ok(gate) => break gate,
+                Err(std::sync::TryLockError::Poisoned(_)) => {
+                    return Err(io::Error::other("display request lock poisoned"))
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if std::time::Instant::now() >= deadline {
+                        self.0.fail();
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "Android drain could not stop requests",
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        };
+        if self.0.closed.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "Android display already closed",
+            ));
+        }
+        self.0.android_draining.store(true, Ordering::Release);
+        for head in self.0.heads.lock().unwrap().iter_mut() {
+            head.want_frame = false;
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_android_drain(&self, timeout: Duration) -> io::Result<()> {
+        if self.0.android_drain.lock().unwrap().acknowledged {
+            return Ok(());
+        }
+        let deadline = std::time::Instant::now()
+            .checked_add(timeout)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Android drain timeout too large",
+                )
+            })?;
+        if let Err(error) = self.begin_android_drain_until(deadline) {
+            // Another waiter's acknowledgement closes the session under this one.
+            if self.0.android_drain.lock().unwrap().acknowledged {
+                return Ok(());
+            }
+            return Err(error);
+        }
+        if self
+            .0
+            .android_leases
+            .lock()
+            .unwrap()
+            .values()
+            .any(|&(_, active)| active)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Android GPU leases are still active",
+            ));
+        }
+        let extension = *self.0.android_extension.lock().unwrap();
+        let Some((session, index)) = extension else {
+            // With no drain message, closing the viewer retires its slot set.
+            self.close();
+            return Ok(());
+        };
+        let serial = 1u64;
+        {
+            let mut drain = self.0.android_drain.lock().unwrap();
+            if drain.serial.is_none() {
+                drain.serial = Some(serial);
+                let mut msg = wire::Out::new(wire::ext_type(index, 3), wire::F_MUST);
+                msg.u64(session).u64(serial);
+                if let Err(error) = android::write_drain(&self.0, &msg.finish(), deadline) {
+                    drop(drain);
+                    self.0.fail();
+                    return Err(error);
+                }
+            }
+        }
+        let mut drain = self.0.android_drain.lock().unwrap();
+        loop {
+            if drain.acknowledged {
+                drop(drain);
+                self.0.fail();
+                return Ok(());
+            }
+            if self.0.closed.load(Ordering::Acquire) {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "Android drain connection closed",
+                ));
+            }
+            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                drop(drain);
+                self.0.fail();
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Android drain acknowledgement timed out",
+                ));
+            };
+            let (next, _) = self
+                .0
+                .android_drain_changed
+                .wait_timeout(drain, left)
+                .unwrap();
+            drain = next;
+        }
+    }
+
     /// End the session: the thread reading events sees the stream end.
     pub fn close(&self) {
+        self.0.closed_by_viewer.store(true, Ordering::Release);
         self.0.fail();
     }
 }
@@ -355,10 +552,14 @@ pub struct Session {
     /// The storage classes `HELLO` listed: no other may arrive.
     classes: Vec<u32>,
     ports: Arc<PortTable>,
+    android: AndroidState,
     ready: bool,
     handles_seen_sent: u64,
     pub frames_received: u64,
 }
+
+/// How often a handshake waiting for the producer checks whether to give up.
+const HANDSHAKE_SLICE: Duration = Duration::from_millis(100);
 
 /// Wait up to `t` for `sock` to be readable. True when it is.
 pub fn wait_readable(sock: &impl AsSock, t: Option<Duration>) -> io::Result<bool> {
@@ -368,12 +569,50 @@ pub fn wait_readable(sock: &impl AsSock, t: Option<Duration>) -> io::Result<bool
 impl Session {
     /// Say `HELLO` and read until `READY`.
     pub fn connect(stream: UnixStream, p: &HelloParams) -> Result<Session, SessionError> {
-        let mut storage = [0u32; 8];
-        let mut list = p.storage.clone();
+        Session::connect_until(stream, p, &|| false)
+    }
+
+    /// `connect`, but gives up with `Closed` within a poll slice of `cancelled`
+    /// turning true. On Windows `shutdown` from another thread does not wake a
+    /// read that is already blocked.
+    pub fn connect_until(
+        stream: UnixStream,
+        p: &HelloParams,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Session, SessionError> {
+        let mut list = Vec::new();
+        for &kind in &p.storage {
+            if kind != 0 && !list.contains(&kind) {
+                list.push(kind);
+            }
+        }
+        list.truncate(7);
         if !list.contains(&wire::STORAGE_SHM) {
+            list.truncate(6);
             list.push(wire::STORAGE_SHM);
         }
-        for (i, s) in list.iter().take(7).enumerate() {
+        let ahb_offers: Vec<_> = p
+            .offers
+            .iter()
+            .filter_map(|o| {
+                let valid_payload = match o.name.as_str() {
+                    wire::EXT_AHB => o.payload == [0; 8],
+                    wire::ANDROID_AHB_EXT => o.payload.is_empty(),
+                    _ => false,
+                };
+                (valid_payload && o.version_min <= 1 && o.version_max >= 1)
+                    .then_some(o.name.as_str())
+            })
+            .collect();
+        if list.contains(&wire::STORAGE_ANDROID_HARDWARE_BUFFER) && ahb_offers.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Android hardware buffer extension must be offered with storage",
+            )
+            .into());
+        }
+        let mut storage = [0u32; 8];
+        for (i, s) in list.iter().enumerate() {
             storage[i] = *s;
         }
         let hello = Hello {
@@ -393,7 +632,14 @@ impl Session {
         };
         sys::no_sigpipe(&stream)?;
         send_all(&stream, &hello.encode(), None)?;
-        Session::handshake(stream, p.prev.is_some(), list, p.mach.clone())
+        Session::handshake(
+            stream,
+            p.prev.is_some(),
+            list,
+            p.mach.clone(),
+            &ahb_offers,
+            cancelled,
+        )
     }
 
     fn handshake(
@@ -401,13 +647,18 @@ impl Session {
         named_prev: bool,
         classes: Vec<u32>,
         mach: Option<MachStart>,
+        ahb_offers: &[&str],
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Session, SessionError> {
         let ports = PortTable::new(mach.as_ref().map_or(release_port as fn(u32), |m| m.1));
         let mut reader = Reader::new();
         let mut welcome: Option<Welcome> = None;
+        let ahb_offered = classes.contains(&wire::STORAGE_ANDROID_HARDWARE_BUFFER);
+        let mut android_side: Option<Passed> = None;
         let mut regions: HashMap<u32, (Region, Backing)> = HashMap::new();
         let mut heads: Vec<HeadState> = vec![];
         let mut pre_cursor = vec![];
+        let mut pre_android = Vec::new();
         loop {
             loop {
                 let got = reader.next_with(|h, m, fd| (ToViewer::decode(h, m), fd))?;
@@ -421,14 +672,71 @@ impl Session {
                                 None => ports.fail("malformed accept".into()),
                             }
                         }
-                        welcome = Some(w)
+                        if ahb_offered
+                            && (w.state_region == 0
+                                || w.feedback_region == 0
+                                || w.state_region == w.feedback_region)
+                        {
+                            return Err(SessionError::Protocol(
+                                "invalid Android state and feedback region IDs".into(),
+                            ));
+                        }
+                        let mut ahb = w
+                            .accepts
+                            .iter()
+                            .filter(|a| android::is_ahb_extension(&a.name));
+                        if let Some(a) = ahb.next() {
+                            if !ahb_offered || !ahb_offers.contains(&a.name.as_str()) {
+                                return Err(SessionError::Protocol(
+                                    "unsolicited Android hardware buffer extension".into(),
+                                ));
+                            }
+                            let valid_payload = if a.name == wire::EXT_AHB {
+                                a.payload == wire::AHB_ACCEPT
+                            } else {
+                                a.payload.is_empty()
+                            };
+                            if a.version != wire::ANDROID_AHB_VERSION
+                                || a.index == 0
+                                || !valid_payload
+                                || ahb.next().is_some()
+                            {
+                                return Err(SessionError::Protocol(
+                                    "invalid Android hardware buffer extension".into(),
+                                ));
+                            }
+                        } else if ahb_offered {
+                            return Err(SessionError::Protocol(
+                                "Android hardware buffer extension not accepted".into(),
+                            ));
+                        }
+                        welcome = Some(w);
                     }
+
                     ToViewer::Orphans(o) if named_prev && o.len() <= 32 => close_orphans(&o),
                     ToViewer::Orphans(_) => {
                         return Err(SessionError::Protocol("unsolicited ORPHANS".into()))
                     }
                     ToViewer::Error(e) => return Err(SessionError::Producer(e)),
+                    ToViewer::Region(r) if r.storage == wire::STORAGE_ANDROID_HARDWARE_BUFFER => {
+                        if android_side.is_none() || pre_android.len() >= wire::MAX_SLOTS {
+                            return Err(SessionError::Protocol(
+                                "unexpected or excessive Android region".into(),
+                            ));
+                        }
+                        pre_android.push(r);
+                    }
                     ToViewer::Region(r) => {
+                        if ahb_offered && regions.contains_key(&r.id) {
+                            return Err(SessionError::Protocol(
+                                "duplicate Android session region ID".into(),
+                            ));
+                        }
+                        if ahb_offered && r.kind == wire::KIND_SLOT {
+                            return Err(SessionError::Protocol(
+                                "shared-memory pixel slot in Android imported session".into(),
+                            ));
+                        }
                         let m = map_region(&r, fd, &classes, &ports)?;
                         regions.insert(r.id, (r, m));
                     }
@@ -443,18 +751,68 @@ impl Session {
                         heads[n].info = Some(h);
                     }
                     ToViewer::CursorImage(c) => pre_cursor.push(c),
+                    ToViewer::Other { ty, flags, msg }
+                        if welcome.as_ref().is_some_and(|w| {
+                            w.accepts.iter().any(|a| {
+                                android::is_ahb_extension(&a.name)
+                                    && ty == wire::ext_type(a.index, 1)
+                            })
+                        }) =>
+                    {
+                        if flags != wire::F_MUST | wire::F_HANDLE || fd.is_none() {
+                            return Err(SessionError::Protocol(
+                                "Android side channel requires a handle".into(),
+                            ));
+                        }
+                        if msg.len() != 16 || msg[8..16] != [0; 8] || android_side.is_some() {
+                            return Err(SessionError::Protocol(
+                                "invalid Android side channel".into(),
+                            ));
+                        }
+                        let side = fd.unwrap();
+                        if !android_stream(&side) {
+                            return Err(SessionError::Protocol(
+                                "Android side channel is not a connected stream".into(),
+                            ));
+                        }
+                        android_side = Some(side);
+                    }
                     ToViewer::Ready => {
                         let w = welcome
                             .ok_or_else(|| SessionError::Protocol("READY before WELCOME".into()))?;
-                        return Session::finish(
-                            stream, reader, w, regions, heads, pre_cursor, classes, ports,
-                        );
+                        if w.accepts.iter().any(|a| android::is_ahb_extension(&a.name))
+                            && android_side.is_none()
+                        {
+                            return Err(SessionError::Protocol(
+                                "missing Android side channel".into(),
+                            ));
+                        }
+                        let mut session = Session::finish(
+                            stream,
+                            reader,
+                            w,
+                            regions,
+                            heads,
+                            pre_cursor,
+                            classes,
+                            ports,
+                            android_side,
+                        )?;
+                        for region in pre_android {
+                            session.accept_android_region(region)?;
+                        }
+                        return Ok(session);
                     }
                     _ => {}
                 }
             }
             if reader.at_eof() {
                 return Err(SessionError::Closed);
+            }
+            while !wait_readable(&stream, Some(HANDSHAKE_SLICE))? {
+                if cancelled() {
+                    return Err(SessionError::Closed);
+                }
             }
             match reader.fill(stream.sock()) {
                 Ok(_) => {}
@@ -474,7 +832,40 @@ impl Session {
         pre_cursor: Vec<wire::CursorImage>,
         classes: Vec<u32>,
         ports: Arc<PortTable>,
+        android_side: Option<Passed>,
     ) -> Result<Session, SessionError> {
+        #[cfg(unix)]
+        if let Some(side) = &android_side {
+            use std::os::fd::AsRawFd;
+            // SAFETY: side is an owned descriptor; fcntl reads and updates its status flags.
+            let flags = unsafe { libc::fcntl(side.as_raw_fd(), libc::F_GETFL) };
+            if flags < 0
+                || unsafe {
+                    libc::fcntl(side.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK)
+                } < 0
+            {
+                return Err(io::Error::last_os_error().into());
+            }
+        }
+        if welcome
+            .accepts
+            .iter()
+            .any(|a| android::is_ahb_extension(&a.name))
+        {
+            let state = regions
+                .get(&welcome.state_region)
+                .map(|(r, _)| (r.kind, r.access));
+            let feedback = regions
+                .get(&welcome.feedback_region)
+                .map(|(r, _)| (r.kind, r.access));
+            if state != Some((wire::KIND_STATE, wire::ACCESS_READ))
+                || feedback != Some((wire::KIND_FEEDBACK, wire::ACCESS_READ | wire::ACCESS_WRITE))
+            {
+                return Err(SessionError::Protocol(
+                    "invalid Android state and feedback regions".into(),
+                ));
+            }
+        }
         let closed = Arc::new(AtomicBool::new(false));
         let state_map = regions
             .remove(&welcome.state_region)
@@ -493,10 +884,26 @@ impl Session {
         }
         let shared = Arc::new(Shared {
             sock: Mutex::new(stream.try_clone()?),
+            interrupt: stream.try_clone()?,
             feedback: fb_map,
             heads: Mutex::new(heads),
             closed,
+            closed_by_viewer: AtomicBool::new(false),
+            android_draining: AtomicBool::new(false),
+            android_request_gate: Mutex::new(()),
+            android_drain: Mutex::new(AndroidDrain::default()),
+            android_drain_changed: std::sync::Condvar::new(),
+            android_extension: Mutex::new(
+                welcome
+                    .accepts
+                    .iter()
+                    .find(|a| a.name == wire::ANDROID_AHB_EXT)
+                    .map(|a| (welcome.session_id, a.index)),
+            ),
+            android_gate: Mutex::new(Arc::new(AndroidGate::default())),
+            android_leases: Mutex::new(HashMap::new()),
         });
+        let published = welcome.accepts.iter().any(|a| a.name == wire::EXT_AHB);
         let mut s = Session {
             shared,
             sock: stream,
@@ -507,6 +914,7 @@ impl Session {
             regions: regions.into_iter().map(|(k, (_, m))| (k, m)).collect(),
             classes,
             ports,
+            android: AndroidState::new(android_side, published),
             ready: true,
             handles_seen_sent: 0,
             frames_received: 0,
@@ -571,12 +979,61 @@ impl Session {
 
     /// The next event, waiting up to `timeout` (`None`: forever). `Ok(None)` on timeout.
     pub fn recv(&mut self, timeout: Option<Duration>) -> Result<Option<Event>, SessionError> {
+        let result = self.recv_inner(timeout);
+        let result = if self.viewer_closed_android() {
+            Err(SessionError::Closed)
+        } else {
+            result
+        };
+        if result.is_err() {
+            self.abort_android();
+        }
+        result
+    }
+
+    fn viewer_closed_android(&self) -> bool {
+        self.android.published && self.shared.closed_by_viewer.load(Ordering::Acquire)
+    }
+
+    fn recv_inner(&mut self, timeout: Option<Duration>) -> Result<Option<Event>, SessionError> {
         let deadline = timeout.map(|t| std::time::Instant::now() + t);
         loop {
+            if self.viewer_closed_android() {
+                return Err(SessionError::Closed);
+            }
+            if self
+                .android
+                .header_started
+                .is_some_and(|start| start.elapsed() >= Duration::from_secs(2))
+            {
+                return Err(SessionError::Protocol(
+                    "Android side channel stalled".into(),
+                ));
+            }
+            self.finish_android_worker()?;
+            if self.android.header_len == self.android.header_size()
+                && self.android.worker.is_none()
+            {
+                self.start_android_worker()?;
+            }
             if let Some(e) = self.pending.pop_front() {
                 return Ok(Some(e));
             }
-            if self.step()? {
+            if let Some((frame, started)) = &self.android.deferred {
+                if self.shared.closed.load(Ordering::Acquire) {
+                    return Err(SessionError::Closed);
+                }
+                if self.android.regions.contains_key(&frame.region) {
+                    let (frame, _) = self.android.deferred.take().unwrap();
+                    self.on_frame(frame)?;
+                    continue;
+                }
+                if started.elapsed() >= Duration::from_secs(2) {
+                    return Err(SessionError::Protocol(
+                        "Android frame handle stalled".into(),
+                    ));
+                }
+            } else if self.step()? {
                 continue;
             }
             if self.reader.at_eof() {
@@ -593,7 +1050,50 @@ impl Session {
                 }
                 None => None,
             };
-            if wait_readable(&self.sock, left)? {
+            let started = self
+                .android
+                .header_started
+                .into_iter()
+                .chain(self.android.deferred.as_ref().map(|(_, started)| *started))
+                .min();
+            let left = if let Some(started) = started {
+                let Some(remaining) = Duration::from_secs(2).checked_sub(started.elapsed()) else {
+                    self.abort_android();
+                    return Err(SessionError::Protocol(
+                        "Android side channel stalled".into(),
+                    ));
+                };
+                Some(left.map_or(remaining, |d| d.min(remaining)))
+            } else {
+                left
+            };
+            let left = if self.android.worker.is_some() {
+                Some(left.map_or(Duration::from_millis(10), |d| {
+                    d.min(Duration::from_millis(10))
+                }))
+            } else {
+                left
+            };
+            let (main_ready, side_ready) = self.wait_inputs(left)?;
+            if side_ready {
+                if let Err(error) = self.read_android_header() {
+                    if matches!(&error, SessionError::Io(e) if e.kind() == io::ErrorKind::UnexpectedEof)
+                    {
+                        if main_ready {
+                            self.reader.fill(self.sock.sock())?;
+                            while self.step()? {}
+                        }
+                        if self.shared.closed.load(Ordering::Acquire)
+                            && self.shared.android_drain.lock().unwrap().acknowledged
+                        {
+                            return Err(SessionError::Closed);
+                        }
+                        return Err(SessionError::Protocol("Android side channel EOF".into()));
+                    }
+                    return Err(error);
+                }
+            }
+            if main_ready {
                 match self.reader.fill(self.sock.sock()) {
                     Ok(_) => {}
                     Err(Fault::Io(e)) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -614,11 +1114,52 @@ impl Session {
         };
         match msg? {
             ToViewer::Frame(f) => self.on_frame(f)?,
+            ToViewer::Region(r) if r.storage == wire::STORAGE_ANDROID_HARDWARE_BUFFER => {
+                self.accept_android_region(r)?;
+            }
             ToViewer::Region(r) => {
+                if self
+                    .welcome
+                    .accepts
+                    .iter()
+                    .any(|a| android::is_ahb_extension(&a.name))
+                    && (r.id == self.welcome.state_region
+                        || r.id == self.welcome.feedback_region
+                        || self.regions.contains_key(&r.id))
+                {
+                    return Err(SessionError::Protocol(
+                        "duplicate Android session region ID".into(),
+                    ));
+                }
+                if self
+                    .welcome
+                    .accepts
+                    .iter()
+                    .any(|a| android::is_ahb_extension(&a.name))
+                    && r.kind == wire::KIND_SLOT
+                {
+                    return Err(SessionError::Protocol(
+                        "shared-memory pixel slot in Android imported session".into(),
+                    ));
+                }
                 let m = map_region(&r, fd, &self.classes, &self.ports)?;
                 self.regions.insert(r.id, m);
             }
             ToViewer::RegionGone(id) => {
+                if let Some(region) = self.android.waiting.remove(&id) {
+                    if self.android.retired.len() >= wire::MAX_SLOTS {
+                        return Err(SessionError::Protocol(
+                            "too many retired Android regions".into(),
+                        ));
+                    }
+                    self.android
+                        .retired
+                        .insert(id, (android_generation(&region), region.size));
+                }
+                if let Some((region, slot)) = self.android.regions.remove(&id) {
+                    slot.state.lock().unwrap().retired = true;
+                    self.android_gate().record(region.size, &slot.buffer);
+                }
                 self.regions.remove(&id);
                 self.ports.discard(id);
                 self.pending.push_back(Event::RegionGone(id));
@@ -648,8 +1189,42 @@ impl Session {
                 self.shared.closed.store(true, Ordering::Release);
                 return Err(SessionError::Producer(e));
             }
-            ToViewer::Other { ty, msg, .. } => {
-                if ty >= 0x0100 {
+            ToViewer::Other { ty, flags, msg } => {
+                if self
+                    .shared
+                    .android_extension
+                    .lock()
+                    .unwrap()
+                    .is_some_and(|(_, index)| ty == wire::ext_type(index, 4))
+                {
+                    let valid_header = flags == wire::F_MUST && msg.len() == 24;
+                    let session = msg
+                        .get(8..16)
+                        .map(|b| u64::from_le_bytes(b.try_into().unwrap()));
+                    let serial = msg
+                        .get(16..24)
+                        .map(|b| u64::from_le_bytes(b.try_into().unwrap()));
+                    let mut drain = self.shared.android_drain.lock().unwrap();
+                    let active = self
+                        .shared
+                        .android_leases
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .any(|&(_, active)| active);
+                    if !valid_header
+                        || session != Some(self.welcome.session_id)
+                        || serial != drain.serial
+                        || drain.acknowledged
+                        || active
+                    {
+                        return Err(SessionError::Protocol(
+                            "invalid Android drain acknowledgement".into(),
+                        ));
+                    }
+                    drain.acknowledged = true;
+                    self.shared.android_drain_changed.notify_all();
+                } else if ty >= 0x0100 {
                     self.pending.push_back(Event::Ext { ty, msg });
                 } else {
                     self.pending.push_back(Event::Unknown { ty });
@@ -667,11 +1242,70 @@ impl Session {
     }
 
     fn on_frame(&mut self, f: Frame) -> Result<(), SessionError> {
-        let backing = self
-            .regions
-            .get(&f.region)
-            .ok_or_else(|| SessionError::Protocol("FRAME names an unknown region".into()))?
-            .clone();
+        if self.android.published && self.android.waiting.contains_key(&f.region) {
+            self.android.deferred = Some((f, std::time::Instant::now()));
+            return Ok(());
+        }
+        if self
+            .welcome
+            .accepts
+            .iter()
+            .any(|a| android::is_ahb_extension(&a.name))
+            && !self.android.regions.contains_key(&f.region)
+        {
+            return Err(SessionError::Protocol(
+                "FRAME is not an Android slot".into(),
+            ));
+        }
+        if self.android.waiting.contains_key(&f.region) {
+            return Err(SessionError::Protocol(
+                "Android frame before import ready".into(),
+            ));
+        }
+        if let Some((_, slot)) = self.android.regions.get(&f.region) {
+            if !slot.state.lock().unwrap().ready {
+                return Err(SessionError::Protocol(
+                    "Android frame before import ready".into(),
+                ));
+            }
+            let heads = self.shared.heads.lock().unwrap();
+            if heads
+                .get(f.head as usize)
+                .and_then(|h| h.info.as_ref())
+                .is_none()
+                || f.head as usize >= wire::FEEDBACK_HEADS
+                || f.lease as usize >= wire::MAX_LEASES
+                || f.lease as u32 >= self.welcome.credit.max(1)
+                || f.lease_seq == 0
+            {
+                return Err(SessionError::Protocol("invalid Android frame lease".into()));
+            }
+            drop(heads);
+            let mut leases = self.shared.android_leases.lock().unwrap();
+            if leases
+                .get(&(f.head, f.lease))
+                .is_some_and(|&(seq, active)| active || f.lease_seq <= seq)
+            {
+                return Err(SessionError::Protocol(
+                    "duplicate or stale Android frame lease".into(),
+                ));
+            }
+            leases.insert((f.head, f.lease), (f.lease_seq, true));
+        }
+        self.on_frame_inner(f)
+    }
+
+    fn on_frame_inner(&mut self, f: Frame) -> Result<(), SessionError> {
+        let android = self.android.regions.get(&f.region).cloned();
+        let backing = android
+            .is_none()
+            .then(|| {
+                self.regions
+                    .get(&f.region)
+                    .cloned()
+                    .ok_or_else(|| SessionError::Protocol("FRAME names an unknown region".into()))
+            })
+            .transpose()?;
         let (info, stale) = {
             let mut heads = self.shared.heads.lock().unwrap();
             let h = heads
@@ -689,39 +1323,64 @@ impl Session {
             let stale = f.mode_serial != info.mode_serial;
             (info, stale)
         };
-        // A GPU slot describes its own plane; HEAD's stride does not apply.
-        let (stride, offset, fourcc) = match &backing {
-            Backing::Shm(slot) => {
-                if !stale && slot.len() < info.stride as usize * info.height as usize {
-                    return Err(SessionError::Protocol("slot smaller than its head".into()));
+        if let Some((region, slot)) = android {
+            let plane = android::plane(&region)?;
+            if !stale
+                && ((plane.width, plane.height) != (info.width, info.height)
+                    || (!self.android.published && plane.stride != info.stride))
+            {
+                return Err(SessionError::Protocol(
+                    "Android slot does not match its head".into(),
+                ));
+            }
+            self.pending
+                .push_back(Event::AndroidFrame(AndroidFrameLease {
+                    shared: self.shared.clone(),
+                    frame: f,
+                    buffer: slot.buffer.clone(),
+                    width: info.width,
+                    height: info.height,
+                    stride: plane.stride,
+                    fourcc: plane.fourcc,
+                    stale_mode: stale,
+                    live: true,
+                }));
+        } else {
+            let backing = backing.unwrap();
+            // A GPU slot describes its own plane; HEAD's stride does not apply.
+            let (stride, offset, fourcc) = match &backing {
+                Backing::Shm(slot) => {
+                    if !stale && slot.len() < info.stride as usize * info.height as usize {
+                        return Err(SessionError::Protocol("slot smaller than its head".into()));
+                    }
+                    (info.stride, 0, info.fourcc)
                 }
-                (info.stride, 0, info.fourcc)
-            }
-            Backing::Gpu(g) => {
-                if !stale && g.size_px() != (info.width, info.height) {
-                    return Err(SessionError::Protocol(
-                        "GPU slot is not its head's size".into(),
-                    ));
+                Backing::Gpu(g) => {
+                    if !stale && g.size_px() != (info.width, info.height) {
+                        return Err(SessionError::Protocol(
+                            "GPU slot is not its head's size".into(),
+                        ));
+                    }
+                    (g.stride(), g.offset(), g.fourcc())
                 }
-                (g.stride(), g.offset(), g.fourcc())
-            }
-            Backing::Fence => {
-                return Err(SessionError::Protocol("FRAME names a fence".into()));
-            }
-        };
+                Backing::Fence => {
+                    return Err(SessionError::Protocol("FRAME names a fence".into()));
+                }
+            };
+            self.pending.push_back(Event::Frame(FrameLease {
+                shared: self.shared.clone(),
+                backing,
+                width: info.width,
+                height: info.height,
+                stride,
+                offset,
+                fourcc,
+                stale_mode: stale,
+                frame: f,
+                live: true,
+            }));
+        }
         self.frames_received += 1;
-        self.pending.push_back(Event::Frame(FrameLease {
-            shared: self.shared.clone(),
-            backing,
-            width: info.width,
-            height: info.height,
-            stride,
-            offset,
-            fourcc,
-            stale_mode: stale,
-            frame: f,
-            live: true,
-        }));
         Ok(())
     }
 
@@ -732,7 +1391,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.shared.closed.store(true, Ordering::Release);
+        self.abort_android();
     }
 }
 
@@ -836,6 +1495,7 @@ mod tests {
             .unwrap();
         let fb = Arc::try_unwrap(memfd(65536)).ok().unwrap();
         let shared = Arc::new(Shared {
+            interrupt: a.try_clone().unwrap(),
             sock: Mutex::new(a),
             feedback: fb,
             heads: Mutex::new(vec![HeadState {
@@ -844,6 +1504,14 @@ mod tests {
                 ..Default::default()
             }]),
             closed: Arc::new(AtomicBool::new(false)),
+            closed_by_viewer: AtomicBool::new(false),
+            android_draining: AtomicBool::new(false),
+            android_request_gate: Mutex::new(()),
+            android_drain: Mutex::new(AndroidDrain::default()),
+            android_drain_changed: std::sync::Condvar::new(),
+            android_extension: Mutex::new(None),
+            android_gate: Mutex::new(Arc::new(AndroidGate::default())),
+            android_leases: Mutex::new(HashMap::new()),
         });
         let frame = Frame {
             head: 0,

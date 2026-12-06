@@ -84,6 +84,13 @@ pub const MACH_REGISTER: u32 = 0x4453_4d01;
 pub const MACH_SLOT: u32 = 0x4453_4d02;
 pub const KIND_FENCE: u32 = 4;
 pub const GPU_WRITTEN: u32 = 1;
+pub const STORAGE_ANDROID_HARDWARE_BUFFER: u32 = 6;
+pub const EXT_AHB: &str = "android.ahb";
+pub const AHB_MAGIC: u32 = 0x4248_4144;
+pub const FOURCC_AB24: u32 = 0x3432_4241;
+pub const AHB_ACCEPT: [u8; 8] = [2, 0, 0, 0, 0, 0, 0, 0];
+pub const ANDROID_AHB_EXT: &str = "origami.android-ahb";
+pub const ANDROID_AHB_VERSION: u16 = 1;
 pub const POINTER_ABSOLUTE: u32 = 1;
 pub const POINTER_RELATIVE: u32 = 2;
 pub const POINTER_STEERED: u32 = 3;
@@ -497,9 +504,14 @@ pub struct Region {
 }
 
 impl Region {
-    /// The trailing handle field is 0 on POSIX; the descriptor rides the socket.
+    /// POSIX handles ride the socket; Android buffer handles use a side channel.
     pub fn encode(&self) -> Vec<u8> {
-        let mut o = Out::new(ty::REGION, F_MUST | F_HANDLE);
+        let flags = if self.storage == STORAGE_ANDROID_HARDWARE_BUFFER {
+            F_MUST
+        } else {
+            F_MUST | F_HANDLE
+        };
+        let mut o = Out::new(ty::REGION, flags);
         o.u32(self.id)
             .u32(self.kind)
             .u32(self.storage)
@@ -525,6 +537,52 @@ impl Region {
             return Err(WireError("REGION payload overruns the message"));
         }
         let payload = r.take(n)?.to_vec();
+        if storage == STORAGE_ANDROID_HARDWARE_BUFFER {
+            if kind != KIND_SLOT || access != ACCESS_READ {
+                return Err(WireError("invalid Android hardware buffer region access"));
+            }
+            if Header::parse(m)?.handle() {
+                return Err(WireError(
+                    "Android hardware buffer region has a stream handle",
+                ));
+            }
+            if payload.len() != 32 {
+                return Err(WireError("bad Android hardware buffer payload length"));
+            }
+            if payload.starts_with(&FOURCC_AB24.to_le_bytes()) {
+                GpuRegion::decode_ahb(&payload, id, size)?;
+            } else {
+                let version = u32::from_le_bytes(payload[..4].try_into().unwrap());
+                if version != 1 {
+                    return Err(WireError("unsupported Android hardware buffer version"));
+                }
+                if payload[20..24] != [0; 4] {
+                    return Err(WireError("nonzero Android hardware buffer reserved field"));
+                }
+                if payload[24..32] == [0; 8] || id == 0 {
+                    return Err(WireError("invalid Android hardware buffer identity"));
+                }
+                let format = u32::from_le_bytes(payload[12..16].try_into().unwrap());
+                if format != 1 {
+                    return Err(WireError("unsupported Android hardware buffer format"));
+                }
+                let width = u32::from_le_bytes(payload[4..8].try_into().unwrap());
+                let height = u32::from_le_bytes(payload[8..12].try_into().unwrap());
+                if width == 0 || height == 0 || width > 16384 || height > 16384 {
+                    return Err(WireError("Android hardware buffer dimensions out of range"));
+                }
+                let stride = u32::from_le_bytes(payload[16..20].try_into().unwrap());
+                if stride < width {
+                    return Err(WireError("Android hardware buffer stride is too short"));
+                }
+                let bytes = u64::from(stride)
+                    .checked_mul(u64::from(height))
+                    .and_then(|n| n.checked_mul(4));
+                if bytes != Some(size) || size > (1u64 << 30) {
+                    return Err(WireError("bad Android hardware buffer size"));
+                }
+            }
+        }
         Ok(Region {
             id,
             kind,
@@ -551,7 +609,7 @@ pub struct GpuRegion {
 impl GpuRegion {
     pub fn decode(p: &[u8]) -> R<GpuRegion> {
         if p.len() != 32 {
-            return Err(WireError("dma-buf REGION payload is not 32 bytes"));
+            return Err(WireError("GPU REGION payload is not 32 bytes"));
         }
         let mut r = Rd::at(p, 0);
         Ok(GpuRegion {
@@ -563,6 +621,25 @@ impl GpuRegion {
             width: r.u32()?,
             height: r.u32()?,
         })
+    }
+
+    pub fn decode_ahb(payload: &[u8], id: u32, size: u64) -> R<Self> {
+        let plane = Self::decode(payload)?;
+        if id == 0
+            || plane.fourcc != FOURCC_AB24
+            || plane.flags != GPU_WRITTEN
+            || plane.modifier != 0
+            || plane.offset != 0
+            || !(1..=16384).contains(&plane.width)
+            || !(1..=16384).contains(&plane.height)
+            || plane.stride < plane.width * 4
+            || !plane.stride.is_multiple_of(4)
+            || size != u64::from(plane.stride) * u64::from(plane.height)
+            || size > 1u64 << 30
+        {
+            return Err(WireError("invalid Android GPU plane"));
+        }
+        Ok(plane)
     }
 
     pub fn encode(&self) -> Vec<u8> {

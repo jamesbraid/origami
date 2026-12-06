@@ -212,17 +212,30 @@ impl Engine {
         align_up(hd.stride as u64 * hd.h as u64, wire::REGION_ALIGN).max(wire::REGION_ALIGN)
     }
 
-    fn new_slot(&mut self, h: u32, writable: bool) -> Option<Slot> {
+    fn new_slot(&mut self, h: u32, set_id: u32, writable: bool) -> Option<Slot> {
         let size = self.slot_size(h);
         if size > self.cfg.max_head_bytes {
             return None;
         }
-        let shm = storage::create(size, writable).ok()?;
+        #[cfg(not(target_os = "android"))]
+        let _ = set_id;
+        #[cfg(target_os = "android")]
+        if let Some(vi) = self.heads[h as usize]
+            .sets
+            .iter()
+            .find(|set| set.id == set_id)
+            .and_then(|set| set.exclusive)
+            .and_then(|id| self.viewer_index(id))
+            .filter(|&vi| self.viewers[vi].android.is_some())
+        {
+            return self.new_android_slot(vi, h, set_id);
+        }
+        let pixels = PixelStorage::Shm(storage::create(size, writable).ok()?);
         let region = self.alloc_region();
         let hd = &self.heads[h as usize];
         Some(Slot {
             region,
-            shm,
+            pixels,
             stale: Lines::full(hd.h),
             lent: 0,
             retired: false,
@@ -251,7 +264,7 @@ impl Engine {
             if have >= target {
                 return grew;
             }
-            let Some(slot) = self.new_slot(h, writable) else {
+            let Some(slot) = self.new_slot(h, set_id, writable) else {
                 return grew;
             };
             self.heads[h as usize].sets[si].slots.push(slot);
@@ -309,7 +322,7 @@ impl Engine {
                 vh.damage = Lines::new(height);
             }
         }
-        let want = present && width > 0 && !too_large && !unsupported;
+        let want = present && width > 0 && !too_large && !unsupported && !self.is_draining(vi);
         if want {
             self.enter_set(vi, h, false);
         }
@@ -320,6 +333,8 @@ impl Engine {
     fn enter_set(&mut self, vi: usize, h: u32, exclusive: bool) {
         let hu = h as usize;
         let id = self.viewers[vi].id;
+        #[cfg(target_os = "android")]
+        let exclusive = exclusive || self.viewers[vi].android.is_some();
         let writable = self.viewers[vi].features & wire::feat::RW_PIXELS != 0;
         let found = self.heads[hu]
             .sets
@@ -400,12 +415,19 @@ impl Engine {
             hd.spec.label.clone(),
             hd.spec.source_index,
         );
-        let slots: Vec<u32> = match self.viewers[vi].heads[hu]
+        let set = self.viewers[vi].heads[hu]
             .set
-            .and_then(|s| self.set_ix(h, s))
-        {
-            Some(si) => hd_slots(&self.heads[hu].sets[si]),
-            None => vec![],
+            .and_then(|id| self.set_ix(h, id))
+            .map(|si| &hd.sets[si]);
+        let slots = set.map_or_else(Vec::new, hd_slots);
+        let fourcc = hd.spec.fourcc;
+        #[cfg(target_os = "android")]
+        let (stride, fourcc) = match set.and_then(|s| s.slots.first()) {
+            Some(Slot {
+                pixels: PixelStorage::Android(buffer),
+                ..
+            }) => (buffer.stride_bytes(), wire::FOURCC_XR24),
+            _ => (stride, fourcc),
         };
         let vh = &mut self.viewers[vi].heads[hu];
         if vh.announced_mode != (w, hh) {
@@ -430,7 +452,7 @@ impl Engine {
             width: w,
             height: hh,
             refresh_mhz: refresh,
-            fourcc: self.heads[hu].spec.fourcc,
+            fourcc,
             stride,
             slot_region: slots,
             pointer_mode: pm,
@@ -495,15 +517,25 @@ impl Engine {
     pub(crate) fn gc_sets(&mut self, h: u32) {
         let hu = h as usize;
         let mut freed = vec![];
-        self.heads[hu].sets.retain(|s| {
+        #[cfg(target_os = "android")]
+        let mut retired = vec![];
+        self.heads[hu].sets.retain_mut(|s| {
             let dead_or_empty = s.dead || s.viewers.is_empty();
             if dead_or_empty && s.slots.iter().all(|sl| sl.lent == 0) {
                 freed.extend(s.slots.iter().map(|sl| sl.region));
+                #[cfg(target_os = "android")]
+                if let Some(owner) = s.exclusive {
+                    retired.extend(s.slots.drain(..).map(|slot| (owner, u64::from(s.id), slot)));
+                }
                 false
             } else {
                 true
             }
         });
+        #[cfg(target_os = "android")]
+        for (owner, generation, slot) in retired {
+            self.retire_android_slot(owner, generation, &slot);
+        }
         for r in freed {
             self.region_gone(r);
         }
@@ -644,6 +676,7 @@ impl Engine {
             .filter_map(|(i, l)| l.as_ref().map(|l| (i, l.set, l.region)))
             .collect();
         self.leave_set(vi, h);
+        let retire_leased = !self.viewer_uses_android(vi);
         for (i, set, region) in leases {
             self.viewers[vi].heads[hu].leases[i] = None;
             self.unlend(h, set, region);
@@ -652,7 +685,7 @@ impl Engine {
                     .queued
                     .as_ref()
                     .is_some_and(|q| q.lease == i);
-            if !is_queued {
+            if retire_leased && !is_queued {
                 self.retire_slot(h, set, region);
             }
         }
@@ -664,7 +697,11 @@ impl Engine {
     pub(crate) fn on_request(&mut self, vi: usize, r: wire::Request) {
         let h = r.head;
         let hu = h as usize;
-        if hu >= self.heads.len() || !self.heads[hu].present || self.viewers[vi].heads.len() <= hu {
+        if hu >= self.heads.len()
+            || !self.heads[hu].present
+            || self.viewers[vi].heads.len() <= hu
+            || self.is_draining(vi)
+        {
             return;
         }
         if r.kinds & wire::REQ_FRAME != 0 {
@@ -1057,6 +1094,10 @@ impl Engine {
             for (set, region) in undo {
                 self.unlend(h, set, region);
             }
+            #[cfg(target_os = "android")]
+            if self.viewers[vi].android.is_some() {
+                self.gc_sets(h);
+            }
             self.join_head(vi, h);
         }
         self.gc_sets(h);
@@ -1067,6 +1108,9 @@ impl Engine {
 
     pub(crate) fn deliver(&mut self, vi: usize, h: u32) {
         let hu = h as usize;
+        if self.is_draining(vi) {
+            return;
+        }
         {
             let hd = &self.heads[hu];
             if !hd.present || hd.w == 0 || !hd.mode_ready || hd.n == 0 {
@@ -1136,8 +1180,13 @@ impl Engine {
             vh.last_lent = saved_prev;
             return;
         };
-        if !self.heads[hu].sets[si].slots[ix].stale.is_empty() {
-            self.fill_slot(h, si, ix);
+        if !self.heads[hu].sets[si].slots[ix].stale.is_empty() && self.fill_slot(h, si, ix).is_err()
+        {
+            return self.fail(
+                vi,
+                wire::err::INTERNAL,
+                "cannot write Android hardware buffer",
+            );
         }
         let hd = &mut self.heads[hu];
         let region = hd.sets[si].slots[ix].region;
@@ -1212,31 +1261,41 @@ impl Engine {
         if let Some(p) = set
             .slots
             .iter()
-            .position(|s| !s.retired && s.stale.is_empty())
+            .position(|s| !s.retired && s.stale.is_empty() && s.pixels.available(s.lent))
         {
             return Some(p);
         }
         set.slots
             .iter()
             .enumerate()
-            .filter(|(_, s)| !s.retired && s.lent == 0)
+            .filter(|(_, s)| !s.retired && s.lent == 0 && s.pixels.available(s.lent))
             .min_by_key(|(_, s)| s.stale.count())
             .map(|(i, _)| i)
     }
 
-    fn fill_slot(&mut self, h: u32, si: usize, ix: usize) {
+    fn fill_slot(&mut self, h: u32, si: usize, ix: usize) -> std::io::Result<()> {
         let Engine { heads, stats, .. } = self;
         let hd = &mut heads[h as usize];
         let stride = hd.stride as usize;
         let slot = &mut hd.sets[si].slots[ix];
-        for (y0, count) in slot.stale.runs() {
-            let (off, len) = (y0 as usize * stride, count as usize * stride);
-            slot.shm.map.copy_in(off, &hd.reference[off..off + len]);
-            stats.bytes_copied += len as u64;
+        match &mut slot.pixels {
+            PixelStorage::Shm(shm) => {
+                for (y0, count) in slot.stale.runs() {
+                    let (off, len) = (y0 as usize * stride, count as usize * stride);
+                    shm.map.copy_in(off, &hd.reference[off..off + len]);
+                    stats.bytes_copied += len as u64;
+                }
+            }
+            #[cfg(target_os = "android")]
+            PixelStorage::Android(buffer) => {
+                stats.bytes_copied +=
+                    buffer.write(&hd.reference, stride, &slot.stale, hd.spec.fourcc)?;
+            }
         }
         stats.lines_copied += slot.stale.count() as u64;
         stats.fills += 1;
         slot.stale.clear();
+        Ok(())
     }
 
     // --- re-homing ---
@@ -1254,6 +1313,14 @@ impl Engine {
     }
 
     pub(crate) fn on_import_failed(&mut self, vi: usize, region: u32, reason: u32) {
+        #[cfg(target_os = "android")]
+        if self.viewers[vi].android.is_some() {
+            return self.fail(
+                vi,
+                wire::err::UNSUPPORTED,
+                "Android hardware-buffer import failed",
+            );
+        }
         // Which head's set holds the region?
         let found = (0..self.heads.len() as u32).find(|&h| {
             self.heads[h as usize]
@@ -1286,6 +1353,14 @@ impl Engine {
     }
 
     pub(crate) fn on_set_storage(&mut self, vi: usize, head: u32, storage: [u32; 8]) {
+        #[cfg(target_os = "android")]
+        if self.viewers[vi].android.is_some() {
+            return self.fail(
+                vi,
+                wire::err::UNSUPPORTED,
+                "Android storage changes require a new session",
+            );
+        }
         let list: Vec<u32> = storage.iter().copied().take_while(|&s| s != 0).collect();
         if !list.contains(&wire::STORAGE_SHM) {
             return self.fail(vi, wire::err::PROTOCOL, "storage list lacks shm");

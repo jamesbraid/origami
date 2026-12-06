@@ -145,6 +145,7 @@ impl V {
     fn convert(&mut self, e: Event) -> Got {
         match e {
             Event::Frame(f) => Got::Frame(f),
+            Event::AndroidFrame(_) | Event::AndroidRegion(_) => Got::Item(Item::Other),
             Event::Head(h) => Got::Item(Item::Head(h)),
             Event::CursorNotify { head, cursor_seq } => Got::Item(Item::CursorNotify {
                 head,

@@ -480,3 +480,105 @@ fn each_pattern_has_a_golden_picture() {
     }
     assert_eq!([pattern::SOLID, pattern::BAR, pattern::LINES], [1, 2, 3]);
 }
+
+fn android_region() -> Region {
+    let mut payload = Vec::new();
+    for value in [1u32, 16, 8, 1, 16, 0] {
+        payload.extend_from_slice(&value.to_le_bytes());
+    }
+    payload.extend_from_slice(&1u64.to_le_bytes());
+    Region {
+        id: 17,
+        kind: KIND_SLOT,
+        storage: STORAGE_ANDROID_HARDWARE_BUFFER,
+        access: ACCESS_READ,
+        size: 512,
+        payload,
+    }
+}
+
+#[test]
+fn android_slot_region_does_not_take_a_protocol_stream_handle() {
+    let region = android_region();
+    let encoded = region.encode();
+    assert_eq!(Header::parse(&encoded).unwrap().flags, F_MUST);
+    assert_eq!(Region::decode(&encoded).unwrap(), region);
+}
+
+#[test]
+fn android_slot_region_rejects_a_short_payload() {
+    let mut region = android_region();
+    region.payload.truncate(8);
+    assert!(Region::decode(&region.encode()).is_err());
+}
+
+#[test]
+fn android_slot_region_rejects_stride_shorter_than_width() {
+    let mut region = android_region();
+    region.payload[16..20].copy_from_slice(&8u32.to_le_bytes());
+    region.size = 256;
+    assert!(Region::decode(&region.encode()).is_err());
+}
+
+#[test]
+fn android_slot_region_rejects_an_incorrect_size() {
+    let mut region = android_region();
+    region.size = 1;
+    assert!(Region::decode(&region.encode()).is_err());
+}
+
+#[test]
+fn android_slot_region_rejects_an_unknown_version() {
+    let mut region = android_region();
+    region.payload[..4].copy_from_slice(&2u32.to_le_bytes());
+    assert!(Region::decode(&region.encode()).is_err());
+}
+
+#[test]
+fn android_slot_region_rejects_an_unsupported_format() {
+    let mut region = android_region();
+    region.payload[12..16].copy_from_slice(&2u32.to_le_bytes());
+    assert!(Region::decode(&region.encode()).is_err());
+}
+
+#[test]
+fn android_slot_region_rejects_a_main_stream_handle_flag() {
+    let mut encoded = android_region().encode();
+    encoded[2..4].copy_from_slice(&(F_MUST | F_HANDLE).to_le_bytes());
+    assert!(Region::decode(&encoded).is_err());
+}
+
+#[test]
+fn android_slot_region_rejects_nonzero_reserved_field() {
+    let mut region = android_region();
+    region.payload[20..24].copy_from_slice(&1u32.to_le_bytes());
+    assert!(Region::decode(&region.encode()).is_err());
+}
+
+#[test]
+fn android_storage_cannot_back_the_shared_state_region() {
+    let mut region = android_region();
+    region.kind = KIND_STATE;
+    assert!(Region::decode(&region.encode()).is_err());
+}
+
+#[test]
+fn android_slot_rejects_zero_width() {
+    let mut region = android_region();
+    region.payload[4..8].copy_from_slice(&0u32.to_le_bytes());
+    assert!(Region::decode(&region.encode()).is_err());
+}
+
+#[test]
+fn android_slot_rejects_zero_generation() {
+    let mut region = android_region();
+    region.payload[24..32].fill(0);
+    assert!(Region::decode(&region.encode()).is_err());
+}
+
+#[test]
+fn android_slot_rejects_write_access_for_the_viewer() {
+    let mut region = android_region();
+    region.access |= ACCESS_WRITE;
+    assert!(Region::decode(&region.encode()).is_err());
+}

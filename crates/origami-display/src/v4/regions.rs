@@ -4,7 +4,7 @@
 use super::sys::Passed;
 use std::collections::{HashMap, HashSet};
 use std::io;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -18,7 +18,7 @@ pub const SEAL_FUTURE_WRITE: i32 = 16;
 
 /// The seals on a memfd, or an error if `fd` is not sealable. Linux only:
 /// macOS regions are unsealed shared-memory objects.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn seals(fd: &impl AsRawFd) -> io::Result<i32> {
     // SAFETY: F_GET_SEALS takes no argument and reads kernel state only.
     let r = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GET_SEALS) };
@@ -50,7 +50,10 @@ impl Mapping {
     /// Map all of `fd`, which must be exactly `size` bytes, and when a
     /// viewer is the caller (`expect`), carry the seals the contract requires.
     #[cfg(unix)]
-    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "android")),
+        allow(unused_variables)
+    )]
     pub fn map(fd: Passed, size: u64, writable: bool, expect: Expect) -> io::Result<Mapping> {
         let file = std::fs::File::from(fd);
         let actual = file.metadata()?.len();
@@ -59,7 +62,7 @@ impl Mapping {
                 "region is {actual} bytes, message says {size}"
             )));
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         if expect != Expect::Nothing {
             let s =
                 seals(&file).map_err(|e| io::Error::other(format!("not a sealed memfd: {e}")))?;

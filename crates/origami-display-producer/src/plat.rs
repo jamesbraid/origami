@@ -32,7 +32,7 @@ mod imp {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn peer_uid(sock: &UnixStream) -> Option<u32> {
         let mut cred = libc::ucred {
             pid: 0,
@@ -53,7 +53,7 @@ mod imp {
         (r == 0).then_some(cred.uid)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     fn peer_uid(sock: &UnixStream) -> Option<u32> {
         let (mut uid, mut gid) = (0, 0);
         // SAFETY: getpeereid writes two ids.
@@ -76,10 +76,10 @@ mod imp {
 
     pub fn random_u64() -> u64 {
         let mut b = [0u8; 8];
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         // SAFETY: getrandom fills our buffer.
         let ok = unsafe { libc::getrandom(b.as_mut_ptr().cast(), 8, 0) } == 8;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         // SAFETY: getentropy fills our buffer.
         let ok = unsafe { libc::getentropy(b.as_mut_ptr().cast(), 8) } == 0;
         if ok {
@@ -90,7 +90,7 @@ mod imp {
     }
 
     /// Shared memory of `size` bytes: a memfd, sealed by [`seal`] once mapped.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn create_section(size: u64) -> io::Result<Passed> {
         // SAFETY: memfd_create with a NUL-terminated name.
         let raw = unsafe {
@@ -113,7 +113,7 @@ mod imp {
 
     /// Shared memory of `size` bytes: a POSIX shm object unlinked at once, so
     /// only descriptors reach it. macOS has no memfd and no seals.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     pub fn create_section(size: u64) -> io::Result<Passed> {
         use std::sync::atomic::{AtomicU32, Ordering};
         static N: AtomicU32 = AtomicU32::new(0);
@@ -152,7 +152,7 @@ mod imp {
 
     /// Seal `fd` once the producer has mapped it, so the viewer's descriptor
     /// cannot resize it (nor map it writable unless `viewer_writable`).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn seal(fd: &Passed, viewer_writable: bool) -> io::Result<()> {
         use origami_display::v4::regions::{
             seals, SEAL_FUTURE_WRITE, SEAL_GROW, SEAL_SEAL, SEAL_SHRINK,
@@ -176,16 +176,16 @@ mod imp {
 
     /// Shared memory has no seals off Linux; the viewer skips the check too.
     /// Without them a connected peer (our uid or an allowed one) can map a read-only region writable.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     pub fn seal(_fd: &Passed, _viewer_writable: bool) -> io::Result<()> {
         Ok(())
     }
 
     /// The wake-up channel: an eventfd. Write end and read end are one descriptor.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub struct Wake(std::os::fd::OwnedFd);
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     impl Wake {
         pub fn new() -> io::Result<Wake> {
             // SAFETY: eventfd returns a new descriptor we own.
@@ -212,13 +212,13 @@ mod imp {
     }
 
     /// The wake-up channel off Linux: a connected socket pair, as on Windows.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     pub struct Wake {
         rx: UnixStream,
         tx: UnixStream,
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     impl Wake {
         pub fn new() -> io::Result<Wake> {
             let (rx, tx) = UnixStream::pair()?;
@@ -246,6 +246,7 @@ mod imp {
     /// Interrupted waits return all-false.
     pub fn poll(
         socks: &[(origami_display::v4::sys::RawSock, bool)],
+        timeout_ms: i32,
     ) -> io::Result<Vec<(bool, bool)>> {
         let mut fds: Vec<libc::pollfd> = socks
             .iter()
@@ -256,7 +257,7 @@ mod imp {
             })
             .collect();
         // SAFETY: a valid pollfd array of the stated length.
-        let r = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+        let r = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
         if r < 0 {
             let e = io::Error::last_os_error();
             return if e.kind() == io::ErrorKind::Interrupted {
@@ -573,6 +574,7 @@ mod imp {
 
     pub fn poll(
         socks: &[(origami_display::v4::sys::RawSock, bool)],
+        timeout_ms: i32,
     ) -> io::Result<Vec<(bool, bool)>> {
         let mut fds: Vec<ws::WSAPOLLFD> = socks
             .iter()
@@ -583,7 +585,7 @@ mod imp {
             })
             .collect();
         // SAFETY: a valid WSAPOLLFD array of the stated length.
-        let r = unsafe { ws::WSAPoll(fds.as_mut_ptr(), fds.len() as u32, -1) };
+        let r = unsafe { ws::WSAPoll(fds.as_mut_ptr(), fds.len() as u32, timeout_ms) };
         if r < 0 {
             return Err(io::Error::last_os_error());
         }

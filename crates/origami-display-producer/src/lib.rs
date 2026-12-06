@@ -1,6 +1,10 @@
 //! A host-neutral producer for display protocol version 4: the host is pulled
 //! for lines at sample time, or pushes whole pictures when asked.
 
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(any(target_os = "android", test))]
+mod android_protocol;
 mod control;
 mod engine;
 mod flow;

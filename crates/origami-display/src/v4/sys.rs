@@ -85,20 +85,20 @@ mod imp {
 
     /// Linux marks received descriptors close-on-exec as they arrive; macOS has
     /// no such flag, so they are marked as soon as they are taken.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     const RECV_FLAGS: libc::c_int = libc::MSG_CMSG_CLOEXEC;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     const RECV_FLAGS: libc::c_int = 0;
 
     /// macOS has no `MSG_NOSIGNAL`; `SO_NOSIGPIPE` on the socket does the work.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     const SEND_FLAGS: libc::c_int = libc::MSG_NOSIGNAL;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     const SEND_FLAGS: libc::c_int = 0;
 
     /// Keep a write to a closed socket from raising `SIGPIPE`, where the send
     /// flag cannot.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     pub fn no_sigpipe(sock: &impl AsSock) -> io::Result<()> {
         let on: libc::c_int = 1;
         // SAFETY: setsockopt with an int the size it says.
@@ -117,7 +117,7 @@ mod imp {
             Ok(())
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn no_sigpipe(_: &impl AsSock) -> io::Result<()> {
         Ok(())
     }
@@ -155,7 +155,7 @@ mod imp {
                         / std::mem::size_of::<RawFd>();
                     for i in 0..count {
                         let fd = data.add(i).read_unaligned();
-                        #[cfg(not(target_os = "linux"))]
+                        #[cfg(not(any(target_os = "linux", target_os = "android")))]
                         libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
                         passed.push_back(Passed::from_raw_fd(fd));
                     }

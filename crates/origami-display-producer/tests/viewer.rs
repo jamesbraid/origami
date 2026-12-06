@@ -121,6 +121,16 @@ impl Rig {
         self.try_take_into(picture).expect("no frame to take")
     }
 
+    fn wait_frame_into(&self, picture: &mut [u32], start: Instant) -> Vec<(u32, u32)> {
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(5), "no frame to take");
+            if let Some(runs) = self.try_take_into(picture) {
+                return runs;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     fn try_take_into(&self, picture: &mut [u32]) -> Option<Vec<(u32, u32)>> {
         let mut px = Vec::new();
         let Taken::Frame(u) = self.viewer.take(0, &mut px) else {
@@ -212,18 +222,25 @@ fn a_view_that_takes_every_frame_still_sees_a_lit_head_go_black() {
             step: 0,
             arg: 0,
         };
+        let start = Instant::now();
         rig.viewer.send_raw(&black.encode(rig.ix)).unwrap();
         assert!(rig.wait_wake(wakes));
-        rig.take_into(&mut picture);
+        rig.wait_frame_into(&mut picture, start);
+        assert!(
+            picture.iter().all(|&pixel| pixel == 0),
+            "mode reset must draw black"
+        );
         assert_eq!(
             rig.viewer.lit(0),
             Some(false),
             "a taken black frame is not lit"
         );
         let wakes = rig.wakes.load(Ordering::SeqCst);
+        let start = Instant::now();
         rig.stimulus(pattern::BAR, 0);
         assert!(rig.wait_wake(wakes));
-        rig.take_into(&mut picture);
+        rig.wait_frame_into(&mut picture, start);
+        assert_eq!(picture, expect(pattern::BAR, 0));
         assert_eq!(rig.viewer.lit(0), Some(true));
     });
 }

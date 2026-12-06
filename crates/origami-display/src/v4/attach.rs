@@ -41,7 +41,38 @@ impl Attached {
         wake: Wake,
         alive: impl Fn() -> bool + Send + 'static,
     ) -> std::io::Result<Arc<Attached>> {
-        let viewer = Arc::new(Viewer::new());
+        Self::connect_inner(socket, importer, id, wake, alive, false)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn connect_with_android_copy(
+        socket: PathBuf,
+        importer: Option<Arc<dyn Importer>>,
+        id: MachineId,
+        wake: Wake,
+        alive: impl Fn() -> bool + Send + 'static,
+        allow_copy: bool,
+    ) -> std::io::Result<Arc<Attached>> {
+        Self::connect_inner(socket, importer, id, wake, alive, allow_copy)
+    }
+
+    fn connect_inner(
+        socket: PathBuf,
+        importer: Option<Arc<dyn Importer>>,
+        id: MachineId,
+        wake: Wake,
+        alive: impl Fn() -> bool + Send + 'static,
+        allow_copy: bool,
+    ) -> std::io::Result<Arc<Attached>> {
+        #[allow(unused_mut)]
+        let mut viewer = Viewer::new();
+        #[cfg(target_os = "android")]
+        if allow_copy {
+            viewer = viewer.allow_android_copy();
+        }
+        #[cfg(not(target_os = "android"))]
+        let _ = allow_copy;
+        let viewer = Arc::new(viewer);
         if let Some(importer) = importer {
             viewer.set_importer(importer);
         }
@@ -108,7 +139,12 @@ fn serve(
                     }
                     eprintln!("origami: display: {e}");
                     // A producer that breaks the protocol will do it again.
-                    if matches!(e, SessionError::Protocol(_) | SessionError::Producer(_)) {
+                    if matches!(
+                        e,
+                        SessionError::Protocol(_)
+                            | SessionError::Producer(_)
+                            | SessionError::Unavailable(_)
+                    ) {
                         return;
                     }
                 }
@@ -147,6 +183,34 @@ impl FrameSource for Attached {
             Taken::Imported(imported) => Some(Frame::Imported(imported)),
             _ => None,
         }
+    }
+
+    fn take_pending_import(&self) -> Option<Arc<dyn origami_engine::GpuMemory>> {
+        self.viewer.take_pending_import()
+    }
+
+    fn android_display_head(&self, head: usize) -> Option<origami_engine::AndroidDisplayHead> {
+        self.viewer.android_display_head(head)
+    }
+
+    fn android_terminal_error(&self) -> Option<String> {
+        self.viewer.android_terminal_error()
+    }
+
+    fn set_android_renderer_ready(&self, ready: bool) {
+        self.viewer.set_android_renderer_ready(ready);
+    }
+
+    fn begin_android_display_drain(&self) -> std::io::Result<()> {
+        self.viewer
+            .begin_android_drain()
+            .map_err(std::io::Error::other)
+    }
+
+    fn finish_android_display_drain(&self, timeout: Duration) -> std::io::Result<()> {
+        self.viewer
+            .finish_android_drain(timeout)
+            .map_err(std::io::Error::other)
     }
 
     fn cursor(&self, head: usize, known_gen: u32) -> Option<CursorInfo> {
