@@ -90,10 +90,11 @@ fn hexes(c: &[u32], upper: bool) -> String {
     c.iter().map(each).collect::<Vec<_>>().join(", ")
 }
 
-/// The four generated files as (path under the repo root, contents).
+/// The generated files as (path under the repo root, contents).
 fn render(src: &str) -> Result<Vec<(&'static str, String)>> {
     let note =
         "generated from resources/identity/tokens.toml by `cargo xtask tokens`; do not edit.";
+    let mut kt = format!("// {note}\n\npackage fans.irix.origami\n\nobject Tokens {{\n");
     let mut rs = format!("// {note}\n");
     let mut swift = format!("// {note}\n\nimport CoreGraphics\n\nenum Tokens {{\n");
     let mut cs = format!("// {note}\nnamespace Origami.Logic;\n\npublic static class Tokens\n{{\n");
@@ -102,6 +103,7 @@ fn render(src: &str) -> Result<Vec<(&'static str, String)>> {
     );
     for (section, keys) in parse(src)? {
         let sect = pascal(&section);
+        kt += &format!("    object {sect} {{\n");
         rs += &format!("pub mod {section} {{\n");
         swift += &format!("    enum {sect} {{\n");
         cs += &format!("    public static class {sect}\n    {{\n");
@@ -110,12 +112,14 @@ fn render(src: &str) -> Result<Vec<(&'static str, String)>> {
             let xk = |suffix: &str| format!("{sect}.{pc}{suffix}");
             match val {
                 Val::Num(n) => {
+                    kt += &format!("        const val {cc}: Double = {n:?}\n");
                     rs += &format!("    pub const {up}: f64 = {n:?};\n");
                     swift += &format!("        static let {cc}: CGFloat = {n}\n");
                     cs += &format!("        public const double {pc} = {n};\n");
                     xaml += &format!("    <x:Double x:Key=\"{}\">{n}</x:Double>\n", xk(""));
                 }
                 Val::Size(w, h) => {
+                    kt += &format!("        const val {cc}W: Double = {w:?}\n        const val {cc}H: Double = {h:?}\n");
                     rs += &format!(
                         "    pub const {up}_W: f64 = {w:?};\n    pub const {up}_H: f64 = {h:?};\n"
                     );
@@ -126,12 +130,17 @@ fn render(src: &str) -> Result<Vec<(&'static str, String)>> {
                     xaml += &format!("    <x:Double x:Key=\"{}\">{h}</x:Double>\n", xk("H"));
                 }
                 Val::Colour(c) => {
+                    kt += &format!("        const val {cc}: Int = 0x{c:06x}\n");
                     rs += &format!("    pub const {up}: u32 = 0x{c:06x};\n");
                     swift += &format!("        static let {cc}: UInt32 = 0x{c:06x}\n");
                     cs += &format!("        public const uint {pc} = 0x{c:06x};\n");
                     xaml += &format!("    <Color x:Key=\"{}\">#{c:06X}</Color>\n", xk(""));
                 }
                 Val::Colours(list) => {
+                    kt += &format!(
+                        "        val {cc}: IntArray = intArrayOf({})\n",
+                        hexes(&list, false)
+                    );
                     rs += &format!(
                         "    pub const {up}: [u32; {}] = [{}];\n",
                         list.len(),
@@ -154,14 +163,20 @@ fn render(src: &str) -> Result<Vec<(&'static str, String)>> {
                 }
             }
         }
+        kt += "    }\n";
         rs += "}\n";
         swift += "    }\n";
         cs += "    }\n";
     }
+    kt += "}\n";
     swift += "}\n";
     cs += "}\n";
     xaml += "</ResourceDictionary>\n";
     Ok(vec![
+        (
+            "apps/android/app/src/main/java/fans/irix/origami/Tokens.kt",
+            kt,
+        ),
         ("crates/origami-core/src/tokens.rs", rs),
         ("apps/macos/Sources/Generated/Tokens.swift", swift),
         ("apps/windows/Origami.Logic/Generated/Tokens.cs", cs),
@@ -221,6 +236,17 @@ mod tests {
         let xaml = file(&out, "Tokens.xaml");
         assert!(xaml.contains("<x:Double x:Key=\"Size.CardH\">104</x:Double>\n"));
         assert!(xaml.contains("<Color x:Key=\"Colour.Tone.1\">#1F2126</Color>\n"));
+    }
+
+    #[test]
+    fn renders_kotlin_tokens() {
+        let out = render(FIXTURE).unwrap();
+        let kotlin = file(&out, "Tokens.kt");
+        assert!(kotlin.contains("package fans.irix.origami\n"));
+        assert!(kotlin.contains("const val bar: Double = 34.0\n"));
+        assert!(kotlin.contains("const val cardW: Double = 140.0\n"));
+        assert!(kotlin.contains("const val cardH: Double = 104.0\n"));
+        assert!(kotlin.contains("val tone: IntArray = intArrayOf(0x282a30, 0x1f2126)\n"));
     }
 
     #[test]

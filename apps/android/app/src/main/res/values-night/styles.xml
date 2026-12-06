@@ -1,0 +1,5 @@
+<resources>
+    <style name="Theme.Origami.Android" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>

@@ -1,0 +1,477 @@
+package fans.irix.origami
+
+import android.net.Uri
+import android.content.ContentResolver
+import android.provider.OpenableColumns
+import android.os.CancellationSignal
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import uniffi.origami_ffi.OrigamiOffering
+import uniffi.origami_ffi.OrigamiDiskChoice
+import uniffi.origami_ffi.OrigamiReadyDisk
+import uniffi.origami_ffi.OrigamiUiString
+import uniffi.origami_ffi.OrigamiIdentityPreview
+import uniffi.origami_ffi.OrigamiIdentityField
+import uniffi.origami_ffi.OrigamiAndroidOffering
+import uniffi.origami_ffi.origamiDiskOptions
+import uniffi.origami_ffi.origamiUiString
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.InternalCoroutinesApi
+
+internal fun requiresLocalProm(engine: String) = engine == "iris"
+
+internal fun setupCanCreate(hasOffering: Boolean, name: String, hasProm: Boolean, hasDisk: Boolean, busy: Boolean): Boolean =
+    hasOffering && name.isNotBlank() && hasProm && hasDisk && !busy
+
+private val numericDocumentId = Regex("(?:[A-Za-z][A-Za-z0-9_.-]*:)?[0-9]+")
+
+internal fun setupMediaName(displayName: String?, pathSegment: String?, fallback: String): String {
+    val name = displayName?.takeIf { it.isNotBlank() } ?: pathSegment?.takeUnless(numericDocumentId::matches)
+    return name?.substringAfterLast('/')?.substringAfterLast('\\')?.takeIf { it.isNotBlank() } ?: fallback
+}
+
+@OptIn(InternalCoroutinesApi::class)
+private suspend fun documentDisplayName(resolver: ContentResolver, uri: Uri): String? = withContext(Dispatchers.IO) {
+    val signal = CancellationSignal()
+    val cancellation = currentCoroutineContext()[Job]?.invokeOnCompletion(onCancelling = true) { signal.cancel() }
+    try {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null, signal)?.use { cursor ->
+            val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (index >= 0 && cursor.moveToFirst() && !cursor.isNull(index)) cursor.getString(index) else null
+        }
+    } catch (_: Exception) {
+        null
+    } finally {
+        cancellation?.dispose()
+    }
+}
+
+@Composable
+internal fun MediaSetupDialog(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().fillMaxHeight(0.9f).testTag("setup-dialog"),
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surface,
+        ) { content() }
+    }
+}
+
+@Composable
+internal fun MediaSetup(
+    offerings: List<OrigamiOffering>, selected: OrigamiOffering?, name: String,
+    prom: Uri?, disk: Uri?, busy: Boolean, message: String?,
+    onSelect: (OrigamiOffering) -> Unit, onName: (String) -> Unit,
+    onProm: () -> Unit, onDisk: () -> Unit, onCreate: () -> Unit, onCancel: () -> Unit,
+    progress: Float? = null,
+    loading: Boolean = false,
+    catalogueError: String? = null,
+    onRetry: () -> Unit = {},
+    ready: ReadyDiskSelection? = null,
+    useReady: Boolean = false,
+    onDiskMode: (Boolean) -> Unit = {},
+    onReadyDisk: (String) -> Unit = {},
+    onReadyRetry: () -> Unit = {},
+    diskChoice: OrigamiDiskChoice? = null,
+    onDiskChoice: ((OrigamiDiskChoice) -> Unit)? = null,
+    nameProblem: String? = null,
+    nameValidationPending: Boolean = false,
+    onValidateName: ((String) -> Unit)? = null,
+    diskProblem: String? = null,
+    firmwareProblem: String? = null,
+    retryCreation: (() -> Unit)? = null,
+    externalDiskName: String? = null,
+    identityDraft: AndroidIdentityDraft? = null,
+    identityPreview: OrigamiIdentityPreview? = null,
+    identityCaption: String? = null,
+    onIdentityDraftChange: ((AndroidIdentityDraft) -> Unit)? = null,
+    onPreviewIdentity: ((AndroidIdentityDraft) -> Unit)? = null,
+    onCreateWithIdentity: ((AndroidIdentityDraft) -> Unit)? = null,
+    offeringAdmissions: List<OrigamiAndroidOffering>? = null,
+    memoryPerNodeMib: UInt? = null,
+    onMemoryPerNode: ((UInt?) -> Unit)? = null,
+    onCreateWithOptions: ((AndroidIdentityDraft, UInt?) -> Unit)? = null,
+) {
+    var localIdentityDraft by rememberSaveable { mutableStateOf(AndroidIdentityDraft()) }
+    var localMemoryPerNodeMib by rememberSaveable { mutableStateOf<UInt?>(null) }
+    var advanced by rememberSaveable { mutableStateOf(false) }
+    val currentIdentity = identityDraft ?: localIdentityDraft
+    val currentMemoryPerNodeMib = if (onMemoryPerNode != null) memoryPerNodeMib else memoryPerNodeMib ?: localMemoryPerNodeMib
+    val selectedDiskChoice = diskChoice ?: if (useReady) OrigamiDiskChoice.READY else OrigamiDiskChoice.IMAGE
+    val selectedDiskProblem = diskProblem.takeIf { selectedDiskChoice == OrigamiDiskChoice.IMAGE }
+    val identityProblem = identityPreview?.problem
+    val identityReady = onPreviewIdentity == null || identityPreview?.problem == null && identityPreview != null
+    fun changeIdentity(next: AndroidIdentityDraft) {
+        if (identityDraft == null) localIdentityDraft = next
+        onIdentityDraftChange?.invoke(next)
+    }
+    fun selectOffering(next: OrigamiOffering) {
+        val previous = selected
+        if (previous == null || previous.id != next.id || previous.engine != next.engine) {
+            changeIdentity(AndroidIdentityDraft())
+            if (onMemoryPerNode == null) localMemoryPerNodeMib = null
+            onMemoryPerNode?.invoke(null)
+        }
+        onSelect(next)
+    }
+    fun changeMemoryPerNode(next: UInt?) {
+        if (onMemoryPerNode == null) localMemoryPerNodeMib = next
+        onMemoryPerNode?.invoke(next)
+    }
+    LaunchedEffect(selected?.id, selected?.engine, currentIdentity) {
+        if (selected != null) onPreviewIdentity?.invoke(currentIdentity)
+    }
+    val resolver = LocalContext.current.contentResolver
+    val promResult by produceState<Pair<Uri, String?>?>(initialValue = null, prom) {
+        value = prom?.let { uri -> uri to documentDisplayName(resolver, uri) }
+    }
+    val diskResult by produceState<Pair<Uri, String?>?>(initialValue = null, disk) {
+        value = disk?.let { uri -> uri to documentDisplayName(resolver, uri) }
+    }
+    val promName = promResult?.takeIf { it.first == prom }?.second
+    val diskName = diskResult?.takeIf { it.first == disk }?.second
+    val validOffering = selected != null && offerings.any { it.id == selected.id && it.engine == selected.engine }
+    val selectedOffering = selected
+    val selectedAdmissions = offeringAdmissions?.firstOrNull {
+        selectedOffering != null && it.offering.id == selectedOffering.id && it.offering.engine == selectedOffering.engine
+    }?.memory.orEmpty()
+    val selectedMemory = currentMemoryPerNodeMib ?: selected?.memoryDefaultMib
+    val memoryAllowed = offeringAdmissions == null || selectedMemory != null &&
+        selectedAdmissions.firstOrNull { it.memoryPerNodeMib == selectedMemory }?.allowed == true
+    val needsProm = when (selectedDiskChoice) {
+        OrigamiDiskChoice.READY -> selected?.let { requiresLocalProm(it.engine) } == true
+        OrigamiDiskChoice.IMAGE -> selected?.let { requiresLocalProm(it.engine) } == true
+        OrigamiDiskChoice.NO_DISK -> selected?.let { requiresLocalProm(it.engine) } == true
+        OrigamiDiskChoice.INSTALL -> false
+    }
+    val diskReady = when (selectedDiskChoice) {
+        OrigamiDiskChoice.READY -> ready?.loading == false && ready.selected != null
+        OrigamiDiskChoice.IMAGE -> (disk != null || !externalDiskName.isNullOrBlank()) && diskProblem == null
+        OrigamiDiskChoice.NO_DISK -> onDiskChoice != null
+        OrigamiDiskChoice.INSTALL -> false
+    }
+    val canCreate = identityReady && nameProblem == null && !nameValidationPending && memoryAllowed && !loading &&
+        catalogueError == null && selectedDiskProblem == null && firmwareProblem == null &&
+        setupCanCreate(validOffering, name, !needsProm || prom != null, diskReady, busy)
+    fun chooseDisk(choice: OrigamiDiskChoice) {
+        if (onDiskChoice != null) onDiskChoice(choice)
+        else onDiskMode(choice == OrigamiDiskChoice.READY)
+    }
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Surface(
+            modifier = Modifier.widthIn(max = if (maxWidth >= 600.dp) 560.dp else maxWidth).fillMaxWidth().fillMaxHeight(if (maxWidth >= 600.dp) 0.9f else 1f),
+            shape = if (maxWidth >= 600.dp) MaterialTheme.shapes.large else MaterialTheme.shapes.extraSmall,
+            color = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onCancel) { Text(androidText(if (busy) "setup.cancel" else "setup.back")) }
+                    Text(androidText("setup.title"), Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleLarge)
+                    if (!busy) TextButton(
+                        onClick = {
+                            when {
+                                onCreateWithOptions != null -> onCreateWithOptions.invoke(currentIdentity, selectedMemory)
+                                onCreateWithIdentity != null -> onCreateWithIdentity.invoke(currentIdentity)
+                                else -> onCreate()
+                            }
+                        },
+                        enabled = canCreate,
+                        modifier = Modifier.testTag("setup-create"),
+                    ) { Text(androidText("setup.create")) }
+                }
+                if (busy) {
+                    Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Text(androidText("setup.creating"), style = MaterialTheme.typography.titleMedium)
+                        if (progress == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        else LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                        if (message != null) Text(message, modifier = Modifier.testTag("setup-progress"))
+                    }
+                } else {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (message != null) {
+                            Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("setup-error"))
+                            retryCreation?.let { retry ->
+                                TextButton(onClick = retry) { Text(androidText("network.retry")) }
+                            }
+                        }
+                        Text(androidText("setup.machine"), style = MaterialTheme.typography.titleMedium)
+                        val engines = offerings.map { it.engine }.distinct()
+                        if (catalogueError == null && !loading && engines.size > 1) {
+                            SetupPicker(androidText("setup.engine"), selected?.engine.orEmpty(), engines) { engine ->
+                                offerings.firstOrNull { it.engine == engine }?.let(::selectOffering)
+                            }
+                        }
+                        val models = offerings.filter { selected == null || it.engine == selected.engine }
+                        if (loading) {
+                            Text(androidText("library.loading"))
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        } else if (catalogueError != null) {
+                            Text(catalogueError, color = MaterialTheme.colorScheme.error)
+                            TextButton(onClick = onRetry) { Text(androidText("network.retry")) }
+                        } else if (models.isEmpty()) {
+                            Text(androidText("setup.model.empty"))
+                        } else {
+                            OfferingPicker(selected, models, offeringAdmissions, ::selectOffering)
+                            if (offeringAdmissions == null) {
+                                selected?.let { Text("${it.memoryDefaultMib} MiB", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            }
+                        }
+                        if (offeringAdmissions != null && selected != null) {
+                            val selectedMemoryProblem = selectedAdmissions
+                                .firstOrNull { it.memoryPerNodeMib == selectedMemory }
+                                ?.takeUnless { it.allowed }
+                                ?.problem
+                            SettingChoice(
+                                settingText(OrigamiUiString.MEMORY_PER_NODE),
+                                selectedMemory?.let { "$it MiB" }.orEmpty(),
+                                selectedAdmissions.map { memory ->
+                                    SettingOption(
+                                        memory.memoryPerNodeMib,
+                                        "${memory.memoryPerNodeMib} MiB",
+                                        memory.allowed,
+                                        memory.problem,
+                                    )
+                                },
+                                enabled = selectedAdmissions.size > 1,
+                                onSelect = ::changeMemoryPerNode,
+                            )
+                            selectedMemoryProblem?.let {
+                                Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("setup-memory-error"))
+                            }
+                        }
+                        OutlinedTextField(value = name, onValueChange = {
+                            onName(it)
+                            onValidateName?.invoke(it)
+                        }, label = { Text(androidText("setup.name")) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("setup-name"))
+                        nameProblem?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("setup-name-error")) }
+                        Text(androidText("setup.disk"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+                        selectedDiskProblem?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("setup-disk-error")) }
+                        if (ready?.loading == true) Text(androidText("library.loading"))
+                        ready?.error?.let { problem ->
+                            Text(problem, color = MaterialTheme.colorScheme.error)
+                            TextButton(onClick = onReadyRetry) { Text(androidText("network.retry")) }
+                        }
+                        val options = origamiDiskOptions(!ready?.disks.isNullOrEmpty()).filter {
+                            it.choice == OrigamiDiskChoice.READY || it.choice == OrigamiDiskChoice.IMAGE ||
+                                (it.choice == OrigamiDiskChoice.NO_DISK && onDiskChoice != null)
+                        }
+                        options.forEach { option ->
+                            val chosen = option.choice == selectedDiskChoice
+                            Row(Modifier.fillMaxWidth().selectable(selected = chosen, role = Role.RadioButton,
+                                onClick = { chooseDisk(option.choice) }),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                RadioButton(selected = chosen, onClick = null)
+                                Column {
+                                    Text(option.title)
+                                    Text(option.caption, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (option.recommended) Text(origamiUiString(OrigamiUiString.RECOMMENDED), style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                        if (selectedDiskChoice == OrigamiDiskChoice.READY) {
+                            if (ready != null && ready.disks.isNotEmpty()) {
+                                ReadyDiskPicker(ready.selected, ready.disks, onReadyDisk)
+                            }
+                        }
+                        if (needsProm || firmwareProblem != null) {
+                            Text(androidText("setup.firmware"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+                            if (needsProm) OutlinedButton(onClick = onProm, modifier = Modifier.fillMaxWidth()) {
+                                Text(androidText(if (prom == null) "setup.rom.choose" else "setup.rom.change"))
+                            }
+                            if (prom != null) Text(setupMediaName(promName, prom.lastPathSegment, androidText("setup.rom.selected")), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            firmwareProblem?.let {
+                                Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("setup-firmware-error"))
+                            }
+                        }
+                        if (selectedDiskChoice == OrigamiDiskChoice.IMAGE) {
+                            OutlinedButton(onClick = onDisk, modifier = Modifier.fillMaxWidth()) {
+                                Text(androidText(if (disk == null && externalDiskName == null) "setup.disk.choose" else "setup.disk.change"))
+                            }
+                            val selectedImageName = externalDiskName?.takeIf { it.isNotBlank() }
+                                ?: disk?.let { setupMediaName(diskName, disk.lastPathSegment, androidText("setup.disk.selected")) }
+                            selectedImageName?.let { Text(it, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                            Text(androidText("setup.source_copy"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = { advanced = !advanced }, modifier = Modifier.testTag("setup-advanced")) {
+                            Text(settingText(OrigamiUiString.ADVANCED))
+                        }
+                        if (advanced) {
+                            SettingChoice(
+                                settingText(OrigamiUiString.MACHINE_ID),
+                                if (currentIdentity.mode == AndroidIdentityMode.AUTOMATIC) androidText("preferences.default") else settingText(OrigamiUiString.CUSTOM),
+                                listOf(
+                                    SettingOption(AndroidIdentityMode.AUTOMATIC, androidText("preferences.default")),
+                                    SettingOption(AndroidIdentityMode.MANUAL, settingText(OrigamiUiString.CUSTOM)),
+                                ), true,
+                            ) { mode ->
+                                changeIdentity(currentIdentity.copy(mode = mode, id = if (mode == AndroidIdentityMode.AUTOMATIC) "" else currentIdentity.id))
+                            }
+                            if (currentIdentity.mode == AndroidIdentityMode.MANUAL) {
+                                OutlinedTextField(
+                                    currentIdentity.id,
+                                    { changeIdentity(currentIdentity.copy(id = it)) },
+                                    label = { Text(settingText(OrigamiUiString.MACHINE_ID_RANGE)) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.fillMaxWidth().testTag("setup-machine-id"),
+                                )
+                                identityCaption?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                if (identityPreview?.problemField == OrigamiIdentityField.ID) IdentityProblem(identityProblem)
+                            } else {
+                                identityPreview?.let { preview ->
+                                    SettingValue(settingText(OrigamiUiString.MACHINE_ID), preview.emuId.toString())
+                                    if (preview.mac.isNotBlank()) SettingValue(settingText(OrigamiUiString.ETHERNET_ADDRESS), preview.mac)
+                                }
+                                identityCaption?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                if (identityPreview?.problemField == OrigamiIdentityField.ID) IdentityProblem(identityProblem)
+                            }
+                            if (currentIdentity.mode == AndroidIdentityMode.MANUAL) {
+                                SettingChoice(
+                                    settingText(OrigamiUiString.ETHERNET_ADDRESS),
+                                    if (currentIdentity.addressMode == AndroidAddressMode.FROM_ID) settingText(OrigamiUiString.FROM_THE_MACHINE_ID) else settingText(OrigamiUiString.CUSTOM),
+                                    listOf(
+                                        SettingOption(AndroidAddressMode.FROM_ID, settingText(OrigamiUiString.FROM_THE_MACHINE_ID)),
+                                        SettingOption(AndroidAddressMode.CUSTOM, settingText(OrigamiUiString.CUSTOM)),
+                                    ), true,
+                                ) { mode -> changeIdentity(currentIdentity.copy(addressMode = mode, address = if (mode == AndroidAddressMode.FROM_ID) "" else currentIdentity.address)) }
+                                if (currentIdentity.addressMode == AndroidAddressMode.CUSTOM) {
+                                    OutlinedTextField(
+                                        currentIdentity.address,
+                                        { changeIdentity(currentIdentity.copy(address = it)) },
+                                        label = { Text(settingText(OrigamiUiString.ETHERNET_ADDRESS)) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth().testTag("setup-ethernet-address"),
+                                    )
+                                    if (identityPreview?.problemField == OrigamiIdentityField.ADDRESS) IdentityProblem(identityProblem)
+                                } else {
+                                    identityPreview?.takeIf { it.mac.isNotBlank() }?.let {
+                                        SettingValue(settingText(OrigamiUiString.ETHERNET_ADDRESS), it.mac)
+                                    }
+                                    if (identityPreview?.problemField == OrigamiIdentityField.ADDRESS) IdentityProblem(identityProblem)
+                                }
+                            }
+                            if (identityPreview?.problemField == null) IdentityProblem(identityProblem)
+                        }
+                        Box(Modifier.padding(bottom = 24.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IdentityProblem(problem: String?) {
+    problem?.let {
+        Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("setup-identity-error"))
+    }
+}
+
+@Composable
+private fun SetupPicker(label: String, selected: String, options: List<String>, onSelect: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (selected.isEmpty()) label else "$label: $selected", maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { option ->
+                DropdownMenuItem(text = { Text(option) }, onClick = { expanded = false; onSelect(option) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun OfferingPicker(
+    selected: OrigamiOffering?,
+    offerings: List<OrigamiOffering>,
+    admissions: List<OrigamiAndroidOffering>?,
+    onSelect: (OrigamiOffering) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().testTag("setup-model")) {
+            Text(selected?.label ?: androidText("setup.model"), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            offerings.forEach { offering ->
+                val memory = admissions?.firstOrNull {
+                    it.offering.id == offering.id && it.offering.engine == offering.engine
+                }?.memory
+                val enabled = admissions == null || memory?.any { it.allowed } == true
+                val problem = if (enabled) null else memory?.firstNotNullOfOrNull { it.problem }
+                    ?: androidText("machine.memory.check_unavailable")
+                DropdownMenuItem(
+                    enabled = enabled,
+                    text = {
+                        Column {
+                            Text("${offering.label} · ${offering.memoryDefaultMib} MiB")
+                            problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                        }
+                    },
+                    onClick = { expanded = false; onSelect(offering) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReadyDiskPicker(selected: OrigamiReadyDisk?, disks: List<OrigamiReadyDisk>, onSelect: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().testTag("setup-ready-disk")) {
+            Text(selected?.label.orEmpty(), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            disks.forEach { disk ->
+                DropdownMenuItem(text = { Text(disk.label) }, onClick = { expanded = false; onSelect(disk.name) })
+            }
+        }
+    }
+}

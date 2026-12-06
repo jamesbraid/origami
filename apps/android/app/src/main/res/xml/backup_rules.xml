@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="file" path="machines/" />
+    <exclude domain="file" path="qemu/" />
+    <exclude domain="file" path="media-staging/" />
+    <exclude domain="file" path="external-staging/" />
+    <exclude domain="file" path="cache/" />
+    <exclude domain="file" path="shared/" />
+</full-backup-content>
