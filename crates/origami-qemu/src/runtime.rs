@@ -1488,8 +1488,9 @@ mod tests {
         assert_eq!(parse_version("QEMU emulator version \n"), None);
     }
 
+    #[cfg(unix)]
     #[test]
-    fn the_runtimes_qemu_is_asked_for_its_version_and_a_missing_one_has_none() {
+    fn the_runtimes_qemu_is_asked_for_its_version() {
         use origami_engine::Engine;
         let root = tempfile::tempdir().unwrap();
         let rt = runtime_in(&crate::test_support::fake_runtime(root.path()));
@@ -1504,6 +1505,11 @@ mod tests {
         );
         // Telling the engine apart must not run QEMU.
         assert_eq!(engine.info().version, None);
+    }
+
+    #[test]
+    fn a_missing_qemu_has_no_version() {
+        use origami_engine::Engine;
         let empty = tempfile::tempdir().unwrap();
         let missing = runtime_in(empty.path());
         assert_eq!(version(&missing.qemu()), None);
