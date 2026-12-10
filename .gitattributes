@@ -8,6 +8,8 @@ crates/*/tests/data/** text eol=lf
 tests/fixtures/*.json text eol=lf
 tests/fixtures/machines/*.toml text eol=lf
 tests/fixtures/guests/*.txt text eol=lf
+apps/android/app/src/main/res/drawable/ic_launcher_*.xml text eol=lf
+apps/android/app/src/main/res/mipmap-anydpi/ic_launcher*.xml text eol=lf
 crates/origami-core/tests/data/irix-install-console.txt -text
 crates/origami-core/tests/data/irix-5.3-install-console.txt -text
 crates/origami-core/tests/data/irix-6.2-install-console.txt -text

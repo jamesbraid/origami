@@ -13,6 +13,7 @@
 //! cargo xtask bump    qemu|instigator TAG
 //! cargo xtask stills
 //! cargo xtask tokens [--check]
+//! cargo xtask icons [--check]
 //! cargo xtask selftest --display [--out DIR]
 //! ```
 
@@ -20,6 +21,7 @@ mod android;
 mod app;
 mod archive;
 mod design;
+mod icons;
 mod instigator;
 mod lock;
 mod notices;
@@ -590,7 +592,7 @@ fn main() {
     let result = (|| -> Result<()> {
         let Some((command, rest)) = args.split_first() else {
             return Err(
-                "usage: cargo xtask runtime | test | selftest --display | dist | stills | bump qemu|instigator TAG | tokens [--check]".into(),
+                "usage: cargo xtask runtime | test | selftest --display | dist | stills | bump qemu|instigator TAG | tokens [--check] | icons [--check]".into(),
             );
         };
         if command == "stills" {
@@ -598,6 +600,14 @@ fn main() {
         }
         if command == "ndk-cargo" {
             return android::ndk_cargo_run(rest);
+        }
+        if command == "icons" {
+            let check = match rest {
+                [] => false,
+                [flag] if flag == "--check" => true,
+                _ => return Err("usage: cargo xtask icons [--check]".into()),
+            };
+            return icons::run(&root(), check);
         }
         if command == "tokens" {
             let check = match rest {
