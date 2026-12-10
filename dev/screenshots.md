@@ -79,3 +79,6 @@ Performer demo, not general OpenGL compatibility.
   installed) in a window of up to 1360 x 840, taken under Xvfb on lavapipe
   (no GPU, so About is the plain dialog). `cli-*.png` are command transcripts
   rendered to PNG.
+- `android-*.png` will be the Android app on an Octane2, photographed from a device
+  with `tools/screenshots android`. None exist yet; they are added when the set is
+  first taken.

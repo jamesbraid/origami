@@ -595,6 +595,15 @@ make one platform's set locally. The Linux set is the `docs` scenario of
 shows the plain dialog. A new picture goes in the table in `tools/screenshots`
 and in the page that shows it.
 
+The Android set is not in the workflow, because it needs a device with a disk to
+boot. With the Octane2 set up and the device on `adb devices -l`, run
+`tools/screenshots android --serial SERIAL`. It names each screen, waits while you
+show it, takes it with `adb exec-out screencap` and collects the set. To collect
+pictures taken another way, use `--from DIR`. The instrumented tests under
+`apps/android/app/src/androidTest` also write component captures, but those use
+a fake engine and a small density, so they are for checking layouts, not for the
+guide.
+
 Each job of the `screenshots` workflow also holds the main window with a running
 machine (`linux-running`, `windows-running`, `macos-running`) against the stored
 picture in `tests/screenshots/` with `tools/screenshots compare`: it fails when
