@@ -162,18 +162,14 @@ fn android_qemu_credit_uses_the_release_tag_for_a_published_archive() {
 }
 
 #[test]
-fn android_qemu_credit_identifies_the_built_source() {
-    let revision = "0123456789".repeat(4);
-    let manifest = "abcdef01".repeat(8);
+fn android_qemu_credit_comes_only_from_the_android_archive_pin() {
+    // `[qemu.android]` was the provenance before QEMU published an Android archive.
     let lock = format!(
-        "[qemu]\ntag = 'desktop'\n[qemu.android]\ntracked_revision = '{revision}'\nsource_manifest_sha256 = '{manifest}'\n"
+        "[qemu]\ntag = 'desktop'\n[qemu.android]\ntracked_revision = '{}'\nsource_manifest_sha256 = '{}'\n",
+        "0123456789".repeat(4),
+        "abcdef01".repeat(8)
     );
-    let qemu = android_qemu_source(&lock).unwrap();
-    assert_eq!(qemu.label, "QEMU for Android");
-    assert_eq!(qemu.tag, revision);
-    assert!(qemu.note.contains(&manifest));
-    assert!(qemu.note.contains(&revision));
-    assert!(qemu.url.is_empty() && qemu.archive_url.is_empty());
+    assert!(android_qemu_source(&lock).is_err());
     assert!(android_qemu_source("[qemu]\ntag = 'desktop'\n").is_err());
 }
 
@@ -311,15 +307,11 @@ fn credit_text_is_plain_capitalised_and_has_no_raw_paths_or_ids() {
     }
     // Names such as jrra.zone are the people's own spelling; the rest is prose.
     assert!(c.built_on.iter().all(|p| !p.name.contains("libghostty")));
-    if cfg!(target_os = "android") {
-        assert_eq!(c.qemu.label, "QEMU for Android");
-    } else {
-        assert_eq!(
-            c.qemu.label,
-            format!(
-                "QEMU {}, Origami build",
-                &c.qemu.tag["sgi-origami-".len()..]
-            )
-        );
-    }
+    assert_eq!(
+        c.qemu.label,
+        format!(
+            "QEMU {}, Origami build",
+            &c.qemu.tag["sgi-origami-".len()..]
+        )
+    );
 }

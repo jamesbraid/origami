@@ -572,7 +572,7 @@ mod tests {
         let data = dir.path();
         let pin = "a".repeat(64);
         let lock = format!("[qemu.platforms.android-arm64]\nsha256 = '{pin}'\n");
-        assert!(read_android_archive("[qemu.android]", data, None)
+        assert!(read_android_archive("[qemu]", data, None)
             .unwrap()
             .is_none());
         assert!(read_android_archive(&lock, data, None).is_err());

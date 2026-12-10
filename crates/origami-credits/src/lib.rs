@@ -208,54 +208,23 @@ fn qemu_source(tag: &str) -> QemuSource {
 }
 
 fn android_qemu_source(lock: &str) -> Result<QemuSource, String> {
-    let lock: toml::Table = lock.parse().map_err(|e| format!("runtime.lock: {e}"))?;
-    let qemu = lock.get("qemu").ok_or("runtime.lock has no qemu")?;
-    if qemu
-        .get("platforms")
+    let table: toml::Table = lock.parse().map_err(|e| format!("runtime.lock: {e}"))?;
+    let pinned = table
+        .get("qemu")
+        .and_then(|q| q.get("platforms"))
         .and_then(|p| p.get("android-arm64"))
-        .is_some()
-    {
-        let tag = qemu
-            .get("tag")
-            .and_then(toml::Value::as_str)
-            .ok_or("runtime.lock has no qemu.tag")?;
-        let mut source = qemu_source(tag);
-        source.note = format!(
-            "QEMU is licensed under the GNU General Public License, version 2. \
-             The source of this Android build, {}, is linked below. \
-             The libraries built into QEMU have their licences listed under Licences.",
-            source.label
-        );
-        return Ok(source);
+        .is_some();
+    if !pinned {
+        return Err("runtime.lock pins no android-arm64 QEMU archive".into());
     }
-    let android = qemu
-        .get("android")
-        .ok_or("runtime.lock has no qemu.android")?;
-    let pin = |key: &str, length: usize| {
-        android
-            .get(key)
-            .and_then(|value| value.as_str())
-            .filter(|text| {
-                text.len() == length
-                    && text
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            })
-            .ok_or_else(|| format!("runtime.lock: qemu.android.{key} needs {length} hex digits"))
-    };
-    let revision = pin("tracked_revision", 40)?;
-    let manifest = pin("source_manifest_sha256", 64)?;
-    Ok(QemuSource {
-        tag: revision.into(),
-        label: "QEMU for Android".into(),
-        url: String::new(),
-        archive_url: String::new(),
-        note: format!(
-            "QEMU is licensed under the GNU General Public License, version 2. \
-             The Android source manifest has SHA-256 {manifest}. \
-             QEMU commit {revision} records the tracked Android emulator changes."
-        ),
-    })
+    let mut source = qemu_source(&qemu_tag_of(lock)?);
+    source.note = format!(
+        "QEMU is licensed under the GNU General Public License, version 2. \
+         The source of this Android build, {}, is linked below. \
+         The libraries built into QEMU have their licences listed under Licences.",
+        source.label
+    );
+    Ok(source)
 }
 
 /// The licence text of a Creative Commons licence name, as a link.
