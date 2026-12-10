@@ -116,6 +116,15 @@ import uniffi.origami_ffi.OrigamiTerminal
 import uniffi.origami_ffi.OrigamiTerminalCell
 import uniffi.origami_ffi.OrigamiTerminalColour
 import uniffi.origami_ffi.OrigamiTerminalKey
+import uniffi.origami_ffi.OrigamiAndroidError
+import uniffi.origami_ffi.OrigamiGuestLabel
+import uniffi.origami_ffi.OrigamiKeyName
+import uniffi.origami_ffi.OrigamiUiString
+import uniffi.origami_ffi.origamiAndroidError
+import uniffi.origami_ffi.origamiGuestLabel
+import uniffi.origami_ffi.origamiKeyCap
+import uniffi.origami_ffi.origamiKeySpoken
+import uniffi.origami_ffi.origamiUiString
 import kotlin.math.roundToInt
 
 internal data class SerialCell(val row: Int, val col: Int)
@@ -669,13 +678,13 @@ internal fun SerialConsole(
     val currentCellHeight by rememberUpdatedState(cellHeight)
     val latestConsoleUse by rememberUpdatedState(onConsoleUse)
     val latestConsoleKeyed by rememberUpdatedState(onConsoleKeyed)
-    val zoomIn = androidText("console.zoom.in")
-    val zoomOut = androidText("console.zoom.out")
-    val selectionStartLabel = androidText("console.selection.start")
+    val zoomIn = origamiGuestLabel(OrigamiGuestLabel.INCREASE_TEXT_SIZE)
+    val zoomOut = origamiGuestLabel(OrigamiGuestLabel.DECREASE_TEXT_SIZE)
+    val selectionStartLabel = origamiGuestLabel(OrigamiGuestLabel.MOVE_SELECTION_START)
     val selectionHandleColor = MaterialTheme.colorScheme.primary
-    val selectionEndLabel = androidText("console.selection.end")
-    val leftLabel = androidText("key.left")
-    val rightLabel = androidText("key.right")
+    val selectionEndLabel = origamiGuestLabel(OrigamiGuestLabel.MOVE_SELECTION_END)
+    val leftLabel = origamiKeySpoken(OrigamiKeyName.ARROW_LEFT)
+    val rightLabel = origamiKeySpoken(OrigamiKeyName.ARROW_RIGHT)
     val leftSelectionHandle = remember(context) { platformSelectionHandle(context, android.R.attr.textSelectHandleLeft) }
     val rightSelectionHandle = remember(context) { platformSelectionHandle(context, android.R.attr.textSelectHandleRight) }
     var measured by remember(machine) { mutableStateOf(IntSize.Zero) }
@@ -721,9 +730,9 @@ internal fun SerialConsole(
     }
     var inputBlocked by remember(machine) { mutableStateOf(false) }
     val main = remember { Handler(Looper.getMainLooper()) }
-    val inputFull = androidText("console.input.full")
-    val inputStopped = androidText("console.input.stopped")
-    val inputTooLong = androidText("console.input.too_long")
+    val inputFull = origamiAndroidError(OrigamiAndroidError.CONSOLE_INPUT_IS_FULL_TRY_AGAIN)
+    val inputStopped = origamiAndroidError(OrigamiAndroidError.CONSOLE_INPUT_STOPPED_SOME_TEXT_WAS)
+    val inputTooLong = origamiAndroidError(OrigamiAndroidError.TEXT_IS_TOO_LONG_SEND_SMALLER_PARTS)
     val focusRequester = remember(machine) { FocusRequester() }
     val resources = remember(machine) { SerialResources() }
     val lifetime = remember(machine, owner) {
@@ -754,11 +763,11 @@ internal fun SerialConsole(
                         if (caller.isActive && !resources.closed) {
                             lateinit var queue: SerialInputQueue<SerialInputWork>
                             val onQueueError: (Exception) -> Unit = { failure ->
-                                val message = failure.message ?: failure.toString()
+                                android.util.Log.w("Origami", "Console input stopped", failure)
                                 main.post {
                                     if (queue.isOpen && !resources.closed) {
                                         inputError = inputStopped
-                                        onError("$inputStopped $message")
+                                        onError(inputStopped)
                                     }
                                 }
                             }
@@ -780,7 +789,7 @@ internal fun SerialConsole(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                val message = failure.message ?: failure.toString()
+                val message = failureText(failure, OrigamiAndroidError.COULD_NOT_OPEN_THE_SERIAL_CONSOLE)
                 error = message
                 onError(message)
             }
@@ -832,7 +841,8 @@ internal fun SerialConsole(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                val message = failure.message ?: failure.toString()
+                val message = failureMessage(failure, OrigamiAndroidError.COULD_NOT_OPEN_THE_SERIAL_CONSOLE)
+                if (lastError != message) android.util.Log.w("Origami", "Console update failed", failure)
                 error = message
                 if (lastError != message) onError(message)
                 lastError = message
@@ -1168,10 +1178,10 @@ internal fun SerialConsole(
                                 inputBlocked = false
                                 if (sendText(input.text)) { input = TextFieldValue(""); inputError = null }
                                 else inputBlocked = true
-                            }) { Text(androidText("network.retry")) }
+                            }) { Text(origamiGuestLabel(OrigamiGuestLabel.RETRY)) }
                         }
                         if (!inputBlocked && resources.writer?.isFailed != true && inputError != null) {
-                            TextButton(onClick = { inputError = null }) { Text(androidText("navigation.ok")) }
+                            TextButton(onClick = { inputError = null }) { Text(origamiUiString(OrigamiUiString.OK)) }
                         }
                     }
                 }
@@ -1182,10 +1192,10 @@ internal fun SerialConsole(
                 .horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            KeyButton(androidText("console.key.enter")) { send(SerialKeyStroke(OrigamiTerminalKey.Enter)) }
-            KeyButton(androidText("console.key.escape")) { send(SerialKeyStroke(OrigamiTerminalKey.Escape)) }
-            KeyButton(androidText("console.key.tab")) { send(SerialKeyStroke(OrigamiTerminalKey.Tab)) }
-            KeyButton(androidText("console.key.ctrl_c")) { send(SerialKeyStroke(OrigamiTerminalKey.Text("c"), ctrl = true)) }
+            KeyButton(origamiKeyCap(OrigamiKeyName.ENTER)) { send(SerialKeyStroke(OrigamiTerminalKey.Enter)) }
+            KeyButton(origamiKeyCap(OrigamiKeyName.ESC)) { send(SerialKeyStroke(OrigamiTerminalKey.Escape)) }
+            KeyButton(origamiKeyCap(OrigamiKeyName.TAB)) { send(SerialKeyStroke(OrigamiTerminalKey.Tab)) }
+            KeyButton(origamiKeyCap(OrigamiKeyName.CTRL_C)) { send(SerialKeyStroke(OrigamiTerminalKey.Text("c"), ctrl = true)) }
         }
     }
 }

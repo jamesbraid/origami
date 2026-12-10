@@ -210,7 +210,7 @@ struct MachineSettings: View {
                 Text(s.network.macNote).font(.caption).foregroundStyle(.secondary)
             }
         }
-        if s.network.mode == "user" || s.network.mode == "private" {
+        if s.network.mode == .user || s.network.mode == .private {
             DisclosureGroup("Advanced") {
                 HStack {
                     TextField("Private subnet", text: $edit.subnetText).onSubmit { edit.applySubnet() }

@@ -35,6 +35,8 @@ import uniffi.origami_ffi.OrigamiAndroidHostMemory
 import uniffi.origami_ffi.OrigamiControl
 import uniffi.origami_ffi.OrigamiCore
 import uniffi.origami_ffi.OrigamiReadyDisk
+import uniffi.origami_ffi.OrigamiShownState
+import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.origamiAlert
 import uniffi.origami_ffi.OrigamiPlatform
 import uniffi.origami_ffi.OrigamiAlertKind
@@ -46,6 +48,21 @@ import uniffi.origami_ffi.OrigamiOperationState
 import uniffi.origami_ffi.OrigamiEvent
 import uniffi.origami_ffi.OrigamiEventKind
 import uniffi.origami_ffi.OrigamiObserver
+import uniffi.origami_ffi.origamiStateLabel
+import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.CoreException
+import uniffi.origami_ffi.origamiErrorInfo
+import uniffi.origami_ffi.OrigamiAlertText
+import uniffi.origami_ffi.OrigamiAndroidError
+import uniffi.origami_ffi.OrigamiLibraryLabel
+import uniffi.origami_ffi.origamiAlertText
+import uniffi.origami_ffi.origamiAndroidError
+import uniffi.origami_ffi.origamiBatteryLow
+import uniffi.origami_ffi.origamiDeviceIsHot
+import uniffi.origami_ffi.origamiLibraryLabel
+import uniffi.origami_ffi.origamiMachinesRunning
+import uniffi.origami_ffi.origamiPausedToCool
+import uniffi.origami_ffi.OrigamiNetworkMode
 
 internal class AudioFocusState {
     @Volatile private var generation = 0L
@@ -110,11 +127,11 @@ internal class SharedSessionDns(private val openDns: () -> Closeable) {
 internal class SessionNetwork(private val openDns: () -> Closeable) : Closeable {
     private var dns: Closeable? = null
 
-    fun <T> start(mode: String, engine: String, launch: () -> T): T {
+    fun <T> start(mode: OrigamiNetworkMode, engine: String, launch: () -> T): T {
         check(dns == null) { "The session already owns a DNS endpoint" }
         when (mode) {
-            "none", "private" -> Unit
-            "user" -> if (engine == "iris") dns = openDns()
+            OrigamiNetworkMode.NONE, OrigamiNetworkMode.PRIVATE -> Unit
+            OrigamiNetworkMode.USER -> if (engine == "iris") dns = openDns()
             else -> throw IllegalArgumentException("Android machines require offline, private or user networking")
         }
         try {
@@ -436,8 +453,8 @@ class SessionService : Service() {
         thermalStatus = powerManager.currentThermalStatus
         powerManager.addThermalStatusListener(mainExecutor, thermalListener)
         notifications.createNotificationChannel(
-            NotificationChannel(CHANNEL, androidText("notification.channel"), NotificationManager.IMPORTANCE_LOW).apply {
-                description = androidText("notification.channel_description")
+            NotificationChannel(CHANNEL, origamiLibraryLabel(OrigamiLibraryLabel.RUNNING_MACHINES), NotificationManager.IMPORTANCE_LOW).apply {
+                description = origamiAlertText(OrigamiAlertText.SHOWS_EACH_MACHINE_WHILE_IT_RUNS)
             },
         )
         for (posted in notifications.activeNotifications) {
@@ -758,7 +775,7 @@ class SessionService : Service() {
         if (!current(record)) return
         logActionFailure(failure)
         if (!record.cancelStart) startFailures.fail(
-            record.key, record.notificationId.toLong(), failure.message ?: failure.javaClass.simpleName,
+            record.key, record.notificationId.toLong(), failureMessage(failure, OrigamiAndroidError.COULD_NOT_PREPARE_THE_MACHINE),
         )
         finish(record)
     }
@@ -802,7 +819,7 @@ class SessionService : Service() {
         }
         val onFailure: (Exception) -> Unit = {
             logActionFailure(it)
-            failed(it.message ?: unavailable)
+            failed((it as? CoreException)?.let { core -> origamiErrorInfo(core).message } ?: unavailable)
         }
         binder.withCore(onFailure = onFailure) { core ->
             if (!current(record)) return@withCore
@@ -1012,7 +1029,7 @@ class SessionService : Service() {
     }
 
     private fun reportAudioError(record: SessionRecord, failure: Exception) {
-        record.audioError = failure.message ?: failure.javaClass.simpleName
+        record.audioError = failureMessage(failure, OrigamiAndroidError.AUDIO_OUTPUT_CONTROL_FAILED)
         Log.e("Origami", "Audio output control failed", failure)
         onMain(record, ::refreshNotifications)
     }
@@ -1048,13 +1065,12 @@ class SessionService : Service() {
     }
 
     private fun thermalNotice(record: SessionRecord): String? {
-        val message = when {
-            record.pauseReason == PauseReason.THERMAL -> "thermal.paused"
-            record.audio.isRunning && (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE || headroom > 1f) ->
-                "thermal.running"
-            else -> return null
+        val name = record.name ?: origamiUiString(OrigamiUiString.ORIGAMI)
+        return when {
+            record.pauseReason == PauseReason.THERMAL -> origamiPausedToCool(name)
+            record.audio.isRunning && (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE || headroom > 1f) -> origamiDeviceIsHot(name)
+            else -> null
         }
-        return androidText(message).replace("{name}", record.name ?: androidText("notification.title"))
     }
 
     // startForegroundService needs a startForeground call per request, even for one that starts nothing.
@@ -1105,8 +1121,8 @@ class SessionService : Service() {
     }
 
     private fun summary(count: Int): Notification = notificationBuilder()
-        .setContentTitle(androidText("notification.title"))
-        .setContentText(androidText("notification.summary").replace("{n}", count.toString()))
+        .setContentTitle(origamiUiString(OrigamiUiString.ORIGAMI))
+        .setContentText(origamiMachinesRunning((count.toString().toUInt())))
         .setGroup(GROUP)
         .setGroupSummary(true)
         .build()
@@ -1122,7 +1138,7 @@ class SessionService : Service() {
                 .putExtra(EXTRA_MACHINE, record.key).putExtra(EXTRA_SESSION, record.token)
             val pending = PendingIntent.getService(this, record.notificationId, intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            return Notification.Action.Builder(null, androidText(label), pending).build()
+            return Notification.Action.Builder(null, label, pending).build()
         }
         val stopFailure = record.stop.failure
         fun open(powerOff: Boolean): PendingIntent {
@@ -1136,17 +1152,19 @@ class SessionService : Service() {
             return PendingIntent.getActivity(this, record.notificationId, intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         }
-        val name = record.name ?: androidText("notification.title")
-        val state = when {
-            record.saving -> "notification.saving"
-            !record.ready -> "notification.starting"
-            record.audio.isRunning -> "notification.running"
-            else -> "notification.paused"
-        }
-        val batteryNotice = if (batteryLow && record.audio.isRunning) androidText("battery.low").replace("{name}", name) else null
+        val name = record.name ?: origamiUiString(OrigamiUiString.ORIGAMI)
+        val state = origamiStateLabel(
+            when {
+                record.saving -> OrigamiShownState.SAVING
+                !record.ready -> OrigamiShownState.STARTING
+                record.audio.isRunning -> OrigamiShownState.RUNNING
+                else -> OrigamiShownState.PAUSED
+            },
+        ).word
+        val batteryNotice = if (batteryLow && record.audio.isRunning) origamiBatteryLow(name) else null
         val audioNotice = when {
-            record.audioError != null -> androidText("audio.output_failed")
-            focusDenied && record.audio.isRunning && !record.userMuted -> androidText("audio.focus_denied")
+            record.audioError != null -> origamiAndroidError(OrigamiAndroidError.AUDIO_OUTPUT_CONTROL_FAILED)
+            focusDenied && record.audio.isRunning && !record.userMuted -> origamiAndroidError(OrigamiAndroidError.AUDIO_FOCUS_WAS_DENIED)
             else -> null
         }
         val warning = stopFailure?.message ?: thermalNotice(record) ?: batteryNotice ?: audioNotice
@@ -1154,22 +1172,22 @@ class SessionService : Service() {
         val builder = notificationBuilder()
             .setSmallIcon(if (paused) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
             .setContentTitle(name)
-            .setContentText(warning ?: androidText(state))
+            .setContentText(warning ?: state)
             .setContentIntent(open(false))
         if (grouped) builder.setGroup(GROUP)
         if (stopFailure != null) {
             builder.setStyle(Notification.BigTextStyle().bigText(stopFailure.message))
         } else if (warning != null) {
-            builder.setSubText(androidText(state))
+            builder.setSubText(state)
         }
         if (record.saving) builder.setProgress(0, 0, true)
         if (record.ready && !record.saving) {
             builder.addAction(
-                if (record.audio.isRunning) control("notification.pause", ACTION_PAUSE)
-                else control("notification.resume", ACTION_RESUME),
+                if (record.audio.isRunning) control(origamiUiString(OrigamiUiString.PAUSE), ACTION_PAUSE)
+                else control(origamiUiString(OrigamiUiString.RESUME), ACTION_RESUME),
             )
             if (stopFailure == null) {
-                builder.addAction(Notification.Action.Builder(null, androidText("notification.power"), open(true)).build())
+                builder.addAction(Notification.Action.Builder(null, origamiUiString(OrigamiUiString.POWER_OFF), open(true)).build())
             }
         }
         return builder.build()

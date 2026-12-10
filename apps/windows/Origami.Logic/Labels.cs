@@ -3,8 +3,6 @@ namespace Origami.Logic;
 /// <summary>Names all three apps show in the same places. The self-test writes them to JSON so a check can compare the apps.</summary>
 public static class Labels
 {
-    public const string SidebarHeading = "Machines";
-
     /// <summary>Settings is one scrolling page here: these are its section headings, named as the other apps name their tabs.</summary>
     public static class Settings
     {

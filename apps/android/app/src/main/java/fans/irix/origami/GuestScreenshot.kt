@@ -20,12 +20,18 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resumeWithException
+import uniffi.origami_ffi.origamiScreenshotFileName
 
-internal fun screenshotFilename(machineName: String, timestamp: String, template: String): String {
+/** [fileName] builds the name from the cleaned machine name, date and time; the JVM tests pass their own. */
+internal fun screenshotFilename(
+    machineName: String,
+    timestamp: String,
+    fileName: (String, String, String) -> String = ::origamiScreenshotFileName,
+): String {
     val safe = machineName.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
         .trim().trim('.').trim().take(80).ifBlank { "Origami" }
     val (date, time) = timestamp.split(" ", limit = 2)
-    return template.replace("{date}", date).replace("{time}", time).replace("{name}", safe)
+    return fileName(safe, date, time)
 }
 
 internal fun <T> savePending(insert: () -> T, write: (T) -> Unit, publish: (T) -> Unit, delete: (T) -> Unit): T {
@@ -53,7 +59,7 @@ internal suspend fun saveGuestScreenshot(view: SurfaceView, machineName: String)
         val uri = withContext(Dispatchers.IO + NonCancellable) {
             val resolver = view.context.contentResolver
             val timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss", Locale.getDefault()))
-            val name = screenshotFilename(machineName, timestamp, androidText("screen.screenshot_filename"))
+            val name = screenshotFilename(machineName, timestamp)
             savePending(
                 insert = {
                     caller.ensureActive()

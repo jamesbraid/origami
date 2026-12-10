@@ -20,6 +20,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.ExternalResource
 import uniffi.origami_ffi.*
+import uniffi.origami_ffi.OrigamiAlertText
+import uniffi.origami_ffi.OrigamiUiString
+import uniffi.origami_ffi.origamiAlertText
+import uniffi.origami_ffi.origamiUiString
 
 class NotificationHistoryTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
@@ -45,8 +49,8 @@ class NotificationHistoryTest {
 
     @Test fun deniedBannerStartsAfterARealSessionAndSurvivesRecreation() {
         val binder = service.bindService(Intent(context, SessionService::class.java)) as SessionService.LocalBinder
-        val banner = androidText("notification.banner")
-        compose.waitUntil(10_000) { compose.onAllNodesWithText(androidText("library.title")).fetchSemanticsNodes().isNotEmpty() }
+        val banner = origamiAlertText(OrigamiAlertText.NOTIFICATIONS_ARE_OFF_FOR_ORIGAMI)
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(origamiUiString(OrigamiUiString.MACHINES)).fetchSemanticsNodes().isNotEmpty() }
         assertTrue("fresh library must not warn", compose.onAllNodesWithText(banner).fetchSemanticsNodes().isEmpty())
         val root = File(context.filesDir, "machines")
         assertTrue(root.isDirectory || root.mkdirs())
@@ -110,7 +114,7 @@ class NotificationHistoryTest {
             compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
             instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
             compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
-            compose.waitUntil(10_000) { compose.onAllNodesWithText(androidText("library.title")).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(10_000) { compose.onAllNodesWithText(origamiUiString(OrigamiUiString.MACHINES)).fetchSemanticsNodes().isNotEmpty() }
             compose.waitUntil(10_000) { compose.onAllNodesWithText(banner).fetchSemanticsNodes().isEmpty() }
         } finally {
             selected?.takeIf { startRequested }?.let { owned ->

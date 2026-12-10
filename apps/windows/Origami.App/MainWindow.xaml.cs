@@ -104,7 +104,7 @@ public sealed partial class MainWindow : Window
         Display.PointerModeChanged = RefreshPointerUi;
         Display.Shortcut = OnDisplayShortcut;
 
-        LibraryHeading.Text = Labels.SidebarHeading;
+        LibraryHeading.Text = Ui.T(OrigamiUiString.Machines);
         BuildToolbar();
         BuildAccelerators();
         if (IsLibrary) BuildLibrary();
@@ -115,8 +115,8 @@ public sealed partial class MainWindow : Window
         OwnWindowBring.Click += (_, _) => { if (SelectedKey is { } k && Ws.WindowOf(k) is { } id && s_windows.TryGetValue(id, out var w)) w.BringBack(); };
         ToolTipService.SetToolTip(PaneToggle, Ui.T(OrigamiUiString.ShowOrHideTheLibrary));
         AutomationProperties.SetName(PaneToggle, Ui.T(OrigamiUiString.ShowOrHideTheLibrary));
-        ToolTipService.SetToolTip(GuideBack, Labels.SidebarHeading);
-        AutomationProperties.SetName(GuideBack, Labels.SidebarHeading);
+        ToolTipService.SetToolTip(GuideBack, Ui.T(OrigamiUiString.Machines));
+        AutomationProperties.SetName(GuideBack, Ui.T(OrigamiUiString.Machines));
 
         // A click or an arrow selects and shows; nothing starts, stops or closes.
         Library.SelectionChanged += (_, _) =>
@@ -847,7 +847,7 @@ public sealed partial class MainWindow : Window
         new("view.fit", "Fit to window", "Ctrl+9"),
         new("view.scale1x", "Scale 1x", "Ctrl+Alt+1"),
         new("view.scale2x", "Scale 2x", "Ctrl+Alt+2"),
-        new("view.actual-size", "Actual size", "Ctrl+0"),
+        new("view.actual-size", Ui.T(OrigamiUiString.ActualSize), "Ctrl+0"),
     };
 
     readonly List<CommandInfo> _commands = new();
@@ -977,7 +977,7 @@ public sealed partial class MainWindow : Window
             case "window.console" when key != null: OpenConsole(key); break;
             case "machine.new" when !_dialogOpen: _ = RunAsync(NewMachineAsync); break;
             case "window.diagnostics": OpenDiagnostics(); break;
-            case "view.fit": LastViewCommand = id; Say(OrigamiFfiMethods.OrigamiToast(new OrigamiToastKind.PictureSize("Fit"), OrigamiPlatform.Windows).Text); break; // it always does
+            case "view.fit": LastViewCommand = id; Say(OrigamiFfiMethods.OrigamiToast(new OrigamiToastKind.PictureSize(Ui.T(OrigamiUiString.Fit)), OrigamiPlatform.Windows).Text); break; // it always does
             case "view.scale1x": LastViewCommand = id; SizeWindowForPicture(1, "scale 1x"); break;
             case "view.scale2x": LastViewCommand = id; SizeWindowForPicture(2, "scale 2x"); break;
             case "view.actual-size": LastViewCommand = id; SizeWindowForPicture(1 / Root.XamlRoot.RasterizationScale, "actual size"); break;
@@ -1484,7 +1484,7 @@ public sealed partial class MainWindow : Window
         GuideScroll.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         GuideBack.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         GuideShow.Visibility = w is not null && !show ? Visibility.Visible : Visibility.Collapsed;
-        LibraryHeading.Text = show ? Ui.T(OrigamiUiString.InstallIrix) : Labels.SidebarHeading;
+        LibraryHeading.Text = show ? Ui.T(OrigamiUiString.InstallIrix) : Ui.T(OrigamiUiString.Machines);
         NewMachineButton.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
         GuideFooter.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         if (!show || w is null) return;

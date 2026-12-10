@@ -24,7 +24,7 @@ class ChdDiskChoiceDialogTest {
         var choice: Pair<String, Boolean>? = null
         compose.setContent { ChdDiskChoiceDialog("run-1", { id, apart -> choice = id to apart }, {}) }
         compose.onNodeWithText(origamiUiString(OrigamiUiString.HOW_SHOULD_CHANGES_BE_KEPT)).assertIsDisplayed()
-        compose.onNodeWithText(androidText("notification.continue")).performClick()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.CONTINUE)).performClick()
         compose.runOnIdle { assertEquals("run-1" to true, choice) }
     }
 
@@ -32,7 +32,7 @@ class ChdDiskChoiceDialogTest {
         var choice: Pair<String, Boolean>? = null
         compose.setContent { ChdDiskChoiceDialog("run-2", { id, apart -> choice = id to apart }, {}) }
         compose.onNodeWithText(origamiDiskLabels().keep[1]).performClick()
-        compose.onNodeWithText(androidText("notification.continue")).performClick()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.CONTINUE)).performClick()
         compose.runOnIdle { assertEquals("run-2" to false, choice) }
     }
 
@@ -40,7 +40,7 @@ class ChdDiskChoiceDialogTest {
         var cancelled = false
         var choice: Pair<String, Boolean>? = null
         compose.setContent { ChdDiskChoiceDialog("run-3", { id, apart -> choice = id to apart }, { cancelled = true }) }
-        compose.onNodeWithText(androidText("navigation.cancel")).performClick()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.CANCEL)).performClick()
         compose.runOnIdle {
             assertTrue(cancelled)
             assertNull(choice)
@@ -54,12 +54,12 @@ class ChdDiskChoiceDialogTest {
         restoration.setContent { ChdDiskChoiceDialog(runId, { id, apart -> choice = id to apart }, {}) }
         compose.onNodeWithText(origamiDiskLabels().keep[1]).performClick()
         restoration.emulateSavedInstanceStateRestore()
-        compose.onNodeWithText(androidText("notification.continue")).performClick()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.CONTINUE)).performClick()
         compose.runOnIdle {
             assertEquals("old-run" to false, choice)
             runId = "new-run"
         }
-        compose.onNodeWithText(androidText("notification.continue")).performClick()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.CONTINUE)).performClick()
         compose.runOnIdle { assertEquals("new-run" to true, choice) }
     }
 }

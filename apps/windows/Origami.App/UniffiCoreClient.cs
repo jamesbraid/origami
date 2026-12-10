@@ -274,7 +274,7 @@ public sealed class UniffiCoreClient : ICoreClient
             (int)s.MemoryPerNodeMib, s.MemoryAllowedMib.Select(x => (int)x).ToList(),
             s.Pipes.Select(p => new Pipe(p.Slot, p.Product, p.Family)).ToList(),
             s.Drives.Select(d => new Drive(d.Name, d.Kind, (int)d.Bus, (int)d.Target, d.Image, d.ReadOnly)).ToList(),
-            new NetworkSetting(s.Network.Mode, s.Network.Device, s.Network.ShareAddress, s.Network.Subnet, s.Network.Mac, s.Network.MacNote, s.Network.Warnings.ToList()),
+            new NetworkSetting(ModeName(s.Network.Mode), s.Network.Device, s.Network.ShareAddress, s.Network.Subnet, s.Network.Mac, s.Network.MacNote, s.Network.Warnings.ToList()),
             s.Forwards.Select(f => new Forward(f.Name, f.Protocol, f.HostPort, f.GuestPort)).ToList(),
             s.Shares.Select(x => new Share(x.Name, x.HostDir, x.MountLines.ToList(), x.MountProblem, x.NeedsAddress)).ToList(),
             s.ConsolePort, s.ConsolePorts.Select(c => new ConsoleLine(c.Name, c.Label, c.IsDefault)).ToList(),

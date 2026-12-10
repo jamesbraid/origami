@@ -1,9 +1,9 @@
-//! What the three apps may write for themselves. Words shown in the same
+//! What the apps may write for themselves. Words shown in the same
 //! place come from the core (`UiString`), so a user-visible literal in app
 //! source must be Sentence case, must not repeat a core string, and must not
 //! be shown by two apps. Self-test files are not scanned.
 
-use origami_core::facade::UiString;
+use origami_core::facade::every_text;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -23,6 +23,8 @@ const SHARED_OK: &[&str] = &["Quit", "Hide", "Services", "Window", "Edit", "View
 /// The calls and properties that put a literal in front of a person.
 const SWIFT: &str = r#"(?:Text|Button|Label|Toggle|Picker|Section|TextField|LabeledContent|Stepper|Menu|help|accessibilityLabel|navigationTitle|Window|WindowGroup|addButton|messageText|informativeText)\(\s*(?:withTitle:\s*)?"([^"\\]{2,})""#;
 const CSHARP: &str = r#"(?:Text|Content|Header|Label|Title|PlaceholderText|ToolTip|PrimaryButtonText|SecondaryButtonText|CloseButtonText|Description)\s*=\s*"([^"\\{]{2,})""#;
+const KOTLIN: &str =
+    r#"(?:\bText\(|contentDescription\s*=|\blabel\s*=|\btitle\s*=)\s*"([^"\\]{2,})""#;
 const GTK: &str = r#"\.(?:label|title|subtitle|tooltip_text|placeholder_text|description|button_label|heading|body)\(\s*&?"([^"\\{]{2,})"|(?:button|check|append|set_label|set_title|set_tooltip_text|with_label|value_row)\(\s*(?:Some\()?"([^"\\{]{2,})""#;
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -32,13 +34,13 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
         if path.is_dir() {
             if !matches!(
                 name.as_str(),
-                "target" | "obj" | "bin" | "Generated" | ".build"
+                "target" | "obj" | "bin" | "Generated" | ".build" | "build"
             ) {
                 sources(&path, out);
             }
         } else if matches!(
             path.extension().and_then(|e| e.to_str()),
-            Some("swift" | "cs" | "xaml" | "rs")
+            Some("swift" | "cs" | "xaml" | "rs" | "kt")
         ) && !name.contains("Selftest")
             && !name.contains("Tests")
             && !name.contains("selftest")
@@ -61,12 +63,18 @@ fn literals(app_dirs: &[&str], pattern: &str) -> BTreeMap<String, Vec<String>> {
         "{app_dirs:?}: only {} sources",
         files.len()
     );
+    // A Kotlin string template holds values, not words.
+    let template = Regex::new(r"\$\{[^}]*\}|\$\w+").unwrap();
     let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for file in files {
         let text = fs::read_to_string(&file).unwrap_or_default();
         for m in rx.captures_iter(&text) {
             let s = m.iter().skip(1).flatten().next().unwrap().as_str();
-            if s.chars().any(|c| c.is_alphabetic()) {
+            if template
+                .replace_all(s, "")
+                .chars()
+                .any(|c| c.is_alphabetic())
+            {
                 let line = text[..m.get(0).unwrap().start()].matches('\n').count() + 1;
                 found.entry(s.to_string()).or_default().push(format!(
                     "{}:{line}",
@@ -78,7 +86,7 @@ fn literals(app_dirs: &[&str], pattern: &str) -> BTreeMap<String, Vec<String>> {
     found
 }
 
-fn apps() -> [(&'static str, BTreeMap<String, Vec<String>>); 3] {
+fn apps() -> [(&'static str, BTreeMap<String, Vec<String>>); 4] {
     [
         ("macOS", literals(&["apps/macos/Sources"], SWIFT)),
         (
@@ -89,6 +97,7 @@ fn apps() -> [(&'static str, BTreeMap<String, Vec<String>>); 3] {
             ),
         ),
         ("GTK", literals(&["crates/origami-gtk/src"], GTK)),
+        ("Android", literals(&["apps/android/app/src/main"], KOTLIN)),
     ]
 }
 
@@ -125,7 +134,7 @@ fn app_labels_are_in_sentence_case() {
 
 #[test]
 fn words_the_core_owns_are_not_written_in_an_app() {
-    let core: BTreeSet<&str> = UiString::ALL.iter().map(|s| s.text()).collect();
+    let core: BTreeSet<&str> = every_text().into_iter().map(|(_, text)| text).collect();
     let mut bad = Vec::new();
     for (app, found) in apps() {
         for (s, at) in found {
@@ -171,4 +180,94 @@ fn the_check_tells_title_case_from_names() {
     assert!(!title_case("Power off"));
     assert!(!title_case("Install IRIX…"));
     assert!(!title_case("Show in Finder"));
+}
+
+/// Android reads its words through the typed `OrigamiUiString`; a lookup by
+/// text key would bring back a second table.
+#[test]
+fn android_asks_for_words_by_variant_not_by_key() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/android");
+    let mut files = Vec::new();
+    sources_with(&root, "kt", &mut files);
+    assert!(files.len() > 50, "only {} Kotlin sources", files.len());
+    let bad: Vec<_> = files
+        .iter()
+        .filter(|f| {
+            let text = fs::read_to_string(f).unwrap_or_default();
+            text.contains("androidText(") || text.contains("origamiAndroidText")
+        })
+        .map(|f| f.strip_prefix(&root).unwrap().display().to_string())
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "string-keyed lookups in: {}",
+        bad.join(", ")
+    );
+}
+
+fn sources_with(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if !matches!(
+                path.file_name().and_then(|n| n.to_str()),
+                Some("build" | ".gradle")
+            ) {
+                sources_with(&path, ext, out);
+            }
+        } else if path.extension().and_then(|e| e.to_str()) == Some(ext) {
+            out.push(path);
+        }
+    }
+}
+
+/// A dot between two facts reads as a separator; the core words such lines in one string.
+#[test]
+fn no_app_writes_a_dot_separator() {
+    let mut bad = Vec::new();
+    for dir in [
+        "apps/macos/Sources",
+        "apps/windows/Origami.App",
+        "apps/windows/Origami.Logic",
+        "crates/origami-gtk/src",
+        "apps/android/app/src/main",
+    ] {
+        let mut files = Vec::new();
+        sources(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(dir),
+            &mut files,
+        );
+        // The self-tests assert there is no dot, so they have to write one.
+        for file in files
+            .iter()
+            .filter(|f| !f.to_string_lossy().contains("Selftest"))
+        {
+            let text = fs::read_to_string(file).unwrap_or_default();
+            for (n, line) in text.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                if code.contains('·') {
+                    bad.push(format!("{}:{}", file.display(), n + 1));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "separator dots in:\n{}", bad.join("\n"));
+}
+
+/// Every word Android shows comes from the core, so a literal in a `Text`, a
+/// content description, a label or a title is a word the other apps cannot share.
+#[test]
+fn android_writes_no_words_of_its_own() {
+    let found = literals(&["apps/android/app/src/main"], KOTLIN);
+    let bad: Vec<_> = found
+        .iter()
+        .map(|(s, at)| format!("{s:?} at {}", at[0]))
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "take these from the core:\n{}",
+        bad.join("\n")
+    );
 }

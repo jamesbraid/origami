@@ -1,6 +1,7 @@
 //! What a settings pane needs to show and change a machine's network, in
 //! the words every app uses.
 
+use super::UiString;
 use crate::{NetworkChange, NetworkMode};
 use origami_machine::{addressing, emu_id, mac, MachineFile, Offering};
 use std::path::PathBuf;
@@ -8,8 +9,7 @@ use std::path::PathBuf;
 /// A machine's network as its file has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetworkSetting {
-    /// `user`, `private`, `none`, `tap` or `vmnet`.
-    pub mode: String,
+    pub mode: NetworkMode,
     pub endpoint: Option<String>,
     pub interface: Option<String>,
     pub share_address: Option<String>,
@@ -25,8 +25,14 @@ pub struct NetworkSetting {
 }
 
 impl NetworkSetting {
-    pub(crate) fn read(file: &MachineFile, offer: &Offering) -> Self {
+    pub(crate) fn read(file: &MachineFile, offer: &Offering) -> origami_machine::Result<Self> {
         let network = &file.network;
+        let mode = NetworkMode::parse(&network.mode).ok_or_else(|| {
+            format!(
+                "This machine's network mode, {:?}, is not one Origami knows.",
+                network.mode
+            )
+        })?;
         let id = file
             .identity
             .as_ref()
@@ -35,7 +41,7 @@ impl NetworkSetting {
         let mac = file.identity.as_ref().map(|i| i.mac.clone());
         let made = id.is_some_and(|id| mac::from_emu_id(offer, id).ok() == mac);
         let mut warnings = vec![];
-        if matches!(network.mode.as_str(), "tap" | "vmnet") {
+        if matches!(mode, NetworkMode::Tap | NetworkMode::Vmnet) {
             warnings.push(
                 "Origami can only check machines in this library. A computer on your network \
                  that uses the same Ethernet address will clash with this machine."
@@ -49,16 +55,16 @@ impl NetworkSetting {
                 );
             }
         }
-        Self {
-            mode: network.mode.clone(),
+        Ok(Self {
+            mode,
             endpoint: network.endpoint.clone(),
             interface: network.interface.clone(),
             share_address: network.share_address.clone(),
             subnet: addressing::Addresses::of(file)
                 .map(|a| a.cidr())
                 .unwrap_or_default(),
-            device: match network.mode.as_str() {
-                "vmnet" => network.endpoint.clone(),
+            device: match mode {
+                NetworkMode::Vmnet => network.endpoint.clone(),
                 _ => network.interface.clone(),
             }
             .unwrap_or_default(),
@@ -69,7 +75,7 @@ impl NetworkSetting {
             },
             mac,
             warnings,
-        }
+        })
     }
 }
 
@@ -134,10 +140,11 @@ pub fn host_network_modes() -> Vec<NetworkChoice> {
             NetworkMode::User,
             "Shared (NAT)",
             if cfg!(target_os = "android") {
-                "Internet through this device."
+                UiString::InternetThroughThisDevice
             } else {
-                "Internet through this computer."
-            },
+                UiString::InternetThroughThisComputer
+            }
+            .text(),
         ),
         (
             NetworkMode::Private,

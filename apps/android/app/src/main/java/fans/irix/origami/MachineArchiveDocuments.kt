@@ -7,6 +7,8 @@ import java.io.File
 import java.io.FilterInputStream
 import java.io.IOException
 import java.util.UUID
+import uniffi.origami_ffi.OrigamiAndroidError
+import uniffi.origami_ffi.origamiAndroidError
 
 private const val MAX_TREE_ENTRIES = 100_000
 private const val MAX_DIRECTORY_ENTRIES = 10_000
@@ -30,7 +32,7 @@ internal class MachineArchiveDocuments(
             DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE,
             DocumentsContract.Document.COLUMN_SIZE)
         val cursor = resolver.query(uri, columns, null, null, null, cancellation.signal)
-            ?: throw IOException(androidText("transfer.folder_error"))
+            ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_READ_THE_SELECTED_FOLDER))
         return cursor.use {
             val idIndex = it.getColumnIndexOrThrow(columns[0])
             val nameIndex = it.getColumnIndexOrThrow(columns[1])
@@ -59,10 +61,10 @@ internal class MachineArchiveDocuments(
             DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE,
             DocumentsContract.Document.COLUMN_SIZE)
         val cursor = resolver.query(uri, columns, null, null, null, cancellation.signal)
-            ?: throw IOException(androidText("transfer.destination_error"))
+            ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_WRITE_TO_THE_SELECTED_DESTINATION))
         return cursor.use {
             if (!it.moveToFirst() || it.isNull(0) || it.isNull(1) || it.isNull(2)) {
-                throw IOException(androidText("transfer.destination_error"))
+                throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_WRITE_TO_THE_SELECTED_DESTINATION))
             }
             ArchiveDocument(it.getString(0), it.getString(1), it.getString(2) == directoryType,
                 if (it.isNull(3)) null else it.getLong(3).takeIf { size -> size >= 0 })
@@ -79,7 +81,7 @@ internal class MachineArchiveDocuments(
     }
 
     fun importTo(target: File) {
-        if (!target.mkdirs()) throw IOException(androidText("transfer.failed"))
+        if (!target.mkdirs()) throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE))
         java.nio.file.Files.setPosixFilePermissions(target.toPath(),
             java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
         val budget = minOf(target.usableSpace, MAX_ARCHIVE_BYTES)
@@ -101,7 +103,7 @@ internal class MachineArchiveDocuments(
                     if (entry.size != null && entry.size > limit) invalid()
                     val uri = DocumentsContract.buildDocumentUriUsingTree(tree, entry.id)
                     val descriptor = resolver.openFileDescriptor(uri, "r", cancellation.signal)
-                        ?: throw IOException(androidText("transfer.folder_error"))
+                        ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_READ_THE_SELECTED_FOLDER))
                     descriptor.use { input ->
                         val size = input.statSize.takeIf { it >= 0 }
                         if (size != null && size > limit) invalid()
@@ -149,18 +151,18 @@ internal class MachineArchiveDocuments(
         if (name.isBlank() || name.length > MAX_NAME_LENGTH - 37 || name == "." || name == ".." || '/' in name || '\\' in name) invalid()
         val uniqueName = "$name-${UUID.randomUUID()}"
         val before = children(root)
-        if (before.any { it.name == uniqueName }) throw IOException(androidText("transfer.destination_error"))
+        if (before.any { it.name == uniqueName }) throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_WRITE_TO_THE_SELECTED_DESTINATION))
         val parent = DocumentsContract.buildDocumentUriUsingTree(tree, root)
         val folder = DocumentsContract.createDocument(resolver, parent, directoryType, uniqueName)
-            ?: throw IOException(androidText("transfer.destination_error"))
+            ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_WRITE_TO_THE_SELECTED_DESTINATION))
         val folderId = DocumentsContract.getDocumentId(folder)
         val existingIds = before.mapTo(mutableSetOf()) { it.id }.apply { add(root) }
-        if (folderId in existingIds) throw IOException(androidText("transfer.destination_error"))
+        if (folderId in existingIds) throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_WRITE_TO_THE_SELECTED_DESTINATION))
         val files = mutableListOf<Uri>()
         try {
             val after = children(root)
             if (after.none { it.id == folderId && it.name == uniqueName && it.directory } || children(folderId).isNotEmpty()) {
-                throw IOException(androidText("transfer.destination_error"))
+                throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_WRITE_TO_THE_SELECTED_DESTINATION))
             }
             existingIds.add(folderId)
             copyTo(source, folderId, 0, existingIds, files, ::progress)
@@ -169,13 +171,13 @@ internal class MachineArchiveDocuments(
             files.asReversed().forEach { uri ->
                 try { DocumentsContract.deleteDocument(resolver, uri) } catch (_: Exception) { }
             }
-            throw IOException(androidText("transfer.partial_error"), failure)
+            throw IOException(origamiAndroidError(OrigamiAndroidError.THE_EXPORT_STOPPED_BUT_THE_INCOMPLETE), failure)
         }
     }
 
     private fun copyTo(source: File, parent: String, depth: Int, seen: MutableSet<String>, ownedFiles: MutableList<Uri>, onCopy: (Int) -> Unit) {
         if (depth > 32 || seen.size > MAX_TREE_ENTRIES) invalid()
-        val files = source.listFiles() ?: throw IOException(androidText("transfer.failed"))
+        val files = source.listFiles() ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE))
         if (files.size > MAX_DIRECTORY_ENTRIES) invalid()
         for (file in files) {
             checkCancelled()
@@ -183,19 +185,19 @@ internal class MachineArchiveDocuments(
             val parentUri = DocumentsContract.buildDocumentUriUsingTree(tree, parent)
             val uri = DocumentsContract.createDocument(resolver, parentUri,
                 if (file.isDirectory) directoryType else "application/octet-stream", file.name)
-                ?: throw IOException(androidText("transfer.destination_error"))
+                ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_WRITE_TO_THE_SELECTED_DESTINATION))
             val id = DocumentsContract.getDocumentId(uri)
-            if (seen.size >= MAX_TREE_ENTRIES || !seen.add(id)) throw IOException(androidText("transfer.destination_error"))
+            if (seen.size >= MAX_TREE_ENTRIES || !seen.add(id)) throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_WRITE_TO_THE_SELECTED_DESTINATION))
             val entry = document(uri)
             if (entry.id != id || entry.name != file.name || entry.directory != file.isDirectory ||
-                (!entry.directory && entry.size != null && entry.size != 0L)) throw IOException(androidText("transfer.destination_error"))
+                (!entry.directory && entry.size != null && entry.size != 0L)) throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_WRITE_TO_THE_SELECTED_DESTINATION))
             if (file.isDirectory) {
-                if (children(id).isNotEmpty()) throw IOException(androidText("transfer.destination_error"))
+                if (children(id).isNotEmpty()) throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_WRITE_TO_THE_SELECTED_DESTINATION))
                 copyTo(file, id, depth + 1, seen, ownedFiles, onCopy)
             } else {
                 ownedFiles.add(uri)
                 val descriptor = resolver.openFileDescriptor(uri, "w", cancellation.signal)
-                    ?: throw IOException(androidText("transfer.destination_error"))
+                    ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_WRITE_TO_THE_SELECTED_DESTINATION))
                 descriptor.use { output ->
                     file.inputStream().use { input ->
                         cancellation.output(output).use { sink ->
@@ -218,5 +220,5 @@ internal class MachineArchiveDocuments(
         if (cancellation.isCancelled()) throw MediaCancelledException()
     }
 
-    private fun invalid(): Nothing = throw IOException(androidText("transfer.invalid_archive"))
+    private fun invalid(): Nothing = throw IOException(origamiAndroidError(OrigamiAndroidError.THE_SELECTED_ARCHIVE_IS_INVALID))
 }

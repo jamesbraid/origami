@@ -11,6 +11,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import uniffi.origami_ffi.OrigamiUiString
+import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.OrigamiAndroidError
+import uniffi.origami_ffi.OrigamiGuestLabel
+import uniffi.origami_ffi.origamiAndroidError
+import uniffi.origami_ffi.origamiGuestLabel
 
 @Composable
 internal fun GuestTypeTextDialog(
@@ -29,16 +35,16 @@ internal fun GuestTypeTextDialog(
     }
     AlertDialog(
         onDismissRequest = { if (!sending) onDismiss() },
-        title = { Text(androidText("screen_type_text_title")) },
+        title = { Text(origamiGuestLabel(OrigamiGuestLabel.TYPE_TEXT)) },
         text = {
             OutlinedTextField(
                 value = request.text,
                 onValueChange = { request.edit(guestKey, it) },
-                label = { Text(androidText("screen_type_text_field")) },
+                label = { Text(origamiGuestLabel(OrigamiGuestLabel.TEXT_TO_TYPE)) },
                 enabled = !sending,
                 modifier = Modifier.fillMaxWidth().testTag("guest-type-text-field"),
             )
-            if (failed) Text(androidText("error.input"), color = MaterialTheme.colorScheme.error)
+            if (failed) Text(origamiAndroidError(OrigamiAndroidError.COULD_NOT_SEND_INPUT_TO_THE_MACHINE), color = MaterialTheme.colorScheme.error)
         },
         confirmButton = {
             TextButton(
@@ -47,9 +53,9 @@ internal fun GuestTypeTextDialog(
                 },
                 enabled = request.text.isNotEmpty() && !sending,
             ) {
-                Text(androidText("screen_type_it"))
+                Text(origamiUiString(OrigamiUiString.TYPE_IT))
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss, enabled = !sending) { Text(androidText("navigation.cancel")) } },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !sending) { Text(origamiUiString(OrigamiUiString.CANCEL)) } },
     )
 }

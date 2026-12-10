@@ -33,6 +33,8 @@ import uniffi.origami_ffi.OrigamiComponent
 import uniffi.origami_ffi.origamiAppVersion
 import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.OrigamiLibraryLabel
+import uniffi.origami_ffi.origamiLibraryLabel
 
 class AndroidAboutTest {
     @get:Rule val compose = createComposeRule()
@@ -175,14 +177,14 @@ class AndroidAboutTest {
         }
         compose.onNodeWithText("fixture-qemu").assertIsDisplayed()
         compose.onNodeWithText("fixture-iris").assertIsDisplayed()
-        compose.onNode(hasText("Instigator") and hasText(androidText("about.version_missing")))
+        compose.onNode(hasText("Instigator") and hasText(origamiLibraryLabel(OrigamiLibraryLabel.NOT_FOUND)))
             .performScrollTo().assertIsDisplayed()
         val clipboard = InstrumentationRegistry.getInstrumentation().targetContext.getSystemService(ClipboardManager::class.java)
         compose.waitUntil(10_000) { view?.hasWindowFocus() == true }
         compose.onNodeWithText("fixture-qemu").performScrollTo().performClick()
         assertEquals(report, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
         clipboard.setPrimaryClip(ClipData.newPlainText("", "different"))
-        compose.onNodeWithText(androidText("about.copy_versions")).performScrollTo().performClick()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.COPY_VERSION_INFORMATION)).performScrollTo().performClick()
         assertEquals(report, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
     }
 

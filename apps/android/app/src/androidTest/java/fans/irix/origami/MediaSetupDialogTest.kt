@@ -32,6 +32,10 @@ import uniffi.origami_ffi.OrigamiIdentityPreview
 import uniffi.origami_ffi.OrigamiReadyDisk
 import uniffi.origami_ffi.OrigamiDiskChoice
 import uniffi.origami_ffi.origamiDiskOptions
+import uniffi.origami_ffi.OrigamiTransferLabel
+import uniffi.origami_ffi.origamiTransferLabel
+import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.origamiModelWithMemory
 
 class MediaSetupDialogTest {
     @get:Rule val compose = createComposeRule()
@@ -52,7 +56,7 @@ class MediaSetupDialogTest {
         }
         compose.onNodeWithTag("setup-create").assertIsNotEnabled()
         compose.onNodeWithText("Could not load machines.").assertIsDisplayed()
-        compose.onNodeWithText(androidText("network.retry")).performClick()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.CHECK_AGAIN)).performClick()
         compose.onNodeWithTag("setup-create").assertIsEnabled()
         compose.runOnIdle { assertEquals(1, retries) }
     }
@@ -171,7 +175,7 @@ class MediaSetupDialogTest {
         compose.onNodeWithTag("setup-name-error").assertIsDisplayed()
         compose.onNodeWithTag("setup-create").assertIsNotEnabled()
         compose.onNodeWithText("The disk image could not be copied.").assertIsDisplayed()
-        compose.onNodeWithText(androidText("network.retry")).performClick()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.START_AGAIN)).performClick()
         compose.runOnIdle { assertEquals(1, retries) }
         compose.onNodeWithTag("setup-name").performTextReplacement("Indy")
         compose.onNodeWithTag("setup-name-error").assertDoesNotExist()
@@ -203,7 +207,7 @@ class MediaSetupDialogTest {
         }
         compose.onNodeWithTag("setup-create").assertIsEnabled()
         compose.onNodeWithText("staged-disk.chd").assertIsDisplayed()
-        compose.onNodeWithText(androidText("setup.disk.change")).performClick()
+        compose.onNodeWithText(origamiTransferLabel(OrigamiTransferLabel.CHANGE_DISK)).performClick()
         compose.onNodeWithText("staged-disk.chd").assertDoesNotExist()
         compose.onNodeWithTag("setup-create").assertIsNotEnabled()
         compose.runOnIdle { assertEquals(1, pickerRequests) }
@@ -290,7 +294,7 @@ class MediaSetupDialogTest {
             )
         }
         compose.onNodeWithTag("setup-model").performClick()
-        compose.onNodeWithText("Indy · 128 MiB").assertIsNotEnabled()
+        compose.onNodeWithText(origamiModelWithMemory("Indy", 128u)).assertIsNotEnabled()
         compose.onNodeWithTag("setup-create").assertIsNotEnabled()
     }
 
@@ -313,7 +317,7 @@ class MediaSetupDialogTest {
             )
         }
         compose.onNodeWithTag("setup-model").performClick()
-        compose.onNodeWithText("Indy · 128 MiB").assertIsEnabled()
+        compose.onNodeWithText(origamiModelWithMemory("Indy", 128u)).assertIsEnabled()
     }
 
     @Test fun choosingAnotherOfferingResetsIdentityToAutomatic() {
@@ -329,7 +333,7 @@ class MediaSetupDialogTest {
                 identityDraft = draft, onIdentityDraftChange = { draft = it }, onPreviewIdentity = {})
         }
         compose.onNodeWithTag("setup-model").performClick()
-        compose.onNodeWithText("Indy test · 128 MiB").performClick()
+        compose.onNodeWithText(origamiModelWithMemory("Indy test", 128u)).performClick()
         compose.runOnIdle {
             assertEquals(AndroidIdentityDraft(), draft)
             assertEquals(other, selected)
@@ -353,7 +357,7 @@ class MediaSetupDialogTest {
             ready.complete(request, listOf(OrigamiReadyDisk("one", "6.5", 123uL, true, "IRIX 6.5, downloaded")))
         }
         compose.onNodeWithText("IRIX 6.5, downloaded").assertExists()
-        compose.onNodeWithText(androidText("setup.rom.choose")).assertExists()
+        compose.onNodeWithText(origamiTransferLabel(OrigamiTransferLabel.CHOOSE_ROM)).assertExists()
         compose.onNodeWithTag("setup-create").assertIsNotEnabled()
         compose.runOnIdle { prom = Uri.parse("content://fixture/rom.bin") }
         compose.onNodeWithTag("setup-create").assertIsEnabled()
@@ -374,7 +378,7 @@ class MediaSetupDialogTest {
                 ready = ready, useReady = true)
         }
         compose.onNodeWithTag("setup-create").assertIsEnabled()
-        compose.onNodeWithText(androidText("setup.rom.choose")).assertDoesNotExist()
+        compose.onNodeWithText(origamiTransferLabel(OrigamiTransferLabel.CHOOSE_ROM)).assertDoesNotExist()
     }
 
     @Test fun qemuImageDiskUsesBundledFirmwareWithoutPromPicker() {
@@ -388,7 +392,7 @@ class MediaSetupDialogTest {
             )
         }
         compose.onNodeWithTag("setup-create").assertIsEnabled()
-        compose.onNodeWithText(androidText("setup.rom.choose")).assertDoesNotExist()
+        compose.onNodeWithText(origamiTransferLabel(OrigamiTransferLabel.CHOOSE_ROM)).assertDoesNotExist()
     }
 
     @Test fun irisImageDiskStillRequiresLocalProm() {
@@ -402,7 +406,7 @@ class MediaSetupDialogTest {
             )
         }
         compose.onNodeWithTag("setup-create").assertIsNotEnabled()
-        compose.onNodeWithText(androidText("setup.rom.choose")).assertIsDisplayed()
+        compose.onNodeWithText(origamiTransferLabel(OrigamiTransferLabel.CHOOSE_ROM)).assertIsDisplayed()
     }
 
     @Test fun tabletDialogKeepsLibraryBehindAndUsesBoundedWidth() {

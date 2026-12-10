@@ -30,6 +30,8 @@ import uniffi.origami_ffi.OrigamiOperationState
 import uniffi.origami_ffi.OrigamiSystemDisk
 import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.OrigamiAlertText
+import uniffi.origami_ffi.origamiAlertText
 
 class RealLibraryGuestTest {
     @Test fun libraryStartsShowsAndStopsGuest() {
@@ -98,17 +100,17 @@ class RealLibraryGuestTest {
             click(waitFor("Start available", 30) { it.text?.toString() == start && it.isEnabled })
             started = true
             if (!preferences.getBoolean("power-note-seen", false)) {
-                smoke.click(androidText("power.ok"))
+                smoke.click(origamiUiString(OrigamiUiString.OK))
             }
             if (Build.VERSION.SDK_INT >= 33 &&
                 context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
                 !preferences.getBoolean("notification-explained", false)) {
-                smoke.click(androidText("notification.not_now"))
+                smoke.click(origamiAlertText(OrigamiAlertText.NOT_NOW))
             }
             val bounds = screenBounds(instrumentation, requireNotNull(smoke.activity))
             assertChangingGuestPixels(automation, bounds)
             assertHardwareCounters(context, key)
-            val power = androidText("screen_power")
+            val power = origamiUiString(OrigamiUiString.POWER_OFF)
             val more = origamiUiString(OrigamiUiString.MORE)
             val control = waitFor("screen power control", 30) {
                 val description = it.contentDescription?.toString()
@@ -120,7 +122,7 @@ class RealLibraryGuestTest {
                 click(waitFor("screen power icon", 30) { it.contentDescription?.toString() == power })
             }
             smoke.click(power)
-            smoke.click(androidText("machine.stop"))
+            smoke.click(origamiUiString(OrigamiUiString.POWER_OFF))
             waitFor("machine stopped", 180) { it.text?.toString() == start && it.isEnabled }
             started = false
         } finally {

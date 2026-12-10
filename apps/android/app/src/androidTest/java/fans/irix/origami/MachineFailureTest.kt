@@ -52,6 +52,10 @@ import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.origamiMachineCard
 import uniffi.origami_ffi.origamiStateLabel
 import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.origamiAndroidClosedOrigami
+import uniffi.origami_ffi.origamiCloseOtherApps
+import uniffi.origami_ffi.origamiStoppedByAndroid
+import uniffi.origami_ffi.OrigamiNetworkMode
 
 class MachineFailureTest {
     @get:Rule val compose = createComposeRule()
@@ -67,7 +71,7 @@ class MachineFailureTest {
     private val navigation = LibraryNavigation().apply { select(machine.key) }
 
     @Test fun diskWriteBannerShowsCoreMessageAndPowersOffOnlyItsMachine() {
-        val message = androidText("storage.disk_write_failed")
+        val message = origamiUiString(OrigamiUiString.THE_MACHINE_PAUSED_BECAUSE_THERES_NO)
         val failed = view.copy(
             key = "octane",
             state = OrigamiMachineState.PAUSED,
@@ -139,16 +143,16 @@ class MachineFailureTest {
                 Box(Modifier.width(412.dp)) {
                     MachineLibrary(
                         listOf(machine), expanded = false, navigation = navigation,
-                        network = NetworkSetting(machine.key, "none", false, null),
+                        network = NetworkSetting(machine.key, OrigamiNetworkMode.NONE, false, null),
                         interruption = notice.value,
                         onStart = { started += it },
                     )
                 }
             }
         }
-        val title = androidText("machine.stopped.title").replace("{name}", machine.name)
-        val body = androidText("machine.stopped.body").replace("{name}", machine.name)
-        val advice = androidText("machine.stopped.low_memory").replace("{name}", machine.name)
+        val title = origamiStoppedByAndroid(machine.name)
+        val body = origamiAndroidClosedOrigami(machine.name)
+        val advice = origamiCloseOtherApps(machine.name)
         compose.onNodeWithText(title).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(body).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(advice).performScrollTo().assertIsDisplayed()
@@ -185,7 +189,7 @@ class MachineFailureTest {
                 Row(Modifier.horizontalScroll(rememberScrollState())) {
                     Box(Modifier.width(if (expandedState.value) 1000.dp else 320.dp)) {
                         MachineLibrary(listOf(summaryState.value), expanded = expandedState.value, navigation = selected,
-                            network = NetworkSetting(summaryState.value.key, "none", false, null),
+                            network = NetworkSetting(summaryState.value.key, OrigamiNetworkMode.NONE, false, null),
                             onUpgradeMachine = { upgraded = it },
                             onReconnectMachine = { reconnected = it })
                     }

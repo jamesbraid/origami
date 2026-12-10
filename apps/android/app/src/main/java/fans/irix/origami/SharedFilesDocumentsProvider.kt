@@ -15,6 +15,8 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.nio.file.Files
 import java.nio.file.Paths
+import uniffi.origami_ffi.OrigamiAlertText
+import uniffi.origami_ffi.origamiAlertText
 
 internal const val SHARED_FILES_ROOT = "shared"
 private const val ROOT_ID = "shared"
@@ -196,7 +198,7 @@ class SharedFilesDocumentsProvider : DocumentsProvider() {
     override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String = checked {
         if (!validName(displayName)) throw FileNotFoundException()
         val path = parts(parentDocumentId)
-        if (path.isEmpty()) throw FileNotFoundException(androidText("share.manage_in_origami"))
+        if (path.isEmpty()) throw FileNotFoundException(origamiAlertText(OrigamiAlertText.MANAGE_SHARED_FOLDERS_IN_ORIGAMI))
         if (path.size >= MAX_DEPTH) throw FileNotFoundException()
         inDirectory(path) { parent ->
             val child = "$parent/$displayName"
@@ -213,7 +215,7 @@ class SharedFilesDocumentsProvider : DocumentsProvider() {
 
     internal fun deleteDocumentWithStat(documentId: String, lstat: (String) -> StructStat) = checked {
         val path = parts(documentId)
-        if (path.size <= 1) throw FileNotFoundException(androidText("share.manage_in_origami"))
+        if (path.size <= 1) throw FileNotFoundException(origamiAlertText(OrigamiAlertText.MANAGE_SHARED_FOLDERS_IN_ORIGAMI))
         val parentId = path.dropLast(1).fold(ROOT_ID) { id, name -> "$id/$name" }
         try {
             inDirectory(path.dropLast(1)) { parent ->
@@ -281,7 +283,7 @@ class SharedFilesDocumentsProvider : DocumentsProvider() {
     override fun renameDocument(documentId: String, displayName: String): String = checked {
         if (!validName(displayName)) throw FileNotFoundException()
         val path = parts(documentId)
-        if (path.size <= 1) throw FileNotFoundException(androidText("share.manage_in_origami"))
+        if (path.size <= 1) throw FileNotFoundException(origamiAlertText(OrigamiAlertText.MANAGE_SHARED_FOLDERS_IN_ORIGAMI))
         inDirectory(path.dropLast(1)) { parent ->
             val original = "$parent/${path.last()}"
             stat(original)

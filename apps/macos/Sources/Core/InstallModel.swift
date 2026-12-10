@@ -523,7 +523,7 @@ final class InstallModel: ObservableObject {
     /// Re-read the network, then ask whether to put it back.
     private func closeNetwork() {
         let host = machine.coreHost, key = machine.record.key
-        background({ try host.core.openMachine(key: key).settings().network.mode == "private" }) { result in
+        background({ try host.core.openMachine(key: key).settings().network.mode == .private }) { result in
             let priv = (try? result.get()) ?? false
             if let q = self.flow.closeNetworkQuestion(machineUp: self.machine.isRunning, networkPrivate: priv), self.pick(q) == .setBack {
                 self.restoreNetwork { failure in

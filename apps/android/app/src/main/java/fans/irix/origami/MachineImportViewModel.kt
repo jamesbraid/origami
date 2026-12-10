@@ -32,6 +32,10 @@ import uniffi.origami_ffi.OrigamiIdentityRequest
 import uniffi.origami_ffi.OrigamiOperation
 import uniffi.origami_ffi.OrigamiOperationState
 import uniffi.origami_ffi.OrigamiSystemDisk
+import uniffi.origami_ffi.OrigamiAndroidError
+import uniffi.origami_ffi.OrigamiTransferLabel
+import uniffi.origami_ffi.origamiAndroidError
+import uniffi.origami_ffi.origamiTransferLabel
 
 internal enum class CreateFailureField { NAME, DISK, FIRMWARE }
 
@@ -227,23 +231,23 @@ internal class MachineImportViewModel private constructor(private val app: Appli
     private val state = MachineImportState()
     private val external by lazy { ExternalMediaStore(File(app.filesDir, "external-staging")) }
     @Volatile private var transferSource: MachineImportSource? = null
-    fun titleKey(): String = when (transferSource) {
-        is MachineImportSource.ExternalStage -> "setup.importing"
-        is MachineImportSource.ExternalMachine -> "setup.creating"
-        is MachineImportSource.ExternalCd -> "transfer.importing_cd"
-        is MachineImportSource.ExternalDisk -> "transfer.adding_disk"
-        is MachineImportSource.Archive -> "transfer.importing"
-        is MachineImportSource.Export -> "transfer.exporting"
-        is MachineImportSource.Cd -> "transfer.importing_cd"
-        is MachineImportSource.DiskCheck -> "transfer.checking_disks"
-        is MachineImportSource.DiskRepair -> "transfer.repairing_disk"
-        is MachineImportSource.DiskAdd -> "transfer.adding_disk"
-        is MachineImportSource.FirmwareRepair -> "transfer.repairing_firmware"
-        else -> "setup.creating"
+    fun titleString(): OrigamiTransferLabel = when (transferSource) {
+        is MachineImportSource.ExternalStage -> OrigamiTransferLabel.IMPORTING_MACHINE
+        is MachineImportSource.ExternalMachine -> OrigamiTransferLabel.CREATING_MACHINE
+        is MachineImportSource.ExternalCd -> OrigamiTransferLabel.IMPORTING_CD
+        is MachineImportSource.ExternalDisk -> OrigamiTransferLabel.ADDING_DISK
+        is MachineImportSource.Archive -> OrigamiTransferLabel.IMPORTING_MACHINE
+        is MachineImportSource.Export -> OrigamiTransferLabel.EXPORTING_MACHINE
+        is MachineImportSource.Cd -> OrigamiTransferLabel.IMPORTING_CD
+        is MachineImportSource.DiskCheck -> OrigamiTransferLabel.CHECKING_DOWNLOADED_DISKS
+        is MachineImportSource.DiskRepair -> OrigamiTransferLabel.REPAIRING_DISK
+        is MachineImportSource.DiskAdd -> OrigamiTransferLabel.ADDING_DISK
+        is MachineImportSource.FirmwareRepair -> OrigamiTransferLabel.REPAIRING_FIRMWARE
+        else -> OrigamiTransferLabel.CREATING_MACHINE
     }
-    fun progressKey(): String = if (transferSource is MachineImportSource.Local || transferSource is MachineImportSource.Ready || transferSource is MachineImportSource.ExternalMachine) {
-        "setup.importing"
-    } else titleKey()
+    fun progressString(): OrigamiTransferLabel = if (transferSource is MachineImportSource.Local || transferSource is MachineImportSource.Ready || transferSource is MachineImportSource.ExternalMachine) {
+        OrigamiTransferLabel.IMPORTING_MACHINE
+    } else titleString()
     val status = state.status
     fun canCancel(): Boolean = state.canCancel()
     fun activeFirmwareRepairKey(): String? = if (status.value.active) (transferSource as? MachineImportSource.FirmwareRepair)?.key else null
@@ -405,7 +409,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
     }
 
     private fun cleanupFailure(result: MachineImportResult): MachineImportResult =
-        transferCleanupWarning(result, androidText("transfer.cleanup_error"))
+        transferCleanupWarning(result, origamiAndroidError(OrigamiAndroidError.THE_TEMPORARY_TRANSFER_FILES_COULD_NOT))
 
     @Synchronized fun foregroundFailed(id: String, failure: Exception) {
         if (pending?.id == id && state.isCurrent(id)) {
@@ -443,12 +447,12 @@ internal class MachineImportViewModel private constructor(private val app: Appli
         MachineImportResult.DiskCheckCancelled()
     } else MachineImportResult.Cancelled()
 
-    private fun Exception.asResult() = MachineImportResult.Failed(message ?: androidText(when (transferSource) {
-        is MachineImportSource.Archive, is MachineImportSource.Export -> "transfer.failed"
-        is MachineImportSource.Cd, is MachineImportSource.ExternalCd -> "error.cd_change"
+    private fun Exception.asResult() = MachineImportResult.Failed(failureText(this, when (transferSource) {
+        is MachineImportSource.Archive, is MachineImportSource.Export -> OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE
+        is MachineImportSource.Cd, is MachineImportSource.ExternalCd -> OrigamiAndroidError.COULD_NOT_CHANGE_THE_CD
         is MachineImportSource.DiskCheck, is MachineImportSource.DiskRepair, is MachineImportSource.DiskAdd,
-        is MachineImportSource.ExternalStage, is MachineImportSource.ExternalDisk, is MachineImportSource.FirmwareRepair -> "transfer.failed"
-        else -> "error.create"
+        is MachineImportSource.ExternalStage, is MachineImportSource.ExternalDisk, is MachineImportSource.FirmwareRepair -> OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE
+        else -> OrigamiAndroidError.COULD_NOT_CREATE_THE_MACHINE
     }), (this as? CreateInputException)?.field)
 
     private data class PendingDiskChoice(val binder: SessionService.LocalBinder, val key: String, val target: UInt, val file: File)
@@ -512,7 +516,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
             if (active !== this || finishing.get()) return
             if (started) this@MachineImportViewModel.cancel()
             else try {
-                worker.execute { finish(MachineImportResult.Failed(androidText("error.service"))) }
+                worker.execute { finish(MachineImportResult.Failed(origamiAndroidError(OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SERVICE))) }
             } catch (_: RejectedExecutionException) { }
         }
 
@@ -555,7 +559,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
         }
 
         fun progress(): Pair<Float?, String>? = synchronized(operationLock) {
-            if (firmwareFinishing) return@synchronized null to androidText("transfer.finishing")
+            if (firmwareFinishing) return@synchronized null to origamiTransferLabel(OrigamiTransferLabel.FINISHING)
             val current = operation ?: return@synchronized knownDiskProgress?.let { it to "" }
             val fraction = current.fraction()
             val known = knownDiskProgress
@@ -584,7 +588,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
                 var firmwareIoProm: File? = null
                 val request = when (input) {
                     is MachineImportSource.Local -> {
-                        if (!stage.mkdirs()) throw IOException(androidText("error.create"))
+                        if (!stage.mkdirs()) throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_CREATE_THE_MACHINE))
                         val prom = input.prom?.let { uri -> createInput(CreateFailureField.FIRMWARE) {
                             stageDocument(app.contentResolver, uri, stage, "rom", cancellation).absolutePath
                         } }
@@ -597,7 +601,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
                     }
                     is MachineImportSource.ExternalMachine -> {
                         val prom = input.prom?.let { uri ->
-                            if (!stage.mkdirs()) throw IOException(androidText("error.create"))
+                            if (!stage.mkdirs()) throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_CREATE_THE_MACHINE))
                             createInput(CreateFailureField.FIRMWARE) {
                                 stageDocument(app.contentResolver, uri, stage, "rom", cancellation).absolutePath
                             }
@@ -606,14 +610,14 @@ internal class MachineImportViewModel private constructor(private val app: Appli
                         localMachineRequest(name, offering, engine, prom, input.file.absolutePath, identity, memoryPerNodeMib)
                     }
                     is MachineImportSource.ExternalStage -> {
-                        if (external.pending() != null) throw IOException(androidText("transfer.external_pending"))
+                        if (external.pending() != null) throw IOException(origamiAndroidError(OrigamiAndroidError.FINISH_OR_DISCARD_THE_COPIED_FILE))
                         val metadata = ExternalMediaMetadata.read(app.contentResolver, input.reference, cancellation.signal)
-                        val displayName = metadata.displayName ?: androidText("transfer.external_unnamed")
+                        val displayName = metadata.displayName ?: origamiTransferLabel(OrigamiTransferLabel.SELECTED_FILE)
                         val target = external.newStage(displayName)
                         externalStage = target
-                        val parent = target.parentFile ?: throw IOException(androidText("transfer.failed"))
+                        val parent = target.parentFile ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE))
                         val staged = stageDocument(app.contentResolver, input.reference.uri, parent, "media", cancellation,
-                            maxBytes = 1_099_511_627_776L, sizeError = androidText("transfer.external_too_large"),
+                            maxBytes = 1_099_511_627_776L,
                             displayNameOverride = metadata.displayName ?: "", onProgress = { knownDiskProgress = it })
                         externalStage = staged
                         val selection = state.whileRunning { external.publish(staged, displayName, metadata.mimeType) }
@@ -628,7 +632,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
                     is MachineImportSource.ExternalCd, is MachineImportSource.ExternalDisk -> null
                     is MachineImportSource.Ready -> {
                         val prom = input.prom?.let {
-                            if (!stage.mkdirs()) throw IOException(androidText("error.create"))
+                            if (!stage.mkdirs()) throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_CREATE_THE_MACHINE))
                             createInput(CreateFailureField.FIRMWARE) {
                                 stageDocument(app.contentResolver, it, stage, "rom", cancellation).absolutePath
                             }
@@ -636,7 +640,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
                         readyMachineRequest(name, offering, engine, input.name, prom, identity, memoryPerNodeMib)
                     }
                     is MachineImportSource.Cd -> {
-                        if (!stage.mkdirs()) throw IOException(androidText("transfer.failed"))
+                        if (!stage.mkdirs()) throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE))
                         val stagedCd = stageDocument(app.contentResolver, input.uri, stage, "cd", cancellation) { fraction ->
                             knownDiskProgress = fraction * 0.5f
                         }
@@ -645,14 +649,14 @@ internal class MachineImportViewModel private constructor(private val app: Appli
                         null
                     }
                     is MachineImportSource.DiskRepair -> {
-                        if (!stage.mkdirs()) throw IOException(androidText("transfer.failed"))
+                        if (!stage.mkdirs()) throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE))
                         repairFile = stageDocument(app.contentResolver, input.uri, stage, "disk", cancellation) { fraction ->
                             knownDiskProgress = fraction * 0.5f
                         }
                         null
                     }
                     is MachineImportSource.DiskAdd -> {
-                        if (!stage.mkdirs()) throw IOException(androidText("transfer.failed"))
+                        if (!stage.mkdirs()) throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE))
                         addFile = stageDocument(app.contentResolver, input.uri, stage, "disk", cancellation) { fraction ->
                             knownDiskProgress = fraction * 0.5f
                         }
@@ -663,7 +667,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
                         null
                     }
                     is MachineImportSource.FirmwareRepair -> {
-                        if (!stage.mkdirs()) throw IOException(androidText("transfer.failed"))
+                        if (!stage.mkdirs()) throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE))
                         firmwareProm = stageDocument(app.contentResolver, input.prom, stage, "prom", cancellation) { fraction ->
                             knownDiskProgress = if (input.ioProm == null) fraction else fraction * 0.5f
                         }
@@ -677,9 +681,9 @@ internal class MachineImportViewModel private constructor(private val app: Appli
                     is MachineImportSource.DiskCheck -> null
                     is MachineImportSource.Export -> {
                         knownDiskProgress = 0f
-                        val parent = stage.parentFile ?: throw IOException(androidText("transfer.failed"))
+                        val parent = stage.parentFile ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE))
                         if (!parent.isDirectory && !parent.mkdirs()) {
-                            throw IOException(androidText("transfer.failed"))
+                            throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE))
                         }
                         java.nio.file.Files.setPosixFilePermissions(parent.toPath(),
                             java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
@@ -702,14 +706,14 @@ internal class MachineImportViewModel private constructor(private val app: Appli
                     }
                     val disk = when (input) {
                         is MachineImportSource.DiskAdd -> PendingDiskChoice(binder, input.key, input.target,
-                            addFile ?: throw IOException(androidText("transfer.failed")))
+                            addFile ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE)))
                         is MachineImportSource.ExternalDisk -> PendingDiskChoice(binder, input.key, input.target, input.file)
                         else -> null
                     }
                     if (disk != null) {
                         val check = core.checkDiskImage(disk.file.absolutePath, disk.key)
                         val verdict = origamiImageVerdict(check, true)
-                        if (!verdict.ready) throw IOException(verdict.note ?: check.problem ?: androidText("transfer.failed"))
+                        if (!verdict.ready) throw IOException(verdict.note ?: check.problem ?: origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE))
                         if (check.isChd) {
                             if (!state.awaitDiskChoice(runId) { diskChoice = disk }) finish(cancelledResult())
                         } else {
@@ -725,24 +729,24 @@ internal class MachineImportViewModel private constructor(private val app: Appli
                                     if (input.drive != null) machine.replaceAndroidCd(input.file.absolutePath, input.drive)
                                     else {
                                         val settings = machine.settings()
-                                        if (settings.drives.any { it.kind == "cdrom" }) throw IOException(androidText("error.cd_attached"))
-                                        val target = settings.cdTarget ?: throw IOException(androidText("error.cd_target"))
+                                        if (settings.drives.any { it.kind == "cdrom" }) throw IOException(origamiAndroidError(OrigamiAndroidError.THE_CD_IS_ALREADY_ATTACHED))
+                                        val target = settings.cdTarget ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_FIND_THE_CD_DRIVE))
                                         machine.importAndroidCd(input.file.absolutePath, target)
                                     }
                                 }
                                 is MachineImportSource.DiskRepair -> core.openMachine(input.key).use { machine ->
-                                    val stagedDisk = repairFile ?: throw IOException(androidText("transfer.failed"))
+                                    val stagedDisk = repairFile ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE))
                                     machine.repairMissingDisk(stagedDisk.absolutePath, input.drive)
                                 }
                                 is MachineImportSource.Cd -> core.openMachine(input.key).use { machine ->
                                     val drive = input.drive
-                                    val stagedCd = cdFile ?: throw IOException(androidText("transfer.failed"))
+                                    val stagedCd = cdFile ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE))
                                     if (drive != null) {
                                         machine.replaceAndroidCd(stagedCd.absolutePath, drive)
                                     } else {
                                         val settings = machine.settings()
-                                        if (settings.drives.any { it.kind == "cdrom" }) throw IOException(androidText("error.cd_attached"))
-                                        val target = settings.cdTarget ?: throw IOException(androidText("error.cd_target"))
+                                        if (settings.drives.any { it.kind == "cdrom" }) throw IOException(origamiAndroidError(OrigamiAndroidError.THE_CD_IS_ALREADY_ATTACHED))
+                                        val target = settings.cdTarget ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_FIND_THE_CD_DRIVE))
                                         machine.importAndroidCd(stagedCd.absolutePath, target)
                                     }
                                 }
@@ -751,11 +755,11 @@ internal class MachineImportViewModel private constructor(private val app: Appli
                                     it.exportSnapshot(stage.absolutePath)
                                 }
                                 else -> {
-                                    val createRequest = request ?: throw IOException(androidText("error.create"))
+                                    val createRequest = request ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_CREATE_THE_MACHINE))
                                     creationDisk?.let { disk -> createInput(CreateFailureField.DISK) {
                                         val check = core.checkDiskImage(disk.absolutePath, null)
                                         val verdict = origamiImageVerdict(check, true)
-                                        if (!verdict.ready) throw IOException(verdict.note ?: check.problem ?: androidText("transfer.failed"))
+                                        if (!verdict.ready) throw IOException(verdict.note ?: check.problem ?: origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE))
                                     } }
                                     if (state.status.value != MachineImportStatus.Running) throw android.os.OperationCanceledException()
                                     core.setAndroidMemoryInfo(androidHostMemory(app))
@@ -782,7 +786,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
             val result = try {
                 val status = started.wait(null)
                 val key = if (status == OrigamiOperationState.Succeeded && source !is MachineImportSource.Export && source !is MachineImportSource.Cd && source !is MachineImportSource.DiskCheck && source !is MachineImportSource.DiskRepair && source !is MachineImportSource.DiskAdd && source !is MachineImportSource.ExternalCd && source !is MachineImportSource.ExternalDisk) {
-                    started.resultMachine() ?: throw IOException(androidText("error.create"))
+                    started.resultMachine() ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_CREATE_THE_MACHINE))
                 } else null
                 cancellation.signal.setOnCancelListener(null)
                 synchronized(operationLock) {
@@ -806,13 +810,13 @@ internal class MachineImportViewModel private constructor(private val app: Appli
                     }
                     is OrigamiOperationState.Failed -> MachineImportResult.Failed(status.message)
                     OrigamiOperationState.Cancelled -> cancelledResult()
-                    OrigamiOperationState.Running -> MachineImportResult.Failed(androidText("transfer.failed"))
+                    OrigamiOperationState.Running -> MachineImportResult.Failed(origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE))
                 }
             } catch (failure: Exception) {
                 when {
                     failure is MediaCancelledException || failure is android.os.OperationCanceledException -> cancelledResult()
                     failure.cause is MediaCancelledException || failure.cause is android.os.OperationCanceledException ->
-                        MachineImportResult.Cancelled(failure.message)
+                        MachineImportResult.Cancelled()
                     else -> failure.asResult()
                 }
             } finally {

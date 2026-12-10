@@ -69,10 +69,10 @@ class GuestPictureCommandsTest {
         compose.onNodeWithText(origamiUiString(OrigamiUiString.PAUSE)).performClick()
         compose.runOnIdle { assertEquals("pause", actions.last()) }
         compose.onNodeWithTag("guest-toolbar-power").performClick()
-        compose.onNodeWithText(androidText("machine.reset")).performClick()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.RESET)).performClick()
         compose.runOnIdle { assertEquals("reset", actions.last()) }
         compose.onNodeWithTag("guest-toolbar-power").performClick()
-        compose.onNodeWithText(androidText("screen_power")).performClick()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.POWER_OFF)).performClick()
         compose.runOnIdle { assertEquals("power", actions.last()) }
         compose.onNodeWithTag("guest-toolbar-power").performClick()
         compose.onNodeWithText("Force quit").performClick()
@@ -80,7 +80,7 @@ class GuestPictureCommandsTest {
         compose.runOnIdle { paused.value = true }
         compose.onNodeWithTag("guest-toolbar-power").performClick()
         compose.onNode(
-            hasText(androidText("machine.resume")) and hasAnyAncestor(isPopup()),
+            hasText(origamiUiString(OrigamiUiString.RESUME)) and hasAnyAncestor(isPopup()),
         ).performClick()
         compose.runOnIdle { assertEquals("resume", actions.last()) }
     }
@@ -111,21 +111,21 @@ class GuestPictureCommandsTest {
         }
 
         listOf(
-            "screen_fit" to PictureCommand.FIT,
-            "screen_actual_size" to PictureCommand.ACTUAL_SIZE,
-            "screen_double" to PictureCommand.DOUBLE_SIZE,
-        ).forEach { (labelKey, command) ->
+            OrigamiUiString.FIT to PictureCommand.FIT,
+            OrigamiUiString.ACTUAL_SIZE to PictureCommand.ACTUAL_SIZE,
+            OrigamiUiString.TWO_TIMES to PictureCommand.DOUBLE_SIZE,
+        ).forEach { (label, command) ->
             compose.onNodeWithTag("guest-toolbar-more").assertIsDisplayed()
             try {
                 compose.onNodeWithTag("guest-toolbar-more").performClick()
-                val item = compose.onNodeWithText(androidText(labelKey))
+                val item = compose.onNodeWithText(origamiUiString(label))
                 item.performClick()
             } catch (failure: Throwable) {
                 compose.onRoot(useUnmergedTree = true).printToLog("GuestPictureCommandsTest")
                 val viewport = runCatching { compose.onRoot(useUnmergedTree = true).fetchSemanticsNode().boundsInRoot }.getOrNull()
                 val moreBounds = runCatching { compose.onNodeWithTag("guest-toolbar-more", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot }.getOrNull()
-                val itemBounds = runCatching { compose.onNodeWithText(androidText(labelKey), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot }.getOrNull()
-                failure.addSuppressed(AssertionError("viewport=$viewport More=$moreBounds item=$itemBounds label=${androidText(labelKey)}"))
+                val itemBounds = runCatching { compose.onNodeWithText(origamiUiString(label), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot }.getOrNull()
+                failure.addSuppressed(AssertionError("viewport=$viewport More=$moreBounds item=$itemBounds label=${origamiUiString(label)}"))
                 throw failure
             }
             compose.runOnIdle { assertEquals(command, commands.last()) }

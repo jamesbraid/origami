@@ -56,13 +56,22 @@ import uniffi.origami_ffi.OrigamiIdentityField
 import uniffi.origami_ffi.OrigamiAndroidOffering
 import uniffi.origami_ffi.origamiDiskOptions
 import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.OrigamiAndroidError
+import uniffi.origami_ffi.OrigamiLibraryLabel
+import uniffi.origami_ffi.OrigamiSettingsLabel
+import uniffi.origami_ffi.OrigamiTransferLabel
+import uniffi.origami_ffi.origamiAndroidError
+import uniffi.origami_ffi.origamiLibraryLabel
+import uniffi.origami_ffi.origamiSettingsLabel
+import uniffi.origami_ffi.origamiTransferLabel
+import uniffi.origami_ffi.origamiMib
+import uniffi.origami_ffi.origamiModelWithMemory
+import uniffi.origami_ffi.origamiRequiresLocalProm
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.InternalCoroutinesApi
-
-internal fun requiresLocalProm(engine: String) = engine == "iris"
 
 internal fun setupCanCreate(hasOffering: Boolean, name: String, hasProm: Boolean, hasDisk: Boolean, busy: Boolean): Boolean =
     hasOffering && name.isNotBlank() && hasProm && hasDisk && !busy
@@ -183,9 +192,9 @@ internal fun MediaSetup(
     val memoryAllowed = offeringAdmissions == null || selectedMemory != null &&
         selectedAdmissions.firstOrNull { it.memoryPerNodeMib == selectedMemory }?.allowed == true
     val needsProm = when (selectedDiskChoice) {
-        OrigamiDiskChoice.READY -> selected?.let { requiresLocalProm(it.engine) } == true
-        OrigamiDiskChoice.IMAGE -> selected?.let { requiresLocalProm(it.engine) } == true
-        OrigamiDiskChoice.NO_DISK -> selected?.let { requiresLocalProm(it.engine) } == true
+        OrigamiDiskChoice.READY -> selected?.let { origamiRequiresLocalProm(it.engine) } == true
+        OrigamiDiskChoice.IMAGE -> selected?.let { origamiRequiresLocalProm(it.engine) } == true
+        OrigamiDiskChoice.NO_DISK -> selected?.let { origamiRequiresLocalProm(it.engine) } == true
         OrigamiDiskChoice.INSTALL -> false
     }
     val diskReady = when (selectedDiskChoice) {
@@ -209,8 +218,8 @@ internal fun MediaSetup(
         ) {
             Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onCancel) { Text(androidText(if (busy) "setup.cancel" else "setup.back")) }
-                    Text(androidText("setup.title"), Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = onCancel) { Text(origamiUiString(if (busy) OrigamiUiString.CANCEL else OrigamiUiString.BACK)) }
+                    Text(origamiUiString(OrigamiUiString.NEW_MACHINE), Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleLarge)
                     if (!busy) TextButton(
                         onClick = {
                             when {
@@ -221,11 +230,11 @@ internal fun MediaSetup(
                         },
                         enabled = canCreate,
                         modifier = Modifier.testTag("setup-create"),
-                    ) { Text(androidText("setup.create")) }
+                    ) { Text(origamiUiString(OrigamiUiString.CREATE)) }
                 }
                 if (busy) {
                     Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Text(androidText("setup.creating"), style = MaterialTheme.typography.titleMedium)
+                        Text(origamiTransferLabel(OrigamiTransferLabel.CREATING_MACHINE), style = MaterialTheme.typography.titleMedium)
                         if (progress == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                         else LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                         if (message != null) Text(message, modifier = Modifier.testTag("setup-progress"))
@@ -235,29 +244,29 @@ internal fun MediaSetup(
                         if (message != null) {
                             Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("setup-error"))
                             retryCreation?.let { retry ->
-                                TextButton(onClick = retry) { Text(androidText("network.retry")) }
+                                TextButton(onClick = retry) { Text(origamiUiString(OrigamiUiString.START_AGAIN)) }
                             }
                         }
-                        Text(androidText("setup.machine"), style = MaterialTheme.typography.titleMedium)
+                        Text(origamiUiString(OrigamiUiString.MACHINE), style = MaterialTheme.typography.titleMedium)
                         val engines = offerings.map { it.engine }.distinct()
                         if (catalogueError == null && !loading && engines.size > 1) {
-                            SetupPicker(androidText("setup.engine"), selected?.engine.orEmpty(), engines) { engine ->
+                            SetupPicker(origamiUiString(OrigamiUiString.ENGINE), selected?.engine.orEmpty(), engines) { engine ->
                                 offerings.firstOrNull { it.engine == engine }?.let(::selectOffering)
                             }
                         }
                         val models = offerings.filter { selected == null || it.engine == selected.engine }
                         if (loading) {
-                            Text(androidText("library.loading"))
+                            Text(origamiLibraryLabel(OrigamiLibraryLabel.LOADING_MACHINES))
                             LinearProgressIndicator(Modifier.fillMaxWidth())
                         } else if (catalogueError != null) {
                             Text(catalogueError, color = MaterialTheme.colorScheme.error)
-                            TextButton(onClick = onRetry) { Text(androidText("network.retry")) }
+                            TextButton(onClick = onRetry) { Text(origamiUiString(OrigamiUiString.CHECK_AGAIN)) }
                         } else if (models.isEmpty()) {
-                            Text(androidText("setup.model.empty"))
+                            Text(origamiAndroidError(OrigamiAndroidError.NO_SUPPORTED_MACHINES_ARE_AVAILABLE))
                         } else {
                             OfferingPicker(selected, models, offeringAdmissions, ::selectOffering)
                             if (offeringAdmissions == null) {
-                                selected?.let { Text("${it.memoryDefaultMib} MiB", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                selected?.let { Text(origamiMib(it.memoryDefaultMib), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
                         }
                         if (offeringAdmissions != null && selected != null) {
@@ -267,11 +276,11 @@ internal fun MediaSetup(
                                 ?.problem
                             SettingChoice(
                                 settingText(OrigamiUiString.MEMORY_PER_NODE),
-                                selectedMemory?.let { "$it MiB" }.orEmpty(),
+                                selectedMemory?.let { origamiMib(it) }.orEmpty(),
                                 selectedAdmissions.map { memory ->
                                     SettingOption(
                                         memory.memoryPerNodeMib,
-                                        "${memory.memoryPerNodeMib} MiB",
+                                        origamiMib(memory.memoryPerNodeMib),
                                         memory.allowed,
                                         memory.problem,
                                     )
@@ -286,14 +295,14 @@ internal fun MediaSetup(
                         OutlinedTextField(value = name, onValueChange = {
                             onName(it)
                             onValidateName?.invoke(it)
-                        }, label = { Text(androidText("setup.name")) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("setup-name"))
+                        }, label = { Text(origamiUiString(OrigamiUiString.NAME)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("setup-name"))
                         nameProblem?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("setup-name-error")) }
-                        Text(androidText("setup.disk"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+                        Text(origamiUiString(OrigamiUiString.DISK), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
                         selectedDiskProblem?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("setup-disk-error")) }
-                        if (ready?.loading == true) Text(androidText("library.loading"))
+                        if (ready?.loading == true) Text(origamiLibraryLabel(OrigamiLibraryLabel.LOADING_MACHINES))
                         ready?.error?.let { problem ->
                             Text(problem, color = MaterialTheme.colorScheme.error)
-                            TextButton(onClick = onReadyRetry) { Text(androidText("network.retry")) }
+                            TextButton(onClick = onReadyRetry) { Text(origamiUiString(OrigamiUiString.CHECK_AGAIN)) }
                         }
                         val options = origamiDiskOptions(!ready?.disks.isNullOrEmpty()).filter {
                             it.choice == OrigamiDiskChoice.READY || it.choice == OrigamiDiskChoice.IMAGE ||
@@ -318,23 +327,23 @@ internal fun MediaSetup(
                             }
                         }
                         if (needsProm || firmwareProblem != null) {
-                            Text(androidText("setup.firmware"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+                            Text(origamiTransferLabel(OrigamiTransferLabel.FIRMWARE), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
                             if (needsProm) OutlinedButton(onClick = onProm, modifier = Modifier.fillMaxWidth()) {
-                                Text(androidText(if (prom == null) "setup.rom.choose" else "setup.rom.change"))
+                                Text(origamiTransferLabel(if (prom == null) OrigamiTransferLabel.CHOOSE_ROM else OrigamiTransferLabel.CHANGE_ROM))
                             }
-                            if (prom != null) Text(setupMediaName(promName, prom.lastPathSegment, androidText("setup.rom.selected")), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (prom != null) Text(setupMediaName(promName, prom.lastPathSegment, origamiTransferLabel(OrigamiTransferLabel.ROM_SELECTED)), maxLines = 2, overflow = TextOverflow.Ellipsis)
                             firmwareProblem?.let {
                                 Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("setup-firmware-error"))
                             }
                         }
                         if (selectedDiskChoice == OrigamiDiskChoice.IMAGE) {
                             OutlinedButton(onClick = onDisk, modifier = Modifier.fillMaxWidth()) {
-                                Text(androidText(if (disk == null && externalDiskName == null) "setup.disk.choose" else "setup.disk.change"))
+                                Text(origamiTransferLabel(if (disk == null && externalDiskName == null) OrigamiTransferLabel.CHOOSE_DISK else OrigamiTransferLabel.CHANGE_DISK))
                             }
                             val selectedImageName = externalDiskName?.takeIf { it.isNotBlank() }
-                                ?: disk?.let { setupMediaName(diskName, disk.lastPathSegment, androidText("setup.disk.selected")) }
+                                ?: disk?.let { setupMediaName(diskName, disk.lastPathSegment, origamiTransferLabel(OrigamiTransferLabel.DISK_SELECTED)) }
                             selectedImageName?.let { Text(it, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                            Text(androidText("setup.source_copy"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(origamiTransferLabel(OrigamiTransferLabel.THE_ORIGINAL_FILES_STAY_UNCHANGED), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         TextButton(onClick = { advanced = !advanced }, modifier = Modifier.testTag("setup-advanced")) {
                             Text(settingText(OrigamiUiString.ADVANCED))
@@ -342,9 +351,9 @@ internal fun MediaSetup(
                         if (advanced) {
                             SettingChoice(
                                 settingText(OrigamiUiString.MACHINE_ID),
-                                if (currentIdentity.mode == AndroidIdentityMode.AUTOMATIC) androidText("preferences.default") else settingText(OrigamiUiString.CUSTOM),
+                                if (currentIdentity.mode == AndroidIdentityMode.AUTOMATIC) origamiSettingsLabel(OrigamiSettingsLabel.DEFAULT) else settingText(OrigamiUiString.CUSTOM),
                                 listOf(
-                                    SettingOption(AndroidIdentityMode.AUTOMATIC, androidText("preferences.default")),
+                                    SettingOption(AndroidIdentityMode.AUTOMATIC, origamiSettingsLabel(OrigamiSettingsLabel.DEFAULT)),
                                     SettingOption(AndroidIdentityMode.MANUAL, settingText(OrigamiUiString.CUSTOM)),
                                 ), true,
                             ) { mode ->
@@ -436,7 +445,7 @@ private fun OfferingPicker(
     var expanded by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxWidth()) {
         OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().testTag("setup-model")) {
-            Text(selected?.label ?: androidText("setup.model"), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(selected?.label ?: origamiUiString(OrigamiUiString.MODEL), maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             offerings.forEach { offering ->
@@ -445,12 +454,12 @@ private fun OfferingPicker(
                 }?.memory
                 val enabled = admissions == null || memory?.any { it.allowed } == true
                 val problem = if (enabled) null else memory?.firstNotNullOfOrNull { it.problem }
-                    ?: androidText("machine.memory.check_unavailable")
+                    ?: origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE)
                 DropdownMenuItem(
                     enabled = enabled,
                     text = {
                         Column {
-                            Text("${offering.label} · ${offering.memoryDefaultMib} MiB")
+                            Text(origamiModelWithMemory(offering.label, offering.memoryDefaultMib))
                             problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                         }
                     },

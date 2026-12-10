@@ -40,6 +40,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.ExternalResource
 import uniffi.origami_ffi.*
+import uniffi.origami_ffi.OrigamiGuestLabel
+import uniffi.origami_ffi.OrigamiUiString
+import uniffi.origami_ffi.origamiGuestLabel
+import uniffi.origami_ffi.origamiUiString
 
 class PredictiveGuestGestureTest {
     @get:Rule(order = 0) val preferences = object : ExternalResource() {
@@ -105,7 +109,7 @@ class PredictiveGuestGestureTest {
             if (compose.onAllNodesWithTag("guest-surface", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) {
                 compose.onNodeWithText(origamiUiString(OrigamiUiString.SHOW_SCREEN)).performClick()
             }
-            val ready = androidText("screen.ready")
+            val ready = origamiGuestLabel(OrigamiGuestLabel.SCREEN_READY)
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithTag("guest-surface", useUnmergedTree = true).fetchSemanticsNodes().any {
                     it.config.getOrNull(SemanticsProperties.StateDescription) == ready

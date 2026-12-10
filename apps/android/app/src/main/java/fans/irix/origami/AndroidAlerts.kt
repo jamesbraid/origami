@@ -19,6 +19,11 @@ import uniffi.origami_ffi.OrigamiPlatform
 import uniffi.origami_ffi.OrigamiRemoved
 import uniffi.origami_ffi.origamiAlert
 import uniffi.origami_ffi.origamiSizeLabel
+import uniffi.origami_ffi.OrigamiAlertText
+import uniffi.origami_ffi.OrigamiSettingsLabel
+import uniffi.origami_ffi.origamiAlertText
+import uniffi.origami_ffi.origamiFreeLeft
+import uniffi.origami_ffi.origamiSettingsLabel
 
 @Composable
 internal fun ForceQuitDialog(name: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
@@ -42,9 +47,9 @@ internal fun ForceQuitDialog(name: String, onDismiss: () -> Unit, onConfirm: () 
 internal fun StorageWarningBanner(freeBytes: ULong, onManageStorage: () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(androidText("storage.title"), style = MaterialTheme.typography.titleMedium)
-            Text(androidText("storage.remaining").replace("{free}", origamiSizeLabel(freeBytes)))
-            Button(onClick = onManageStorage) { Text(androidText("storage.manage")) }
+            Text(origamiAlertText(OrigamiAlertText.STORAGE_ALMOST_FULL), style = MaterialTheme.typography.titleMedium)
+            Text(origamiFreeLeft(origamiSizeLabel(freeBytes)))
+            Button(onClick = onManageStorage) { Text(origamiSettingsLabel(OrigamiSettingsLabel.MANAGE_STORAGE)) }
         }
     }
 }

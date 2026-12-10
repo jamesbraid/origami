@@ -40,7 +40,9 @@ pub use alerts::{
     alert, empty_state, toast, trash_name, Alert, AlertButton, AlertKind, ButtonRole, EmptyKind,
     EmptyState, Toast, ToastKind,
 };
-pub use android_machines::{AndroidHostMemory, AndroidMemoryAdmission, AndroidOfferingSummary};
+pub use android_machines::{
+    requires_local_prom, AndroidHostMemory, AndroidMemoryAdmission, AndroidOfferingSummary,
+};
 pub use commands::{
     commands_for, display_keys, shortcut_groups, Command, EnabledWhen, Platform, Shortcut,
     ShortcutGroup, ShortcutItem,
@@ -103,7 +105,12 @@ pub use surface::{
     StageView, Surface,
 };
 pub use ui_text::{
-    android_text, capture_hint, machine_id_caption, power_off_progress, version_line, UiString,
+    android_closed_origami, battery_low, capture_hint, close_other_apps, device_is_hot, every_text,
+    exported, free_left, function_key, key_locked, key_on, machine_id_caption, machine_ready,
+    machines_running, mib, model_with_memory, not_enough_memory, paused_to_cool,
+    port_forward_summary, power_off_progress, screen_name, screen_stopped, screenshot_file_name,
+    stopped_by_android, title_and_value, title_with_colon, version_line, AlertText, AndroidError,
+    DiagnosticsLabel, GuestLabel, KeyName, LibraryLabel, SettingsLabel, TransferLabel, UiString,
 };
 pub use versions::{
     app_version, component_lines, components, details_with_versions, instigator_version,

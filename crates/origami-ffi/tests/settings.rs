@@ -45,8 +45,8 @@ fn every_change_kind_edits_the_stopped_machine() {
         .unwrap();
     let s = machine.settings().unwrap();
     assert_eq!(
-        (s.memory_per_node_mib, s.network.mode.as_str()),
-        (256, "private")
+        (s.memory_per_node_mib, s.network.mode),
+        (256, OrigamiNetworkMode::Private)
     );
     assert_eq!((s.forwards.len(), s.shares.len()), (1, 1));
     machine
@@ -59,7 +59,7 @@ fn every_change_kind_edits_the_stopped_machine() {
         .set_network(OrigamiNetworkMode::None, String::new(), None, None)
         .unwrap();
     let s = machine.settings().unwrap();
-    assert_eq!(s.network.mode, "none");
+    assert_eq!(s.network.mode, OrigamiNetworkMode::None);
     assert!(s.forwards.is_empty() && s.shares.is_empty());
     // There is no change to attach with, so give the file a drive by hand.
     let toml = std::path::Path::new(&lab.key).join("machine.toml");
@@ -182,7 +182,10 @@ fn a_bridged_network_is_set_by_the_core_and_returns_advice_to_copy() {
     };
     set(OrigamiNetworkMode::Tap, "tap0", None).unwrap();
     let n = machine.settings().unwrap().network;
-    assert_eq!((n.mode.as_str(), n.device.as_str()), ("tap", "tap0"));
+    assert_eq!(
+        (n.mode, n.device.as_str()),
+        (OrigamiNetworkMode::Tap, "tap0")
+    );
     let lines = set(OrigamiNetworkMode::User, "", Some("10.42.0.0/24")).unwrap();
     let advice = lines
         .iter()

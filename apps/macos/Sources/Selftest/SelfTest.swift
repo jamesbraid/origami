@@ -194,16 +194,16 @@ func runSelfTest(library: String, out: String) {
             // subnet returns the lease advice with a command to copy.
             if let bridged = sm.networkChoices.first(where: { $0.label == "Bridged" }) {
                 sm.chooseNetwork(bridged.mode)
-                check("network-bridged-opens-its-fields-first", sm.bridging && sm.settings?.network.mode == "user", ["mode": sm.settings?.network.mode ?? ""])
+                check("network-bridged-opens-its-fields-first", sm.bridging && sm.settings?.network.mode == .user, ["mode": String(describing: sm.settings?.network.mode)])
                 sm.bridgeDevice = "tap0"
                 sm.applyBridged()
-                let bridgedOn = waitFor(30) { ["tap", "vmnet"].contains(sm.settings?.network.mode ?? "") && !sm.working }
+                let bridgedOn = waitFor(30) { sm.settings.map { [OrigamiNetworkMode.tap, .vmnet].contains($0.network.mode) } == true && !sm.working }
                 let device = sm.settings?.network.device
                 check("network-bridged-is-applied-with-its-device", bridgedOn && device == "tap0", ["device": device ?? "", "error": sm.error ?? "none"])
                 check("network-ethernet-address-is-shown-with-where-it-came-from",
                       sm.settings?.network.mac?.hasPrefix("08:00:69:") == true && sm.settings?.network.macNote.contains("ID") == true, ["mac": sm.settings?.network.mac ?? ""])
                 sm.chooseNetwork(.user)
-                _ = waitFor(30) { sm.settings?.network.mode == "user" && !sm.working }
+                _ = waitFor(30) { sm.settings?.network.mode == .user && !sm.working }
                 sm.subnetText = "10.42.0.0/24"; sm.applySubnet()
                 let moved = waitFor(30) { sm.settings?.network.subnet == "10.42.0.0/24" && !sm.working }
                 check("network-subnet-moves-and-returns-advice-to-copy", moved && sm.notes.contains { $0.copy?.hasPrefix("rm /var/adm") == true }, ["error": sm.error ?? "none"])
@@ -1973,7 +1973,7 @@ func runSelfTest(library: String, out: String) {
                     check("install-finish-closes-the-window", waitFor(30) { closed && !im.serving }, ["error": im.error ?? "none"])
                     let sm = SettingsModel(machine: box)
                     sm.load(); _ = waitFor(30) { sm.settings != nil }
-                    check("install-finish-puts-the-network-back-as-it-was", sm.settings?.network.mode == "user", ["mode": sm.settings?.network.mode ?? "none"])
+                    check("install-finish-puts-the-network-back-as-it-was", sm.settings?.network.mode == .user, ["mode": String(describing: sm.settings?.network.mode)])
                 } else { check("install-opens-an-assistant", false, [:]) }
             } else { check("install-opens-an-assistant", false, ["error": "the machine is not listed"]) }
         } else { check("install-opens-an-assistant", false, ["error": "the machine was not made"]) }

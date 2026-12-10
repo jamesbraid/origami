@@ -13,10 +13,6 @@ class MediaSetupTest {
         assertFalse(setupCanCreate(true, "indy", true, true, true))
         assertTrue(setupCanCreate(true, "indy", true, true, false))
     }
-    @Test fun readyDiskRequiresPromOnlyForIris() {
-        assertTrue(requiresLocalProm("iris"))
-        assertFalse(requiresLocalProm("qemu"))
-    }
     @Test fun selectedMediaNameDoesNotShowProviderPath() {
         org.junit.Assert.assertEquals("ip24prom.bin", setupMediaName(null, "primary:Download/Origami/ip24prom.bin", "ROM selected"))
         org.junit.Assert.assertEquals("disk.chd", setupMediaName("disk.chd", "opaque:42", "Disk selected"))

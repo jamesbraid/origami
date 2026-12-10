@@ -60,10 +60,10 @@ class PrivateIrisLaunchTest {
             val key = requireNotNull(create.resultMachine())
             val machine = core.openMachine(key)
             try {
-                assertEquals("none", machine.settings().network.mode)
+                assertEquals(OrigamiNetworkMode.NONE, machine.settings().network.mode)
                 val dns = if (online) {
                     machine.setNetwork(OrigamiNetworkMode.USER, "", null, null)
-                    assertEquals("user", machine.settings().network.mode)
+                    assertEquals(OrigamiNetworkMode.USER, machine.settings().network.mode)
                     val socket = File(context.cacheDir, "s/dns")
                     assertTrue("DNS socket must be free before launch", !socket.exists())
                     val denied = machine.start().use { it.wait(120_000uL) }

@@ -3,7 +3,7 @@
 import Foundation
 
 enum Labels {
-    static let sidebarHeading = "Machines"
+    static var sidebarHeading: String { ui(.machines) }
 
     /// The New Machine fields in the order they appear; the IRIX release row only follows a ready-made disk.
     enum NewMachine {

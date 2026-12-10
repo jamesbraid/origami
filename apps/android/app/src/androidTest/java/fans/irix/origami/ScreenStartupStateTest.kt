@@ -33,6 +33,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.ExternalResource
 import uniffi.origami_ffi.*
+import uniffi.origami_ffi.OrigamiUiString
+import uniffi.origami_ffi.origamiUiString
 
 class ScreenStartupStateTest {
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
@@ -82,7 +84,7 @@ class ScreenStartupStateTest {
             })
         }
         assertTrue("pause must happen before a picture", view.heads.none { it.active })
-        val resume = androidText("machine.resume")
+        val resume = origamiUiString(OrigamiUiString.RESUME)
         compose.waitUntil(8_000) {
             !hasTag("starting-screen") && compose.onAllNodesWithText(resume).fetchSemanticsNodes().isNotEmpty()
         }

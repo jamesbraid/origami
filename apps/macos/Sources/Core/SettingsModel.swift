@@ -118,17 +118,8 @@ final class SettingsModel: ObservableObject {
         return networkChoices.first { $0.mode == currentMode }?.mode
     }
 
-    /// The file's mode, which the core names as a string.
-    private var currentMode: OrigamiNetworkMode? {
-        switch settings?.network.mode {
-        case "user": return .user
-        case "private": return .private
-        case "none": return OrigamiNetworkMode.none
-        case "tap": return .tap
-        case "vmnet": return .vmnet
-        default: return nil
-        }
-    }
+    /// The file's mode.
+    private var currentMode: OrigamiNetworkMode? { settings?.network.mode }
 
     private func readNetwork(_ n: OrigamiNetworkSetting) {
         bridging = networkChoices.contains { Self.isBridged($0.mode) && $0.mode == currentMode }

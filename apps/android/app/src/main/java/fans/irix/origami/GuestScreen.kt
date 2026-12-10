@@ -59,6 +59,9 @@ import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.origamiConsolePanelTitle
 import uniffi.origami_ffi.origamiUiString
 import uniffi.origami_ffi.OrigamiPointerButton
+import uniffi.origami_ffi.OrigamiGuestLabel
+import uniffi.origami_ffi.origamiGuestLabel
+import uniffi.origami_ffi.origamiScreenName
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -276,15 +279,15 @@ internal fun GuestScreen(
                 .windowInsetsPadding(WindowInsets.displayCutout)
         }
         val pictureActions = Modifier.semantics(mergeDescendants = true) {
-            if (guestName.isNotEmpty()) contentDescription = androidText("screen_label").replace("{name}", guestName)
+            if (guestName.isNotEmpty()) contentDescription = origamiScreenName(guestName)
             stateDescription = pictureStatus.orEmpty()
             liveRegion = LiveRegionMode.Polite
             customActions = buildList {
                 if (consoleToggleEnabled && !panelShown) {
-                    add(CustomAccessibilityAction(consoleToggleLabel ?: androidText("screen_console")) { onConsole(); true })
+                    add(CustomAccessibilityAction(consoleToggleLabel ?: origamiUiString(OrigamiUiString.SHOW_CONSOLE)) { onConsole(); true })
                 }
-                add(CustomAccessibilityAction(androidText(if (keyboardVisible) "screen_hide_keyboard" else "screen_keyboard")) { onKeyboard(); true })
-                add(CustomAccessibilityAction(androidText("screen_power")) { onPower(); true })
+                add(CustomAccessibilityAction(origamiGuestLabel(if (keyboardVisible) OrigamiGuestLabel.HIDE_KEYBOARD else OrigamiGuestLabel.SHOW_KEYBOARD)) { onKeyboard(); true })
+                add(CustomAccessibilityAction(origamiUiString(OrigamiUiString.POWER_OFF)) { onPower(); true })
                 if (onPause != null) add(CustomAccessibilityAction(origamiUiString(OrigamiUiString.PAUSE)) { onPause(); true })
             }
         }
@@ -310,7 +313,7 @@ internal fun GuestScreen(
                     Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.6f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Button(onClick = onResume) { Text(androidText("machine.resume")) }
+                    Button(onClick = onResume) { Text(origamiUiString(OrigamiUiString.RESUME)) }
                 }
             }
         }
@@ -327,13 +330,13 @@ internal fun GuestScreen(
         if (pointerMode == AndroidTouchMode.TRACKPAD && !hardwareMousePresent) {
             Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
                 listOf(
-                    "screen_left" to OrigamiPointerButton.LEFT,
-                    "screen_middle" to OrigamiPointerButton.MIDDLE,
-                    "screen_right" to OrigamiPointerButton.RIGHT,
-                ).forEach { (label, button) ->
-                    val accessible = androidText("${label}_accessible")
+                    Triple("screen_left", OrigamiGuestLabel.LEFT to OrigamiGuestLabel.LEFT_MOUSE_BUTTON, OrigamiPointerButton.LEFT),
+                    Triple("screen_middle", OrigamiGuestLabel.MIDDLE to OrigamiGuestLabel.MIDDLE_MOUSE_BUTTON, OrigamiPointerButton.MIDDLE),
+                    Triple("screen_right", OrigamiGuestLabel.RIGHT to OrigamiGuestLabel.RIGHT_MOUSE_BUTTON, OrigamiPointerButton.RIGHT),
+                ).forEach { (tag, words, button) ->
+                    val accessible = origamiGuestLabel(words.second)
                     Surface(
-                        modifier = Modifier.weight(1f).height(48.dp).testTag(label)
+                        modifier = Modifier.weight(1f).height(48.dp).testTag(tag)
                             .semantics {
                                 contentDescription = accessible
                                 onClick {
@@ -353,13 +356,13 @@ internal fun GuestScreen(
                             },
                         shape = RoundedCornerShape(4.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant,
-                    ) { Box(contentAlignment = Alignment.Center) { Text(androidText(label)) } }
+                    ) { Box(contentAlignment = Alignment.Center) { Text(origamiGuestLabel(words.first)) } }
                 }
             }
         }
         if (panelShown) {
             if (!portrait) {
-                val resizeLabel = androidText("console.panel.resize")
+                val resizeLabel = origamiGuestLabel(OrigamiGuestLabel.RESIZE_CONSOLE_PANEL)
                 Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).height(48.dp).testTag("console-panel-handle")
                     .semantics {
                         contentDescription = resizeLabel
@@ -410,7 +413,7 @@ internal fun GuestScreen(
         }
         val moreMenuItems: @Composable ColumnScope.() -> Unit = {
             if (onCaptureMouse != null) DropdownMenuItem(
-                text = { Text(androidText("screen_capture_mouse")) },
+                text = { Text(origamiUiString(OrigamiUiString.CAPTURE_MOUSE)) },
                 onClick = { onCaptureMouse(); moreOpen = false },
             )
             if (onPause != null && !compact) DropdownMenuItem(
@@ -418,7 +421,7 @@ internal fun GuestScreen(
                 onClick = { onPause(); moreOpen = false },
             )
             if (onMute != null) DropdownMenuItem(
-                text = { Text(androidText(if (muted) "screen_unmute" else "screen_mute")) },
+                text = { Text(origamiGuestLabel(if (muted) OrigamiGuestLabel.UNMUTE else OrigamiGuestLabel.MUTE)) },
                 onClick = { onMute(!muted); moreOpen = false },
             )
             DropdownMenuItem(
@@ -426,16 +429,16 @@ internal fun GuestScreen(
                 onClick = { input.releaseAllKeys(); moreOpen = false },
             )
             if (onPictureCommand != null) {
-                DropdownMenuItem(text = { Text(androidText("screen_fit")) }, onClick = { onPictureCommand(PictureCommand.FIT); moreOpen = false })
-                DropdownMenuItem(text = { Text(androidText("screen_actual_size")) }, onClick = { onPictureCommand(PictureCommand.ACTUAL_SIZE); moreOpen = false })
-                DropdownMenuItem(text = { Text(androidText("screen_double")) }, onClick = { onPictureCommand(PictureCommand.DOUBLE_SIZE); moreOpen = false })
+                DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.FIT)) }, onClick = { onPictureCommand(PictureCommand.FIT); moreOpen = false })
+                DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.ACTUAL_SIZE)) }, onClick = { onPictureCommand(PictureCommand.ACTUAL_SIZE); moreOpen = false })
+                DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.TWO_TIMES)) }, onClick = { onPictureCommand(PictureCommand.DOUBLE_SIZE); moreOpen = false })
             }
             if (compact && onScreenshot != null) DropdownMenuItem(
-                text = { Text(androidText("screen.screenshot")) },
+                text = { Text(origamiUiString(OrigamiUiString.SCREENSHOT)) },
                 onClick = { onScreenshot(); moreOpen = false },
             )
             DropdownMenuItem(
-                text = { Text(androidText("screen_type_text")) },
+                text = { Text(origamiGuestLabel(OrigamiGuestLabel.TYPE_TEXT)) },
                 enabled = textRequest.canOpen(guestKey),
                 onClick = { typeTextOpen = textRequest.open(guestKey); moreOpen = false },
             )
@@ -446,11 +449,11 @@ internal fun GuestScreen(
             if (onDiagnostics != null) DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.DIAGNOSTICS)) }, onClick = { onDiagnostics(); moreOpen = false })
             if (onSettings != null) DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.SETTINGS)) }, onClick = { onSettings(); moreOpen = false })
             if (onChangeCd != null) DropdownMenuItem(
-                text = { Text(androidText("cd.change")) },
+                text = { Text(origamiUiString(OrigamiUiString.CHANGE_CD)) },
                 onClick = { onChangeCd(); moreOpen = false },
             )
             if (onEjectCd != null) DropdownMenuItem(
-                text = { Text(androidText("cd.remove")) },
+                text = { Text(origamiUiString(OrigamiUiString.EJECT)) },
                 onClick = { onEjectCd(); moreOpen = false },
             )
             if (onPanelToggle != null) DropdownMenuItem(
@@ -488,26 +491,26 @@ internal fun GuestScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 GuestToolbarIconButton(
-                    label = androidText(if (keyboardVisible) "screen_hide_keyboard" else "screen_keyboard"),
+                    label = origamiGuestLabel(if (keyboardVisible) OrigamiGuestLabel.HIDE_KEYBOARD else OrigamiGuestLabel.SHOW_KEYBOARD),
                     glyph = GuestToolbarGlyph.KEYBOARD,
                     testTag = "guest-toolbar-keyboard",
                     onClick = { toolbarAction(onKeyboard) },
                 )
                 GuestToolbarIconButton(
-                    label = androidText(if (pointerMode == AndroidTouchMode.TRACKPAD) "screen_trackpad" else "screen_direct_touch"),
+                    label = origamiGuestLabel(if (pointerMode == AndroidTouchMode.TRACKPAD) OrigamiGuestLabel.TRACKPAD else OrigamiGuestLabel.DIRECT_TOUCH),
                     glyph = if (pointerMode == AndroidTouchMode.TRACKPAD) GuestToolbarGlyph.TRACKPAD else GuestToolbarGlyph.DIRECT_TOUCH,
                     testTag = "guest-toolbar-pointer",
                     onClick = { toolbarAction { onPointerModeChange(if (pointerMode == AndroidTouchMode.TRACKPAD) AndroidTouchMode.DIRECT else AndroidTouchMode.TRACKPAD) } },
                 )
                 GuestToolbarIconButton(
-                    label = consoleToggleLabel ?: androidText("screen_console"),
+                    label = consoleToggleLabel ?: origamiUiString(OrigamiUiString.SHOW_CONSOLE),
                     glyph = GuestToolbarGlyph.CONSOLE,
                     testTag = "guest-toolbar-console",
                     enabled = consoleToggleEnabled && !panelShown,
                     onClick = { toolbarAction(onConsole) },
                 )
                 GuestPowerMenuAnchor(
-                    label = androidText("screen_power"),
+                    label = origamiUiString(OrigamiUiString.POWER_OFF),
                     testTag = "guest-toolbar-power",
                     expanded = powerMenuOpen,
                     saving = saving,
@@ -538,16 +541,16 @@ internal fun GuestScreen(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = { toolbarAction(onBack) }) { Text(androidText("screen_back")) }
-                TextButton(onClick = { toolbarAction(onKeyboard) }) { Text(androidText(if (keyboardVisible) "screen_hide_keyboard" else "screen_keyboard")) }
+                TextButton(onClick = { toolbarAction(onBack) }) { Text(origamiUiString(OrigamiUiString.BACK)) }
+                TextButton(onClick = { toolbarAction(onKeyboard) }) { Text(origamiGuestLabel(if (keyboardVisible) OrigamiGuestLabel.HIDE_KEYBOARD else OrigamiGuestLabel.SHOW_KEYBOARD)) }
                 TextButton(onClick = { toolbarAction { onPointerModeChange(if (pointerMode == AndroidTouchMode.TRACKPAD) AndroidTouchMode.DIRECT else AndroidTouchMode.TRACKPAD) } }) {
-                    Text(androidText(if (pointerMode == AndroidTouchMode.TRACKPAD) "screen_trackpad" else "screen_direct_touch"))
+                    Text(origamiGuestLabel(if (pointerMode == AndroidTouchMode.TRACKPAD) OrigamiGuestLabel.TRACKPAD else OrigamiGuestLabel.DIRECT_TOUCH))
                 }
-                TextButton(onClick = { toolbarAction(onConsole) }, enabled = consoleToggleEnabled && !panelShown) { Text(consoleToggleLabel ?: androidText("screen_console")) }
-                if (onScreenshot != null) TextButton(onClick = { toolbarAction(onScreenshot) }) { Text(androidText("screen.screenshot")) }
-                TextButton(onClick = { toolbarAction(onPower) }) { Text(androidText("screen_power")) }
+                TextButton(onClick = { toolbarAction(onConsole) }, enabled = consoleToggleEnabled && !panelShown) { Text(consoleToggleLabel ?: origamiUiString(OrigamiUiString.SHOW_CONSOLE)) }
+                if (onScreenshot != null) TextButton(onClick = { toolbarAction(onScreenshot) }) { Text(origamiUiString(OrigamiUiString.SCREENSHOT)) }
+                TextButton(onClick = { toolbarAction(onPower) }) { Text(origamiUiString(OrigamiUiString.POWER_OFF)) }
                 TextButton(onClick = { toolbarAction { onFullScreenChange(!fullScreen) } }) {
-                    Text(androidText(if (fullScreen) "screen_exit_fullscreen" else "screen_fullscreen"))
+                    Text(if (fullScreen) origamiGuestLabel(OrigamiGuestLabel.EXIT_FULL_SCREEN) else origamiUiString(OrigamiUiString.FULL_SCREEN))
                 }
             }
             GuestMoreAnchor(
@@ -640,15 +643,15 @@ private fun GuestPowerMenuAnchor(
                 text = { Text(origamiUiString(OrigamiUiString.PAUSE)) },
                 onClick = { onDismiss(); onPause() },
             ) else if (onResume != null) DropdownMenuItem(
-                text = { Text(androidText("machine.resume")) },
+                text = { Text(origamiUiString(OrigamiUiString.RESUME)) },
                 onClick = { onDismiss(); onResume() },
             )
             if (onReset != null) DropdownMenuItem(
-                text = { Text(androidText("machine.reset")) },
+                text = { Text(origamiUiString(OrigamiUiString.RESET)) },
                 onClick = { onDismiss(); onReset() },
             )
             DropdownMenuItem(
-                text = { Text(androidText("screen_power")) },
+                text = { Text(origamiUiString(OrigamiUiString.POWER_OFF)) },
                 onClick = { onDismiss(); onPowerOff() },
             )
             if (onForceQuit != null && forceQuitLabel != null) DropdownMenuItem(

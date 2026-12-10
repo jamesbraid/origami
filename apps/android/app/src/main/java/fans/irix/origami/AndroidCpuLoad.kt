@@ -42,6 +42,8 @@ import uniffi.origami_ffi.OrigamiOsviewBar
 import uniffi.origami_ffi.OrigamiOsviewSegment
 import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.OrigamiAndroidError
+import uniffi.origami_ffi.origamiTitleWithColon
 
 internal data class CpuLoadSegment(val start: Float, val end: Float, val rgb: UInt)
 
@@ -83,7 +85,7 @@ internal fun AndroidCpuLoad(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                error = failure.message
+                error = failureText(failure, OrigamiAndroidError.COULD_NOT_LOAD_DIAGNOSTICS)
             }
         }
     }
@@ -124,7 +126,7 @@ private fun CpuLoadBar(bar: OrigamiOsviewBar, view: OrigamiOsview) {
             Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("${bar.title}:", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Text(origamiTitleWithColon(bar.title), color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             bar.legend.forEach { key ->
                 Text(key.label, color = osviewColor(key.rgb), fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }

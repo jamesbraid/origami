@@ -17,6 +17,7 @@ import uniffi.origami_ffi.OrigamiForward
 import uniffi.origami_ffi.OrigamiMachineSettings
 import uniffi.origami_ffi.OrigamiNetworkSetting
 import uniffi.origami_ffi.OrigamiUiString
+import uniffi.origami_ffi.OrigamiNetworkMode
 
 class AndroidNetworkSettingsTest {
     @get:Rule val compose = createComposeRule()
@@ -24,7 +25,7 @@ class AndroidNetworkSettingsTest {
     private fun settings(forwards: List<OrigamiForward>) = OrigamiMachineSettings(
         1u, "r4400", "R4400", 1u, listOf(1u), 128u,
         listOf(128u), emptyList(), emptyList(), 1u, 6u,
-        OrigamiNetworkSetting("user", null, null, null, "", null, "", "", emptyList()),
+        OrigamiNetworkSetting(OrigamiNetworkMode.USER, null, null, null, "", null, "", "", emptyList()),
         forwards, emptyList(), "a", emptyList(), hostGpu = false,
     )
 

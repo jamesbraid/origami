@@ -1,20 +1,46 @@
-//! Words the three apps show in the same places: dialog titles, buttons,
-//! labels and tooltips. An app asks for one by variant, so they cannot drift.
+//! Words the apps show, asked for by variant so they cannot drift. `UiString` is
+//! shared; Android-only words sit in topic enums to stay under UniFFI's variant limit.
 
-/// Defines [`UiString`] from one list of variants and their text.
+/// Defines a string enum from one list of variants and their text.
 macro_rules! ui_strings {
-    ($($variant:ident => $text:expr,)*) => {
+    ($name:ident, $($variant:ident => $text:expr,)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum UiString {
+        pub enum $name {
             $($variant),*
         }
 
-        impl UiString {
-            pub const ALL: &'static [UiString] = &[$(UiString::$variant),*];
+        impl $name {
+            pub const ALL: &'static [$name] = &[$($name::$variant),*];
 
             pub fn text(self) -> &'static str {
                 match self {
-                    $(UiString::$variant => $text),*
+                    $($name::$variant => $text),*
+                }
+            }
+        }
+    };
+}
+
+/// Defines key names: what a key's cap says, and what a screen reader says for it.
+macro_rules! key_names {
+    ($name:ident, $($variant:ident => ($cap:expr, $spoken:expr),)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $name {
+            $($variant),*
+        }
+
+        impl $name {
+            pub const ALL: &'static [$name] = &[$($name::$variant),*];
+
+            pub fn cap(self) -> &'static str {
+                match self {
+                    $($name::$variant => $cap),*
+                }
+            }
+
+            pub fn spoken(self) -> &'static str {
+                match self {
+                    $($name::$variant => $spoken),*
                 }
             }
         }
@@ -22,9 +48,10 @@ macro_rules! ui_strings {
 }
 
 ui_strings! {
-    Origami => "Origami",
+    UiString,
     AboutOrigami => "About Origami",
     Acknowledgements => "Acknowledgements",
+    ActualSize => "Actual size",
     Add => "Add",
     AddADiskImage => "Add a disk image…",
     AddAPackage => "Add a package",
@@ -57,6 +84,7 @@ ui_strings! {
     Console => "Console",
     ConsoleInNewWindow => "Console in new window",
     ConsoleSerialLine => "Console serial line",
+    Continue => "Continue",
     Copied => "Copied",
     Copy => "Copy",
     CopyReport => "Copy report",
@@ -67,24 +95,29 @@ ui_strings! {
     CpuUse => "CPU use",
     Create => "Create",
     Custom => "Custom",
+    Delete => "Delete",
     Detach => "Detach",
     Diagnostics => "Diagnostics",
     Disk => "Disk",
     DiskSize => "Disk size",
     DiskSizeGb => "Disk size (GB)",
     Done => "Done",
+    Download => "Download",
     DownloadThem => "Download them",
     DownloadedDisks => "Downloaded disks",
     DrawOnTheHostGpu => "Draw on the host GPU",
     Drives => "Drives",
     Eject => "Eject",
     EmulatedCpusOnly => "emulated CPUs only",
+    Engine => "Engine",
     EraseThisDiskAndInstall => "Erase this disk and install onto it",
     EthernetAddress => "Ethernet address",
+    Fit => "Fit",
     Folder => "Folder",
     FollowMyMouse => "Follow my mouse",
     ForceQuitInstead => "Force quit instead",
     FromTheMachineId => "From the machine ID",
+    FullScreen => "Full screen",
     Gb => "GB",
     General => "General",
     Graphics => "Graphics",
@@ -98,6 +131,8 @@ ui_strings! {
     Install => "Install",
     InstallIrix => "Install IRIX",
     InstallIrixAfterCreating => "Install IRIX after creating",
+    InternetThroughThisComputer => "Internet through this computer.",
+    InternetThroughThisDevice => "Internet through this device.",
     KeepRunning => "Keep running",
     KeyboardShortcuts => "Keyboard shortcuts",
     LessThanATenthOfACore => "less than 0.1 cores",
@@ -107,6 +142,7 @@ ui_strings! {
     MachineFolder => "Machine folder",
     MachineId => "Machine ID",
     MachineIdRange => "Machine ID (1 to 2999)",
+    Machines => "Machines",
     MemoryPerNode => "Memory per node",
     Mode => "Mode",
     Model => "Model",
@@ -115,12 +151,15 @@ ui_strings! {
     NameInIrix => "Name in IRIX",
     NeedsAnInternetConnection => "Needs an internet connection until the install ends.",
     NeedsUpgrade => "Needs upgrade",
+    Network => "Network",
     NewMachine => "New machine",
     NewMachineFromThisDisk => "New machine from this disk",
     NoDownloadedDisks => "No downloaded disks",
     Nodes => "Nodes",
+    Ok => "OK",
     OpenInNewWindow => "Open in new window",
     OpenTheMainMenu => "Open the main menu",
+    Origami => "Origami",
     PackagesToInstallOnePerLine => "Packages to install, one per line",
     Pause => "Pause",
     Photographs => "Photographs",
@@ -137,16 +176,20 @@ ui_strings! {
     Reading => "Reading…",
     Recommended => "Recommended",
     Remove => "Remove",
+    Reset => "Reset",
     Resets => "Resets",
     Restart => "Restart",
+    Resume => "Resume",
     RunTheseAsRootIn => "Run these as root in IRIX once it is up with nfs.sw.nfs installed. Files you write land on this computer as you.",
     Screen => "Screen",
+    Screenshot => "Screenshot",
     SearchComponentsAndLicences => "Search components and licences",
     Seen => "Seen",
     SelectAMachineFirst => "Select a machine first.",
     SetTheAddressInNetwork => "Set the address in Network",
     Settings => "Settings",
     ShareAFolder => "Share a folder…",
+    SharedFolders => "Shared folders",
     ShowConsole => "Show console",
     ShowDetails => "Show details",
     ShowLogs => "Show logs",
@@ -168,10 +211,13 @@ ui_strings! {
     Storage => "Storage",
     Thanks => "Thanks",
     TheConsoleUsesThisLine => "The console uses this line. On a machine with graphics, the PROM may print on the screen instead.",
+    TheMachinePausedBecauseTheresNo => "The machine paused because there's no space left to write to its disk.",
     TheMachineStopped => "The machine stopped.",
     ThisComputer => "This computer",
+    ThisMachineHasNoCdDrive => "This machine has no CD drive.",
     ThisMachineHasNoScreen => "This machine has no screen.",
     ThisMachineIsRunningHardware => "This machine is running. Hardware settings are locked until it is powered off.",
+    TwoTimes => "2×",
     TypeIt => "Type it",
     TypeLabel => "Type",
     Upgrade => "Upgrade",
@@ -183,318 +229,327 @@ ui_strings! {
     WhereShouldTheDiskLive => "Where should the disk live?",
 }
 
-pub(super) const RESET_TITLE: &str = "Reset";
-pub(super) const RESUME_TITLE: &str = "Resume";
-
-pub(super) fn storage_disk_write_failed() -> &'static str {
-    "The machine paused because there's no space left to write to its disk."
+// Keys on the on-screen keyboard and the console's key row: the cap, and the name a screen reader says.
+key_names! {
+    KeyName,
+    Esc => ("Esc", "Escape"),
+    Tab => ("Tab", "Tab"),
+    Enter => ("Enter", "Enter"),
+    Control => ("Ctrl", "Control"),
+    Alt => ("Alt", "Alt"),
+    Shift => ("Shift", "Shift"),
+    Home => ("Home", "Home"),
+    End => ("End", "End"),
+    PageUp => ("PgUp", "Page up"),
+    PageDown => ("PgDn", "Page down"),
+    Insert => ("Ins", "Insert"),
+    Delete => ("Del", "Delete"),
+    ArrowLeft => ("←", "Left arrow"),
+    ArrowUp => ("↑", "Up arrow"),
+    ArrowDown => ("↓", "Down arrow"),
+    ArrowRight => ("→", "Right arrow"),
+    CtrlC => ("Ctrl-C", "Ctrl-C"),
+    MoreKeys => ("Fn", "More keys"),
 }
 
-/// Android copy. Named placeholders are substituted by the caller.
-pub fn android_text(key: &str) -> Option<&'static str> {
-    use super::{empty_state, state_label, EmptyKind, ShownState};
+// What the Android app says when something went wrong or cannot be done, including what the core reports itself.
+ui_strings! {
+    AndroidError,
+    AnImportIsAlreadyInProgress => "An import is already in progress.",
+    AudioFocusWasDenied => "Audio focus was denied.",
+    AudioOutputControlFailed => "Audio output control failed.",
+    ConsoleInputIsFullTryAgain => "Console input is full. Try again.",
+    ConsoleInputStoppedSomeTextWas => "Console input stopped. Some text was not sent.",
+    ChooseARawCdImage => "Choose a raw CD image.",
+    CouldNotChangeTheCd => "Could not change the CD.",
+    CouldNotCreateTheMachine => "Could not create the machine.",
+    CouldNotFindTheCdDrive => "Could not find the CD drive.",
+    CouldNotLoadCdSettings => "Could not load CD settings.",
+    CouldNotLoadDiagnostics => "Could not load diagnostics.",
+    CouldNotLoadMachineSettings => "Could not load machine settings.",
+    CouldNotLoadNetworkSettings => "Could not load network settings.",
+    CouldNotLoadTheMachineLibrary => "Could not load the machine library.",
+    CouldNotOpenTheMachineScreen => "Could not open the machine screen.",
+    CouldNotOpenTheMachineService => "Could not open the machine service.",
+    CouldNotOpenTheSelectedFile => "Could not open the selected file.",
+    CouldNotOpenTheSerialConsole => "Could not open the serial console.",
+    CouldNotPrepareTheMachine => "Could not prepare the machine.",
+    CouldNotPrepareTheMediaImport => "Could not prepare the media import.",
+    CouldNotReadTheSelectedFile => "Could not read the selected file.",
+    CouldNotReadTheSelectedFolder => "Could not read the selected folder.",
+    CouldNotSaveMachineSettings => "Could not save machine settings.",
+    CouldNotSaveNetworkSettings => "Could not save network settings.",
+    CouldNotSaveTheScreenshot => "Could not save the screenshot.",
+    CouldNotSendInputToTheMachine => "Could not send input to the machine.",
+    CouldNotTransferTheMachine => "Could not transfer the machine.",
+    CouldNotUseThatFolderName => "Could not use that folder name.",
+    CouldNotWriteToTheSelectedDestination => "Could not write to the selected destination.",
+    FinishOrDiscardTheCopiedFile => "Finish or discard the copied file before opening another.",
+    FinishTheCurrentTransferFirst => "Finish the current transfer first.",
+    NeedsMoreMemoryThanThisDeviceHas => "Needs more memory than this device has",
+    NoSupportedMachinesAreAvailable => "No supported machines are available.",
+    NotEnoughFreeSpace => "Not enough free space.",
+    OpenOneFileAtATime => "Open one file at a time.",
+    OrigamiCouldntCheckTheMemoryAvailable => "Origami couldn't check the memory available on this device. Try again.",
+    OrigamiDoesntHavePermissionToRead => "Origami doesn't have permission to read this file. Open it again from Files.",
+    OutboundNetworkingIsUnavailableForThisMachine => "Outbound networking is unavailable for this machine.",
+    PowerOffTheMachineToChange => "Power off the machine to change its CD.",
+    TextIsTooLongSendSmallerParts => "Text is too long. Send smaller parts.",
+    TheCdIsAlreadyAttached => "The CD is already attached.",
+    TheCopiedFileIsNoLonger => "The copied file is no longer available. Open it again.",
+    TheExportStoppedButTheIncomplete => "The export stopped, but the incomplete folder could not be removed.",
+    TheFileEndedEarly => "The file ended early.",
+    TheFileIsLongerThanReported => "The file is longer than reported.",
+    TheHardwareDisplayIsUnavailable => "The hardware display is unavailable.",
+    TheMachinesSettingsChangedWhileOrigami => "The machine's settings changed while Origami was preparing to start it. Try Start again.",
+    TheScreenshotWasSavedButNo => "The screenshot was saved, but no app could open it.",
+    TheSelectedArchiveIsInvalid => "The selected archive is invalid.",
+    TheSelectedFileIsTooLarge => "The selected file is too large.",
+    TheTemporaryTransferFilesCouldNot => "The temporary transfer files could not be removed.",
+    ThisMachineIsntSupportedOnAndroid => "This machine isn't supported on Android.",
+    ThisPictureSizeIsNotSupported => "This picture size is not supported on this device. Try Fit.",
+    WaitForTheCurrentCdChange => "Wait for the current CD change to finish.",
+}
 
-    Some(match key {
-        "console.panel.resize" => "Resize console panel",
-        "console.selection.start" => "Move selection start",
-        "console.selection.end" => "Move selection end",
-        "library.title" => "Machines",
-        "library.import" => "Import a machine…",
-        "library.export" => "Export…",
-        "library.exported" => "Exported {name}",
-        "transfer.importing" => "Importing machine",
-        "transfer.importing_cd" => "Importing CD",
-        "transfer.exporting" => "Exporting machine",
-        "transfer.cleanup_error" => "The temporary transfer files could not be removed.",
-        "transfer.cleanup_created" => "The machine was created, but the temporary transfer files could not be removed.",
-        "transfer.cleanup_exported" => "The machine was exported, but the temporary transfer files could not be removed.",
-        "transfer.cleanup_cd" => "The CD was imported, but the temporary transfer files could not be removed.",
-        "transfer.checking_disks" => "Checking downloaded disks",
-        "transfer.repairing_disk" => "Repairing disk",
-        "transfer.repairing_firmware" => "Repairing firmware",
-        "transfer.finishing" => "Finishing",
-        "transfer.adding_disk" => "Adding disk",
-        "transfer.failed" => "Could not transfer the machine.",
-        "transfer.invalid_archive" => "The selected archive is invalid.",
-        "media.external.too_many" => "Open one file at a time.",
-        "media.external.permission" => "Origami doesn't have permission to read this file. Open it again from Files.",
-        "media.external.unsupported" => "Choose an Origami machine folder, disk image, CD image or firmware file.",
-        "transfer.external_open_again" => "The copied file is no longer available. Open it again.",
-        "transfer.external_too_large" => "The selected file is too large.",
-        "transfer.external_ready" => "File copied. Choose what to do next.",
-        "transfer.external_unnamed" => "Selected file",
-        "transfer.external.title" => "File copied",
-        "transfer.external.body" => "{name} is ready. Choose what to do next.",
-        "transfer.external.new_machine" => "New machine from this disk",
-        "transfer.external.insert_cd" => "Insert as CD",
-        "storage.disk_write_failed" => storage_disk_write_failed(),
-        "transfer.busy" => "Finish the current transfer first.",
-        "transfer.external_pending" => "Finish or discard the copied file before opening another.",
-        "transfer.folder_error" => "Could not read the selected folder.",
-        "transfer.destination_error" => "Could not write to the selected destination.",
-        "transfer.partial_error" => "The export stopped, but the incomplete folder could not be removed.",
-        "screen.picture_unsupported" => "This picture size is not supported on this device. Try Fit.",
-        "screen.screenshot_open_error" => "The screenshot was saved, but no app could open it.",
-        "library.delete" => "Delete…",
-        "library.delete.title" => "Delete {name}?",
-        "library.delete.body" => "Its disks, firmware settings and everything in its folder are deleted. This can't be undone.",
-        "library.delete.confirm" | "key.delete" => "Delete",
-        "library.deleted" => "{name} deleted",
-        "library.show" => "Show",
-        "library.choose" => empty_state(EmptyKind::NoneSelected).title,
-        "library.loading" => "Loading machines…",
-        "library.empty.title" => empty_state(EmptyKind::NoMachines).title,
-        "library.empty.body" => empty_state(EmptyKind::NoMachines).sentence,
-        "library.new" | "setup.title" => UiString::NewMachine.text(),
-        "library.details" => "Machine details",
-        "library.cancel" | "navigation.cancel" | "setup.cancel" | "mobile_data.cancel" => UiString::Cancel.text(),
-        "machine.android.unsupported" => "This machine isn't supported on Android.",
-        "machine.memory.check_unavailable" => "Origami couldn't check the memory available on this device. Try again.",
-        "machine.memory.unavailable" => "Needs more memory than this device has",
-        "machine.memory.start_refused" => "This device doesn't have enough free memory for {name}. Power off another machine or choose less memory in Settings.",
-        "machine.stopped.title" => "{name} was stopped by Android",
-        "machine.stopped.body" => "Android closed Origami while {name} was running. Changes not yet saved to its disk may be lost.",
-        "machine.stopped.low_memory" => "Close other apps or give {name} less memory.",
-        "machine.diagnostics" | "diagnostics.title" => UiString::Diagnostics.text(),
-        "diagnostics.device" => "Device",
-        "diagnostics.android_api" => "Android API",
-        "diagnostics.android_build" => "Android build",
-        "diagnostics.kernel_architecture" => "Kernel architecture",
-        "diagnostics.device_abis" => "Device ABIs",
-        "diagnostics.process_bitness" => "Process bitness",
-        "diagnostics.page_size" => "Page size",
-        "diagnostics.app_version" => "App version",
-        "diagnostics.apk_sha256" => "Installed APK SHA-256",
-        "diagnostics.guest" => "Guest",
-        "diagnostics.guest_state" => "Guest state",
-        "diagnostics.display_path" => "Display path",
-        "diagnostics.display_counters" => "Display counters",
-        "diagnostics.frames" => "Frames",
-        "diagnostics.display_lines" => "Display lines",
-        "diagnostics.imported_lines" => "Imported lines",
-        "diagnostics.copied_bytes" => "CPU-copied pixel bytes",
-        "diagnostics.unavailable" => "Unavailable",
-        "diagnostics.import_and_copy" => "GPU import requested and CPU pixels copied",
-        "diagnostics.import" => "GPU import requested",
-        "diagnostics.copy_pixels" => "CPU pixels copied",
-        "setup.name" => UiString::Name.text(),
-        "setup.machine" => UiString::Machine.text(),
-        "setup.engine" => "Engine",
-        "setup.model" => UiString::Model.text(),
-        "setup.disk" => UiString::Disk.text(),
-        "setup.firmware" => "Firmware",
-        "setup.rom.choose" => "Choose ROM…",
-        "setup.rom.change" => "Change ROM…",
-        "setup.disk.choose" => "Choose disk…",
-        "setup.disk.change" => "Change disk…",
-        "setup.create" => UiString::Create.text(),
-        "setup.back" | "navigation.back" | "settings.back" | "screen_back" => UiString::Back.text(),
-        "setup.creating" => "Creating machine",
-        "setup.rom.selected" => "ROM selected",
-        "setup.disk.selected" => "Disk selected",
-        "setup.required" => "Choose a machine, name, ROM and disk.",
-        "setup.source_copy" => "The original files stay unchanged.",
-        "setup.progress" => "Preparing files",
-        "setup.model.empty" => "No supported machines are available.",
-        "setup.use_image" => "Use a disk image I already have",
-        "setup.discard.title" => "Discard this machine?",
-        "setup.discard.confirm" => "Discard",
-        "cd.title" => "CD",
-        "cd.choose" => UiString::InsertACdImage.text(),
-        "cd.change" => "Change CD",
-        "cd.remove" => UiString::Eject.text(),
-        "cd.recover" => "Clear interrupted CD import",
-        "cd.stop_required" => "Power off the machine to change its CD.",
-        "cd.busy" => "Wait for the current CD change to finish.",
-        "cd.unavailable" => "This machine has no CD drive.",
-        "screen_keyboard" => "Show keyboard",
-        "screen_hide_keyboard" => "Hide keyboard",
-        "screen_trackpad" | "preferences.trackpad" => "Trackpad",
-        "screen_direct_touch" | "preferences.direct_touch" => "Direct touch",
-        "screen_console" => UiString::ShowConsole.text(),
-        "screen_power" | "machine.stop" => UiString::PowerOff.text(),
-        "screen_capture_mouse" => UiString::CaptureMouse.text(),
-        "screen_fullscreen" => "Full screen",
-        "screen_exit_fullscreen" => "Exit full screen",
-        "screen_fit" => "Fit",
-        "screen_actual_size" => "Actual size",
-        "screen_double" => "2×",
-        "screen_mute" => "Mute",
-        "screen_unmute" => "Unmute",
-        "audio.focus_denied" => "Audio focus was denied.",
-        "audio.output_failed" => "Audio output control failed.",
-        "screen_trackpad_caption" => "Drag anywhere to move the pointer. Tap to click.",
-        "screen_direct_touch_caption" => "The pointer goes where you touch.",
-        "screen_left" => "Left",
-        "screen_middle" => "Middle",
-        "screen_right" => "Right",
-        "screen_left_accessible" => "Left mouse button",
-        "screen_middle_accessible" => "Middle mouse button",
-        "screen_right_accessible" => "Right mouse button",
-        "screen_type_text" => "Type text…",
-        "screen_type_text_title" => "Type text",
-        "screen_type_text_field" => "Text to type",
-        "screen_type_it" => UiString::TypeIt.text(),
-        "screen_label" => "{name} screen",
-        "screen_portrait_hint" => "Turn the phone sideways for a bigger picture.",
-        "console.paste" => "Paste",
-        "key.escape" => "Escape",
-        "key.tab" => "Tab",
-        "key.control" => "Control",
-        "key.alt" => "Alt",
-        "key.shift" => "Shift",
-        "key.left" => "Left arrow",
-        "key.up" => "Up arrow",
-        "key.down" => "Down arrow",
-        "key.right" => "Right arrow",
-        "key.more" => "More keys",
-        "key.page_up" => "Page up",
-        "key.page_down" => "Page down",
-        "key.insert" => "Insert",
-        "key.home" => "Home",
-        "key.end" => "End",
-        "key.f1" => "F1",
-        "key.f2" => "F2",
-        "key.f3" => "F3",
-        "key.f4" => "F4",
-        "key.f5" => "F5",
-        "key.f6" => "F6",
-        "key.f7" => "F7",
-        "key.f8" => "F8",
-        "key.f9" => "F9",
-        "key.f10" => "F10",
-        "key.f11" => "F11",
-        "key.f12" => "F12",
-        "key.on" => "{key}, on",
-        "key.locked" => "{key}, locked",
-        "install.step_counter" => "Step {n} of {total}",
-        "notification.channel" => "Running machines",
-        "notification.channel_description" => "Shows each machine while it runs.",
-        "notification.pause" => UiString::Pause.text(),
-        "notification.resume" | "machine.resume" => RESUME_TITLE,
-        "machine.reset" => RESET_TITLE,
-        "notification.power" => "Power off…",
-        "notification.summary" => "{n} machines running",
-        "notification.permission.title" => "Show running machines in notifications?",
-        "notification.permission.body" => "Android shows a notification while a machine runs. It's how you can pause or power off a machine from anywhere.",
-        "notification.not_now" => "Not now",
-        "notification.continue" => "Continue",
-        "notification.off" | "notification.banner" => "Notifications are off for Origami.",
-        "notification.turn_on" | "preferences.turn_on" => "Turn on",
-        "power.title" => "Machines use a lot of power",
-        "power.body" => "IRIX keeps the emulated processors busy even when it looks idle. Your device may get warm and its battery will drain faster while a machine runs.",
-        "power.ok" | "navigation.ok" => "OK",
-        "thermal.running" => "The device is hot, so {name} is running slower.",
-        "thermal.paused" => "Paused {name} to let the device cool down.",
-        "battery.low" => "Battery low. {name} is still running.",
-        "preferences.title" => UiString::Preferences.text(),
-        "preferences.background" => "In the background",
-        "preferences.keep_running" => "Keep machines running",
-        "preferences.pause_machines" => "Pause machines",
-        "preferences.touch" => "Touch",
-        "preferences.mouse" => "Mouse",
-        "preferences.default" => "Default",
-        "preferences.hardware_keys" => "Extra keys with a hardware keyboard",
-        "network.title" => "Network",
-        "network.offline" => "Offline",
-        "network.nat" => "Outbound NAT",
-        "network.nat.caption" => "Internet through this device.",
-        "network.loading" => "Loading network settings…",
-        "network.retry" => "Retry",
-        "network.shared_folders" => "Shared folders",
-        "share.files_help" => "Open Origami in Files to add or copy files into shared folders. Shared folders can't be renamed or deleted in Files.",
-        "share.name_error" => "Could not use that folder name.",
-        "share.manage_in_origami" => "Manage shared folders in Origami.",
-        "network.local.title" => "Let machines reach your local network?",
-        "network.local.body" => "IRIX can use the internet without this. Allow it to reach file servers and other computers on your Wi-Fi.",
-        "network.local.off" => "Local network access is off. IRIX can reach the internet but not other devices on your network.",
-        "network.local.allow" => "Allow",
-        "mobile_data.download" => "Download {size} over mobile data?",
-        "mobile_data.download_unknown" => "Download required files over mobile data?",
-        "mobile_data.confirm" => "Download",
-        "storage.title" => "Storage almost full",
-        "storage.remaining" => "{free} left. Machines may fail to save their disks.",
-        "storage.manage" => "Manage storage",
-        "storage.machines" | "preferences.machine_space" => "Used by machines",
-        "storage.downloads" | "preferences.download_space" => "Used by downloads",
-        "storage.free" | "preferences.free_space" => "Free on this device",
-        "device.unsupported.title" => "This device can't run machines",
-        "device.unsupported.body" => "Origami needs at least {n} GB of memory.",
-        "notification.open" => "Open",
-        "notification.title" => UiString::Origami.text(),
-        "notification.content" => "Machine session",
-        "notification.starting" => state_label(ShownState::Starting).word,
-        "notification.running" => state_label(ShownState::Running).word,
-        "notification.paused" => state_label(ShownState::Paused).word,
-        "notification.saving" => state_label(ShownState::Saving).word,
-        "notification.installing" => state_label(ShownState::Installing).word,
-        "preferences.copy_mode" | "preferences.copy_display" | "screen.copy_mode" => "Copy display mode",
-        "preferences.copy_mode_detail" => "Use CPU copies for new sessions.",
-        "preferences.notifications" => "Notifications",
-        "settings.add_disk" => UiString::AddADiskImage.text(),
-        "settings.detach" => UiString::Detach.text(),
-        "settings.detach_title" => "Detach drive?",
-        "settings.eject" => UiString::Eject.text(),
-        "settings.empty_drives" => "No drives attached",
-        "settings.empty_graphics" => "No graphics configured",
-        "settings.empty_shares" => empty_state(EmptyKind::NoSharedFolders).title,
-        "settings.tcp" => "TCP",
-        "settings.udp" => "UDP",
-        "settings.host_port" => UiString::HostPort.text(),
-        "settings.guest_port" => UiString::GuestPort.text(),
-        "settings.add" => UiString::Add.text(),
-        "about.title" => UiString::AboutOrigami.text(),
-        "about.credits" => UiString::Acknowledgements.text(),
-        "about.licenses" => UiString::Licences.text(),
-        "about.copy_versions" => "Copy version information",
-        "about.version_missing" => "Not found",
-        "diagnostics.copy" => UiString::CopyReport.text(),
-        "console.title" => UiString::Console.text(),
-        "setup.importing" => "Importing machine…",
-        "setup.cancelling" => "Cancelling…",
-        "screen.ready" => "Screen ready",
-        "machine.screen" => "Screen",
-        "console.key.enter" => "Enter",
-        "console.key.escape" => "Esc",
-        "console.key.tab" => "Tab",
-        "console.key.ctrl_c" => "Ctrl-C",
-        "console.input.full" => "Console input is full. Try again.",
-        "console.input.stopped" => "Console input stopped. Some text was not sent.",
-        "console.input.too_long" => "Text is too long. Send smaller parts.",
-        "console.zoom.in" => "Increase text size",
-        "console.zoom.out" => "Decrease text size",
-        "screen.connecting" => "Connecting to the screen…",
-        "screen.error" => "The screen stopped. {status}",
-        "screen.hardware_unavailable" => "The hardware display is unavailable.",
-        "about.acknowledgements" => "Acknowledgements",
-        "library.more" => "More options",
-        "screen.screenshot" => "Screenshot",
-        "screen.screenshot_saved" => "Saved to Pictures/Origami",
-        "screen.screenshot_error" => "Could not save the screenshot.",
-        "screen.screenshot_filename" => "{name} {date} at {time}.png",
-        "network.outbound_unavailable" => "Outbound networking is unavailable for this machine.",
-        "network.invalid_mode" => "Choose a network mode.",
-        "power.confirm" => "Power off this machine?",
-        "machine.running_elsewhere" => state_label(ShownState::LeftRunning).word,
-        "error.service" => "Could not open the machine service.",
-        "error.library" => "Could not load the machine library.",
-        "error.screen" => "Could not open the machine screen.",
-        "error.serial" => "Could not open the serial console.",
-        "error.diagnostics" => "Could not load diagnostics.",
-        "error.setup" => "Could not prepare the machine.",
-        "error.create" => "Could not create the machine.",
-        "error.network_load" => "Could not load network settings.",
-        "error.network_save" => "Could not save network settings.",
-        "error.cd_load" => "Could not load CD settings.",
-        "error.cd_change" => "Could not change the CD.",
-        "error.cd_attached" => "The CD is already attached.",
-        "error.cd_target" => "Could not find the CD drive.",
-        "error.cancelled" => "Cancelled",
-        "error.settings_load" => "Could not load machine settings.",
-        "error.settings_save" => "Could not save machine settings.",
-        "error.input" => "Could not send input to the machine.",
-        _ => return None,
-    })
+// The Android library screen.
+ui_strings! {
+    LibraryLabel,
+    ChooseANetworkMode => "Choose a network mode.",
+    Export => "Export…",
+    ImportAMachine => "Import a machine…",
+    LoadingMachines => "Loading machines…",
+    LoadingNetworkSettings => "Loading network settings…",
+    MachineDetails => "Machine details",
+    MoreOptions => "More options",
+    NotFound => "Not found",
+    RunningMachines => "Running machines",
+    Show => "Show",
+}
+
+// The Android guest and console screens.
+ui_strings! {
+    GuestLabel,
+    ConnectingToTheScreen => "Connecting to the screen…",
+    DecreaseTextSize => "Decrease text size",
+    DirectTouch => "Direct touch",
+    ExitFullScreen => "Exit full screen",
+    HideKeyboard => "Hide keyboard",
+    IncreaseTextSize => "Increase text size",
+    Left => "Left",
+    LeftMouseButton => "Left mouse button",
+    Middle => "Middle",
+    MiddleMouseButton => "Middle mouse button",
+    MoveSelectionEnd => "Move selection end",
+    MoveSelectionStart => "Move selection start",
+    Mute => "Mute",
+    ResizeConsolePanel => "Resize console panel",
+    Retry => "Retry",
+    Right => "Right",
+    RightMouseButton => "Right mouse button",
+    ScreenReady => "Screen ready",
+    ShowKeyboard => "Show keyboard",
+    TextToType => "Text to type",
+    Trackpad => "Trackpad",
+    TypeText => "Type text",
+    Unmute => "Unmute",
+}
+
+// The Android settings and preferences screens.
+ui_strings! {
+    SettingsLabel,
+    Allow => "Allow",
+    CopyDisplayMode => "Copy display mode",
+    Default => "Default",
+    DetachDrive => "Detach drive?",
+    ExtraKeysWithAHardwareKeyboard => "Extra keys with a hardware keyboard",
+    FreeOnThisDevice => "Free on this device",
+    InTheBackground => "In the background",
+    LocalNetworkAccessIsOffIrix => "Local network access is off. IRIX can reach the internet but not other devices on your network.",
+    ManageStorage => "Manage storage",
+    NoDrivesAttached => "No drives attached",
+    NoGraphicsConfigured => "No graphics configured",
+    Notifications => "Notifications",
+    OpenOrigamiInFilesToAdd => "Open Origami in Files to add or copy files into shared folders. Shared folders can't be renamed or deleted in Files.",
+    Touch => "Touch",
+    TurnOn => "Turn on",
+    UseCpuCopiesForNewSessions => "Use CPU copies for new sessions.",
+    UsedByDownloads => "Used by downloads",
+    UsedByMachines => "Used by machines",
+}
+
+// Importing, exporting and attaching media on Android.
+ui_strings! {
+    TransferLabel,
+    AddingDisk => "Adding disk",
+    Cancelling => "Cancelling…",
+    Cd => "CD",
+    ChangeDisk => "Change disk…",
+    ChangeRom => "Change ROM…",
+    CheckingDownloadedDisks => "Checking downloaded disks",
+    ChooseAnOrigamiMachineFolderDisk => "Choose an Origami machine folder, disk image, CD image or firmware file.",
+    ChooseDisk => "Choose disk…",
+    ChooseRom => "Choose ROM…",
+    ClearInterruptedCdImport => "Clear interrupted CD import",
+    CreatingMachine => "Creating machine",
+    DiskSelected => "Disk selected",
+    ExportingMachine => "Exporting machine",
+    FileCopied => "File copied",
+    Finishing => "Finishing",
+    Firmware => "Firmware",
+    ImportingCd => "Importing CD",
+    ImportingMachine => "Importing machine",
+    InsertAsCd => "Insert as CD",
+    RepairingDisk => "Repairing disk",
+    RepairingFirmware => "Repairing firmware",
+    RomSelected => "ROM selected",
+    SelectedFile => "Selected file",
+    TheOriginalFilesStayUnchanged => "The original files stay unchanged.",
+}
+
+// The Android device diagnostics rows.
+ui_strings! {
+    DiagnosticsLabel,
+    AndroidApi => "Android API",
+    AndroidBuild => "Android build",
+    AppVersion => "App version",
+    CpuCopiedPixelBytes => "CPU-copied pixel bytes",
+    CpuPixelsCopied => "CPU pixels copied",
+    Device => "Device",
+    DeviceAbis => "Device ABIs",
+    DisplayCounters => "Display counters",
+    DisplayLines => "Display lines",
+    DisplayPath => "Display path",
+    Frames => "Frames",
+    GpuImportRequested => "GPU import requested",
+    GpuImportRequestedAndCpuPixelsCopied => "GPU import requested and CPU pixels copied",
+    Guest => "Guest",
+    GuestState => "Guest state",
+    ImportedLines => "Imported lines",
+    InstalledApkSha256 => "Installed APK SHA-256",
+    KernelArchitecture => "Kernel architecture",
+    PageSize => "Page size",
+    ProcessBitness => "Process bitness",
+    Unavailable => "Unavailable",
+}
+
+// Android dialogs, notices and notifications.
+ui_strings! {
+    AlertText,
+    AndroidShowsANotificationWhileA => "Android shows a notification while a machine runs. It's how you can pause or power off a machine from anywhere.",
+    DiscardThisMachine => "Discard this machine?",
+    DownloadRequiredFilesOverMobileData => "Download required files over mobile data?",
+    IrixCanUseTheInternetWithout => "IRIX can use the internet without this. Allow it to reach file servers and other computers on your Wi-Fi.",
+    IrixKeepsTheEmulatedProcessorsBusy => "IRIX keeps the emulated processors busy even when it looks idle. Your device may get warm and its battery will drain faster while a machine runs.",
+    LetMachinesReachYourLocalNetwork => "Let machines reach your local network?",
+    MachinesUseALotOfPower => "Machines use a lot of power",
+    ManageSharedFoldersInOrigami => "Manage shared folders in Origami.",
+    NotNow => "Not now",
+    NotificationsAreOffForOrigami => "Notifications are off for Origami.",
+    PowerOffThisMachine => "Power off this machine?",
+    SavedToPicturesOrigami => "Saved to Pictures/Origami",
+    ShowRunningMachinesInNotifications => "Show running machines in notifications?",
+    ShowsEachMachineWhileItRuns => "Shows each machine while it runs.",
+    StorageAlmostFull => "Storage almost full",
+    TurnThePhoneSidewaysForA => "Turn the phone sideways for a bigger picture.",
+}
+
+/// Words that carry one fact from the caller. Each is a function so a caller
+/// cannot misspell a placeholder or leave one unfilled.
+pub fn android_closed_origami(name: &str) -> String {
+    format!("Android closed Origami while {name} was running. Changes not yet saved to its disk may be lost.")
+}
+
+pub fn battery_low(name: &str) -> String {
+    format!("Battery low. {name} is still running.")
+}
+
+pub fn close_other_apps(name: &str) -> String {
+    format!("Close other apps or give {name} less memory.")
+}
+
+pub fn device_is_hot(name: &str) -> String {
+    format!("The device is hot, so {name} is running slower.")
+}
+
+pub fn exported(name: &str) -> String {
+    format!("Exported {name}")
+}
+
+/// `free` is the amount, such as `120 MB`.
+pub fn free_left(free: &str) -> String {
+    format!("{free} left. Machines may fail to save their disks.")
+}
+
+/// `key` is the key's spoken name.
+pub fn key_locked(key: &str) -> String {
+    format!("{key}, locked")
+}
+
+pub fn key_on(key: &str) -> String {
+    format!("{key}, on")
+}
+
+pub fn machine_ready(name: &str) -> String {
+    format!("{name} is ready. Choose what to do next.")
+}
+
+pub fn machines_running(count: u32) -> String {
+    format!("{count} machines running")
+}
+
+pub fn not_enough_memory(name: &str) -> String {
+    format!("This device doesn't have enough free memory for {name}. Power off another machine or choose less memory in Settings.")
+}
+
+pub fn paused_to_cool(name: &str) -> String {
+    format!("Paused {name} to let the device cool down.")
+}
+
+pub fn screen_name(name: &str) -> String {
+    format!("{name} screen")
+}
+
+/// `status` is the reason the screen gave, already worded.
+pub fn screen_stopped(status: &str) -> String {
+    format!("The screen stopped. {status}")
+}
+
+pub fn screenshot_file_name(name: &str, date: &str, time: &str) -> String {
+    format!("{name} {date} at {time}.png")
+}
+
+pub fn stopped_by_android(name: &str) -> String {
+    format!("{name} was stopped by Android")
+}
+
+/// A memory size, such as `512 MiB`.
+pub fn mib(size: u32) -> String {
+    format!("{size} MiB")
+}
+
+/// A model with its default memory, as the New Machine picker lists it.
+pub fn model_with_memory(label: &str, size: u32) -> String {
+    format!("{label}, {}", mib(size))
+}
+
+/// A port forward in one line, such as `TCP 8080 → 80`.
+pub fn port_forward_summary(protocol: &str, host_port: u16, guest_port: u16) -> String {
+    format!("{} {host_port} → {guest_port}", protocol.to_uppercase())
+}
+
+/// A title that heads a row of values.
+pub fn title_with_colon(title: &str) -> String {
+    format!("{title}:")
+}
+
+/// A title and what it says, read together.
+pub fn title_and_value(title: &str, value: &str) -> String {
+    format!("{title}: {value}")
+}
+
+/// The cap of function key `number` (1 to 12).
+pub fn function_key(number: u8) -> String {
+    format!("F{number}")
 }
 
 /// What the Machine ID field says under it; `next` is the next free ID.
@@ -527,97 +582,31 @@ pub fn version_line(version: &str) -> String {
     format!("Version {}", version.trim().trim_start_matches('v'))
 }
 
+/// Every variant of every enum above with its text, a key by its cap.
+pub fn every_text() -> Vec<(String, &'static str)> {
+    fn texts<T: Copy + std::fmt::Debug>(
+        all: &'static [T],
+        text: fn(T) -> &'static str,
+    ) -> Vec<(String, &'static str)> {
+        all.iter().map(|v| (format!("{v:?}"), text(*v))).collect()
+    }
+    [
+        texts(UiString::ALL, UiString::text),
+        texts(KeyName::ALL, KeyName::cap),
+        texts(AndroidError::ALL, AndroidError::text),
+        texts(LibraryLabel::ALL, LibraryLabel::text),
+        texts(GuestLabel::ALL, GuestLabel::text),
+        texts(SettingsLabel::ALL, SettingsLabel::text),
+        texts(TransferLabel::ALL, TransferLabel::text),
+        texts(DiagnosticsLabel::ALL, DiagnosticsLabel::text),
+        texts(AlertText::ALL, AlertText::text),
+    ]
+    .concat()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn android_copy_reuses_shared_empty_states_controls_and_labels() {
-        use super::super::{empty_state, state_label, EmptyKind, ShownState};
-
-        assert_eq!(
-            android_text("library.empty.title"),
-            Some(empty_state(EmptyKind::NoMachines).title)
-        );
-        assert_eq!(
-            android_text("library.empty.body"),
-            Some(empty_state(EmptyKind::NoMachines).sentence)
-        );
-        assert_eq!(
-            android_text("setup.title"),
-            Some(UiString::NewMachine.text())
-        );
-        assert_eq!(
-            android_text("console.input.full"),
-            Some("Console input is full. Try again.")
-        );
-        assert_eq!(
-            android_text("console.input.stopped"),
-            Some("Console input stopped. Some text was not sent.")
-        );
-        assert_eq!(
-            android_text("console.input.too_long"),
-            Some("Text is too long. Send smaller parts.")
-        );
-        assert_eq!(
-            android_text("transfer.repairing_firmware"),
-            Some("Repairing firmware")
-        );
-        assert_eq!(android_text("transfer.finishing"), Some("Finishing"));
-        assert_eq!(android_text("console.zoom.in"), Some("Increase text size"));
-        assert_eq!(android_text("console.zoom.out"), Some("Decrease text size"));
-        assert_eq!(android_text("cd.remove"), Some(UiString::Eject.text()));
-        assert_eq!(
-            android_text("screen_capture_mouse"),
-            Some(UiString::CaptureMouse.text())
-        );
-        assert_eq!(
-            android_text("notification.saving"),
-            Some(state_label(ShownState::Saving).word)
-        );
-        assert_eq!(
-            android_text("preferences.trackpad"),
-            android_text("screen_trackpad")
-        );
-        let commands = super::super::commands_for(super::super::Platform::Linux);
-        for key in ["machine.stop", "machine.resume", "machine.reset"] {
-            let command = commands.iter().find(|command| command.id == key).unwrap();
-            assert_eq!(android_text(key), Some(command.title.as_str()));
-        }
-    }
-
-    #[test]
-    fn android_copy_keeps_named_placeholders() {
-        for (key, expected) in [
-            ("library.delete.title", "Delete {name}?"),
-            ("screen_label", "{name} screen"),
-            ("screen.screenshot_filename", "{name} {date} at {time}.png"),
-            (
-                "network.outbound_unavailable",
-                "Outbound networking is unavailable for this machine.",
-            ),
-            ("network.invalid_mode", "Choose a network mode."),
-            ("key.locked", "{key}, locked"),
-            ("install.step_counter", "Step {n} of {total}"),
-            ("notification.summary", "{n} machines running"),
-            ("mobile_data.download", "Download {size} over mobile data?"),
-            (
-                "storage.remaining",
-                "{free} left. Machines may fail to save their disks.",
-            ),
-        ] {
-            assert_eq!(android_text(key), Some(expected), "{key}");
-        }
-        assert_eq!(android_text("not.a.product.key"), None);
-    }
-
-    #[test]
-    fn android_copy_can_ask_about_a_download_of_unknown_size() {
-        assert_eq!(
-            android_text("mobile_data.download_unknown"),
-            Some("Download required files over mobile data?")
-        );
-    }
 
     #[test]
     fn the_version_line_is_the_same_for_a_tag_and_a_number() {
@@ -645,11 +634,114 @@ mod tests {
         assert!(machine_id_caption(7).ends_with("7 is the next free ID."));
     }
 
+    /// The words a person reads: case, a closing ellipsis or full stop do not make a new word.
+    fn reading(text: &str) -> String {
+        text.trim_end_matches(['…', '.']).to_lowercase()
+    }
+
+    /// A button that opens a dialog keeps its ellipsis; the dialog's title does not.
+    const BUTTON_AND_TITLE: [(&str, &str); 1] = [("AddAPackage2", "AddAPackage")];
+
     #[test]
     fn no_two_variants_say_the_same_thing() {
-        let mut all: Vec<_> = UiString::ALL.iter().map(|s| s.text()).collect();
-        all.sort();
-        all.dedup();
-        assert_eq!(all.len(), UiString::ALL.len());
+        let mut seen: std::collections::BTreeMap<String, String> = Default::default();
+        let mut same = Vec::new();
+        for (variant, text) in every_text() {
+            if let Some(other) = seen.insert(reading(text), variant.clone()) {
+                let role_pair = BUTTON_AND_TITLE
+                    .iter()
+                    .any(|(a, b)| [&other[..], &variant[..]].iter().all(|v| v == a || v == b));
+                if !role_pair {
+                    same.push(format!("{other} and {variant}: {text:?}"));
+                }
+            }
+        }
+        assert!(same.is_empty(), "say the same thing:\n{}", same.join("\n"));
+    }
+
+    // The desktop apps' name for the button, kept so their code does not change.
+    const DESKTOP_ORDINAL_NAMES: [&str; 1] = ["AddAPackage2"];
+
+    #[test]
+    fn variant_names_say_what_they_are_for_not_how_many_there_are() {
+        for (variant, _) in every_text() {
+            if DESKTOP_ORDINAL_NAMES.contains(&variant.as_str()) {
+                continue;
+            }
+            let digits = variant
+                .chars()
+                .rev()
+                .take_while(char::is_ascii_digit)
+                .count();
+            assert!(digits != 1, "{variant} is named by an ordinal");
+        }
+    }
+
+    #[test]
+    fn no_text_carries_a_placeholder_or_a_dot_separator() {
+        for (variant, text) in every_text() {
+            assert!(!text.contains('·'), "{variant} uses a separator dot");
+            assert!(
+                !text.contains(['{', '}']),
+                "{variant} has a placeholder: write a helper function instead"
+            );
+        }
+    }
+
+    #[test]
+    fn the_helpers_fill_what_they_are_given_and_leave_no_placeholder() {
+        let said = [
+            android_closed_origami("Fuel"),
+            battery_low("Fuel"),
+            close_other_apps("Fuel"),
+            device_is_hot("Fuel"),
+            exported("Fuel"),
+            free_left("120 MB"),
+            key_locked("Control"),
+            key_on("Control"),
+            machine_ready("Fuel"),
+            machines_running(3),
+            not_enough_memory("Fuel"),
+            paused_to_cool("Fuel"),
+            screen_name("Fuel"),
+            screen_stopped("It ended."),
+            screenshot_file_name("Fuel", "2026-12-10", "09.15"),
+            stopped_by_android("Fuel"),
+        ];
+        for text in &said {
+            assert!(!text.contains(['{', '}']), "{text}");
+        }
+        assert_eq!(exported("Fuel"), "Exported Fuel");
+        assert_eq!(machines_running(3), "3 machines running");
+        assert_eq!(
+            screenshot_file_name("Fuel", "2026-12-10", "09.15"),
+            "Fuel 2026-12-10 at 09.15.png"
+        );
+        assert_eq!(mib(512), "512 MiB");
+        assert_eq!(
+            model_with_memory("Fuel, 1 CPU", 512),
+            "Fuel, 1 CPU, 512 MiB"
+        );
+        assert_eq!(port_forward_summary("tcp", 8080, 80), "TCP 8080 → 80");
+        assert_eq!(title_with_colon("CPU"), "CPU:");
+        assert_eq!(title_and_value("CPU", "10%"), "CPU: 10%");
+        assert_eq!(function_key(5), "F5");
+    }
+
+    #[test]
+    fn a_key_has_a_cap_and_a_spoken_name() {
+        assert_eq!(KeyName::Esc.cap(), "Esc");
+        assert_eq!(KeyName::Esc.spoken(), "Escape");
+        assert_eq!(KeyName::PageUp.cap(), "PgUp");
+        assert_eq!(KeyName::PageUp.spoken(), "Page up");
+    }
+
+    #[test]
+    fn the_machine_commands_use_the_shared_words() {
+        let commands = super::super::commands_for(super::super::Platform::Linux);
+        let title = |id: &str| commands.iter().find(|c| c.id == id).unwrap().title.clone();
+        assert_eq!(title("machine.reset"), UiString::Reset.text());
+        assert_eq!(title("machine.resume"), UiString::Resume.text());
+        assert_eq!(title("machine.stop"), UiString::PowerOff.text());
     }
 }

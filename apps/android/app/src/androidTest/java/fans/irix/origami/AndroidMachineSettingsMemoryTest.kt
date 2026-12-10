@@ -15,6 +15,9 @@ import uniffi.origami_ffi.OrigamiBootConsole
 import uniffi.origami_ffi.OrigamiChange
 import uniffi.origami_ffi.OrigamiMachineSettings
 import uniffi.origami_ffi.OrigamiNetworkSetting
+import uniffi.origami_ffi.OrigamiSettingsLabel
+import uniffi.origami_ffi.origamiSettingsLabel
+import uniffi.origami_ffi.OrigamiNetworkMode
 
 class AndroidMachineSettingsMemoryTest {
     @get:Rule val compose = createComposeRule()
@@ -23,7 +26,7 @@ class AndroidMachineSettingsMemoryTest {
         val settings = OrigamiMachineSettings(
             1u, "r4400", "R4400", 1u, listOf(1u), 128u,
             listOf(64u, 128u), emptyList(), emptyList(), 1u, 6u,
-            OrigamiNetworkSetting("none", null, null, null, "", null, "", "", emptyList()),
+            OrigamiNetworkSetting(OrigamiNetworkMode.NONE, null, null, null, "", null, "", "", emptyList()),
             emptyList(), emptyList(), "a", emptyList(), hostGpu = false,
         )
         val reason = "Needs more memory than this device has"
@@ -61,7 +64,7 @@ class AndroidMachineSettingsMemoryTest {
         val settings = OrigamiMachineSettings(
             1u, "r4400", "R4400", 1u, listOf(1u), 128u,
             listOf(128u), emptyList(), emptyList(), 1u, 6u,
-            OrigamiNetworkSetting("user", null, null, null, "", null, "", "", emptyList()),
+            OrigamiNetworkSetting(OrigamiNetworkMode.USER, null, null, null, "", null, "", "", emptyList()),
             emptyList(), emptyList(), "a", emptyList(), hostGpu = false,
         )
         var allows = 0
@@ -85,10 +88,10 @@ class AndroidMachineSettingsMemoryTest {
                 initialPane = 4,
             )
         }
-        compose.onNodeWithText(androidText("network.local.off")).assertIsDisplayed()
-        compose.onNodeWithText(androidText("network.local.allow")).performClick()
+        compose.onNodeWithText(origamiSettingsLabel(OrigamiSettingsLabel.LOCAL_NETWORK_ACCESS_IS_OFF_IRIX)).assertIsDisplayed()
+        compose.onNodeWithText(origamiSettingsLabel(OrigamiSettingsLabel.ALLOW)).performClick()
         compose.runOnIdle { assertEquals(1, allows) }
-        compose.onNodeWithText(androidText("network.local.off")).assertDoesNotExist()
-        compose.onNodeWithText(androidText("network.local.allow")).assertDoesNotExist()
+        compose.onNodeWithText(origamiSettingsLabel(OrigamiSettingsLabel.LOCAL_NETWORK_ACCESS_IS_OFF_IRIX)).assertDoesNotExist()
+        compose.onNodeWithText(origamiSettingsLabel(OrigamiSettingsLabel.ALLOW)).assertDoesNotExist()
     }
 }

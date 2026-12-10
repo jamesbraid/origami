@@ -254,7 +254,7 @@ pub(crate) fn read(loaded: &Loaded) -> Result<MachineSettings> {
             .collect(),
         disk_target: free_targets(file, offer).first().copied(),
         cd_target: free_targets(file, offer).last().copied(),
-        network: NetworkSetting::read(file, offer),
+        network: NetworkSetting::read(file, offer)?,
         forwards: file.network.forward.clone(),
         shares: file.share.iter().map(|s| share_setting(file, s)).collect(),
         console_port: match &file.machine.console {

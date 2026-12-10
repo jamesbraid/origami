@@ -2,6 +2,7 @@ package fans.irix.origami
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import uniffi.origami_ffi.OrigamiNetworkMode
 
 class LocalNetworkPermissionTest {
     @Test fun localNetworkAccessFollowsThePlatformGrantOnlyOnApi37() {
@@ -10,12 +11,12 @@ class LocalNetworkPermissionTest {
         assertEquals(true, localNetworkAvailable(37, true))
     }
     @Test fun firstSharedStartExplainsLocalNetworkAccess() {
-        assertEquals(true, shouldExplainLocalNetwork(37, "user", false, false))
-        assertEquals(false, shouldExplainLocalNetwork(36, "user", false, false))
-        assertEquals(false, shouldExplainLocalNetwork(37, "private", false, false))
-        assertEquals(false, shouldExplainLocalNetwork(37, "none", false, false))
-        assertEquals(false, shouldExplainLocalNetwork(37, "user", true, false))
-        assertEquals(false, shouldExplainLocalNetwork(37, "user", false, true))
+        assertEquals(true, shouldExplainLocalNetwork(37, OrigamiNetworkMode.USER, false, false))
+        assertEquals(false, shouldExplainLocalNetwork(36, OrigamiNetworkMode.USER, false, false))
+        assertEquals(false, shouldExplainLocalNetwork(37, OrigamiNetworkMode.PRIVATE, false, false))
+        assertEquals(false, shouldExplainLocalNetwork(37, OrigamiNetworkMode.NONE, false, false))
+        assertEquals(false, shouldExplainLocalNetwork(37, OrigamiNetworkMode.USER, true, false))
+        assertEquals(false, shouldExplainLocalNetwork(37, OrigamiNetworkMode.USER, false, true))
     }
     @Test fun permissionResultWaitsForReloadAndRejectsStaleOrBlockedStarts() {
         assertEquals(PendingNetworkStart.WAIT, localNetworkResumeDecision("a", "a", true, false, false, false))

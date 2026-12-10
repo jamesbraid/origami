@@ -21,6 +21,8 @@ import uniffi.origami_ffi.NoHandle
 import uniffi.origami_ffi.OrigamiMachine
 import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.OrigamiGuestLabel
+import uniffi.origami_ffi.origamiGuestLabel
 
 class GuestScreenToolbarTimerTest {
     @get:Rule val compose = createComposeRule()
@@ -60,12 +62,12 @@ class GuestScreenToolbarTimerTest {
             compose.mainClock.advanceTimeBy(3_500)
             if (compose.onAllNodesWithTag("guest-toolbar-console").fetchSemanticsNodes().isNotEmpty()) {
                 compose.onNodeWithTag("guest-toolbar-console").assertIsDisplayed().performClick()
-            } else compose.onNodeWithText(androidText("screen_console")).assertIsDisplayed().performClick()
+            } else compose.onNodeWithText(origamiUiString(OrigamiUiString.SHOW_CONSOLE)).assertIsDisplayed().performClick()
             compose.runOnIdle { assertEquals(1, consoleClicks) }
             compose.mainClock.advanceTimeBy(3_500)
             if (compose.onAllNodesWithTag("guest-toolbar-console").fetchSemanticsNodes().isNotEmpty()) {
                 compose.onNodeWithTag("guest-toolbar-console").assertIsDisplayed()
-            } else compose.onNodeWithText(androidText("screen_console")).assertIsDisplayed()
+            } else compose.onNodeWithText(origamiUiString(OrigamiUiString.SHOW_CONSOLE)).assertIsDisplayed()
             compose.mainClock.advanceTimeBy(700)
             assertToolbarCollapsed()
         } finally {
@@ -103,7 +105,7 @@ class GuestScreenToolbarTimerTest {
             compose.onNodeWithText(origamiUiString(OrigamiUiString.MORE)).assertIsDisplayed().performClick()
             compose.mainClock.advanceTimeBy(5_000)
             compose.onNodeWithText(origamiUiString(OrigamiUiString.MORE)).assertIsDisplayed()
-            compose.onNodeWithText(androidText("screen_type_text")).assertIsDisplayed()
+            compose.onNodeWithText(origamiGuestLabel(OrigamiGuestLabel.TYPE_TEXT)).assertIsDisplayed()
         } finally {
             compose.mainClock.autoAdvance = true
         }
@@ -137,10 +139,10 @@ class GuestScreenToolbarTimerTest {
             }
             compose.mainClock.advanceTimeByFrame()
             compose.mainClock.advanceTimeBy(3_500)
-            compose.onNodeWithText(androidText("screen.screenshot")).assertIsDisplayed().performClick()
+            compose.onNodeWithText(origamiUiString(OrigamiUiString.SCREENSHOT)).assertIsDisplayed().performClick()
             compose.runOnIdle { assertEquals(1, screenshots) }
             compose.mainClock.advanceTimeBy(3_500)
-            compose.onNodeWithText(androidText("screen.screenshot")).assertIsDisplayed()
+            compose.onNodeWithText(origamiUiString(OrigamiUiString.SCREENSHOT)).assertIsDisplayed()
             compose.mainClock.advanceTimeBy(700)
             compose.onNodeWithTag("guest-toolbar-expand").assertIsDisplayed()
         } finally {

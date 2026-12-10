@@ -969,7 +969,7 @@ public static class Selftest
         w.CloseConsoles(); // the window would sit over the screen and take the clicks below
 
         // --- toolbar: every button has a tooltip, and pressing one never moves or resizes the window ---
-        Check("sidebar: the heading is Machines", w.LibraryHeadingForTest == Labels.SidebarHeading, w.LibraryHeadingForTest);
+        Check("sidebar: the heading is Machines", w.LibraryHeadingForTest == Ui.T(OrigamiUiString.Machines), w.LibraryHeadingForTest);
         Check("toolbar: every button has a tooltip", w.ToolbarWithoutTipForTest.Length == 0, string.Join(",", w.ToolbarWithoutTipForTest));
         string Frame() => $"{w.AppWindow.Position.X},{w.AppWindow.Position.Y} {w.AppWindow.Size.Width}x{w.AppWindow.Size.Height}";
         var frame0 = Frame();

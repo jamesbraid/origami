@@ -62,6 +62,18 @@ import uniffi.origami_ffi.OrigamiMachineSummary
 import uniffi.origami_ffi.OrigamiSummaryCard
 import uniffi.origami_ffi.origamiUiString
 import uniffi.origami_ffi.origamiHostNetworkModes
+import uniffi.origami_ffi.OrigamiAlertText
+import uniffi.origami_ffi.OrigamiAndroidError
+import uniffi.origami_ffi.OrigamiLibraryLabel
+import uniffi.origami_ffi.OrigamiSettingsLabel
+import uniffi.origami_ffi.OrigamiUiString
+import uniffi.origami_ffi.origamiAlertText
+import uniffi.origami_ffi.origamiAndroidError
+import uniffi.origami_ffi.origamiFreeLeft
+import uniffi.origami_ffi.origamiLibraryLabel
+import uniffi.origami_ffi.origamiNotEnoughMemory
+import uniffi.origami_ffi.origamiSettingsLabel
+import uniffi.origami_ffi.OrigamiNetworkMode
 
 class LibraryDesignTest {
     @get:Rule val compose = createComposeRule()
@@ -211,10 +223,10 @@ class LibraryDesignTest {
                     expandedState.value = expanded
                     darkState.value = dark
                 }
-                compose.onNodeWithContentDescription(androidText("library.more")).performClick()
-                compose.onNodeWithText(androidText("library.import")).performClick()
+                compose.onNodeWithContentDescription(origamiLibraryLabel(OrigamiLibraryLabel.MORE_OPTIONS)).performClick()
+                compose.onNodeWithText(origamiLibraryLabel(OrigamiLibraryLabel.IMPORT_A_MACHINE)).performClick()
                 compose.onNodeWithText("Indy").performTouchInput { longClick() }
-                compose.onNodeWithText(androidText("library.export")).performClick()
+                compose.onNodeWithText(origamiLibraryLabel(OrigamiLibraryLabel.EXPORT)).performClick()
                 expectedActions += 1
                 compose.runOnIdle {
                     assertEquals(expectedActions, imports)
@@ -235,13 +247,13 @@ class LibraryDesignTest {
                 )
             }
         }
-        val more = compose.onNodeWithContentDescription(androidText("library.more"))
+        val more = compose.onNodeWithContentDescription(origamiLibraryLabel(OrigamiLibraryLabel.MORE_OPTIONS))
         more.performClick()
         val shortcuts = origamiUiString(uniffi.origami_ffi.OrigamiUiString.KEYBOARD_SHORTCUTS)
         compose.onNodeWithText(shortcuts).assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(1, opened) }
         compose.runOnIdle { shortcutsEnabled.value = false }
-        compose.onNodeWithContentDescription(androidText("library.more")).performClick()
+        compose.onNodeWithContentDescription(origamiLibraryLabel(OrigamiLibraryLabel.MORE_OPTIONS)).performClick()
         compose.onNodeWithText(shortcuts).assertDoesNotExist()
     }
 
@@ -267,7 +279,7 @@ class LibraryDesignTest {
                 requests.clear()
             }
             compose.onNodeWithText("Indy").performTouchInput { longClick() }
-            compose.onNodeWithText(androidText("library.delete")).performClick()
+            compose.onNodeWithText(origamiUiString(OrigamiUiString.DELETE)).performClick()
             compose.runOnIdle { assertEquals(listOf(machine.key), requests) }
 
             compose.runOnIdle {
@@ -278,11 +290,11 @@ class LibraryDesignTest {
                 hasAnyAncestor(hasTestTag("machine-details"))
             compose.onNode(machineMore).performScrollTo().performClick()
             try {
-                compose.onNodeWithText(androidText("library.delete")).performClick()
+                compose.onNodeWithText(origamiUiString(OrigamiUiString.DELETE)).performClick()
             } catch (failure: AssertionError) {
                 val config = InstrumentationRegistry.getInstrumentation().targetContext.resources.configuration
                 val deleteNodes = compose.onAllNodesWithText(
-                    androidText("library.delete"), useUnmergedTree = true,
+                    origamiUiString(OrigamiUiString.DELETE), useUnmergedTree = true,
                 ).fetchSemanticsNodes().size
                 android.util.Log.e(
                     "MachineDeleteTest",
@@ -298,7 +310,7 @@ class LibraryDesignTest {
 
             compose.runOnIdle { deleteKeys.value = emptySet() }
             compose.onNode(machineMore).performScrollTo().performClick()
-            compose.onNodeWithText(androidText("library.delete")).assertDoesNotExist()
+            compose.onNodeWithText(origamiUiString(OrigamiUiString.DELETE)).assertDoesNotExist()
         }
     }
 
@@ -325,10 +337,9 @@ class LibraryDesignTest {
                     expandedState.value = expanded
                     darkState.value = dark
                 }
-                compose.onNodeWithText(androidText("storage.title")).assertIsDisplayed()
-                compose.onNodeWithText(androidText("storage.remaining")
-                    .replace("{free}", uniffi.origami_ffi.origamiSizeLabel(1_500_000_000UL))).assertIsDisplayed()
-                compose.onNodeWithText(androidText("storage.manage")).performClick()
+                compose.onNodeWithText(origamiAlertText(OrigamiAlertText.STORAGE_ALMOST_FULL)).assertIsDisplayed()
+                compose.onNodeWithText(origamiFreeLeft(uniffi.origami_ffi.origamiSizeLabel(1_500_000_000UL))).assertIsDisplayed()
+                compose.onNodeWithText(origamiSettingsLabel(OrigamiSettingsLabel.MANAGE_STORAGE)).performClick()
                 compose.runOnIdle {
                     assertEquals((if (expanded) 2 else 0) + (if (dark) 1 else 0) + 1, managesStorage)
                 }
@@ -339,7 +350,7 @@ class LibraryDesignTest {
     @Test fun coreMachineMemoryAdmissionDisablesOnlyBlockedStartAcrossLayoutsAndThemes() {
         val blocked = machine
         val available = machine.copy(key = "octane", name = "Octane2", product = "octane", productLabel = "Octane2")
-        val reason = androidText("machine.memory.start_refused").replace("{name}", blocked.name)
+        val reason = origamiNotEnoughMemory(blocked.name)
         val expandedState = mutableStateOf(false)
         val darkState = mutableStateOf(false)
         val selected = LibraryNavigation().apply { select(blocked.key) }
@@ -357,7 +368,7 @@ class LibraryDesignTest {
                             listOf(blocked, available),
                             expanded = expandedState.value,
                             navigation = selected,
-                            network = NetworkSetting(selected.selectedKey ?: "", "none", false, null),
+                            network = NetworkSetting(selected.selectedKey ?: "", OrigamiNetworkMode.NONE, false, null),
                             machineMemoryAdmissions = admissions.value,
                             onStart = { started += it },
                         )
@@ -388,7 +399,7 @@ class LibraryDesignTest {
                     admissions.value = admissions.value - available.key
                     selected.select(available.key)
                 }
-                compose.onNodeWithText(androidText("machine.memory.check_unavailable"))
+                compose.onNodeWithText(origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE))
                     .performScrollTo().assertIsDisplayed()
                 compose.onNodeWithText(origamiUiString(uniffi.origami_ffi.OrigamiUiString.START))
                     .performScrollTo().assertIsNotEnabled()
@@ -401,7 +412,7 @@ class LibraryDesignTest {
         val available = machine.copy(key = "other", name = "Other Indy")
         val queuedOne = machine.copy(key = "queued-one", name = "Queued One")
         val queuedTwo = machine.copy(key = "queued-two", name = "Queued Two")
-        val reason = androidText("machine.memory.start_refused").replace("{name}", blocked.name)
+        val reason = origamiNotEnoughMemory(blocked.name)
         val admissions = mapOf(
             blocked.key to OrigamiAndroidMemoryAdmission(128u, false, 512uL, 428uL, reason),
             available.key to OrigamiAndroidMemoryAdmission(64u, true, 512uL, 364uL, null),
@@ -469,7 +480,7 @@ class LibraryDesignTest {
                 privateKeys.value = emptySet()
                 knownNetworkKeys.value = setOf(blocked.key)
             }
-            compose.onNode(hasText(androidText("error.network_load")) and
+            compose.onNode(hasText(origamiAndroidError(OrigamiAndroidError.COULD_NOT_LOAD_NETWORK_SETTINGS)) and
                 hasAnyDescendant(hasTestTag("row-start-${available.key}"))).assertIsDisplayed()
             compose.onNodeWithTag("row-start-${available.key}").assertIsNotEnabled()
         }
@@ -515,7 +526,7 @@ class LibraryDesignTest {
                 }
                 compose.onNodeWithTag("library-error").assertIsDisplayed()
                 compose.onNodeWithTag("machine-list").assertDoesNotExist()
-                compose.onNodeWithText(androidText("error.library")).assertIsDisplayed()
+                compose.onNodeWithText(origamiAndroidError(OrigamiAndroidError.COULD_NOT_LOAD_THE_MACHINE_LIBRARY)).assertIsDisplayed()
                 compose.onNodeWithText(coreError.message).assertIsDisplayed()
                 compose.onNodeWithText(origamiUiString(uniffi.origami_ffi.OrigamiUiString.SHOW_DETAILS))
                     .performClick()
@@ -526,10 +537,10 @@ class LibraryDesignTest {
                 screenshot.writePng(File(directory, "library-error-$layout-$theme.png"))
                 compose.onNodeWithText(origamiUiString(uniffi.origami_ffi.OrigamiUiString.COPY)).performClick()
                 compose.onNodeWithText(origamiUiString(uniffi.origami_ffi.OrigamiUiString.DONE)).performClick()
-                compose.onNodeWithText(androidText("network.retry")).performClick()
+                compose.onNodeWithText(origamiUiString(OrigamiUiString.CHECK_AGAIN)).performClick()
                 expectedRetries++
                 compose.runOnIdle { assertEquals(expectedRetries, retries) }
-                compose.onNodeWithText(androidText("network.retry")).assertIsNotEnabled()
+                compose.onNodeWithText(origamiUiString(OrigamiUiString.CHECK_AGAIN)).assertIsNotEnabled()
                 compose.onNodeWithTag("library-error").assertIsDisplayed()
                 compose.runOnIdle { loading.value = false }
             }
@@ -540,10 +551,10 @@ class LibraryDesignTest {
         }
         compose.onNodeWithText("Android could not reconnect to the core.").assertIsDisplayed()
         compose.onNodeWithText(origamiUiString(uniffi.origami_ffi.OrigamiUiString.SHOW_DETAILS)).assertDoesNotExist()
-        compose.onNodeWithText(androidText("network.retry")).performClick()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.CHECK_AGAIN)).performClick()
         expectedRetries++
         compose.runOnIdle { assertEquals(expectedRetries, retries) }
-        compose.onNodeWithText(androidText("network.retry")).assertIsNotEnabled()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.CHECK_AGAIN)).assertIsNotEnabled()
         compose.runOnIdle {
             platformFailure.value = null
             loading.value = false

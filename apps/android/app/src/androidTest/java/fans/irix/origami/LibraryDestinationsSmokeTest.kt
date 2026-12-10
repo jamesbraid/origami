@@ -12,6 +12,10 @@ import uniffi.origami_ffi.OrigamiEmptyKind
 import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.origamiEmptyState
 import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.OrigamiLibraryLabel
+import uniffi.origami_ffi.OrigamiSettingsLabel
+import uniffi.origami_ffi.origamiLibraryLabel
+import uniffi.origami_ffi.origamiSettingsLabel
 
 class LibraryDestinationsSmokeTest {
     @Test fun emptyLibraryOpensPreferencesAndAbout() {
@@ -53,16 +57,16 @@ class LibraryDestinationsSmokeTest {
             } finally {
                 image.recycle()
             }
-            click(androidText("library.more"))
+            click(origamiLibraryLabel(OrigamiLibraryLabel.MORE_OPTIONS))
             click(origamiUiString(OrigamiUiString.PREFERENCES))
-            node(androidText("preferences.background"))
-            click(androidText("navigation.back"))
+            node(origamiSettingsLabel(OrigamiSettingsLabel.IN_THE_BACKGROUND))
+            click(origamiUiString(OrigamiUiString.BACK))
             node(origamiEmptyState(OrigamiEmptyKind.NO_MACHINES).title)
-            click(androidText("library.more"))
+            click(origamiLibraryLabel(OrigamiLibraryLabel.MORE_OPTIONS))
             click(origamiUiString(OrigamiUiString.ABOUT_ORIGAMI))
-            node(androidText("about.title"))
-            node(androidText("about.credits"))
-            click(androidText("navigation.back"))
+            node(origamiUiString(OrigamiUiString.ABOUT_ORIGAMI))
+            node(origamiUiString(OrigamiUiString.ACKNOWLEDGEMENTS))
+            click(origamiUiString(OrigamiUiString.BACK))
             node(origamiEmptyState(OrigamiEmptyKind.NO_MACHINES).title)
         } finally {
             instrumentation.runOnMainSync { activity.finish() }

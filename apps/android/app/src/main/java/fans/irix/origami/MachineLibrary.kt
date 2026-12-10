@@ -100,6 +100,13 @@ import uniffi.origami_ffi.origamiSummaryCard
 import uniffi.origami_ffi.origamiRow
 import uniffi.origami_ffi.origamiStateLabel
 import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.OrigamiAndroidError
+import uniffi.origami_ffi.OrigamiLibraryLabel
+import uniffi.origami_ffi.origamiAndroidClosedOrigami
+import uniffi.origami_ffi.origamiAndroidError
+import uniffi.origami_ffi.origamiCloseOtherApps
+import uniffi.origami_ffi.origamiLibraryLabel
+import uniffi.origami_ffi.origamiStoppedByAndroid
 
 sealed interface NetworkProblem {
     data object OutboundUnavailable : NetworkProblem
@@ -109,7 +116,7 @@ sealed interface NetworkProblem {
     data class Core(val message: String) : NetworkProblem
 }
 
-data class NetworkSetting(val key: String, val mode: String?, val pending: Boolean, val error: NetworkProblem?, val outboundAvailable: Boolean = true)
+data class NetworkSetting(val key: String, val mode: OrigamiNetworkMode?, val pending: Boolean, val error: NetworkProblem?, val outboundAvailable: Boolean = true)
 
 internal class NetworkSettings {
     data class Request(val key: String, val generation: Long, val saving: Boolean)
@@ -133,14 +140,13 @@ internal class NetworkSettings {
         return next
     }
 
-    fun complete(completed: Request, mode: String, outboundAvailable: Boolean = true) {
+    fun complete(completed: Request, mode: OrigamiNetworkMode, outboundAvailable: Boolean = true) {
         if (request != completed) return
         value = when {
-            mode.equals(OrigamiNetworkMode.NONE.name, ignoreCase = true) ||
-                mode.equals(OrigamiNetworkMode.PRIVATE.name, ignoreCase = true) ||
-                (mode.equals(OrigamiNetworkMode.USER.name, ignoreCase = true) && outboundAvailable) ->
+            mode == OrigamiNetworkMode.NONE || mode == OrigamiNetworkMode.PRIVATE ||
+                (mode == OrigamiNetworkMode.USER && outboundAvailable) ->
                 NetworkSetting(completed.key, mode, false, null, outboundAvailable)
-            mode.equals(OrigamiNetworkMode.USER.name, ignoreCase = true) -> NetworkSetting(completed.key, null, false, NetworkProblem.OutboundUnavailable, false)
+            mode == OrigamiNetworkMode.USER -> NetworkSetting(completed.key, null, false, NetworkProblem.OutboundUnavailable, false)
             else -> NetworkSetting(completed.key, null, false, NetworkProblem.InvalidMode, outboundAvailable)
         }
     }
@@ -157,7 +163,7 @@ internal class NetworkSettings {
     fun canStart(key: String, privateNetworkEnabled: Boolean = false): Boolean =
         forMachine(key)?.let {
             !it.pending && it.mode != null &&
-                (!it.mode.equals(OrigamiNetworkMode.PRIVATE.name, ignoreCase = true) || privateNetworkEnabled)
+                (it.mode != OrigamiNetworkMode.PRIVATE || privateNetworkEnabled)
         } == true
 
     fun clear() {
@@ -176,7 +182,7 @@ internal fun MachineLibrary(
     onLibraryRetry: (() -> Unit)? = null,
     displayKeys: Set<String> = emptySet(),
     interruption: InterruptionWarning.Notice? = null,
-    network: NetworkSetting? = NetworkSetting("", "none", false, null),
+    network: NetworkSetting? = NetworkSetting("", OrigamiNetworkMode.NONE, false, null),
     onNetwork: (String, OrigamiNetworkMode) -> Unit = { _, _ -> },
     onNetworkRetry: (String) -> Unit = {},
     networkModes: List<OrigamiNetworkChoice> = emptyList(),
@@ -290,7 +296,7 @@ internal fun MachineLibrary(
                             onDeleteMachine = onDeleteMachine,
                         )
                         else -> Box(Modifier.fillMaxSize().testTag("library-empty-detail"), contentAlignment = Alignment.Center) {
-                            Text(androidText("library.choose"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(origamiEmptyState(OrigamiEmptyKind.NONE_SELECTED).title, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -307,7 +313,7 @@ private fun LibraryFailurePage(error: OrigamiErrorInfo?, fallback: String, onRet
     val detail = error?.detail?.takeIf { it.isNotBlank() }
     Box(Modifier.fillMaxSize().testTag("library-error"), contentAlignment = Alignment.Center) {
         Column(Modifier.padding(24.dp).widthIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(androidText("error.library"), style = MaterialTheme.typography.headlineSmall)
+            Text(origamiAndroidError(OrigamiAndroidError.COULD_NOT_LOAD_THE_MACHINE_LIBRARY), style = MaterialTheme.typography.headlineSmall)
             Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant)
             detail?.let { detailText ->
                 TextButton(onClick = { detailsOpen = !detailsOpen }) {
@@ -320,7 +326,7 @@ private fun LibraryFailurePage(error: OrigamiErrorInfo?, fallback: String, onRet
                     }
                 }
             }
-            onRetry?.let { retry -> Button(onClick = retry, enabled = !loading) { Text(androidText("network.retry")) } }
+            onRetry?.let { retry -> Button(onClick = retry, enabled = !loading) { Text(origamiUiString(OrigamiUiString.CHECK_AGAIN)) } }
         }
     }
 }
@@ -345,12 +351,12 @@ private fun LibraryList(
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     var menuOpen by remember { mutableStateOf(false) }
-    val moreLabel = androidText("library.more")
+    val moreLabel = origamiLibraryLabel(OrigamiLibraryLabel.MORE_OPTIONS)
     Scaffold(
         modifier = modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
             LargeTopAppBar(
-                title = { Text(androidText("library.title")) },
+                title = { Text(origamiUiString(OrigamiUiString.MACHINES)) },
                 modifier = Modifier.testTag("library-app-bar"),
                 scrollBehavior = scrollBehavior,
                 actions = {
@@ -363,7 +369,7 @@ private fun LibraryList(
                             onKeyboardShortcuts?.let { shortcuts ->
                                 DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.KEYBOARD_SHORTCUTS)) }, onClick = { menuOpen = false; shortcuts() })
                             }
-                            onImportMachine?.let { import -> DropdownMenuItem(text = { Text(androidText("library.import")) }, onClick = { menuOpen = false; import() }) }
+                            onImportMachine?.let { import -> DropdownMenuItem(text = { Text(origamiLibraryLabel(OrigamiLibraryLabel.IMPORT_A_MACHINE)) }, onClick = { menuOpen = false; import() }) }
                         }
                     }
                 },
@@ -383,7 +389,7 @@ private fun LibraryList(
             }
             when {
                 loading -> Column(Modifier.padding(16.dp)) {
-                    Text(androidText("library.loading"))
+                    Text(origamiLibraryLabel(OrigamiLibraryLabel.LOADING_MACHINES))
                     repeat(3) { Spacer(Modifier.fillMaxWidth().padding(vertical = 8.dp).height(48.dp).background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.medium)) }
                 }
                 machines.isEmpty() -> {
@@ -395,7 +401,7 @@ private fun LibraryList(
                         Text(empty.title, style = MaterialTheme.typography.headlineSmall)
                         Text(empty.sentence, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(16.dp))
-                        Button(onClick = onNew) { Text(empty.button ?: androidText("library.new")) }
+                        Button(onClick = onNew) { Text(empty.button ?: origamiUiString(OrigamiUiString.NEW_MACHINE)) }
                     }
                 }
                 else -> {
@@ -405,8 +411,8 @@ private fun LibraryList(
                             val admission = machineMemoryAdmissions?.get(machine.key)
                             val admissionUnavailable = machineMemoryAdmissions != null && admission == null
                             val admissionProblem = when {
-                                admission?.allowed == false -> admission.problem ?: androidText("machine.memory.check_unavailable")
-                                admissionUnavailable -> androidText("machine.memory.check_unavailable")
+                                admission?.allowed == false -> admission.problem ?: origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE)
+                                admissionUnavailable -> origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE)
                                 else -> null
                             }
                             val privateNetworkProblem = networkModes.firstOrNull {
@@ -416,7 +422,7 @@ private fun LibraryList(
                             }
                             val networkCheckUnavailable = knownNetworkKeys != null && machine.key !in knownNetworkKeys
                             val rowStartProblem = admissionProblem
-                                ?: if (networkCheckUnavailable) androidText("error.network_load") else privateNetworkProblem
+                                ?: if (networkCheckUnavailable) origamiAndroidError(OrigamiAndroidError.COULD_NOT_LOAD_NETWORK_SETTINGS) else privateNetworkProblem
                             val rowStartAvailable = expanded && startCommand != null &&
                                 origamiCommandEnabled(startCommand.enabledWhen, machine.state) &&
                                 row.state != OrigamiShownState.NEEDS_UPGRADE &&
@@ -486,12 +492,12 @@ private fun LibraryList(
                                     }
                                 }
                                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                    DropdownMenuItem(text = { Text(androidText("library.show")) }, onClick = { menuOpen = false; onSelect(machine.key) })
+                                    DropdownMenuItem(text = { Text(origamiLibraryLabel(OrigamiLibraryLabel.SHOW)) }, onClick = { menuOpen = false; onSelect(machine.key) })
                                     DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.SETTINGS)) }, onClick = { menuOpen = false; onSettings(machine.key) })
-                                    DropdownMenuItem(text = { Text(androidText("machine.diagnostics")) }, onClick = { menuOpen = false; onDiagnostics(machine.key) })
-                                    onExportMachine?.let { export -> DropdownMenuItem(text = { Text(androidText("library.export")) }, onClick = { menuOpen = false; export(machine.key) }) }
+                                    DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.DIAGNOSTICS)) }, onClick = { menuOpen = false; onDiagnostics(machine.key) })
+                                    onExportMachine?.let { export -> DropdownMenuItem(text = { Text(origamiLibraryLabel(OrigamiLibraryLabel.EXPORT)) }, onClick = { menuOpen = false; export(machine.key) }) }
                                     if (onDeleteMachine != null && machine.key in deleteEnabledKeys) {
-                                        DropdownMenuItem(text = { Text(androidText("library.delete")) }, onClick = { menuOpen = false; onDeleteMachine(machine.key) })
+                                        DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.DELETE)) }, onClick = { menuOpen = false; onDeleteMachine(machine.key) })
                                     }
                                 }
                             }
@@ -557,25 +563,25 @@ private fun MachineDetail(
     val memoryAdmission = machineMemoryAdmissions?.get(machine.key)
     val memoryCheckUnavailable = machineMemoryAdmissions != null && memoryAdmission == null
     val memoryProblem = when {
-        memoryAdmission?.allowed == false -> memoryAdmission.problem ?: androidText("machine.memory.check_unavailable")
-        memoryCheckUnavailable -> androidText("machine.memory.check_unavailable")
+        memoryAdmission?.allowed == false -> memoryAdmission.problem ?: origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE)
+        memoryCheckUnavailable -> origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE)
         else -> null
     }
     val privateNetworkProblem = networkModes.firstOrNull {
         it.mode == OrigamiNetworkMode.PRIVATE
     }?.detail?.takeIf {
-        network?.mode.equals(OrigamiNetworkMode.PRIVATE.name, ignoreCase = true) && !privateNetworkEnabled
+        network?.mode == OrigamiNetworkMode.PRIVATE && !privateNetworkEnabled
     }
     val startProblem = memoryProblem ?: privateNetworkProblem
     val memoryBlocksStart = memoryAdmission?.allowed == false || memoryCheckUnavailable
     val startEnabled = (machine.state == OrigamiMachineState.NOT_RUNNING || machine.state == OrigamiMachineState.EXITED) &&
         network?.pending == false && network.mode != null && startBlockedKey != machine.key &&
         machine.key !in pendingStartKeys && !memoryBlocksStart &&
-        (!network.mode.equals(OrigamiNetworkMode.PRIVATE.name, ignoreCase = true) || privateNetworkEnabled)
+        (network.mode != OrigamiNetworkMode.PRIVATE || privateNetworkEnabled)
     Column(Modifier.fillMaxSize().testTag("machine-details").verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (!expanded) TextButton(onClick = onBack) { Text(origamiUiString(OrigamiUiString.BACK)) }
-        Text(androidText("library.details"), style = MaterialTheme.typography.labelLarge)
+        Text(origamiLibraryLabel(OrigamiLibraryLabel.MACHINE_DETAILS), style = MaterialTheme.typography.labelLarge)
         MachineArtwork(machine.product, machine.topology, hero = true, modifier = Modifier.width(240.dp).height(180.dp).align(Alignment.CenterHorizontally))
         Text(machine.name, style = MaterialTheme.typography.headlineSmall)
         if (failure?.title != row.word) {
@@ -583,7 +589,7 @@ private fun MachineDetail(
         }
         Row {
             TextButton(onClick = { onSettings(machine.key) }) { Text(origamiUiString(OrigamiUiString.SETTINGS)) }
-            TextButton(onClick = { onDiagnostics(machine.key) }) { Text(androidText("machine.diagnostics")) }
+            TextButton(onClick = { onDiagnostics(machine.key) }) { Text(origamiUiString(OrigamiUiString.DIAGNOSTICS)) }
             var moreOpen by remember(machine.key) { mutableStateOf(false) }
             Box {
                 TextButton(onClick = { moreOpen = true }, modifier = Modifier.semantics {
@@ -591,7 +597,7 @@ private fun MachineDetail(
                 }) { Text("⋮") }
                 DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
                     if (onDeleteMachine != null && machine.key in deleteEnabledKeys) {
-                        DropdownMenuItem(text = { Text(androidText("library.delete")) }, onClick = {
+                        DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.DELETE)) }, onClick = {
                             moreOpen = false
                             onDeleteMachine(machine.key)
                         })
@@ -648,10 +654,10 @@ private fun MachineDetail(
                     }
                 }
                 if (canConfigure) {
-                    Text(androidText("network.title"), style = MaterialTheme.typography.titleMedium)
+                    Text(origamiUiString(OrigamiUiString.NETWORK), style = MaterialTheme.typography.titleMedium)
                     val pending = network?.pending != false
                     networkModes.forEach { choice ->
-                        val selected = network?.mode.equals(choice.mode.name, ignoreCase = true)
+                        val selected = network?.mode == choice.mode
                         val enabled = !pending && when (choice.mode) {
                             OrigamiNetworkMode.USER -> network?.outboundAvailable == true
                             OrigamiNetworkMode.PRIVATE -> privateNetworkEnabled
@@ -668,17 +674,17 @@ private fun MachineDetail(
                             }
                         }
                     }
-                    if (network?.pending != false) Text(androidText("network.loading"))
+                    if (network?.pending != false) Text(origamiLibraryLabel(OrigamiLibraryLabel.LOADING_NETWORK_SETTINGS))
                     network?.error?.let { problem ->
                         val message = when (problem) {
-                            NetworkProblem.OutboundUnavailable -> androidText("network.outbound_unavailable")
-                            NetworkProblem.InvalidMode -> androidText("network.invalid_mode")
-                            NetworkProblem.Load -> androidText("error.network_load")
-                            NetworkProblem.Save -> androidText("error.network_save")
+                            NetworkProblem.OutboundUnavailable -> origamiAndroidError(OrigamiAndroidError.OUTBOUND_NETWORKING_IS_UNAVAILABLE_FOR_THIS_MACHINE)
+                            NetworkProblem.InvalidMode -> origamiLibraryLabel(OrigamiLibraryLabel.CHOOSE_A_NETWORK_MODE)
+                            NetworkProblem.Load -> origamiAndroidError(OrigamiAndroidError.COULD_NOT_LOAD_NETWORK_SETTINGS)
+                            NetworkProblem.Save -> origamiAndroidError(OrigamiAndroidError.COULD_NOT_SAVE_NETWORK_SETTINGS)
                             is NetworkProblem.Core -> problem.message
                         }
                         Text(message, color = MaterialTheme.colorScheme.error)
-                        TextButton(onClick = { onNetworkRetry(machine.key) }) { Text(androidText("network.retry")) }
+                        TextButton(onClick = { onNetworkRetry(machine.key) }) { Text(origamiUiString(OrigamiUiString.CHECK_AGAIN)) }
                     }
                     removableMedia(machine)
                 }
@@ -687,9 +693,9 @@ private fun MachineDetail(
                 TextButton(onClick = { onSerial(machine.key) }) { Text(origamiUiString(OrigamiUiString.CONSOLE)) }
                 if (machine.hasDisplay || machine.key in displayKeys) Button(onClick = { onScreen(machine.key) }) { Text(origamiUiString(OrigamiUiString.SCREEN)) }
                 val paused = machine.state == OrigamiMachineState.PAUSED
-                Button(onClick = { onAction(machine.key, if (paused) SessionService.ACTION_RESUME else SessionService.ACTION_PAUSE) }) { Text(if (paused) androidText("machine.resume") else origamiUiString(OrigamiUiString.PAUSE)) }
-                Button(onClick = { onAction(machine.key, SessionService.ACTION_RESET) }) { Text(androidText("machine.reset")) }
-                Button(onClick = { onAction(machine.key, SessionService.ACTION_STOP) }) { Text(androidText("machine.stop")) }
+                Button(onClick = { onAction(machine.key, if (paused) SessionService.ACTION_RESUME else SessionService.ACTION_PAUSE) }) { Text(origamiUiString(if (paused) OrigamiUiString.RESUME else OrigamiUiString.PAUSE)) }
+                Button(onClick = { onAction(machine.key, SessionService.ACTION_RESET) }) { Text(origamiUiString(OrigamiUiString.RESET)) }
+                Button(onClick = { onAction(machine.key, SessionService.ACTION_STOP) }) { Text(origamiUiString(OrigamiUiString.POWER_OFF)) }
             }
             OrigamiMachineState.STARTING -> Text(origamiUiString(OrigamiUiString.STARTING_UP_THE_SYSTEM))
             else -> Text(row.line.text)
@@ -716,12 +722,12 @@ private fun InterruptionNoticeCard(
     Card(Modifier.fillMaxWidth().testTag("machine-interruption-card")) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                if (lowMemory) androidText("machine.stopped.title").replace("{name}", name) else stateWord,
+                if (lowMemory) origamiStoppedByAndroid(name) else stateWord,
                 style = MaterialTheme.typography.headlineSmall,
             )
             if (lowMemory) {
-                Text(androidText("machine.stopped.body").replace("{name}", name))
-                Text(androidText("machine.stopped.low_memory").replace("{name}", name))
+                Text(origamiAndroidClosedOrigami(name))
+                Text(origamiCloseOtherApps(name))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = onStart, enabled = startEnabled) {

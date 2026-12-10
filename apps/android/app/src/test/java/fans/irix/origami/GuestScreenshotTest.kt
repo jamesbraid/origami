@@ -5,11 +5,11 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class GuestScreenshotTest {
-    @Test fun filenamesUseCoreTemplateAndSanitizeTheMachineName() {
-        val template = "{name} {date} at {time}.png"
-        assertEquals("_My _ Indy 2026-12-02 at 12.00.00.png", screenshotFilename(" ../My / Indy ", "2026-12-02 12.00.00", template))
-        assertEquals("Origami 2026-12-02 at 12.00.00.png", screenshotFilename("...", "2026-12-02 12.00.00", template))
-        assertEquals("{date} 2026-12-02 at 12.00.00.png", screenshotFilename("{date}", "2026-12-02 12.00.00", template))
+    @Test fun filenamesSanitizeTheMachineName() {
+        val name = { machine: String, date: String, time: String -> "$machine $date at $time.png" }
+        assertEquals("_My _ Indy 2026-12-02 at 12.00.00.png", screenshotFilename(" ../My / Indy ", "2026-12-02 12.00.00", name))
+        assertEquals("Origami 2026-12-02 at 12.00.00.png", screenshotFilename("...", "2026-12-02 12.00.00", name))
+        assertEquals("{date} 2026-12-02 at 12.00.00.png", screenshotFilename("{date}", "2026-12-02 12.00.00", name))
     }
 
     @Test fun failedSaveDeletesPendingEntry() {

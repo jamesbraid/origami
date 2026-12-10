@@ -14,12 +14,12 @@ internal fun attachRemovableDocument(
     cancel: MediaCancellation,
     attach: (File, MediaCancellation) -> Unit,
 ) {
-    if (!stagingRoot.isDirectory && !stagingRoot.mkdirs()) throw IOException("Cannot prepare media import.")
+    if (!stagingRoot.isDirectory && !stagingRoot.mkdirs()) throw MediaProblemException(MediaProblem.CANNOT_PREPARE)
     val stage = File(stagingRoot, UUID.randomUUID().toString())
     reserveMediaStage(stage)
     if (!stage.mkdir()) {
         removeMediaStage(stage)
-        throw IOException("Cannot prepare media import.")
+        throw MediaProblemException(MediaProblem.CANNOT_PREPARE)
     }
     try {
         val media = stageDocument(resolver, uri, stage, "cd", cancel)
@@ -33,12 +33,12 @@ internal fun attachRemovableDocument(
 
 internal fun checkRawCd(media: File) {
     if (media.length() == 0L || media.extension.lowercase() !in setOf("iso", "img", "raw")) {
-        throw IOException("Choose a raw CD image.")
+        throw MediaProblemException(MediaProblem.NOT_A_RAW_CD)
     }
     val header = ByteArray(8)
     val count = media.inputStream().use { it.read(header) }
     if ((count >= 4 && header.sliceArray(0..3).contentEquals(byteArrayOf(0x51, 0x46, 0x49, 0xfb.toByte()))) ||
         (count >= 8 && header.contentEquals("MComprHD".toByteArray()))) {
-        throw IOException("Choose a raw CD image.")
+        throw MediaProblemException(MediaProblem.NOT_A_RAW_CD)
     }
 }

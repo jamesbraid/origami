@@ -79,6 +79,19 @@ pub enum NetworkMode {
 }
 
 impl NetworkMode {
+    /// The mode a machine file's `mode` text names.
+    pub fn parse(text: &str) -> Option<Self> {
+        [
+            Self::User,
+            Self::None,
+            Self::Private,
+            Self::Tap,
+            Self::Vmnet,
+        ]
+        .into_iter()
+        .find(|mode| mode.as_str() == text)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::User => "user",

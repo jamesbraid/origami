@@ -31,7 +31,9 @@ use super::install::GuideSeen;
 use super::operation::{self, Control as OpControl, Operation};
 use super::osview::Osview;
 use super::settings::{self, MachineSettings};
-use super::{CpuUse, DiagnosticsGroup, MachineFacts, Redactor};
+use super::{
+    not_enough_memory, AndroidError, CpuUse, DiagnosticsGroup, MachineFacts, Redactor, UiString,
+};
 use crate::Change;
 use origami_engine::{
     ConsoleIo, Control, CursorInfo, DisplayEndpoint, DisplayRequest, Engine, Frame, FrameSource,
@@ -1762,7 +1764,7 @@ impl MachineInner {
                 None,
                 problem.map(|problem| match problem {
                     RunProblem::DiskWriteNoSpace => {
-                        super::ui_text::storage_disk_write_failed().into()
+                        UiString::TheMachinePausedBecauseTheresNo.text().into()
                     }
                 }),
             ),
@@ -1973,15 +1975,10 @@ impl MachineInner {
                             if self.shared.android_memory.memory().is_none() {
                                 CoreError::new(
                                     ErrorKind::Invalid,
-                                    super::android_text("machine.memory.check_unavailable")
-                                        .unwrap_or("Memory is unavailable."),
+                                    AndroidError::OrigamiCouldntCheckTheMemoryAvailable.text(),
                                 )
                             } else {
-                                let message = super::android_text("machine.memory.start_refused")
-                                    .unwrap_or(
-                                        "This device does not have enough free memory for {name}.",
-                                    )
-                                    .replace("{name}", &self.name);
+                                let message = not_enough_memory(&self.name);
                                 CoreError::new(ErrorKind::Invalid, message)
                                     .with_fix(super::ErrorFix::OpenSettings)
                             }

@@ -13,6 +13,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import uniffi.origami_ffi.OrigamiAndroidError
+import uniffi.origami_ffi.origamiAndroidError
 
 internal class MediaCancellation : AutoCloseable {
     val signal = CancellationSignal()
@@ -46,7 +48,7 @@ internal class MediaCancellation : AutoCloseable {
                 descriptor.checkError()
                 return -1
             } catch (failure: android.system.ErrnoException) {
-                throw IOException("Could not read the selected file.", failure)
+                throw MediaProblemException(MediaProblem.CANNOT_READ, failure)
             }
         }
 
@@ -59,7 +61,7 @@ internal class MediaCancellation : AutoCloseable {
                 Os.fcntlInt(descriptor.fileDescriptor, OsConstants.F_SETFL, it or OsConstants.O_NONBLOCK)
             }
         } catch (failure: android.system.ErrnoException) {
-            throw IOException(androidText("transfer.destination_error"), failure)
+            throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_WRITE_TO_THE_SELECTED_DESTINATION), failure)
         }
 
         override fun write(value: Int) = write(byteArrayOf(value.toByte()), 0, 1)
@@ -74,11 +76,11 @@ internal class MediaCancellation : AutoCloseable {
                     Os.poll(arrayOf(media, wake), -1)
                     if (isCancelled()) throw MediaCancelledException()
                     val count = Os.write(descriptor.fileDescriptor, bytes, position, end - position)
-                    if (count <= 0) throw IOException(androidText("transfer.destination_error"))
+                    if (count <= 0) throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_WRITE_TO_THE_SELECTED_DESTINATION))
                     position += count
                 } catch (failure: android.system.ErrnoException) {
                     if (failure.errno != OsConstants.EAGAIN && failure.errno != OsConstants.EINTR) {
-                        throw IOException(androidText("transfer.destination_error"), failure)
+                        throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_WRITE_TO_THE_SELECTED_DESTINATION), failure)
                     }
                 }
             }
@@ -90,7 +92,7 @@ internal class MediaCancellation : AutoCloseable {
                 val restored = (current and OsConstants.O_NONBLOCK.inv()) or (originalFlags and OsConstants.O_NONBLOCK)
                 Os.fcntlInt(descriptor.fileDescriptor, OsConstants.F_SETFL, restored)
             } catch (failure: android.system.ErrnoException) {
-                throw IOException(androidText("transfer.destination_error"), failure)
+                throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_WRITE_TO_THE_SELECTED_DESTINATION), failure)
             } finally {
                 descriptor.close()
             }
@@ -107,7 +109,7 @@ internal class MediaCancellation : AutoCloseable {
 internal fun stageDocument(
     resolver: ContentResolver, uri: Uri, dir: File, base: String, cancel: MediaCancellation,
     maxBytes: Long = Long.MAX_VALUE,
-    sizeError: String? = null,
+    sizeError: MediaProblem = MediaProblem.TOO_LARGE,
     displayNameOverride: String? = null,
     onProgress: ((Float) -> Unit)? = null,
 ): File {
@@ -124,7 +126,7 @@ internal fun stageDocument(
         ?.takeIf { it.length in 1..8 && it.all(Char::isLetterOrDigit) }
     val target = File(dir, if (extension == null) base else "$base.$extension")
     val descriptor = resolver.openFileDescriptor(uri, "r", cancel.signal)
-        ?: throw IOException("Could not open the selected file.")
+        ?: throw MediaProblemException(MediaProblem.CANNOT_OPEN)
     descriptor.use {
         val size = it.statSize.takeIf { bytes -> bytes >= 0 }
         // Staging can reject the import before opening its input stream.

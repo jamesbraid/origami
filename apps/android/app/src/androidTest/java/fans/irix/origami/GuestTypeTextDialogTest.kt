@@ -14,6 +14,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import uniffi.origami_ffi.OrigamiUiString
+import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.OrigamiAndroidError
+import uniffi.origami_ffi.origamiAndroidError
 
 class GuestTypeTextDialogTest {
     @get:Rule val compose = createComposeRule()
@@ -37,13 +41,13 @@ class GuestTypeTextDialogTest {
         }
 
         compose.onNodeWithTag("guest-type-text-field").performTextInput("guest text")
-        compose.onNodeWithText(androidText("screen_type_it")).performClick()
-        compose.onNodeWithText(androidText("navigation.cancel")).assertIsNotEnabled()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.TYPE_IT)).performClick()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.CANCEL)).assertIsNotEnabled()
         compose.runOnIdle { completion?.invoke(false) }
 
         compose.onNodeWithTag("guest-type-text-field").assertIsDisplayed()
         compose.onNodeWithText("guest text").assertIsDisplayed()
-        compose.onNodeWithText(androidText("error.input")).assertIsDisplayed()
+        compose.onNodeWithText(origamiAndroidError(OrigamiAndroidError.COULD_NOT_SEND_INPUT_TO_THE_MACHINE)).assertIsDisplayed()
         compose.runOnIdle { assertFalse(dismissed) }
     }
 
@@ -66,7 +70,7 @@ class GuestTypeTextDialogTest {
         }
 
         compose.onNodeWithTag("guest-type-text-field").performTextInput("guest text")
-        compose.onNodeWithText(androidText("screen_type_it")).performClick()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.TYPE_IT)).performClick()
         compose.runOnIdle { completion?.invoke(true) }
 
         compose.runOnIdle { assertTrue(dismissed) }
@@ -92,14 +96,14 @@ class GuestTypeTextDialogTest {
         }
 
         compose.onNodeWithTag("guest-type-text-field").performTextInput("guest text")
-        compose.onNodeWithText(androidText("screen_type_it")).performClick()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.TYPE_IT)).performClick()
         compose.runOnIdle { shown = false }
         compose.runOnIdle { shown = true }
         compose.runOnIdle { completions.first()(false) }
 
         compose.onNodeWithTag("guest-type-text-field").assertIsDisplayed()
         compose.onNodeWithText("guest text").assertIsDisplayed()
-        compose.onNodeWithText(androidText("error.input")).assertIsDisplayed()
+        compose.onNodeWithText(origamiAndroidError(OrigamiAndroidError.COULD_NOT_SEND_INPUT_TO_THE_MACHINE)).assertIsDisplayed()
         compose.runOnIdle { assertEquals(0, dismissals) }
     }
 
@@ -123,17 +127,17 @@ class GuestTypeTextDialogTest {
         }
 
         compose.onNodeWithTag("guest-type-text-field").performTextInput("first")
-        compose.onNodeWithText(androidText("screen_type_it")).performClick()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.TYPE_IT)).performClick()
         compose.runOnIdle { completions[0](false) }
-        compose.onNodeWithText(androidText("navigation.cancel")).performClick()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.CANCEL)).performClick()
         compose.runOnIdle { shown = true }
         compose.onNodeWithTag("guest-type-text-field").performTextInput("second")
-        compose.onNodeWithText(androidText("screen_type_it")).performClick()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.TYPE_IT)).performClick()
         compose.runOnIdle { completions[0](true) }
 
         compose.onNodeWithTag("guest-type-text-field").assertIsDisplayed()
         compose.onNodeWithText("second").assertIsDisplayed()
-        compose.onNodeWithText(androidText("navigation.cancel")).assertIsNotEnabled()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.CANCEL)).assertIsNotEnabled()
         compose.runOnIdle { assertEquals(1, dismissals) }
     }
 }

@@ -459,7 +459,7 @@ fn build_machine_dialog(
             dialog.add(&drives);
 
             let net = adw::PreferencesPage::builder()
-                .title("Network")
+                .title(UiString::Network.text())
                 .icon_name("network-wired-symbolic")
                 .build();
             add_locked(app, &dialog, &net, running);
@@ -515,14 +515,14 @@ fn build_machine_dialog(
             }
             fg.add(&add);
             // Forwards do nothing with the network off.
-            fg.set_visible(l.network.mode != "none");
+            fg.set_visible(l.network.mode != origami_core::NetworkMode::None);
             net.add(&fg);
             dialog.add(&net);
             if !notes.is_empty() {
                 dialog.set_visible_page(&net);
             }
             let folders = adw::PreferencesPage::builder()
-                .title("Shared folders")
+                .title(UiString::SharedFolders.text())
                 .icon_name("folder-symbolic")
                 .build();
             shares_group(app, parent, m, &dialog, &folders, &net, &l.shares, running);
@@ -775,7 +775,7 @@ fn shares_group(
     running: bool,
 ) {
     let g = adw::PreferencesGroup::builder()
-        .title("Shared folders")
+        .title(UiString::SharedFolders.text())
         .description(UiString::RunTheseAsRootIn.text())
         .build();
     for sh in shares {
@@ -877,7 +877,7 @@ fn network_groups(
     let choices = origami_core::facade::host_network_modes();
     let setup = origami_core::facade::bridged_setup();
     let is_bridged = |mode: NetworkMode| matches!(mode, NetworkMode::Tap | NetworkMode::Vmnet);
-    let current = choices.iter().position(|c| c.mode.as_str() == n.mode);
+    let current = choices.iter().position(|c| c.mode == n.mode);
     let host_mode = choices.iter().map(|c| c.mode).find(|m| is_bridged(*m));
     let g = adw::PreferencesGroup::builder()
         .title(UiString::Mode.text())
@@ -908,7 +908,7 @@ fn network_groups(
         radios.push((i, radio));
     }
     if current.is_none() {
-        g.set_description(Some(&format!("Currently {}", n.mode)));
+        g.set_description(Some(&format!("Currently {}", n.mode.as_str())));
     }
     page.add(&g);
 
@@ -1522,7 +1522,7 @@ fn open_new_machine(
             Ok(o) => new_machine_dialog(&app, &parent, o, image),
             Err(e) => {
                 let d = adw::AlertDialog::new(Some("Cannot list the machines"), Some(&e));
-                d.add_response("ok", "OK");
+                d.add_response("ok", UiString::Ok.text());
                 d.present(Some(&parent));
             }
         }
@@ -1562,7 +1562,7 @@ fn new_machine_dialog(
     let known = app.core.engines();
     let engines: Vec<String> = known.iter().map(|e| e.id.clone()).collect();
     let engine = adw::ComboRow::builder()
-        .title("Engine")
+        .title(UiString::Engine.text())
         .model(&gtk::StringList::new(
             &known.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
         ))

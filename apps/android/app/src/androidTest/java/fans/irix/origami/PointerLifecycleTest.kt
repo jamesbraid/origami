@@ -35,6 +35,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.ExternalResource
 import uniffi.origami_ffi.*
+import uniffi.origami_ffi.OrigamiGuestLabel
+import uniffi.origami_ffi.OrigamiUiString
+import uniffi.origami_ffi.origamiGuestLabel
+import uniffi.origami_ffi.origamiUiString
 
 class PointerLifecycleTest {
     @get:Rule(order = 0) val preferences = object : ExternalResource() {
@@ -130,7 +134,7 @@ class PointerLifecycleTest {
                         mapped = surface != null && surface.picturePoint(surface.width / 2f, surface.height / 2f) != null
                     }
                     hasTag("guest-surface") && mapped && compose.onAllNodesWithTag("guest-surface", useUnmergedTree = true)
-                        .fetchSemanticsNodes().any { it.config.getOrNull(SemanticsProperties.StateDescription) == androidText("screen.ready") }
+                        .fetchSemanticsNodes().any { it.config.getOrNull(SemanticsProperties.StateDescription) == origamiGuestLabel(OrigamiGuestLabel.SCREEN_READY) }
                 }
             } catch (failure: Throwable) {
                 throw AssertionError("$stage: picture not ready: ${facts()}", failure)

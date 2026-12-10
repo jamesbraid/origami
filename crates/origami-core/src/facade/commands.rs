@@ -2,7 +2,7 @@
 //! Titles are English; a front end localises by `id`.
 
 use super::machine::MachineState;
-use super::ui_text::{UiString, RESET_TITLE, RESUME_TITLE};
+use super::ui_text::UiString;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
@@ -199,7 +199,7 @@ pub fn commands_for(platform: Platform) -> Vec<Command> {
         ),
         command(
             "machine.reset",
-            RESET_TITLE,
+            UiString::Reset.text(),
             "Restart the machine as if its reset button was pressed",
             MachineRunning,
             ["", "", ""],
@@ -262,7 +262,7 @@ pub fn commands_for(platform: Platform) -> Vec<Command> {
         ),
         command(
             "machine.resume",
-            RESUME_TITLE,
+            UiString::Resume.text(),
             "Resume the machine",
             MachinePaused,
             ["Cmd+P", "Ctrl+P", "Ctrl+P"],

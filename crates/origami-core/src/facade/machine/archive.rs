@@ -581,7 +581,10 @@ mod tests {
         let restored = second
             .open_machine(&import.result_machine().unwrap())
             .unwrap();
-        assert_eq!(restored.settings().unwrap().network.mode, "private");
+        assert_eq!(
+            restored.settings().unwrap().network.mode,
+            crate::NetworkMode::Private
+        );
         let restored = std::path::Path::new(restored.key());
         assert_eq!(
             fs::read(restored.join("drives/disk.raw")).unwrap(),

@@ -60,8 +60,8 @@ class RuntimeAssetsTest {
         val catalogue = File(root, "sgi-machines.json").apply { writeText("old catalogue") }
         val release = File(root, "release.json").apply { writeText("old release") }
         Os.setenv(variable, "0".repeat(64), true)
-        val failure = assertThrows(IllegalStateException::class.java) { copyQemuRuntimeData(assets("{}"), root) }
-        assertEquals("The signed QEMU runtime provenance changed", failure.message)
+        val failure = assertThrows(RuntimeAssetsException::class.java) { copyQemuRuntimeData(assets("{}"), root) }
+        assertEquals(RuntimeAssetsProblem.PROVENANCE_CHANGED, failure.problem)
         assertEquals("old catalogue", catalogue.readText())
         assertEquals("old release", release.readText())
     }
@@ -70,8 +70,8 @@ class RuntimeAssetsTest {
         val root = newRoot("qemu-missing").apply { mkdirs() }
         val catalogue = File(root, "sgi-machines.json").apply { writeText("old catalogue") }
         val release = File(root, "release.json").apply { writeText("old release") }
-        val failure = assertThrows(IllegalStateException::class.java) { copyQemuRuntimeData(assets(null), root) }
-        assertEquals("The APK has no QEMU release provenance.", failure.message)
+        val failure = assertThrows(RuntimeAssetsException::class.java) { copyQemuRuntimeData(assets(null), root) }
+        assertEquals(RuntimeAssetsProblem.NO_PROVENANCE, failure.problem)
         assertEquals("old catalogue", catalogue.readText())
         assertEquals("old release", release.readText())
     }
@@ -89,8 +89,8 @@ class RuntimeAssetsTest {
         val untouched = File(outside, "release.json").apply { writeText("outside file") }
         val root = File(cache, "linked-qemu-${System.nanoTime()}")
         Files.createSymbolicLink(root.toPath(), outside.toPath())
-        val failure = assertThrows(IllegalStateException::class.java) { copyQemuRuntimeData(assets("{}"), root) }
-        assertEquals("The QEMU runtime directory must not be a symbolic link.", failure.message)
+        val failure = assertThrows(RuntimeAssetsException::class.java) { copyQemuRuntimeData(assets("{}"), root) }
+        assertEquals(RuntimeAssetsProblem.DIRECTORY_IS_A_LINK, failure.problem)
         assertEquals("outside file", untouched.readText())
     }
 }

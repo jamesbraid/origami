@@ -69,6 +69,8 @@ import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.origamiCreditsJson
 import uniffi.origami_ffi.origamiUiString
 import uniffi.origami_ffi.origamiVersionLine
+import uniffi.origami_ffi.OrigamiLibraryLabel
+import uniffi.origami_ffi.origamiLibraryLabel
 
 private enum class AboutPage { ABOUT, ACKNOWLEDGEMENTS, LICENCES, INVENTORY }
 
@@ -268,7 +270,7 @@ internal fun AndroidAbout(
                         Text(origamiUiString(OrigamiUiString.ORIGAMI), style = MaterialTheme.typography.headlineMedium)
                         Text(origamiVersionLine(version))
                         versions.forEach { part ->
-                            val value = part.version ?: androidText("about.version_missing")
+                            val value = part.version ?: origamiLibraryLabel(OrigamiLibraryLabel.NOT_FOUND)
                             ListItem(
                                 headlineContent = { Text(part.name) },
                                 supportingContent = { Text(value, fontFamily = FontFamily.Monospace) },
@@ -280,7 +282,7 @@ internal fun AndroidAbout(
                         TextButton(
                             enabled = versionReport != null,
                             onClick = { versionReport?.let { clipboard.setPrimaryClip(ClipData.newPlainText("", it)) } },
-                        ) { Text(androidText("about.copy_versions")) }
+                        ) { Text(origamiUiString(OrigamiUiString.COPY_VERSION_INFORMATION)) }
                         credits.optJSONObject("qemu")?.optString("label").nonBlankText()
                         credits.optString("copyright").nonBlankText()
                         AboutSection(OrigamiUiString.BUILT_ON)

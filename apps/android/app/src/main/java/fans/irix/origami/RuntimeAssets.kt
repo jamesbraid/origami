@@ -10,6 +10,15 @@ import java.security.MessageDigest
 
 private const val RELEASE_DIGEST = "ORIGAMI_ANDROID_QEMU_PROVENANCE_SHA256"
 
+internal enum class RuntimeAssetsProblem { NO_PROVENANCE, PROVENANCE_CHANGED, DIRECTORY_IS_A_LINK, CANNOT_CREATE_DIRECTORY }
+
+/** The runtime copy failed for [problem]; the screen shows a typed string, so the cause is only for the log. */
+internal class RuntimeAssetsException(val problem: RuntimeAssetsProblem) : IllegalStateException(problem.name)
+
+private fun need(ok: Boolean, problem: RuntimeAssetsProblem) {
+    if (!ok) throw RuntimeAssetsException(problem)
+}
+
 internal interface QemuRuntimeAssets {
     fun list(path: String): Array<String>?
     fun open(path: String): InputStream
@@ -24,16 +33,14 @@ fun copyQemuRuntimeData(assets: AssetManager, root: File) =
 @Synchronized
 internal fun copyQemuRuntimeData(assets: QemuRuntimeAssets, root: File) {
     val bundled = assets.list("qemu") ?: emptyArray()
-    val bytes = if ("release.json" in bundled) {
-        assets.open("qemu/release.json").use { it.readBytes() }
-    } else null
-    check(bytes != null) { "The APK has no QEMU release provenance." }
+    if ("release.json" !in bundled) throw RuntimeAssetsException(RuntimeAssetsProblem.NO_PROVENANCE)
+    val bytes = assets.open("qemu/release.json").use { it.readBytes() }
     val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { byte -> "%02x".format(byte) }
     val previous = Os.getenv(RELEASE_DIGEST)
-    check(previous == null || previous == hash) { "The signed QEMU runtime provenance changed" }
+    need(previous == null || previous == hash, RuntimeAssetsProblem.PROVENANCE_CHANGED)
 
-    check(!Files.isSymbolicLink(root.toPath())) { "The QEMU runtime directory must not be a symbolic link." }
-    check(root.isDirectory || root.mkdirs()) { "Cannot create QEMU runtime directory" }
+    need(!Files.isSymbolicLink(root.toPath()), RuntimeAssetsProblem.DIRECTORY_IS_A_LINK)
+    need(root.isDirectory || root.mkdirs(), RuntimeAssetsProblem.CANNOT_CREATE_DIRECTORY)
     // A catalogue left by an earlier build must not stand in for QEMU's own machine list.
     Files.deleteIfExists(File(root, "sgi-machines.json").toPath())
     copyAsset(File(root, "release.json")) { bytes.inputStream() }

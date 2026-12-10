@@ -5,12 +5,29 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import uniffi.origami_ffi.OrigamiAndroidError
+import uniffi.origami_ffi.OrigamiUiString
+import uniffi.origami_ffi.origamiAndroidError
+import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.OrigamiTransferLabel
+import uniffi.origami_ffi.origamiTransferLabel
+
+/** Why a CD cannot be changed now; the words come from the core. */
+internal enum class RemovableReason {
+    WAIT_FOR_CHANGE, POWER_OFF_TO_CHANGE, NO_CD_DRIVE;
+
+    fun text(): String = when (this) {
+        WAIT_FOR_CHANGE -> origamiAndroidError(OrigamiAndroidError.WAIT_FOR_THE_CURRENT_CD_CHANGE)
+        POWER_OFF_TO_CHANGE -> origamiAndroidError(OrigamiAndroidError.POWER_OFF_THE_MACHINE_TO_CHANGE)
+        NO_CD_DRIVE -> origamiUiString(OrigamiUiString.THIS_MACHINE_HAS_NO_CD_DRIVE)
+    }
+}
 
 internal data class RemovableActions(
     val canChoose: Boolean,
     val canEject: Boolean,
     val canRecover: Boolean,
-    val reasonKey: String?,
+    val reason: RemovableReason?,
 )
 
 internal fun removableActions(
@@ -22,18 +39,18 @@ internal fun removableActions(
     canReplaceCd: Boolean = false,
     canLiveEject: Boolean = false,
 ): RemovableActions {
-    val reasonKey = when {
-        busy -> "cd.busy"
-        !hasCd && !stopped -> "cd.stop_required"
-        !hasCd && !targetAvailable -> "cd.unavailable"
-        hasCd && !stopped && !canReplaceCd && !canLiveEject -> "cd.stop_required"
+    val reason = when {
+        busy -> RemovableReason.WAIT_FOR_CHANGE
+        !hasCd && !stopped -> RemovableReason.POWER_OFF_TO_CHANGE
+        !hasCd && !targetAvailable -> RemovableReason.NO_CD_DRIVE
+        hasCd && !stopped && !canReplaceCd && !canLiveEject -> RemovableReason.POWER_OFF_TO_CHANGE
         else -> null
     }
     return RemovableActions(
         canChoose = !busy && !slotPending && (if (hasCd) canReplaceCd else stopped && targetAvailable),
         canEject = !busy && hasCd && (stopped || canLiveEject),
         canRecover = stopped && !busy && !hasCd && targetAvailable && slotPending,
-        reasonKey = reasonKey,
+        reason = reason,
     )
 }
 
@@ -45,15 +62,15 @@ internal fun RemovableMedia(
 ) {
     val actions = removableActions(stopped, busy, cdName != null, targetAvailable, slotPending, canReplaceCd, canLiveEject)
     Column {
-        Text(androidText("cd.title"), style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
-        actions.reasonKey?.let { Text(androidText(it)) }
+        Text(origamiTransferLabel(OrigamiTransferLabel.CD), style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
+        actions.reason?.let { Text(it.text()) }
         if (cdName == null) {
-            Button(onClick = onChoose, enabled = actions.canChoose) { Text(androidText("cd.choose")) }
-            if (slotPending) TextButton(onClick = onDiscard, enabled = actions.canRecover) { Text(androidText("cd.recover")) }
+            Button(onClick = onChoose, enabled = actions.canChoose) { Text(origamiUiString(OrigamiUiString.INSERT_A_CD_IMAGE)) }
+            if (slotPending) TextButton(onClick = onDiscard, enabled = actions.canRecover) { Text(origamiTransferLabel(OrigamiTransferLabel.CLEAR_INTERRUPTED_CD_IMPORT)) }
         } else {
             Text(cdName)
-            Button(onClick = onChoose, enabled = actions.canChoose) { Text(androidText("cd.change")) }
-            TextButton(onClick = { onDetach(cdName) }, enabled = actions.canEject) { Text(androidText("cd.remove")) }
+            Button(onClick = onChoose, enabled = actions.canChoose) { Text(origamiUiString(OrigamiUiString.CHANGE_CD)) }
+            TextButton(onClick = { onDetach(cdName) }, enabled = actions.canEject) { Text(origamiUiString(OrigamiUiString.EJECT)) }
         }
     }
 }

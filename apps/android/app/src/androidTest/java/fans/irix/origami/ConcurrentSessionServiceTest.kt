@@ -45,6 +45,9 @@ import uniffi.origami_ffi.OrigamiEventKind
 import uniffi.origami_ffi.OrigamiObserver
 import uniffi.origami_ffi.OrigamiMachineState
 import uniffi.origami_ffi.OrigamiOperationState
+import uniffi.origami_ffi.OrigamiUiString
+import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.origamiMachinesRunning
 
 @RunWith(AndroidJUnit4::class)
 class ConcurrentSessionServiceTest {
@@ -66,13 +69,13 @@ class ConcurrentSessionServiceTest {
         fun summary() = notifications.activeNotifications.singleOrNull {
             (it.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
                 && it.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ==
-                androidText("notification.summary").replace("{n}", "2")
+                origamiMachinesRunning(("2").toUInt())
         }
         fun foreground(name: String): Boolean =
             (notification(name)?.notification?.flags?.and(Notification.FLAG_FOREGROUND_SERVICE) ?: 0) != 0
 
         fun control(name: String, label: String) {
-            val action = notification(name)?.notification?.actions?.single { it.title == androidText(label) }
+            val action = notification(name)?.notification?.actions?.single { it.title == label }
             requireNotNull(action).actionIntent.send()
         }
 
@@ -97,13 +100,13 @@ class ConcurrentSessionServiceTest {
         binder.setMuted(first, true)
         await("first machine muted") { binder.mutedFor(first) }
         assertFalse(binder.mutedFor(second))
-        control(firstName, "notification.pause")
+        control(firstName, origamiUiString(OrigamiUiString.PAUSE))
         await("only first machine paused") { state(binder, first) == OrigamiMachineState.PAUSED }
         assertEquals(OrigamiMachineState.RUNNING, state(binder, second))
         await("resume notification action") {
-            notification(firstName)?.notification?.actions?.any { it.title == androidText("notification.resume") } == true
+            notification(firstName)?.notification?.actions?.any { it.title == origamiUiString(OrigamiUiString.RESUME) } == true
         }
-        control(firstName, "notification.resume")
+        control(firstName, origamiUiString(OrigamiUiString.RESUME))
         await("first machine resumed") { state(binder, first) == OrigamiMachineState.RUNNING }
         assertTrue(binder.mutedFor(first))
 
@@ -273,7 +276,7 @@ class ConcurrentSessionServiceTest {
         await("latest inspected state reaches the running guest notification") {
             notifications.activeNotifications.any {
                 it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == name &&
-                    it.notification.actions?.any { action -> action.title == androidText("notification.resume") } == true
+                    it.notification.actions?.any { action -> action.title == origamiUiString(OrigamiUiString.RESUME) } == true
             }
         }
     }

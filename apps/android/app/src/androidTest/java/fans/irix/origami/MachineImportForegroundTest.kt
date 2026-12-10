@@ -22,6 +22,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
+import uniffi.origami_ffi.OrigamiUiString
+import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.OrigamiTransferLabel
+import uniffi.origami_ffi.origamiTransferLabel
 
 class MachineImportForegroundTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -127,13 +131,13 @@ class MachineImportForegroundTest {
                     val root = instrumentation.uiAutomation.rootInActiveWindow ?: return@await false
                     val text = nodeText(root)
                     roots.add("${root.packageName}: $text")
-                    root.packageName == context.packageName && text.contains(androidText("setup.creating"))
+                    root.packageName == context.packageName && text.contains(origamiTransferLabel(OrigamiTransferLabel.CREATING_MACHINE))
                 }
             } catch (failure: AssertionError) {
                 throw AssertionError("$failure; state=${controller?.status?.value}; roots=$roots", failure)
             }
             instrumentation.removeMonitor(monitor)
-            val cancel = posted.notification.actions.first { it.title.toString() == androidText("setup.cancel") }
+            val cancel = posted.notification.actions.first { it.title.toString() == origamiUiString(OrigamiUiString.CANCEL) }
             cancel.actionIntent.send()
             await("cancelled stage remains") { !stage.exists() }
             opened?.finish()

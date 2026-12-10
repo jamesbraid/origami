@@ -24,7 +24,7 @@ class RemovableMediaTest {
         val blocked = removableActions(stopped = false, busy = false, hasCd = true, targetAvailable = false, slotPending = false)
         assertFalse(blocked.canChoose)
         assertFalse(blocked.canEject)
-        assertEquals("cd.stop_required", blocked.reasonKey)
+        assertEquals(RemovableReason.POWER_OFF_TO_CHANGE, blocked.reason)
 
         val running = removableActions(
             stopped = false, busy = false, hasCd = true, targetAvailable = false,
@@ -33,7 +33,7 @@ class RemovableMediaTest {
         )
         assertTrue(running.canChoose)
         assertTrue(running.canEject)
-        assertEquals(null, running.reasonKey)
+        assertEquals(null, running.reason)
     }
 
     @Test fun emptyRunningSlotAndBusyOrphanOfferCoreReasons() {
@@ -41,18 +41,18 @@ class RemovableMediaTest {
             stopped = false, busy = false, hasCd = false, targetAvailable = true, slotPending = false,
         )
         assertFalse(runningEmpty.canChoose)
-        assertEquals("cd.stop_required", runningEmpty.reasonKey)
+        assertEquals(RemovableReason.POWER_OFF_TO_CHANGE, runningEmpty.reason)
         val busy = removableActions(
             stopped = true, busy = true, hasCd = true, targetAvailable = false, slotPending = false,
             canReplaceCd = true,
         )
         assertFalse(busy.canChoose)
         assertFalse(busy.canEject)
-        assertEquals("cd.busy", busy.reasonKey)
+        assertEquals(RemovableReason.WAIT_FOR_CHANGE, busy.reason)
         val unavailable = removableActions(
             stopped = true, busy = false, hasCd = false, targetAvailable = false, slotPending = false,
         )
-        assertEquals("cd.unavailable", unavailable.reasonKey)
+        assertEquals(RemovableReason.NO_CD_DRIVE, unavailable.reason)
     }
 
     @Test fun interruptedSlotCanOnlyBeRecoveredWhenStoppedAndIdle() {

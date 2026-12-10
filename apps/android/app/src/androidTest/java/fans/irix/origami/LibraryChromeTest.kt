@@ -32,6 +32,10 @@ import uniffi.origami_ffi.OrigamiMachineState
 import uniffi.origami_ffi.OrigamiMachineSummary
 import uniffi.origami_ffi.OrigamiCommand
 import uniffi.origami_ffi.OrigamiEnabledWhen
+import uniffi.origami_ffi.OrigamiLibraryLabel
+import uniffi.origami_ffi.OrigamiUiString
+import uniffi.origami_ffi.origamiLibraryLabel
+import uniffi.origami_ffi.origamiUiString
 
 class LibraryChromeTest {
     @get:Rule val compose = createComposeRule()
@@ -105,8 +109,8 @@ class LibraryChromeTest {
             compose.onNodeWithTag("machine-list").performScrollToIndex(machines.lastIndex)
             compose.waitForIdle()
             val bar = compose.onNodeWithTag("library-app-bar").fetchSemanticsNode().boundsInRoot
-            val title = compose.onNodeWithText(androidText("library.title")).fetchSemanticsNode().boundsInRoot
-            val more = compose.onNodeWithContentDescription(androidText("library.more")).fetchSemanticsNode().boundsInRoot
+            val title = compose.onNodeWithText(origamiUiString(OrigamiUiString.MACHINES)).fetchSemanticsNode().boundsInRoot
+            val more = compose.onNodeWithContentDescription(origamiLibraryLabel(OrigamiLibraryLabel.MORE_OPTIONS)).fetchSemanticsNode().boundsInRoot
             val fab = compose.onNodeWithTag("library-new-fab").fetchSemanticsNode().boundsInRoot
             val last = compose.onNodeWithTag("row-name-key29", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
             val image = requireNotNull(instrumentation.uiAutomation.takeScreenshot())

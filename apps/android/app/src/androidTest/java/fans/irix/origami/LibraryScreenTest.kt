@@ -15,6 +15,7 @@ import uniffi.origami_ffi.OrigamiMachineState
 import uniffi.origami_ffi.OrigamiMachineSummary
 import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.OrigamiNetworkMode
 
 class LibraryScreenTest {
     @get:Rule val compose = createComposeRule()
@@ -71,7 +72,7 @@ class LibraryScreenTest {
         compose.onNodeWithText("Test machine").performClick()
         compose.onNodeWithText("Pause").performClick()
         compose.runOnIdle { assertEquals(SessionService.ACTION_PAUSE, command) }
-        compose.onNodeWithText(androidText("machine.stop")).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.POWER_OFF)).performScrollTo().assertIsDisplayed()
     }
 
 
@@ -115,7 +116,7 @@ class LibraryScreenTest {
         val other = machine.copy(key = "other", name = "Other machine")
         compose.setContent {
             MachineLibrary(listOf(machine, other), expanded = false,
-                network = NetworkSetting("other", "none", false, null), startBlockedKey = blockedKey.value,
+                network = NetworkSetting("other", OrigamiNetworkMode.NONE, false, null), startBlockedKey = blockedKey.value,
                 removableMedia = { selected ->
                     RemovableMedia(null, stopped = true, busy = false, targetAvailable = true, slotPending = false,
                         onChoose = { chosen = selected.key }, onDetach = {}, onDiscard = {})
@@ -123,7 +124,7 @@ class LibraryScreenTest {
         }
         compose.onNodeWithText("Other machine").performClick()
         compose.onNodeWithText("Start").assertIsEnabled()
-        compose.onNodeWithText(androidText("cd.choose")).performScrollTo().performClick()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.INSERT_A_CD_IMAGE)).performScrollTo().performClick()
         compose.runOnIdle {
             assertEquals("other", chosen)
             blockedKey.value = "other"

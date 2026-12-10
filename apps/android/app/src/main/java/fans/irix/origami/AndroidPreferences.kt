@@ -24,14 +24,19 @@ import uniffi.origami_ffi.OrigamiCachedDisk
 import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.OrigamiShortcutItem
 import uniffi.origami_ffi.origamiSizeLabel
+import uniffi.origami_ffi.OrigamiGuestLabel
+import uniffi.origami_ffi.OrigamiSettingsLabel
+import uniffi.origami_ffi.origamiGuestLabel
+import uniffi.origami_ffi.origamiSettingsLabel
+import uniffi.origami_ffi.origamiUiString
 
 internal enum class AndroidTouchMode {
     TRACKPAD, DIRECT;
 
-    fun label() = androidText(
+    fun label() = origamiGuestLabel(
         when (this) {
-            TRACKPAD -> "preferences.trackpad"
-            DIRECT -> "preferences.direct_touch"
+            TRACKPAD -> OrigamiGuestLabel.TRACKPAD
+            DIRECT -> OrigamiGuestLabel.DIRECT_TOUCH
         },
     )
 }
@@ -101,33 +106,33 @@ internal fun AndroidPreferences(
     ) { pane ->
         when (pane) {
             0 -> {
-                val keep = androidText("preferences.keep_running")
-                val pause = androidText("preferences.pause_machines")
+                val keep = origamiUiString(OrigamiUiString.KEEP_RUNNING)
+                val pause = origamiUiString(OrigamiUiString.PAUSE)
                 SettingChoice(
-                    androidText("preferences.background"), if (preferences.pauseInBackground) pause else keep,
+                    origamiSettingsLabel(OrigamiSettingsLabel.IN_THE_BACKGROUND), if (preferences.pauseInBackground) pause else keep,
                     listOf(SettingOption(false, keep), SettingOption(true, pause)), true,
                 ) { onChange(preferences.copy(pauseInBackground = it)) }
                 if (!notificationsEnabled && onNotifications != null) {
-                    SettingValue(androidText("preferences.notifications"))
-                    TextButton(onClick = onNotifications) { Text(androidText("preferences.turn_on")) }
+                    SettingValue(origamiSettingsLabel(OrigamiSettingsLabel.NOTIFICATIONS))
+                    TextButton(onClick = onNotifications) { Text(origamiSettingsLabel(OrigamiSettingsLabel.TURN_ON)) }
                 }
                 PreferenceSwitch(
-                    androidText("preferences.copy_mode"), preferences.copyMode,
-                    androidText("preferences.copy_mode_detail"),
+                    origamiSettingsLabel(OrigamiSettingsLabel.COPY_DISPLAY_MODE), preferences.copyMode,
+                    origamiSettingsLabel(OrigamiSettingsLabel.USE_CPU_COPIES_FOR_NEW_SESSIONS),
                 ) { onChange(preferences.copy(copyMode = it)) }
             }
             1 -> {
                 SettingChoice(
-                    androidText("preferences.touch"), preferences.touchMode.label(),
+                    origamiSettingsLabel(OrigamiSettingsLabel.TOUCH), preferences.touchMode.label(),
                     AndroidTouchMode.entries.map { SettingOption(it, it.label()) }, true,
                 ) { onChange(preferences.copy(touchMode = it)) }
                 SettingChoice(
-                    androidText("preferences.mouse"), preferences.mouseMode.label(),
+                    origamiUiString(OrigamiUiString.POINTER), preferences.mouseMode.label(),
                     AndroidMouseMode.entries.map { SettingOption(it, it.label()) }, true,
                 ) { onChange(preferences.copy(mouseMode = it)) }
                 releaseMouse?.let { SettingValue(it.label, it.keys) }
                 if (extraKeysSupported) {
-                    PreferenceSwitch(androidText("preferences.hardware_keys"), preferences.extraKeys) {
+                    PreferenceSwitch(origamiSettingsLabel(OrigamiSettingsLabel.EXTRA_KEYS_WITH_A_HARDWARE_KEYBOARD), preferences.extraKeys) {
                         onChange(preferences.copy(extraKeys = it))
                     }
                 }
@@ -150,9 +155,9 @@ internal fun AndroidPreferences(
                     TextButton(onClick = onCheckNow) { Text(settingText(OrigamiUiString.CHECK_NOW)) }
                 }
                 if (storageUsage != null) {
-                    SettingValue(androidText("preferences.machine_space"), origamiSizeLabel(storageUsage.machineBytes))
-                    SettingValue(androidText("preferences.download_space"), origamiSizeLabel(storageUsage.downloadBytes))
-                    SettingValue(androidText("preferences.free_space"), origamiSizeLabel(storageUsage.freeBytes))
+                    SettingValue(origamiSettingsLabel(OrigamiSettingsLabel.USED_BY_MACHINES), origamiSizeLabel(storageUsage.machineBytes))
+                    SettingValue(origamiSettingsLabel(OrigamiSettingsLabel.USED_BY_DOWNLOADS), origamiSizeLabel(storageUsage.downloadBytes))
+                    SettingValue(origamiSettingsLabel(OrigamiSettingsLabel.FREE_ON_THIS_DEVICE), origamiSizeLabel(storageUsage.freeBytes))
                 }
                 if (cachedDisks != null) {
                     SettingValue(settingText(OrigamiUiString.DOWNLOADED_DISKS))

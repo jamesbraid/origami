@@ -14,6 +14,10 @@ import androidx.compose.ui.test.performClick
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import uniffi.origami_ffi.OrigamiAndroidError
+import uniffi.origami_ffi.OrigamiLibraryLabel
+import uniffi.origami_ffi.origamiAndroidError
+import uniffi.origami_ffi.origamiLibraryLabel
 
 class MainActivityTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
@@ -31,7 +35,7 @@ class MainActivityTest {
             }
             compose.onNodeWithText("Copy report").assertIsDisplayed()
         }
-        compose.onNodeWithContentDescription(androidText("library.more")).performClick()
+        compose.onNodeWithContentDescription(origamiLibraryLabel(OrigamiLibraryLabel.MORE_OPTIONS)).performClick()
         compose.onNodeWithText("Diagnostics").performClick()
         assertReport()
         compose.activityRule.scenario.recreate()
@@ -39,12 +43,12 @@ class MainActivityTest {
         val close = if (compose.activity.resources.configuration.screenWidthDp >= 600) "Close" else "Back"
         compose.onNodeWithText(close).performClick()
         compose.onNodeWithText("Machines").assertIsDisplayed()
-        compose.onNodeWithContentDescription(androidText("library.more")).performClick()
+        compose.onNodeWithContentDescription(origamiLibraryLabel(OrigamiLibraryLabel.MORE_OPTIONS)).performClick()
         compose.onNodeWithText("Diagnostics").performClick()
         assertReport()
     }
     @Test fun restoresDiagnosticsWhenServiceIsUnavailable() {
-        compose.onNodeWithContentDescription(androidText("library.more")).performClick()
+        compose.onNodeWithContentDescription(origamiLibraryLabel(OrigamiLibraryLabel.MORE_OPTIONS)).performClick()
         compose.onNodeWithText("Diagnostics").performClick()
         compose.activityRule.scenario.onActivity { activity ->
             val saved = Bundle().apply { putBoolean("diagnostics-open", true) }
@@ -57,7 +61,7 @@ class MainActivityTest {
             connection.onServiceDisconnected(ComponentName(activity, SessionService::class.java))
         }
         compose.onNodeWithText("Diagnostics").assertIsDisplayed()
-        assertTrue(compose.onAllNodesWithText(androidText("error.service")).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(compose.onAllNodesWithText(origamiAndroidError(OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SERVICE)).fetchSemanticsNodes().isNotEmpty())
         compose.onNodeWithText("Copy report").assertDoesNotExist()
     }
 

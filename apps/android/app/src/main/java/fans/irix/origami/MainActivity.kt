@@ -135,6 +135,22 @@ import uniffi.origami_ffi.OrigamiOsview
 import uniffi.origami_ffi.OrigamiNetworkMode
 import uniffi.origami_ffi.OrigamiOffering
 import uniffi.origami_ffi.OrigamiOperationState
+import uniffi.origami_ffi.OrigamiAlertText
+import uniffi.origami_ffi.OrigamiAndroidError
+import uniffi.origami_ffi.OrigamiGuestLabel
+import uniffi.origami_ffi.OrigamiLibraryLabel
+import uniffi.origami_ffi.OrigamiSettingsLabel
+import uniffi.origami_ffi.OrigamiTransferLabel
+import uniffi.origami_ffi.origamiAlertText
+import uniffi.origami_ffi.origamiAndroidError
+import uniffi.origami_ffi.origamiExported
+import uniffi.origami_ffi.origamiGuestLabel
+import uniffi.origami_ffi.origamiLibraryLabel
+import uniffi.origami_ffi.origamiMachineReady
+import uniffi.origami_ffi.origamiScreenStopped
+import uniffi.origami_ffi.origamiSettingsLabel
+import uniffi.origami_ffi.origamiTransferLabel
+import uniffi.origami_ffi.origamiRequiresLocalProm
 
 private data class CdDetails(val key: String, val name: String?, val target: UInt?, val slotPending: Boolean, val changeBlocked: Boolean)
 
@@ -186,8 +202,8 @@ internal fun startupAfterCancellation(state: OrigamiMachineState?, observed: Boo
 
 internal fun localNetworkAvailable(sdk: Int, granted: Boolean): Boolean = sdk < 37 || granted
 
-internal fun shouldExplainLocalNetwork(sdk: Int, mode: String?, granted: Boolean, asked: Boolean): Boolean =
-    sdk >= 37 && mode.equals("user", ignoreCase = true) && !granted && !asked
+internal fun shouldExplainLocalNetwork(sdk: Int, mode: OrigamiNetworkMode?, granted: Boolean, asked: Boolean): Boolean =
+    sdk >= 37 && mode == OrigamiNetworkMode.USER && !granted && !asked
 
 internal enum class PendingNetworkStart { WAIT, CANCEL, START }
 
@@ -217,8 +233,8 @@ internal fun ChdDiskChoiceDialog(runId: String, onChoose: (String, Boolean) -> U
                 }
             }
         } },
-        confirmButton = { TextButton(onClick = { onChoose(runId, keepApart) }) { Text(androidText("notification.continue")) } },
-        dismissButton = { TextButton(onClick = onCancel) { Text(androidText("navigation.cancel")) } },
+        confirmButton = { TextButton(onClick = { onChoose(runId, keepApart) }) { Text(origamiUiString(OrigamiUiString.CONTINUE)) } },
+        dismissButton = { TextButton(onClick = onCancel) { Text(origamiUiString(OrigamiUiString.CANCEL)) } },
     )
 }
 
@@ -319,7 +335,7 @@ class MainActivity : ComponentActivity() {
             if (machineImport.startFirmwareRepair(key, boot, io)) {
                 firmwareRepairKey = key
                 transferVisible = true
-            } else error = androidText("transfer.busy")
+            } else error = origamiAndroidError(OrigamiAndroidError.FINISH_THE_CURRENT_TRANSFER_FIRST)
         }
     }
     private val chooseFirmwareBoot = registerForActivityResult(ActivityResultContracts.OpenDocument()) { boot ->
@@ -546,7 +562,7 @@ class MainActivity : ComponentActivity() {
             session = null
             diagnosticsPage?.let { diagnosticsPage = DiagnosticsPage(it.key, null) }
             diagnostics = null
-            diagnosticsFailure = androidText("error.service")
+            diagnosticsFailure = origamiAndroidError(OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SERVICE)
             pendingNetworkStart = null
             machineAdmissions = emptyMap()
             privateNetworkKeys = emptySet()
@@ -558,7 +574,7 @@ class MainActivity : ComponentActivity() {
             networkModeKeys = emptySet()
             libraryLoading = false
             libraryError = null
-            libraryFailureMessage = androidText("error.service")
+            libraryFailureMessage = origamiAndroidError(OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SERVICE)
         }
     }
 
@@ -580,7 +596,7 @@ class MainActivity : ComponentActivity() {
                     if (!isDestroyed && local === session) {
                         libraryLoading = false
                         libraryError = (failure as? CoreException)?.let(::origamiErrorInfo)
-                        libraryFailureMessage = if (failure is CoreException) null else failure.message ?: androidText("error.library")
+                        libraryFailureMessage = if (failure is CoreException) null else failureText(failure, OrigamiAndroidError.COULD_NOT_LOAD_THE_MACHINE_LIBRARY)
                     }
                 }
             },
@@ -595,7 +611,7 @@ class MainActivity : ComponentActivity() {
                     } }.getOrNull()
                 }
             val admissions = machineDetails.associate { it.first to it.second }
-            val privateKeys = machineDetails.filter { it.third.equals(OrigamiNetworkMode.PRIVATE.name, ignoreCase = true) }
+            val privateKeys = machineDetails.filter { it.third == OrigamiNetworkMode.PRIVATE }
                 .map { it.first }.toSet()
             val availableCommands = core.commands()
             val details = list.firstOrNull { it.key == selectedKey }?.let { row ->
@@ -714,7 +730,7 @@ class MainActivity : ComponentActivity() {
     private fun requestSurface(key: String, surface: OrigamiSurface) {
         val local = session ?: return
         local.withCore(onFailure = { failure -> runOnUiThread {
-            if (!isDestroyed) error = failure.message ?: androidText("error.screen")
+            if (!isDestroyed) error = failureText(failure, OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SCREEN)
         } }) { core ->
             core.openMachine(key).use { it.showSurface(surface) }
             runOnUiThread {
@@ -736,7 +752,7 @@ class MainActivity : ComponentActivity() {
         if (screen != null || screenLoading) return
         val activeCopyMode = local.copyModeFor(key)
         if (activeCopyMode == null) {
-            error = androidText("error.screen")
+            error = origamiAndroidError(OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SCREEN)
             return
         }
         screenLoading = true
@@ -746,7 +762,7 @@ class MainActivity : ComponentActivity() {
                 if (generation != screenGeneration) return@runOnUiThread
                 screenLoading = false
                 if (!isDestroyed && local === session && navigation.selectedKey == key) {
-                    error = failure.message ?: androidText("error.screen")
+                    error = failureText(failure, OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SCREEN)
                 }
             }
         }) { core ->
@@ -803,7 +819,7 @@ class MainActivity : ComponentActivity() {
                 serialLoading = false
                 serialPendingKey = null
                 consolePanelShown = false
-                if (!isDestroyed) error = failure.message ?: androidText("error.serial")
+                if (!isDestroyed) error = failureText(failure, OrigamiAndroidError.COULD_NOT_OPEN_THE_SERIAL_CONSOLE)
             }
         }) { core ->
             val machine = core.openMachine(key)
@@ -832,7 +848,7 @@ class MainActivity : ComponentActivity() {
         guestReturn = previous
         if (key != null) navigation.select(key)
         diagnosticsPage = DiagnosticsPage(key, session)
-        if (session == null) diagnosticsFailure = androidText("error.service")
+        if (session == null) diagnosticsFailure = origamiAndroidError(OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SERVICE)
     }
 
     private fun visibleDiagnosticsPage(): DiagnosticsPage? = diagnosticsPage?.takeIf {
@@ -855,7 +871,7 @@ class MainActivity : ComponentActivity() {
         } catch (failure: Exception) {
             if (visibleDiagnosticsPage() === page) {
                 diagnostics = null
-                diagnosticsFailure = failure.message ?: androidText("error.diagnostics")
+                diagnosticsFailure = failureText(failure, OrigamiAndroidError.COULD_NOT_LOAD_DIAGNOSTICS)
             }
         }
     }
@@ -897,7 +913,7 @@ class MainActivity : ComponentActivity() {
             if (!isDestroyed && setup && setupLoadGeneration == generation) {
                 offerings = emptyList()
                 setupLoading = false
-                setupCatalogueError = failure.message ?: androidText("error.setup")
+                setupCatalogueError = failureText(failure, OrigamiAndroidError.COULD_NOT_PREPARE_THE_MACHINE)
             }
         } }) { core ->
             core.setAndroidMemoryInfo(androidHostMemory(this))
@@ -952,7 +968,7 @@ class MainActivity : ComponentActivity() {
                         if (!diskChoiceTouched) useReadyDisk = disks.isNotEmpty()
                         if (disks.isEmpty()) useReadyDisk = false
                     }, onFailure = { failure ->
-                        readyDisks.fail(request, failure.message ?: androidText("error.setup"))
+                        readyDisks.fail(request, failureText(failure, OrigamiAndroidError.COULD_NOT_PREPARE_THE_MACHINE))
                     })
                 }
             }
@@ -967,7 +983,7 @@ class MainActivity : ComponentActivity() {
         local.withCore(onFailure = { failure -> runOnUiThread {
             if (!isDestroyed && local === session && generation == nameValidationGeneration && newName == name) {
                 nameValidationPending = false
-                nameProblem = failure.message ?: androidText("error.setup")
+                nameProblem = failureText(failure, OrigamiAndroidError.COULD_NOT_PREPARE_THE_MACHINE)
             }
         } }) { core ->
             val problem = core.machineNameProblem(name)
@@ -987,7 +1003,7 @@ class MainActivity : ComponentActivity() {
         identityPreview = null
         identityCaption = null
         local.withCore(onFailure = { failure -> runOnUiThread {
-            if (generation == identityGeneration && !isDestroyed) setupMessage = failure.message ?: androidText("error.setup")
+            if (generation == identityGeneration && !isDestroyed) setupMessage = failureText(failure, OrigamiAndroidError.COULD_NOT_PREPARE_THE_MACHINE)
         } }) { core ->
             val (id, address) = draft.previewInput()
             val preview = core.previewNewIdentity(offering.id, offering.engine, id, address)
@@ -1024,12 +1040,12 @@ class MainActivity : ComponentActivity() {
         creationFailed = false
         val staged = externalSelection?.takeIf { externalForSetup }
         if (staged != null) {
-            val prom = if (requiresLocalProm(offering.engine)) promUri ?: return else null
+            val prom = if (origamiRequiresLocalProm(offering.engine)) promUri ?: return else null
             val started = try {
                 machineImport.startExternalMachine(newName, offering.id, offering.engine, prom, staged.id,
                     identityRequest(), setupMemoryMib)
             } catch (failure: Exception) {
-                error = failure.message ?: androidText("transfer.failed")
+                error = failureText(failure, OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE)
                 false
             }
             if (started) {
@@ -1038,18 +1054,18 @@ class MainActivity : ComponentActivity() {
                 externalCreationInFlight = true
                 importing = true
                 setupProgress = null
-                setupMessage = androidText("setup.importing")
-            } else if (error == null) error = androidText("transfer.external_open_again")
+                setupMessage = origamiTransferLabel(OrigamiTransferLabel.IMPORTING_MACHINE)
+            } else if (error == null) error = origamiAndroidError(OrigamiAndroidError.THE_COPIED_FILE_IS_NO_LONGER)
         } else if (noSystemDisk) {
-            val prom = if (requiresLocalProm(offering.engine)) promUri ?: return else null
+            val prom = if (origamiRequiresLocalProm(offering.engine)) promUri ?: return else null
             if (machineImport.start(newName, offering.id, offering.engine, prom, null, identityRequest(), setupMemoryMib)) {
                 importing = true
                 setupProgress = null
-                setupMessage = androidText("setup.importing")
-            } else error = androidText("transfer.failed")
+                setupMessage = origamiTransferLabel(OrigamiTransferLabel.IMPORTING_MACHINE)
+            } else error = origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE)
         } else if (useReadyDisk) {
             val disk = readyDisks.selected ?: return
-            val prom = if (requiresLocalProm(offering.engine)) promUri ?: return else null
+            val prom = if (origamiRequiresLocalProm(offering.engine)) promUri ?: return else null
             val metered = getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered != false
             if (readyDisks.needsConfirmation(metered)) {
                 pendingMetered = Triple(offering.engine + ":" + offering.id, disk.name, prom)
@@ -1057,11 +1073,11 @@ class MainActivity : ComponentActivity() {
             }
             startReadyMachine(offering, disk.name, prom)
         } else {
-            val rom = if (requiresLocalProm(offering.engine)) promUri ?: return else null
+            val rom = if (origamiRequiresLocalProm(offering.engine)) promUri ?: return else null
             val disk = diskUri ?: return
             importing = true
             setupProgress = null
-            setupMessage = androidText("setup.importing")
+            setupMessage = origamiTransferLabel(OrigamiTransferLabel.IMPORTING_MACHINE)
             machineImport.start(newName, offering.id, offering.engine, rom, disk, identityRequest(), setupMemoryMib)
         }
     }
@@ -1071,10 +1087,10 @@ class MainActivity : ComponentActivity() {
             selectedOffering?.let { it.engine + ":" + it.id } != offering.engine + ":" + offering.id ||
             !selectedMemoryAllowed(offering) || readyDisks.selected?.name != disk || newName.isBlank() ||
             nameValidationPending || nameProblem != null || firmwareProblem != null || identityPreview?.problem != null || identityPreview == null ||
-            (requiresLocalProm(offering.engine) && (prom == null || promUri != prom))) return
+            (origamiRequiresLocalProm(offering.engine) && (prom == null || promUri != prom))) return
         importing = true
         setupProgress = null
-        setupMessage = androidText("setup.importing")
+        setupMessage = origamiTransferLabel(OrigamiTransferLabel.IMPORTING_MACHINE)
         machineImport.startReady(newName, offering.id, offering.engine, disk, prom, identityRequest(), setupMemoryMib)
     }
 
@@ -1090,7 +1106,7 @@ class MainActivity : ComponentActivity() {
                     diskChoiceRequest = (status as? MachineImportStatus.AwaitingDiskChoice)?.runId
                     if (status == MachineImportStatus.Cancelling) {
                         setupProgress = null
-                        setupMessage = androidText("setup.cancelling")
+                        setupMessage = origamiTransferLabel(OrigamiTransferLabel.CANCELLING)
                     }
                     if (status is MachineImportStatus.Finished && machineImport.consume(status)) {
                         setupProgress = null
@@ -1112,7 +1128,7 @@ class MainActivity : ComponentActivity() {
                             }
                             is MachineImportResult.Exported -> {
                                 transferVisible = false
-                                lifecycleScope.launch { snackbars.showSnackbar(result.warning ?: androidText("library.exported").replace("{name}", result.name)) }
+                                lifecycleScope.launch { snackbars.showSnackbar(result.warning ?: origamiExported(result.name)) }
                                 refresh()
                             }
                             is MachineImportResult.DiskAdded -> {
@@ -1181,13 +1197,13 @@ class MainActivity : ComponentActivity() {
                                         null -> Unit
                                     }
                                     setupMessage = if (externalCreationInFlight)
-                                        result.message + "\n" + androidText("transfer.external_open_again")
+                                        result.message + "\n" + origamiAndroidError(OrigamiAndroidError.THE_COPIED_FILE_IS_NO_LONGER)
                                     else result.message.takeIf { result.field == null }
                                     externalCreationInFlight = false
                                     if (offerings.isEmpty()) loadSetupOfferings()
                                 } else {
                                     error = if (status.kind == MachineTransferKind.CREATE && externalCreationInFlight)
-                                        result.message + "\n" + androidText("transfer.external_open_again") else result.message
+                                        result.message + "\n" + origamiAndroidError(OrigamiAndroidError.THE_COPIED_FILE_IS_NO_LONGER) else result.message
                                     if (status.kind == MachineTransferKind.CREATE) externalCreationInFlight = false
                                 }
                             }
@@ -1201,7 +1217,7 @@ class MainActivity : ComponentActivity() {
     private fun cancelSetup() {
         if (importing) {
             machineImport.cancel()
-            setupMessage = androidText("setup.cancelling")
+            setupMessage = origamiTransferLabel(OrigamiTransferLabel.CANCELLING)
         } else {
             dismissSetup()
         }
@@ -1296,7 +1312,7 @@ class MainActivity : ComponentActivity() {
                 machine.setNetwork(mode, "", null, null)
                 machine.settings().network.mode
             }
-            if (!saved.equals(mode.name, ignoreCase = true)) throw IOException(androidText("error.network_save"))
+            if (saved != mode) throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_SAVE_NETWORK_SETTINGS))
             runOnUiThread { if (!isDestroyed) networkSettings.complete(request, saved, outboundAvailable) }
         }
     }
@@ -1308,7 +1324,7 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 if (!isDestroyed && cdGeneration == generation && navigation.selectedKey == key) {
                     cdDetails = null
-                    cdMessage = key to (failure.message ?: androidText("error.cd_load"))
+                    cdMessage = key to (failureText(failure, OrigamiAndroidError.COULD_NOT_LOAD_CD_SETTINGS))
                 }
             }
         }) { core ->
@@ -1341,7 +1357,7 @@ class MainActivity : ComponentActivity() {
                 if (!isDestroyed) {
                     cdBusyKey = null
                     cdCancellation = null
-                    cdMessage = failure?.let { key to (it.message ?: androidText("error.cd_change")) }
+                    cdMessage = failure?.let { key to (failureText(it, OrigamiAndroidError.COULD_NOT_CHANGE_THE_CD)) }
                     if (navigation.selectedKey == key) loadCd(key)
                     if (settingsKey == key) loadSettings(key)
                 }
@@ -1387,7 +1403,7 @@ class MainActivity : ComponentActivity() {
                 })
         }
         if (cdBusyKey == key && cdCancellation != null) {
-            TextButton(onClick = { cdCancellation?.cancel() }) { Text(androidText("navigation.cancel")) }
+            TextButton(onClick = { cdCancellation?.cancel() }) { Text(origamiUiString(OrigamiUiString.CANCEL)) }
         }
         cdMessage?.takeIf { it.first == key }?.second?.let { Text(it) }
     }
@@ -1483,7 +1499,7 @@ class MainActivity : ComponentActivity() {
         val generation = ++guestOpenGeneration
         local.withCore(onFailure = { failure -> runOnUiThread {
             if (generation == guestOpenGeneration && !isDestroyed && local === session) {
-                error = failure.message ?: androidText("error.screen")
+                error = failureText(failure, OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SCREEN)
             }
         } }) { core ->
             val state = core.openMachine(previous.key).use { it.view().state }
@@ -1520,7 +1536,7 @@ class MainActivity : ComponentActivity() {
         val local = session ?: return
         val generation = ++guestOpenGeneration
         local.withCore(onFailure = { failure -> runOnUiThread {
-            if (generation == guestOpenGeneration && !isDestroyed) error = failure.message ?: androidText("error.screen")
+            if (generation == guestOpenGeneration && !isDestroyed) error = failureText(failure, OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SCREEN)
         } }) { core ->
             val tab = core.openMachine(key).use { it.stage(OrigamiPlatform.ANDROID) }
             runOnUiThread {
@@ -1587,7 +1603,7 @@ class MainActivity : ComponentActivity() {
     private fun loadDownloads() {
         val local = session ?: return
         local.withCore(onFailure = { failure ->
-            runOnUiThread { if (!isDestroyed) error = failure.message ?: androidText("error.settings_load") }
+            runOnUiThread { if (!isDestroyed) error = failureText(failure, OrigamiAndroidError.COULD_NOT_LOAD_MACHINE_SETTINGS) }
         }) { core ->
             val disks = core.cachedDisks()
             val machineBytes = File(filesDir, "machines").walkTopDown().filter { it.isFile }.sumOf { it.length() }
@@ -1604,7 +1620,7 @@ class MainActivity : ComponentActivity() {
 
     private fun removeDownload(key: String) {
         session?.withCore(onFailure = { failure ->
-            runOnUiThread { if (!isDestroyed) error = failure.message ?: androidText("error.settings_save") }
+            runOnUiThread { if (!isDestroyed) error = failureText(failure, OrigamiAndroidError.COULD_NOT_SAVE_MACHINE_SETTINGS) }
         }) { core ->
             core.removeCachedDisk(key)
             runOnUiThread { if (!isDestroyed && preferencesOpen) loadDownloads() }
@@ -1645,7 +1661,7 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 if (!isDestroyed && settingsKey == key) {
                     settingsBusy = false
-                    error = failure.message ?: androidText("error.settings_load")
+                    error = failureText(failure, OrigamiAndroidError.COULD_NOT_LOAD_MACHINE_SETTINGS)
                 }
             }
         }) { core ->
@@ -1673,7 +1689,7 @@ class MainActivity : ComponentActivity() {
         local.withCore(onFailure = { failure ->
             runOnUiThread {
                 settingsBusy = false
-                if (!isDestroyed && settingsKey == key) error = failure.message ?: androidText("error.settings_save")
+                if (!isDestroyed && settingsKey == key) error = failureText(failure, OrigamiAndroidError.COULD_NOT_SAVE_MACHINE_SETTINGS)
             }
         }) { core ->
             core.openMachine(key).use(edit)
@@ -1692,7 +1708,7 @@ class MainActivity : ComponentActivity() {
                 try {
                     java.nio.file.Files.createDirectory(path)
                 } catch (_: java.nio.file.FileAlreadyExistsException) {
-                    if (!java.nio.file.Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) throw IOException(androidText("error.settings_save"))
+                    if (!java.nio.file.Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_SAVE_MACHINE_SETTINGS))
                 }
             }
             ensureDirectory(root)
@@ -1708,7 +1724,7 @@ class MainActivity : ComponentActivity() {
         repairLookupKey = key
         local.withCore(onFailure = { failure -> runOnUiThread {
             repairLookupKey = null
-            if (!isDestroyed) error = failure.message ?: androidText("error.library")
+            if (!isDestroyed) error = failureText(failure, OrigamiAndroidError.COULD_NOT_LOAD_THE_MACHINE_LIBRARY)
         } }) { core ->
             val drive = core.openMachine(key).use { it.missingDiskForRepair() }
             runOnUiThread {
@@ -1860,7 +1876,7 @@ class MainActivity : ComponentActivity() {
         if (intent.action == MachineImportService.OPEN_IMPORT) {
             if (machineImport.status.value.active) {
                 if (machineImport.isDiskCheck()) openStoragePreferences()
-                else if (machineImport.titleKey() == "setup.creating") openSetup() else transferVisible = true
+                else if (machineImport.titleString() == OrigamiTransferLabel.CREATING_MACHINE) openSetup() else transferVisible = true
             }
             return
         }
@@ -1899,7 +1915,7 @@ class MainActivity : ComponentActivity() {
         machineImport.discardExternalAsync(selection.id) { result ->
             if (!isDestroyed) {
                 externalCleanup = false
-                result.exceptionOrNull()?.let { error = it.message ?: androidText("transfer.failed") }
+                result.exceptionOrNull()?.let { error = failureText(it, OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE) }
             }
         }
     }
@@ -1916,19 +1932,19 @@ class MainActivity : ComponentActivity() {
                     externalForSetup = forSetup
                     externalDestinationOpen = !forSetup
                 } else if (id != null && !machineImport.status.value.active) {
-                    error = androidText("transfer.external_open_again")
+                    error = origamiAndroidError(OrigamiAndroidError.THE_COPIED_FILE_IS_NO_LONGER)
                 }
-            }, onFailure = { failure -> error = failure.message ?: androidText("transfer.failed") })
+            }, onFailure = { failure -> error = failureText(failure, OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE) })
         }
     }
 
     private fun stageExternalMedia(reference: ExternalMediaReference): Boolean {
         if (externalSelection != null || externalCleanup || externalRestoring) {
-            error = androidText("transfer.external_pending")
+            error = origamiAndroidError(OrigamiAndroidError.FINISH_OR_DISCARD_THE_COPIED_FILE)
             return false
         }
         if (machineImport.status.value.active) {
-            error = androidText("transfer.busy")
+            error = origamiAndroidError(OrigamiAndroidError.FINISH_THE_CURRENT_TRANSFER_FIRST)
             return false
         }
         return try {
@@ -1936,10 +1952,10 @@ class MainActivity : ComponentActivity() {
             if (started) {
                 externalStageInFlight = true
                 transferVisible = true
-            } else error = androidText("transfer.failed")
+            } else error = origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE)
             started
         } catch (failure: Exception) {
-            error = failure.message ?: androidText("transfer.failed")
+            error = failureText(failure, OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE)
             false
         }
     }
@@ -1949,18 +1965,18 @@ class MainActivity : ComponentActivity() {
             intent.action != Intent.ACTION_SEND_MULTIPLE) return
         when (val result = ExternalMediaIntent.read(intent)) {
             is ExternalMediaIntentResult.Accepted -> stageExternalMedia(result.reference)
-            is ExternalMediaIntentResult.TooMany -> error = androidText("media.external.too_many")
-            ExternalMediaIntentResult.MissingReadGrant -> error = androidText("media.external.permission")
-            ExternalMediaIntentResult.Unsupported -> error = androidText("media.external.unsupported")
+            is ExternalMediaIntentResult.TooMany -> error = origamiAndroidError(OrigamiAndroidError.OPEN_ONE_FILE_AT_A_TIME)
+            ExternalMediaIntentResult.MissingReadGrant -> error = origamiAndroidError(OrigamiAndroidError.ORIGAMI_DOESNT_HAVE_PERMISSION_TO_READ)
+            ExternalMediaIntentResult.Unsupported -> error = origamiTransferLabel(OrigamiTransferLabel.CHOOSE_AN_ORIGAMI_MACHINE_FOLDER_DISK)
         }
     }
 
     private fun acceptExternalDrop(event: android.view.DragEvent) {
         when (val result = readExternalMediaDrop(event)) {
             is ExternalMediaDropResult.Accepted -> result.lease.use { stageExternalMedia(it.reference) }
-            is ExternalMediaDropResult.TooMany -> error = androidText("media.external.too_many")
-            ExternalMediaDropResult.MissingReadGrant -> error = androidText("media.external.permission")
-            ExternalMediaDropResult.Unsupported -> error = androidText("media.external.unsupported")
+            is ExternalMediaDropResult.TooMany -> error = origamiAndroidError(OrigamiAndroidError.OPEN_ONE_FILE_AT_A_TIME)
+            ExternalMediaDropResult.MissingReadGrant -> error = origamiAndroidError(OrigamiAndroidError.ORIGAMI_DOESNT_HAVE_PERMISSION_TO_READ)
+            ExternalMediaDropResult.Unsupported -> error = origamiTransferLabel(OrigamiTransferLabel.CHOOSE_AN_ORIGAMI_MACHINE_FOLDER_DISK)
         }
     }
 
@@ -1981,19 +1997,19 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 val result = saveGuestScreenshot(view, name)
-                if (snackbars.showSnackbar(androidText("screen.screenshot_saved"),
+                if (snackbars.showSnackbar(origamiAlertText(OrigamiAlertText.SAVED_TO_PICTURES_ORIGAMI),
                         origamiShowInLabel(OrigamiPlatform.ANDROID)) == SnackbarResult.ActionPerformed) {
                     try {
                         startActivity(screenshotShowIntent(result))
                     } catch (_: android.content.ActivityNotFoundException) {
-                        error = androidText("screen.screenshot_open_error")
+                        error = origamiAndroidError(OrigamiAndroidError.THE_SCREENSHOT_WAS_SAVED_BUT_NO)
                     }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 android.util.Log.w("OrigamiScreenshot", "Could not save screenshot", failure)
-                error = androidText("screen.screenshot_error")
+                error = origamiAndroidError(OrigamiAndroidError.COULD_NOT_SAVE_THE_SCREENSHOT)
             } finally {
                 capturingScreenshot = false
             }
@@ -2085,7 +2101,7 @@ class MainActivity : ComponentActivity() {
         screenReadyOffered = key
         local.withCore { it.openMachine(key).use { machine -> machine.screenReadyShown() } }
         lifecycleScope.launch {
-            val result = snackbars.showSnackbar(androidText("screen.ready"), origamiUiString(OrigamiUiString.SHOW_SCREEN))
+            val result = snackbars.showSnackbar(origamiGuestLabel(OrigamiGuestLabel.SCREEN_READY), origamiUiString(OrigamiUiString.SHOW_SCREEN))
             if (result == SnackbarResult.ActionPerformed && serialKey == key && navigation.selectedKey == key) {
                 serial?.showSurface(OrigamiSurface.SCREEN)
                 retireSerial()
@@ -2197,7 +2213,7 @@ class MainActivity : ComponentActivity() {
                 lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     if (screen === active && screenReady && !prefs().getBoolean("portrait-hint-seen", false)) {
                         val visuals = object : SnackbarVisuals {
-                            override val message = androidText("screen_portrait_hint")
+                            override val message = origamiAlertText(OrigamiAlertText.TURN_THE_PHONE_SIDEWAYS_FOR_A)
                             override val actionLabel: String? = null
                             override val withDismissAction = false
                             override val duration = SnackbarDuration.Short
@@ -2230,7 +2246,7 @@ class MainActivity : ComponentActivity() {
             ?.takeIf { cdBusyKey == null && cdTransferKey == null && !importing }
         val backMotion = predictivePaneBack(previewLibrary = !expanded || !fullScreen) { backFromGuest(expanded) }
         Column(Modifier.fillMaxSize().then(backMotion)) {
-            if (screenReady && active.copyMode) Text(androidText("screen.copy_mode"), Modifier.padding(horizontal = 16.dp))
+            if (screenReady && active.copyMode) Text(origamiSettingsLabel(OrigamiSettingsLabel.COPY_DISPLAY_MODE), Modifier.padding(horizontal = 16.dp))
             thermalNotices[active.key]?.let { message ->
                 GuestThermalNotice(
                     message,
@@ -2319,13 +2335,13 @@ class MainActivity : ComponentActivity() {
                 ) { modifier ->
                     AndroidView(
                         modifier = modifier.testTag("machine-screen").semantics {
-                            stateDescription = androidText(if (screenReady) "screen.ready" else "screen.connecting")
+                            stateDescription = origamiGuestLabel(if (screenReady) OrigamiGuestLabel.SCREEN_READY else OrigamiGuestLabel.CONNECTING_TO_THE_SCREEN)
                         },
                         factory = { context ->
                             check(active.lease.attach())
                             lateinit var viewInput: GuestInput
                             viewInput = GuestInput(active.machine, onError = { failure ->
-                                if (screen === active && ScreenInputHandoff.accepts(active.key, viewInput)) error = failure.message ?: androidText("error.input")
+                                if (screen === active && ScreenInputHandoff.accepts(active.key, viewInput)) error = failureText(failure, OrigamiAndroidError.COULD_NOT_SEND_INPUT_TO_THE_MACHINE)
                             }, isCurrent = { ScreenInputHandoff.accepts(active.key, viewInput) },
                                 onCaptureChange = { pointerCaptured = it },
                                 onPointerCaptureHint = { captureHint = it },
@@ -2344,21 +2360,20 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onPictureUnsupported = {
                                     if (screen === active && screenView === currentView) {
-                                        lifecycleScope.launch { snackbars.showSnackbar(androidText("screen.picture_unsupported")) }
+                                        lifecycleScope.launch { snackbars.showSnackbar(origamiAndroidError(OrigamiAndroidError.THIS_PICTURE_SIZE_IS_NOT_SUPPORTED)) }
                                     }
                                 },
                                 onError = { status ->
                                     if (screen === active && screenView === currentView) {
                                         screenReady = false
-                                        screenError = if (active.copyMode) androidText("screen.error")
-                                            .replace("{status}", status.toString())
-                                        else androidText("screen.hardware_unavailable")
+                                        screenError = if (active.copyMode) origamiScreenStopped(status.toString())
+                                        else origamiAndroidError(OrigamiAndroidError.THE_HARDWARE_DISPLAY_IS_UNAVAILABLE)
                                     }
                                 },
                             ) { attached ->
                                 if (!attached && screen === active && screenView === currentView) {
                                     screenReady = false
-                                    screenError = androidText("screen.hardware_unavailable")
+                                    screenError = origamiAndroidError(OrigamiAndroidError.THE_HARDWARE_DISPLAY_IS_UNAVAILABLE)
                                 }
                             }.also { view ->
                                 currentView = view
@@ -2401,8 +2416,8 @@ class MainActivity : ComponentActivity() {
                     GuestScreenAnnouncements(origamiStateLabel(console.view().shown).word,
                         surfaceAnnouncement.takeIf { surfaceAnnouncementKey == serialKey })
                     Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        TextButton(onClick = { backFromGuest(expanded) }) { Text(androidText("navigation.back")) }
-                        Text(androidText("console.title"), style = MaterialTheme.typography.titleLarge,
+                        TextButton(onClick = { backFromGuest(expanded) }) { Text(origamiUiString(OrigamiUiString.BACK)) }
+                        Text(origamiUiString(OrigamiUiString.CONSOLE), style = MaterialTheme.typography.titleLarge,
                             modifier = Modifier.weight(1f))
                         serialKey?.takeIf { key ->
                             consoleWindowKey == null && console.stage(OrigamiPlatform.ANDROID).hasScreen &&
@@ -2527,38 +2542,38 @@ class MainActivity : ComponentActivity() {
     private fun Confirmations() {
         error?.let { message ->
             AlertDialog(onDismissRequest = { error = null }, text = { Text(message) },
-                confirmButton = { TextButton(onClick = { error = null }) { Text(androidText("navigation.ok")) } })
+                confirmButton = { TextButton(onClick = { error = null }) { Text(origamiUiString(OrigamiUiString.OK)) } })
         }
         if (discardSetup) {
             AlertDialog(onDismissRequest = { discardSetup = false },
-                title = { Text(androidText("setup.discard.title")) },
+                title = { Text(origamiAlertText(OrigamiAlertText.DISCARD_THIS_MACHINE)) },
                 dismissButton = {
-                    TextButton(onClick = { discardSetup = false }) { Text(androidText("navigation.cancel")) }
+                    TextButton(onClick = { discardSetup = false }) { Text(origamiUiString(OrigamiUiString.CANCEL)) }
                 },
                 confirmButton = {
-                    TextButton(onClick = ::clearSetupDraft) { Text(androidText("setup.discard.confirm")) }
+                    TextButton(onClick = ::clearSetupDraft) { Text(origamiUiString(OrigamiUiString.DELETE)) }
                 })
         }
         pendingMetered?.let { (offeringKey, disk, prom) ->
             AlertDialog(onDismissRequest = { pendingMetered = null },
-                title = { Text(androidText("mobile_data.download_unknown")) },
-                dismissButton = { TextButton(onClick = { pendingMetered = null }) { Text(androidText("mobile_data.cancel")) } },
+                title = { Text(origamiAlertText(OrigamiAlertText.DOWNLOAD_REQUIRED_FILES_OVER_MOBILE_DATA)) },
+                dismissButton = { TextButton(onClick = { pendingMetered = null }) { Text(origamiUiString(OrigamiUiString.CANCEL)) } },
                 confirmButton = { TextButton(onClick = {
                     pendingMetered = null
                     selectedOffering?.takeIf { it.engine + ":" + it.id == offeringKey }?.let { startReadyMachine(it, disk, prom) }
-                }) { Text(androidText("mobile_data.confirm")) } })
+                }) { Text(origamiUiString(OrigamiUiString.DOWNLOAD)) } })
         }
         powerKey?.let { key ->
             val name = machines.firstOrNull { it.key == key }?.name.orEmpty()
             AlertDialog(onDismissRequest = { powerKey = null },
-                title = { Text(androidText("power.confirm")) },
+                title = { Text(origamiAlertText(OrigamiAlertText.POWER_OFF_THIS_MACHINE)) },
                 text = { Text(name) },
                 confirmButton = {
                     TextButton(onClick = { powerKey = null; dispatchSessionAction(key, SessionService.ACTION_STOP) }) {
-                        Text(androidText("machine.stop"), color = MaterialTheme.colorScheme.error)
+                        Text(origamiUiString(OrigamiUiString.POWER_OFF), color = MaterialTheme.colorScheme.error)
                     }
                 },
-                dismissButton = { TextButton(onClick = { powerKey = null }) { Text(androidText("navigation.cancel")) } })
+                dismissButton = { TextButton(onClick = { powerKey = null }) { Text(origamiUiString(OrigamiUiString.CANCEL)) } })
         }
         forceConfirmation?.let { (key, failure) ->
             val name = machines.firstOrNull { it.key == key }?.name ?: key
@@ -2580,13 +2595,13 @@ class MainActivity : ComponentActivity() {
         }
         powerNote?.let { key ->
             AlertDialog(onDismissRequest = { powerNote = null },
-                title = { Text(androidText("power.title")) }, text = { Text(androidText("power.body")) },
+                title = { Text(origamiAlertText(OrigamiAlertText.MACHINES_USE_A_LOT_OF_POWER)) }, text = { Text(origamiAlertText(OrigamiAlertText.IRIX_KEEPS_THE_EMULATED_PROCESSORS_BUSY)) },
                 confirmButton = {
                     TextButton(onClick = {
                         powerNote = null
                         prefs().edit().putBoolean("power-note-seen", true).apply()
                         offerNotificationPermission(key)
-                    }) { Text(androidText("power.ok")) }
+                    }) { Text(origamiUiString(OrigamiUiString.OK)) }
                 })
         }
         externalSelection?.takeIf { externalDestinationOpen }?.let { selection ->
@@ -2594,9 +2609,9 @@ class MainActivity : ComponentActivity() {
             val cd = cdDetails?.takeIf { it.key == selected?.key && !it.changeBlocked &&
                 cdBusyKey == null && cdTransferKey == null && diskRepairKey == null && diskAddKey == null }
             AlertDialog(onDismissRequest = ::discardExternalSelection,
-                title = { Text(androidText("transfer.external.title")) },
-                text = { Text(androidText("transfer.external.body").replace("{name}", selection.displayName)) },
-                dismissButton = { TextButton(onClick = ::discardExternalSelection) { Text(androidText("navigation.cancel")) } },
+                title = { Text(origamiTransferLabel(OrigamiTransferLabel.FILE_COPIED)) },
+                text = { Text(origamiMachineReady(selection.displayName)) },
+                dismissButton = { TextButton(onClick = ::discardExternalSelection) { Text(origamiUiString(OrigamiUiString.CANCEL)) } },
                 confirmButton = { Column {
                     TextButton(onClick = {
                         externalDestinationOpen = false
@@ -2606,13 +2621,13 @@ class MainActivity : ComponentActivity() {
                         noSystemDisk = false
                         diskChoiceTouched = true
                         diskUri = null
-                    }) { Text(androidText("transfer.external.new_machine")) }
+                    }) { Text(origamiUiString(OrigamiUiString.NEW_MACHINE_FROM_THIS_DISK)) }
                     if (selected != null && cd != null) TextButton(onClick = {
                         val started = try {
                             if (cd.name != null) machineImport.startExternalCdReplace(selected.key, cd.name, selection.id)
                             else machineImport.startExternalCdImport(selected.key, selection.id)
                         } catch (failure: Exception) {
-                            error = failure.message ?: androidText("transfer.failed")
+                            error = failureText(failure, OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE)
                             false
                         }
                         if (started) {
@@ -2620,16 +2635,16 @@ class MainActivity : ComponentActivity() {
                             transferVisible = true
                             externalSelection = null
                             externalDestinationOpen = false
-                        } else if (error == null) error = androidText("transfer.external_open_again")
-                    }) { Text(androidText("transfer.external.insert_cd")) }
+                        } else if (error == null) error = origamiAndroidError(OrigamiAndroidError.THE_COPIED_FILE_IS_NO_LONGER)
+                    }) { Text(origamiTransferLabel(OrigamiTransferLabel.INSERT_AS_CD)) }
                 } })
         }
         if (localNetworkExplanation && localNetworkStart != null) {
             AlertDialog(onDismissRequest = {
                 localNetworkExplanation = false
                 localNetworkStart = null
-            }, title = { Text(androidText("network.local.title")) },
-                text = { Text(androidText("network.local.body")) },
+            }, title = { Text(origamiAlertText(OrigamiAlertText.LET_MACHINES_REACH_YOUR_LOCAL_NETWORK)) },
+                text = { Text(origamiAlertText(OrigamiAlertText.IRIX_CAN_USE_THE_INTERNET_WITHOUT)) },
                 dismissButton = {
                     TextButton(onClick = {
                         val key = localNetworkStart
@@ -2637,26 +2652,26 @@ class MainActivity : ComponentActivity() {
                         localNetworkStart = null
                         prefs().edit().putBoolean("local-network-asked", true).apply()
                         if (key != null && navigation.selectedKey == key && canStartMachine(key)) startMachine(key)
-                    }) { Text(androidText("notification.not_now")) }
+                    }) { Text(origamiAlertText(OrigamiAlertText.NOT_NOW)) }
                 }, confirmButton = {
                     TextButton(onClick = {
                         localNetworkExplanation = false
                         prefs().edit().putBoolean("local-network-asked", true).apply()
                         localNetworkPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
-                    }) { Text(androidText("notification.continue")) }
+                    }) { Text(origamiUiString(OrigamiUiString.CONTINUE)) }
                 })
         }
         askNotifications?.let { key ->
             AlertDialog(onDismissRequest = { askNotifications = null },
-                title = { Text(androidText("notification.permission.title")) },
-                text = { Text(androidText("notification.permission.body")) },
+                title = { Text(origamiAlertText(OrigamiAlertText.SHOW_RUNNING_MACHINES_IN_NOTIFICATIONS)) },
+                text = { Text(origamiAlertText(OrigamiAlertText.ANDROID_SHOWS_A_NOTIFICATION_WHILE_A)) },
                 dismissButton = {
                     TextButton(onClick = {
                         askNotifications = null
                         prefs().edit().putBoolean("notification-explained", true).apply()
                         notificationNotice = true
                         offerLocalNetworkPermission(key)
-                    }) { Text(androidText("notification.not_now")) }
+                    }) { Text(origamiAlertText(OrigamiAlertText.NOT_NOW)) }
                 },
                 confirmButton = {
                     TextButton(onClick = {
@@ -2664,7 +2679,7 @@ class MainActivity : ComponentActivity() {
                         prefs().edit().putBoolean("notification-explained", true).apply()
                         pendingStart = key
                         permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    }) { Text(androidText("notification.continue")) }
+                    }) { Text(origamiUiString(OrigamiUiString.CONTINUE)) }
                 })
         }
     }
@@ -2675,7 +2690,7 @@ class MainActivity : ComponentActivity() {
         removeBusy = true
         local.withCore(onFailure = { failure -> runOnUiThread {
             removeBusy = false
-            if (!isDestroyed) error = failure.message ?: androidText("error.library")
+            if (!isDestroyed) error = failureText(failure, OrigamiAndroidError.COULD_NOT_LOAD_THE_MACHINE_LIBRARY)
         } }) { core ->
             val plan = core.removePlan(key)
             runOnUiThread {
@@ -2691,7 +2706,7 @@ class MainActivity : ComponentActivity() {
         removeBusy = true
         local.withCore(onFailure = { failure -> runOnUiThread {
             removeBusy = false
-            if (!isDestroyed) error = failure.message ?: androidText("error.library")
+            if (!isDestroyed) error = failureText(failure, OrigamiAndroidError.COULD_NOT_LOAD_THE_MACHINE_LIBRARY)
         } }) { core ->
             val removed = core.removeMachine(key)
             runOnUiThread {
@@ -2716,7 +2731,7 @@ class MainActivity : ComponentActivity() {
         upgradeKey = key
         local.withCore(onFailure = { failure -> runOnUiThread {
             upgradeKey = null
-            if (!isDestroyed) error = failure.message ?: androidText("error.library")
+            if (!isDestroyed) error = failureText(failure, OrigamiAndroidError.COULD_NOT_LOAD_THE_MACHINE_LIBRARY)
         } }) { core ->
             core.upgradeMachine(key)
             runOnUiThread { upgradeKey = null; if (!isDestroyed) refresh() }
@@ -2751,16 +2766,16 @@ class MainActivity : ComponentActivity() {
     private fun ArchiveDialogs() {
         if (archiveNameDialog) AlertDialog(
             onDismissRequest = { archiveNameDialog = false },
-            title = { Text(androidText("library.import")) },
-            text = { OutlinedTextField(archiveName, { archiveName = it }, label = { Text(androidText("setup.name")) }, singleLine = true) },
+            title = { Text(origamiLibraryLabel(OrigamiLibraryLabel.IMPORT_A_MACHINE)) },
+            text = { OutlinedTextField(archiveName, { archiveName = it }, label = { Text(origamiUiString(OrigamiUiString.NAME)) }, singleLine = true) },
             confirmButton = { TextButton(enabled = archiveName.isNotBlank(), onClick = {
                 archiveNameDialog = false
                 archiveImportPending = true
                 archiveExportKey = null
                 archiveExportName = null
                 chooseArchiveFolder.launch(null)
-            }) { Text(androidText("library.import")) } },
-            dismissButton = { TextButton(onClick = { archiveNameDialog = false }) { Text(androidText("navigation.cancel")) } },
+            }) { Text(origamiLibraryLabel(OrigamiLibraryLabel.IMPORT_A_MACHINE)) } },
+            dismissButton = { TextButton(onClick = { archiveNameDialog = false }) { Text(origamiUiString(OrigamiUiString.CANCEL)) } },
         )
         diskChoiceRequest?.let { runId ->
             ChdDiskChoiceDialog(runId, onChoose = { id, apart -> machineImport.chooseDiskOverlay(id, apart) },
@@ -2778,13 +2793,13 @@ class MainActivity : ComponentActivity() {
             }
             AlertDialog(
                 onDismissRequest = { transferVisible = false },
-                title = { Text(androidText(machineImport.titleKey())) },
+                title = { Text(origamiTransferLabel(machineImport.titleString())) },
                 text = { Column {
                     progress?.second?.takeIf { it.isNotBlank() }?.let { Text(it) }
                     val fraction = progress?.first
                     if (fraction == null) LinearProgressIndicator() else LinearProgressIndicator(progress = { fraction })
                 } },
-                confirmButton = { if (canCancel) TextButton(onClick = { machineImport.cancel() }) { Text(androidText("navigation.cancel")) } },
+                confirmButton = { if (canCancel) TextButton(onClick = { machineImport.cancel() }) { Text(origamiUiString(OrigamiUiString.CANCEL)) } },
             )
         }
     }
@@ -2826,8 +2841,8 @@ class MainActivity : ComponentActivity() {
                 if (notificationNotice && notificationHasRun) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text(androidText("notification.banner"), Modifier.weight(1f))
-                        TextButton(onClick = {}) { Text(androidText("notification.turn_on")) }
+                        Text(origamiAlertText(OrigamiAlertText.NOTIFICATIONS_ARE_OFF_FOR_ORIGAMI), Modifier.weight(1f))
+                        TextButton(onClick = {}) { Text(origamiSettingsLabel(OrigamiSettingsLabel.TURN_ON)) }
                     }
                 }
                 MachineLibrary(machines, expanded = false, loading = libraryLoading,
@@ -2876,7 +2891,7 @@ class MainActivity : ComponentActivity() {
                             if (failure == null) androidx.compose.material3.CircularProgressIndicator()
                             else Column {
                                 Text(failure)
-                                TextButton(onClick = ::retryLibrary) { Text(androidText("network.retry")) }
+                                TextButton(onClick = ::retryLibrary) { Text(origamiUiString(OrigamiUiString.CHECK_AGAIN)) }
                             }
                         }
                     }
@@ -2953,8 +2968,8 @@ class MainActivity : ComponentActivity() {
                         if (notificationNotice && notificationHasRun && !fullScreen) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                                Text(androidText("notification.banner"), Modifier.weight(1f))
-                                TextButton(onClick = ::openNotificationSettings) { Text(androidText("notification.turn_on")) }
+                                Text(origamiAlertText(OrigamiAlertText.NOTIFICATIONS_ARE_OFF_FOR_ORIGAMI), Modifier.weight(1f))
+                                TextButton(onClick = ::openNotificationSettings) { Text(origamiSettingsLabel(OrigamiSettingsLabel.TURN_ON)) }
                             }
                         }
                         val detailContent: (@Composable () -> Unit)? = when {
@@ -3050,7 +3065,7 @@ class MainActivity : ComponentActivity() {
         val importStatus = machineImport.status.value
         importing = importStatus.active
         if (importing) {
-            setupMessage = androidText(if (importStatus == MachineImportStatus.Cancelling) "setup.cancelling" else "setup.importing")
+            setupMessage = origamiTransferLabel(if (importStatus == MachineImportStatus.Cancelling) OrigamiTransferLabel.CANCELLING else OrigamiTransferLabel.IMPORTING_MACHINE)
         }
         if (cleanedMediaStages.compareAndSet(false, true)) {
             val abandoned = abandonedMediaStages(File(filesDir, "media-staging"))
@@ -3123,7 +3138,7 @@ class MainActivity : ComponentActivity() {
                 externalStageInFlight = true
             } else {
                 transferVisible = false
-                error = androidText("transfer.external_open_again")
+                error = origamiAndroidError(OrigamiAndroidError.THE_COPIED_FILE_IS_NO_LONGER)
             }
         }
         diskAddKey = machineImport.activeDiskAddKey()
@@ -3191,8 +3206,8 @@ class MainActivity : ComponentActivity() {
         if (!bound) {
             libraryLoading = false
             libraryError = null
-            libraryFailureMessage = androidText("error.service")
-            if (diagnosticsPage != null) diagnosticsFailure = androidText("error.service")
+            libraryFailureMessage = origamiAndroidError(OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SERVICE)
+            if (diagnosticsPage != null) diagnosticsFailure = origamiAndroidError(OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SERVICE)
         }
     }
 
@@ -3272,7 +3287,7 @@ class MainActivity : ComponentActivity() {
                 if (input != null) input.releaseAllKeys() else {
                     val local = session ?: return false
                     local.withCore(onFailure = { failure -> runOnUiThread {
-                        if (!isDestroyed) error = failure.message ?: androidText("error.input")
+                        if (!isDestroyed) error = failureText(failure, OrigamiAndroidError.COULD_NOT_SEND_INPUT_TO_THE_MACHINE)
                     } }) { core -> core.openMachine(key).use { it.releaseAllKeys() } }
                 }
             }
@@ -3280,7 +3295,7 @@ class MainActivity : ComponentActivity() {
                 if (key == null) return false
                 val local = session ?: return false
                 local.withCore(onFailure = { failure -> runOnUiThread {
-                    if (!isDestroyed) error = failure.message ?: androidText("error.screen")
+                    if (!isDestroyed) error = failureText(failure, OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SCREEN)
                 } }) { core ->
                     val surface = core.openMachine(key).use { it.stage(OrigamiPlatform.ANDROID).surface }
                     runOnUiThread {

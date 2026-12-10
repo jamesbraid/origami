@@ -409,7 +409,7 @@ pub fn build(app: &Rc<App>, id: WindowId) -> Rc<Win> {
         // A click or an arrow selects; Return gives the machine the keyboard.
         .activate_on_single_click(false)
         .build();
-    list.update_property(&[gtk::accessible::Property::Label("Machines")]);
+    list.update_property(&[gtk::accessible::Property::Label(UiString::Machines.text())]);
     // The row menu's host: a GtkListBox disposes by removing every child as a
     // row and loops forever on a popover, so the popover hangs off a box.
     let list_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -423,7 +423,7 @@ pub fn build(app: &Rc<App>, id: WindowId) -> Rc<Win> {
         let side_head = adw::HeaderBar::builder()
             .show_end_title_buttons(false)
             .build();
-        let heading = adw::WindowTitle::new("Machines", "");
+        let heading = adw::WindowTitle::new(UiString::Machines.text(), "");
         heading.set_widget_name("sidebar.heading");
         side_head.set_title_widget(Some(&heading));
         let add = gtk::Button::builder()
@@ -736,7 +736,10 @@ fn change_cd(app: &Rc<App>, m: &Rc<MachineUi>, image: PathBuf) {
                         file,
                         kind: origami_core::DriveKind::Cdrom,
                         target: target.ok_or_else(|| {
-                            CoreError::new(ErrorKind::Unsupported, "This machine has no CD drive.")
+                            CoreError::new(
+                                ErrorKind::Unsupported,
+                                UiString::ThisMachineHasNoCdDrive.text(),
+                            )
                         })?,
                         overlay: false,
                     };
@@ -1622,7 +1625,7 @@ fn remove_machine(app: &Rc<App>, w: &Rc<Win>, entry: Entry) {
                     }
                     Ok(Err(e)) => {
                         let d = adw::AlertDialog::new(Some(&e.message), e.detail.as_deref());
-                        d.add_response("ok", "OK");
+                        d.add_response("ok", UiString::Ok.text());
                         d.present(Some(&win));
                     }
                     Err(_) => {}

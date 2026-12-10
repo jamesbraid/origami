@@ -495,7 +495,7 @@ fn a_disk_write_failure_belongs_to_one_live_machine() {
     assert_eq!(view.problem, Some(RunProblem::DiskWriteNoSpace));
     assert_eq!(
         view.last_error.as_deref(),
-        android_text("storage.disk_write_failed")
+        Some(UiString::TheMachinePausedBecauseTheresNo.text())
     );
     let other = second.view();
     assert_eq!((other.problem, other.last_error), (None, None));
@@ -838,7 +838,7 @@ fn settings_read_what_the_machine_file_holds() {
         (s.memory_per_node_mib, s.memory_allowed_mib),
         (128, vec![64, 128, 256])
     );
-    assert_eq!(s.network.mode, "user");
+    assert_eq!(s.network.mode, NetworkMode::User);
     assert!(s.forwards.is_empty() && s.shares.is_empty() && s.drives.is_empty());
 }
 
@@ -2366,7 +2366,7 @@ fn the_network_is_put_back_as_it_was_before_the_setup() {
         .set_network(NetworkMode::None, "", None, None)
         .unwrap();
     prepare("standard").unwrap();
-    assert_eq!(mode(), "private");
+    assert_eq!(mode(), NetworkMode::Private);
     assert!(f.core.install_restore_pending(&key).unwrap());
     // A second setup must not remember the installation network as the old one.
     prepare("minimal").unwrap();
@@ -2386,7 +2386,7 @@ fn the_network_is_put_back_as_it_was_before_the_setup() {
         .unwrap();
     prepare("standard").unwrap();
     f.core.install_restore_network(&key).unwrap();
-    assert_eq!(mode(), "user");
+    assert_eq!(mode(), NetworkMode::User);
     // A network changed during the install stays; the snapshot goes.
     prepare("standard").unwrap();
     machine
@@ -2407,7 +2407,7 @@ fn the_network_is_put_back_as_it_was_before_the_setup() {
     prepare("standard").unwrap();
     std::fs::remove_file(Path::new(&key).join("install/network-before.json")).unwrap();
     f.core.install_restore_network(&key).unwrap();
-    assert_eq!(mode(), "user");
+    assert_eq!(mode(), NetworkMode::User);
 }
 
 #[test]
@@ -3232,12 +3232,12 @@ fn a_bridged_machines_device_and_share_address_change_in_one_call() {
     };
     assert_eq!(
         bridge("tap0", "192.168.1.5/24"),
-        ("tap".into(), "tap0".into(), "192.168.1.5/24".into())
+        (NetworkMode::Tap, "tap0".into(), "192.168.1.5/24".into())
     );
     // Same mode, both fields new: one edit, one report.
     assert_eq!(
         bridge("tap1", "192.168.1.9/24"),
-        ("tap".into(), "tap1".into(), "192.168.1.9/24".into())
+        (NetworkMode::Tap, "tap1".into(), "192.168.1.9/24".into())
     );
 }
 

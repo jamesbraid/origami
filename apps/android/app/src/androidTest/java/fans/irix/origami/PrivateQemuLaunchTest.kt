@@ -37,7 +37,7 @@ class PrivateQemuLaunchTest {
             val machine = core.openMachine(key)
             try {
                 machine.setNetwork(OrigamiNetworkMode.NONE, "", null, null)
-                assertEquals("none", machine.settings().network.mode)
+                assertEquals(OrigamiNetworkMode.NONE, machine.settings().network.mode)
                 val start = machine.start()
                 val started = start.wait(120_000uL)
                 assertEquals("start: $started; view=${machine.view()}", OrigamiOperationState.Succeeded, started)

@@ -105,7 +105,7 @@ class NbdOctaneProbeTest {
             val machine = core.openMachine(key)
             try {
                 if (existingMachine == null) machine.setNetwork(OrigamiNetworkMode.NONE, "", null, null)
-                assertEquals("none", machine.settings().network.mode)
+                assertEquals(OrigamiNetworkMode.NONE, machine.settings().network.mode)
                 val copyMode = args.getString("copyMode") == "true"
                 core.setAndroidCopyMode(copyMode)
                 ActivityScenario.launch(MainActivity::class.java).use { scenario ->

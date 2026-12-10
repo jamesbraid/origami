@@ -12,8 +12,6 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import java.util.concurrent.Executors
-import uniffi.origami_ffi.OrigamiUiString
-import uniffi.origami_ffi.origamiUiString
 
 internal class MachineImportService : Service() {
     companion object {

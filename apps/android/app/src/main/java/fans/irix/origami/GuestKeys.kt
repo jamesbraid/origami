@@ -31,21 +31,33 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import uniffi.origami_ffi.OrigamiKeyName
+import uniffi.origami_ffi.origamiFunctionKey
+import uniffi.origami_ffi.origamiKeyCap
+import uniffi.origami_ffi.origamiKeyLocked
+import uniffi.origami_ffi.origamiKeyOn
+import uniffi.origami_ffi.origamiKeySpoken
 
-private data class GuestKeyButton(val label: String, val keyCode: Int)
+private data class GuestKeyButton(val label: String, val spoken: String, val keyCode: Int)
+
+private fun key(name: OrigamiKeyName, keyCode: Int) =
+    GuestKeyButton(origamiKeyCap(name), origamiKeySpoken(name), keyCode)
 
 private fun guestKeyPages(): List<List<GuestKeyButton>> = listOf(
     listOf(
-        GuestKeyButton("Esc", KeyEvent.KEYCODE_ESCAPE), GuestKeyButton("Tab", KeyEvent.KEYCODE_TAB),
-        GuestKeyButton("Ctrl", KeyEvent.KEYCODE_CTRL_LEFT), GuestKeyButton("Alt", KeyEvent.KEYCODE_ALT_LEFT),
-        GuestKeyButton("Shift", KeyEvent.KEYCODE_SHIFT_LEFT), GuestKeyButton("←", KeyEvent.KEYCODE_DPAD_LEFT),
-        GuestKeyButton("↑", KeyEvent.KEYCODE_DPAD_UP), GuestKeyButton("↓", KeyEvent.KEYCODE_DPAD_DOWN),
-        GuestKeyButton("→", KeyEvent.KEYCODE_DPAD_RIGHT),
+        key(OrigamiKeyName.ESC, KeyEvent.KEYCODE_ESCAPE), key(OrigamiKeyName.TAB, KeyEvent.KEYCODE_TAB),
+        key(OrigamiKeyName.CONTROL, KeyEvent.KEYCODE_CTRL_LEFT), key(OrigamiKeyName.ALT, KeyEvent.KEYCODE_ALT_LEFT),
+        key(OrigamiKeyName.SHIFT, KeyEvent.KEYCODE_SHIFT_LEFT), key(OrigamiKeyName.ARROW_LEFT, KeyEvent.KEYCODE_DPAD_LEFT),
+        key(OrigamiKeyName.ARROW_UP, KeyEvent.KEYCODE_DPAD_UP), key(OrigamiKeyName.ARROW_DOWN, KeyEvent.KEYCODE_DPAD_DOWN),
+        key(OrigamiKeyName.ARROW_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT),
     ),
-    (KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12).mapIndexed { i, code -> GuestKeyButton("F${i + 1}", code) } + listOf(
-        GuestKeyButton("Home", KeyEvent.KEYCODE_MOVE_HOME), GuestKeyButton("End", KeyEvent.KEYCODE_MOVE_END),
-        GuestKeyButton("PgUp", KeyEvent.KEYCODE_PAGE_UP), GuestKeyButton("PgDn", KeyEvent.KEYCODE_PAGE_DOWN),
-        GuestKeyButton("Ins", KeyEvent.KEYCODE_INSERT), GuestKeyButton("Del", KeyEvent.KEYCODE_FORWARD_DEL),
+    (KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12).mapIndexed { i, code ->
+        val cap = origamiFunctionKey((i + 1).toUByte())
+        GuestKeyButton(cap, cap, code)
+    } + listOf(
+        key(OrigamiKeyName.HOME, KeyEvent.KEYCODE_MOVE_HOME), key(OrigamiKeyName.END, KeyEvent.KEYCODE_MOVE_END),
+        key(OrigamiKeyName.PAGE_UP, KeyEvent.KEYCODE_PAGE_UP), key(OrigamiKeyName.PAGE_DOWN, KeyEvent.KEYCODE_PAGE_DOWN),
+        key(OrigamiKeyName.INSERT, KeyEvent.KEYCODE_INSERT), key(OrigamiKeyName.DELETE, KeyEvent.KEYCODE_FORWARD_DEL),
     ),
 )
 
@@ -68,22 +80,7 @@ internal fun GuestExtraKeys(
                 else -> null
             }
             val state = modifierName?.let(modifierState::state)
-            val accessibleName = modifierName?.let { androidText("key.$it") } ?: when (item.keyCode) {
-                KeyEvent.KEYCODE_ESCAPE -> androidText("key.escape")
-                KeyEvent.KEYCODE_TAB -> androidText("key.tab")
-                KeyEvent.KEYCODE_DPAD_LEFT -> androidText("key.left")
-                KeyEvent.KEYCODE_DPAD_UP -> androidText("key.up")
-                KeyEvent.KEYCODE_DPAD_DOWN -> androidText("key.down")
-                KeyEvent.KEYCODE_DPAD_RIGHT -> androidText("key.right")
-                KeyEvent.KEYCODE_PAGE_UP -> androidText("key.page_up")
-                KeyEvent.KEYCODE_PAGE_DOWN -> androidText("key.page_down")
-                KeyEvent.KEYCODE_INSERT -> androidText("key.insert")
-                KeyEvent.KEYCODE_MOVE_HOME -> androidText("key.home")
-                KeyEvent.KEYCODE_MOVE_END -> androidText("key.end")
-                KeyEvent.KEYCODE_FORWARD_DEL -> androidText("key.delete")
-                in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 -> androidText("key.f${item.keyCode - KeyEvent.KEYCODE_F1 + 1}")
-                else -> item.label
-            }
+            val accessibleName = item.spoken
             if (modifierName != null) {
                 GuestModifierButton(input, modifierState, modifierName, item, accessibleName, state ?: GuestModifierState.State.OFF)
             } else FilledTonalButton(
@@ -95,7 +92,7 @@ internal fun GuestExtraKeys(
             ) { Text(item.label) }
         }
         FilledTonalButton(onClick = { page = 1 - page }, modifier = Modifier.padding(vertical = 2.dp).testTag("guest-key-more")) {
-            Text("Fn", Modifier.semantics { contentDescription = androidText("key.more") })
+            Text(origamiKeyCap(OrigamiKeyName.MORE_KEYS), Modifier.semantics { contentDescription = origamiKeySpoken(OrigamiKeyName.MORE_KEYS) })
         }
     }
 }
@@ -116,8 +113,8 @@ private fun GuestModifierButton(
         if (next == GuestModifierState.State.OFF) input.virtualKeyEvent(key.keyCode, false)
     }
     val stateDescription = when (value) {
-        GuestModifierState.State.LATCHED -> androidText("key.on").replace("{key}", accessibleName)
-        GuestModifierState.State.LOCKED -> androidText("key.locked").replace("{key}", accessibleName)
+        GuestModifierState.State.LATCHED -> origamiKeyOn(accessibleName)
+        GuestModifierState.State.LOCKED -> origamiKeyLocked(accessibleName)
         else -> ""
     }
     Surface(

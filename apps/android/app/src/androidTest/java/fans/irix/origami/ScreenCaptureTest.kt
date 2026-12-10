@@ -70,6 +70,13 @@ import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.origamiAlert
 import uniffi.origami_ffi.origamiMachineCard
 import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.OrigamiLibraryLabel
+import uniffi.origami_ffi.OrigamiTransferLabel
+import uniffi.origami_ffi.origamiDeviceIsHot
+import uniffi.origami_ffi.origamiLibraryLabel
+import uniffi.origami_ffi.origamiPausedToCool
+import uniffi.origami_ffi.origamiTransferLabel
+import uniffi.origami_ffi.OrigamiNetworkMode
 
 class ScreenCaptureTest {
     @get:Rule val compose = createComposeRule()
@@ -81,7 +88,7 @@ class ScreenCaptureTest {
         true, true, 1u, 1u, 128u, listOf(128u))
     private val settings = OrigamiMachineSettings(1u, "r4400", "R4400", 1u, listOf(1u), 128u,
         listOf(128u), emptyList(), emptyList(), 1u, 6u,
-        OrigamiNetworkSetting("none", null, null, null, "", null, "", "", emptyList()),
+        OrigamiNetworkSetting(OrigamiNetworkMode.NONE, null, null, null, "", null, "", "", emptyList()),
         emptyList(), emptyList(), "a", emptyList(), hostGpu = false)
     private val fakeGuestInput = GuestInput(OrigamiMachine(NoHandle))
     private var state by mutableStateOf("loading")
@@ -232,7 +239,7 @@ class ScreenCaptureTest {
                 advancedCase = null
             }
             when (case) {
-                "loading" -> compose.onNodeWithText(androidText("library.loading")).assertIsDisplayed()
+                "loading" -> compose.onNodeWithText(origamiLibraryLabel(OrigamiLibraryLabel.LOADING_MACHINES)).assertIsDisplayed()
                 "empty" -> compose.onNodeWithTag("library-empty").assertIsDisplayed()
                 "list" -> compose.onNodeWithTag("machine-list").assertIsDisplayed()
                 "stopped" -> compose.onNodeWithText("Start").assertIsDisplayed()
@@ -262,18 +269,18 @@ class ScreenCaptureTest {
                 "setup-ready" -> compose.onNodeWithTag("setup-create").assertIsEnabled()
                 "setup-busy" -> compose.onNodeWithTag("setup-progress").assertDoesNotExist()
                 "setup-loading" -> {
-                    compose.onNodeWithText(androidText("library.loading")).assertIsDisplayed()
+                    compose.onNodeWithText(origamiLibraryLabel(OrigamiLibraryLabel.LOADING_MACHINES)).assertIsDisplayed()
                     compose.onNodeWithTag("setup-create").assertIsNotEnabled()
                 }
                 "setup-catalogue-error" -> {
                     compose.onNodeWithText("Could not load machines.").assertIsDisplayed()
-                    compose.onNodeWithText(androidText("network.retry")).assertIsDisplayed()
+                    compose.onNodeWithText(origamiUiString(OrigamiUiString.CHECK_AGAIN)).assertIsDisplayed()
                     compose.onNodeWithTag("setup-create").assertIsNotEnabled()
                 }
                 "settings", "settings-locked" -> assertTrue(compose.onAllNodesWithText("Test Indy").fetchSemanticsNodes().isNotEmpty())
                 "settings-memory-limited" -> compose.onNodeWithText("Needs more memory than this device has").assertIsDisplayed()
                 "preferences", "notifications-off" -> compose.onNodeWithText("Preferences").assertIsDisplayed()
-                "cd-empty", "cd-inserted", "cd-busy" -> compose.onNodeWithText(androidText("cd.title")).assertIsDisplayed()
+                "cd-empty", "cd-inserted", "cd-busy" -> compose.onNodeWithText(origamiTransferLabel(OrigamiTransferLabel.CD)).assertIsDisplayed()
                 "guest-saving" -> {
                     val card = checkNotNull(origamiMachineCard(
                         OrigamiShownState.SAVING, null, machine.name, OrigamiPlatform.ANDROID,
@@ -282,7 +289,7 @@ class ScreenCaptureTest {
                     compose.onNodeWithText(card.body).assertIsDisplayed()
                 }
                 "guest-paused" -> {
-                    compose.onNodeWithText(androidText("machine.resume")).assertIsDisplayed()
+                    compose.onNodeWithText(origamiUiString(OrigamiUiString.RESUME)).assertIsDisplayed()
                     compose.onNodeWithTag("guest-surface", useUnmergedTree = true).assertIsDisplayed()
                 }
                 "guest-no-picture" -> {
@@ -339,8 +346,8 @@ class ScreenCaptureTest {
 
     @Test fun runningThermalNoticeOffersPauseAndShowsPausedCopy() {
         var running by mutableStateOf(true)
-        val hot = androidText("thermal.running").replace("{name}", machine.name)
-        val paused = androidText("thermal.paused").replace("{name}", machine.name)
+        val hot = origamiDeviceIsHot(machine.name)
+        val paused = origamiPausedToCool(machine.name)
         compose.setContent {
             OrigamiTheme {
                 GuestThermalNotice(
@@ -460,9 +467,9 @@ class ScreenCaptureTest {
             }
         }
 
-        val show = androidText("library.show")
+        val show = origamiLibraryLabel(OrigamiLibraryLabel.SHOW)
         val settings = origamiUiString(OrigamiUiString.SETTINGS)
-        val diagnostics = androidText("machine.diagnostics")
+        val diagnostics = origamiUiString(OrigamiUiString.DIAGNOSTICS)
         val window = if (context.resources.configuration.screenWidthDp >= 600) "expanded" else "compact"
         for (dark in listOf(false, true)) {
             compose.runOnIdle { night = dark; selectedKey = null }

@@ -1,6 +1,8 @@
 #[cfg(any(target_os = "android", test))]
 use super::error::{CoreError, CoreResult, ErrorFix, ErrorKind};
-use super::{android_text, OfferingSummary};
+#[cfg(any(target_os = "android", test))]
+use super::not_enough_memory;
+use super::{AndroidError, OfferingSummary};
 use origami_machine::profiles::ANDROID_OFFERINGS;
 
 #[cfg(test)]
@@ -36,9 +38,14 @@ pub fn is_supported(engine: &str, offering: &str) -> bool {
         .any(|approved| approved.engine == engine && approved.offering == offering)
 }
 
+/// Whether a machine of `engine` needs a PROM image the person supplies;
+/// QEMU finds its own firmware.
+pub fn requires_local_prom(engine: &str) -> bool {
+    engine == "iris"
+}
+
 pub fn unsupported_problem() -> &'static str {
-    android_text("machine.android.unsupported")
-        .unwrap_or("This machine isn't supported on Android.")
+    AndroidError::ThisMachineIsntSupportedOnAndroid.text()
 }
 
 pub fn is_supported_machine(engine: &str, product: &str, topology: Option<&str>) -> bool {
@@ -81,8 +88,8 @@ pub fn admit_memory(
         budget_bytes,
         required_bytes,
         problem: (!allowed).then(|| {
-            super::android_text("machine.memory.unavailable")
-                .unwrap_or("Needs more memory than this device has")
+            AndroidError::NeedsMoreMemoryThanThisDeviceHas
+                .text()
                 .to_owned()
         }),
     }
@@ -98,18 +105,14 @@ pub fn require_memory(
     let Some(memory) = memory else {
         return Err(CoreError::new(
             ErrorKind::Invalid,
-            android_text("machine.memory.check_unavailable").unwrap_or(
-                "Origami couldn't check the memory available on this device. Try again.",
-            ),
+            AndroidError::OrigamiCouldntCheckTheMemoryAvailable.text(),
         ));
     };
     let admission = admit_memory(memory, nodes, memory_per_node_mib);
     if admission.allowed {
         return Ok(());
     }
-    let message = android_text("machine.memory.start_refused")
-        .unwrap_or("This device doesn't have enough free memory for {name}. Power off another machine or choose less memory in Settings.")
-        .replace("{name}", name);
+    let message = not_enough_memory(name);
     Err(CoreError::new(ErrorKind::Invalid, message).with_fix(ErrorFix::OpenSettings))
 }
 
@@ -146,10 +149,8 @@ pub fn memory_admission(
                 .saturating_mul(MIB)
                 .saturating_add(RUNNER_OVERHEAD),
             problem: Some(
-                android_text("machine.memory.check_unavailable")
-                    .unwrap_or(
-                        "Origami couldn't check the memory available on this device. Try again.",
-                    )
+                AndroidError::OrigamiCouldntCheckTheMemoryAvailable
+                    .text()
                     .to_owned(),
             ),
         },
@@ -337,6 +338,12 @@ mod tests {
         assert!(validate_create("qemu", "octane2.1", Some(memory), "Octane2", 1, 256).is_ok());
         assert!(validate_create("qemu", "o2.1", Some(memory), "O2", 1, 64).is_err());
         assert!(validate_create("qemu", "octane2.1", Some(memory), "Octane2", 1, 4096).is_err());
+    }
+
+    #[test]
+    fn only_iris_needs_a_prom_from_the_person() {
+        assert!(requires_local_prom("iris"));
+        assert!(!requires_local_prom("qemu"));
     }
 
     #[test]

@@ -15,6 +15,8 @@ import android.os.Looper
 import android.os.PersistableBundle
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import uniffi.origami_ffi.OrigamiAndroidError
+import uniffi.origami_ffi.origamiAndroidError
 
 internal object ReadyDownloadJob {
     const val ID = 3
@@ -41,7 +43,7 @@ internal object ReadyDownloadJob {
 
     fun schedule(context: Context, id: String, prom: Uri?) {
         check(context.getSystemService(JobScheduler::class.java).schedule(build(context, id, prom)) == JobScheduler.RESULT_SUCCESS) {
-            androidText("transfer.failed")
+            origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE)
         }
     }
 }

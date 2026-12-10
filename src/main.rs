@@ -359,15 +359,17 @@ fn command(action: Action) -> Result<()> {
             let offer = loaded.offering()?;
             #[cfg(target_os = "android")]
             if file.engine.id == origami_qemu::ENGINE && args.android_admission.is_none() {
-                return Err(origami_core::facade::android_text("machine.memory.check_unavailable")
-                    .unwrap_or("Origami couldn't check the memory available on this device. Try again.")
-                    .into());
+                return Err(
+                    origami_core::facade::AndroidError::OrigamiCouldntCheckTheMemoryAvailable
+                        .text()
+                        .into(),
+                );
             }
             if let Some(encoded) = args.android_admission.as_deref() {
                 let expected: AndroidLaunchContract = serde_json::from_str(encoded)?;
                 verify_android_launch_contract(&expected, machines, file).map_err(|_| {
-                    origami_core::facade::android_text("machine.android.start_changed")
-                        .unwrap_or("The machine's settings changed while Origami was preparing to start it. Try Start again.")
+                    origami_core::facade::AndroidError::TheMachinesSettingsChangedWhileOrigami
+                        .text()
                 })?;
             }
             if file.engine.id == origami_iris::ENGINE {

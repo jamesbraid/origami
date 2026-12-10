@@ -9,6 +9,8 @@ import android.content.Intent
 import android.net.Uri
 import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.OrigamiTransferLabel
+import uniffi.origami_ffi.origamiTransferLabel
 
 internal class TransferNotification(private val context: Context, private val controller: MachineImportViewModel) {
     companion object {
@@ -18,7 +20,7 @@ internal class TransferNotification(private val context: Context, private val co
 
     init {
         context.getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, androidText("setup.importing"), NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(CHANNEL, origamiTransferLabel(OrigamiTransferLabel.IMPORTING_MACHINE), NotificationManager.IMPORTANCE_LOW),
         )
     }
 
@@ -28,11 +30,11 @@ internal class TransferNotification(private val context: Context, private val co
         val open = PendingIntent.getActivity(context, 0, openIntent, PendingIntent.FLAG_IMMUTABLE)
         val builder = Notification.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(androidText(controller.titleKey()))
-            .setContentText(if (controller.status.value == MachineImportStatus.Cancelling) androidText("setup.cancelling")
+            .setContentTitle(origamiTransferLabel(controller.titleString()))
+            .setContentText(if (controller.status.value == MachineImportStatus.Cancelling) origamiTransferLabel(OrigamiTransferLabel.CANCELLING)
                 else if (controller.status.value is MachineImportStatus.AwaitingDiskChoice) origamiUiString(OrigamiUiString.HOW_SHOULD_CHANGES_BE_KEPT)
-                else if (!controller.canCancel()) androidText("transfer.finishing")
-                else progress?.second?.takeIf { it.isNotBlank() } ?: androidText(controller.progressKey()))
+                else if (!controller.canCancel()) origamiTransferLabel(OrigamiTransferLabel.FINISHING)
+                else progress?.second?.takeIf { it.isNotBlank() } ?: origamiTransferLabel(controller.progressString()))
             .setContentIntent(open)
             .setOngoing(true)
         val fraction = progress?.first
@@ -42,7 +44,7 @@ internal class TransferNotification(private val context: Context, private val co
             val cancel = Intent(context, MachineImportService::class.java).setAction(MachineImportService.CANCEL)
                 .setData(Uri.parse("origami-import://cancel/$id")).putExtra(MachineImportService.RUN_ID, id)
             val action = PendingIntent.getService(context, 0, cancel, PendingIntent.FLAG_IMMUTABLE)
-            builder.addAction(Notification.Action.Builder(null, androidText("setup.cancel"), action).build())
+            builder.addAction(Notification.Action.Builder(null, origamiUiString(OrigamiUiString.CANCEL), action).build())
         }
         return builder.build()
     }

@@ -238,3 +238,54 @@ fn the_apps_ask_the_core_for_the_words_they_wrote_themselves() {
     let cancel = origami_ui_string(OrigamiUiString::CancelStart);
     assert_eq!(cancel, "Cancel start");
 }
+
+/// Each enum's variants through its FFI mirror, with the text its export gives.
+macro_rules! every_word_reaches {
+    ($($core:ident, $ffi:ident, $export:ident;)*) => {
+        $(for core in origami_core::facade::$core::ALL {
+            let id = $ffi::from(*core);
+            assert_eq!($export(id), core.text(), "{core:?}");
+        })*
+    };
+}
+
+#[test]
+fn every_shared_word_reaches_the_apps_with_its_core_text() {
+    every_word_reaches! {
+        UiString, OrigamiUiString, origami_ui_string;
+    }
+}
+
+#[cfg(target_os = "android")]
+#[test]
+fn every_android_word_reaches_the_app_with_its_core_text() {
+    every_word_reaches! {
+        AndroidError, OrigamiAndroidError, origami_android_error;
+        LibraryLabel, OrigamiLibraryLabel, origami_library_label;
+        GuestLabel, OrigamiGuestLabel, origami_guest_label;
+        SettingsLabel, OrigamiSettingsLabel, origami_settings_label;
+        TransferLabel, OrigamiTransferLabel, origami_transfer_label;
+        DiagnosticsLabel, OrigamiDiagnosticsLabel, origami_diagnostics_label;
+        AlertText, OrigamiAlertText, origami_alert_text;
+    }
+    for core in origami_core::facade::KeyName::ALL {
+        let id = OrigamiKeyName::from(*core);
+        assert_eq!(origami_key_cap(id), core.cap(), "{core:?}");
+        assert_eq!(origami_key_spoken(id), core.spoken(), "{core:?}");
+    }
+}
+
+#[cfg(target_os = "android")]
+#[test]
+fn the_filled_in_words_come_through_with_no_placeholder() {
+    assert_eq!(origami_exported("Fuel".into()), "Exported Fuel");
+    assert_eq!(origami_machines_running(3), "3 machines running");
+    assert_eq!(origami_mib(512), "512 MiB");
+    assert_eq!(
+        origami_port_forward_summary("tcp".into(), 8080, 80),
+        "TCP 8080 → 80"
+    );
+    assert_eq!(origami_function_key(5), "F5");
+    assert!(origami_requires_local_prom("iris".into()));
+    assert!(!origami_requires_local_prom("qemu".into()));
+}

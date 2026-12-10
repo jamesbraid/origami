@@ -80,6 +80,12 @@ jobs:
         run: crates/origami-ffi/bindings/swift/gen.sh "$RUNNER_TEMP/swift"
       - name: Generate the C# bindings
         run: crates/origami-ffi/bindings/csharp/gen.sh "$RUNNER_TEMP/csharp"
+      - name: Check the desktop bindings name nothing Android-only
+        run: |
+          # Only the Platform value `android` may appear; Android's words and helpers are gated to its target.
+          found=$(grep -ohiE '[a-z0-9_]*android[a-z0-9_]*' "$RUNNER_TEMP"/swift/*.swift "$RUNNER_TEMP"/csharp/*.cs \
+            | grep -vxi android | sort -u || true)
+          if [ -n "$found" ]; then echo "$found"; exit 1; fi
       - name: Check for Windows
         run: cargo check --locked --target x86_64-pc-windows-gnu -p origami-ffi --features fake
 

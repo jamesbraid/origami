@@ -310,7 +310,7 @@ pub fn open(app: &Rc<App>, parent: &adw::ApplicationWindow, m: &Rc<MachineUi>) {
             }
             Err(e) => {
                 let d = adw::AlertDialog::new(Some("Cannot start the assistant"), Some(&e));
-                d.add_response("ok", "OK");
+                d.add_response("ok", UiString::Ok.text());
                 d.present(Some(&parent));
             }
         }
@@ -375,7 +375,7 @@ impl Asst {
         let start_over = button(UiString::StartOver.text(), "install.start-over");
         let cancel = button(UiString::Cancel.text(), "install.cancel");
         let back = button(UiString::Back.text(), "install.back");
-        let next = button("Continue", "install.continue");
+        let next = button(UiString::Continue.text(), "install.continue");
         next.add_css_class("suggested-action");
         // The footer on its own line, then the reason Continue is off, then the buttons, so the
         // bar holds in a sidebar as well as in the dialog.
@@ -1920,7 +1920,7 @@ impl Asst {
                 }
                 machine
                     .settings()
-                    .map(|s| s.network.mode == "private")
+                    .map(|s| s.network.mode == origami_core::NetworkMode::Private)
                     .unwrap_or(false)
             },
             move |me, private| {

@@ -64,7 +64,7 @@ enum CommandID: String, CaseIterable {
         case .reset: return Info(title: "Reset", menu: .machine, key: nil, modifiers: [])
         case .pause: return Info(title: "Pause", menu: .machine, key: "p", modifiers: .command)
         case .resume: return Info(title: "Resume", menu: .machine, key: nil, modifiers: [])
-        case .screenshot: return Info(title: "Screenshot", menu: .machine, key: "s", modifiers: [.command, .shift])
+        case .screenshot: return Info(title: ui(.screenshot), menu: .machine, key: "s", modifiers: [.command, .shift])
         case .captureInput: return Info(title: "Capture mouse", menu: .machine, key: nil, modifiers: [])
         case .followMouse: return Info(title: "Follow my mouse", menu: .machine, key: nil, modifiers: [])
         case .pasteAsTyping: return Info(title: "Paste as typing", menu: .machine, key: "v", modifiers: [.command, .option], needsCore: true)
@@ -76,7 +76,7 @@ enum CommandID: String, CaseIterable {
         case .cpuLoad: return Info(title: "CPU load", menu: .view, key: nil, modifiers: [])
         case .showLibrary: return Info(title: "Show library", menu: .view, key: "s", modifiers: [.control, .command])
         case .fit: return Info(title: "Fit to window", menu: .view, key: "9", modifiers: [.command, .option])
-        case .actualSize: return Info(title: "Actual size", menu: .view, key: "0", modifiers: .command)
+        case .actualSize: return Info(title: ui(.actualSize), menu: .view, key: "0", modifiers: .command)
         case .pointScale: return Info(title: "Scale 1×", menu: .view, key: "1", modifiers: [.command, .option])
         case .doubleScale: return Info(title: "Scale 2×", menu: .view, key: "2", modifiers: [.command, .option])
         // The core's table words these three; the empty title is never shown.

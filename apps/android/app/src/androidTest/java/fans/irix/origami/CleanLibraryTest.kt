@@ -10,6 +10,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.origami_ffi.OrigamiEmptyKind
+import uniffi.origami_ffi.OrigamiUiString
+import uniffi.origami_ffi.origamiEmptyState
+import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.OrigamiTransferLabel
+import uniffi.origami_ffi.origamiTransferLabel
 
 internal class LibrarySmoke {
     private val instrumentation: Instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -69,10 +75,10 @@ class CleanLibraryTest {
 
     @Test fun emptyLibraryOffersSetup() {
         smoke.launch()
-        smoke.node(androidText("library.empty.title"))
-        smoke.node(androidText("library.empty.body"))
-        smoke.click(androidText("library.new"))
-        smoke.node(androidText("setup.rom.choose"))
-        smoke.node(androidText("setup.disk.choose"))
+        smoke.node(origamiEmptyState(OrigamiEmptyKind.NO_MACHINES).title)
+        smoke.node(origamiEmptyState(OrigamiEmptyKind.NO_MACHINES).sentence)
+        smoke.click(origamiUiString(OrigamiUiString.NEW_MACHINE))
+        smoke.node(origamiTransferLabel(OrigamiTransferLabel.CHOOSE_ROM))
+        smoke.node(origamiTransferLabel(OrigamiTransferLabel.CHOOSE_DISK))
     }
 }

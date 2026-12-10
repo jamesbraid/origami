@@ -11,8 +11,34 @@ import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.FileVisitResult
 import java.util.UUID
+import uniffi.origami_ffi.OrigamiAndroidError
+import uniffi.origami_ffi.origamiAndroidError
 
 internal class MediaCancelledException : IOException()
+
+/** What went wrong with a media import, named so the screen can say it in the core's words. */
+internal enum class MediaProblem {
+    IMPORT_IN_PROGRESS, NO_SPACE, TOO_LARGE, LONGER_THAN_REPORTED, ENDED_EARLY, CANNOT_READ, CANNOT_OPEN,
+    CANNOT_PREPARE, NOT_A_RAW_CD;
+
+    fun text(): String = origamiAndroidError(
+        when (this) {
+            IMPORT_IN_PROGRESS -> OrigamiAndroidError.AN_IMPORT_IS_ALREADY_IN_PROGRESS
+            NO_SPACE -> OrigamiAndroidError.NOT_ENOUGH_FREE_SPACE
+            TOO_LARGE -> OrigamiAndroidError.THE_SELECTED_FILE_IS_TOO_LARGE
+            LONGER_THAN_REPORTED -> OrigamiAndroidError.THE_FILE_IS_LONGER_THAN_REPORTED
+            ENDED_EARLY -> OrigamiAndroidError.THE_FILE_ENDED_EARLY
+            CANNOT_READ -> OrigamiAndroidError.COULD_NOT_READ_THE_SELECTED_FILE
+            CANNOT_OPEN -> OrigamiAndroidError.COULD_NOT_OPEN_THE_SELECTED_FILE
+            CANNOT_PREPARE -> OrigamiAndroidError.COULD_NOT_PREPARE_THE_MEDIA_IMPORT
+            NOT_A_RAW_CD -> OrigamiAndroidError.CHOOSE_A_RAW_CD_IMAGE
+        },
+    )
+}
+
+/** An import failure; [failureText] shows [problem]'s text, and the log gets the name. */
+internal class MediaProblemException(val problem: MediaProblem, cause: Throwable? = null) :
+    IOException(problem.name, cause)
 
 internal fun stageMedia(
     target: File,
@@ -21,14 +47,14 @@ internal fun stageMedia(
     cancelled: () -> Boolean,
     onProgress: ((Float) -> Unit)? = null,
     maxBytes: Long = Long.MAX_VALUE,
-    sizeError: String? = null,
+    sizeError: MediaProblem = MediaProblem.TOO_LARGE,
     open: () -> InputStream,
 ) {
     val partial = File(target.parentFile, "${target.name}.partial")
-    if (!partial.createNewFile()) throw IOException("An import is already in progress.")
+    if (!partial.createNewFile()) throw MediaProblemException(MediaProblem.IMPORT_IN_PROGRESS)
     try {
-        if (expectedBytes != null && expectedBytes > maxBytes) throw IOException(sizeError)
-        if (expectedBytes != null && expectedBytes > freeBytes()) throw IOException("Not enough free space.")
+        if (expectedBytes != null && expectedBytes > maxBytes) throw MediaProblemException(sizeError)
+        if (expectedBytes != null && expectedBytes > freeBytes()) throw MediaProblemException(MediaProblem.NO_SPACE)
         var total = 0L
         open().use { input ->
             FileOutputStream(partial).use { output ->
@@ -38,16 +64,16 @@ internal fun stageMedia(
                     val count = input.read(buffer)
                     if (count < 0) break
                     if (count == 0) continue
-                    if (count.toLong() > maxBytes - total) throw IOException(sizeError)
-                    if (freeBytes() < count) throw IOException("Not enough free space.")
+                    if (count.toLong() > maxBytes - total) throw MediaProblemException(sizeError)
+                    if (freeBytes() < count) throw MediaProblemException(MediaProblem.NO_SPACE)
                     output.write(buffer, 0, count)
                     total += count
-                    if (expectedBytes != null && total > expectedBytes) throw IOException("The file is longer than reported.")
+                    if (expectedBytes != null && total > expectedBytes) throw MediaProblemException(MediaProblem.LONGER_THAN_REPORTED)
                     if (expectedBytes != null && expectedBytes > 0) {
                         onProgress?.invoke((total.toDouble() / expectedBytes).toFloat())
                     }
                 }
-                if (expectedBytes != null && total != expectedBytes) throw IOException("The file ended early.")
+                if (expectedBytes != null && total != expectedBytes) throw MediaProblemException(MediaProblem.ENDED_EARLY)
                 if (cancelled()) throw MediaCancelledException()
                 output.fd.sync()
             }

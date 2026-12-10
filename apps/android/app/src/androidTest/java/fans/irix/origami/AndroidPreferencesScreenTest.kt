@@ -7,6 +7,12 @@ import androidx.compose.ui.test.performClick
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
+import uniffi.origami_ffi.OrigamiGuestLabel
+import uniffi.origami_ffi.OrigamiSettingsLabel
+import uniffi.origami_ffi.OrigamiUiString
+import uniffi.origami_ffi.origamiGuestLabel
+import uniffi.origami_ffi.origamiSettingsLabel
+import uniffi.origami_ffi.origamiUiString
 
 class AndroidPreferencesScreenTest {
     @get:Rule val compose = createComposeRule()
@@ -28,7 +34,7 @@ class AndroidPreferencesScreenTest {
         compose.onNodeWithText(settingText(uniffi.origami_ffi.OrigamiUiString.CHECK_NOW)).performClick()
         compose.runOnIdle { assertEquals(1, checks) }
         compose.onNodeWithText(settingText(uniffi.origami_ffi.OrigamiUiString.BACK)).performClick()
-        compose.onNodeWithText(androidText("preferences.background")).assertIsDisplayed()
+        compose.onNodeWithText(origamiSettingsLabel(OrigamiSettingsLabel.IN_THE_BACKGROUND)).assertIsDisplayed()
     }
 
     @Test fun preferencesInputShowsMouseModeIndependentOfTouchMode() {
@@ -42,9 +48,9 @@ class AndroidPreferencesScreenTest {
                 releaseMouse = uniffi.origami_ffi.OrigamiShortcutItem("Release the mouse", "Ctrl+Alt"),
             )
         }
-        compose.onNodeWithText(androidText("preferences.touch")).assertIsDisplayed()
-        compose.onNodeWithText(androidText("preferences.direct_touch")).assertIsDisplayed()
-        compose.onNodeWithText(androidText("preferences.mouse")).assertIsDisplayed()
+        compose.onNodeWithText(origamiSettingsLabel(OrigamiSettingsLabel.TOUCH)).assertIsDisplayed()
+        compose.onNodeWithText(origamiGuestLabel(OrigamiGuestLabel.DIRECT_TOUCH)).assertIsDisplayed()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.POINTER)).assertIsDisplayed()
         compose.onNodeWithText(settingText(uniffi.origami_ffi.OrigamiUiString.FOLLOW_MY_MOUSE)).assertIsDisplayed()
         compose.onNodeWithText("Release the mouse").assertIsDisplayed()
         compose.onNodeWithText("Ctrl+Alt").assertIsDisplayed()

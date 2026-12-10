@@ -30,14 +30,22 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import uniffi.origami_ffi.OrigamiBootConsole
 import uniffi.origami_ffi.OrigamiChange
+import uniffi.origami_ffi.OrigamiEmptyKind
 import uniffi.origami_ffi.OrigamiMachineSettings
 import uniffi.origami_ffi.OrigamiNetworkChoice
 import uniffi.origami_ffi.OrigamiNetworkMode
 import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.OrigamiAndroidMemoryAdmission
+import uniffi.origami_ffi.origamiEmptyState
 import uniffi.origami_ffi.origamiUiString
 import uniffi.origami_ffi.origamiCheckShareName
 import uniffi.origami_ffi.origamiSuggestShareName
+import uniffi.origami_ffi.OrigamiAndroidError
+import uniffi.origami_ffi.OrigamiSettingsLabel
+import uniffi.origami_ffi.origamiAndroidError
+import uniffi.origami_ffi.origamiSettingsLabel
+import uniffi.origami_ffi.origamiMib
+import uniffi.origami_ffi.origamiPortForwardSummary
 
 internal data class AndroidSettingsAccess(val locked: Boolean, val busy: Boolean) {
     val hardware get() = !locked && live
@@ -52,8 +60,8 @@ private enum class MachineSettingsPane {
         PROCESSOR -> settingText(OrigamiUiString.PROCESSOR_AND_MEMORY)
         GRAPHICS -> settingText(OrigamiUiString.GRAPHICS)
         DRIVES -> settingText(OrigamiUiString.DRIVES)
-        NETWORK -> androidText("network.title")
-        SHARES -> androidText("network.shared_folders")
+        NETWORK -> origamiUiString(OrigamiUiString.NETWORK)
+        SHARES -> origamiUiString(OrigamiUiString.SHARED_FOLDERS)
         STARTUP -> settingText(OrigamiUiString.STARTUP_FIRMWARE)
         INPUT -> settingText(OrigamiUiString.INPUT)
     }
@@ -126,7 +134,7 @@ internal fun AndroidMachineSettings(
                 SettingValue(settingText(OrigamiUiString.NAME), name)
                 SettingValue(settingText(OrigamiUiString.MODEL), model)
                 SettingValue(settingText(OrigamiUiString.NODES), settings.nodes.toString())
-                SettingValue(settingText(OrigamiUiString.MEMORY_PER_NODE), mibLabel(settings.memoryPerNodeMib))
+                SettingValue(settingText(OrigamiUiString.MEMORY_PER_NODE), origamiMib(settings.memoryPerNodeMib))
             }
             MachineSettingsPane.PROCESSOR -> {
                 SettingValue(settingText(OrigamiUiString.PROCESSOR), settings.processorPart.ifBlank { settings.processor })
@@ -135,14 +143,14 @@ internal fun AndroidMachineSettings(
                     settings.cpusPerNodeAllowed.map { SettingOption(it, it.toString()) }, access.hardware,
                 ) { onChange(OrigamiChange.SetProcessor(it)) }
                 SettingChoice(
-                    settingText(OrigamiUiString.MEMORY_PER_NODE), mibLabel(settings.memoryPerNodeMib),
+                    settingText(OrigamiUiString.MEMORY_PER_NODE), origamiMib(settings.memoryPerNodeMib),
                     settings.memoryAllowedMib.map {
                         val admission = memoryAdmissions.firstOrNull { option -> option.memoryPerNodeMib == it }
                         SettingOption(
                             it,
-                            mibLabel(it),
+                            origamiMib(it),
                             admission?.allowed ?: memoryAdmissions.isEmpty(),
-                            admission?.problem ?: if (memoryAdmissions.isNotEmpty()) androidText("machine.memory.check_unavailable") else null,
+                            admission?.problem ?: if (memoryAdmissions.isNotEmpty()) origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE) else null,
                         )
                     }, access.hardware,
                 ) { onChange(OrigamiChange.SetMemory(it)) }
@@ -150,11 +158,11 @@ internal fun AndroidMachineSettings(
                     ?.problem?.let { problem -> Text(problem, color = MaterialTheme.colorScheme.error) }
             }
             MachineSettingsPane.GRAPHICS -> {
-                if (settings.pipes.isEmpty()) SettingValue(androidText("settings.empty_graphics"))
+                if (settings.pipes.isEmpty()) SettingValue(origamiSettingsLabel(OrigamiSettingsLabel.NO_GRAPHICS_CONFIGURED))
                 settings.pipes.forEach { SettingValue(it.product, it.family) }
             }
             MachineSettingsPane.DRIVES -> {
-                if (settings.drives.isEmpty()) SettingValue(androidText("settings.empty_drives"))
+                if (settings.drives.isEmpty()) SettingValue(origamiSettingsLabel(OrigamiSettingsLabel.NO_DRIVES_ATTACHED))
                 settings.drives.forEach { drive ->
                     SettingValue(drive.name, drive.image.substringAfterLast('/').ifBlank { null })
                     if (drive.kind == "cdrom") {
@@ -188,20 +196,19 @@ internal fun AndroidMachineSettings(
                 val modes = networkModes
                 SettingChoice(
                     settingText(OrigamiUiString.MODE),
-                    modes.firstOrNull { it.mode.name.equals(settings.network.mode, ignoreCase = true) }?.label
-                        ?: settings.network.mode,
+                    modes.firstOrNull { it.mode == settings.network.mode }?.label.orEmpty(),
                     modes.map { SettingOption(it.mode, it.label, detail = it.detail) },
                     access.hardware, onNetwork,
                 )
-                if (!localNetworkAvailable && onAllowLocalNetwork != null && settings.network.mode == "user") {
-                    SettingValue(androidText("network.local.off"))
-                    TextButton(onClick = onAllowLocalNetwork) { Text(androidText("network.local.allow")) }
+                if (!localNetworkAvailable && onAllowLocalNetwork != null && settings.network.mode == OrigamiNetworkMode.USER) {
+                    SettingValue(origamiSettingsLabel(OrigamiSettingsLabel.LOCAL_NETWORK_ACCESS_IS_OFF_IRIX))
+                    TextButton(onClick = onAllowLocalNetwork) { Text(origamiSettingsLabel(OrigamiSettingsLabel.ALLOW)) }
                 }
                 settings.network.mac?.let { CopyableSetting(settingText(OrigamiUiString.ETHERNET_ADDRESS), it) }
                 if (settings.forwards.isNotEmpty()) {
                     SettingValue(settingText(OrigamiUiString.PORT_FORWARDS))
                     settings.forwards.forEach { forward ->
-                        SettingValue(forward.name, "${forward.protocol.uppercase()} · ${forward.hostPort} → ${forward.guestPort}")
+                        SettingValue(forward.name, origamiPortForwardSummary(forward.protocol, forward.hostPort, forward.guestPort))
                         TextButton(onClick = { onChange(OrigamiChange.RemoveForward(forward.name)) }, enabled = access.hardware) {
                             Text(settingText(OrigamiUiString.REMOVE))
                         }
@@ -209,8 +216,8 @@ internal fun AndroidMachineSettings(
                 }
             }
             MachineSettingsPane.SHARES -> {
-                if (settings.shares.isEmpty()) SettingValue(androidText("settings.empty_shares"))
-                SettingValue(androidText("share.files_help"))
+                if (settings.shares.isEmpty()) SettingValue(origamiEmptyState(OrigamiEmptyKind.NO_SHARED_FOLDERS).title)
+                SettingValue(origamiSettingsLabel(OrigamiSettingsLabel.OPEN_ORIGAMI_IN_FILES_TO_ADD))
                 settings.shares.forEach { share ->
                     SettingValue(share.name)
                     share.mountProblem?.let { SettingValue(it) }
@@ -238,15 +245,15 @@ internal fun AndroidMachineSettings(
                 ) { onChange(OrigamiChange.SetConsole(it)) }
             }
             MachineSettingsPane.INPUT -> {
-                val default = androidText("preferences.default")
+                val default = origamiSettingsLabel(OrigamiSettingsLabel.DEFAULT)
                 SettingChoice(
-                    androidText("preferences.touch"), touchMode?.label() ?: default,
+                    origamiSettingsLabel(OrigamiSettingsLabel.TOUCH), touchMode?.label() ?: default,
                     listOf(SettingOption<AndroidTouchMode?>(null, default)) +
                         AndroidTouchMode.entries.map { SettingOption<AndroidTouchMode?>(it, it.label()) },
                     access.live && onTouchMode != null,
                 ) { onTouchMode?.invoke(it) }
                 SettingChoice(
-                    androidText("preferences.mouse"), mouseMode?.label() ?: default,
+                    origamiUiString(OrigamiUiString.POINTER), mouseMode?.label() ?: default,
                     listOf(SettingOption<AndroidMouseMode?>(null, default)) +
                         AndroidMouseMode.entries.map { SettingOption<AndroidMouseMode?>(it, it.label()) },
                     access.live && onMouseMode != null,
@@ -264,7 +271,7 @@ internal fun AndroidMachineSettings(
     detach?.takeIf { access.hardware }?.let { drive ->
         AlertDialog(
             onDismissRequest = { detach = null },
-            title = { Text(androidText("settings.detach_title")) },
+            title = { Text(origamiSettingsLabel(OrigamiSettingsLabel.DETACH_DRIVE)) },
             text = { Text(drive) },
             confirmButton = {
                 TextButton(onClick = {
@@ -301,7 +308,7 @@ private fun ShareFolderDialog(onClose: () -> Unit, onAdd: (String) -> Unit) {
                     origamiCheckShareName(name)
                     onAdd(name)
                 } catch (failure: Exception) {
-                    problem = failure.message ?: androidText("share.name_error")
+                    problem = failureText(failure, OrigamiAndroidError.COULD_NOT_USE_THAT_FOLDER_NAME)
                 }
             }, enabled = name.isNotBlank()) { Text(settingText(OrigamiUiString.ADD)) }
         },
@@ -310,8 +317,6 @@ private fun ShareFolderDialog(onClose: () -> Unit, onAdd: (String) -> Unit) {
 }
 
 internal fun settingText(key: OrigamiUiString) = origamiUiString(key)
-
-private fun mibLabel(mib: UInt) = "$mib MiB"
 
 @Composable
 private fun CopyableSetting(label: String, value: String) {

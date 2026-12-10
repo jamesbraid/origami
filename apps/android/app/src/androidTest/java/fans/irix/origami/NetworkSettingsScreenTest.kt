@@ -16,6 +16,8 @@ import uniffi.origami_ffi.OrigamiNetworkMode
 import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.origamiUiString
 import uniffi.origami_ffi.origamiHostNetworkModes
+import uniffi.origami_ffi.OrigamiAndroidError
+import uniffi.origami_ffi.origamiAndroidError
 
 class NetworkSettingsScreenTest {
     @get:Rule val compose = createComposeRule()
@@ -37,18 +39,18 @@ class NetworkSettingsScreenTest {
         compose.onNodeWithText("Test machine").performClick()
         compose.onNodeWithText(origamiUiString(OrigamiUiString.START)).assertIsNotEnabled()
         compose.runOnIdle { setting.value = NetworkSetting("test", null, false, NetworkProblem.Save) }
-        compose.onNodeWithText(androidText("error.network_save")).assertIsDisplayed()
+        compose.onNodeWithText(origamiAndroidError(OrigamiAndroidError.COULD_NOT_SAVE_NETWORK_SETTINGS)).assertIsDisplayed()
         compose.onNodeWithText(origamiUiString(OrigamiUiString.START)).assertIsNotEnabled()
-        compose.onNodeWithText("Retry").performClick()
+        compose.onNodeWithText(origamiUiString(OrigamiUiString.CHECK_AGAIN)).performClick()
         compose.runOnIdle {
             assertEquals("test", retried)
-            setting.value = NetworkSetting("test", "none", false, null)
+            setting.value = NetworkSetting("test", OrigamiNetworkMode.NONE, false, null)
         }
         compose.onNodeWithText(label(OrigamiNetworkMode.NONE)).assertIsDisplayed()
         compose.onNodeWithText(label(OrigamiNetworkMode.USER)).assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals("test" to OrigamiNetworkMode.USER, chosen) }
         compose.onNodeWithText(origamiUiString(OrigamiUiString.START)).assertIsEnabled()
-        compose.runOnIdle { setting.value = NetworkSetting("test", "none", false, null, false) }
+        compose.runOnIdle { setting.value = NetworkSetting("test", OrigamiNetworkMode.NONE, false, null, false) }
         compose.onNodeWithText(label(OrigamiNetworkMode.USER)).assertIsNotEnabled()
     }
 
@@ -59,7 +61,7 @@ class NetworkSettingsScreenTest {
         )
         val privateChoice = origamiHostNetworkModes().first { it.mode == OrigamiNetworkMode.PRIVATE }
         val enabled = mutableStateOf(false)
-        val savedMode = mutableStateOf("none")
+        val savedMode = mutableStateOf(OrigamiNetworkMode.NONE)
         var chosen: Pair<String, OrigamiNetworkMode>? = null
         compose.setContent {
             MachineLibrary(
@@ -76,7 +78,7 @@ class NetworkSettingsScreenTest {
         compose.onNodeWithText(privateChoice.label).assertIsDisplayed().assertIsNotEnabled()
         compose.onNodeWithText(privateChoice.detail).assertIsDisplayed()
         compose.onNodeWithText(origamiUiString(OrigamiUiString.START)).assertIsEnabled()
-        compose.runOnIdle { savedMode.value = OrigamiNetworkMode.PRIVATE.name }
+        compose.runOnIdle { savedMode.value = OrigamiNetworkMode.PRIVATE }
         compose.onNodeWithText(origamiUiString(OrigamiUiString.START)).assertIsNotEnabled()
         compose.runOnIdle { enabled.value = true }
         compose.onNodeWithText(origamiUiString(OrigamiUiString.START)).assertIsEnabled()

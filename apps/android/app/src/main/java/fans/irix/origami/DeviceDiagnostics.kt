@@ -14,6 +14,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import uniffi.origami_ffi.OrigamiDisplayCounters
 import uniffi.origami_ffi.OrigamiMachine
+import uniffi.origami_ffi.OrigamiUiString
+import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.OrigamiDiagnosticsLabel
+import uniffi.origami_ffi.origamiDiagnosticsLabel
 
 internal suspend fun readDeviceIdentity(context: Context): List<Pair<String, String>> = withContext(Dispatchers.IO) {
     val app = context.applicationInfo
@@ -21,15 +25,15 @@ internal suspend fun readDeviceIdentity(context: Context): List<Pair<String, Str
     val version = context.packageManager.getPackageInfo(context.packageName, 0)
     val apkHash = runCatching { apkSha256(File(app.sourceDir)) }.getOrNull()
     listOf(
-        androidText("diagnostics.device") to Build.MODEL,
-        androidText("diagnostics.android_api") to Build.VERSION.SDK_INT.toString(),
-        androidText("diagnostics.android_build") to Build.FINGERPRINT,
-        androidText("diagnostics.kernel_architecture") to Os.uname().machine,
-        androidText("diagnostics.device_abis") to Build.SUPPORTED_ABIS.joinToString(),
-        androidText("diagnostics.process_bitness") to if (Process.is64Bit()) "64" else "32",
-        androidText("diagnostics.page_size") to Os.sysconf(OsConstants._SC_PAGESIZE).toString(),
-        androidText("diagnostics.app_version") to "${version.versionName} (${version.longVersionCode})",
-        androidText("diagnostics.apk_sha256") to (apkHash ?: androidText("diagnostics.unavailable")),
+        origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.DEVICE) to Build.MODEL,
+        origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.ANDROID_API) to Build.VERSION.SDK_INT.toString(),
+        origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.ANDROID_BUILD) to Build.FINGERPRINT,
+        origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.KERNEL_ARCHITECTURE) to Os.uname().machine,
+        origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.DEVICE_ABIS) to Build.SUPPORTED_ABIS.joinToString(),
+        origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.PROCESS_BITNESS) to if (Process.is64Bit()) "64" else "32",
+        origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.PAGE_SIZE) to Os.sysconf(OsConstants._SC_PAGESIZE).toString(),
+        origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.APP_VERSION) to "${version.versionName} (${version.longVersionCode})",
+        origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.INSTALLED_APK_SHA256) to (apkHash ?: origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.UNAVAILABLE)),
     )
 }
 
@@ -38,17 +42,17 @@ internal fun deviceDiagnosticsReport(identity: List<Pair<String, String>>, machi
     val counters = machine?.androidDisplayCounters()
     val fields = identity.toMutableList()
     if (view != null) {
-        fields += listOf(androidText("setup.engine") to view.engine, androidText("diagnostics.guest") to view.product, androidText("diagnostics.guest_state") to view.state.name)
+        fields += listOf(origamiUiString(OrigamiUiString.ENGINE) to view.engine, origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.GUEST) to view.product, origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.GUEST_STATE) to view.state.name)
     }
-    fields += androidText("diagnostics.display_path") to androidText(measuredDisplayPath(counters).textKey)
+    fields += origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.DISPLAY_PATH) to origamiDiagnosticsLabel(measuredDisplayPath(counters).text)
     if (counters == null) {
-        fields += androidText("diagnostics.display_counters") to androidText("diagnostics.unavailable")
+        fields += origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.DISPLAY_COUNTERS) to origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.UNAVAILABLE)
     } else {
         fields += listOf(
-            androidText("diagnostics.frames") to counters.frames.toString(),
-            androidText("diagnostics.display_lines") to counters.lines.toString(),
-            androidText("diagnostics.imported_lines") to counters.importedLines.toString(),
-            androidText("diagnostics.copied_bytes") to counters.copiedBytes.toString(),
+            origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.FRAMES) to counters.frames.toString(),
+            origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.DISPLAY_LINES) to counters.lines.toString(),
+            origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.IMPORTED_LINES) to counters.importedLines.toString(),
+            origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.CPU_COPIED_PIXEL_BYTES) to counters.copiedBytes.toString(),
         )
     }
     return fields.joinToString("\n") { (key, value) -> "$key=$value" }
@@ -63,11 +67,11 @@ internal suspend fun <T> pollDeviceDiagnostics(sample: suspend () -> T, publish:
     }
 }
 
-internal enum class DisplayPath(val textKey: String) {
-    UNAVAILABLE("diagnostics.unavailable"),
-    IMPORT_AND_COPY("diagnostics.import_and_copy"),
-    IMPORT("diagnostics.import"),
-    COPY("diagnostics.copy_pixels"),
+internal enum class DisplayPath(val text: OrigamiDiagnosticsLabel) {
+    UNAVAILABLE(OrigamiDiagnosticsLabel.UNAVAILABLE),
+    IMPORT_AND_COPY(OrigamiDiagnosticsLabel.GPU_IMPORT_REQUESTED_AND_CPU_PIXELS_COPIED),
+    IMPORT(OrigamiDiagnosticsLabel.GPU_IMPORT_REQUESTED),
+    COPY(OrigamiDiagnosticsLabel.CPU_PIXELS_COPIED),
 }
 
 internal fun measuredDisplayPath(counters: OrigamiDisplayCounters?): DisplayPath {
