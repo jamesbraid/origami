@@ -1,4 +1,6 @@
 # The people and projects About credits. crates/origami-credits adds the rest.
+# `platforms` limits an entry to builds for those targets (`std::env::consts::OS`
+# names such as "android"); an entry without it shows everywhere.
 
 project_url = "https://github.com/jamesbraid/origami"
 trademark = "SGI, IRIX and all product names are trademarks of their respective owners."
@@ -37,6 +39,7 @@ by = "The JetBrains Mono Project Authors"
 url = "https://github.com/JetBrains/JetBrainsMono"
 licence = "OFL-1.1"
 note = "The Android console font."
+platforms = ["android"]
 
 [[thanks]]
 name = "jrra.zone"
@@ -92,4 +95,5 @@ file = "GPL-2.0.txt"
 [[licence_text]]
 licence = "SIL Open Font License 1.1"
 components = ["JetBrains Mono"]
-file = "../../apps/android/app/src/main/res/raw/jetbrains_mono_ofl.txt"
+file = "jetbrains-mono.LICENSE"
+platforms = ["android"]

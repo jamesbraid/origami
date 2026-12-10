@@ -18,8 +18,8 @@ const QEMU_REPO: &str = "https://github.com/jamesbraid/qemu-sgi-origami";
 const TEXTS: &[(&str, &str)] = &[
     ("../../LICENSE", ORIGAMI_LICENCE),
     (
-        "../../apps/android/app/src/main/res/raw/jetbrains_mono_ofl.txt",
-        include_str!("../../../apps/android/app/src/main/res/raw/jetbrains_mono_ofl.txt"),
+        "jetbrains-mono.LICENSE",
+        include_str!("../../../resources/credits/jetbrains-mono.LICENSE"),
     ),
     (
         "instigator.LICENSE",
@@ -113,11 +113,21 @@ pub struct LicenceEntry {
     pub text: String,
 }
 
+/// A `built_on` entry as `credits.toml` writes it: `platforms` lists the
+/// `std::env::consts::OS` names whose builds ship the project, empty for all.
+#[derive(Deserialize)]
+struct SourceProject {
+    #[serde(flatten)]
+    project: Project,
+    #[serde(default)]
+    platforms: Vec<String>,
+}
+
 #[derive(Deserialize)]
 struct Source {
     project_url: String,
     trademark: String,
-    built_on: Vec<Project>,
+    built_on: Vec<SourceProject>,
     thanks: Vec<Thanks>,
     artwork: Vec<Artwork>,
     licence_text: Vec<SourceText>,
@@ -128,6 +138,13 @@ struct SourceText {
     licence: String,
     components: Vec<String>,
     file: String,
+    #[serde(default)]
+    platforms: Vec<String>,
+}
+
+/// Whether a build for this platform ships what `platforms` names.
+fn ships(platforms: &[String]) -> bool {
+    platforms.is_empty() || platforms.iter().any(|p| p == std::env::consts::OS)
 }
 
 /// The credits this build ships.
@@ -313,7 +330,7 @@ const FIRST: &[&str] = &["GNU General Public License", "BSD 3-Clause"];
 
 fn licences(source: &Source, notices: &str) -> Result<Vec<Licence>, String> {
     let mut found: Vec<Entry> = Vec::new();
-    for text in &source.licence_text {
+    for text in source.licence_text.iter().filter(|t| ships(&t.platforms)) {
         let body = TEXTS
             .iter()
             .find(|(f, _)| *f == text.file)
@@ -406,7 +423,12 @@ pub fn build(
         licence_name: "BSD 3-Clause licence".into(),
         project_url: source.project_url,
         trademark: source.trademark,
-        built_on: source.built_on,
+        built_on: source
+            .built_on
+            .into_iter()
+            .filter(|p| ships(&p.platforms))
+            .map(|p| p.project)
+            .collect(),
         thanks: source.thanks,
         photographs,
         artwork: source.artwork,

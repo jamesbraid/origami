@@ -178,37 +178,53 @@ fn android_qemu_credit_identifies_the_built_source() {
 }
 
 #[test]
-fn android_console_font_has_its_ofl_text() {
+fn the_console_font_is_credited_only_where_it_ships() {
     let credits = all();
     let font = credits
         .licences
         .iter()
         .flat_map(|group| &group.entries)
-        .find(|entry| {
-            entry
-                .components
-                .iter()
-                .any(|component| component == "JetBrains Mono")
-        })
-        .expect("JetBrains Mono licence");
-    assert!(font.text.contains("SIL OPEN FONT LICENSE Version 1.1"));
-    assert!(font.text.contains("JetBrains Mono Project Authors"));
+        .find(|entry| entry.components.iter().any(|c| c == "JetBrains Mono"));
+    let listed = credits.built_on.iter().any(|p| p.name == "JetBrains Mono");
+    assert_eq!(listed, cfg!(target_os = "android"));
+    if cfg!(target_os = "android") {
+        let font = font.expect("JetBrains Mono licence");
+        assert!(font.text.contains("SIL OPEN FONT LICENSE Version 1.1"));
+        assert!(font.text.contains("JetBrains Mono Project Authors"));
+    } else {
+        assert!(font.is_none());
+    }
+}
+
+#[test]
+fn an_entry_shows_on_the_platforms_it_names() {
+    assert!(ships(&[]));
+    assert!(!ships(&["no-such-platform".into()]));
+    let here = format!("platforms = [\"{}\"]", std::env::consts::OS);
+    let credits = CREDITS.replace("platforms = [\"android\"]", &here);
+    let c = build(&credits, SCENES, RUNTIME_LOCK, NOTICES).unwrap();
+    assert!(c.built_on.iter().any(|p| p.name == "JetBrains Mono"));
+    assert!(c
+        .licences
+        .iter()
+        .flat_map(|g| &g.entries)
+        .any(|e| e.components == ["JetBrains Mono"]));
 }
 
 #[test]
 fn the_people_are_credited() {
     let c = all();
     let built: Vec<_> = c.built_on.iter().map(|p| p.name.as_str()).collect();
-    assert_eq!(
-        built,
-        [
-            "QEMU (Origami)",
-            "Iris",
-            "Ghostty's terminal library",
-            "Instigator",
-            "JetBrains Mono"
-        ]
-    );
+    let mut expected = vec![
+        "QEMU (Origami)",
+        "Iris",
+        "Ghostty's terminal library",
+        "Instigator",
+    ];
+    if cfg!(target_os = "android") {
+        expected.push("JetBrains Mono");
+    }
+    assert_eq!(built, expected);
     assert_eq!(c.built_on[1].by, "Dominik Behr and contributors");
     assert_eq!(c.thanks.len(), 4);
     assert!(c.copyright.starts_with("© ") && c.copyright.ends_with("James Braid"));
