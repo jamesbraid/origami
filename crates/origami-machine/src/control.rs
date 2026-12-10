@@ -146,6 +146,22 @@ impl Drop for EditLock {
     }
 }
 
+/// A file lock already taken, released when dropped, even while a child
+/// forked meanwhile still holds the descriptor.
+pub struct HeldLock(fs::File);
+
+impl HeldLock {
+    pub fn new(locked: fs::File) -> Self {
+        Self(locked)
+    }
+}
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Hold the returned lock for the edit. A running machine holds the same lock
 /// for its whole life, so no separate liveness probe is needed.
 pub fn lock_for_edit(dir: &Path, action: &str) -> Result<EditLock> {

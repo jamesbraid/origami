@@ -1531,7 +1531,7 @@ fn stop_within(session: Arc<dyn Session>, patience: Duration) -> CoreResult<()> 
     }
 }
 
-fn lock_android_cd(root: &Path, target: u32) -> CoreResult<std::fs::File> {
+fn lock_android_cd(root: &Path, target: u32) -> CoreResult<origami_machine::control::HeldLock> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -1550,7 +1550,7 @@ fn lock_android_cd(root: &Path, target: u32) -> CoreResult<std::fs::File> {
     }
     file.try_lock()
         .map_err(|_| CoreError::new(ErrorKind::Busy, "A CD import is already using this slot."))?;
-    Ok(file)
+    Ok(origami_machine::control::HeldLock::new(file))
 }
 
 pub(super) fn remove_android_cd_folder(folder: &Path, image: Option<&Path>) {

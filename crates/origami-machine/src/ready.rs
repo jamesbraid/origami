@@ -274,7 +274,7 @@ pub fn cached_path(disk: &Disk) -> Option<PathBuf> {
 /// A hold on a disk's cache folder, released when dropped, by the operating
 /// system too if the process dies. A download holds it alone; a copy holds it
 /// with other copies; `remove` refuses while anyone holds it.
-pub struct Lock(#[allow(dead_code)] std::fs::File);
+pub struct Lock(#[allow(dead_code)] crate::control::HeldLock);
 
 const BUSY: &str = "This disk is being downloaded or copied. Try again when that has finished.";
 
@@ -291,7 +291,7 @@ fn lock_in(dir: &Path, exclusive: bool) -> std::result::Result<Lock, DownloadErr
         file.try_lock_shared()
     };
     got.map_err(|_| DownloadError::Failed(BUSY.into()))?;
-    Ok(Lock(file))
+    Ok(Lock(crate::control::HeldLock::new(file)))
 }
 
 /// Hold the cached disk while it is copied.
@@ -767,6 +767,33 @@ mod tests {
             let lock_after = std::fs::metadata(dir.join("lock")).unwrap();
             assert_eq!(lock_before.ino(), lock_after.ino());
         }
+    }
+
+    /// A child forked by another thread holds the lock's descriptor until it execs.
+    #[cfg(unix)]
+    #[test]
+    fn a_disk_lock_is_released_while_a_forked_child_holds_its_descriptor() {
+        use std::io::{Read, Write};
+        use std::os::unix::process::CommandExt;
+        let root = tempfile::tempdir().unwrap();
+        let held = lock_in(root.path(), false).unwrap();
+        let (mut forked, forked_tx) = std::io::pipe().unwrap();
+        let (go_rx, mut go) = std::io::pipe().unwrap();
+        let mut command = std::process::Command::new("true");
+        // SAFETY: the hook only reads and writes pipes.
+        unsafe {
+            command.pre_exec(move || {
+                (&forked_tx).write_all(b"x")?;
+                (&go_rx).read_exact(&mut [0])
+            });
+        }
+        let child = std::thread::spawn(move || command.status());
+        forked.read_exact(&mut [0]).unwrap();
+        drop(held);
+        let download = lock_in(root.path(), true);
+        go.write_all(b"x").unwrap();
+        assert!(child.join().unwrap().unwrap().success());
+        download.unwrap();
     }
 
     #[test]

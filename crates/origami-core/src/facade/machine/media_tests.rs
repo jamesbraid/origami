@@ -293,3 +293,30 @@ fn a_lost_live_cd_reply_retains_the_possible_medium_and_blocks_retries() {
     assert!(!previous_medium.exists());
     assert!(original.exists() && replacement.exists());
 }
+
+/// A child forked by another thread holds the lock's descriptor until it execs.
+#[cfg(unix)]
+#[test]
+fn a_cd_slot_lock_is_released_while_a_forked_child_holds_its_descriptor() {
+    use std::io::{Read, Write};
+    use std::os::unix::process::CommandExt;
+    let root = tempfile::tempdir().unwrap();
+    let held = lock_android_cd(root.path(), 4).unwrap();
+    let (mut forked, forked_tx) = std::io::pipe().unwrap();
+    let (go_rx, mut go) = std::io::pipe().unwrap();
+    let mut command = std::process::Command::new("true");
+    // SAFETY: the hook only reads and writes pipes.
+    unsafe {
+        command.pre_exec(move || {
+            (&forked_tx).write_all(b"x")?;
+            (&go_rx).read_exact(&mut [0])
+        });
+    }
+    let child = std::thread::spawn(move || command.status());
+    forked.read_exact(&mut [0]).unwrap();
+    drop(held);
+    let again = lock_android_cd(root.path(), 4);
+    go.write_all(b"x").unwrap();
+    assert!(child.join().unwrap().unwrap().success());
+    again.unwrap();
+}
