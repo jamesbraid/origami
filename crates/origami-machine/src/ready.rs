@@ -457,7 +457,8 @@ mod tests {
 
     #[test]
     fn a_stalled_download_fails_with_a_retry_message_and_keeps_its_part() {
-        struct Stall(bool);
+        // Says when the reader is back for a second read, so its first chunk is queued.
+        struct Stall(bool, std::sync::mpsc::Sender<()>);
         impl Read for Stall {
             fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
                 if !self.0 {
@@ -465,6 +466,7 @@ mod tests {
                     buf[..3].copy_from_slice(b"abc");
                     return Ok(3);
                 }
+                let _ = self.1.send(());
                 std::thread::sleep(std::time::Duration::from_secs(5));
                 Ok(0)
             }
@@ -472,7 +474,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.part");
         let mut file = std::fs::File::create(&path).unwrap();
-        let rx = spawn_reader(Stall(false));
+        let (stalled, stalling) = std::sync::mpsc::channel();
+        let rx = spawn_reader(Stall(false, stalled));
+        stalling.recv().unwrap();
         let idle = std::time::Duration::from_millis(200);
         let r = stream(rx, &mut file, 0, 10, idle, &mut |_| true);
         let Err(DownloadError::Failed(text)) = r else {
@@ -481,7 +485,7 @@ mod tests {
         assert!(text.contains("Try again"), "{text}");
         assert_eq!(std::fs::read(&path).unwrap(), b"abc");
         // A cancel is heard well before the idle limit.
-        let rx = spawn_reader(Stall(true));
+        let rx = spawn_reader(Stall(true, std::sync::mpsc::channel().0));
         let start = std::time::Instant::now();
         let long = std::time::Duration::from_secs(60);
         let r = stream(rx, &mut file, 0, 10, long, &mut |_| {
