@@ -51,20 +51,55 @@ const QEMU_FILES: [(&str, &str); 5] = [
 ];
 const PROVENANCE: &str = "assets/qemu/release.json";
 
+/// A version's numbers: `X.Y.Z`, an `-rcN` prerelease, and whether it is a
+/// build after that tag (`-3-gabc1234`, `-dirty`).
+fn parse_version(version: &str) -> Option<(u32, u32, u32, Option<u32>, bool)> {
+    let mut parts = version.split('-').peekable();
+    let numbers: Vec<u32> = parts
+        .next()?
+        .split('.')
+        .map(|n| n.parse().ok())
+        .collect::<Option<_>>()?;
+    let [major, minor, patch] = numbers[..] else {
+        return None;
+    };
+    let rc = match parts.peek().and_then(|p| p.strip_prefix("rc")) {
+        Some(n) => {
+            parts.next();
+            Some(n.parse().ok()?)
+        }
+        None => None,
+    };
+    let rest: Vec<&str> = parts.collect();
+    let hash = |p: &str| {
+        p.len() > 1 && p.starts_with('g') && p[1..].bytes().all(|b| b.is_ascii_hexdigit())
+    };
+    let after = match rest[..] {
+        [] => false,
+        ["dirty"] => true,
+        [n, g] | [n, g, "dirty"] if n.parse::<u32>().is_ok() && hash(g) => true,
+        _ => return None,
+    };
+    Some((major, minor, patch, rc, after))
+}
+
 /// `X.Y.Z` or `X.Y.Z-rcN`, the versions v* tags name, as opposed to a
 /// build after one.
 pub fn is_release(version: &str) -> bool {
-    let (base, rc) = match version.split_once('-') {
-        Some((base, rc)) => (base, Some(rc)),
-        None => (version, None),
-    };
-    let numbers = base.split('.').filter(|n| n.parse::<u32>().is_ok()).count();
-    numbers == 3
-        && base.split('.').count() == 3
-        && rc.is_none_or(|rc| {
-            rc.strip_prefix("rc")
-                .is_some_and(|n| n.parse::<u32>().is_ok())
-        })
+    parse_version(version).is_some_and(|v| !v.4)
+}
+
+/// major·10⁶ + minor·10⁴ + patch·100, plus N for `-rcN` or 99 for the release,
+/// so codes rise through candidates to the release; a build after a tag takes its code.
+pub fn version_code(version: &str) -> Result<u32> {
+    let (major, minor, patch, rc, _) = parse_version(version).ok_or_else(|| {
+        format!("{version} is not X.Y.Z or X.Y.Z-rcN; build from a checkout with its v* tags")
+    })?;
+    let slot = rc.unwrap_or(99);
+    if major > 2000 || minor > 99 || patch > 99 || !(1..=99).contains(&slot) || rc == Some(99) {
+        return Err(format!("{version} has no Android versionCode").into());
+    }
+    Ok(major * 1_000_000 + minor * 10_000 + patch * 100 + slot)
 }
 
 fn env_dir(names: &[&str]) -> Result<PathBuf> {
@@ -451,7 +486,7 @@ fn copy_project(to: &Path) -> Result<()> {
     Ok(())
 }
 
-fn gradle(project: &Path, version: &str, args: &[&str]) -> Command {
+fn gradle(project: &Path, version: &str, code: u32, args: &[&str]) -> Command {
     let mut command = Command::new(project.join("gradlew"));
     command
         .args([
@@ -461,6 +496,7 @@ fn gradle(project: &Path, version: &str, args: &[&str]) -> Command {
         ])
         .args(args)
         .env("ORIGAMI_VERSION", version)
+        .env("ORIGAMI_VERSION_CODE", code.to_string())
         .current_dir(project);
     command
 }
@@ -629,6 +665,7 @@ fn stage_identity(stage: &Path) -> Result<()> {
 /// Builds the unsigned `out/origami-<version>-android-arm64.apk`. A release is
 /// built twice from fresh copies of the project, which must match byte for byte.
 pub fn dist(version: &str, release: bool, qemu_archive: Option<&Path>, out: &Path) -> Result<()> {
+    let code = version_code(version)?;
     let tools = build_tools()?;
     let llvm = ndk()?;
     let qemu = Qemu::pinned(qemu_archive)?;
@@ -653,6 +690,7 @@ pub fn dist(version: &str, release: bool, qemu_archive: Option<&Path>, out: &Pat
     let mut resolve = gradle(
         &first,
         version,
+        code,
         &[
             "-q",
             ":app:dependencies",
@@ -710,6 +748,7 @@ pub fn dist(version: &str, release: bool, qemu_archive: Option<&Path>, out: &Pat
         run(gradle(
             project,
             version,
+            code,
             &[&artifacts, ":app:assembleRelease"],
         ))?;
         Ok(project.join("app/build/outputs/apk/release/app-release-unsigned.apk"))
@@ -744,6 +783,57 @@ mod tests {
     const BADGING: &str = "package: name='fans.irix.origami' versionCode='80001' versionName='0.8.0-rc1' platformBuildVersionName='17'\n\
 minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
     const TREE: &str = "E: manifest\n  E: application\n    A: http://schemas.android.com/apk/res/android:extractNativeLibs(0x010104ea)=true\n";
+
+    #[test]
+    fn version_codes_rise_through_candidates_to_the_release() {
+        let order = [
+            "0.7.1",
+            "0.8.0-rc1",
+            "0.8.0-rc2",
+            "0.8.0",
+            "0.8.1-rc1",
+            "0.9.0",
+            "1.0.0",
+        ];
+        let codes: Vec<u32> = order.iter().map(|v| version_code(v).unwrap()).collect();
+        assert!(codes.windows(2).all(|w| w[0] < w[1]), "{codes:?}");
+        assert_eq!(version_code("0.8.0").unwrap(), 80099);
+        assert_eq!(version_code("0.8.0-rc1").unwrap(), 80001);
+    }
+
+    #[test]
+    fn a_build_after_a_tag_takes_its_code() {
+        assert_eq!(
+            version_code("0.8.0-12-gabc1234").unwrap(),
+            version_code("0.8.0").unwrap()
+        );
+        assert_eq!(version_code("0.8.0-rc2-3-gabc1234-dirty").unwrap(), 80002);
+        assert!(!is_release("0.8.0-3-gabc1234") && is_release("0.8.0-rc2") && is_release("0.8.0"));
+    }
+
+    #[test]
+    fn versions_without_a_tag_have_no_code() {
+        // A shallow clone describes as a bare commit; it must not fall back to a guess.
+        for version in [
+            "abc1234",
+            "unknown",
+            "0.8.0-beta1",
+            "0.8",
+            "0.8.0-rc0",
+            "0.100.0",
+        ] {
+            assert!(version_code(version).is_err(), "{version}");
+        }
+    }
+
+    #[test]
+    fn dist_refuses_a_version_that_is_not_a_tag_before_building() {
+        let missing = Path::new("/nonexistent/qemu.tar.gz");
+        let error = dist("abc1234", false, Some(missing), Path::new("/nonexistent"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("is not X.Y.Z"), "{error}");
+    }
 
     #[test]
     fn reads_the_version_from_a_release_manifest() {

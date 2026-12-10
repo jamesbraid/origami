@@ -3,32 +3,15 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-fun gitMetadata(vararg arguments: String): Provider<String> {
-    val command = providers.exec {
-        workingDir(rootProject.projectDir)
-        commandLine("git", "--no-optional-locks", *arguments)
-        isIgnoreExitValue = true
-    }
-    return command.result.filter { it.exitValue == 0 }
-        .flatMap { command.standardOutput.asText }
-        .map(String::trim)
-        .filter(String::isNotEmpty)
-}
-
+// `cargo xtask dist` passes the version and the versionCode it derives from it.
 val selectedVersionName = providers.environmentVariable("ORIGAMI_VERSION")
     .map(String::trim)
     .filter(String::isNotEmpty)
-    .orElse(gitMetadata("describe", "--tags", "--match", "v[0-9]*", "--always", "--dirty").map { it.removePrefix("v") })
     .orElse("unknown")
 
-val gitVersionCode = gitMetadata("rev-parse", "--is-shallow-repository")
-    .filter { it == "false" }
-    .flatMap { gitMetadata("rev-list", "--count", "HEAD") }
-    .map(String::toInt)
-
-val selectedVersionCode = providers.gradleProperty("origamiVersionCode").map { value ->
-    value.toIntOrNull()?.takeIf { it > 0 } ?: throw GradleException("origamiVersionCode must be a positive integer")
-}.orElse(gitVersionCode).orElse(1)
+val selectedVersionCode = providers.environmentVariable("ORIGAMI_VERSION_CODE").map { value ->
+    value.toIntOrNull()?.takeIf { it > 0 } ?: throw GradleException("ORIGAMI_VERSION_CODE must be a positive integer")
+}.orElse(1)
 
 val previewBuild = providers.gradleProperty("origamiPreview").map { value ->
     value.toBooleanStrictOrNull() ?: throw GradleException("origamiPreview must be true or false")
