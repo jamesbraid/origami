@@ -14,12 +14,14 @@ pub struct Ports {
     pub console: u16,
     /// The other serial channel.
     pub second: u16,
+    /// 0 lets iris pick when it binds. A free port found here and released can
+    /// be taken before iris binds it, and iris then runs without a monitor.
     pub monitor: u16,
 }
 
 impl Ports {
     pub fn free() -> Result<Self> {
-        let mut ports = [0u16; 3];
+        let mut ports = [0u16; 2];
         for i in 0..ports.len() {
             loop {
                 let port = origami_machine::control::free_port()?;
@@ -32,7 +34,7 @@ impl Ports {
         Ok(Self {
             console: ports[0],
             second: ports[1],
-            monitor: ports[2],
+            monitor: 0,
         })
     }
 }
@@ -244,10 +246,12 @@ fn iris_toml_for(
     }
     writeln!(t, "banks = {filled:?}")?;
     writeln!(t, "no_audio = {no_audio}")?;
+    // Without the line iris binds its default monitor port, which a second
+    // machine cannot share.
+    writeln!(t, "monitor_port = {}", ports.monitor)?;
     if let Some(path) = serial_socket {
         writeln!(t, "serial_socket_{console} = {}", quote(path))?;
     } else {
-        writeln!(t, "monitor_port = {}", ports.monitor)?;
         let (a, b) = if console == "a" {
             (ports.console, ports.second)
         } else {
@@ -425,6 +429,7 @@ mod tests {
             text.contains("chd_diff_path = \"/private/diff.chd\""),
             "{text}"
         );
+        assert!(text.contains("monitor_port = 0\n"), "{text}");
     }
 
     #[test]

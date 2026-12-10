@@ -70,13 +70,23 @@ impl Harness for IrisHarness {
     // The store the guest's CPU makes to restart: SIN into the MC's CPUCTRL0,
     // or the soft-reset bit of the Octane's HEART mode register.
     fn reset_guest(&self, dir: &MachineDir) -> bool {
-        let log = std::fs::read_to_string(dir.logs().join("runner.log")).unwrap();
-        let port = log
-            .lines()
-            .find_map(|l| l.strip_prefix("Monitor listening on 127.0.0.1:"))
-            .expect("the runner log names the monitor port")
-            .parse::<u16>()
-            .unwrap();
+        // The runner prints the port from a thread that may start after the
+        // runner first answers.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let port = loop {
+            let log = std::fs::read_to_string(dir.logs().join("runner.log")).unwrap();
+            if let Some(port) = log
+                .lines()
+                .find_map(|l| l.strip_prefix("Monitor listening on 127.0.0.1:"))
+            {
+                break port.parse::<u16>().unwrap();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the runner log names the monitor port: {log}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
         let store = match self.offering {
             "octane2.1.iris" => "mw 0x900000000ff00000 0x400000 d",
             _ => "mw 0xffffffffbfa00000 0x200 w",
