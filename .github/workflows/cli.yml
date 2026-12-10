@@ -56,7 +56,9 @@ jobs:
           version: '0.12.1'
           enable-cache: false
       - name: Test build helpers
-        run: uv run --python 3.12 --with pillow --no-project python -m unittest discover -s build/tests -p 'test_*.py' -v
+        run: |
+          apt-get install -y --no-install-recommends jq
+          uv run --python 3.12 --with pillow --no-project python -m unittest discover -s build/tests -p 'test_*.py' -v
 
   windows-check:
     if: github.server_url != 'https://github.com'

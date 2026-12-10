@@ -1,6 +1,6 @@
 #!/bin/sh
-# Install the Android SDK packages the app builds with into ANDROID_HOME,
-# fetching the command-line tools first when it has none.
+# Install the Android SDK packages the app builds with into ANDROID_HOME, fetching the
+# command-line tools first when it has none. With arguments, install only those packages.
 set -eu
 : "${ANDROID_HOME:?set ANDROID_HOME}"
 tools=commandlinetools-linux-17093898_latest.zip
@@ -18,5 +18,5 @@ if [ ! -x "$sdkmanager" ]; then
     rm -rf "$work"
 fi
 yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses > /dev/null || true
-"$sdkmanager" --sdk_root="$ANDROID_HOME" \
-    'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;28.2.13676358' > /dev/null
+[ $# -gt 0 ] || set -- 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;28.2.13676358'
+"$sdkmanager" --sdk_root="$ANDROID_HOME" "$@" > /dev/null

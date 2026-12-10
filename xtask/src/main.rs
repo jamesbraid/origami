@@ -7,6 +7,7 @@
 //! cargo xtask dist    [--qemu-archive FILE] [--out DIR]
 //! cargo xtask dist --app [--prebuild DIR | --prebuilt DIR] [--target TRIPLE]
 //! cargo xtask dist --app --platform android-arm64 [--qemu-archive FILE] [--out DIR]
+//! cargo xtask verify-apk APK --cert SHA256 [--unsigned APK] [--previous APK] [--qualified APK] [--qemu-archive FILE]
 //! cargo xtask universal --arm64 FILE --x86_64 FILE [--out DIR]
 //! cargo xtask bump    qemu|instigator TAG
 //! cargo xtask stills
@@ -69,6 +70,10 @@ struct Options {
     prebuilt: Option<PathBuf>,
     arm64: Option<PathBuf>,
     x86_64: Option<PathBuf>,
+    cert: Option<String>,
+    unsigned: Option<PathBuf>,
+    previous: Option<PathBuf>,
+    qualified: Option<PathBuf>,
     positional: Vec<String>,
 }
 
@@ -92,6 +97,10 @@ fn parse(args: &[String]) -> Result<Options> {
             "--prebuilt" => options.prebuilt = Some(value("--prebuilt")?.into()),
             "--arm64" => options.arm64 = Some(value("--arm64")?.into()),
             "--x86_64" => options.x86_64 = Some(value("--x86_64")?.into()),
+            "--cert" => options.cert = Some(value("--cert")?),
+            "--unsigned" => options.unsigned = Some(value("--unsigned")?.into()),
+            "--previous" => options.previous = Some(value("--previous")?.into()),
+            "--qualified" => options.qualified = Some(value("--qualified")?.into()),
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}").into()),
             _ => options.positional.push(arg.clone()),
         }
@@ -622,6 +631,22 @@ fn main() {
             "selftest" if options.display => selftest::run_display(options.out.clone()),
             "selftest" => Err("usage: cargo xtask selftest --display [--out DIR]".into()),
             "test" => test(&options),
+            "verify-apk" => match (options.positional.as_slice(), &options.cert) {
+                ([apk], Some(cert)) => {
+                    let signed = android::Signed {
+                        apk: Path::new(apk),
+                        cert,
+                        unsigned: options.unsigned.as_deref(),
+                        previous: options.previous.as_deref(),
+                        qualified: options.qualified.as_deref(),
+                        qemu_archive: options.qemu_archive.as_deref(),
+                    };
+                    let receipt = android::verify(&signed, &describe())?;
+                    println!("{}", serde_json::to_string_pretty(&receipt)?);
+                    Ok(())
+                }
+                _ => Err("usage: cargo xtask verify-apk APK --cert SHA256 [--unsigned APK] [--previous APK] [--qualified APK] [--qemu-archive FILE]".into()),
+            },
             "dist" => dist(&options),
             "bump" => match options.positional.as_slice() {
                 [what, tag] => bump(what, tag),

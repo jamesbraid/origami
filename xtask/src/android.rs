@@ -1,6 +1,5 @@
-//! `cargo xtask dist --app --platform android-arm64`: the Android APK, built
-//! from the QEMU archive runtime.lock pins, the runner and JNI library
-//! cross-built with the NDK, and the Gradle project in apps/android.
+//! `cargo xtask dist --app --platform android-arm64`: the APK, from the pinned QEMU
+//! archive, the NDK-built runner and JNI library, and the Gradle project in apps/android.
 
 use crate::archive::{self, Result};
 use crate::lock::{Lock, QEMU_ANDROID_PLATFORM};
@@ -31,6 +30,9 @@ const NATIVE: [(&str, bool); 7] = [
     ("libqemu-img.so", true),
     ("libqemu-sgi-machine-init.so", true),
 ];
+
+/// Libraries a Maven dependency may add to the APK: Compose's path library.
+const DEPENDENCY_LIBS: [&str; 1] = ["libandroidx.graphics.path.so"];
 
 /// Where each file of the QEMU archive goes in the APK.
 const QEMU_FILES: [(&str, &str); 5] = [
@@ -434,6 +436,9 @@ pub fn check_contents(apk: &Path, qemu: &Qemu) -> Result<BTreeMap<String, String
             if lib.contains('/') || !lib.ends_with(".so") {
                 return Err(format!("{name}: not a native library").into());
             }
+            if !NATIVE.iter().any(|(n, _)| *n == lib) && !DEPENDENCY_LIBS.contains(&lib) {
+                return Err(format!("{name}: not a native library the APK ships").into());
+            }
             check_elf(lib, &data, None)?;
             native.insert(name.clone(), archive::sha256_hex(&data));
         }
@@ -465,6 +470,183 @@ pub fn check_contents(apk: &Path, qemu: &Qemu) -> Result<BTreeMap<String, String
         }
     }
     Ok(native)
+}
+
+/// The SHA-256 fingerprints of the certificates that signed `apk`, which
+/// `apksigner` also checks verify.
+fn signers(apk: &Path, tools: &Path) -> Result<Vec<String>> {
+    let out = Command::new(tools.join("apksigner"))
+        .args(["verify", "--print-certs"])
+        .arg(apk)
+        .output()?;
+    if !out.status.success() {
+        return Err(format!(
+            "{}: apksigner verify: {}",
+            apk.display(),
+            String::from_utf8_lossy(&out.stderr)
+        )
+        .into());
+    }
+    Ok(parse_signers(&String::from_utf8(out.stdout)?))
+}
+
+fn parse_signers(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = text
+        .lines()
+        .filter_map(|l| l.split_once("certificate SHA-256 digest: "))
+        .map(|(_, d)| d.trim().to_lowercase())
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// Whether `cert` is the only signer.
+fn signed_by_alone(found: &[String], cert: &str) -> bool {
+    found.len() == 1 && found[0] == cert
+}
+
+/// An update must carry a higher versionCode than the release it replaces.
+fn check_rises(before: u64, now: u64) -> Result<()> {
+    if before >= now {
+        return Err(format!(
+            "versionCode {now} does not rise from the previous release's {before}"
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// The toolchain each Rust-built library records in its `.comment` section.
+fn toolchain(image: &[u8]) -> Result<String> {
+    let elf = Elf::parse(image)?;
+    let comment = elf
+        .section_headers
+        .iter()
+        .find(|h| elf.shdr_strtab.get_at(h.sh_name) == Some(".comment"))
+        .ok_or("no .comment section")?;
+    let range = comment.file_range().ok_or("empty .comment section")?;
+    Ok(String::from_utf8_lossy(&image[range])
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("; "))
+}
+
+/// The libraries built from this repository, which embed the version text
+/// and so differ between a release candidate and its release.
+const VERSIONED: [&str; 2] = ["liborigami.so", "liborigami_ffi.so"];
+
+/// Fails unless `qualified` is signed by `cert` alone and `apk` carries its native
+/// libraries byte for byte, or for the versioned ones, built by the same toolchain.
+fn check_qualified(apk: &Path, qualified: &Path, tools: &Path, cert: &str) -> Result<()> {
+    if !signed_by_alone(&signers(qualified, tools)?, cert) {
+        return Err(format!(
+            "the release candidate {} is not signed by the release certificate alone",
+            qualified.display()
+        )
+        .into());
+    }
+    let read = |path: &Path| -> Result<BTreeMap<String, Vec<u8>>> {
+        let mut zip = zip::ZipArchive::new(fs::File::open(path)?)?;
+        let mut libs = BTreeMap::new();
+        for i in 0..zip.len() {
+            let mut file = zip.by_index(i)?;
+            if let Some(name) = file.name().strip_prefix(&format!("{LIBS}/")) {
+                let name = name.to_string();
+                let mut data = Vec::new();
+                file.read_to_end(&mut data)?;
+                libs.insert(name, data);
+            }
+        }
+        Ok(libs)
+    };
+    let (ours, theirs) = (read(apk)?, read(qualified)?);
+    if ours.keys().ne(theirs.keys()) {
+        return Err("the APK's native libraries are not the release candidate's".into());
+    }
+    for (name, data) in &ours {
+        if VERSIONED.contains(&name.as_str()) {
+            let (ours, theirs) = (toolchain(data)?, toolchain(&theirs[name])?);
+            if ours != theirs {
+                return Err(format!(
+                    "{name} was built by another Rust toolchain than the qualified release \
+                     candidate's ({ours} and {theirs}); both builds use apps/android/ci/rust-version"
+                )
+                .into());
+            }
+        } else if *data != theirs[name] {
+            return Err(format!("{name} differs from the qualified release candidate's").into());
+        }
+    }
+    Ok(())
+}
+
+pub struct Signed<'a> {
+    pub apk: &'a Path,
+    pub cert: &'a str,
+    pub unsigned: Option<&'a Path>,
+    pub previous: Option<&'a Path>,
+    pub qualified: Option<&'a Path>,
+    /// A local QEMU build's archive in place of the pinned one.
+    pub qemu_archive: Option<&'a Path>,
+}
+
+/// Checks a signed release APK passes the build's checks, is signed by the
+/// release certificate alone, updates `previous` and carries `qualified`'s libraries.
+pub fn verify(signed: &Signed, version: &str) -> Result<serde_json::Value> {
+    let tools = build_tools()?;
+    let cert = signed.cert.replace(':', "").to_lowercase();
+    if cert.len() != 64 || !cert.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("the certificate fingerprint is not a SHA-256".into());
+    }
+    let apk = signed.apk;
+    if !signed_by_alone(&signers(apk, &tools)?, &cert) {
+        return Err(format!(
+            "{} is not signed by the release certificate alone",
+            apk.display()
+        )
+        .into());
+    }
+    run({
+        let mut zipalign = Command::new(tools.join("zipalign"));
+        zipalign.args(["-c", "-P", "16", "4"]).arg(apk);
+        zipalign
+    })?;
+    let found = badging(apk, &tools)?;
+    if found.version_name != version || found.version_code != u64::from(version_code(version)?) {
+        return Err(format!("the APK has {found:?}, not version {version}").into());
+    }
+    let qemu = Qemu::pinned(signed.qemu_archive)?;
+    let native = check_contents(apk, &qemu)?;
+    let mut receipt = serde_json::json!({
+        "apk_sha256": archive::sha256_file(apk)?,
+        "certificate_sha256": cert,
+        "version_name": found.version_name,
+        "version_code": found.version_code,
+        "qemu_archive_sha256": qemu.sha256,
+        "native_sha256": native,
+    });
+    if let Some(unsigned) = signed.unsigned {
+        receipt["unsigned_apk_sha256"] = archive::sha256_file(unsigned)?.into();
+    }
+    if let Some(previous) = signed.previous {
+        if !signed_by_alone(&signers(previous, &tools)?, &cert) {
+            return Err(
+                "the previous release's APK has another signer, so this one cannot update it"
+                    .into(),
+            );
+        }
+        let before = badging(previous, &tools)?;
+        check_rises(before.version_code, found.version_code)?;
+        receipt["previous_apk_sha256"] = archive::sha256_file(previous)?.into();
+        receipt["previous_version_code"] = before.version_code.into();
+    }
+    if let Some(qualified) = signed.qualified {
+        check_qualified(apk, qualified, &tools, &cert)?;
+        receipt["qualified_apk_sha256"] = archive::sha256_file(qualified)?.into();
+    }
+    Ok(receipt)
 }
 
 /// Copies the Gradle project to `to` without its build output, so each
@@ -858,38 +1040,179 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
         .is_err());
     }
 
-    /// A minimal AArch64 ET_DYN image: one LOAD segment, then optionally a
-    /// PT_INTERP naming `interp`.
-    fn elf(align: u64, interp: Option<&str>) -> Vec<u8> {
-        let phnum: u16 = if interp.is_some() { 2 } else { 1 };
-        let mut image = vec![0u8; 64];
-        image[..8].copy_from_slice(b"\x7fELF\x02\x01\x01\x00");
-        image[16..18].copy_from_slice(&3u16.to_le_bytes());
-        image[18..20].copy_from_slice(&183u16.to_le_bytes());
-        image[20..24].copy_from_slice(&1u32.to_le_bytes());
-        image[32..40].copy_from_slice(&64u64.to_le_bytes());
-        image[52..54].copy_from_slice(&64u16.to_le_bytes());
-        image[54..56].copy_from_slice(&56u16.to_le_bytes());
-        image[56..58].copy_from_slice(&phnum.to_le_bytes());
-        image[58..60].copy_from_slice(&64u16.to_le_bytes());
-        let data_at = 64 + 56 * u64::from(phnum);
-        let size = data_at + interp.map_or(0, |i| i.len() as u64 + 1);
-        let header = |kind: u32, offset: u64, filesz: u64, align: u64| {
-            let mut h = Vec::new();
-            h.extend(kind.to_le_bytes());
-            h.extend(5u32.to_le_bytes());
-            for v in [offset, offset, offset, filesz, filesz, align] {
-                h.extend(v.to_le_bytes());
+    /// Where a synthetic image's `coroutine_asm_switch` is, if anywhere.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Switch {
+        Absent,
+        InText,
+        InData,
+        Empty,
+        Undefined,
+    }
+
+    struct Section {
+        name: &'static str,
+        kind: u32,
+        flags: u64,
+        offset: u64,
+        size: u64,
+        link: u32,
+        info: u32,
+        entsize: u64,
+    }
+
+    /// A minimal AArch64 ET_DYN image, one LOAD segment over the file, with the parts
+    /// a check reads: interpreter, RUNPATH, `.comment` and symbol table.
+    struct Image {
+        align: u64,
+        interp: Option<&'static str>,
+        runpath: Option<&'static str>,
+        comment: Option<&'static str>,
+        switch: Switch,
+    }
+
+    impl Image {
+        fn new(align: u64) -> Image {
+            Image {
+                align,
+                interp: None,
+                runpath: None,
+                comment: None,
+                switch: Switch::Absent,
             }
-            h
-        };
-        image.extend(header(1, 0, size, align));
-        if let Some(interp) = interp {
-            image.extend(header(3, data_at, interp.len() as u64 + 1, 1));
-            image.extend(interp.as_bytes());
-            image.push(0);
         }
-        image
+
+        fn build(&self) -> Vec<u8> {
+            fn put(image: &mut Vec<u8>, bytes: &[u8]) -> u64 {
+                while !image.len().is_multiple_of(8) {
+                    image.push(0);
+                }
+                let at = image.len() as u64;
+                image.extend(bytes);
+                at
+            }
+            let phnum = 1 + u16::from(self.interp.is_some()) + u16::from(self.runpath.is_some());
+            let mut image = vec![0u8; 64 + 56 * usize::from(phnum)];
+            let interp = self
+                .interp
+                .map(|i| put(&mut image, format!("{i}\0").as_bytes()));
+            let dynstr = self.runpath.map(|r| format!("\0{r}\0"));
+            let dynamic = dynstr.as_ref().map(|strings| {
+                let strtab = put(&mut image, strings.as_bytes());
+                let mut entries = Vec::new();
+                for (tag, value) in [(5u64, strtab), (10, strings.len() as u64), (29, 1), (0, 0)] {
+                    entries.extend(tag.to_le_bytes());
+                    entries.extend(value.to_le_bytes());
+                }
+                (put(&mut image, &entries), entries.len() as u64)
+            });
+            let text = put(&mut image, &[0u8; 16]);
+            let data = put(&mut image, &[0u8; 16]);
+            let names = b"\0coroutine_asm_switch\0";
+            let strtab = put(&mut image, names);
+            let (shndx, size) = match self.switch {
+                Switch::Absent => (0, 0),
+                Switch::InText => (1u16, 8u64),
+                Switch::InData => (2, 8),
+                Switch::Empty => (1, 0),
+                Switch::Undefined => (0, 8),
+            };
+            let mut symbols = vec![0u8; 24];
+            if self.switch != Switch::Absent {
+                symbols.extend(1u32.to_le_bytes());
+                symbols.extend([0x12, 0]);
+                symbols.extend(shndx.to_le_bytes());
+                symbols.extend((if shndx == 2 { data } else { text }).to_le_bytes());
+                symbols.extend(size.to_le_bytes());
+            }
+            let symtab = put(&mut image, &symbols);
+            let comment = self
+                .comment
+                .map(|c| put(&mut image, format!("{c}\0").as_bytes()));
+            let section_names = b"\0.text\0.data\0.strtab\0.symtab\0.comment\0.shstrtab\0";
+            let name_at = |name: &str| {
+                let text = String::from_utf8_lossy(section_names);
+                text.find(&format!("\0{name}\0")).unwrap() as u32 + 1
+            };
+            let shstrtab = put(&mut image, section_names);
+            let end = image.len() as u64;
+            let section = |name, kind, flags, offset, size, link, info, entsize| Section {
+                name,
+                kind,
+                flags,
+                offset,
+                size,
+                link,
+                info,
+                entsize,
+            };
+            let mut sections = vec![
+                section(".text", 1, 6, text, 16, 0, 0, 0),
+                section(".data", 1, 3, data, 16, 0, 0, 0),
+                section(".strtab", 3, 0, strtab, names.len() as u64, 0, 0, 0),
+                section(".symtab", 2, 0, symtab, symbols.len() as u64, 3, 1, 24),
+            ];
+            if let Some(at) = comment {
+                let len = self.comment.unwrap().len() as u64 + 1;
+                sections.push(section(".comment", 1, 0x30, at, len, 0, 0, 1));
+            }
+            let len = section_names.len() as u64;
+            sections.push(section(".shstrtab", 3, 0, shstrtab, len, 0, 0, 0));
+            let shnum = sections.len() as u16 + 1;
+            let shstrndx = shnum - 1;
+            let shoff = put(&mut image, &[0u8; 64]);
+            for sec in sections {
+                image.extend(name_at(sec.name).to_le_bytes());
+                image.extend(sec.kind.to_le_bytes());
+                image.extend(sec.flags.to_le_bytes());
+                // The address is the offset, as the segment maps the file one to one.
+                image.extend(sec.offset.to_le_bytes());
+                image.extend(sec.offset.to_le_bytes());
+                image.extend(sec.size.to_le_bytes());
+                image.extend(sec.link.to_le_bytes());
+                image.extend(sec.info.to_le_bytes());
+                image.extend(1u64.to_le_bytes());
+                image.extend(sec.entsize.to_le_bytes());
+            }
+            image[..8].copy_from_slice(b"\x7fELF\x02\x01\x01\x00");
+            image[16..18].copy_from_slice(&3u16.to_le_bytes());
+            image[18..20].copy_from_slice(&183u16.to_le_bytes());
+            image[20..24].copy_from_slice(&1u32.to_le_bytes());
+            image[32..40].copy_from_slice(&64u64.to_le_bytes());
+            image[40..48].copy_from_slice(&shoff.to_le_bytes());
+            image[52..54].copy_from_slice(&64u16.to_le_bytes());
+            image[54..56].copy_from_slice(&56u16.to_le_bytes());
+            image[56..58].copy_from_slice(&phnum.to_le_bytes());
+            image[58..60].copy_from_slice(&64u16.to_le_bytes());
+            image[60..62].copy_from_slice(&shnum.to_le_bytes());
+            image[62..64].copy_from_slice(&shstrndx.to_le_bytes());
+            let header = |kind: u32, offset: u64, size: u64, align: u64| {
+                let mut h = Vec::new();
+                h.extend(kind.to_le_bytes());
+                h.extend(5u32.to_le_bytes());
+                for v in [offset, offset, offset, size, size, align] {
+                    h.extend(v.to_le_bytes());
+                }
+                h
+            };
+            let mut headers = header(1, 0, end, self.align);
+            if let Some(at) = interp {
+                headers.extend(header(3, at, self.interp.unwrap().len() as u64 + 1, 1));
+            }
+            if let Some((at, size)) = dynamic {
+                headers.extend(header(2, at, size, 8));
+            }
+            image[64..64 + headers.len()].copy_from_slice(&headers);
+            image
+        }
+    }
+
+    fn elf(align: u64, interp: Option<&'static str>) -> Vec<u8> {
+        Image {
+            interp,
+            ..Image::new(align)
+        }
+        .build()
     }
 
     #[test]
@@ -916,7 +1239,20 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
         assert!(check_elf("liborigami.so", &elf(PAGE, None), None).is_err());
     }
 
-    fn qemu_archive(receipt: serde_json::Value, extra: &[(&str, &[u8])]) -> Vec<u8> {
+    /// A runner image that defines the coroutine switch.
+    fn emulator() -> Vec<u8> {
+        Image {
+            switch: Switch::InText,
+            ..Image::new(PAGE)
+        }
+        .build()
+    }
+
+    fn qemu_archive(
+        emulator: &[u8],
+        receipt: serde_json::Value,
+        extra: &[(&str, &[u8])],
+    ) -> Vec<u8> {
         let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
             Vec::new(),
             Default::default(),
@@ -924,7 +1260,7 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
         let receipt = receipt.to_string();
         let mut files: Vec<(&str, &[u8])> = vec![
             ("android-build-receipt.json", receipt.as_bytes()),
-            ("bin/qemu-system-mips64", b"emulator"),
+            ("bin/qemu-system-mips64", emulator),
             ("bin/qemu-img", b"img"),
             ("bin/qemu-sgi-machine-init", b"init"),
             ("lib/libc++_shared.so", b"c++"),
@@ -941,7 +1277,7 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
         tar.into_inner().unwrap().finish().unwrap()
     }
 
-    fn receipt() -> serde_json::Value {
+    fn receipt(emulator: &[u8]) -> serde_json::Value {
         let sha = |d: &[u8]| archive::sha256_hex(d);
         serde_json::json!({
             "qemu_commit": "99c1859d312f9cf249e681e6ff6a14c02d590efe",
@@ -949,7 +1285,7 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
             "triplet": "arm64-android",
             "configure": ["--with-coroutine=asm", "--enable-chd"],
             "programs": {
-                "qemu-system-mips64": { "stripped_sha256": sha(b"emulator") },
+                "qemu-system-mips64": { "stripped_sha256": sha(emulator) },
                 "qemu-img": { "stripped_sha256": sha(b"img") },
                 "tools/sgi/qemu-sgi-machine-init": { "stripped_sha256": sha(b"init") },
             },
@@ -958,38 +1294,411 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
 
     #[test]
     fn refuses_a_qemu_archive_whose_receipt_differs() {
-        let mut changed = receipt();
+        let emulator = emulator();
+        let mut changed = receipt(&emulator);
         changed["programs"]["qemu-img"]["stripped_sha256"] = "0".repeat(64).into();
-        let error = Qemu::read(&qemu_archive(changed, &[])).err().unwrap();
+        let error = Qemu::read(&qemu_archive(&emulator, changed, &[]))
+            .err()
+            .unwrap();
         assert!(
             error
                 .to_string()
                 .contains("differs from the archive's qemu-img"),
             "{error}"
         );
-        let mut threads = receipt();
+        let mut threads = receipt(&emulator);
         threads["configure"] = serde_json::json!(["--enable-chd"]);
-        assert!(Qemu::read(&qemu_archive(threads, &[])).is_err());
+        assert!(Qemu::read(&qemu_archive(&emulator, threads, &[])).is_err());
+    }
+
+    #[test]
+    fn a_qemu_archive_with_the_coroutine_switch_reads() {
+        let emulator = emulator();
+        let qemu = Qemu::read(&qemu_archive(&emulator, receipt(&emulator), &[])).unwrap();
+        assert!(qemu.files.contains_key("assets/qemu/licenses/qemu.COPYING"));
     }
 
     #[test]
     fn a_qemu_archive_needs_the_coroutine_switch() {
-        // The stand-in emulator is no ELF, so the receipt passes and the symbol check fails.
-        let error = Qemu::read(&qemu_archive(receipt(), &[])).err().unwrap();
+        for switch in [
+            Switch::Absent,
+            Switch::InData,
+            Switch::Empty,
+            Switch::Undefined,
+        ] {
+            let emulator = Image {
+                switch,
+                ..Image::new(PAGE)
+            }
+            .build();
+            let error = Qemu::read(&qemu_archive(&emulator, receipt(&emulator), &[]))
+                .err()
+                .unwrap();
+            assert_eq!(
+                error.to_string(),
+                "the Android QEMU executable defines no coroutine_asm_switch",
+                "{}",
+                switch as u8
+            );
+        }
+    }
+
+    #[test]
+    fn a_qemu_archive_may_not_repeat_a_file() {
+        let emulator = emulator();
+        let error = Qemu::read(&qemu_archive(
+            &emulator,
+            receipt(&emulator),
+            &[("./bin/qemu-img", b"img")],
+        ))
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("twice"), "{error}");
+    }
+
+    #[test]
+    fn a_runpath_is_refused_only_when_absolute() {
+        let with = |runpath| {
+            Image {
+                runpath: Some(runpath),
+                ..Image::new(PAGE)
+            }
+            .build()
+        };
+        check_elf("liborigami_ffi.so", &with("$ORIGIN"), None).unwrap();
+        let error = check_elf("liborigami_ffi.so", &with("$ORIGIN:/opt/lib"), None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("absolute library search path"), "{error}");
+        assert!(check_elf("liborigami_ffi.so", &with("/data/local/tmp"), None).is_err());
+    }
+
+    #[test]
+    fn the_coroutine_switch_must_be_a_function_in_code() {
+        let with = |switch| {
+            Image {
+                switch,
+                ..Image::new(PAGE)
+            }
+            .build()
+        };
+        coroutine_switch(&with(Switch::InText)).unwrap();
+        for switch in [
+            Switch::Absent,
+            Switch::InData,
+            Switch::Empty,
+            Switch::Undefined,
+        ] {
+            assert!(coroutine_switch(&with(switch)).is_err(), "{}", switch as u8);
+        }
+    }
+
+    fn certs(digests: &[&str]) -> String {
+        digests
+            .iter()
+            .enumerate()
+            .map(|(n, d)| format!("Signer #{} certificate SHA-256 digest: {d}\n", n + 1))
+            .collect()
+    }
+
+    #[test]
+    fn reads_the_signers_apksigner_prints() {
+        let text = format!(
+            "Verifies\nSigner #1 certificate DN: CN=x\n{}Signer #1 certificate SHA-1 digest: aa\n",
+            certs(&["AB12"])
+        );
+        assert_eq!(parse_signers(&text), ["ab12"]);
+        assert_eq!(parse_signers(&certs(&["BB", "AA", "bb"])), ["aa", "bb"]);
+        assert!(parse_signers("Verifies\n").is_empty());
+    }
+
+    #[test]
+    fn only_the_pinned_certificate_alone_may_sign() {
+        let pinned = "ab".repeat(32);
+        let other = "cd".repeat(32);
+        assert!(signed_by_alone(std::slice::from_ref(&pinned), &pinned));
+        assert!(!signed_by_alone(std::slice::from_ref(&other), &pinned));
+        assert!(!signed_by_alone(&[pinned.clone(), other], &pinned));
+        assert!(!signed_by_alone(&[], &pinned));
+    }
+
+    #[test]
+    fn an_update_must_raise_the_version_code() {
+        check_rises(80001, 80002).unwrap();
+        check_rises(80099, 90001).unwrap();
+        for (before, now) in [(80002, 80002), (80099, 80001)] {
+            let error = check_rises(before, now).unwrap_err().to_string();
+            assert!(error.contains("does not rise"), "{error}");
+        }
+    }
+
+    fn write_apk(dir: &Path, name: &str, files: &[(String, Vec<u8>)]) -> PathBuf {
+        let path = dir.join(name);
+        let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        for (name, data) in files {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut zip, data).unwrap();
+        }
+        zip.finish().unwrap();
+        path
+    }
+
+    fn apk_with(dir: &Path, name: &str, libs: &[(&str, &[u8])]) -> PathBuf {
+        let files: Vec<_> = libs
+            .iter()
+            .map(|(lib, data)| (format!("{LIBS}/{lib}"), data.to_vec()))
+            .collect();
+        write_apk(dir, name, &files)
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("xtask-{name}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The pinned QEMU files of a release APK whose native libraries are
+    /// synthetic images, and the files that APK holds.
+    fn release_files() -> (Qemu, Vec<(String, Vec<u8>)>) {
+        let program = Image {
+            interp: Some("/system/bin/linker64"),
+            ..Image::new(PAGE)
+        }
+        .build();
+        let library = Image::new(PAGE).build();
+        let mut qemu = Qemu {
+            sha256: "0".repeat(64),
+            files: BTreeMap::new(),
+        };
+        let mut files = Vec::new();
+        for (lib, is_program) in NATIVE {
+            let data = if is_program { &program } else { &library };
+            let name = format!("{LIBS}/{lib}");
+            if lib.starts_with("libqemu-") || lib == "libc++_shared.so" {
+                qemu.files.insert(name.clone(), data.clone());
+            }
+            files.push((name, data.clone()));
+        }
+        qemu.files.insert(
+            "assets/qemu/android-build-receipt.json".into(),
+            b"{}".to_vec(),
+        );
+        qemu.files
+            .insert("assets/qemu/licenses/qemu.COPYING".into(), b"GPL".to_vec());
+        for (name, data) in &qemu.files {
+            if name.starts_with("assets/") {
+                files.push((name.clone(), data.clone()));
+            }
+        }
+        files.push((PROVENANCE.into(), qemu.provenance()));
+        (qemu, files)
+    }
+
+    fn contents_error(files: &[(String, Vec<u8>)], qemu: &Qemu) -> String {
+        let dir = scratch("contents");
+        let apk = write_apk(&dir, "app.apk", files);
+        let result = check_contents(&apk, qemu);
+        fs::remove_dir_all(dir).unwrap();
+        result.unwrap_err().to_string()
+    }
+
+    #[test]
+    fn a_release_apk_with_the_pinned_files_passes() {
+        let (qemu, mut files) = release_files();
+        let dir = scratch("contents-ok");
+        let apk = write_apk(&dir, "app.apk", &files);
+        assert_eq!(check_contents(&apk, &qemu).unwrap().len(), NATIVE.len());
+        // Compose's own library is allowed, and anything else that is not an asset or library is ignored.
+        files.push((
+            format!("{LIBS}/libandroidx.graphics.path.so"),
+            Image::new(PAGE).build(),
+        ));
+        files.push(("classes.dex".into(), b"dex".to_vec()));
+        let apk = write_apk(&dir, "more.apk", &files);
+        assert_eq!(check_contents(&apk, &qemu).unwrap().len(), NATIVE.len() + 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_native_library_that_differs_from_the_archive_is_refused() {
+        let (qemu, mut files) = release_files();
+        let other = Image {
+            comment: Some("another build"),
+            interp: Some("/system/bin/linker64"),
+            ..Image::new(PAGE)
+        }
+        .build();
+        for (name, data) in &mut files {
+            if name.ends_with("libqemu-img.so") {
+                *data = other.clone();
+            }
+        }
+        let error = contents_error(&files, &qemu);
         assert!(
-            error.to_string().contains("Malformed")
-                || error.to_string().contains("ELF")
-                || error.to_string().contains("coroutine"),
+            error.contains("libqemu-img.so is not the pinned"),
             "{error}"
         );
     }
 
     #[test]
-    fn a_qemu_archive_may_not_repeat_a_file() {
-        let error = Qemu::read(&qemu_archive(receipt(), &[("./bin/qemu-img", b"img")]))
-            .err()
-            .unwrap();
-        assert!(error.to_string().contains("twice"), "{error}");
+    fn a_missing_or_extra_asset_is_refused() {
+        let (qemu, files) = release_files();
+        let without: Vec<_> = files
+            .iter()
+            .filter(|(n, _)| n != "assets/qemu/licenses/qemu.COPYING")
+            .cloned()
+            .collect();
+        let error = contents_error(&without, &qemu);
+        assert!(error.contains("qemu.COPYING is not the pinned"), "{error}");
+        let mut with = files.clone();
+        with.push(("assets/qemu/licenses/extra.txt".into(), b"x".to_vec()));
+        let error = contents_error(&with, &qemu);
+        assert!(error.contains("extra.txt is not the pinned"), "{error}");
+        let mut changed = files;
+        changed.retain(|(n, _)| n != PROVENANCE);
+        let error = contents_error(&changed, &qemu);
+        assert!(error.contains("release.json is not the pinned"), "{error}");
+    }
+
+    #[test]
+    fn an_unexpected_native_library_is_refused() {
+        let (qemu, mut files) = release_files();
+        files.push((format!("{LIBS}/libextra.so"), Image::new(PAGE).build()));
+        let error = contents_error(&files, &qemu);
+        assert!(error.contains("libextra.so"), "{error}");
+        let (qemu, mut files) = release_files();
+        files.retain(|(n, _)| !n.ends_with("libjnidispatch.so"));
+        let error = contents_error(&files, &qemu);
+        assert!(error.contains("no libjnidispatch.so"), "{error}");
+        let (qemu, mut files) = release_files();
+        files.push((
+            "lib/x86_64/libjnidispatch.so".into(),
+            Image::new(PAGE).build(),
+        ));
+        assert!(contents_error(&files, &qemu).contains("arm64-v8a"));
+    }
+
+    /// An `apksigner` that prints the certificates listed in `<apk>.certs`.
+    #[cfg(unix)]
+    fn fake_tools(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let tools = dir.join("tools");
+        fs::create_dir_all(&tools).unwrap();
+        let apksigner = tools.join("apksigner");
+        fs::write(&apksigner, "#!/bin/sh\ncat \"$3.certs\"\n").unwrap();
+        fs::set_permissions(&apksigner, fs::Permissions::from_mode(0o755)).unwrap();
+        tools
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_release_carries_its_candidates_native_files() {
+        let dir = scratch("qualified");
+        let tools = fake_tools(&dir);
+        let cert = "ab".repeat(32);
+        let signed = |apk: PathBuf, who: &str| {
+            fs::write(format!("{}.certs", apk.display()), certs(&[who])).unwrap();
+            apk
+        };
+        let rc = signed(
+            apk_with(
+                &dir,
+                "rc.apk",
+                &[("libc++_shared.so", b"c++"), ("libqemu-img.so", b"img")],
+            ),
+            &cert,
+        );
+        let same = apk_with(
+            &dir,
+            "same.apk",
+            &[("libc++_shared.so", b"c++"), ("libqemu-img.so", b"img")],
+        );
+        let other = apk_with(
+            &dir,
+            "other.apk",
+            &[("libc++_shared.so", b"c++"), ("libqemu-img.so", b"new")],
+        );
+        let fewer = apk_with(&dir, "fewer.apk", &[("libc++_shared.so", b"c++")]);
+        check_qualified(&same, &rc, &tools, &cert).unwrap();
+        let error = check_qualified(&other, &rc, &tools, &cert)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("libqemu-img.so differs"), "{error}");
+        assert!(check_qualified(&fewer, &rc, &tools, &cert).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_candidate_signed_by_another_certificate_does_not_qualify() {
+        let dir = scratch("qualified-signer");
+        let tools = fake_tools(&dir);
+        let cert = "ab".repeat(32);
+        let libs: [(&str, &[u8]); 1] = [("libc++_shared.so", b"c++")];
+        let apk = apk_with(&dir, "apk.apk", &libs);
+        let rc = apk_with(&dir, "rc.apk", &libs);
+        for who in [
+            certs(&["cd".repeat(32).as_str()]),
+            certs(&[cert.as_str(), "cd"]),
+        ] {
+            fs::write(format!("{}.certs", rc.display()), who).unwrap();
+            let error = check_qualified(&apk, &rc, &tools, &cert)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("not signed by the release certificate"),
+                "{error}"
+            );
+        }
+        fs::write(format!("{}.certs", rc.display()), certs(&[&cert])).unwrap();
+        check_qualified(&apk, &rc, &tools, &cert).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_candidate_from_another_toolchain_is_named_as_that() {
+        let dir = scratch("qualified-toolchain");
+        let tools = fake_tools(&dir);
+        let cert = "ab".repeat(32);
+        let built_by = |comment| {
+            Image {
+                comment: Some(comment),
+                ..Image::new(PAGE)
+            }
+            .build()
+        };
+        let apk = apk_with(
+            &dir,
+            "apk.apk",
+            &[("liborigami.so", &built_by("rustc 1.100.1"))],
+        );
+        let rc = apk_with(
+            &dir,
+            "rc.apk",
+            &[("liborigami.so", &built_by("rustc 1.101.0"))],
+        );
+        fs::write(format!("{}.certs", rc.display()), certs(&[&cert])).unwrap();
+        let error = check_qualified(&apk, &rc, &tools, &cert)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("another Rust toolchain"), "{error}");
+        assert!(
+            error.contains("1.100.1") && error.contains("1.101.0"),
+            "{error}"
+        );
+        // The same toolchain passes though the images differ, as the embedded version text does.
+        let same = apk_with(
+            &dir,
+            "same.apk",
+            &[("liborigami.so", &built_by("rustc 1.101.0"))],
+        );
+        check_qualified(&same, &rc, &tools, &cert).unwrap();
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

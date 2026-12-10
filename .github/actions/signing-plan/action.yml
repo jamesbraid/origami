@@ -4,7 +4,7 @@ description: >
   is set. A tag build with none or only some set fails: a release is never unsigned.
 inputs:
   platform:
-    description: Name for messages, macos or windows
+    description: Name for messages, macos, windows or android
     required: true
   required:
     description: Newline-separated NAME=true|false lines, from `secrets.NAME != ''` or `vars.NAME != ''`

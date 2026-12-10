@@ -264,8 +264,8 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # The runner and JNI library are cross-built with the NDK, then Gradle
-  # assembles the unsigned APK; release.yml signs it on v* tags.
+  # NDK-built runner and JNI library, then the unsigned APK that release.yml signs on v* tags.
+  # The toolchain is pinned so a release's native libraries match its candidate's.
   app-android:
     if: github.server_url == 'https://github.com'
     runs-on: ubuntu-24.04
@@ -282,8 +282,9 @@ jobs:
       - name: Android SDK, NDK and Rust
         run: |
           apps/android/ci/sdk.sh
-          rustup toolchain install stable --profile minimal --target aarch64-linux-android
-          rustup default stable
+          rust=$(cat apps/android/ci/rust-version)
+          rustup toolchain install "$rust" --profile minimal --target aarch64-linux-android
+          rustup default "$rust"
           rustc -Vv
       - uses: ./.github/actions/cargo-cache
         with:

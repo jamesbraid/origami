@@ -1,7 +1,8 @@
 name: Release
 
-# A v* tag builds the CLI and app packages and the Windows installers and publishes them
-# with SHA256SUMS and the CHANGELOG.md section. The tag is made on the canonical repository.
+# A v* tag builds the CLI and app packages, the Windows installers and the Android APK and
+# publishes them with SHA256SUMS and the CHANGELOG.md section. A tag with a suffix
+# (v0.8.0-rc1) publishes a prerelease. The tag is made on the canonical repository.
 # A manual run builds every package unsigned and checks the archives as a
 # release would, then stops: nothing is uploaded, signed or notarized.
 on:
@@ -101,6 +102,88 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # Signs the APK with the release keystore. A vX.Y.Z tag must carry the native files of the
+  # vX.Y.Z-rcN at the same commit, the APK qualified on devices.
+  sign-android:
+    needs: build
+    if: github.server_url == 'https://github.com' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: origami-app-android-arm64
+          path: dist
+      - name: Signing plan
+        id: sign-android
+        uses: ./.github/actions/signing-plan
+        with:
+          platform: android
+          required: |
+            ANDROID_KEYSTORE_BASE64=${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+            ANDROID_KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+            ANDROID_CERT_SHA256=${{ vars.ANDROID_CERT_SHA256 != '' }}
+      - uses: actions/setup-java@v4
+        if: steps.sign-android.outputs.sign == 'true'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Android build tools and Rust
+        if: steps.sign-android.outputs.sign == 'true'
+        run: |
+          apps/android/ci/sdk.sh 'build-tools;37.0.0'
+          rust=$(cat apps/android/ci/rust-version)
+          rustup toolchain install "$rust" --profile minimal
+          rustup default "$rust"
+      - name: The last release's APK and this commit's release candidate
+        if: steps.sign-android.outputs.sign == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: build/sign/android-previous.sh "$GITHUB_REF_NAME"
+      # The keystore secrets are in this step alone, which runs no cargo.
+      - name: Sign the APK
+        if: steps.sign-android.outputs.sign == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: build/sign/android-sign.sh dist/origami-*-android-arm64.apk
+      - name: Remove the keystore
+        if: always() && steps.sign-android.outputs.sign == 'true'
+        run: build/sign/android-cleanup.sh
+      - name: Verify the signed APK
+        if: steps.sign-android.outputs.sign == 'true'
+        env:
+          ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          set -eu
+          mkdir "$RUNNER_TEMP/receipt"
+          receipt="$RUNNER_TEMP/receipt/origami-${GITHUB_REF_NAME#v}-android-arm64.receipt.json"
+          build/sign/android-verify.sh dist/origami-*-android-arm64.apk > "$receipt"
+          cat "$receipt"
+      - uses: actions/upload-artifact@v4
+        if: steps.sign-android.outputs.sign == 'true'
+        with:
+          name: origami-app-android-arm64
+          path: dist/origami-*
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 3
+      # Published with the APK; the release notes read the certificate from it.
+      - uses: actions/upload-artifact@v4
+        if: steps.sign-android.outputs.sign == 'true'
+        with:
+          name: origami-android-receipt
+          path: ${{ runner.temp }}/receipt/origami-*
+          if-no-files-found: error
+          retention-days: 3
+
   # Built from the signed zips; a manual run has unsigned zips and gets unsigned installers.
   installer-windows:
     needs: [build, sign-windows]
@@ -133,13 +216,12 @@ jobs:
           .github/scripts/release-assets.sh "${v#v}" assets
 
   publish:
-    needs: [build, sign-windows, installer-windows]
+    needs: [build, sign-windows, sign-android, installer-windows]
     if: github.server_url == 'https://github.com' && github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
-      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -149,93 +231,29 @@ jobs:
           pattern: origami-*
           path: assets
           merge-multiple: true
-      - name: Verify the Android candidate run
-        if: vars.ORIGAMI_ANDROID_CANDIDATE_TAG == github.ref_name
-        env:
-          CANDIDATE_RUN_ID: ${{ vars.ORIGAMI_ANDROID_CANDIDATE_RUN_ID }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          [[ "$CANDIDATE_RUN_ID" =~ ^[1-9][0-9]*$ ]]
-          workflow=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/android-candidate.yml" --jq .id)
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN_ID" \
-            --jq '[.workflow_id, .head_sha, .event, .conclusion] | @tsv')
-          expected=$(printf '%s\t%s\tworkflow_dispatch\tsuccess' "$workflow" "$(git rev-parse HEAD)")
-          if [ "$run" != "$expected" ]; then
-            echo "The Android candidate run does not match the release checkout." >&2
-            exit 1
-          fi
-      - name: Download the qualified Android candidate
-        if: vars.ORIGAMI_ANDROID_CANDIDATE_TAG == github.ref_name
-        uses: actions/download-artifact@v4
-        with:
-          name: android-signed-candidate
-          path: ${{ runner.temp }}/android-candidate
-          run-id: ${{ vars.ORIGAMI_ANDROID_CANDIDATE_RUN_ID }}
-          github-token: ${{ github.token }}
-      - name: Match the Android candidate to the release tag
-        if: vars.ORIGAMI_ANDROID_CANDIDATE_TAG == github.ref_name
-        env:
-          TAG: ${{ github.ref_name }}
-          QUALIFIED_APK_SHA256: ${{ vars.ORIGAMI_ANDROID_QUALIFIED_APK_SHA256 }}
-        run: |
-          set -euo pipefail
-          candidate="$RUNNER_TEMP/android-candidate"
-          version=${TAG#v}
-          [[ "$QUALIFIED_APK_SHA256" =~ ^[a-f0-9]{64}$ ]]
-          if [ "$(cat "$candidate/product-revision")" != "$(git rev-parse HEAD)" ]; then
-            echo "The Android candidate was built from a different revision." >&2
-            exit 1
-          fi
-          apk="origami-$version-android-arm64.apk"
-          printf '%s  %s\n' "$QUALIFIED_APK_SHA256" "$candidate/$apk" | sha256sum --strict -c -
-          for asset in "$candidate"/origami-"$version"-android-*; do
-            if [ -e "assets/${asset##*/}" ] || [ -L "assets/${asset##*/}" ]; then
-              echo "The release already contains ${asset##*/}." >&2
-              exit 1
-            fi
-            cp -- "$asset" assets/
-          done
       - name: Checksums and release notes
         env:
           TAG: ${{ github.ref_name }}
-          ORIGAMI_ANDROID_CERT_SHA256: ${{ vars.ORIGAMI_ANDROID_CERT_SHA256 }}
         run: |
           set -eu
           version=${TAG#v}
-          if [ -f "assets/origami-$version-android-arm64.apk" ]; then
-            proof="$RUNNER_TEMP/android-candidate/qemu-system-mips64-unstripped"
-            if [ -f "$proof" ]; then
-              export ORIGAMI_ANDROID_QEMU_UNSTRIPPED="$proof"
-            fi
-            archive=$(python3 apps/android/verify-apk.py --fetch-qemu-archive "$RUNNER_TEMP/android-qemu.tar.gz" --require-qemu-capabilities)
-            if [ -n "$archive" ]; then
-              export ORIGAMI_ANDROID_QEMU_ARCHIVE="$archive"
-            fi
-            tools="${ANDROID_HOME:?}/build-tools/37.0.0"
-            if [ ! -x "$tools/apksigner" ] || [ ! -x "$tools/aapt2" ] || [ ! -x "$tools/zipalign" ]; then
-              sdkmanager --sdk_root="$ANDROID_HOME" "build-tools;37.0.0"
-            fi
-            export ORIGAMI_ANDROID_BUILD_TOOLS="$tools"
-          fi
-          .github/scripts/release-assets.sh "$version" assets --verify-android
-          # The section under "## <version> - <date>" (or a bare "## <version>"
-          # for releases before dated headings), up to the next "## ".
-          awk -v v="$version" '$0 == "## " v || index($0, "## " v " - ") == 1 {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
-          if ! grep -q '[^[:space:]]' notes.md; then
-            echo "CHANGELOG.md has no ## $version section" >&2
-            exit 1
-          fi
+          .github/scripts/release-assets.sh "$version" assets
+          # A release candidate (0.8.0-rc1) takes the notes of the release it leads to.
+          .github/scripts/release-notes.sh "$version" > notes.md
           # GPL: the corresponding source of the bundled QEMU, next to the binaries.
           qemu=$(sed -n 's/^tag = "\(sgi-origami-[^"]*\)"/\1/p' runtime.lock)
           printf '\nOn Windows, the -setup.exe installers add the Start menu entry and the origami command to PATH. The zips need no install.\n' >> notes.md
+          cert=$(jq -r .certificate_sha256 assets/origami-"$version"-android-arm64.receipt.json)
+          printf '\nOn Android 11 or newer (arm64), open the .apk on the device and allow installs from the app you opened it with. It updates over an earlier release only because both carry the same signing certificate, SHA-256 %s; `apksigner verify --print-certs` shows it.\n' "$cert" >> notes.md
           printf '\nQEMU source: https://github.com/jamesbraid/qemu-sgi-origami/tree/%s\n' "$qemu" >> notes.md
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" assets/origami-* assets/SHA256SUMS --verify-tag --title "Origami $TAG" --notes-file notes.md
+          # A tag with a suffix is a prerelease, so the latest release stays the last full one.
+          case $TAG in *-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release create "$TAG" assets/* --verify-tag $pre --title "Origami $TAG" --notes-file notes.md
 
   # The tap's cask and formula follow the release just published. Only v*
   # tags reach the release environment, which holds the tap token. A tag with
