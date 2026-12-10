@@ -6,7 +6,6 @@ Vulkan. QEMU uses the published `android.ahb` protocol.
 
 Hardware buffer import requires Android API 31 or later for allocation identity.
 On API 30 the app can offer explicit Copy display mode.
-[Android release checks](../../apps/android/plan.md#developer-handoff)
 
 Protocol integers are little-endian. The viewer lists storage class 6 before shared
 memory, class 1, in `HELLO` and offers `origami.android-ahb` version 1 with an empty
@@ -104,18 +103,11 @@ hardware-buffer session. A failed or lost device must report an unavailable disp
 The producer must not use `IMPORT_FAILED` to reclaim a slot while GPU work may still
 reference it.
 
-## Test evidence and release checks
+## What the counters measure
 
-The x86-64 probe verified buffer identity and foreign queue ownership
-across import, transfer, and fence completion. Later ARM64 app runs
-showed changing guest pixels and zero viewer CPU-copied pixel bytes
-for Octane at 4 KiB and Indy at 16 KiB. Test 18 restored the Octane
-X root picture after a Console round trip.
-
-The counters measure application-level copies from the published frame
-to the viewer. Driver-internal work during `AHardwareBuffer_lock`
-falls outside that measurement. Repeat the real guest checks on the
-release APK and physical Pixels, including resize, drain, screen wake,
-and display availability after device loss. The
-[zero-copy requirements](../../apps/android/plan.md#match-the-desktop-zero-copy-boundary)
-record the test scope.
+The viewer's copy counters measure application-level copies from the
+published frame to the viewer. Driver-internal work during
+`AHardwareBuffer_lock` falls outside that measurement. With copy mode off, a
+real guest should show changing frames, GPU imports and zero CPU-copied pixel
+bytes. Two credits let the viewer retain one frame for zoom and pan while it
+receives a replacement.

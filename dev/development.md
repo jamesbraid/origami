@@ -144,6 +144,96 @@ the host's PulseAudio and ALSA client libraries, X11 and udev; the QEMU
 release is built on an older glibc so it runs on current distributions. SDL
 uses the host's display and input services.
 
+## Android
+
+The Android app is a Gradle project in `apps/android`: Kotlin and Jetpack
+Compose over the same core as the other apps, bound through `origami-ffi`
+with UniFFI. QEMU and Iris run on the device as child processes of the app.
+It targets API 37 and runs on API 30 or later. Release packages are
+`arm64-v8a`; the debug build packages `x86_64`, for an emulator.
+
+Build on x86-64 Linux with JDK 17 or later, Android SDK Platform 37.0, Build
+Tools 37.0.0, NDK r28c and the `aarch64-linux-android` Rust target. The
+`apps/android` directory has the Gradle 9.3.1 wrapper.
+
+There are three steps: build the native parts, stage them with the QEMU
+archive, then assemble the APK. Point the linker at the NDK's API 30 compiler
+first:
+
+```sh
+ANDROID_NDK_BIN="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_BIN/aarch64-linux-android30-clang"
+export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
+export CXX_aarch64_linux_android="$ANDROID_NDK_BIN/aarch64-linux-android30-clang++"
+export AR_aarch64_linux_android="$ANDROID_NDK_BIN/llvm-ar"
+export LIBCHDMAN_FORCE_SOURCE=1
+
+cargo xtask stills    # the machine pictures, as for the other apps
+cargo build --locked --release --target aarch64-linux-android -p origami --bin origami --features iris
+cargo build --locked --release --target aarch64-linux-android -p origami-ffi --lib \
+  --no-default-features --features qemu,iris,render,android-hardware-buffer
+```
+
+Build the two packages in separate Cargo runs. Together they turn on Iris's
+native-activity dependency in the JNI library, and Android's loader then looks
+for an `android_main` that is not there. The `origami` binary is the runner:
+the app starts it to run an Iris machine.
+
+QEMU comes from the `android-arm64` archive in the `qemu.platforms` table of
+`runtime.lock`, built by QEMU's release process like the desktop archives.
+It holds `bin/` (`qemu-system-mips64`, `qemu-img` and
+`qemu-sgi-machine-init`), the NDK C++ runtime in `lib/`, `licenses/` and
+`android-build-receipt.json`. `apps/android/stage-native.sh` checks it before
+anything is packaged: the archive's hash against the lock, the receipt, the
+AArch64 ELF headers, the dependencies (a RUNPATH into the build host is
+refused), 16 KiB segment alignment, and the defined coroutine switch symbol
+that proves QEMU was built with `--with-coroutine=asm`. It then generates the
+Kotlin bindings that match the library. `STAGED` must not exist yet:
+
+```sh
+apps/android/stage-native.sh "$STAGED" "$ORIGAMI_FFI" "$ORIGAMI_RUNNER" \
+  --qemu-archive "$QEMU_ARCHIVE" "$ANDROID_NDK"
+(cd apps/android && ./gradlew :app:assembleRelease -PorigamiArtifacts="$STAGED")
+```
+
+The unsigned APK is `app/build/outputs/apk/release/app-release-unsigned.apk`
+under `apps/android`. Android shows the same version text as the desktop apps:
+set `ORIGAMI_VERSION`, or Gradle takes the description of the nearest `v*`
+tag, with `-dirty` for tracked edits. Android also wants a numeric update
+code, which Gradle takes from the commit count of a full clone. A shallow
+clone needs `-PorigamiVersionCode=CODE`, and an update must carry a higher
+code than the installed app. `-PorigamiPreview=true` builds the sideload
+preview, with package ID `fans.irix.origami.preview` and the label Origami
+Preview, so it installs beside a release.
+
+An APK must be signed before Android installs it. `assembleDebug` signs with
+Gradle's debug key. For a release APK, `apps/android/sign-apk.sh` runs
+`zipalign` and `apksigner`, and `apps/android/verify-apk.py` checks the result
+and prints a receipt of the certificate, the APK and each native file. Add
+`--adb-device SERIAL` to check the bytes Android installed on a device.
+Release signing is covered in [Code signing](#code-signing).
+
+Run the tests from `apps/android`, with the same `-PorigamiArtifacts`:
+
+```sh
+./gradlew :app:testDebugUnitTest -PorigamiArtifacts="$STAGED"        # JVM tests
+./gradlew :app:connectedDebugAndroidTest -PorigamiArtifacts="$STAGED" # device tests
+```
+
+The JVM tests need no device. The instrumented tests drive the screens and
+the service, mostly against a fake engine, on a device or an emulator. The
+debug build packages `x86_64` libraries, so an emulator needs the JNI library
+built for `x86_64-linux-android` in the staged `jniLibs/x86_64`. None of this is
+a guest boot: before a release, boot an IRIX disk on Indy and Octane2 with copy
+mode off, and check that Diagnostics shows imported frames and no CPU-copied
+pixel bytes. Shared Rust code is covered by
+`cargo xtask test`; the Android-only crates (hardware-buffer display, Vulkan,
+DNS) compile only for the Android target.
+
+Iris runs its MIPS interpreter with instruction fusion on Android. Its JIT is
+not enabled. The display protocol between the runners and the app is in
+[`android-hardware-buffer.md`](../crates/origami-display/android-hardware-buffer.md).
+
 ## Machine list and state
 
 The CLI reads its machine offerings from the QEMU it launches. It starts that
