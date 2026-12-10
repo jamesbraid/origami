@@ -111,17 +111,6 @@ fn load_with_limit(qemu: &Path, limit: Option<Duration>) -> Result<Machines> {
     check_version(machines, qemu)
 }
 
-pub(crate) fn android_qemu_digest(field: &str) -> Option<String> {
-    let lock: toml::Table = include_str!("../../../runtime.lock").parse().ok()?;
-    Some(
-        lock.get("qemu")?
-            .get("android")?
-            .get(field)?
-            .as_str()?
-            .to_owned(),
-    )
-}
-
 const ANDROID_QEMU_PROGRAM: &str = "lib/arm64-v8a/libqemu-system-mips64.so";
 const ANDROID_QEMU_IMG: &str = "lib/arm64-v8a/libqemu-img.so";
 const ANDROID_QEMU_INIT: &str = "lib/arm64-v8a/libqemu-sgi-machine-init.so";
@@ -317,28 +306,6 @@ fn qemu_img_lists_chd(output: &[u8]) -> bool {
     String::from_utf8_lossy(output)
         .split_once("Supported image formats:\n")
         .is_some_and(|(_, formats)| formats.split_whitespace().any(|name| name == "chd"))
-}
-
-#[cfg(target_os = "android")]
-pub(crate) fn load_android_catalogue(data: &Path) -> Result<Option<Machines>> {
-    let expected = android_qemu_digest("catalogue_sha256")
-        .ok_or("runtime.lock has no Android QEMU catalogue digest")?;
-    load_packaged(data, &expected)
-}
-
-#[cfg(any(target_os = "android", test))]
-fn load_packaged(data: &Path, expected_sha256: &str) -> Result<Option<Machines>> {
-    let path = data.join("sgi-machines.json");
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    if origami_machine::sha256_hex(&bytes) != expected_sha256 {
-        return Err("The packaged QEMU catalogue failed its checksum.".into());
-    }
-    let machines = translate(serde_json::from_slice(&bytes)?)?;
-    Ok(Some(check_version(machines, &path)?))
 }
 
 /// Run `ask` against a short-lived QEMU with no machine, then stop it. A QEMU
@@ -626,40 +593,6 @@ mod tests {
             origami_machine::sha256_hex(b"different image tool").into();
         write_record(&manifest);
         assert!(read_android_archive(&lock, data, Some(&signed_digest)).is_err());
-    }
-
-    #[test]
-    fn packaged_catalogue_reads_the_machine_data_without_a_qemu_process() {
-        let dir = tempfile::tempdir().unwrap();
-        let bytes = include_bytes!("../../../tests/fixtures/sgi-machines.json");
-        std::fs::write(dir.path().join("sgi-machines.json"), bytes).unwrap();
-        let digest = origami_machine::sha256_hex(bytes);
-        let machines = load_packaged(dir.path(), &digest).unwrap().unwrap();
-        assert_eq!(machines.version, MACHINES_VERSION);
-        assert_eq!(machines.offerings.len(), test_machines().offerings.len());
-        let fuel = preset(&machines, "fuel-1").unwrap();
-        assert_eq!(
-            offering_data(fuel).unwrap().machine_options,
-            "fuel,topology=fuel,nodes=1"
-        );
-    }
-
-    #[test]
-    fn packaged_catalogue_distinguishes_missing_from_invalid() {
-        let dir = tempfile::tempdir().unwrap();
-        let bytes = br#"{"version":999,"offerings":[]}"#;
-        let digest = origami_machine::sha256_hex(bytes);
-        assert!(load_packaged(dir.path(), &digest).unwrap().is_none());
-        std::fs::write(dir.path().join("sgi-machines.json"), b"invalid catalogue").unwrap();
-        assert!(load_packaged(dir.path(), &digest)
-            .unwrap_err()
-            .to_string()
-            .contains("checksum"));
-        std::fs::write(dir.path().join("sgi-machines.json"), bytes).unwrap();
-        assert!(load_packaged(dir.path(), &digest)
-            .unwrap_err()
-            .to_string()
-            .contains("version 999"));
     }
 
     #[test]

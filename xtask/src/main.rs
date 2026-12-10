@@ -510,7 +510,6 @@ fn release_pin(
     Ok(Pin {
         tag: tag.into(),
         platforms,
-        android: None,
     })
 }
 

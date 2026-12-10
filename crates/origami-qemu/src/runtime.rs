@@ -141,16 +141,6 @@ impl qapi::Command for QomListTypes {
     const ALLOW_OOB: bool = false;
 }
 
-fn android_display(qemu: &Path, expected_sha256: Option<&str>) -> Option<(ShmProtocol, bool)> {
-    if expected_sha256.is_some_and(|expected| {
-        origami_machine::sha256_file(qemu).is_ok_and(|digest| digest == expected)
-    }) {
-        // The pinned Android executable provides protocol 4 and hardware buffers.
-        return Some((ShmProtocol::V4, true));
-    }
-    probe_display(qemu, true)
-}
-
 fn released_android_display(qemu: &Path, qualified: bool) -> Result<ShmProtocol> {
     if qualified
         || probe_display(qemu, false).is_some_and(|(version, _)| version == ShmProtocol::V4)
@@ -1360,8 +1350,7 @@ pub fn launch(
         if let Some(release) = android_release.as_ref().filter(|_| want_android_ahb) {
             (released_android_display(&qemu, release.qualified())?, false)
         } else if want_android_ahb {
-            let digest = crate::catalogue::android_qemu_digest("executable_sha256");
-            android_display(&qemu, digest.as_deref()).unwrap_or((ShmProtocol::V4, false))
+            probe_display(&qemu, true).unwrap_or((ShmProtocol::V4, false))
         } else {
             let protocol = match display {
                 Display::Shm { .. } => shm_protocol(&qemu),
@@ -2985,23 +2974,6 @@ mod tests {
     fn released_android_display_requires_protocol_4_if_unqualified() {
         let dir = tempfile::tempdir().unwrap();
         assert!(released_android_display(&fake_qemu(dir.path(), "[]"), false).is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn android_display_uses_the_known_executable_without_a_qemu_probe() {
-        let dir = tempfile::tempdir().unwrap();
-        let qemu = fake_qemu(dir.path(), "[]");
-        let digest = origami_machine::sha256_file(&qemu).unwrap();
-
-        assert_eq!(
-            android_display(&qemu, Some(&digest)),
-            Some((ShmProtocol::V4, true))
-        );
-        assert_eq!(
-            android_display(&qemu, Some(&"0".repeat(64))),
-            Some((ShmProtocol::V3, false))
-        );
     }
 
     #[cfg(unix)]

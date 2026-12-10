@@ -41,8 +41,6 @@ pub fn machines(runtime: &Runtime) -> Result<Machines> {
     if let Some(release) = catalogue::load_android_archive(runtime.data())? {
         release.check_executable(&qemu)?;
         release.check_helpers(runtime)?;
-    } else if let Some(catalogue) = catalogue::load_android_catalogue(runtime.data())? {
-        return Ok(catalogue);
     }
     catalogue::load(&qemu)
 }
