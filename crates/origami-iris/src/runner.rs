@@ -109,11 +109,13 @@ pub fn serve_with_options(
     #[cfg(target_os = "android")]
     let nat_peer = if let Some(shares) = shares.as_ref().filter(|_| file.network.mode == "user") {
         let addresses = origami_machine::addressing::Addresses::of(&file)?;
-        let mut gateway = iris::net::GatewayConfig::default();
-        gateway.gateway_ip = addresses.host();
-        gateway.client_ip = addresses.guest();
-        gateway.netmask = std::net::Ipv4Addr::new(255, 255, 255, 0);
-        gateway.dns_resolver = resolver.clone();
+        let gateway = iris::net::GatewayConfig {
+            gateway_ip: addresses.host(),
+            client_ip: addresses.guest(),
+            netmask: std::net::Ipv4Addr::new(255, 255, 255, 0),
+            dns_resolver: resolver.clone(),
+            ..Default::default()
+        };
         Some(crate::shares_nat::NatPeer::start(
             &shares.ports().network,
             gateway,

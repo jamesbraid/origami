@@ -171,7 +171,7 @@ impl Buffer {
             for (start, count) in lines.runs() {
                 for y in start as usize..(start + count) as usize {
                     let input = &source[y * stride..y * stride + width];
-                    for (x, src) in input.chunks_exact(4).enumerate() {
+                    for (x, src) in input.as_chunks::<4>().0.iter().enumerate() {
                         let (r, b) = if fourcc == wire::FOURCC_XR24 {
                             (src[2], src[0])
                         } else {

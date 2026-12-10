@@ -55,7 +55,7 @@ impl Drop for CopiedView {
 enum Backend {
     Copied(CopiedView),
     #[cfg(feature = "android-hardware-buffer")]
-    Hardware(android_present::HardwareView),
+    Hardware(Box<android_present::HardwareView>),
 }
 
 struct AndroidView {
@@ -189,7 +189,7 @@ unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_attachHardware(
         let view =
             unsafe { android_present::HardwareView::attach(machine, head as usize, window.0) }?;
         Ok(Box::into_raw(Box::new(AndroidView {
-            backend: Backend::Hardware(view),
+            backend: Backend::Hardware(Box::new(view)),
             window: Some(window),
         })) as i64)
     });

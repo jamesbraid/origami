@@ -523,9 +523,7 @@ fn command_with_library_dir(program: &Path, directory: &Path) -> Command {
 /// Launch an installed executable with its own native library directory.
 pub fn packaged_command(program: &Path) -> Command {
     #[cfg(target_os = "android")]
-    {
-        return command_with_library_dir(program, program.parent().unwrap_or(Path::new("")));
-    }
+    return command_with_library_dir(program, program.parent().unwrap_or(Path::new("")));
     #[cfg(not(target_os = "android"))]
     Command::new(program)
 }

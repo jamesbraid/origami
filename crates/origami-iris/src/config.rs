@@ -149,7 +149,7 @@ pub fn iris_toml_private(
     )
 }
 
-#[cfg(any(test, target_os = "android"))]
+#[cfg(any(test, all(target_os = "android", feature = "runner")))]
 pub(crate) struct SharedSockets<'a> {
     pub serial: &'a Path,
     pub guest: &'a Path,
@@ -160,7 +160,7 @@ struct Sockets<'a> {
     guest: Option<&'a Path>,
 }
 
-#[cfg(any(test, target_os = "android"))]
+#[cfg(any(test, all(target_os = "android", feature = "runner")))]
 pub(crate) fn iris_toml_shared(
     offering: &Offering,
     file: &MachineFile,
