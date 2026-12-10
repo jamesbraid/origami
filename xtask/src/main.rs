@@ -7,6 +7,7 @@
 //! cargo xtask dist    [--qemu-archive FILE] [--out DIR]
 //! cargo xtask dist --app [--prebuild DIR | --prebuilt DIR] [--target TRIPLE]
 //! cargo xtask dist --app --platform android-arm64 [--qemu-archive FILE] [--out DIR]
+//! cargo xtask ndk-cargo SUBCOMMAND [ARGS...]
 //! cargo xtask verify-apk APK --cert SHA256 [--unsigned APK] [--previous APK] [--qualified APK] [--qemu-archive FILE]
 //! cargo xtask universal --arm64 FILE --x86_64 FILE [--out DIR]
 //! cargo xtask bump    qemu|instigator TAG
@@ -594,6 +595,9 @@ fn main() {
         };
         if command == "stills" {
             return stills::run();
+        }
+        if command == "ndk-cargo" {
+            return android::ndk_cargo_run(rest);
         }
         if command == "tokens" {
             let check = match rest {

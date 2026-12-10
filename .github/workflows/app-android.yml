@@ -1,0 +1,128 @@
+name: app-android
+# Android app (apps/android). Compiles the Android-only Rust for aarch64-linux-android with the
+# NDK, generates the Kotlin bindings from that JNI library and runs the app's JVM tests. The
+# release APK is built by build.yml (`cargo xtask dist --app --platform android-arm64`).
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/android/**'
+      - 'resources/identity/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'THIRD_PARTY_NOTICES'
+      - 'runtime.lock'
+      - 'resources/credits/**'
+      - 'build.rs'
+      - 'src/**'
+      - 'xtask/**'
+      - 'crates/origami-ffi/**'
+      - 'crates/disk/**'
+      - 'crates/origami-core/**'
+      - 'crates/origami-credits/**'
+      - 'crates/origami-engine/**'
+      - 'crates/origami-display/**'
+      - 'crates/origami-display-producer/**'
+      - 'crates/origami-machine/**'
+      - 'crates/origami-qemu/**'
+      - 'crates/origami-nfs/**'
+      - 'crates/origami-net/**'
+      - 'crates/origami-protocol/**'
+      - 'crates/origami-host/**'
+      - 'crates/origami-iris/**'
+      - 'crates/origami-render/**'
+      - 'crates/origami-terminal/**'
+      - '.github/workflows/app-android.yml'
+      - '.github/actions/**'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/android/**'
+      - 'resources/identity/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'THIRD_PARTY_NOTICES'
+      - 'runtime.lock'
+      - 'resources/credits/**'
+      - 'build.rs'
+      - 'src/**'
+      - 'xtask/**'
+      - 'crates/origami-ffi/**'
+      - 'crates/disk/**'
+      - 'crates/origami-core/**'
+      - 'crates/origami-credits/**'
+      - 'crates/origami-engine/**'
+      - 'crates/origami-display/**'
+      - 'crates/origami-display-producer/**'
+      - 'crates/origami-machine/**'
+      - 'crates/origami-qemu/**'
+      - 'crates/origami-nfs/**'
+      - 'crates/origami-net/**'
+      - 'crates/origami-protocol/**'
+      - 'crates/origami-host/**'
+      - 'crates/origami-iris/**'
+      - 'crates/origami-render/**'
+      - 'crates/origami-terminal/**'
+      - '.github/workflows/app-android.yml'
+      - '.github/actions/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same ref supersedes the run in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.server_url != 'https://github.com'
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+    container:
+      image: docker.io/library/node:22-trixie
+    timeout-minutes: 60
+    env:
+      ANDROID_HOME: /root/android-sdk
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: JDK, C toolchain and Rust
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends openjdk-21-jdk-headless unzip cmake clang libclang-dev
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+          sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --component clippy \
+            --default-toolchain "$(cat apps/android/ci/rust-version)" --target aarch64-linux-android
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: android-sdk-${{ hashFiles('apps/android/ci/sdk.sh', 'apps/android/gradle/wrapper/gradle-wrapper.properties', 'apps/android/app/gradle.lockfile') }}
+          restore-keys: android-sdk-
+      - name: Android SDK and NDK
+        run: apps/android/ci/sdk.sh
+      - uses: ./.github/actions/cargo-cache
+        with:
+          name: app-android
+      # Built apart, as the APK's are: together, iris's native-activity glue reaches the JNI library.
+      - name: Lint the runner and the JNI library for Android
+        run: |
+          cargo xtask ndk-cargo clippy --locked -p origami --bin origami --features iris -- -D warnings
+          cargo xtask ndk-cargo clippy --locked -p origami-ffi --lib --no-default-features \
+            --features qemu,iris,render,android-hardware-buffer -- -D warnings
+      - name: Build the JNI library and its Kotlin bindings
+        run: |
+          cargo xtask ndk-cargo build --locked -p origami-ffi --lib --no-default-features \
+            --features qemu,iris,render,android-hardware-buffer
+          crates/origami-ffi/bindings/kotlin/gen.sh "$RUNNER_TEMP/native/kotlin" \
+            target/aarch64-linux-android/debug/liborigami_ffi.so
+      - name: JVM tests and the instrumented tests' build
+        working-directory: apps/android
+        run: |
+          ./gradlew --no-daemon -PorigamiArtifacts="$RUNNER_TEMP/native" \
+            :app:testDebugUnitTest :app:assembleDebugAndroidTest

@@ -819,6 +819,17 @@ fn ndk_cargo(llvm: &Path, args: &[&str]) -> Command {
     command
 }
 
+/// `cargo xtask ndk-cargo SUBCOMMAND ARGS...`: Cargo for aarch64-linux-android
+/// with the NDK's compilers, for CI to check what the APK builds.
+pub fn ndk_cargo_run(args: &[String]) -> Result<()> {
+    let Some((subcommand, rest)) = args.split_first() else {
+        return Err("usage: cargo xtask ndk-cargo SUBCOMMAND [ARGS...]".into());
+    };
+    let mut full = vec![subcommand.as_str(), "--target", TRIPLE];
+    full.extend(rest.iter().map(String::as_str));
+    run(ndk_cargo(&ndk()?, &full))
+}
+
 /// The machine pictures and About scenes the app shows.
 fn stage_identity(stage: &Path) -> Result<()> {
     crate::stills::run()?;
