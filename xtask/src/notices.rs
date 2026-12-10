@@ -27,6 +27,7 @@ impl Krate {
 pub fn triple<'a>(platform: &str, target: Option<&'a str>) -> &'a str {
     target.unwrap_or(match platform {
         "linux-arm64" => "aarch64-unknown-linux-gnu",
+        "android-arm64" => "aarch64-linux-android",
         "macos-arm64" | "macos-x86_64" => "aarch64-apple-darwin,x86_64-apple-darwin",
         "windows-x86_64" => "x86_64-pc-windows-msvc",
         "windows-arm64" => "aarch64-pc-windows-msvc",

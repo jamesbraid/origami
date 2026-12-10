@@ -779,25 +779,43 @@ fn pom_licences(cache: &Path, coordinate: &str, depth: u32) -> Result<String> {
     }
 }
 
+/// The CHD library licences the QEMU archive carries, which the APK ships as assets too.
+fn chd_licences(qemu: &Qemu) -> Result<String> {
+    let mut out = String::new();
+    for (name, data) in &qemu.files {
+        if let Some(file) = name.strip_prefix("assets/qemu/licenses/libchdman-rs-") {
+            out.push_str(&format!(
+                "\n--- libchdman-rs-{file} (Android QEMU)\n{}\n",
+                String::from_utf8_lossy(data).trim_end()
+            ));
+        }
+    }
+    if out.is_empty() {
+        return Err("the Android QEMU archive has no licenses/libchdman-rs-* file".into());
+    }
+    Ok(out)
+}
+
 /// The command-line package's notices, the app's Rust crates and Maven
-/// libraries, and the texts in apps/android/notices for what those leave out.
-fn notices_text(project: &Path) -> Result<String> {
+/// libraries, the QEMU archive's CHD licences and apps/android/notices for the
+/// QEMU libraries whose texts the archive lacks.
+fn notices_text(project: &Path, qemu: &Qemu) -> Result<String> {
     let base = fs::read_to_string(root().join("THIRD_PARTY_NOTICES"))?;
-    let mut text = notices::cli(&base, TRIPLE)?;
+    let triple = notices::triple(QEMU_ANDROID_PLATFORM, None);
+    let mut text = notices::cli(&base, triple)?;
     text.push_str(&app::app_notices(
         "Rust crates (app)",
         &["origami-ffi"],
-        TRIPLE,
+        triple,
         &root().join("Cargo.toml"),
     )?);
     text.push_str(&maven_notices(project)?);
     text.push_str("\nQEMU's own licences are in the app's assets/qemu/licenses/.\n");
-    for supplement in ["RUNTIME-SUPPLEMENT.txt", "QEMU-DIRECT-CHD.txt"] {
-        text.push('\n');
-        text.push_str(&fs::read_to_string(
-            root().join("apps/android/notices").join(supplement),
-        )?);
-    }
+    text.push_str(&chd_licences(qemu)?);
+    text.push('\n');
+    text.push_str(&fs::read_to_string(
+        root().join("apps/android/notices/QEMU-DIRECT-CHD.txt"),
+    )?);
     Ok(text)
 }
 
@@ -894,7 +912,7 @@ pub fn dist(version: &str, release: bool, qemu_archive: Option<&Path>, out: &Pat
     resolve.stdout(std::process::Stdio::null());
     run(resolve)?;
     let notices_file = work.join("THIRD_PARTY_NOTICES");
-    fs::write(&notices_file, notices_text(&first)?)?;
+    fs::write(&notices_file, notices_text(&first, &qemu)?)?;
     app::show_in_app(&notices_file);
 
     let release_dir = target_dir().join(TRIPLE).join("release");
@@ -1710,6 +1728,80 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
         );
         check_qualified(&same, &rc, &tools, &cert).unwrap();
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_chd_licences_come_from_the_qemu_archive() {
+        let mut qemu = Qemu {
+            sha256: String::new(),
+            files: BTreeMap::new(),
+        };
+        let error = chd_licences(&qemu).unwrap_err().to_string();
+        assert!(error.contains("no licenses/libchdman-rs-"), "{error}");
+        qemu.files.insert(
+            "assets/qemu/licenses/libchdman-rs-0.1.0.LICENSE".into(),
+            b"BSD 3-Clause License\n".to_vec(),
+        );
+        qemu.files
+            .insert("assets/qemu/licenses/qemu.COPYING".into(), b"GPL".to_vec());
+        let text = chd_licences(&qemu).unwrap();
+        assert!(text.contains("libchdman-rs-0.1.0.LICENSE") && text.contains("BSD 3-Clause"));
+        assert!(!text.contains("GPL"));
+    }
+
+    #[test]
+    fn the_notices_target_is_the_one_the_libraries_are_built_for() {
+        assert_eq!(notices::triple(QEMU_ANDROID_PLATFORM, None), TRIPLE);
+    }
+
+    #[test]
+    #[ignore = "cargo metadata fetches the git dependencies of every workspace member"]
+    fn the_android_notices_name_every_rust_crate_the_apk_links() {
+        let base = fs::read_to_string(root().join("THIRD_PARTY_NOTICES")).unwrap();
+        let mut text = notices::cli(&base, TRIPLE).unwrap();
+        text.push_str(
+            &app::app_notices(
+                "Rust crates (app)",
+                &["origami-ffi"],
+                TRIPLE,
+                &root().join("Cargo.toml"),
+            )
+            .unwrap(),
+        );
+        for roots in [["origami"], ["origami-ffi"]] {
+            for krate in notices::crates(&root().join("Cargo.toml"), &roots, TRIPLE).unwrap() {
+                assert!(
+                    text.contains(&krate.id()),
+                    "{} is not in the notices",
+                    krate.id()
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "reads the POMs a Gradle build cached in GRADLE_USER_HOME"]
+    fn the_android_notices_name_every_maven_library_the_apk_links() {
+        let project = root().join("apps/android");
+        let text = maven_notices(&project).unwrap();
+        let lock = fs::read_to_string(project.join("app/gradle.lockfile")).unwrap();
+        let mut count = 0;
+        for line in lock.lines() {
+            let Some((coordinate, configurations)) = line.split_once('=') else {
+                continue;
+            };
+            if configurations
+                .split(',')
+                .any(|c| c == "releaseRuntimeClasspath")
+            {
+                count += 1;
+                assert!(
+                    text.contains(coordinate),
+                    "{coordinate} is not in the notices"
+                );
+            }
+        }
+        assert!(count > 50, "{count}");
     }
 
     #[test]

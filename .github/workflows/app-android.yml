@@ -129,6 +129,11 @@ jobs:
         run: |
           ./gradlew --no-daemon -PorigamiArtifacts="$RUNNER_TEMP/native" \
             :app:testDebugUnitTest :app:assembleDebugAndroidTest
+      # The notices tests are ignored locally: they need the network and the release classpath's POMs.
+      - name: The notices name every Rust crate and Maven library the APK links
+        run: |
+          (cd apps/android && ./gradlew --no-daemon :app:dependencies --configuration releaseRuntimeClasspath > /dev/null)
+          cargo test --locked -p xtask -- --ignored the_android_notices
 
   # The same checks on GitHub's runners, which have the JDK, CMake and clang the container installs.
   github:
@@ -171,3 +176,8 @@ jobs:
         run: |
           ./gradlew --no-daemon -PorigamiArtifacts="$RUNNER_TEMP/native" \
             :app:testDebugUnitTest :app:assembleDebugAndroidTest
+      # The notices tests are ignored locally: they need the network and the release classpath's POMs.
+      - name: The notices name every Rust crate and Maven library the APK links
+        run: |
+          (cd apps/android && ./gradlew --no-daemon :app:dependencies --configuration releaseRuntimeClasspath > /dev/null)
+          cargo test --locked -p xtask -- --ignored the_android_notices
