@@ -7,7 +7,7 @@ platform asks for it. A difference that is in neither place is a bug.
    `if` or a sentence about it, the core owns it and the apps display it.
 2. **Shared numbers live in `resources/identity/tokens.toml`.** Run
    `cargo xtask tokens` after editing; it writes Rust constants into
-   `origami-core` and Swift, C# and XAML files into the apps. CI runs
+   `origami-core` and Swift, C#, XAML and Kotlin (`Tokens.kt`) files into the apps. CI runs
    `cargo xtask tokens --check` and fails on stale output. Only values at least
    two apps need belong there. It holds agreed values: some apps use them
    already, the rest adopt them as their pull requests land, and each

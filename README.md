@@ -12,7 +12,7 @@ Somehow, IRIX boots.
 
 * [A website also stuck in the late ’90s](https://origami.irix.fans) ·
 * [User guide](docs/usage.md) ·
-* [The desktop app](docs/app.md) ·
+* [The app](docs/app.md) ·
 * [Gallery](docs/gallery.md) ·
 * [Contributing](.github/CONTRIBUTING.md)
 
@@ -61,13 +61,16 @@ things and frequent changes.
 
 ## Trying it
 
-Preview builds target Linux, Windows and macOS on x86-64 and arm64. Each
-release has the [desktop app](docs/app.md), which can also install IRIX or
-download a ready-made IRIX disk, and the `origami` command. On Windows the
-signed `-setup.exe` installer adds a Start menu entry and puts `origami` on
-your PATH. PROMs and default IRIX installation media are pulled on-demand, or
+Preview builds target Linux, Windows and macOS on x86-64 and arm64, and Android
+on arm64. Each release has the [desktop app](docs/app.md), which can also
+install IRIX or download a ready-made IRIX disk, and the `origami` command. On
+Windows the signed `-setup.exe` installer adds a Start menu entry and puts
+`origami` on your PATH. PROMs and default IRIX installation media are pulled on-demand, or
 you can use local copies. Start with `origami machines` and the
 [user guide](docs/usage.md).
+
+The Android app is an APK on the release page. It runs Indy and Octane2
+machines from an existing IRIX disk ([the app guide](docs/app.md#android)).
 
 On macOS, install with [Homebrew](https://brew.sh): `brew install --cask jamesbraid/origami/origami` for the app, or `brew install jamesbraid/origami/origami-cli` for the command-line tool ([the tap](https://github.com/jamesbraid/homebrew-origami)).
 

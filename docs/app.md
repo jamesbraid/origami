@@ -2,7 +2,8 @@
 
 [Back to the README](../README.md)
 
-Origami has a desktop app for Linux, macOS (Apple silicon and Intel) and Windows. It
+Origami has a desktop app for Linux, macOS (Apple silicon and Intel) and Windows,
+and an [Android app](#android) for phones and tablets. It
 keeps a library of machines, starts them, shows their screens and serial
 consoles, and edits their settings. It runs the same machines as the
 [`origami` command](usage.md) and uses the same machine directories, so you can
@@ -13,7 +14,7 @@ create a machine in one and run it from the other.
 | ![Linux](images/app/linux-running.png) | ![macOS](images/app/macos-library.png) | ![Windows](images/app/windows-running.png) |
 
 The walkthrough below shows the Linux app; macOS and Windows have the same
-windows with their own look and shortcuts.
+windows with their own look and shortcuts. Android has its own section at the end.
 
 This guide follows one session: create a machine, pick an engine, start it,
 use the console, pause it, take a screenshot, and look at Diagnostics, the CPU
@@ -41,9 +42,14 @@ it. Extract it, keep the extracted files together, and start `bin/origami-gtk`
 (Linux), `Origami.app` (macOS) or the executable in the `app` folder (Windows).
 The first time a machine needs
 firmware, the app downloads and checks it, as `origami create` does.
+On Android, install `origami-<version>-android-arm64.apk` from the same page.
+See [Android](#android).
 
 Releases are signed: the Mac app is signed and notarized, and the Windows
-installer, app and command are signed. A build from a fork or a development
+installer, app and command are signed. The Android APK is signed with the release
+key, whose SHA-256 fingerprint is in the release notes; `apksigner verify
+--print-certs` shows it, and an APK signed by another key cannot update the
+installed app. A build from a fork or a development
 build is not, and macOS Gatekeeper blocks it and Windows SmartScreen flags it.
 On macOS, run `xattr -dr com.apple.quarantine Origami.app` once after
 extracting. On Windows, choose More info, then Run anyway.
@@ -469,6 +475,54 @@ licence with the components under each, and a search box.
 ![The Acknowledgements window](images/app/linux-acknowledgements.png)
 
 ![The Licences window](images/app/linux-licences.png)
+
+## Android
+
+The Android app runs Iris's Indy and QEMU's Octane2 from an existing IRIX disk
+on an Android 11 or later phone or tablet with a 64-bit ARM processor. It is built on
+the same core as the desktop apps, with a layout for phones and one for tablets.
+The other models, the
+`origami` command and the Install IRIX assistant are not part of it.
+
+To install it, download `origami-<version>-android-arm64.apk` from the
+[release page](https://github.com/jamesbraid/origami/releases) and open it in
+Files. Android asks you to allow installing from that app the first time.
+Releases are signed with one key, so a newer APK installs over an older one and
+keeps your machines. Android may show a warning for an app that is not from a
+store.
+
+Machines live in the app's private storage, so other apps cannot read them.
+**New machine** offers the Indy and the Octane2, with the memory sizes the
+device can spare. A model that does not fit stays in the list, dimmed, with the
+reason. For the disk, choose a ready-made IRIX disk, which the app downloads
+and checks (it asks first on mobile data), or a disk image from Files. A
+ready-made Octane2 disk brings its firmware, which the app downloads and checks.
+For an Indy, or a disk of your own, the app asks for the PROM file. Choose it in
+Files. Anything you pick is copied into the app first, with a
+progress bar you can cancel, and the original is never changed. Leave room for
+both copies. Settings can add a disk or change the CD later. **Import** and
+**Export** in the library move a whole machine through Files.
+
+A running machine fills the screen, with a toolbar over the picture. Touch
+works as a trackpad, where dragging moves the pointer and a tap clicks, or as
+direct touch, where the pointer goes where you touch. Choose in Preferences or
+the toolbar. Extra keys, Type text and a hardware keyboard and mouse cover the
+keys a touchscreen lacks, and the picture zooms and pans. The Console button
+switches to the serial console, which has its own scrollback, Copy and Paste.
+
+A machine keeps running when you leave the app, and its notification, with
+Pause or Resume, opens it again. Preferences can pause machines in the
+background instead. Several machines can run at once while they fit in memory.
+A phone that gets hot pauses its machines and offers Resume. If Android stops
+the app, the library says the machine was interrupted.
+
+Network in Settings is Shared (NAT), where the guest reaches the internet through
+the device, Private, or Off. Bridged is not offered on Android. Settings list a machine's port forwards and can remove them, but Android cannot add one. Shares attach a
+folder that shows in Files and gives the IRIX commands to mount it. The CPU
+load strip, Diagnostics and About work as on the desktop, and the Copy versions
+button in About copies the versions for a bug report. About's Licences lists
+what the app bundles, including the console font, which only the Android app
+ships.
 
 ## The same from the command line
 

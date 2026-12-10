@@ -152,76 +152,135 @@ with UniFFI. QEMU and Iris run on the device as child processes of the app.
 It targets API 37 and runs on API 30 or later. Release packages are
 `arm64-v8a`; the debug build packages `x86_64`, for an emulator.
 
-Build on x86-64 Linux with JDK 17 or later, Android SDK Platform 37.0, Build
-Tools 37.0.0, NDK r28c and the `aarch64-linux-android` Rust target. The
+Build on x86-64 Linux with JDK 17 or later, a Rust toolchain with the
+`aarch64-linux-android` target, and an Android SDK that `ANDROID_HOME` (or
+`ANDROID_SDK_ROOT`) names, holding Platform 37.0, Build Tools 37.0.0 and NDK
+r28c (28.2.13676358). `apps/android/ci/sdk.sh` installs those into
+`ANDROID_HOME`, fetching the command-line tools first when it has none. The
 `apps/android` directory has the Gradle 9.3.1 wrapper.
 
-There are three steps: build the native parts, stage them with the QEMU
-archive, then assemble the APK. Point the linker at the NDK's API 30 compiler
-first:
+### Release APK
 
 ```sh
-ANDROID_NDK_BIN="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_BIN/aarch64-linux-android30-clang"
-export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
-export CXX_aarch64_linux_android="$ANDROID_NDK_BIN/aarch64-linux-android30-clang++"
-export AR_aarch64_linux_android="$ANDROID_NDK_BIN/llvm-ar"
-export LIBCHDMAN_FORCE_SOURCE=1
-
-cargo xtask stills    # the machine pictures, as for the other apps
-cargo build --locked --release --target aarch64-linux-android -p origami --bin origami --features iris
-cargo build --locked --release --target aarch64-linux-android -p origami-ffi --lib \
-  --no-default-features --features qemu,iris,render,android-hardware-buffer
+cargo xtask dist --app --platform android-arm64 [--qemu-archive FILE] [--out DIR]
 ```
 
-Build the two packages in separate Cargo runs. Together they turn on Iris's
-native-activity dependency in the JNI library, and Android's loader then looks
-for an `android_main` that is not there. The `origami` binary is the runner:
-the app starts it to run an Iris machine.
+writes the unsigned `origami-<version>-android-arm64.apk` to `DIR` (default
+`target/dist`). The task does this, in order:
 
-QEMU comes from the `android-arm64` archive in the `qemu.platforms` table of
-`runtime.lock`, built by QEMU's release process like the desktop archives.
-It holds `bin/` (`qemu-system-mips64`, `qemu-img` and
-`qemu-sgi-machine-init`), the NDK C++ runtime in `lib/`, `licenses/` and
-`android-build-receipt.json`. `apps/android/stage-native.sh` checks it before
-anything is packaged: the archive's hash against the lock, the receipt, the
-AArch64 ELF headers, the dependencies (a RUNPATH into the build host is
-refused), 16 KiB segment alignment, and the defined coroutine switch symbol
-that proves QEMU was built with `--with-coroutine=asm`. It then generates the
-Kotlin bindings that match the library. `STAGED` must not exist yet:
+- QEMU comes from the `android-arm64` archive in the `qemu.platforms` table of
+  `runtime.lock`, built by QEMU's release process like the desktop archives, or
+  from `--qemu-archive`. The task checks the archive against the lock's hash
+  and its `android-build-receipt.json`: a clean CHD build with assembly
+  coroutines, whose program hashes match the archive and whose
+  `qemu-system-mips64` defines the coroutine switch symbol.
+- The runner (`origami`) and the JNI library (`origami-ffi`) are cross-built
+  with the NDK's API 30 compilers, in separate Cargo runs. Together they turn on
+  Iris's native-activity dependency in the JNI library, and Android's loader
+  then looks for an `android_main` that is not there; the task refuses a
+  library that needs one. Each library must be an AArch64 ELF with 16 KiB
+  segment alignment whose dependencies are bundled or in the NDK's API 30
+  sysroot.
+- `crates/origami-ffi/bindings/kotlin/gen.sh` generates the Kotlin bindings
+  from the JNI library, and the machine pictures come from `cargo xtask stills`
+  as for the other apps.
+- Gradle assembles the release APK from a copy of `apps/android`. A release
+  version (below) is assembled twice from fresh copies, and the task fails if
+  the two APKs differ.
+- It then checks the APK. `aapt2` must report the package `fans.irix.origami`
+  with the checkout's version name, no debuggable flag, minimum API 30, target
+  API 37 and native libraries extracted at install. The native libraries and
+  `assets/qemu` files must be the archive's.
 
-```sh
-apps/android/stage-native.sh "$STAGED" "$ORIGAMI_FFI" "$ORIGAMI_RUNNER" \
-  --qemu-archive "$QEMU_ARCHIVE" "$ANDROID_NDK"
-(cd apps/android && ./gradlew :app:assembleRelease -PorigamiArtifacts="$STAGED")
-```
+`cargo xtask ndk-cargo SUBCOMMAND ARGS...` runs Cargo for
+`aarch64-linux-android` with the same NDK compilers, for checks such as
+`cargo xtask ndk-cargo clippy --locked -p origami --bin origami --features iris`.
 
-The unsigned APK is `app/build/outputs/apk/release/app-release-unsigned.apk`
-under `apps/android`. Android shows the same version text as the desktop apps:
-set `ORIGAMI_VERSION`, or Gradle takes the description of the nearest `v*`
-tag, with `-dirty` for tracked edits. Android also wants a numeric update
-code, which Gradle takes from the commit count of a full clone. A shallow
-clone needs `-PorigamiVersionCode=CODE`, and an update must carry a higher
-code than the installed app. `-PorigamiPreview=true` builds the sideload
+The version text is the same as for the desktop apps: the description of the
+nearest `v*` tag, with `-dirty` for tracked edits. Android also wants a
+numeric update code, which `cargo xtask dist` derives from that version and
+passes to Gradle as `ORIGAMI_VERSION_CODE`. For `X.Y.Z` it is
+`X*1000000 + Y*10000 + Z*100 + 99`; for `X.Y.Z-rcN` it ends in `N` instead of
+`99`, so codes rise through the candidates to the release. A build after a tag
+takes that tag's code. A version that is not a tag description, such as the
+bare commit a shallow clone reports, has no code and the build fails: build
+from a clone with its `v*` tags. Gradle itself, run without the variables,
+uses code 1 and the name `unknown`.
+
+Running Gradle by hand with `-PorigamiPreview=true` builds the sideload
 preview, with package ID `fans.irix.origami.preview` and the label Origami
-Preview, so it installs beside a release.
+Preview, so it installs beside a release. `cargo xtask dist` and
+`verify-apk` refuse that package.
 
 An APK must be signed before Android installs it. `assembleDebug` signs with
-Gradle's debug key. For a release APK, `apps/android/sign-apk.sh` runs
-`zipalign` and `apksigner`, and `apps/android/verify-apk.py` checks the result
-and prints a receipt of the certificate, the APK and each native file. Add
-`--adb-device SERIAL` to check the bytes Android installed on a device.
-Release signing is covered in [Code signing](#code-signing).
-
-Run the tests from `apps/android`, with the same `-PorigamiArtifacts`:
+Gradle's debug key. A release APK is signed by the Release workflow on `v*`
+tags (see [Code signing](#code-signing)): `build/sign/android-sign.sh` aligns it
+with `zipalign` for 16 KiB pages and signs it with `apksigner`, and then
+`build/sign/android-verify.sh` runs
 
 ```sh
+cargo xtask verify-apk APK --cert SHA256 [--unsigned APK] [--previous APK] \
+  [--qualified APK] [--qemu-archive FILE]
+```
+
+This fails unless the APK is signed by the certificate with that SHA-256
+fingerprint alone, is 16 KiB aligned, is named for the checkout's version with
+its version code, and carries the QEMU archive's files and no native library
+beyond the ones the app ships. With `--previous`, the
+earlier release's APK must have the same signer and a lower version code, so
+the new one installs as an update. With `--qualified`, the release candidate's
+APK, which must be signed by the same certificate, is the one tested on
+devices: the APK must carry its native libraries byte for byte, except
+`liborigami.so` and `liborigami_ffi.so`, which embed the version text and need
+only the same Rust toolchain, the one in `apps/android/ci/rust-version` that
+the build and sign jobs install. It prints a JSON receipt of the
+certificate, the version, the QEMU archive, each native file and the APKs it
+was given.
+
+Gradle checks every Maven artifact against `apps/android/gradle/verification-metadata.xml`,
+on top of the versions `app/gradle.lockfile` pins. After changing a
+dependency or a plugin, regenerate both: run the tasks CI runs with
+`--write-verification-metadata sha256`, for example
+
+```sh
+./gradlew -PorigamiArtifacts="$STAGED" --write-verification-metadata sha256 \
+  :app:assembleRelease :app:testDebugUnitTest :app:assembleDebugAndroidTest
+```
+
+in a staged setup like the one below. Gradle fetches `aapt2` for the host, so
+the file also lists the macOS and Windows jars by hand: add theirs, from
+`dl.google.com`, when the `aapt2` version changes.
+
+### Launcher icon
+
+The launcher icon's layers in `apps/android/app/src/main/res` are generated from
+the app icon, `resources/linux/icons/hicolor/scalable/apps/fans.irix.Origami.svg`.
+Run `cargo xtask icons` after changing the SVG and commit the result;
+`cargo xtask icons --check` fails when the output is stale. It runs in
+`app-android.yml`, `bindings.yml` and `gtk.yml`, beside `cargo xtask tokens --check`.
+
+### Tests and debug builds
+
+JVM and device tests run from `apps/android` against native files staged
+outside the project: the JNI library built with `cargo xtask ndk-cargo build`,
+and the Kotlin bindings generated from it. `.github/workflows/app-android.yml`
+runs the first three steps below, then the JVM tests and the build of the
+instrumented tests, on Forgejo and on GitHub:
+
+```sh
+cargo xtask ndk-cargo build --locked -p origami-ffi --lib --no-default-features \
+  --features qemu,iris,render,android-hardware-buffer
+crates/origami-ffi/bindings/kotlin/gen.sh "$STAGED/kotlin" \
+  target/aarch64-linux-android/debug/liborigami_ffi.so
+cd apps/android
 ./gradlew :app:testDebugUnitTest -PorigamiArtifacts="$STAGED"        # JVM tests
 ./gradlew :app:connectedDebugAndroidTest -PorigamiArtifacts="$STAGED" # device tests
 ```
 
 The JVM tests need no device. The instrumented tests drive the screens and
-the service, mostly against a fake engine, on a device or an emulator. The
+the service, mostly against a fake engine, on a device or an emulator; they
+need one, so CI only builds them (`assembleDebugAndroidTest`) and never runs
+them. The
 debug build packages `x86_64` libraries, so an emulator needs the JNI library
 built for `x86_64-linux-android` in the staged `jniLibs/x86_64`. None of this is
 a guest boot: before a release, boot an IRIX disk on Indy and Octane2 with copy
@@ -390,7 +449,10 @@ ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-latest and win
 `origami-<platform>` containing the archive. It also runs
 `cargo xtask dist --app` and uploads `origami-app-<platform>`: the GTK tarball
 on Linux, the `.app` zip on macOS (ad hoc signed, or Developer ID signed and notarized), and the WinUI app zip on
-Windows, whose Rust parts are cross-built with MinGW on Linux first.
+Windows, whose Rust parts are cross-built with MinGW on Linux first. An
+`app-android` job runs `cargo xtask dist --app --platform android-arm64` and
+uploads the unsigned `origami-app-android-arm64` APK, with the Rust toolchain
+pinned in `apps/android/ci/rust-version`.
 A last job joins the arm64 and x86_64 macOS packages with
 `cargo xtask universal` (every Mach-O through `lipo`, then one ad hoc
 signature) into `origami-macos-universal`, which is what a release publishes
@@ -398,14 +460,17 @@ for macOS; the thin ones stay artifacts. A release has `SHA256SUMS` only, no
 per-file checksums. The signing step is `universal::sign`, between the join
 and the zip.
 `.github/workflows/release.yml` calls it for `v*` tags and publishes a GitHub
-release with the ten archives and `SHA256SUMS`, and the `CHANGELOG.md`
-section for that version. Pull requests and `main` pushes on GitHub do not
+release with the ten archives, the two Windows installers, the Android APK and
+`SHA256SUMS`, and the `CHANGELOG.md` section for that version. Pull requests and `main` pushes on GitHub do not
 build archives. Running the Release workflow by hand (Actions, or
 `gh workflow run release.yml --ref BRANCH`) is a dry run: it builds every
-package unsigned, checks the ten archives are named for `git describe` and
+package unsigned, checks the ten archives, the installers and the APK are named for `git describe` and
 sums them, and stops before upload, signing, notarization and the tap.
 Forgejo's required check is `cli.yml`: formatting, Clippy and
-`cargo test` on Linux.
+`cargo test` on Linux. `app-android.yml` lints the Android Rust with the NDK,
+checks the launcher icon and runs the JVM tests, and `bindings.yml` and `gtk.yml`
+check the generated design tokens and the icon (`cargo xtask tokens --check`,
+`cargo xtask icons --check`).
 
 Each job also extracts its archive to a path with spaces and checks that
 `origami version` reaches QEMU and Instigator. Boot checks are the functional
@@ -414,13 +479,14 @@ guest media are not included.
 
 ### Code signing
 
-`v*` tag builds sign the macOS and Windows archives. Their jobs run in the
+`v*` tag builds sign the macOS and Windows archives and the Android APK. Their jobs run in the
 `release` environment, which holds the signing secrets and variables and allows
 only `v*` tags. Other runs (manual runs on
 a branch, forks, the nightly checks) never enter it, build unsigned and say so
 in a notice. A tag build fails if signing is only partly configured or any
 signing step fails. A tag build with nothing configured fails on macOS, which
 would publish unsigned archives, and skips Windows signing with a notice.
+Android fails the same way: a tag build never publishes an unsigned APK.
 The scripts are in `build/sign/`. They unpack an archive, sign it and pack it
 again before `SHA256SUMS` is computed at publish. macOS is signed once, in the
 `macos-universal` job after `cargo xtask universal` joins the two builds, so the
@@ -449,6 +515,37 @@ which for this repository carries immutable IDs:
 fails with AADSTS700213 prints the subject it saw. The app needs the Artifact
 Signing Certificate Profile Signer role. Only PE files with no signature yet
 are signed, which leaves Microsoft's own DLLs alone.
+
+The Android APK is signed by the `sign-android` job in `release.yml`, which
+downloads the unsigned APK, signs it with `build/sign/android-sign.sh`, checks
+it with `build/sign/android-verify.sh` and re-uploads it. The keystore secrets are
+in the signing step alone, which runs no Cargo, so no dependency's build script
+sees them; the check that builds xtask gets only the certificate fingerprint.
+The `release` environment holds the secrets
+`ANDROID_KEYSTORE_BASE64` (the release keystore, base64 encoded) and
+`ANDROID_KEYSTORE_PASSWORD`. The repository variable `ANDROID_CERT_SHA256`
+pins the certificate's SHA-256 fingerprint: `cargo xtask verify-apk` fails
+unless that certificate alone signed the APK, and an APK signed by another key
+could not update an installed Origami. The script writes the keystore to the
+runner's temporary directory with mode 600, and `build/sign/android-cleanup.sh`
+removes it even when signing fails. Keep an offline backup of the key. Losing it
+ends updates for every installed copy, so do not rotate or re-create it without
+that backup.
+
+Every `vX.Y.Z` tag, a hotfix included, needs a `vX.Y.Z-rcN` tag on the same
+commit, so tag and build the release candidate first and the release later at
+that commit. Both tags must be annotated: a lightweight release tag at the
+candidate's commit makes `git describe` pick the candidate, and the release
+fails. `build/sign/android-previous.sh` then downloads the candidate's APK,
+and the release must carry its native libraries. `git describe` must still name
+the release tag, and it picks the newer of two annotated tags at one commit, so
+make the release tag after the candidate. The script also downloads the previous
+release's APK to check the new one can update it. It fails on any `gh` or network
+error: only a release listing no APK counts as having none. A `-rcN` tag skips the
+candidate check, and a candidate publishes as a prerelease with the notes of the
+`## X.Y.Z` section of `CHANGELOG.md`, so write that section before the first
+candidate. The release notes carry the signing certificate's fingerprint, and the
+signing receipt is published beside the APK.
 
 ## Machine window behaviour
 

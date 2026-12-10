@@ -3,6 +3,14 @@
 ## Unreleased
 
 - Added:
+  - The Android app, for 64-bit ARM phones and tablets on Android 11 or
+    later. It runs an Indy on Iris and an Octane2 on QEMU from an IRIX
+    disk you download or pick in Files, with a console, outbound
+    networking and shared folders that show in Files. Machines keep
+    running when you leave the app. Install
+    `origami-<version>-android-arm64.apk` from the release page; the
+    [app guide](https://github.com/jamesbraid/origami/blob/main/docs/app.md#android)
+    has the details.
   - About lists the versions of Origami, QEMU, iris and Instigator, and
     clicking them copies them for a bug report. Diagnostics is the app's
     window: it opens with no machine selected and shows the versions and

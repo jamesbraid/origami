@@ -19,10 +19,9 @@ user, and how to install it, is in [the app guide](../../docs/app.md#android).
   and `FrameSurface.kt` present the guest's picture. Text and states come from
   the core, so a new word is a core change, not a string here.
 - `app/src/test` and `app/src/androidTest`: JVM and instrumented tests.
-- `stage-native.sh`: checks and lays out the native libraries and QEMU
-  archive for Gradle, and generates the Kotlin bindings.
-- `sign-apk.sh` and `verify-apk.py`: sign a release APK and check it, on disk
-  or on a device.
+- `ci/`: `sdk.sh`, which installs the Android SDK packages the build needs, and
+  a Containerfile for local builds. Packaging, signing and verification are
+  `cargo xtask` tasks and `build/sign/android-sign.sh`.
 - `notices/`: licence texts the generated notices do not cover.
 
 ## Try it with a disk
