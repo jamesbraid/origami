@@ -72,6 +72,8 @@ jobs:
           git diff --exit-code -- crates/origami-ffi/include
       - name: Check the generated UI tokens are up to date
         run: cargo xtask tokens --check
+      - name: Check the Android launcher icon is up to date
+        run: cargo xtask icons --check
       - name: Compile and run the C program
         run: crates/origami-ffi/bindings/c/run.sh
       - name: Generate the Swift bindings

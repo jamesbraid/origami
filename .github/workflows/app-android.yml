@@ -1,13 +1,13 @@
 name: app-android
-# Android app (apps/android). Compiles the Android-only Rust for aarch64-linux-android with the
-# NDK, generates the Kotlin bindings from that JNI library and runs the app's JVM tests. The
-# release APK is built by build.yml (`cargo xtask dist --app --platform android-arm64`).
+# Android app (apps/android): lints the Android-only Rust with the NDK, generates the Kotlin
+# bindings and runs the JVM tests. build.yml builds the release APK.
 on:
   push:
     branches: [main]
     paths:
       - 'apps/android/**'
       - 'resources/identity/**'
+      - 'resources/linux/icons/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'THIRD_PARTY_NOTICES'
@@ -39,6 +39,7 @@ on:
     paths:
       - 'apps/android/**'
       - 'resources/identity/**'
+      - 'resources/linux/icons/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'THIRD_PARTY_NOTICES'
@@ -108,6 +109,48 @@ jobs:
           restore-keys: android-sdk-
       - name: Android SDK and NDK
         run: apps/android/ci/sdk.sh
+      - uses: ./.github/actions/cargo-cache
+        with:
+          name: app-android
+      # Built apart, as the APK's are: together, iris's native-activity glue reaches the JNI library.
+      - name: Lint the runner and the JNI library for Android
+        run: |
+          cargo xtask ndk-cargo clippy --locked -p origami --bin origami --features iris -- -D warnings
+          cargo xtask ndk-cargo clippy --locked -p origami-ffi --lib --no-default-features \
+            --features qemu,iris,render,android-hardware-buffer -- -D warnings
+      - name: Build the JNI library and its Kotlin bindings
+        run: |
+          cargo xtask ndk-cargo build --locked -p origami-ffi --lib --no-default-features \
+            --features qemu,iris,render,android-hardware-buffer
+          crates/origami-ffi/bindings/kotlin/gen.sh "$RUNNER_TEMP/native/kotlin" \
+            target/aarch64-linux-android/debug/liborigami_ffi.so
+      - name: JVM tests and the instrumented tests' build
+        working-directory: apps/android
+        run: |
+          ./gradlew --no-daemon -PorigamiArtifacts="$RUNNER_TEMP/native" \
+            :app:testDebugUnitTest :app:assembleDebugAndroidTest
+
+  # The same checks on GitHub's runners, which have the JDK, CMake and clang the container installs.
+  github:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Android SDK, NDK and Rust
+        run: |
+          apps/android/ci/sdk.sh
+          rust=$(cat apps/android/ci/rust-version)
+          rustup toolchain install "$rust" --profile minimal --component clippy --target aarch64-linux-android
+          rustup default "$rust"
+      - name: The launcher icon matches the app icon
+        run: cargo xtask icons --check
       - uses: ./.github/actions/cargo-cache
         with:
           name: app-android
