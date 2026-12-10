@@ -925,6 +925,7 @@ Not offered:
   InfiniteReality2E: an Onyx 350 with InfiniteReality is an InfiniteReality3 or
     InfiniteReality4 pipe; no manual or capture places an InfiniteReality2E in
     one
+  VPro V10: the Onyx 350 inventory this record rests on shows a V12
 
 Settings (create --set NAME[.SLOT]=VALUE):
   board-id-word (integer), default 8193 (approximated)
@@ -944,6 +945,7 @@ Graphics (create --graphics PRODUCT [--graphics-slot SLOT]; * = default):
 Slots: vbrick-v12
 
 Not offered:
+  VPro V10: the Onyx 3000 guide describes the V-brick with V12 boards
   No graphics: the V-brick exists to hold its V12 pipe
 
 Settings (create --set NAME[.SLOT]=VALUE):
@@ -1043,6 +1045,9 @@ Graphics (create --graphics PRODUCT [--graphics-slot SLOT]; * = default):
 
 Slots: widget-11, widget-9, widget-10, widget-12
 
+Not offered:
+  VPro V10: no Octane2 V10 inventory has been reviewed for the catalogue
+
 Settings (create --set NAME[.SLOT]=VALUE):
   flash-select (boolean), default on (approximated)
   flash-strap (boolean), default on (approximated)
@@ -1066,6 +1071,9 @@ Graphics (create --graphics PRODUCT [--graphics-slot SLOT]; * = default):
 
 Slots: widget-11, widget-9, widget-10, widget-12
 
+Not offered:
+  VPro V10: no Octane2 V10 inventory has been reviewed for the catalogue
+
 Settings (create --set NAME[.SLOT]=VALUE):
   flash-select (boolean), default on (approximated)
   flash-strap (boolean), default on (approximated)
@@ -1076,6 +1084,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
 fuel-1: Fuel, 1 CPU, 512 MiB per node, VPro V12 in widget-13
 
 Graphics (create --graphics PRODUCT [--graphics-slot SLOT]; * = default):
+  v10   VPro V10
   v12   VPro V12 (default)
 
 Slots: widget-13
@@ -1104,6 +1113,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   rom-at29c040a-upper-lock (unlocked|locked), preset sets unlocked
   identity-eprom-file (file)
   big-endian (boolean)
+  timer-cpu-time (boolean), default off (approximated)
   idle-detect (boolean), default off (approximated)
 
 Processor modules (create --processor ID): r10000-195mhz-1mb (default),
@@ -1116,6 +1126,10 @@ Graphics (create --graphics PRODUCT [--graphics-slot SLOT]; * = default):
   none
 
 Slots: widget-12
+
+Not offered:
+  VPro V10: the Tezro specification lists the V12; the one Tezro V10 capture is
+    a Fuel board its owner fitted as a stopgap
 
 Settings (create --set NAME[.SLOT]=VALUE):
   board-id-word (integer), default 8193 (approximated)

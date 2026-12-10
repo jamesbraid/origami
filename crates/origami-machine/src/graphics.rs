@@ -1155,8 +1155,10 @@ mod tests {
         };
         assert_eq!(gpu("onyx2-deskside", 2), ["sgi-kona.x-gpu"]);
         assert_eq!(gpu("fuel", 1), ["sgi-odyssey.x-gpu"]);
-        // MGRAS and RAD4 name no property, and no pipe names none.
-        assert!(gpu("octane", 1).is_empty());
+        assert_eq!(gpu("octane", 1), ["sgi-mgras.x-gpu"]);
+        // RAD4 names no property, and no pipe names none.
+        let rad4 = select(&machines, "origin200", 1, &request(Some("rad4"), None, &[])).unwrap();
+        assert!(host_gpu_properties(&machines, "origin200", &rad4).is_empty());
         assert!(host_gpu_properties(&machines, "octane", &[]).is_empty());
         // Four pipes of one board are one global.
         let four = Request {

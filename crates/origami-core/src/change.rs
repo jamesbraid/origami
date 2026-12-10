@@ -681,7 +681,8 @@ mod tests {
     fn host_gpu_is_offered_for_a_board_that_can_and_an_engine_that_has_it() {
         for (preset, engine, offered) in [
             ("fuel-1", EngineChoice::qemu(&[]), true),
-            ("octane-impact", EngineChoice::qemu(&[]), false),
+            ("octane-impact", EngineChoice::qemu(&[]), true),
+            ("origin200-1", EngineChoice::qemu(&[]), false),
             (
                 "fuel-1",
                 EngineChoice {

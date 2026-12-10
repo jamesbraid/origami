@@ -21,11 +21,12 @@
     its CPU use in cores, its folder and logs, and its command line, kept closed
     until you open it. Home folders show as `~`.
 - Changed:
-  - The bundled QEMU is sgi-origami 11.1.90-7. It brings the idle
-    processor parking below, host GPU drawing for the Octane, Onyx and
-    Onyx4 graphics boards, an Android arm64 build, and fixes such as
-    lost scheduler ticks on older IRIX 6.5 kernels on Octane and VPro's
-    1920x1200 mode scanning out whole.
+  - The bundled QEMU is sgi-origami 11.1.90-8. It brings the idle
+    processor parking below, host GPU drawing for the IMPACT, VPro and
+    InfiniteReality boards and Onyx4, a VPro V10 choice for the Fuel, an
+    Android arm64 build, and fixes such as lost scheduler ticks on older
+    IRIX 6.5 kernels on Octane and VPro's 1920x1200 mode scanning out
+    whole.
   - An idle Origin 200, Origin 2000, Onyx2, Octane, Octane2, Fuel, Tezro,
     Origin 300 or Origin 350 now parks its idle processors, which cut idle
     host CPU by two fifths to nine tenths in measurements with IRIX

@@ -361,10 +361,10 @@ fn the_host_gpu_is_kept_for_a_board_that_can_draw_there_and_refused_for_one_that
     apply_change(&engine, &fuel, &Change::SetHostGpu(false)).unwrap();
     let text = fs::read_to_string(fuel.join("machine.toml")).unwrap();
     assert!(!text.contains("host-gpu"), "{text}");
-    // An Octane's MGRAS board names none.
-    let octane = listed_machine(root.path(), &engine, "octane-impact");
-    let before = snapshot(&octane);
-    let error = apply_change(&engine, &octane, &Change::SetHostGpu(true)).unwrap_err();
+    // An Origin 200 with no graphics board has nothing to draw there.
+    let origin = listed_machine(root.path(), &engine, "origin200-1");
+    let before = snapshot(&origin);
+    let error = apply_change(&engine, &origin, &Change::SetHostGpu(true)).unwrap_err();
     assert!(error.to_string().contains("host GPU"), "{error}");
-    assert_eq!(snapshot(&octane), before);
+    assert_eq!(snapshot(&origin), before);
 }

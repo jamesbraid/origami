@@ -165,6 +165,11 @@ mod tests {
         assert!(arguments(&pipes, false).is_empty());
         assert!(arguments(&[], true).is_empty());
         let mgras = select(&machines, "octane", 1, &request(None, None)).unwrap();
-        assert!(host_gpu_arguments(&machines, "octane", &mgras, true).is_empty());
+        assert_eq!(
+            host_gpu_arguments(&machines, "octane", &mgras, true),
+            ["-global", "sgi-mgras.x-gpu=on"]
+        );
+        let rad4 = select(&machines, "origin200", 1, &request(Some("rad4"), None)).unwrap();
+        assert!(host_gpu_arguments(&machines, "origin200", &rad4, true).is_empty());
     }
 }

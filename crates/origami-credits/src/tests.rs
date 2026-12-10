@@ -171,6 +171,8 @@ fn android_qemu_credit_comes_only_from_the_android_archive_pin() {
     );
     assert!(android_qemu_source(&lock).is_err());
     assert!(android_qemu_source("[qemu]\ntag = 'desktop'\n").is_err());
+    let source = android_qemu_source(RUNTIME_LOCK).unwrap();
+    assert_eq!(source.tag, qemu_tag().unwrap());
 }
 
 #[test]
