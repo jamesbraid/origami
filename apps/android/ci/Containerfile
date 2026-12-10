@@ -1,0 +1,12 @@
+# Build environment for the Android app, for local runs of
+# `cargo xtask dist --app --platform android-arm64` (CI runs ci/sdk.sh itself).
+FROM docker.io/library/debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl git unzip openjdk-21-jdk-headless build-essential cmake clang libclang-dev pkg-config \
+ && rm -rf /var/lib/apt/lists/*
+ENV ANDROID_HOME=/opt/android-sdk RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
+COPY sdk.sh /usr/local/bin/android-sdk.sh
+RUN android-sdk.sh
+RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy,rustfmt \
+    --default-toolchain stable --target aarch64-linux-android \
+ && chmod -R a+rX /opt/rustup /opt/cargo /opt/android-sdk

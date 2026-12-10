@@ -6,6 +6,7 @@
 //! cargo xtask test    [--qemu-archive FILE]
 //! cargo xtask dist    [--qemu-archive FILE] [--out DIR]
 //! cargo xtask dist --app [--prebuild DIR | --prebuilt DIR] [--target TRIPLE]
+//! cargo xtask dist --app --platform android-arm64 [--qemu-archive FILE] [--out DIR]
 //! cargo xtask universal --arm64 FILE --x86_64 FILE [--out DIR]
 //! cargo xtask bump    qemu|instigator TAG
 //! cargo xtask stills
@@ -13,6 +14,7 @@
 //! cargo xtask selftest --display [--out DIR]
 //! ```
 
+mod android;
 mod app;
 mod archive;
 mod design;
@@ -95,7 +97,7 @@ fn parse(args: &[String]) -> Result<Options> {
         }
     }
     if let Some(platform) = &options.platform {
-        if !PLATFORMS.contains(&platform.as_str()) {
+        if !PLATFORMS.contains(&platform.as_str()) && platform != lock::QEMU_ANDROID_PLATFORM {
             return Err(format!("unknown platform {platform}; one of {PLATFORMS:?}").into());
         }
     }
@@ -238,13 +240,18 @@ fn native(options: &Options) -> Result<&'static str> {
     let host = lock::host_platform()?;
     if let Some(platform) = &options.platform {
         let cross = options.app
-            && platform == "windows-x86_64"
-            && (options.target.is_some() || options.prebuilt.is_some());
+            && ((platform == "windows-x86_64"
+                && (options.target.is_some() || options.prebuilt.is_some()))
+                // The NDK's compilers run only on x86-64 Linux.
+                || (platform == lock::QEMU_ANDROID_PLATFORM && host == "linux-x86_64"));
         if platform != host && !cross {
             return Err(format!("this task builds for {host}, not {platform}").into());
         }
         if let Some(known) = PLATFORMS.iter().find(|p| **p == platform) {
             return Ok(known);
+        }
+        if platform == lock::QEMU_ANDROID_PLATFORM {
+            return Ok(lock::QEMU_ANDROID_PLATFORM);
         }
     }
     Ok(host)
@@ -316,6 +323,20 @@ fn dist(options: &Options) -> Result<()> {
     let platform = native(options)?;
     if let Some(dir) = &options.prebuild {
         return app::prebuild(platform, dir, options.target.as_deref());
+    }
+    if platform == lock::QEMU_ANDROID_PLATFORM {
+        let version = describe();
+        let out = options
+            .out
+            .clone()
+            .unwrap_or_else(|| target_dir().join("dist"));
+        fs::create_dir_all(&out)?;
+        return android::dist(
+            &version,
+            android::is_release(&version),
+            options.qemu_archive.as_deref(),
+            &out,
+        );
     }
     let tree = runtime(platform, options.qemu_archive.as_deref())?;
     let prebuilt = options.prebuilt.as_deref();

@@ -39,12 +39,17 @@ fn append_notices(stage: &Path, section: &str) -> Result<()> {
 
 /// Has the credits crate read `notices`, which lists the crates this app links,
 /// in the builds that follow, so its Licences view matches the package.
-fn show_in_app(notices: &Path) {
+pub(crate) fn show_in_app(notices: &Path) {
     std::env::set_var("ORIGAMI_NOTICES", notices);
 }
 
 /// The notices section for the crates `roots` link beyond the command-line tool's.
-fn app_notices(title: &str, roots: &[&str], triple: &str, manifest: &Path) -> Result<String> {
+pub(crate) fn app_notices(
+    title: &str,
+    roots: &[&str],
+    triple: &str,
+    manifest: &Path,
+) -> Result<String> {
     let cli = notices::crates(&root().join("Cargo.toml"), &["origami"], triple)?;
     let skip = cli.iter().map(|k| k.id()).collect();
     let crates = notices::crates(manifest, roots, triple)?;

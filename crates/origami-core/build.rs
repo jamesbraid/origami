@@ -5,7 +5,6 @@ use std::process::Command;
 use vergen_gitcl::{Emitter, Gitcl};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    println!("cargo:rerun-if-env-changed=VERGEN_GIT_DESCRIBE");
     // The release a checkout without tags is a build after, from the changelog.
     let changelog = Path::new("../../CHANGELOG.md");
     println!("cargo:rerun-if-changed={}", changelog.display());

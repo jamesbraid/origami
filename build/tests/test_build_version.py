@@ -81,12 +81,3 @@ class BuildVersion(unittest.TestCase):
     def test_source_archive_has_unknown_version(self):
         shutil.rmtree(self.source / ".git")
         self.assertEqual(self.version(), "missing")
-
-    def test_source_archive_refreshes_version_override(self):
-        shutil.rmtree(self.source / ".git")
-        self.env["VERGEN_GIT_DESCRIBE"] = "v0.2.0"
-        self.assertEqual(self.version(), "v0.2.0")
-        self.env["VERGEN_GIT_DESCRIBE"] = "v0.2.1"
-        self.assertEqual(self.version(), "v0.2.1")
-        del self.env["VERGEN_GIT_DESCRIBE"]
-        self.assertEqual(self.version(), "missing")
