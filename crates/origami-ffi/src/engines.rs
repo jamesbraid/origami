@@ -1,5 +1,11 @@
 //! The engines a build links: FakeEngine alone under `fake`, else QEMU.
 
+// `fake` replaces the real engines, but `qemu` and `iris` still link their crates.
+#[cfg(all(feature = "iris", feature = "fake"))]
+use origami_iris as _;
+#[cfg(all(feature = "qemu", feature = "fake"))]
+use origami_qemu as _;
+
 use origami_core::facade::CoreError;
 use origami_engine::Engine;
 use std::sync::Arc;
