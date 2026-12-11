@@ -1783,6 +1783,24 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
     }
 
     #[test]
+    fn the_copied_gradle_project_retries_a_failed_repository_fetch() {
+        let copy = scratch("gradle-retries");
+        copy_project(&copy).unwrap();
+        let props = fs::read_to_string(copy.join("gradle.properties")).unwrap();
+        let get = |key: &str| -> u64 {
+            let prefix = format!("systemProp.org.gradle.internal.repository.{key}=");
+            let line = props.lines().find_map(|l| l.strip_prefix(&prefix));
+            line.unwrap_or_else(|| panic!("gradle.properties does not set {key}"))
+                .parse()
+                .unwrap()
+        };
+        // Gradle's defaults (3 tries, 125 ms apart) give up on a Maven Central
+        // outage of a few seconds and report a missing plugin.
+        assert!(get("max.tentatives") >= 6);
+        assert!(get("initial.backoff") >= 1000);
+    }
+
+    #[test]
     #[ignore = "reads the POMs a Gradle build cached in GRADLE_USER_HOME"]
     fn the_android_notices_name_every_maven_library_the_apk_links() {
         let project = root().join("apps/android");
