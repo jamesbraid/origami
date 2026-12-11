@@ -1,32 +1,37 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 - 2026-12-11
 
-- Added:
+The Android app, the library window switching machines, idle processor
+parking, and drawing on the host GPU.
+
+- New:
   - The Android app, for 64-bit ARM phones and tablets on Android 11 or
     later. It runs an Indy on Iris and an Octane2 on QEMU from an IRIX
     disk you download or pick in Files, with a console, outbound
     networking and shared folders that show in Files. Machines keep
     running when you leave the app. Install
-    `origami-<version>-android-arm64.apk` from the release page; the
+    `origami-<version>-android-arm64.apk` from the release page or from
+    Origami's F-Droid repository. The
     [app guide](https://github.com/jamesbraid/origami/blob/main/docs/app.md#android)
     has the details.
   - A machine with an IMPACT, VPro or InfiniteReality board can draw on
     your GPU: turn on `host-gpu` under `[engine.private]` in machine.toml.
-    The picture then goes from QEMU to your GPU without the CPU copying it,
-    through IOSurface on macOS, shared Direct3D 12 on Windows and dma-buf
-    with Vulkan on Linux, and Diagnostics says when it has to copy instead.
-  - The Indy and Indigo2 install IRIX 6.2 and 5.3 as well as 6.5.22, and no
-    longer offer 6.5.30, which does not install on them.
-  - About lists the versions of Origami, QEMU, iris and Instigator, and
-    clicking them copies them for a bug report. Diagnostics is the app's
-    window: it opens with no machine selected and shows the versions and
-    this computer before the machine, with Show logs. A machine that cannot
-    start has the versions in Show details.
+    The picture then goes from QEMU to your GPU without the CPU copying
+    it, on macOS, Windows and Linux, and Diagnostics says when it has to
+    copy instead.
+  - The Indy and Indigo2 install IRIX 6.2 and 5.3 as well as 6.5.22, and
+    no longer offer 6.5.30, which does not install on them.
+  - About lists the versions of Origami, QEMU, iris and Instigator (the
+    install media server), and clicking them copies them for a bug
+    report. `origami version` prints the same lines. Diagnostics opens
+    with no machine selected and shows the versions and this computer
+    before the machine, with Show logs. A machine that cannot start has
+    the versions in Show details.
   - Diagnostics tells more about the selected machine: the version of the
-    engine that is running it, when it started, how many times it has reset,
-    its CPU use in cores, its folder and logs, and its command line, kept closed
-    until you open it. Home folders show as `~`.
+    engine that is running it, when it started, how many times it has
+    reset, its CPU use in cores, its folder and logs, its display, and its
+    command line, kept closed until you open it. Home folders show as `~`.
 - Changed:
   - The bundled QEMU is sgi-origami 11.1.90-8. It brings the idle
     processor parking below, host GPU drawing for the IMPACT, VPro and
@@ -36,10 +41,10 @@
     whole.
   - An idle Origin 200, Origin 2000, Onyx2, Octane, Octane2, Fuel, Tezro,
     Origin 300 or Origin 350 now parks its idle processors, which cut idle
-    host CPU by two fifths to nine tenths in measurements with IRIX
-    6.5.30. It needs a QEMU that offers the `idle-detect` setting. Other
-    machines are unchanged. Set `idle-detect = false` under
-    `[engine.private]` in machine.toml to leave it off for one machine.
+    host CPU by 43 to 92% in measurements with IRIX 6.5.30. It needs a
+    QEMU that offers the `idle-detect` setting. Other machines are
+    unchanged. Set `idle-detect = false` under `[engine.private]` in
+    machine.toml to leave it off for one machine.
   - The library is the only way to move between machines, on macOS,
     Windows and Linux: there are no in-window tabs. A click or an arrow
     key selects a machine and shows it, and the machine you leave keeps
@@ -63,13 +68,24 @@
     to you.
   - The selected row uses each platform's own selected style instead of
     the machine's colour.
-  - The Linux About window shows the full build version, such as
-    0.7.0-17-g73da88b, in release builds too, so two builds of one
-    version can be told apart.
+  - The Linux About window shows the full build version in release builds
+    too, so two builds of one version can be told apart.
+  - The packages carry the standard licence text for each bundled Rust
+    crate that ships no licence text of its own.
 - Fixed:
+  - New Machine chose the Fuel instead of the Octane2 as its starting
+    machine.
+  - Install IRIX could not prepare an Indy or Indigo2: Iris machines were
+    refused the private network the install uses.
+  - On Linux, on a slow host, stopping a machine that held the mouse, once
+    it had shown no picture for 25 seconds, made the app stop answering.
   - Linux Actual Size on a display scaled to 1.5 or 1.75 drew the guest
-    a device pixel too large and smoothed all of it. It now shows one device
-    pixel per guest pixel, on whole device pixels of the window.
+    a device pixel too large and smoothed all of it. It now shows one
+    device pixel per guest pixel, on whole device pixels of the window.
+- Known issue:
+  - Octane with SI graphics: after the Icon Catalog moves, its pane shows
+    in the wrong colours until it redraws. 0.7.0 and 0.7.1 had the same
+    problem.
 
 ## 0.7.1 - 2026-12-03
 
