@@ -8,4 +8,4 @@ foreach ($s in $failed | Where-Object { $Excuse.ContainsKey($_.Name) }) { "excus
 $bad = @($failed | Where-Object { -not $Excuse.ContainsKey($_.Name) })
 if ($bad.Count -gt 0) { "FAIL: $($bad.Count) self-test step(s) failed: $($bad.Name -join '; ')"; exit 1 }
 if ($ExitCode -ne $failed.Count) { "FAIL: exit code $ExitCode, but $($failed.Count) step(s) failed"; exit 1 }
-"self-test: $($failed.Count) excused failure(s), no others"
+"self-test: $($failed.Count) excused failure(s), no others"; exit 0

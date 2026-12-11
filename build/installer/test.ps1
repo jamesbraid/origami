@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)][string]$Old,
     [Parameter(Mandatory)][string]$Work,
     [switch]$ExpectSigned,
-    # The arm64 runner's desktop never gives the app focus, as app-windows-arm64 in build.yml notes.
+    # The arm64 runner's desktop never gives the app focus; its excused steps are in apps/windows/ci.
     [switch]$NoFocus,
     [int]$MinSteps = 40
 )
@@ -74,9 +74,9 @@ function Selftest([string]$dir) {
     $steps = (Get-Content -Raw "$out\selftest.json" | ConvertFrom-Json).steps
     "self-test steps: $(@($steps).Count)"
     Check (@($steps).Count -ge $MinSteps) "the self-test ran at least $MinSteps steps"
-    $skip = if ($NoFocus) { '^(window is the foreground window|about: (the right arrow|typing))' } else { '^$' }
-    $failed = @($steps | Where-Object { -not $_.Ok -and $_.Name -notmatch $skip })
-    Check ($failed.Count -eq 0 -and ($NoFocus -or $p.ExitCode -eq 0)) "self-test from the installed app (exit $($p.ExitCode); failed: $($failed.Name -join ', '))"
+    $excuse = if ($NoFocus) { & "$PSScriptRoot\..\..\apps\windows\ci\arm64-excuses.ps1" } else { @{} }
+    & "$PSScriptRoot\..\..\apps\windows\ci\selftest-verdict.ps1" -Out $out -ExitCode $p.ExitCode -Excuse $excuse
+    Check ($LASTEXITCODE -eq 0) "self-test from the installed app (exit $($p.ExitCode))"
 }
 
 $newVer = [IO.Path]::GetFileName($Setup) -replace '^origami-(.+)-windows-.*$', '$1'

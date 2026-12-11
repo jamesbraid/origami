@@ -139,6 +139,9 @@ jobs:
         with:
           name: installer-old-windows
           path: old
+      - name: Self-test verdict
+        shell: pwsh
+        run: apps/windows/ci/selftest-verdict.test.ps1
       - name: Install, upgrade and uninstall
         shell: pwsh
         env:
