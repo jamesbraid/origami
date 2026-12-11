@@ -129,8 +129,71 @@ fn licence_files(dir: &Path) -> Result<String> {
     Ok(text)
 }
 
+/// The standard text of each licence a crate may declare while shipping none,
+/// from `resources/licences/<SPDX id>.txt`.
+const STANDARD: &[(&str, &str)] = &[
+    (
+        "Apache-2.0",
+        include_str!("../../resources/licences/Apache-2.0.txt"),
+    ),
+    (
+        "BSD-3-Clause",
+        include_str!("../../resources/licences/BSD-3-Clause.txt"),
+    ),
+    (
+        "BSL-1.0",
+        include_str!("../../resources/licences/BSL-1.0.txt"),
+    ),
+    ("MIT", include_str!("../../resources/licences/MIT.txt")),
+    (
+        "MPL-2.0",
+        include_str!("../../resources/licences/MPL-2.0.txt"),
+    ),
+    ("Zlib", include_str!("../../resources/licences/Zlib.txt")),
+];
+
+/// The licence ids of an SPDX expression, leaving out the exceptions after `WITH`.
+fn spdx_ids(expression: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut after_with = false;
+    for word in expression.replace(['(', ')', '/'], " ").split_whitespace() {
+        match word {
+            "OR" | "AND" => {}
+            "WITH" => after_with = true,
+            _ if std::mem::take(&mut after_with) => {}
+            id => ids.push(id.to_string()),
+        }
+    }
+    ids
+}
+
+/// The standard text of each licence the crates declare, once each. A crate
+/// that offers a choice needs only one of its licences to have a text.
+fn standard_texts(declared: &BTreeSet<String>) -> Result<Vec<(&'static str, &'static str)>> {
+    let mut ids = BTreeSet::new();
+    for expression in declared {
+        let known: Vec<_> = spdx_ids(expression)
+            .into_iter()
+            .filter(|id| STANDARD.iter().any(|(have, _)| have == id))
+            .collect();
+        if known.is_empty() {
+            return Err(format!(
+                "no standard text for {expression}: add resources/licences/<SPDX id>.txt to notices::STANDARD"
+            )
+            .into());
+        }
+        ids.extend(known);
+    }
+    Ok(STANDARD
+        .iter()
+        .filter(|(id, _)| ids.contains(*id))
+        .copied()
+        .collect())
+}
+
 /// A notices section for `crates` other than those in `skip`, grouped by
-/// licence text, with crates that ship no licence file named separately.
+/// licence text. Crates that ship no licence file are named separately, then
+/// the standard text of each licence they declare.
 pub fn render(
     title: &str,
     intro: &str,
@@ -141,10 +204,12 @@ pub fn render(
     let mut out = format!("{bar}\n{title}\n{bar}\n\n{intro}\n");
     let mut groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut without = BTreeSet::new();
+    let mut declared = BTreeSet::new();
     for krate in crates.iter().filter(|k| !skip.contains(&k.id())) {
         let text = licence_files(&krate.dir)?;
         if text.is_empty() {
             without.insert(format!("{} ({})", krate.id(), krate.license));
+            declared.insert(krate.license.clone());
         } else {
             groups.entry(text).or_default().insert(krate.id());
         }
@@ -163,6 +228,12 @@ pub fn render(
             "\n--- Crates with no licence file in their package; the licence named applies\n{}\n",
             list.join("\n")
         ));
+        for (id, text) in standard_texts(&declared)? {
+            out.push_str(&format!(
+                "\n--- {id} licence text (a template; the crates' authors hold the copyright)\n{}\n",
+                text.trim_end()
+            ));
+        }
     }
     Ok(out)
 }
@@ -198,6 +269,50 @@ mod tests {
 
     const LINUX: &str = "x86_64-unknown-linux-gnu";
 
+    fn bare(name: &str, licence: &str) -> Krate {
+        let dir = std::env::temp_dir().join(format!("xtask-notices-{}-{name}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        Krate {
+            name: name.into(),
+            version: "1.0.0".into(),
+            license: licence.into(),
+            dir,
+        }
+    }
+
+    #[test]
+    fn crates_with_no_licence_file_get_the_standard_text_of_what_they_declare() {
+        let crates = [
+            bare("a", "MIT OR Apache-2.0"),
+            bare("b", "MPL-2.0"),
+            bare("c", "MIT/Apache-2.0"),
+            bare("d", "Apache-2.0 WITH LLVM-exception"),
+        ];
+        let text = render("t", "", &crates, &BTreeSet::new()).unwrap();
+        assert!(text.contains("a 1.0.0 (MIT OR Apache-2.0)"));
+        for (id, needle) in [
+            ("MIT", "Permission is hereby granted, free of charge,"),
+            ("Apache-2.0", "Apache License"),
+            ("MPL-2.0", "Mozilla Public License Version 2.0"),
+        ] {
+            let header = format!("--- {id} licence text");
+            assert_eq!(text.matches(&header).count(), 1, "{id}");
+            assert!(text.contains(needle), "{id}");
+        }
+        assert!(!text.contains("--- BSD-3-Clause licence text"));
+        for krate in crates {
+            fs::remove_dir_all(krate.dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_licence_with_no_standard_text_stops_the_notices() {
+        let krate = bare("e", "Unicode-3.0");
+        let error = render("t", "", std::slice::from_ref(&krate), &BTreeSet::new()).err();
+        fs::remove_dir_all(krate.dir).unwrap();
+        assert!(error.is_some_and(|e| e.to_string().contains("no standard text for Unicode-3.0")));
+    }
+
     #[test]
     #[ignore = "cargo metadata fetches the git dependencies of every workspace member"]
     fn release_packages_refuse_slint() {
@@ -227,5 +342,8 @@ mod tests {
             );
         }
         assert!(text.contains("Go modules (instigator)"));
+        for id in ["MIT", "Apache-2.0"] {
+            assert!(text.contains(&format!("--- {id} licence text")), "{id}");
+        }
     }
 }

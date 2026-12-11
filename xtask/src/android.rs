@@ -1768,6 +1768,9 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
             )
             .unwrap(),
         );
+        for id in ["MIT", "Apache-2.0", "MPL-2.0"] {
+            assert!(text.contains(&format!("--- {id} licence text")), "{id}");
+        }
         for roots in [["origami"], ["origami-ffi"]] {
             for krate in notices::crates(&root().join("Cargo.toml"), &roots, TRIPLE).unwrap() {
                 assert!(
