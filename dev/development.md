@@ -293,6 +293,19 @@ Iris runs its MIPS interpreter with instruction fusion on Android. Its JIT is
 not enabled. The display protocol between the runners and the app is in
 [`android-hardware-buffer.md`](../crates/origami-display/android-hardware-buffer.md).
 
+### Booting a published APK
+
+`apps/android/ci/release-boot.sh APK OUT` installs a published (or CI-built) APK on an
+x86_64 Android 14 emulator that translates arm64 code, with KVM, then runs
+`HardwareGuestTest` against the APK's own native files: an Octane2 from the published
+IP30 PROM and IRIX 6.5.30 disk, with copy mode off, to the serial login prompt. Run it
+from a checkout of the APK's commit, since the Kotlin bindings and tests come from the
+checkout. The `Release boot (Android)` workflow does this on a GitHub runner, from a
+release tag (checked against its SHA256SUMS) or a Build run's APK. With `ANDROID_RELEASE=1`,
+which the workflow sets for a release, the script fails unless the APK is validly signed
+with the certificate in `ANDROID_CERT_SHA256`. This is an emulator, not a device: Vulkan
+comes from SwiftShader.
+
 ## Machine list and state
 
 The CLI reads its machine offerings from the QEMU it launches. It starts that

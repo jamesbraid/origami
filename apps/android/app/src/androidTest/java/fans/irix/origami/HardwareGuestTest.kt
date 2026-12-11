@@ -52,6 +52,7 @@ class HardwareGuestTest {
         ).use { core ->
             try {
                 core.setAndroidCopyMode(copyMode)
+                core.setAndroidMemoryInfo(androidHostMemory(context))
                 val offering = core.catalogue().first {
                     it.engine == engine && it.id == "$product.1" && it.hasDisplay
                 }

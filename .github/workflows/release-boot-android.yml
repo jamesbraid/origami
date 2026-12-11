@@ -1,0 +1,87 @@
+name: Release boot (Android)
+
+# Boots an Octane2 from a published APK on an arm64-translating Android emulator (apps/android/ci/release-boot.sh).
+# Dispatch it on the release's tag; `release` is checked against SHA256SUMS, `run` takes a Build run's unsigned APK.
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: A published release tag, such as v0.8.0-rc1
+        required: false
+        type: string
+        default: ''
+      run:
+        description: Without a release, the id of a Build workflow run whose APK artifact to boot
+        required: false
+        type: string
+        default: ''
+      serial_seconds:
+        description: Seconds to wait for the IRIX login prompt after the picture appears
+        required: false
+        type: string
+        default: '1800'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  boot:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          RUN: ${{ inputs.run }}
+        run: |
+          set -eu
+          if [ -n "$RELEASE" ]; then
+            apk=$(.github/scripts/fetch-release.sh "$RELEASE" apk android-arm64 "$RUNNER_TEMP/apk")
+          else
+            test -n "$RUN" || { echo "set release or run" >&2; exit 1; }
+            gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --name origami-app-android-arm64 --dir "$RUNNER_TEMP/apk"
+            apk=$(ls "$RUNNER_TEMP"/apk/origami-*-android-arm64.apk)
+          fi
+          echo "APK=$apk" >> "$GITHUB_ENV"
+      - name: KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Android SDK, emulator and Rust
+        run: |
+          apps/android/ci/sdk.sh
+          apps/android/ci/sdk.sh emulator platform-tools 'system-images;android-34;google_apis;x86_64'
+          rust=$(cat apps/android/ci/rust-version)
+          rustup toolchain install "$rust" --profile minimal --target aarch64-linux-android
+          rustup default "$rust"
+      - uses: ./.github/actions/cargo-cache
+        with:
+          name: app-android
+      - name: Boot the APK
+        env:
+          ANDROID_RELEASE: ${{ inputs.release != '' && '1' || '' }}
+          ANDROID_CERT_SHA256: ${{ inputs.release != '' && vars.ANDROID_CERT_SHA256 || '' }}
+          SERIAL_SECONDS: ${{ inputs.serial_seconds }}
+        run: apps/android/ci/release-boot.sh "$APK" "$RUNNER_TEMP/boot"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-boot-android
+          path: |
+            ${{ runner.temp }}/boot/*.png
+            ${{ runner.temp }}/boot/*.txt
+            ${{ runner.temp }}/boot/*.log
+          if-no-files-found: ignore
+          retention-days: 14
