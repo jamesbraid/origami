@@ -418,5 +418,36 @@ Test("credits: a long component list is cut to a row with the count that is left
     Eq("1 component", new CreditsDocument.Licence { Entries = { new CreditsDocument.LicenceEntry { Components = { "a" } } } }.Count);
 });
 
+var okProbe = new InputProbe(Sent: 1, Accepted: 1, LastError: 0, CursorMoved: true, FrontIsOurs: true, Front: "ours", PointIsOurs: true, AtPoint: "ours");
+
+Test("input readiness: a probe that moved the pointer over our own window is fine", () =>
+{
+    Eq(true, InputReadiness.Problem(okProbe) is null);
+});
+
+Test("input readiness: events the desktop refused name the error and a locked or disconnected session", () =>
+{
+    var why = InputReadiness.Problem(okProbe with { Accepted = 0, LastError = 5, CursorMoved = false }) ?? "";
+    Eq(true, why.Contains("SendInput accepted 0 of 1") && why.Contains("error 5") && why.Contains("locked"), why);
+});
+
+Test("input readiness: accepted events that did not move the pointer are reported as such", () =>
+{
+    var why = InputReadiness.Problem(okProbe with { CursorMoved = false }) ?? "";
+    Eq(true, why.Contains("pointer did not move"), why);
+});
+
+Test("input readiness: another window over the probe point is named", () =>
+{
+    var why = InputReadiness.Problem(okProbe with { PointIsOurs = false, AtPoint = "0x1f2 MusNotificationUx[88] 'We have got an update'" }) ?? "";
+    Eq(true, why.Contains("covers") && why.Contains("We have got an update"), why);
+});
+
+Test("input readiness: another foreground window is named", () =>
+{
+    var why = InputReadiness.Problem(okProbe with { FrontIsOurs = false, Front = "0x9 cmd[7] ConsoleWindowClass ''" }) ?? "";
+    Eq(true, why.Contains("foreground") && why.Contains("ConsoleWindowClass"), why);
+});
+
 Console.WriteLine(failures == 0 ? "all passed" : $"{failures} failed");
 return failures;

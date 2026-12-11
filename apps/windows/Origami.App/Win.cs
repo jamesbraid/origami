@@ -1,5 +1,7 @@
 using System.Runtime.InteropServices;
 
+using Origami.Logic;
+
 namespace Origami.App;
 
 /// <summary>Real OS input and window focus for the self-tests.</summary>
@@ -120,7 +122,43 @@ internal static class Win
         if (fgThread != me) AttachThreadInput(me, fgThread, false);
     }
 
-    static void Send(INPUT i) => SendInput(1, new[] { i }, Marshal.SizeOf<INPUT>());
+    /// <summary>Events SendInput refused, and the last error; a locked or disconnected session refuses them all.</summary>
+    public static uint Rejected;
+    public static int LastSendError;
+
+    static uint Send(INPUT i)
+    {
+        var n = SendInput(1, new[] { i }, Marshal.SizeOf<INPUT>());
+        if (n != 1) { Rejected++; LastSendError = Marshal.GetLastWin32Error(); }
+        return n;
+    }
+
+    [DllImport("user32")] static extern bool GetCursorPos(out Win32.POINT p);
+    [DllImport("user32")] static extern bool GetWindowRect(IntPtr h, out Win32.RECT r);
+    [DllImport("user32")] static extern IntPtr WindowFromPoint(Win32.POINT p);
+    [DllImport("user32")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+
+    static bool OursRoot(IntPtr h)
+    {
+        var root = h == IntPtr.Zero ? h : GetAncestor(h, 2); // GA_ROOT
+        if (root == IntPtr.Zero) return false;
+        GetWindowThreadProcessId(root, out var pid);
+        return pid == Environment.ProcessId;
+    }
+
+    /// <summary>Moves the pointer to the middle of the window and reports whether the desktop took it and what is under it.</summary>
+    public static async System.Threading.Tasks.Task<InputProbe> Probe(IntPtr h)
+    {
+        GetWindowRect(h, out var r);
+        int x = (r.Left + r.Right) / 2, y = (r.Top + r.Bottom) / 2;
+        var accepted = MouseAbs(x, y);
+        await System.Threading.Tasks.Task.Delay(100);
+        GetCursorPos(out var c);
+        var under = WindowFromPoint(new Win32.POINT { X = x, Y = y });
+        var front = GetForegroundWindow();
+        return new InputProbe(1, accepted, accepted == 1 ? 0 : LastSendError, Math.Abs(c.X - x) <= 3 && Math.Abs(c.Y - y) <= 3,
+            OursRoot(front), Describe(front), OursRoot(under), Describe(under == IntPtr.Zero ? under : GetAncestor(under, 2)));
+    }
 
     public static void Scan(int scan, bool extended, bool down)
     {
@@ -128,10 +166,10 @@ internal static class Win
         Send(new INPUT { type = 1, a = scan << 16, b = (int)flags });
     }
 
-    public static void MouseAbs(int x, int y)
+    public static uint MouseAbs(int x, int y)
     {
         int w = GetSystemMetrics(0), h = GetSystemMetrics(1);
-        Send(new INPUT { type = 0, a = (int)((long)x * 65535 / (w - 1)), b = (int)((long)y * 65535 / (h - 1)), d = 0x8001 });
+        return Send(new INPUT { type = 0, a = (int)((long)x * 65535 / (w - 1)), b = (int)((long)y * 65535 / (h - 1)), d = 0x8001 });
     }
 
     public static void MouseRel(int dx, int dy) => Send(new INPUT { type = 0, a = dx, b = dy, d = 0x0001 });
