@@ -116,12 +116,32 @@ def sh(*a):
     return subprocess.run(list(a), capture_output=True, text=True)
 
 
+def window_ids(title):
+    """Visible windows whose title matches `title`. xdotool dies with BadWindow and no ids when a
+    window is destroyed mid-search (a dialog just closed), so that is retried."""
+    deadline = time.monotonic() + 10
+    while True:
+        r = sh("xdotool", "search", "--onlyvisible", "--name", title)
+        if "BadWindow" not in r.stderr:
+            # Exit 1 with nothing on stderr is "no match"; anything else is a real failure.
+            if r.returncode not in (0, 1) or (r.returncode == 1 and r.stderr.strip()):
+                raise SystemExit("xdotool search for %r failed: %s" % (title, r.stderr.strip()))
+            return r.stdout.split()
+        if time.monotonic() > deadline:
+            raise SystemExit("xdotool search for %r kept failing: %s" % (title, r.stderr.strip()))
+        time.sleep(0.05)
+
+
 def app_window():
+    """The newest visible Origami window, waiting for one to appear (X11 only)."""
     if mode != "x11":
         return None
-    r = sh("xdotool", "search", "--onlyvisible", "--name", "Origami")
-    ids = r.stdout.split()
-    return ids[-1] if ids else None
+    deadline = time.monotonic() + 15
+    while not (ids := window_ids("Origami")):
+        if time.monotonic() > deadline:
+            raise SystemExit("no visible window titled Origami after 15 s")
+        time.sleep(0.1)
+    return ids[-1]
 
 
 def qemu_signal(name, sig):
@@ -450,7 +470,7 @@ def diagnostics_window(a, name=None):
         return None
     # The button has a size once the window has been laid out.
     got = a.wait("laid out", lambda: (shown() or {}).get("copy_bounds", [0, 0, 0])[2] > 60 and shown(), 5, 0.2) or got
-    wins = sh("xdotool", "search", "--onlyvisible", "--name", "Diagnostics").stdout.split()
+    wins = window_ids("Diagnostics")
     if wins and got.get("copy_bounds"):
         b = got["copy_bounds"]
         sh("xdotool", "mousemove", "--window", wins[-1], str(int(b[0] + b[2] / 2)), str(int(b[1] + b[3] / 2)))
@@ -522,7 +542,7 @@ def diagnostics():
             check("and no run rows or command line", not re.search(r"^(Started|Resets|CPU use):", report, re.M) and not a.state()["diagnostics"]["folds"], a.state()["diagnostics"]["folds"])
         a.req("invoke window.diagnostics octane2")
         time.sleep(0.5)
-        n = len(sh("xdotool", "search", "--onlyvisible", "--name", "Diagnostics").stdout.split())
+        n = len(window_ids("Diagnostics"))
         check("the command raises the same window, one for the app", n == 1, n)
         sh("wmctrl", "-c", "Diagnostics")
         check("closing it forgets it", a.wait("closed", lambda: not a.state().get("diagnostics"), 5, 0.2) is not None)
@@ -577,11 +597,11 @@ def console():
         a.req("surface console octane2")
         a.req("invoke window.console octane2")
         probe = lambda: (a.machine("octane2") or {}).get("console")
-        win = lambda: (sh("xdotool", "search", "--onlyvisible", "--name", "Console").stdout.split() or [None])[-1]
+        win = lambda: (window_ids("Console") or [None])[-1]
         check("the console window opens", a.wait("console window", lambda: probe() and win(), 15, 0.3) is not None)
         a.req("invoke window.console octane2")
         time.sleep(0.5)
-        n = len(sh("xdotool", "search", "--onlyvisible", "--name", "Console").stdout.split())
+        n = len(window_ids("Console"))
         check("the command raises the same window, one per machine", n == 1, n)
         # A few rows tall, so the diagnostics overflow into scrollback.
         sh("xdotool", "windowsize", "--sync", win(), "700", "90")
@@ -682,7 +702,7 @@ def console():
         check("the toggle shows the screen", a.wait("screen", lambda: a.machine("octane2")["surface"] == "screen" and a.machine("octane2")["toggle"] == "Show console", 10, 0.2) is not None, a.machine("octane2")["toggle"])
         a.req("invoke view.console octane2")
         time.sleep(0.5)
-        n = len(sh("xdotool", "search", "--onlyvisible", "--name", "Console").stdout.split())
+        n = len(window_ids("Console"))
         check("Show console with the window open raises it and leaves the machine on the screen", a.machine("octane2")["surface"] == "screen" and n == 1, [a.machine("octane2")["surface"], n])
         a.req("surface console octane2")
         a.wait("console", lambda: a.machine("octane2")["page"] == "console", 10, 0.2)
@@ -2334,7 +2354,7 @@ def behaviour():
                 sh("wmctrl", "-i", "-r", hexid, "-b", "add,maximized_vert,maximized_horz")
             elif act == "reattach":
                 # Close the new window by id: the active one is not yet the new one on a loaded host.
-                windows = lambda: set(sh("xdotool", "search", "--onlyvisible", "--name", "Origami").stdout.split())
+                windows = lambda: set(window_ids("Origami"))
                 before = windows()
                 a.req("invoke window.open-in-new-window octane2")
                 added = a.wait("the new window", lambda: windows() - before, 60, 0.5)
@@ -2447,7 +2467,7 @@ def sidebar():
             b = {r["name"]: r["bounds"] for r in chrome()["rows"]}[name]
             # The library window by its title: a machine window may be open as well.
             title = chrome()["window_title"]
-            lib = sh("xdotool", "search", "--onlyvisible", "--name", "^" + re.escape(title) + "$").stdout.split()
+            lib = window_ids("^" + re.escape(title) + "$")
             if lib:
                 sh("wmctrl", "-i", "-a", lib[-1])
                 time.sleep(0.5)
@@ -2778,10 +2798,6 @@ def layout():
         check("the sidebar heading is Machines", parity["sidebar_heading"] == "Machines", parity)
     finally:
         a.stop()
-
-
-def window_ids(title):
-    return sh("xdotool", "search", "--onlyvisible", "--name", title).stdout.split()
 
 
 def doc_shot(name, title="Origami"):
