@@ -26,10 +26,18 @@ if [ -n "${ANDROID_RELEASE:-}" ] && [ -z "${ANDROID_CERT_SHA256:-}" ]; then
 fi
 if "$buildtools"/apksigner verify --verbose --print-certs "$apk" > "$out/apksigner.txt" 2>&1; then
   cat "$out/apksigner.txt"
-  cert=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$out/apksigner.txt")
-  if [ -n "${ANDROID_CERT_SHA256:-}" ] && [ "$cert" != "$ANDROID_CERT_SHA256" ]; then
-    echo "signed by $cert, expected $ANDROID_CERT_SHA256" >&2
-    exit 1
+  # Every signer apksigner lists (v2 "Signer #N certificate", v3 "V3.0 Signer: certificate") must be the pinned one.
+  certs=$(sed -n -E 's/^(Signer #[0-9]+ certificate|V[0-9.]+ Signer: certificate) SHA-256 digest: //p' "$out/apksigner.txt")
+  norm() { printf %s "$1" | tr -d ': ' | tr 'A-F' 'a-f'; }
+  if [ -n "${ANDROID_CERT_SHA256:-}" ]; then
+    [ -n "$certs" ] || { echo "apksigner named no signer certificate" >&2; exit 1; }
+    for cert in $certs; do
+      if [ "$(norm "$cert")" != "$(norm "$ANDROID_CERT_SHA256")" ]; then
+        echo "signed by $cert, expected $ANDROID_CERT_SHA256" >&2
+        exit 1
+      fi
+    done
+    echo "signed by the pinned certificate"
   fi
 elif [ -n "${ANDROID_RELEASE:-}" ] || [ -n "${ANDROID_CERT_SHA256:-}" ]; then
   cat "$out/apksigner.txt"
