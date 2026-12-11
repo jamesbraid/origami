@@ -37,8 +37,10 @@ fn fake_machine(dir: &std::path::Path, fold: Duration) -> std::thread::JoinHandl
             } else if line.contains("quit") {
                 writeln!(stream, r#"{{"return": {{}}}}"#).unwrap();
                 std::thread::sleep(fold);
+                // Stamp first: stop may return the instant the lock drops.
+                let released = Instant::now();
                 drop(lock);
-                return Instant::now();
+                return released;
             } else {
                 writeln!(stream, r#"{{"return": {{}}}}"#).unwrap();
             }
