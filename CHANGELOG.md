@@ -11,6 +11,13 @@
     `origami-<version>-android-arm64.apk` from the release page; the
     [app guide](https://github.com/jamesbraid/origami/blob/main/docs/app.md#android)
     has the details.
+  - A machine with an IMPACT, VPro or InfiniteReality board can draw on
+    your GPU: turn on `host-gpu` under `[engine.private]` in machine.toml.
+    The picture then goes from QEMU to your GPU without the CPU copying it,
+    through IOSurface on macOS, shared Direct3D 12 on Windows and dma-buf
+    with Vulkan on Linux, and Diagnostics says when it has to copy instead.
+  - The Indy and Indigo2 install IRIX 6.2 and 5.3 as well as 6.5.22, and no
+    longer offer 6.5.30, which does not install on them.
   - About lists the versions of Origami, QEMU, iris and Instigator, and
     clicking them copies them for a bug report. Diagnostics is the app's
     window: it opens with no machine selected and shows the versions and
@@ -63,8 +70,34 @@
   - Linux Actual Size on a display scaled to 1.5 or 1.75 drew the guest
     a device pixel too large and smoothed all of it. It now shows one device
     pixel per guest pixel, on whole device pixels of the window.
-  - The Mac library's empty views show the Origami cube again, which 0.7.0
-    dropped. The Linux empty page shows it again too.
+
+## 0.7.1 - 2026-12-03
+
+Fixes to the macOS sidebar, the empty library view, Linux window resizing and
+Octane SI graphics. Bundles QEMU sgi-origami 11.1.90-5.
+
+Fixes:
+- macOS: the library sidebar opened 140 points wide in a new window, wrapping
+  "New machine" onto two lines and cutting off longer machine names. It now
+  opens at its normal width, at least 200 points.
+- Linux: after a window resize that the window system was slow to start, the
+  picture could stay short of the size the window asked for. The app now keeps
+  watching the window until the resize has happened.
+- macOS: the library's empty views show the Origami cube again, which 0.7.0
+  dropped.
+- Linux: the same for the empty library page.
+- Onyx2: the machine could hang silently when IRIX rebooted while the host
+  was busy.
+- Octane with SI graphics: dragging an OpenGL window left stale pixels in
+  its frame.
+- Octane with SI graphics: an OpenGL window partly covered by another window
+  drew over it. In IRIX's Icon Catalog, icons showed as black patches on top
+  of a winterm above the catalog.
+
+Known issue:
+- Octane with SI graphics: after the Icon Catalog moves, its pane shows in
+  the wrong colours until it redraws, for example on a tab switch. 0.7.0 had
+  the same problem.
 
 ## 0.7.0 - 2026-11-27
 
