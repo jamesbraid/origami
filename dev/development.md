@@ -681,3 +681,24 @@ machines and the PROM cache and `ORIGAMI_FUNCTIONAL_OUT` receives each trial's
 `results.json` and console log. Trials run one at a time. A system whose disk
 is not published, or that names an engine without a driver, is listed with the
 reason and never runs.
+
+### Booting a published release
+
+A manual `functional` run with `release` set (for example `v0.8.0-rc1`) builds nothing.
+Each job downloads that GitHub release's asset with `gh release download`, checks it
+against the release's `SHA256SUMS`, which guards against corruption and not tampering,
+and runs the same trials. The trial runner and `systems.toml` come from the dispatched
+ref, so dispatch it on the release's tag. The 10 jobs are the Linux x86_64 and arm64 CLI
+and app tarballs, the Windows x86_64 and arm64 CLI zips and silently installed
+`-setup.exe` installers, and the macOS universal CLI archive on an arm64 and an Intel
+runner. With `release` empty the three commit-built jobs run as before.
+
+`signed` makes the run fail unless the binaries are the owner's. On Windows every PE file
+must be Authenticode-valid, and a file Microsoft did not sign must carry the common name
+in the repository variable `WINDOWS_PUBLISHER` (default `James Braid`); a setup must also be
+timestamped. On macOS every Mach-O must pass `codesign --verify --strict` and
+`-R=notarized`, with a Developer ID Application authority, the hardened runtime and the
+Apple team id in the repository variable `MACOS_TEAM_ID` (the `macos_team_id` input
+overrides it). The published app zip must also pass `stapler validate` and `spctl` as
+"Notarized Developer ID". `check_the_checks` also shows the checks reject a changed
+Windows binary and an ad-hoc signed macOS binary and app.

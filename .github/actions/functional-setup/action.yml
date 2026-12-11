@@ -4,6 +4,34 @@ inputs:
   os:
     description: linux, macos or windows
     required: true
+  release:
+    description: A published release tag. When set, its asset replaces this commit's archive artifact.
+    required: false
+    default: ''
+  platform:
+    description: The release asset's platform, such as linux-arm64 or macos-universal. Needed with release.
+    required: false
+    default: ''
+  package:
+    description: "With release: cli, app or setup (the Windows installer, installed silently)."
+    required: false
+    default: cli
+  signed:
+    description: With release, fail unless the Windows and macOS binaries carry the owner's valid, notarized signature.
+    required: false
+    default: 'false'
+  macos-team-id:
+    description: The Apple team identifier every published Mach-O must be signed with. Needed with signed on macOS.
+    required: false
+    default: ''
+  windows-publisher:
+    description: The common name every published, non-Microsoft Windows file must be signed as.
+    required: false
+    default: James Braid
+  negative-control:
+    description: With signed, also show the signature checks reject a tampered Windows file or an ad-hoc signed macOS one.
+    required: false
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -12,9 +40,40 @@ runs:
       shell: bash
       run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpulse0 libasound2t64
     - uses: actions/download-artifact@v4
+      if: inputs.release == ''
       with:
         name: origami-${{ inputs.os == 'linux' && 'linux-x86_64' || inputs.os == 'macos' && 'macos-arm64' || 'windows-x86_64' }}
         path: in/archive
+    - name: Download the published asset and check it against SHA256SUMS
+      if: inputs.release != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RELEASE: ${{ inputs.release }}
+        PLATFORM: ${{ inputs.platform }}
+        PACKAGE: ${{ inputs.package }}
+      run: .github/scripts/fetch-release.sh "$RELEASE" "$PACKAGE" "$PLATFORM" in/archive
+    - name: The published Windows setup is signed
+      if: inputs.release != '' && inputs.package == 'setup'
+      shell: pwsh
+      env:
+        SIGNED: ${{ inputs.signed }}
+        PUBLISHER: ${{ inputs.windows-publisher }}
+      run: |
+        $setup = (Get-ChildItem in/archive -Filter 'origami-*-setup.exe' | Select-Object -First 1).FullName
+        .github/scripts/verify-windows-signatures.ps1 -File $setup -Publisher $env:PUBLISHER
+        if ($LASTEXITCODE -ne 0 -and $env:SIGNED -eq 'true') { throw 'the setup is not signed as the owner' }
+        $LASTEXITCODE = 0
+    - name: Install the published Windows setup
+      if: inputs.release != '' && inputs.package == 'setup'
+      shell: pwsh
+      run: |
+        $setup = (Get-ChildItem in/archive -Filter 'origami-*-setup.exe' | Select-Object -First 1).FullName
+        $dir = "$env:RUNNER_TEMP\product"
+        $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`"", '/TASKS=!addtopath' -Wait -PassThru
+        if ($p.ExitCode -ne 0) { throw "setup exited $($p.ExitCode)" }
+        if (-not (Test-Path "$dir\bin\origami.exe")) { throw "no bin\origami.exe in $dir" }
+        "ORIGAMI_PRODUCT=$dir" | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
     - name: Unpack the product archive
       if: inputs.os != 'windows'
       shell: bash
@@ -27,7 +86,7 @@ runs:
         test -x "$root/bin/origami"
         echo "ORIGAMI_PRODUCT=$root" >> "$GITHUB_ENV"
     - name: Unpack the product archive
-      if: inputs.os == 'windows'
+      if: inputs.os == 'windows' && inputs.package != 'setup'
       shell: pwsh
       run: |
         $zip = Get-ChildItem in/archive -Filter 'origami-*.zip' | Select-Object -First 1
@@ -36,6 +95,71 @@ runs:
         $root = (Get-ChildItem "$env:RUNNER_TEMP\product" -Directory | Select-Object -First 1).FullName
         if (-not (Test-Path "$root\bin\origami.exe")) { throw "no bin\origami.exe in $root" }
         "ORIGAMI_PRODUCT=$root" | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
+    - name: Signatures of the published Windows binaries
+      if: inputs.release != '' && inputs.os == 'windows'
+      shell: pwsh
+      env:
+        SIGNED: ${{ inputs.signed }}
+        PUBLISHER: ${{ inputs.windows-publisher }}
+      run: |
+        .github/scripts/verify-windows-signatures.ps1 -Root $env:ORIGAMI_PRODUCT -Publisher $env:PUBLISHER
+        if ($LASTEXITCODE -ne 0 -and $env:SIGNED -eq 'true') { throw 'binaries are not signed as the owner' }
+        $LASTEXITCODE = 0
+    - name: Control, a changed Windows binary is rejected
+      if: inputs.release != '' && inputs.os == 'windows' && inputs.signed == 'true' && inputs.negative-control == 'true'
+      shell: pwsh
+      env:
+        PUBLISHER: ${{ inputs.windows-publisher }}
+      run: |
+        $dir = "$env:RUNNER_TEMP\control"
+        New-Item -ItemType Directory $dir | Out-Null
+        Copy-Item "$env:ORIGAMI_PRODUCT\bin\origami.exe" "$dir\changed.exe"
+        [IO.File]::AppendAllText("$dir\changed.exe", 'x')
+        .github/scripts/verify-windows-signatures.ps1 -Root $dir -Publisher $env:PUBLISHER
+        if ($LASTEXITCODE -eq 0) { throw 'the check accepted a changed binary' }
+        $LASTEXITCODE = 0
+    - name: Signatures and notarization of the published macOS binaries
+      if: inputs.release != '' && inputs.os == 'macos'
+      shell: bash
+      env:
+        SIGNED: ${{ inputs.signed }}
+        TEAM: ${{ inputs.macos-team-id }}
+      run: |
+        if [ "$SIGNED" = true ] && [ -z "$TEAM" ]; then echo "signed needs the macOS team id (variable MACOS_TEAM_ID)" >&2; exit 1; fi
+        if .github/scripts/verify-macos-signature.sh "${TEAM:-unset}" "$ORIGAMI_PRODUCT"; then :; elif [ "$SIGNED" = true ]; then exit 1; fi
+    - name: The published macOS app is notarized
+      if: inputs.release != '' && inputs.os == 'macos' && inputs.signed == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RELEASE: ${{ inputs.release }}
+        TEAM: ${{ inputs.macos-team-id }}
+      run: |
+        zip=$(.github/scripts/fetch-release.sh "$RELEASE" app macos-universal "$RUNNER_TEMP/app")
+        ditto -x -k "$zip" "$RUNNER_TEMP/app/tree"
+        .github/scripts/verify-macos-app.sh "$TEAM" "$RUNNER_TEMP/app/tree/Origami.app"
+    - name: Control, an ad-hoc signed macOS binary and app are rejected
+      if: inputs.release != '' && inputs.os == 'macos' && inputs.signed == 'true' && inputs.negative-control == 'true'
+      shell: bash
+      env:
+        TEAM: ${{ inputs.macos-team-id }}
+      run: |
+        set -u
+        d="$RUNNER_TEMP/adhoc"
+        mkdir -p "$d/Adhoc.app/Contents/MacOS"
+        printf 'int main(void){return 0;}\n' > "$d/a.c"
+        cc -o "$d/Adhoc.app/Contents/MacOS/adhoc" "$d/a.c"
+        printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>adhoc</string><key>CFBundleIdentifier</key><string>test.adhoc</string></dict></plist>\n' > "$d/Adhoc.app/Contents/Info.plist"
+        codesign --force --sign - --options runtime "$d/Adhoc.app"
+        # A standalone binary, valid and hardened but ad-hoc, so only the authority, team and notarization can fail it.
+        cc -o "$d/loose" "$d/a.c"
+        codesign --force --sign - --options runtime "$d/loose"
+        codesign --verify --strict "$d/loose"
+        if out=$(.github/scripts/verify-macos-signature.sh "$TEAM" "$d/loose"); then echo "the check accepted an ad-hoc binary" >&2; exit 1; fi
+        echo "$out"
+        case $out in *"not validly signed"* | *"no hardened runtime"*) echo "the binary was refused for the wrong reason" >&2; exit 1 ;; esac
+        case $out in *"not a Developer ID Application authority"*) ;; *) echo "the binary was not refused as ad-hoc" >&2; exit 1 ;; esac
+        if .github/scripts/verify-macos-app.sh "$TEAM" "$d/Adhoc.app"; then echo "the check accepted an ad-hoc app" >&2; exit 1; fi
     - name: Choose where the tests keep their files
       shell: bash
       run: |

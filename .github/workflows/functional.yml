@@ -6,10 +6,34 @@ name: Functional tests (IRIX boots)
 # CD-ROM read and a clean halt. The systems and their expected answers are the
 # rows of tests/data/systems.toml; the trials are tests/functional. A failure
 # fails the run, and the README badge follows the run.
+#
+# A manual run with `release` set boots that release's published assets instead of building.
+# SHA256SUMS from the same release guards against corruption, not tampering.
 on:
   schedule:
     - cron: '23 4 * * *'
   workflow_dispatch:
+    inputs:
+      release:
+        description: A published release tag to boot instead of this commit's archives, such as v0.8.0-rc1
+        required: false
+        type: string
+        default: ''
+      signed:
+        description: With a release, fail unless its Windows and macOS binaries carry the owner's valid, notarized signature
+        required: false
+        type: boolean
+        default: false
+      macos_team_id:
+        description: The Apple team id the macOS binaries must be signed with; the repository variable MACOS_TEAM_ID when empty
+        required: false
+        type: string
+        default: ''
+      check_the_checks:
+        description: With signed, also show the checks reject a changed Windows binary and an ad-hoc signed macOS one
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,11 +50,22 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       run: ${{ steps.moved.outputs.run }}
+      matrix: ${{ steps.moved.outputs.matrix }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - id: moved
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
         run: |
+          if [ -n "$RELEASE" ]; then
+            gh release view "$RELEASE" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx SHA256SUMS \
+              || { echo "release $RELEASE does not exist or has no SHA256SUMS" >&2; exit 1; }
+          fi
+          matrix=$(.github/scripts/functional-matrix.sh "$RELEASE")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           if [ "$GITHUB_EVENT_NAME" != schedule ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -45,21 +80,18 @@ jobs:
 
   archive:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && github.server_url == 'https://github.com'
+    if: needs.plan.outputs.run == 'true' && inputs.release == '' && github.server_url == 'https://github.com'
     uses: ./.github/workflows/build.yml
 
   boot:
-    name: boot on ${{ matrix.os }}
+    name: boot on ${{ matrix.name }}
     needs: [plan, archive]
     # Not skipped by another OS's failed archive; a missing artifact fails here.
     if: ${{ !cancelled() && needs.plan.outputs.run == 'true' && github.server_url == 'https://github.com' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: linux, runner: ubuntu-24.04 }
-          - { os: macos, runner: macos-15 }
-          - { os: windows, runner: windows-latest }
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
     defaults:
@@ -70,16 +102,29 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # Not every runner image has a current Rust.
+      - name: Install Rust
+        if: inputs.release != ''
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
       - uses: ./.github/actions/functional-setup
         with:
           os: ${{ matrix.os }}
+          release: ${{ inputs.release }}
+          platform: ${{ matrix.platform }}
+          package: ${{ matrix.package }}
+          signed: ${{ inputs.signed }}
+          macos-team-id: ${{ inputs.macos_team_id || vars.MACOS_TEAM_ID }}
+          windows-publisher: ${{ vars.WINDOWS_PUBLISHER || 'James Braid' }}
+          negative-control: ${{ inputs.check_the_checks }}
       - name: Boot and check
         timeout-minutes: 65
         run: cargo test --test functional -- 'qemu::'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: functional-${{ matrix.os }}
+          name: functional-${{ matrix.name }}
           path: ${{ runner.temp }}/functional-out
           if-no-files-found: ignore
           retention-days: 14
