@@ -1,0 +1,26 @@
+Categories:
+  - System
+License: BSD-3-Clause AND GPL-2.0-only
+AuthorName: James Braid
+WebSite: https://github.com/jamesbraid/origami
+SourceCode: https://github.com/jamesbraid/origami
+IssueTracker: https://github.com/jamesbraid/origami/issues
+Changelog: https://github.com/jamesbraid/origami/blob/HEAD/CHANGELOG.md
+
+AntiFeatures:
+  NonFreeNet:
+    en-US: Offers to download ready-made IRIX disks and firmware, which are proprietary SGI software, from the author's server. Disk images and firmware you supply yourself work without it.
+
+Name: Origami
+Summary: Emulate SGI Indy and Octane2 workstations
+Description: |-
+  Origami runs SGI MIPS workstations on Android: an Indy on the Iris emulator and an
+  Octane2 on QEMU, each from an existing IRIX disk.
+
+  Pick a disk image and its firmware, or let the app download a ready-made IRIX disk,
+  and the machine boots in a window with touch and keyboard input and a serial console.
+  Machines live in the app's private storage. Needs Android 11 or later and a 64-bit
+  ARM processor.
+
+  Origami does not include IRIX or SGI firmware. The app's source is BSD-3-Clause; the
+  bundled QEMU is GPL-2.0-only.

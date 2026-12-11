@@ -491,6 +491,13 @@ Releases are signed with one key, so a newer APK installs over an older one and
 keeps your machines. Android may show a warning for an app that is not from a
 store.
 
+Or add Origami's F-Droid repository to F-Droid (Settings, Repositories):
+`https://jamesbraid.github.io/origami/fdroid/repo`, with the index fingerprint
+`2EE4D65E43A8D2E5A0A0A67AD55EC603CB8A7FD705ECFE9A439A110B8A6191D8`. It carries the
+newest three full releases (not release candidates), the same APKs as the release
+page, so either source updates the other. The fingerprint is of the
+key that signs the repository's index, not of the APK's key.
+
 Machines live in the app's private storage, so other apps cannot read them.
 **New machine** offers the Indy and the Octane2, with the memory sizes the
 device can spare. A model that does not fit stays in the list, dimmed, with the

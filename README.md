@@ -72,6 +72,8 @@ you can use local copies. Start with `origami machines` and the
 The Android app is an APK on the release page. It runs Indy and Octane2
 machines from an existing IRIX disk ([the app guide](docs/app.md#android)).
 
+On Android, add Origami's F-Droid repository to F-Droid: `https://jamesbraid.github.io/origami/fdroid/repo`, index fingerprint `2EE4D65E43A8D2E5A0A0A67AD55EC603CB8A7FD705ECFE9A439A110B8A6191D8`.
+
 On macOS, install with [Homebrew](https://brew.sh): `brew install --cask jamesbraid/origami/origami` for the app, or `brew install jamesbraid/origami/origami-cli` for the command-line tool ([the tap](https://github.com/jamesbraid/homebrew-origami)).
 
 ## Developing

@@ -297,3 +297,85 @@ jobs:
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -m "origami: update to ${TAG#v}" -m "Release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
           git push origin HEAD:main
+
+  # Origami's F-Droid repository follows the release as the tap does: unsuffixed v* tags only. It is
+  # rebuilt from the newest three releases and deployed to Pages, so no APK is kept in git.
+  fdroid:
+    needs: publish
+    if: github.server_url == 'https://github.com' && github.event_name == 'push' && !contains(github.ref_name, '-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    # Two tags in quick succession build and deploy one after the other, a pending older one dropped.
+    concurrency:
+      group: fdroid-pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      FDROID_IMAGE: origami-fdroid
+    steps:
+      - name: The F-Droid secrets and certificate pins are set
+        env:
+          FDROID_KEYSTORE_BASE64: ${{ secrets.FDROID_KEYSTORE_BASE64 }}
+          FDROID_KEYSTORE_PASSWORD: ${{ secrets.FDROID_KEYSTORE_PASSWORD }}
+          FDROID_INDEX_CERT_SHA256: ${{ vars.FDROID_INDEX_CERT_SHA256 }}
+          ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          for name in FDROID_KEYSTORE_BASE64 FDROID_KEYSTORE_PASSWORD FDROID_INDEX_CERT_SHA256 ANDROID_CERT_SHA256; do
+            test -n "${!name}" || { echo "$name is not set in the release environment" >&2; exit 1; }
+          done
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Debian trixie's fdroidserver 2.4.2-1 from a dated snapshot, not the runner's older package.
+      # No secret is in this step, which runs the packages' install scripts.
+      - name: Build the fdroidserver image
+        run: |
+          set -eu
+          docker build --tag "$FDROID_IMAGE" .github/fdroid
+          mkdir "$RUNNER_TEMP/fdroid-bin"
+          for tool in fdroid keytool; do
+            ln -s "$PWD/.github/fdroid/run.sh" "$RUNNER_TEMP/fdroid-bin/$tool"
+          done
+          echo "$RUNNER_TEMP/fdroid-bin" >> "$GITHUB_PATH"
+      # config.yml and the app metadata come from this repository, never from a second checkout.
+      - name: Copy the repository settings and decode the index keystore
+        env:
+          FDROID_KEYSTORE_BASE64: ${{ secrets.FDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -eu
+          cp -r .github/fdroid/repo-config fdroid-work
+          ( umask 077; printf %s "$FDROID_KEYSTORE_BASE64" | base64 -d > fdroid-work/keystore.p12 )
+      - name: Download the releases' APKs and sign the index
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          FDROID_KEYSTORE_PASSWORD: ${{ secrets.FDROID_KEYSTORE_PASSWORD }}
+          FDROID_INDEX_CERT_SHA256: ${{ vars.FDROID_INDEX_CERT_SHA256 }}
+          ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: .github/scripts/update-fdroid.sh "$TAG" fdroid-work site
+      - name: Remove the keystore
+        if: always()
+        run: rm -f fdroid-work/keystore.p12
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+
+  # Its own job: the github-pages environment cannot also be the release environment that holds the secrets.
+  fdroid-deploy:
+    needs: fdroid
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: fdroid-pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

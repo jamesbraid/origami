@@ -465,7 +465,7 @@ release with the ten archives, the two Windows installers, the Android APK and
 build archives. Running the Release workflow by hand (Actions, or
 `gh workflow run release.yml --ref BRANCH`) is a dry run: it builds every
 package unsigned, checks the ten archives, the installers and the APK are named for `git describe` and
-sums them, and stops before upload, signing, notarization and the tap.
+sums them, and stops before upload, signing, notarization, the tap and the F-Droid repository.
 Forgejo's required check is `cli.yml`: formatting, Clippy and
 `cargo test` on Linux. `app-android.yml` lints the Android Rust with the NDK,
 checks the launcher icon and runs the JVM tests, and `bindings.yml` and `gtk.yml`
@@ -546,6 +546,48 @@ candidate check, and a candidate publishes as a prerelease with the notes of the
 `## X.Y.Z` section of `CHANGELOG.md`, so write that section before the first
 candidate. The release notes carry the signing certificate's fingerprint, and the
 signing receipt is published beside the APK.
+
+### F-Droid repository
+
+After `publish`, the `fdroid` job in `release.yml` rebuilds Origami's F-Droid repository from scratch
+and `fdroid-deploy` publishes it with GitHub Pages at `https://jamesbraid.github.io/origami/fdroid/repo`.
+No APK is kept in git. Like `tap` the job runs in the `release` environment and only for an
+unsuffixed `v*` tag, so a release candidate leaves the repository alone.
+`.github/scripts/update-fdroid.sh` (tested by `build/tests/test_update_fdroid.py`) takes the newest
+three non-prerelease releases that carry an APK, checks each APK against its release's `SHA256SUMS`,
+and runs `fdroid update` to sign the index (`index-v1.jar` and the `entry.jar` of index v2). It
+publishes only after three checks: both jars are signed by the key pinned in
+`FDROID_INDEX_CERT_SHA256`, the index lists exactly those releases, and each is signed by
+`ANDROID_CERT_SHA256`. The triggering tag must be among them, and an older release drops out when a
+newer one arrives. Each run replaces the whole Pages site of this repository, so anything else
+published there would have to join the same artifact.
+
+Pages deploys only for the repository whose workflow runs, so the site is this repository's.
+The repository's `config.yml`, category and anti-feature definitions and app description
+(`metadata/fans.irix.origami.yml`) are in `.github/fdroid/repo-config/`, copied into a working
+directory by the job. `fdroid update` reads `config.yml` inside the container that holds the index
+keystore, so those files must come from the reviewed workflow commit and not from another repository.
+The `github-pages` environment allows deployments from `v*` tags only. It is a job of its own
+because a job has one environment, and `release` holds the secrets. The repository URL is inside
+the signed index, so changing it means readding the repository on every device.
+
+fdroidserver is Debian trixie's package, 2.4.2-1, installed in a container built from
+`.github/fdroid/Dockerfile`; the runner's own package is older. The base image is pinned by digest
+and every package comes from a dated snapshot.debian.org archive, so a later Debian point release
+cannot break the build after a tag. The image build runs the packages' install scripts in a step with
+no secret. `fdroid` and `keytool` then run in that image through `.github/fdroid/run.sh`, which
+passes in only the two password variables and mounts the current directory. That directory is the
+working directory, so the container sees the settings and, for the length of the run, the keystore.
+To move to a newer fdroidserver, change the version and the snapshot date together. Both jobs share
+the `fdroid-pages` concurrency group, so two release tags in quick succession deploy in order and a
+pending older run is dropped, its releases being in the newer one.
+
+The index key is not the APK key, so a lost index key means readding the repository, not losing
+app updates. The `release` environment holds the secrets `FDROID_KEYSTORE_BASE64` (a PKCS12
+keystore with alias `fdroid`) and `FDROID_KEYSTORE_PASSWORD` (its store and key password), and the
+repository variable `FDROID_INDEX_CERT_SHA256` pins the index certificate. The keystore is written to
+the checkout with mode 600 and removed by a step that runs even on failure. No step that runs Cargo
+or the image build sees it.
 
 ## Machine window behaviour
 
