@@ -48,11 +48,16 @@ public static class Selftest
         Environment.Exit(failed);
     }
 
-    /// <summary>Ends the run with one named failure when the desktop does not pass injected input to the app, instead of failing every step that needs it.</summary>
-    static async Task RequireInput(MainWindow w, string before)
+    /// <summary>Ends the run with one named failure if input does not reach the app; click-only groups skip needFront, as a click activates the window.</summary>
+    static async Task RequireInput(MainWindow w, string before, bool needFront, params (int X, int Y)?[] points)
     {
-        Win.Foreground(w.Hwnd);
-        var why = InputReadiness.Problem(await Win.Probe(w.Hwnd));
+        var extra = points.OfType<(int X, int Y)>().ToList();
+        if (needFront && !Win.FrontIsOurs()) Win.Foreground(w.Hwnd);
+        // A momentary activation change settles, as in HoldForeground; give it a second before blaming the desktop.
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        string? why;
+        while ((why = InputReadiness.Problem(await Win.Probe(w.Hwnd, extra), needFront)) is not null && clock.ElapsedMilliseconds < 1000)
+            await Task.Delay(100);
         Check("input reaches the app before " + before, why is null, why ?? "");
         if (why is not null) Finish();
     }
@@ -251,7 +256,7 @@ public static class Selftest
         w.Restore();
 
         // --- two machines of one product: a real click on each row selects that row ---
-        await RequireInput(w, "the library clicks");
+        await RequireInput(w, "the library clicks", false, core.Machines().Select(x => w.RowCenter(x.Key)).ToArray());
         var keys2 = core.Machines().Select(x => x.Key).ToList();
         var okRows = keys2.Count == 2;
         foreach (var target in keys2.Concat(keys2.Take(1)).ToList()) // a, b, a: never the same row twice running, which is a double click
@@ -703,7 +708,7 @@ public static class Selftest
         if (selected != null) w.SelectForTest(selected);
 
         // --- the sidebar is the one switcher: a click or an arrow selects, and a machine can have a window of its own ---
-        await RequireInput(w, "the sidebar clicks");
+        await RequireInput(w, "the sidebar clicks", false, core.Machines().Select(x => w.RowScreenPoint(x.Key)).ToArray());
         var rows = core.Machines().Select(x => x.Key).ToList();
         Check("sidebar: there is no tab strip", w.NoTabWidgetsForTest);
         var first = w.SelectedKey!;
@@ -1091,7 +1096,7 @@ public static class Selftest
         Check("delete: cancelling keeps the machine", core.Machines().Any(m => m.Key == stoppedOther.Key) && core.FakeTrashed().Length == 0);
 
         // --- keyboard, real scancodes through the OS ---
-        await RequireInput(w, "the keyboard steps");
+        await RequireInput(w, "the keyboard steps", true);
         disp.FocusDisplay();
         await Task.Delay(300);
         var (cx, cy, cw, ch) = disp.ScreenRect();
@@ -1283,7 +1288,7 @@ public static class Selftest
         }
 
         // --- pause and resume ---
-        await RequireInput(w, "pause and resume");
+        await RequireInput(w, "pause and resume", true);
         w.Invoke("machine.pause");
         Check("pause: the machine is Paused", await Until(() => core.Status(key).State == MachineState.Paused, 3000), core.Status(key).Reason);
         Check("pause: the pill says Paused", await Until(() => w.PillTextForTest == "Paused", 2000), w.PillTextForTest);
@@ -1321,7 +1326,7 @@ public static class Selftest
         Check("cpu: hiding it stops the polling", w.CpuPolls == p2, $"polls {p2} -> {w.CpuPolls}");
 
         // --- stopping while captured and holding a key must leave nothing behind ---
-        await RequireInput(w, "the stop while captured");
+        await RequireInput(w, "the stop while captured", true);
         disp.FocusDisplay();
         (cx, cy, cw, ch) = disp.ScreenRect();
         Win.MouseAbs(cx + cw / 2, cy + ch / 2);

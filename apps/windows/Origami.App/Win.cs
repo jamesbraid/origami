@@ -123,8 +123,8 @@ internal static class Win
     }
 
     /// <summary>Events SendInput refused, and the last error; a locked or disconnected session refuses them all.</summary>
-    public static uint Rejected;
-    public static int LastSendError;
+    internal static uint Rejected;
+    internal static int LastSendError;
 
     static uint Send(INPUT i)
     {
@@ -146,18 +146,30 @@ internal static class Win
         return pid == Environment.ProcessId;
     }
 
-    /// <summary>Moves the pointer to the middle of the window and reports whether the desktop took it and what is under it.</summary>
-    public static async System.Threading.Tasks.Task<InputProbe> Probe(IntPtr h)
+    public static bool FrontIsOurs() => OursRoot(GetForegroundWindow());
+
+    /// <summary>Moves the pointer over the window's middle, quadrants and the extra points, and reports what the desktop did and what is under them.</summary>
+    public static async System.Threading.Tasks.Task<InputProbe> Probe(IntPtr h, IEnumerable<(int X, int Y)> extra)
     {
         GetWindowRect(h, out var r);
-        int x = (r.Left + r.Right) / 2, y = (r.Top + r.Bottom) / 2;
-        var accepted = MouseAbs(x, y);
-        await System.Threading.Tasks.Task.Delay(100);
-        GetCursorPos(out var c);
-        var under = WindowFromPoint(new Win32.POINT { X = x, Y = y });
+        int w = r.Right - r.Left, ht = r.Bottom - r.Top;
+        var points = new List<(int X, int Y)> { (r.Left + w / 2, r.Top + ht / 2), (r.Left + w / 4, r.Top + ht / 4), (r.Left + 3 * w / 4, r.Top + ht / 4),
+            (r.Left + w / 4, r.Top + 3 * ht / 4), (r.Left + 3 * w / 4, r.Top + 3 * ht / 4) };
+        points.AddRange(extra);
+        bool accepted = true, moved = true, ours = true;
+        var covering = "";
+        var err = 0;
+        foreach (var (x, y) in points)
+        {
+            if (MouseAbs(x, y) != 1) { accepted = false; err = LastSendError; }
+            await System.Threading.Tasks.Task.Delay(60);
+            GetCursorPos(out var c);
+            if (Math.Abs(c.X - x) > 3 || Math.Abs(c.Y - y) > 3) moved = false;
+            var under = WindowFromPoint(new Win32.POINT { X = x, Y = y });
+            if (!OursRoot(under) && ours) { ours = false; covering = $"at ({x},{y}) {Describe(under == IntPtr.Zero ? under : GetAncestor(under, 2))}"; }
+        }
         var front = GetForegroundWindow();
-        return new InputProbe(1, accepted, accepted == 1 ? 0 : LastSendError, Math.Abs(c.X - x) <= 3 && Math.Abs(c.Y - y) <= 3,
-            OursRoot(front), Describe(front), OursRoot(under), Describe(under == IntPtr.Zero ? under : GetAncestor(under, 2)));
+        return new InputProbe(accepted, err, moved, OursRoot(front), Describe(front), ours, covering);
     }
 
     public static void Scan(int scan, bool extended, bool down)

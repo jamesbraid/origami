@@ -418,35 +418,46 @@ Test("credits: a long component list is cut to a row with the count that is left
     Eq("1 component", new CreditsDocument.Licence { Entries = { new CreditsDocument.LicenceEntry { Components = { "a" } } } }.Count);
 });
 
-var okProbe = new InputProbe(Sent: 1, Accepted: 1, LastError: 0, CursorMoved: true, FrontIsOurs: true, Front: "ours", PointIsOurs: true, AtPoint: "ours");
+var okProbe = new InputProbe(Accepted: true, LastError: 0, CursorMoved: true, FrontIsOurs: true, Front: "ours", PointsAreOurs: true, AtPoint: "ours");
 
 Test("input readiness: a probe that moved the pointer over our own window is fine", () =>
 {
-    Eq(true, InputReadiness.Problem(okProbe) is null);
+    Eq(true, InputReadiness.Problem(okProbe, true) is null);
 });
 
-Test("input readiness: events the desktop refused name the error and a locked or disconnected session", () =>
+Test("input readiness: a refused event names the error and a locked or disconnected session", () =>
 {
-    var why = InputReadiness.Problem(okProbe with { Accepted = 0, LastError = 5, CursorMoved = false }) ?? "";
-    Eq(true, why.Contains("SendInput accepted 0 of 1") && why.Contains("error 5") && why.Contains("locked"), why);
+    var why = InputReadiness.Problem(okProbe with { Accepted = false, LastError = 5, CursorMoved = false }, true) ?? "";
+    Eq(true, why.Contains("SendInput refused") && why.Contains("error 5") && why.Contains("locked"), why);
 });
 
-Test("input readiness: accepted events that did not move the pointer are reported as such", () =>
+Test("input readiness: an accepted event that did not move the pointer is reported as such", () =>
 {
-    var why = InputReadiness.Problem(okProbe with { CursorMoved = false }) ?? "";
+    var why = InputReadiness.Problem(okProbe with { CursorMoved = false }, true) ?? "";
     Eq(true, why.Contains("pointer did not move"), why);
 });
 
-Test("input readiness: another window over the probe point is named", () =>
+Test("input readiness: another window over a probe point is named", () =>
 {
-    var why = InputReadiness.Problem(okProbe with { PointIsOurs = false, AtPoint = "0x1f2 MusNotificationUx[88] 'We have got an update'" }) ?? "";
+    var why = InputReadiness.Problem(okProbe with { PointsAreOurs = false, AtPoint = "0x1f2 MusNotificationUx[88] 'We have got an update'" }, false) ?? "";
     Eq(true, why.Contains("covers") && why.Contains("We have got an update"), why);
 });
 
-Test("input readiness: another foreground window is named", () =>
+Test("input readiness: another foreground window is named only where the group needs the app in front", () =>
 {
-    var why = InputReadiness.Problem(okProbe with { FrontIsOurs = false, Front = "0x9 cmd[7] ConsoleWindowClass ''" }) ?? "";
+    var other = okProbe with { FrontIsOurs = false, Front = "0x9 cmd[7] ConsoleWindowClass ''" };
+    var why = InputReadiness.Problem(other, true) ?? "";
     Eq(true, why.Contains("foreground") && why.Contains("ConsoleWindowClass"), why);
+    Eq(true, InputReadiness.Problem(other, false) is null, "click-only group");
+});
+
+Test("input readiness: with several problems the desktop refusing input comes first, then the cover, then the foreground", () =>
+{
+    var all = new InputProbe(false, 5, false, false, "front", false, "cover");
+    Eq(true, InputReadiness.Problem(all, true)!.Contains("SendInput refused"), "refused");
+    Eq(true, InputReadiness.Problem(all with { Accepted = true }, true)!.Contains("pointer did not move"), "no move");
+    Eq(true, InputReadiness.Problem(all with { Accepted = true, CursorMoved = true }, true)!.Contains("covers"), "cover");
+    Eq(true, InputReadiness.Problem(all with { Accepted = true, CursorMoved = true, PointsAreOurs = true }, true)!.Contains("foreground"), "foreground");
 });
 
 Console.WriteLine(failures == 0 ? "all passed" : $"{failures} failed");
