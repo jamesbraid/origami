@@ -1,7 +1,6 @@
 package fans.irix.origami
 
 import android.content.Context
-import android.system.Os
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -28,9 +27,9 @@ class RealRuntimeTest {
             assertTrue("not executable: $name", file.canExecute())
             assertFalse("writable: $name", file.canWrite())
         }
-        val data = copyAndCheckQemuRuntime(context)
+        val (data, digest) = copyAndCheckQemuRuntime(context)
         OrigamiCore.openAndroid(File(context.filesDir, "machines").absolutePath, native.absolutePath,
-            data.absolutePath, context.cacheDir.absolutePath, null).use { core ->
+            data.absolutePath, digest, context.cacheDir.absolutePath, null).use { core ->
             try {
                 assertEquals(setOf("qemu", "iris"), core.engines().map { it.id }.toSet())
                 assertSupportedOfferings(core)
@@ -51,9 +50,9 @@ class RealRuntimeTest {
     @Test fun qemuAndIrisCataloguesAreAvailable() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("staticCatalogue") == "true")
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val data = copyAndCheckQemuRuntime(context)
+        val (data, digest) = copyAndCheckQemuRuntime(context)
         OrigamiCore.openAndroid(File(context.filesDir, "machines").absolutePath,
-            context.applicationInfo.nativeLibraryDir, data.absolutePath, context.cacheDir.absolutePath, null).use { core ->
+            context.applicationInfo.nativeLibraryDir, data.absolutePath, digest, context.cacheDir.absolutePath, null).use { core ->
             try {
                 assertSupportedOfferings(core)
             } finally {
@@ -62,18 +61,18 @@ class RealRuntimeTest {
         }
     }
 
-    private fun copyAndCheckQemuRuntime(context: Context): File {
+    private fun copyAndCheckQemuRuntime(context: Context): Pair<File, String> {
         val data = File(context.filesDir, "qemu")
         val assets = context.assets
         val bundled = assets.list("qemu").orEmpty()
-        copyQemuRuntimeData(assets, data)
+        val digest = copyQemuRuntimeData(assets, data)
 
         assertFalse("published APK contains a QEMU catalogue", "sgi-machines.json" in bundled)
         assertTrue("published APK contains QEMU keymaps", assets.list("qemu/keymaps").isNullOrEmpty())
         assertFalse("a copied catalogue could bypass QMP", File(data, "sgi-machines.json").exists())
         val provenance = assets.open("qemu/release.json").use { it.readBytes() }
         assertArrayEquals(provenance, File(data, "release.json").readBytes())
-        assertEquals(provenance.sha256(), Os.getenv("ORIGAMI_ANDROID_QEMU_PROVENANCE_SHA256"))
+        assertEquals(provenance.sha256(), digest)
 
         val files = JSONObject(provenance.toString(Charsets.UTF_8)).getJSONObject("files")
         val receipt = assets.open("qemu/android-build-receipt.json").use { it.readBytes() }
@@ -91,7 +90,7 @@ class RealRuntimeTest {
                 files.getString("lib/arm64-v8a/$name"),
             )
         }
-        return data
+        return data to digest
     }
 
     private fun assertSupportedOfferings(core: OrigamiCore) {

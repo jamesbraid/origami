@@ -132,6 +132,7 @@ pub(crate) fn build() -> Result<Engines, CoreError> {
 pub(crate) fn build_android(
     _: &std::path::Path,
     _: &std::path::Path,
+    _: &str,
     _: &std::path::Path,
     _: &std::path::Path,
 ) -> Result<Engines, CoreError> {
@@ -154,6 +155,7 @@ fn android_instigator(native_dir: &std::path::Path) -> Option<std::path::PathBuf
 pub(crate) fn build_android(
     native_dir: &std::path::Path,
     qemu_data: &std::path::Path,
+    release_digest: &str,
     socket_root: &std::path::Path,
     media_cache: &std::path::Path,
 ) -> Result<Engines, CoreError> {
@@ -187,7 +189,8 @@ pub(crate) fn build_android(
         qemu_data,
         instigator.clone(),
     )
-    .with_cache_dir(media_cache);
+    .with_cache_dir(media_cache)
+    .with_release_digest(release_digest);
     let qemu = Arc::new(origami_qemu::RunnerEngine::with_socket_root(
         runtime,
         runner.clone(),

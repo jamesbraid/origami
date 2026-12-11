@@ -183,13 +183,12 @@ impl AndroidQemuArchive {
     }
 }
 
-pub(crate) fn load_android_archive(data: &Path) -> Result<Option<AndroidQemuArchive>> {
-    let signed_digest = std::env::var("ORIGAMI_ANDROID_QEMU_PROVENANCE_SHA256").ok();
-    read_android_archive(
-        include_str!("../../../runtime.lock"),
-        data,
-        signed_digest.as_deref(),
-    )
+/// `signed_digest` is the SHA-256 of the release manifest the APK shipped, given by the app.
+pub(crate) fn load_android_archive(
+    data: &Path,
+    signed_digest: Option<&str>,
+) -> Result<Option<AndroidQemuArchive>> {
+    read_android_archive(include_str!("../../../runtime.lock"), data, signed_digest)
 }
 
 fn read_android_archive(
@@ -593,6 +592,24 @@ mod tests {
             origami_machine::sha256_hex(b"different image tool").into();
         write_record(&manifest);
         assert!(read_android_archive(&lock, data, Some(&signed_digest)).is_err());
+    }
+
+    #[test]
+    fn the_release_digest_comes_from_the_caller_not_the_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("release.json"), b"{}").unwrap();
+        let digest = origami_machine::sha256_hex(b"{}");
+        // The pinned manifest is not this one, so the digest check is what separates the errors.
+        let unsigned = load_android_archive(dir.path(), None)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(unsigned.contains("signed APK"), "{unsigned}");
+        let signed = load_android_archive(dir.path(), Some(&digest))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(!signed.contains("signed APK"), "{signed}");
     }
 
     #[test]

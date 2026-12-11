@@ -49,9 +49,9 @@ class RealLibraryGuestTest {
         val name = "UI $product ${System.nanoTime()}"
         val root = File(context.filesDir, "machines")
         val data = File(context.filesDir, "qemu")
-        copyQemuRuntimeData(context.assets, data)
+        val digest = copyQemuRuntimeData(context.assets, data)
         val key = OrigamiCore.openAndroid(root.absolutePath, context.applicationInfo.nativeLibraryDir,
-            data.absolutePath, context.cacheDir.absolutePath, null).use { core ->
+            data.absolutePath, digest, context.cacheDir.absolutePath, null).use { core ->
             try {
                 val offering = core.catalogue().first { it.engine == engine && it.id == "$product.1" && it.hasDisplay }
                 core.checkAndroidMedia(disk.absolutePath, prom.absolutePath, offering.id, engine)

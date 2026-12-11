@@ -134,9 +134,10 @@ fn serve_iris(_: &Path, _: Option<&Path>, _: &str, _: ServeOptions<'_>) -> Resul
     Err("this origami was built without iris; rebuild it with --features iris".into())
 }
 
-fn command(action: Action) -> Result<()> {
-    let rt = match &action {
-        Action::Serve(args) => match (
+/// The runtime a runner process serves with: the paths its parent passed, or the located product.
+fn serve_runtime(args: &cli::ServeArgs) -> Result<runtime::Runtime> {
+    Ok(
+        match (
             &args.qemu_executable,
             &args.qemu_img_executable,
             &args.machine_init_executable,
@@ -150,18 +151,30 @@ fn command(action: Action) -> Result<()> {
                     data.clone(),
                     args.instigator_executable.clone(),
                 );
-                match &args.cache_dir {
+                let runtime = match &args.cache_dir {
                     Some(cache) => runtime.with_cache_dir(cache),
+                    None => runtime,
+                };
+                match &args.android_release_digest {
+                    Some(digest) => runtime.with_release_digest(digest),
                     None => runtime,
                 }
             }
             (None, None, None, None)
-                if args.instigator_executable.is_none() && args.cache_dir.is_none() =>
+                if args.instigator_executable.is_none()
+                    && args.cache_dir.is_none()
+                    && args.android_release_digest.is_none() =>
             {
                 runtime::Runtime::locate()?
             }
             _ => return Err("all QEMU executable and data paths are required together".into()),
         },
+    )
+}
+
+fn command(action: Action) -> Result<()> {
+    let rt = match &action {
+        Action::Serve(args) => serve_runtime(args)?,
         _ => runtime::Runtime::locate()?,
     };
     if matches!(action, Action::Version) {
@@ -655,4 +668,46 @@ fn command(action: Action) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cli, serve_runtime};
+    use clap::Parser;
+
+    fn serve_args(extra: &[&str]) -> cli::ServeArgs {
+        let mut argv = vec!["origami", "_serve", "/machines/octane"];
+        argv.extend(extra);
+        match cli::Cli::try_parse_from(argv).unwrap().command {
+            Some(cli::Action::Serve(args)) => args,
+            _ => panic!("expected the hidden Serve action"),
+        }
+    }
+
+    #[test]
+    fn a_release_digest_without_the_executable_paths_is_an_error() {
+        let digest = "ab".repeat(32);
+        let args = serve_args(&["--android-release-digest", &digest]);
+        let error = serve_runtime(&args).unwrap_err().to_string();
+        assert!(error.contains("required together"), "{error}");
+    }
+
+    #[test]
+    fn the_paths_and_digest_together_make_a_runtime_that_forwards_both() {
+        let digest = "ab".repeat(32);
+        let args = serve_args(&[
+            "--qemu-executable",
+            "/q",
+            "--qemu-img-executable",
+            "/i",
+            "--machine-init-executable",
+            "/m",
+            "--qemu-data",
+            "/d",
+            "--android-release-digest",
+            &digest,
+        ]);
+        let runtime = serve_runtime(&args).unwrap();
+        assert_eq!(runtime.release_digest(), Some(digest.as_str()));
+    }
 }

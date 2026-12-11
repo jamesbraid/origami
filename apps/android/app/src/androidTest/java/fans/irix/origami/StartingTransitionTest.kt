@@ -49,7 +49,7 @@ class StartingTransitionTest {
         try {
             val prom = File(root, "prom.bin").apply { writeBytes(ByteArray(16)) }
             OrigamiCore.openAndroid(root.absolutePath, context.applicationInfo.nativeLibraryDir,
-                root.absolutePath, context.cacheDir.absolutePath, null).use { core ->
+                root.absolutePath, "", context.cacheDir.absolutePath, null).use { core ->
                 try {
                     val machineKey = core.createMachine(OrigamiCreateRequest("Transition", "fake.1", null, null,
                         prom.absolutePath, null, null, null, null)).use { operation ->

@@ -56,6 +56,7 @@ class SerialConsoleInstrumentedTest {
             root.absolutePath,
             context.applicationInfo.nativeLibraryDir,
             root.absolutePath,
+            "",
             context.cacheDir.absolutePath,
             null,
         )

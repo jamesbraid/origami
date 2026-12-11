@@ -1,6 +1,5 @@
 package fans.irix.origami
 
-import android.system.Os
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.io.InputStream
@@ -13,19 +12,8 @@ import org.junit.Before
 import org.junit.Test
 
 class RuntimeAssetsTest {
-    private val variable = "ORIGAMI_ANDROID_QEMU_PROVENANCE_SHA256"
-    private var previous: String? = null
-
-    // The copy records the digest in the process environment, so each test starts without one.
-    @Before fun saveDigest() {
-        previous = Os.getenv(variable)
-        Os.unsetenv(variable)
-    }
-
-    @After fun restoreDigest() {
-        val saved = previous
-        if (saved == null) Os.unsetenv(variable) else Os.setenv(variable, saved, true)
-    }
+    // The copy remembers the first digest it saw, so each test starts without one.
+    @Before @After fun forgetDigest() = forgetReleaseDigestForTest()
 
     private fun assets(release: String?) = object : QemuRuntimeAssets {
         override fun list(path: String): Array<String> {
@@ -49,17 +37,17 @@ class RuntimeAssetsTest {
         val root = newRoot("qemu-update").apply { mkdirs() }
         val catalogue = File(root, "sgi-machines.json").apply { writeText("old catalogue") }
         val release = File(root, "release.json").apply { writeText("old release") }
-        copyQemuRuntimeData(assets("{}"), root)
+        val digest = copyQemuRuntimeData(assets("{}"), root)
         assertEquals(false, catalogue.exists())
         assertEquals("{}", release.readText())
-        assertEquals(sha256("{}"), Os.getenv(variable))
+        assertEquals(sha256("{}"), digest)
     }
 
     @Test fun mismatchedProvenanceLeavesPreviousRuntimeFilesUntouched() {
         val root = newRoot("qemu-mismatch").apply { mkdirs() }
         val catalogue = File(root, "sgi-machines.json").apply { writeText("old catalogue") }
         val release = File(root, "release.json").apply { writeText("old release") }
-        Os.setenv(variable, "0".repeat(64), true)
+        copyQemuRuntimeData(assets("[]"), newRoot("qemu-first").apply { mkdirs() })
         val failure = assertThrows(RuntimeAssetsException::class.java) { copyQemuRuntimeData(assets("{}"), root) }
         assertEquals(RuntimeAssetsProblem.PROVENANCE_CHANGED, failure.problem)
         assertEquals("old catalogue", catalogue.readText())

@@ -44,11 +44,11 @@ class HardwareGuestTest {
         assertTrue("disk fixture missing: $diskName", disk.isFile)
         val root = File(context.filesDir, "display-$product-${System.nanoTime()}")
         val data = File(context.filesDir, "qemu")
-        copyQemuRuntimeData(context.assets, data)
+        val digest = copyQemuRuntimeData(context.assets, data)
 
         OrigamiCore.openAndroid(
             root.absolutePath, context.applicationInfo.nativeLibraryDir,
-            data.absolutePath, context.cacheDir.absolutePath, null,
+            data.absolutePath, digest, context.cacheDir.absolutePath, null,
         ).use { core ->
             try {
                 core.setAndroidCopyMode(copyMode)

@@ -486,6 +486,8 @@ pub struct ServeArgs {
     #[arg(long, hide = true)]
     pub cache_dir: Option<PathBuf>,
     #[arg(long, hide = true)]
+    pub android_release_digest: Option<String>,
+    #[arg(long, hide = true)]
     pub instigator_executable: Option<PathBuf>,
 }
 
@@ -509,6 +511,26 @@ mod tests {
             panic!("expected hidden Serve action");
         };
         assert_eq!(args.android_admission.as_deref(), Some(encoded));
+    }
+
+    #[test]
+    fn hidden_serve_arguments_carry_the_android_release_digest() {
+        let digest = "ab".repeat(32);
+        let cli = Cli::try_parse_from([
+            "origami",
+            "_serve",
+            "/machines/octane",
+            "--android-release-digest",
+            &digest,
+        ])
+        .unwrap();
+        let Some(Action::Serve(args)) = cli.command else {
+            panic!("expected hidden Serve action");
+        };
+        assert_eq!(
+            args.android_release_digest.as_deref(),
+            Some(digest.as_str())
+        );
     }
 }
 

@@ -46,7 +46,7 @@ class SerialConsoleCaptureTest {
         val root = File(context.cacheDir, "serial-capture-${System.nanoTime()}").apply { mkdirs() }
         val prom = File(root, "prom.bin").apply { writeBytes(ByteArray(16)) }
         val core = OrigamiCore.openAndroid(root.absolutePath, context.applicationInfo.nativeLibraryDir,
-            root.absolutePath, context.cacheDir.absolutePath, null)
+            root.absolutePath, "", context.cacheDir.absolutePath, null)
         var machine: OrigamiMachine? = null
         val selected = mutableStateOf<OrigamiMachine?>(null)
         val dark = mutableStateOf(false)

@@ -357,6 +357,7 @@ pub struct Runtime {
     data: PathBuf,
     instigator: Option<PathBuf>,
     cache_dir: Option<PathBuf>,
+    release_digest: Option<String>,
 }
 
 impl Runtime {
@@ -390,7 +391,18 @@ impl Runtime {
             data: data.into(),
             instigator,
             cache_dir: None,
+            release_digest: None,
         }
+    }
+
+    /// The digest of the release manifest the Android APK shipped.
+    pub fn with_release_digest(mut self, digest: impl Into<String>) -> Self {
+        self.release_digest = Some(digest.into());
+        self
+    }
+
+    pub fn release_digest(&self) -> Option<&str> {
+        self.release_digest.as_deref()
     }
 
     pub fn with_cache_dir(mut self, cache_dir: impl Into<PathBuf>) -> Self {
@@ -420,6 +432,10 @@ impl Runtime {
         if let Some(path) = &self.cache_dir {
             args.push("--cache-dir".into());
             args.push(path.as_os_str().into());
+        }
+        if let Some(digest) = &self.release_digest {
+            args.push("--android-release-digest".into());
+            args.push(digest.into());
         }
         args
     }
@@ -1323,7 +1339,7 @@ pub fn launch(
         return Err(format!("packaged QEMU missing: {}", qemu.display()).into());
     }
     let android_release = if cfg!(target_os = "android") {
-        crate::catalogue::load_android_archive(rt.data())?
+        crate::catalogue::load_android_archive(rt.data(), rt.release_digest())?
     } else {
         None
     };
@@ -2229,6 +2245,17 @@ mod tests {
                 "/private/cache"
             ]
         );
+    }
+
+    #[test]
+    fn the_release_digest_is_forwarded_to_the_runner() {
+        let digest = "ab".repeat(32);
+        let runtime = Runtime::with_executables("/q", "/i", "/m", "/d", None)
+            .with_release_digest(digest.clone());
+        assert_eq!(runtime.release_digest(), Some(digest.as_str()));
+        let args = runtime.runner_arguments();
+        assert_eq!(args[args.len() - 2], "--android-release-digest");
+        assert_eq!(args[args.len() - 1], digest.as_str());
     }
 
     #[test]

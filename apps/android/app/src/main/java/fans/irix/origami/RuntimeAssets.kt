@@ -1,14 +1,16 @@
 package fans.irix.origami
 
 import android.content.res.AssetManager
-import android.system.Os
 import java.io.File
 import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
-private const val RELEASE_DIGEST = "ORIGAMI_ANDROID_QEMU_PROVENANCE_SHA256"
+/** The digest the first copy in this process saw; a later copy of a different APK is refused. */
+private var firstDigest: String? = null
+
+@Synchronized internal fun forgetReleaseDigestForTest() { firstDigest = null }
 
 internal enum class RuntimeAssetsProblem { NO_PROVENANCE, PROVENANCE_CHANGED, DIRECTORY_IS_A_LINK, CANNOT_CREATE_DIRECTORY }
 
@@ -24,19 +26,20 @@ internal interface QemuRuntimeAssets {
     fun open(path: String): InputStream
 }
 
-fun copyQemuRuntimeData(assets: AssetManager, root: File) =
+/** Copies the QEMU release manifest to [root] and returns its SHA-256, which the core checks it against. */
+fun copyQemuRuntimeData(assets: AssetManager, root: File): String =
     copyQemuRuntimeData(object : QemuRuntimeAssets {
         override fun list(path: String) = assets.list(path)
         override fun open(path: String) = assets.open(path)
     }, root)
 
 @Synchronized
-internal fun copyQemuRuntimeData(assets: QemuRuntimeAssets, root: File) {
+internal fun copyQemuRuntimeData(assets: QemuRuntimeAssets, root: File): String {
     val bundled = assets.list("qemu") ?: emptyArray()
     if ("release.json" !in bundled) throw RuntimeAssetsException(RuntimeAssetsProblem.NO_PROVENANCE)
     val bytes = assets.open("qemu/release.json").use { it.readBytes() }
     val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { byte -> "%02x".format(byte) }
-    val previous = Os.getenv(RELEASE_DIGEST)
+    val previous = firstDigest
     need(previous == null || previous == hash, RuntimeAssetsProblem.PROVENANCE_CHANGED)
 
     need(!Files.isSymbolicLink(root.toPath()), RuntimeAssetsProblem.DIRECTORY_IS_A_LINK)
@@ -44,7 +47,8 @@ internal fun copyQemuRuntimeData(assets: QemuRuntimeAssets, root: File) {
     // A catalogue left by an earlier build must not stand in for QEMU's own machine list.
     Files.deleteIfExists(File(root, "sgi-machines.json").toPath())
     copyAsset(File(root, "release.json")) { bytes.inputStream() }
-    if (previous == null) Os.setenv(RELEASE_DIGEST, hash, false)
+    if (previous == null) firstDigest = hash
+    return hash
 }
 
 private fun copyAsset(destination: File, open: () -> InputStream) {

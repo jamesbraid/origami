@@ -2214,6 +2214,7 @@ impl OrigamiCore {
         library_root: String,
         native_library_dir: String,
         qemu_data_dir: String,
+        qemu_release_digest: String,
         cache_dir: String,
         observer: Option<Arc<dyn OrigamiObserver>>,
         media_cache_dir: Option<String>,
@@ -2238,6 +2239,7 @@ impl OrigamiCore {
         let engines = engines::build_android(
             &PathBuf::from(native_library_dir),
             &PathBuf::from(qemu_data_dir),
+            &qemu_release_digest,
             &socket_root,
             &media_cache,
         )?;

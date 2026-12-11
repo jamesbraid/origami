@@ -604,11 +604,12 @@ class SessionService : Service() {
                 try {
                     val current = core ?: run {
                         val data = File(filesDir, "qemu")
-                        copyQemuRuntimeData(assets, data)
+                        val digest = copyQemuRuntimeData(assets, data)
                         OrigamiCore.openAndroid(
                             File(filesDir, "machines").absolutePath,
                             applicationInfo.nativeLibraryDir,
                             data.absolutePath,
+                            digest,
                             cacheDir.absolutePath,
                             observer,
                             androidMediaCache(cacheDir, noBackupFilesDir).absolutePath,
