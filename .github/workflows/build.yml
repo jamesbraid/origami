@@ -279,6 +279,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      # The key covers the plugin versions, which the dependency lockfile does not.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: gradle-release-${{ hashFiles('apps/android/gradle/verification-metadata.xml', 'apps/android/app/gradle.lockfile', 'apps/android/gradle/wrapper/gradle-wrapper.properties', 'apps/android/**/*.gradle.kts') }}
+          restore-keys: gradle-release-
       - name: Android SDK, NDK and Rust
         run: |
           apps/android/ci/sdk.sh
