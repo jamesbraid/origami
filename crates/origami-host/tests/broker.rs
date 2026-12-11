@@ -441,7 +441,15 @@ fn lease_grants_race_with_sends_without_a_stray_byte() {
             for _ in 0..(i % 7) {
                 thread::yield_now();
             }
-            let g = leaser.lease().unwrap();
+            // Not a timing test: a sender held off the CPU past the broker's timeout only delays the grant.
+            let give_up = Instant::now() + Duration::from_secs(20);
+            let g = loop {
+                match leaser.lease() {
+                    Ok(g) => break g,
+                    Err(InputError::Stalled) if Instant::now() < give_up => {}
+                    Err(e) => panic!("lease failed (iteration {i}): {e}"),
+                }
+            };
             h.join().unwrap();
             g
         });
