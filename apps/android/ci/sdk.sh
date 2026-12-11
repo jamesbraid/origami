@@ -8,7 +8,7 @@ sha256=c71a5ad028f8cd0ed744b0876beb0007f93d082a7ba3e215685bb2b6420da9d3
 sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
 if [ ! -x "$sdkmanager" ]; then
     work=$(mktemp -d)
-    curl --fail --silent --show-error --location --proto '=https' \
+    curl --fail --silent --show-error --location --proto '=https' --retry 6 --retry-all-errors \
         --output "$work/$tools" "https://dl.google.com/android/repository/$tools"
     printf '%s  %s\n' "$sha256" "$work/$tools" | sha256sum -c -
     mkdir -p "$ANDROID_HOME/cmdline-tools"
