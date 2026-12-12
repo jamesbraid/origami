@@ -170,7 +170,10 @@ power_off() { # power_off NAME METHOD BROKEN
   timeout "${POWER_OFF_TIMEOUT:-3600}" "$adb" shell am instrument -w -r \
     -e privateGuestDisplay octane2 -e privateGuestStopSeconds "${STOP_SECONDS:-120}" \
     -e class "fans.irix.origami.HardwarePowerOffTest#$2" \
-    "$pkg".test/androidx.test.runner.AndroidJUnitRunner > "$out/$1.txt" 2>&1 || "$adb" shell am force-stop "$pkg"
+    "$pkg".test/androidx.test.runner.AndroidJUnitRunner > "$out/$1.txt" 2>&1 || {
+    [ $? -ne 124 ] || echo "$1 timed out; one known cause is the x86_64 emulator's arm64 translator wedging a fork, see dev/development.md#booting-a-published-apk" >&2
+    "$adb" shell am force-stop "$pkg"
+  }
   "$adb" logcat -d -s OrigamiPowerOff Origami OrigamiDisplay AndroidRuntime TestRunner > "$out/$1-logcat.txt"
   grep -q "^OK (1 test)" "$out/$1.txt" && ! grep -q "INSTRUMENTATION_STATUS_CODE: -4" "$out/$1.txt" &&
     grep -q "OrigamiPowerOff.*breakDisplay=$3 stopped in" "$out/$1-logcat.txt" || status=1

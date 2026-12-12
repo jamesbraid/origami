@@ -306,6 +306,14 @@ which the workflow sets for a release, the script fails unless the APK is validl
 with the certificate in `ANDROID_CERT_SHA256`. This is an emulator, not a device: Vulkan
 comes from SwiftShader.
 
+A known way for the boot to hang is in the emulator, not the app. A `fork` there can
+leave the child waiting forever, before `exec`, on a lock inside the arm64 translator
+(`libndk_translation.so`) that another thread presumably held at the fork, so QEMU never
+starts. A test binary that spawned with plain std `Command`, with no `pre_exec`, hung in
+15 of 15 runs with one busy thread and with four. The stuck child sat in `futex_wait` on
+an address in the anonymous mapping just after the library. A hand transcription of
+those measurements is in the evidence store under `android-translator-fork-20261212`.
+
 ## Machine list and state
 
 The CLI reads its machine offerings from the QEMU it launches. It starts that
