@@ -1899,6 +1899,13 @@ pub fn origami_mib(size: u32) -> String {
 }
 
 #[cfg(target_os = "android")]
+/// An engine's display name, such as `QEMU (Origami)`, as the desktop pickers list it.
+#[uniffi::export]
+pub fn origami_engine_name(id: String) -> String {
+    f::engine_name(&id)
+}
+
+#[cfg(target_os = "android")]
 /// A model with its default memory, as the New Machine picker lists it.
 #[uniffi::export]
 pub fn origami_model_with_memory(label: String, size: u32) -> String {

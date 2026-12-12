@@ -89,6 +89,7 @@ import uniffi.origami_ffi.origamiAndroidError
 import uniffi.origami_ffi.origamiLibraryLabel
 import uniffi.origami_ffi.origamiSettingsLabel
 import uniffi.origami_ffi.origamiTransferLabel
+import uniffi.origami_ffi.origamiEngineName
 import uniffi.origami_ffi.origamiMib
 import uniffi.origami_ffi.origamiModelWithMemory
 import uniffi.origami_ffi.origamiRequiresLocalProm
@@ -296,7 +297,7 @@ internal fun MediaSetup(
                         SetupSection(origamiUiString(OrigamiUiString.MACHINE))
                         val engines = offerings.map { it.engine }.distinct()
                         if (catalogueError == null && !loading && engines.size > 1) {
-                            SetupPicker(origamiUiString(OrigamiUiString.ENGINE), selected?.engine.orEmpty(), engines) { engine ->
+                            EnginePicker(origamiUiString(OrigamiUiString.ENGINE), selected?.engine.orEmpty(), engines) { engine ->
                                 offerings.firstOrNull { it.engine == engine }?.let(::selectOffering)
                             }
                         }
@@ -537,8 +538,9 @@ private fun <T> SetupPicker(
 }
 
 @Composable
-private fun SetupPicker(label: String, selected: String, options: List<String>, onSelect: (String) -> Unit) =
-    SetupPicker(label, selected, options.map { SettingOption(it, it) }, onSelect = onSelect)
+private fun EnginePicker(label: String, selected: String, engines: List<String>, onSelect: (String) -> Unit) =
+    SetupPicker(label, selected.takeIf { it.isNotEmpty() }?.let(::origamiEngineName).orEmpty(),
+        engines.map { SettingOption(it, origamiEngineName(it)) }, onSelect = onSelect)
 
 @Composable
 private fun OfferingPicker(
