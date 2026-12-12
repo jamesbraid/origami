@@ -323,6 +323,17 @@ unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_present(
     }
 }
 
+#[cfg(feature = "android-test-hooks")]
+#[no_mangle]
+extern "system" fn Java_fans_irix_origami_DisplayTestHooks_nativeBreakAndroidSession(
+    _: *mut c_void,
+    _: *mut c_void,
+    on: u8,
+) {
+    origami_display::test_hooks::BREAK_ANDROID_SESSION
+        .store(on != 0, std::sync::atomic::Ordering::Release);
+}
+
 #[no_mangle]
 unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_closeHardwareWindow(
     _: *mut c_void,

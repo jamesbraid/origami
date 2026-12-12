@@ -18,6 +18,14 @@ mod socket_input;
 mod transport;
 pub mod v4;
 
+/// Test-only switches, built with the `test-hooks` feature.
+#[cfg(feature = "test-hooks")]
+pub mod test_hooks {
+    /// Refuse the next Android regions as a PowerVR phone's producer made the viewer do.
+    pub static BREAK_ANDROID_SESSION: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+}
+
 pub use display::{Display, Stats, Taken};
 pub use import::{GpuImportError, Importer};
 pub use region::{Handle, Memory};

@@ -6,6 +6,10 @@ edition = "2021"
 rust-version = "1.95"
 license = "BSD-3-Clause"
 
+[features]
+# Lets an instrumented test make the viewer refuse an Android session. Never in a release.
+test-hooks = []
+
 [dependencies]
 origami-engine = { path = "../origami-engine" }
 memmap2 = "0.9"

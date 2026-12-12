@@ -20,6 +20,8 @@ default = ["qemu", "render", "ghostty"]
 fake = ["origami-engine/fake", "origami-core/fake", "origami-core/selftest"]
 android-vulkan-diagnostic = ["fake", "render", "origami-render/android-vulkan-diagnostic"]
 android-hardware-buffer = ["render"]
+# A JNI switch that makes the viewer refuse Android sessions, for instrumented tests only.
+android-test-hooks = ["android-hardware-buffer", "origami-display/test-hooks"]
 # QemuEngine as the engine, unless `fake` is on.
 qemu = ["dep:origami-qemu"]
 # The C frame plane's view functions (attach, resize, present).

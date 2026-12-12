@@ -558,6 +558,17 @@ pub struct Session {
     pub frames_received: u64,
 }
 
+/// The PowerVR phone's failure, on demand: see `crate::test_hooks`.
+fn test_hook_break() -> Result<(), SessionError> {
+    #[cfg(feature = "test-hooks")]
+    if crate::test_hooks::BREAK_ANDROID_SESSION.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(SessionError::Protocol(
+            "shared-memory pixel slot in Android imported session (test hook)".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// How often a handshake waiting for the producer checks whether to give up.
 const HANDSHAKE_SLICE: Duration = Duration::from_millis(100);
 
@@ -719,6 +730,7 @@ impl Session {
                     }
                     ToViewer::Error(e) => return Err(SessionError::Producer(e)),
                     ToViewer::Region(r) if r.storage == wire::STORAGE_ANDROID_HARDWARE_BUFFER => {
+                        test_hook_break()?;
                         if android_side.is_none() || pre_android.len() >= wire::MAX_SLOTS {
                             return Err(SessionError::Protocol(
                                 "unexpected or excessive Android region".into(),
@@ -1116,6 +1128,7 @@ impl Session {
         match msg? {
             ToViewer::Frame(f) => self.on_frame(f)?,
             ToViewer::Region(r) if r.storage == wire::STORAGE_ANDROID_HARDWARE_BUFFER => {
+                test_hook_break()?;
                 self.accept_android_region(r)?;
             }
             ToViewer::Region(r) => {

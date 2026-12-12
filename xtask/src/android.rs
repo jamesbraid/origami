@@ -348,6 +348,21 @@ fn check_jni(image: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// The instrumented tests' JNI switch that breaks the display, built only with
+/// origami-ffi's `android-test-hooks`, must never reach a release.
+const TEST_HOOK_SYMBOL: &[u8] =
+    b"Java_fans_irix_origami_DisplayTestHooks_nativeBreakAndroidSession";
+
+fn check_no_test_hooks(image: &[u8]) -> Result<()> {
+    if image
+        .windows(TEST_HOOK_SYMBOL.len())
+        .any(|window| window == TEST_HOOK_SYMBOL)
+    {
+        return Err("liborigami_ffi.so was built with android-test-hooks".into());
+    }
+    Ok(())
+}
+
 /// What `aapt2` reports of an APK's manifest, after the checks every
 /// release APK must pass.
 #[derive(Debug, PartialEq)]
@@ -941,7 +956,9 @@ pub fn dist(version: &str, release: bool, qemu_archive: Option<&Path>, out: &Pat
         run(ndk_cargo(&llvm, &args))?;
         archive::copy_file(&release_dir.join(built), &libs.join(to))?;
     }
-    check_jni(&fs::read(libs.join("liborigami_ffi.so"))?)?;
+    let jni = fs::read(libs.join("liborigami_ffi.so"))?;
+    check_jni(&jni)?;
+    check_no_test_hooks(&jni)?;
     let sysroot = llvm.join(format!("sysroot/usr/lib/{TRIPLE}/{MIN_API}"));
     for entry in fs::read_dir(&libs)? {
         let path = entry?.path();
@@ -1383,6 +1400,22 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
         .err()
         .unwrap();
         assert!(error.to_string().contains("twice"), "{error}");
+    }
+
+    #[test]
+    fn a_jni_library_with_the_test_hooks_is_refused() {
+        let mut image = elf(PAGE, None);
+        check_no_test_hooks(&image).unwrap();
+        image.extend(TEST_HOOK_SYMBOL);
+        let error = check_no_test_hooks(&image).unwrap_err().to_string();
+        assert!(error.contains("android-test-hooks"), "{error}");
+    }
+
+    #[test]
+    #[ignore = "reads a JNI library built with --features android-test-hooks"]
+    fn a_hook_build_of_the_jni_library_is_refused() {
+        let path = std::env::var_os("ORIGAMI_TEST_HOOKED_JNI").unwrap();
+        assert!(check_no_test_hooks(&fs::read(path).unwrap()).is_err());
     }
 
     #[test]
