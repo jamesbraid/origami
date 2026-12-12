@@ -489,10 +489,18 @@ private fun SetupSection(text: String) {
 /** A chosen file, or none yet, with the button that picks it. */
 @Composable
 private fun FileChoice(name: String?, @DrawableRes icon: Int, buttonLabel: String, onChoose: () -> Unit) {
+    if (name == null) {
+        // Nothing chosen yet: only the way to choose, not an empty slot.
+        FilledTonalButton(onClick = onChoose, contentPadding = ButtonDefaults.ButtonWithIconContentPadding) {
+            ButtonIcon(icon)
+            Text(buttonLabel)
+        }
+        return
+    }
     OutlinedCard(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(icon), null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(name.orEmpty(), Modifier.weight(1f).padding(horizontal = 16.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
+            Text(name, Modifier.weight(1f).padding(horizontal = 16.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodyLarge)
             FilledTonalButton(onClick = onChoose) { Text(buttonLabel) }
         }
