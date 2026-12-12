@@ -1005,6 +1005,19 @@ fn nic_option(
     option
 }
 
+/// qcow2 keeps new cluster mappings in memory until a flush, so a killed QEMU
+/// would otherwise lose writes the guest saw complete.
+const QCOW2_CACHE: &str = "writethrough";
+
+/// The cache option of a drive: Android's private qcow2 overlays write through.
+fn drive_cache(format: &str, read_only: bool, android: bool) -> String {
+    if android && format == "qcow2" && !read_only {
+        format!(",cache={QCOW2_CACHE}")
+    } else {
+        String::new()
+    }
+}
+
 fn add_drive(args: &mut Vec<String>, dir: &Path, offering: &Offering, drive: &Drive, index: usize) {
     let path = resolve(dir, &drive.image);
     let format = if path.extension().is_some_and(|ext| ext == "qcow2") {
@@ -1017,11 +1030,12 @@ fn add_drive(args: &mut Vec<String>, dir: &Path, offering: &Offering, drive: &Dr
     // A CHD disk takes guest writes into <image>.diff.chd and folds them
     // back at a clean exit; overlay=on keeps the diff instead.
     let overlay = if drive.overlay { ",overlay=on" } else { "" };
+    let cache = drive_cache(format, drive.read_only, cfg!(target_os = "android"));
     let id = format!("drive{index}");
     args.extend([
         "-drive".into(),
         format!(
-            "if=none,id={id},file={},format={format},readonly={}{overlay}",
+            "if=none,id={id},file={},format={format},readonly={}{overlay}{cache}",
             qemu_path_option(&path),
             if drive.read_only { "on" } else { "off" }
         ),
@@ -2696,6 +2710,61 @@ mod tests {
             drive_option(true),
             "if=none,id=drive0,file=/images/irix.chd,format=chd,readonly=off,overlay=on"
         );
+    }
+
+    #[test]
+    fn only_an_android_writable_qcow2_disk_writes_through() {
+        assert_eq!(drive_cache("qcow2", false, true), ",cache=writethrough");
+        assert_eq!(drive_cache("qcow2", true, true), "");
+        assert_eq!(drive_cache("chd", false, true), "");
+        assert_eq!(drive_cache("qcow2", false, false), "");
+    }
+
+    #[test]
+    #[ignore = "requires QEMU's qemu-io and qemu-img"]
+    fn a_killed_qemu_keeps_the_writes_it_acknowledged() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let tool = |name| std::env::var_os(name).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let (base, overlay) = (root.path().join("base.raw"), root.path().join("disk.qcow2"));
+        std::fs::File::create(&base)
+            .unwrap()
+            .set_len(64 << 20)
+            .unwrap();
+        let created = Command::new(tool("ORIGAMI_TEST_QEMU_IMG"))
+            .args(["create", "-q", "-f", "qcow2", "-F", "raw", "-b"])
+            .args([&base, &overlay])
+            .status()
+            .unwrap();
+        assert!(created.success());
+        let mut io = Command::new(tool("ORIGAMI_TEST_QEMU_IO"))
+            .args(["-t", QCOW2_CACHE, "-f", "qcow2"])
+            .arg(&overlay)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = io.stdin.take().unwrap();
+        input.write_all(b"write -P 0xaa 0 1M\n").unwrap();
+        let mut acked = std::io::BufReader::new(io.stdout.take().unwrap());
+        let mut line = String::new();
+        while !line.contains("wrote") {
+            line.clear();
+            assert_ne!(
+                std::io::BufRead::read_line(&mut acked, &mut line).unwrap(),
+                0
+            );
+        }
+        io.kill().unwrap();
+        io.wait().unwrap();
+        let read = Command::new(tool("ORIGAMI_TEST_QEMU_IO"))
+            .args(["-f", "qcow2", "-c", "read -P 0xaa 0 1M"])
+            .arg(&overlay)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&read.stdout);
+        assert!(!text.contains("verification failed"), "{text}");
     }
 
     #[test]
