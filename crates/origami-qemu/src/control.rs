@@ -138,22 +138,42 @@ fn stop_until(dir: &Path, deadline: Option<Instant>) -> Result<()> {
     // it is still alive, so keep waiting instead of reporting a dead machine.
     // The lock is read before the attempt: a refused connection takes 2 s to
     // fail on Windows, long enough for the runner to finish and let go.
-    let qmp = verified_qmp(&record).or_else(|error| {
-        // A private QMP client can delay the greeting. Retry before writing quit.
-        if !locked
-            || record.qmp_socket.is_none()
-            || !is_locked(dir)?
-            || !read(dir)
-                .is_ok_and(|current| current.pid == record.pid && current.name == record.name)
-        {
-            return Err(error);
-        }
-        verified_qmp_within(&record, PROBE_TIMEOUT)
-    });
-    if let Err(error) = qmp.and_then(|mut qmp| Ok(qmp.write_command(&qmp::quit {})?)) {
+    let quit = || -> Result<()> {
+        let qmp = verified_qmp(&record).or_else(|error| {
+            // A private QMP client can delay the greeting. Retry before writing quit.
+            if !locked
+                || record.qmp_socket.is_none()
+                || !is_locked(dir)?
+                || !read(dir)
+                    .is_ok_and(|current| current.pid == record.pid && current.name == record.name)
+            {
+                return Err(error);
+            }
+            verified_qmp_within(&record, PROBE_TIMEOUT)
+        });
+        qmp.and_then(|mut qmp| Ok(qmp.write_command(&qmp::quit {})?))
+    };
+    let mut asked = true;
+    if let Err(error) = quit() {
         if !locked {
             return Err(error);
         }
+        eprintln!("could not ask QEMU to quit yet ({error}); asking again while waiting");
+        asked = false;
+    }
+    if !asked {
+        // The runner's own QMP client can hold the private socket while QEMU starts.
+        return wait_until_with(dir, deadline, &mut || {
+            // A new run of the machine under the same lock must not get this quit.
+            if !read(dir).is_ok_and(|now| now.pid == record.pid && now.name == record.name) {
+                return true;
+            }
+            if !asked && quit().is_ok() {
+                asked = true;
+                eprintln!("asked QEMU to quit");
+            }
+            false
+        });
     }
     if runner_gone {
         while qemu_alive(&record) {
@@ -183,6 +203,15 @@ pub fn wait_for_exit(dir: &Path) -> Result<()> {
 }
 
 fn wait_until(dir: &Path, deadline: Option<Instant>) -> Result<()> {
+    wait_until_with(dir, deadline, &mut || false)
+}
+
+/// [`wait_until`], calling `tick` after each poll; it ends the wait by returning true.
+fn wait_until_with(
+    dir: &Path,
+    deadline: Option<Instant>,
+    tick: &mut dyn FnMut() -> bool,
+) -> Result<()> {
     let started = Instant::now();
     let log = dir.join("logs/runner.log");
     let log_start = fs::metadata(&log).map_or(0, |meta| meta.len());
@@ -194,6 +223,9 @@ fn wait_until(dir: &Path, deadline: Option<Instant>) -> Result<()> {
             return Err("QEMU did not exit in time".into());
         }
         std::thread::sleep(POLL_INTERVAL);
+        if tick() {
+            return Ok(());
+        }
         let elapsed = started.elapsed();
         if !announced && elapsed >= Duration::from_secs(2) {
             announced = true;
@@ -566,17 +598,67 @@ mod private_qmp_tests {
 
     #[test]
     fn clean_stop_retries_a_failed_qmp_handshake() {
-        use origami_machine::control::{lock_for_edit, write};
-        use std::io::{BufRead, BufReader};
-        use std::sync::mpsc;
+        clean_stop_delivers_quit_after_dropped_connections(1);
+    }
 
+    #[test]
+    fn clean_stop_keeps_asking_while_another_client_holds_qmp() {
+        clean_stop_delivers_quit_after_dropped_connections(4);
+    }
+
+    fn clean_stop_delivers_quit_after_dropped_connections(dropped: usize) {
         let dir = tempfile::tempdir().unwrap();
-        let lock = lock_for_edit(dir.path(), "test").unwrap();
-        let path = dir.path().join("qmp");
+        let lock = origami_machine::control::lock_for_edit(dir.path(), "test").unwrap();
+        let mut attempts = 0;
+        let (server, quits) = quit_server(dir.path(), move || {
+            attempts += 1;
+            attempts > dropped
+        });
+        let machine = dir.path().to_owned();
+        let worker = std::thread::spawn(move || stop(&machine));
+        let delivered = quits.recv_timeout(Duration::from_secs(4)).is_ok();
+        drop(lock);
+        let result = worker.join().unwrap();
+        server.join().unwrap();
+        assert!(delivered, "stop did not retry the QMP handshake");
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn a_retried_quit_never_reaches_a_restarted_machine() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let lock = origami_machine::control::lock_for_edit(dir.path(), "test").unwrap();
+        let restarted = std::sync::Arc::new(AtomicBool::new(false));
+        let serve = restarted.clone();
+        let (server, quits) = quit_server(dir.path(), move || serve.load(Ordering::Acquire));
+        let machine = dir.path().to_owned();
+        let worker = std::thread::spawn(move || stop(&machine));
+        std::thread::sleep(Duration::from_millis(500));
+        // The same machine starts again under another runner while the lock is held.
+        let mut record = read(dir.path()).unwrap();
+        record.pid += 1;
+        origami_machine::control::write(dir.path(), &record).unwrap();
+        restarted.store(true, Ordering::Release);
+        let quit = quits.recv_timeout(Duration::from_secs(2)).is_ok();
+        drop(lock);
+        worker.join().unwrap().unwrap();
+        server.join().unwrap();
+        assert!(!quit, "the restarted machine was asked to quit");
+    }
+
+    /// A private QMP endpoint for the machine "expected" in `dir` that drops
+    /// each connection until `serve` says otherwise, then reports a quit.
+    fn quit_server(
+        dir: &Path,
+        mut serve: impl FnMut() -> bool + Send + 'static,
+    ) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Receiver<()>) {
+        use std::io::{BufRead, BufReader};
+        let path = dir.join("qmp");
         let listener = UnixListener::bind(&path).unwrap();
         listener.set_nonblocking(true).unwrap();
-        write(
-            dir.path(),
+        origami_machine::control::write(
+            dir,
             &Record {
                 pid: std::process::id(),
                 qemu_pid: std::process::id(),
@@ -586,10 +668,9 @@ mod private_qmp_tests {
             },
         )
         .unwrap();
-        let (ready_tx, ready_rx) = mpsc::channel();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(3);
-            let mut attempts = 0;
             while Instant::now() < deadline {
                 let (mut stream, _) = match listener.accept() {
                     Ok(value) => value,
@@ -599,8 +680,7 @@ mod private_qmp_tests {
                     }
                     Err(error) => panic!("{error}"),
                 };
-                attempts += 1;
-                if attempts == 1 {
+                if !serve() {
                     continue;
                 }
                 // macOS hands out accepted sockets non-blocking like the listener.
@@ -629,14 +709,7 @@ mod private_qmp_tests {
                 return;
             }
         });
-        let machine = dir.path().to_owned();
-        let worker = std::thread::spawn(move || stop(&machine));
-        let delivered = ready_rx.recv_timeout(Duration::from_secs(4)).is_ok();
-        drop(lock);
-        let result = worker.join().unwrap();
-        server.join().unwrap();
-        assert!(delivered, "stop did not retry the QMP handshake");
-        assert!(result.is_ok());
+        (server, ready_rx)
     }
 
     #[test]
