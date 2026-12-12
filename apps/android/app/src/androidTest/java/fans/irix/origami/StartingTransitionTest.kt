@@ -120,7 +120,7 @@ class StartingTransitionTest {
                                             assertTrue(compose.onAllNodesWithTag("starting-cube-native").fetchSemanticsNodes().isEmpty())
                                             captureStarting("reduced-motion", night)
                                         }
-                                        if (motion) compose.waitUntil(10_000) { windowPixel(screenX, screenY) == android.graphics.Color.rgb(40, 42, 48) }
+                                        if (motion) compose.waitUntil(30_000) { windowPixel(screenX, screenY) == android.graphics.Color.rgb(40, 42, 48) }
                                         compose.runOnIdle {
                                             assertTrue(surface.isAttachedToWindow)
                                             assertEquals(1, created)

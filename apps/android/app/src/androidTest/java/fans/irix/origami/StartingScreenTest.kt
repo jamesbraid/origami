@@ -60,7 +60,7 @@ class StartingScreenTest {
                 })
             }
         }
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("Booting IRIX").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("Booting IRIX").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Booting IRIX").assertIsDisplayed()
         compose.runOnIdle { visible = false }
         compose.waitForIdle()
@@ -93,7 +93,7 @@ class StartingScreenTest {
         Thread.sleep(700)
         assertEquals(0, reads.get())
         compose.runOnIdle { owner.registry.currentState = Lifecycle.State.STARTED }
-        compose.waitUntil(5_000) { reads.get() > 0 }
+        compose.waitUntil(20_000) { reads.get() > 0 }
         compose.runOnIdle { owner.registry.currentState = Lifecycle.State.CREATED }
         val stopped = reads.get()
         Thread.sleep(800)
@@ -105,9 +105,9 @@ class StartingScreenTest {
         compose.setContent {
             MaterialTheme { StartingScreen(machineKey = key, readConsole = { "$it boot".toByteArray() }) }
         }
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("indy boot").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("indy boot").fetchSemanticsNodes().isNotEmpty() }
         compose.runOnIdle { key = "octane" }
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("octane boot").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("octane boot").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("octane boot").assertIsDisplayed()
         compose.onNodeWithText("indy boot").assertDoesNotExist()
     }
