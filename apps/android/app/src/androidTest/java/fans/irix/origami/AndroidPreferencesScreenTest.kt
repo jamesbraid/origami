@@ -2,6 +2,7 @@ package fans.irix.origami
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import org.junit.Assert.assertEquals
@@ -33,7 +34,7 @@ class AndroidPreferencesScreenTest {
         compose.onNodeWithText(settingText(uniffi.origami_ffi.OrigamiUiString.CHECK_THOROUGHLY_ALSO_READS_THE)).assertIsDisplayed()
         compose.onNodeWithText(settingText(uniffi.origami_ffi.OrigamiUiString.CHECK_NOW)).performClick()
         compose.runOnIdle { assertEquals(1, checks) }
-        compose.onNodeWithText(settingText(uniffi.origami_ffi.OrigamiUiString.BACK)).performClick()
+        compose.onNodeWithContentDescription(settingText(uniffi.origami_ffi.OrigamiUiString.BACK)).performClick()
         compose.onNodeWithText(origamiSettingsLabel(OrigamiSettingsLabel.IN_THE_BACKGROUND)).assertIsDisplayed()
     }
 

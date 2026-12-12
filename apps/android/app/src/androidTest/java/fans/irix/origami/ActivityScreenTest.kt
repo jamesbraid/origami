@@ -618,7 +618,7 @@ class ActivityScreenTest {
         val copyMode = compose.onNodeWithText(origamiSettingsLabel(OrigamiSettingsLabel.COPY_DISPLAY_MODE))
         copyMode.performScrollTo().assertIsOff()
         if (enabled) copyMode.performClick().assertIsOn()
-        compose.onNodeWithText(origamiUiString(OrigamiUiString.BACK)).performClick()
+        compose.onNodeWithContentDescription(origamiUiString(OrigamiUiString.BACK)).performClick()
     }
 
     private fun startMachine(key: String) {

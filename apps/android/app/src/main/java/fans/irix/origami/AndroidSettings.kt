@@ -1,22 +1,44 @@
 package fans.irix.origami
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -24,9 +46,16 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import uniffi.origami_ffi.OrigamiBootConsole
 import uniffi.origami_ffi.OrigamiChange
@@ -64,6 +93,17 @@ private enum class MachineSettingsPane {
         SHARES -> origamiUiString(OrigamiUiString.SHARED_FOLDERS)
         STARTUP -> settingText(OrigamiUiString.STARTUP_FIRMWARE)
         INPUT -> settingText(OrigamiUiString.INPUT)
+    }
+
+    fun icon(): Int = when (this) {
+        GENERAL -> R.drawable.ic_info
+        PROCESSOR -> R.drawable.ic_memory
+        GRAPHICS -> R.drawable.ic_desktop_windows
+        DRIVES -> R.drawable.ic_hard_drive
+        NETWORK -> R.drawable.ic_lan
+        SHARES -> R.drawable.ic_folder_shared
+        STARTUP -> R.drawable.ic_power_settings_new
+        INPUT -> R.drawable.ic_keyboard
     }
 }
 
@@ -112,20 +152,17 @@ internal fun AndroidMachineSettings(
         subtitle = name,
         expanded = expanded,
         choices = MachineSettingsPane.entries.map { it.label() },
+        icons = MachineSettingsPane.entries.map { it.icon() },
         onBack = onBack,
         initialPane = initialPane,
         banner = {
             if (locked) {
-                Text(
-                    settingText(OrigamiUiString.THIS_MACHINE_IS_RUNNING_HARDWARE),
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                OrigamiBanner(
+                    settingText(OrigamiUiString.POWER_OFF_TO_CHANGE_HARDWARE_SETTINGS), R.drawable.ic_info,
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    actionLabel = if (canPowerOff) settingText(OrigamiUiString.POWER_OFF) else null,
+                    onAction = onPowerOff,
                 )
-                if (canPowerOff) {
-                    TextButton(onClick = onPowerOff, enabled = access.live) {
-                        Text(settingText(OrigamiUiString.POWER_OFF))
-                    }
-                }
             }
         },
     ) { index ->
@@ -155,7 +192,9 @@ internal fun AndroidMachineSettings(
                     }, access.hardware,
                 ) { onChange(OrigamiChange.SetMemory(it)) }
                 memoryAdmissions.firstOrNull { it.memoryPerNodeMib == settings.memoryPerNodeMib && !it.allowed }
-                    ?.problem?.let { problem -> Text(problem, color = MaterialTheme.colorScheme.error) }
+                    ?.problem?.let { problem ->
+                        Text(problem, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
+                    }
             }
             MachineSettingsPane.GRAPHICS -> {
                 if (settings.pipes.isEmpty()) SettingValue(origamiSettingsLabel(OrigamiSettingsLabel.NO_GRAPHICS_CONFIGURED))
@@ -164,31 +203,38 @@ internal fun AndroidMachineSettings(
             MachineSettingsPane.DRIVES -> {
                 if (settings.drives.isEmpty()) SettingValue(origamiSettingsLabel(OrigamiSettingsLabel.NO_DRIVES_ATTACHED))
                 settings.drives.forEach { drive ->
-                    SettingValue(drive.name, drive.image.substringAfterLast('/').ifBlank { null })
-                    if (drive.kind == "cdrom") {
-                        if (onChangeCd != null) {
-                            TextButton(onClick = { onChangeCd(drive.name) }, enabled = access.live) {
-                                Text(settingText(OrigamiUiString.CHANGE_CD))
+                    SettingValue(drive.name, drive.image.substringAfterLast('/').ifBlank { null },
+                        icon = if (drive.kind == "cdrom") R.drawable.ic_album else R.drawable.ic_hard_drive)
+                    SettingActions {
+                        if (drive.kind == "cdrom") {
+                            if (onChangeCd != null) {
+                                TextButton(onClick = { onChangeCd(drive.name) }, enabled = access.live) {
+                                    Text(settingText(OrigamiUiString.CHANGE_CD))
+                                }
+                            }
+                            if (onEjectCd != null && drive.image.isNotBlank()) {
+                                TextButton(onClick = { onEjectCd(drive.name) }, enabled = access.live) {
+                                    Text(settingText(OrigamiUiString.EJECT))
+                                }
                             }
                         }
-                        if (onEjectCd != null && drive.image.isNotBlank()) {
-                            TextButton(onClick = { onEjectCd(drive.name) }, enabled = access.live) {
-                                Text(settingText(OrigamiUiString.EJECT))
-                            }
+                        TextButton(onClick = { detach = drive.name }, enabled = access.hardware) {
+                            Text(settingText(OrigamiUiString.DETACH))
                         }
                     }
-                    TextButton(onClick = { detach = drive.name }, enabled = access.hardware) {
-                        Text(settingText(OrigamiUiString.DETACH))
-                    }
                 }
-                if (onAddDisk != null && settings.diskTarget != null) {
-                    TextButton(onClick = onAddDisk, enabled = access.hardware) {
-                        Text(settingText(OrigamiUiString.ADD_A_DISK_IMAGE))
+                SettingActions(outlined = true) {
+                    if (onAddDisk != null && settings.diskTarget != null) {
+                        OutlinedButton(onClick = onAddDisk, enabled = access.hardware) {
+                            ButtonIcon(R.drawable.ic_add)
+                            Text(settingText(OrigamiUiString.ADD_A_DISK_IMAGE))
+                        }
                     }
-                }
-                if (onInsertCd != null && settings.cdTarget != null) {
-                    TextButton(onClick = onInsertCd, enabled = access.hardware) {
-                        Text(settingText(OrigamiUiString.INSERT_A_CD_IMAGE))
+                    if (onInsertCd != null && settings.cdTarget != null) {
+                        OutlinedButton(onClick = onInsertCd, enabled = access.hardware) {
+                            ButtonIcon(R.drawable.ic_album)
+                            Text(settingText(OrigamiUiString.INSERT_A_CD_IMAGE))
+                        }
                     }
                 }
             }
@@ -201,34 +247,41 @@ internal fun AndroidMachineSettings(
                     access.hardware, onNetwork,
                 )
                 if (!localNetworkAvailable && onAllowLocalNetwork != null && settings.network.mode == OrigamiNetworkMode.USER) {
-                    SettingValue(origamiSettingsLabel(OrigamiSettingsLabel.LOCAL_NETWORK_ACCESS_IS_OFF_IRIX))
-                    TextButton(onClick = onAllowLocalNetwork) { Text(origamiSettingsLabel(OrigamiSettingsLabel.ALLOW)) }
+                    OrigamiBanner(origamiSettingsLabel(OrigamiSettingsLabel.LOCAL_NETWORK_ACCESS_IS_OFF_IRIX), R.drawable.ic_lan,
+                        Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        actionLabel = origamiSettingsLabel(OrigamiSettingsLabel.ALLOW), onAction = onAllowLocalNetwork)
                 }
                 settings.network.mac?.let { CopyableSetting(settingText(OrigamiUiString.ETHERNET_ADDRESS), it) }
                 if (settings.forwards.isNotEmpty()) {
-                    SettingValue(settingText(OrigamiUiString.PORT_FORWARDS))
+                    SectionHeader(settingText(OrigamiUiString.PORT_FORWARDS))
                     settings.forwards.forEach { forward ->
-                        SettingValue(forward.name, origamiPortForwardSummary(forward.protocol, forward.hostPort, forward.guestPort))
-                        TextButton(onClick = { onChange(OrigamiChange.RemoveForward(forward.name)) }, enabled = access.hardware) {
-                            Text(settingText(OrigamiUiString.REMOVE))
-                        }
+                        SettingValue(forward.name, origamiPortForwardSummary(forward.protocol, forward.hostPort, forward.guestPort),
+                            trailing = {
+                                TextButton(onClick = { onChange(OrigamiChange.RemoveForward(forward.name)) }, enabled = access.hardware) {
+                                    Text(settingText(OrigamiUiString.REMOVE))
+                                }
+                            })
                     }
                 }
             }
             MachineSettingsPane.SHARES -> {
                 if (settings.shares.isEmpty()) SettingValue(origamiEmptyState(OrigamiEmptyKind.NO_SHARED_FOLDERS).title)
-                SettingValue(origamiSettingsLabel(OrigamiSettingsLabel.OPEN_ORIGAMI_IN_FILES_TO_ADD))
+                SettingNote(origamiSettingsLabel(OrigamiSettingsLabel.OPEN_ORIGAMI_IN_FILES_TO_ADD))
                 settings.shares.forEach { share ->
-                    SettingValue(share.name)
-                    share.mountProblem?.let { SettingValue(it) }
-                    if (share.mountLines.isNotEmpty()) CopyableSetting(settingText(OrigamiUiString.RUN_THESE_AS_ROOT_IN), share.mountLines.joinToString("\n"))
-                    TextButton(onClick = { onChange(OrigamiChange.RemoveShare(share.name)) }, enabled = access.hardware) {
-                        Text(settingText(OrigamiUiString.STOP_SHARING))
+                    SettingValue(share.name, share.mountProblem, icon = R.drawable.ic_folder_shared)
+                    if (share.mountLines.isNotEmpty()) CopyableSetting(settingText(OrigamiUiString.RUN_THESE_AS_ROOT_IN), share.mountLines.joinToString("\n"), monospace = true)
+                    SettingActions {
+                        TextButton(onClick = { onChange(OrigamiChange.RemoveShare(share.name)) }, enabled = access.hardware) {
+                            Text(settingText(OrigamiUiString.STOP_SHARING))
+                        }
                     }
                 }
                 if (onShareFolder != null) {
-                    TextButton(onClick = { addShare = true }, enabled = access.hardware) {
-                        Text(settingText(OrigamiUiString.SHARE_A_FOLDER))
+                    SettingActions(outlined = true) {
+                        OutlinedButton(onClick = { addShare = true }, enabled = access.hardware) {
+                            ButtonIcon(R.drawable.ic_add)
+                            Text(settingText(OrigamiUiString.SHARE_A_FOLDER))
+                        }
                     }
                 }
             }
@@ -319,15 +372,44 @@ private fun ShareFolderDialog(onClose: () -> Unit, onAdd: (String) -> Unit) {
 internal fun settingText(key: OrigamiUiString) = origamiUiString(key)
 
 @Composable
-private fun CopyableSetting(label: String, value: String) {
+private fun CopyableSetting(label: String, value: String, monospace: Boolean = false) {
     val context = LocalContext.current
-    SettingValue(label, value)
-    TextButton(onClick = {
-        context.getSystemService(android.content.ClipboardManager::class.java)
-            .setPrimaryClip(android.content.ClipData.newPlainText(label, value))
-    }) { Text(settingText(OrigamiUiString.COPY)) }
+    OrigamiListItem(
+        headlineContent = { Text(label) },
+        supportingContent = {
+            Text(value, fontFamily = if (monospace) FontFamily.Monospace else null)
+        },
+        trailingContent = {
+            TooltipIconButton(painterResource(R.drawable.ic_content_copy), settingText(OrigamiUiString.COPY), onClick = {
+                context.getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText(label, value))
+            })
+        },
+        )
 }
 
+/** A row of actions under the setting they act on; text buttons' own 12 dp inset lines them up with the list's text. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SettingActions(outlined: Boolean = false, content: @Composable () -> Unit) {
+    FlowRow(Modifier.fillMaxWidth().padding(start = if (outlined) 16.dp else 4.dp, end = 16.dp, top = if (outlined) 8.dp else 0.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
+}
+
+@Composable
+internal fun ButtonIcon(@DrawableRes icon: Int) {
+    Icon(painterResource(icon), null, Modifier.size(ButtonDefaults.IconSize))
+    Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+}
+
+/** Explanatory text under a group of settings. */
+@Composable
+internal fun SettingNote(text: String) {
+    Text(text, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingsScaffold(
     title: String,
@@ -335,6 +417,7 @@ internal fun SettingsScaffold(
     expanded: Boolean,
     choices: List<String>,
     onBack: () -> Unit,
+    icons: List<Int>? = null,
     initialPane: Int? = null,
     groupOnPhone: Boolean = false,
     banner: @Composable () -> Unit = {},
@@ -344,53 +427,68 @@ internal fun SettingsScaffold(
     val current = selection ?: if (expanded) 0 else null
     val back = { if (!expanded && selection != null) selection = null else onBack() }
     val backMotion = predictivePaneBack(previewLibrary = !expanded && current == null && LocalPredictiveReturnsToLibrary.current, onBack = back)
-    Column(Modifier.fillMaxSize().then(backMotion)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = back) { Text(settingText(OrigamiUiString.BACK)) }
-            Column {
-                Text(if (expanded) title else current?.let { choices[it] } ?: title, style = MaterialTheme.typography.titleLarge)
-                subtitle?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-            }
-        }
-        banner()
-        HorizontalDivider()
-        if (expanded) {
-            Row(Modifier.weight(1f)) {
-                Column(Modifier.weight(0.35f).verticalScroll(rememberScrollState())) {
-                    choices.forEachIndexed { index, label ->
-                        PaneLink(label, current == index) { selection = index }
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    Scaffold(
+        modifier = Modifier.fillMaxSize().then(backMotion).nestedScroll(scrollBehavior.nestedScrollConnection),
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+        topBar = {
+            OrigamiTopBar(
+                title = if (expanded) title else current?.let { choices[it] } ?: title,
+                subtitle = subtitle,
+                navigation = TopBarNavigation.BACK,
+                onNavigate = back,
+                scrollBehavior = scrollBehavior,
+            )
+        },
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            banner()
+            if (expanded) {
+                Row(Modifier.weight(1f)) {
+                    Column(Modifier.widthIn(max = 320.dp).weight(0.35f).verticalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 4.dp).selectableGroup()) {
+                        choices.forEachIndexed { index, label ->
+                            NavigationDrawerItem(
+                                label = { Text(label) },
+                                selected = current == index,
+                                onClick = { selection = index },
+                                icon = icons?.getOrNull(index)?.let { { Icon(painterResource(it), null) } },
+                            )
+                        }
+                    }
+                    key(current) {
+                        Column(Modifier.weight(0.65f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+                            current?.let { pane(it) }
+                        }
                     }
                 }
-                key(current) {
-                    Column(Modifier.weight(0.65f).verticalScroll(rememberScrollState())) {
-                        current?.let { pane(it) }
-                    }
-                }
-            }
-        } else if (groupOnPhone) {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                if (current != null) {
-                    pane(current)
-                } else {
-                    choices.forEachIndexed { index, label ->
-                        Text(
-                            label,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        pane(index)
-                        if (index < choices.lastIndex) HorizontalDivider()
-                    }
-                }
-            }
-        } else {
-            key(current) {
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                    if (current == null) {
-                        choices.forEachIndexed { index, label -> PaneLink(label, false) { selection = index } }
-                    } else {
+            } else if (groupOnPhone) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+                    if (current != null) {
                         pane(current)
+                    } else {
+                        choices.forEachIndexed { index, label ->
+                            SectionHeader(label)
+                            pane(index)
+                            if (index < choices.lastIndex) HorizontalDivider(Modifier.padding(top = 8.dp))
+                        }
+                    }
+                }
+            } else {
+                key(current) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+                        if (current == null) {
+                            choices.forEachIndexed { index, label ->
+                                OrigamiListItem(
+                                    headlineContent = { Text(label) },
+                                    leadingContent = icons?.getOrNull(index)?.let { { Icon(painterResource(it), null) } },
+                                    trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), null) },
+                                    modifier = Modifier.clickable(role = Role.Button) { selection = index },
+                                )
+                            }
+                        } else {
+                            pane(current)
+                        }
                     }
                 }
             }
@@ -399,21 +497,18 @@ internal fun SettingsScaffold(
 }
 
 @Composable
-private fun PaneLink(label: String, selected: Boolean, onClick: () -> Unit) {
-    Text(
-        label,
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 16.dp),
-        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-        style = MaterialTheme.typography.titleMedium,
-    )
-}
-
-@Composable
-internal fun SettingValue(label: String, value: String? = null) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
-        Text(label, style = MaterialTheme.typography.bodyLarge)
-        value?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-    }
+internal fun SettingValue(
+    label: String,
+    value: String? = null,
+    @DrawableRes icon: Int? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    OrigamiListItem(
+        headlineContent = { Text(label) },
+        supportingContent = value?.let { { Text(it) } },
+        leadingContent = icon?.let { { Icon(painterResource(it), null) } },
+        trailingContent = trailing,
+        )
 }
 
 internal data class SettingOption<T>(val value: T, val label: String, val enabled: Boolean = true, val detail: String? = null)
@@ -428,26 +523,24 @@ internal fun <T> SettingChoice(
 ) {
     var open by rememberSaveable(label) { mutableStateOf(false) }
     LaunchedEffect(enabled) { if (!enabled) open = false }
-    Column {
-        Row(
-            Modifier.fillMaxWidth().clickable(enabled = enabled && options.isNotEmpty()) { open = true }
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column {
-                Text(label, style = MaterialTheme.typography.bodyLarge)
-                Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        DropdownMenu(expanded = open && enabled, onDismissRequest = { open = false }) {
+    Box {
+        OrigamiListItem(
+            headlineContent = { Text(label) },
+            supportingContent = { Text(value) },
+            trailingContent = { Icon(rememberVectorPainter(Icons.Filled.ArrowDropDown), null) },
+            modifier = Modifier.clickable(enabled = enabled && options.isNotEmpty(), role = Role.DropdownList) { open = true }
+                .alpha(if (enabled) 1f else 0.38f),
+        )
+        DropdownMenu(expanded = open && enabled, onDismissRequest = { open = false }, offset = DpOffset(16.dp, 0.dp)) {
             options.forEach { option ->
                 DropdownMenuItem(enabled = option.enabled, text = {
-                    Column {
+                    Column(Modifier.padding(vertical = 4.dp)) {
                         Text(option.label)
-                        option.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        option.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
-                }, onClick = {
+                }, trailingIcon = if (option.label == value) ({ Icon(painterResource(R.drawable.ic_check), null) }) else null,
+                    onClick = {
                     open = false
                     if (option.label != value) onSelect(option.value)
                 })

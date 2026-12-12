@@ -1,12 +1,12 @@
 package fans.irix.origami
 
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -16,7 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -100,6 +100,7 @@ internal fun AndroidPreferences(
             settingText(OrigamiUiString.INPUT),
             settingText(OrigamiUiString.STORAGE),
         ),
+        icons = listOf(R.drawable.ic_tune, R.drawable.ic_keyboard, R.drawable.ic_storage),
         onBack = onBack,
         initialPane = initialPane,
         groupOnPhone = true,
@@ -113,8 +114,8 @@ internal fun AndroidPreferences(
                     listOf(SettingOption(false, keep), SettingOption(true, pause)), true,
                 ) { onChange(preferences.copy(pauseInBackground = it)) }
                 if (!notificationsEnabled && onNotifications != null) {
-                    SettingValue(origamiSettingsLabel(OrigamiSettingsLabel.NOTIFICATIONS))
-                    TextButton(onClick = onNotifications) { Text(origamiSettingsLabel(OrigamiSettingsLabel.TURN_ON)) }
+                    SettingValue(origamiSettingsLabel(OrigamiSettingsLabel.NOTIFICATIONS), icon = R.drawable.ic_notifications_off,
+                        trailing = { TextButton(onClick = onNotifications) { Text(origamiSettingsLabel(OrigamiSettingsLabel.TURN_ON)) } })
                 }
                 PreferenceSwitch(
                     origamiSettingsLabel(OrigamiSettingsLabel.COPY_DISPLAY_MODE), preferences.copyMode,
@@ -143,16 +144,23 @@ internal fun AndroidPreferences(
                     preferences.thoroughCheck,
                     enabled = !checkInProgress,
                 ) { onChange(preferences.copy(thoroughCheck = it)) }
-                if (checkError != null) Text(checkError, color = MaterialTheme.colorScheme.error)
+                if (checkError != null) {
+                    Text(checkError, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
+                }
                 if (checkInProgress) {
-                    if (checkFraction == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    else LinearProgressIndicator(progress = { checkFraction.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-                    checkProgress?.takeIf { it.isNotBlank() }?.let { SettingValue(it) }
-                    if (onCancelCheck != null) {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        if (checkFraction == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        else LinearProgressIndicator(progress = { checkFraction.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                        checkProgress?.takeIf { it.isNotBlank() }?.let {
+                            Text(it, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (onCancelCheck != null) SettingActions {
                         TextButton(onClick = onCancelCheck) { Text(settingText(OrigamiUiString.CANCEL)) }
                     }
-                } else if (onCheckNow != null) {
-                    TextButton(onClick = onCheckNow) { Text(settingText(OrigamiUiString.CHECK_NOW)) }
+                } else if (onCheckNow != null) SettingActions(outlined = true) {
+                    OutlinedButton(onClick = onCheckNow) { Text(settingText(OrigamiUiString.CHECK_NOW)) }
                 }
                 if (storageUsage != null) {
                     SettingValue(origamiSettingsLabel(OrigamiSettingsLabel.USED_BY_MACHINES), origamiSizeLabel(storageUsage.machineBytes))
@@ -160,15 +168,15 @@ internal fun AndroidPreferences(
                     SettingValue(origamiSettingsLabel(OrigamiSettingsLabel.FREE_ON_THIS_DEVICE), origamiSizeLabel(storageUsage.freeBytes))
                 }
                 if (cachedDisks != null) {
-                    SettingValue(settingText(OrigamiUiString.DOWNLOADED_DISKS))
-                    if (cachedDisks.isEmpty()) SettingValue(settingText(OrigamiUiString.NO_DOWNLOADED_DISKS))
+                    SectionHeader(settingText(OrigamiUiString.DOWNLOADED_DISKS))
+                    if (cachedDisks.isEmpty()) SettingNote(settingText(OrigamiUiString.NO_DOWNLOADED_DISKS))
                     cachedDisks.forEach { disk ->
-                        SettingValue(disk.label, origamiSizeLabel(disk.bytes))
-                        if (onRemoveDownload != null) {
-                            TextButton(onClick = { confirmRemoval = disk.key }) {
-                                Text(settingText(OrigamiUiString.REMOVE))
-                            }
-                        }
+                        SettingValue(disk.label, origamiSizeLabel(disk.bytes), icon = R.drawable.ic_hard_drive,
+                            trailing = if (onRemoveDownload != null) ({
+                                TextButton(onClick = { confirmRemoval = disk.key }) {
+                                    Text(settingText(OrigamiUiString.REMOVE))
+                                }
+                            }) else null)
                     }
                 }
             }
@@ -201,15 +209,10 @@ private fun PreferenceSwitch(
     enabled: Boolean = true,
     onChange: (Boolean) -> Unit,
 ) {
-    Row(
-        Modifier.fillMaxWidth().toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f).padding(end = 16.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        }
-        Switch(checked, onCheckedChange = null, enabled = enabled)
-    }
+    OrigamiListItem(
+        headlineContent = { Text(title) },
+        supportingContent = detail?.let { { Text(it) } },
+        trailingContent = { Switch(checked, onCheckedChange = null, enabled = enabled) },
+        modifier = Modifier.toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
+    )
 }
