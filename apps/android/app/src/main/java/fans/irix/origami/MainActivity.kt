@@ -206,6 +206,10 @@ internal fun startupAfterCancellation(state: OrigamiMachineState?, observed: Boo
 
 internal fun localNetworkAvailable(sdk: Int, granted: Boolean): Boolean = sdk < 37 || granted
 
+/** The model as Settings names it: the core's product label, as the desktop shows it. */
+internal fun settingsModelLabel(machines: List<OrigamiMachineSummary>, key: String, product: String): String =
+    machines.firstOrNull { it.key == key }?.productLabel ?: product
+
 internal fun shouldExplainLocalNetwork(sdk: Int, mode: OrigamiNetworkMode?, granted: Boolean, asked: Boolean): Boolean =
     sdk >= 37 && mode == OrigamiNetworkMode.USER && !granted && !asked
 
@@ -1670,10 +1674,11 @@ class MainActivity : ComponentActivity() {
             }
         }) { core ->
             core.setAndroidMemoryInfo(androidHostMemory(this))
+            val machines = core.listMachines()
             val page = core.openMachine(key).use { machine ->
                 val view = machine.view()
                 val settings = machine.settings()
-                SettingsPage(key, view.name, view.product, settings,
+                SettingsPage(key, view.name, settingsModelLabel(machines, key, view.product), settings,
                     runCatching { machine.bootConsole() }.getOrNull(),
                     core.androidMemoryOptions(settings.nodes, settings.memoryAllowedMib))
             }
