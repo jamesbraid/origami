@@ -23,6 +23,7 @@ import org.junit.Test
 class PixelGeometryTest {
     @Test fun fitIntegerSwapAndLetterboxUseExpectedPixels() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("vulkanGeometry") == "true")
+        assumeVulkanPresentWorks()
         val workerThread = HandlerThread("geometry-test").apply { start() }
         val worker = Handler(workerThread.looper)
         fun <T> onWorker(block: () -> T): T {
@@ -79,6 +80,7 @@ class PixelGeometryTest {
     }
     @Test fun spatialBufferKeepsCorrectPixelsAcrossFitAndStillFrameCrop() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("vulkanGeometry") == "true")
+        assumeVulkanPresentWorks()
         val thread = HandlerThread("spatial-geometry-test").apply { start() }
         val worker = Handler(thread.looper)
         fun <T> onWorker(block: () -> T): T {

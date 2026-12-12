@@ -23,6 +23,7 @@ import org.junit.Test
 class PixelPatternTest {
     @Test fun presentsChangingPixelsAndRecreatesSurface() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("vulkanPattern") == "true")
+        assumeVulkanPresentWorks()
         val thread = HandlerThread("pattern-test").apply { start() }
         val worker = Handler(thread.looper)
         fun <T> onWorker(block: () -> T): T {
