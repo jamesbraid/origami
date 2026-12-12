@@ -733,9 +733,10 @@ impl Session {
                             ));
                         }
                         if ahb_offered && r.kind == wire::KIND_SLOT {
-                            return Err(SessionError::Protocol(
-                                "shared-memory pixel slot in Android imported session".into(),
-                            ));
+                            return Err(SessionError::Protocol(format!(
+                                "shared-memory pixel slot in Android imported session, after {} Android slots",
+                                pre_android.len()
+                            )));
                         }
                         let m = map_region(&r, fd, &classes, &ports)?;
                         regions.insert(r.id, (r, m));
@@ -1138,9 +1139,12 @@ impl Session {
                     .any(|a| android::is_ahb_extension(&a.name))
                     && r.kind == wire::KIND_SLOT
                 {
-                    return Err(SessionError::Protocol(
-                        "shared-memory pixel slot in Android imported session".into(),
-                    ));
+                    // No Android slots means the producer could not allocate any; some, that it could not fill them.
+                    return Err(SessionError::Protocol(format!(
+                        "shared-memory pixel slot in Android imported session, after {} Android slots and {} frames",
+                        self.android.regions.len() + self.android.waiting.len(),
+                        self.frames_received
+                    )));
                 }
                 let m = map_region(&r, fd, &self.classes, &self.ports)?;
                 self.regions.insert(r.id, m);

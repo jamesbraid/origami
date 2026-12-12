@@ -1623,7 +1623,7 @@ mod tests {
             .android_terminal_error()
             .is_some_and(|reason| reason.contains("shared-memory pixel slot")));
         assert!(
-            matches!(result, Err(SessionError::Protocol(reason)) if reason.contains("shared-memory pixel slot"))
+            matches!(result, Err(SessionError::Protocol(reason)) if reason.ends_with("after 0 Android slots"))
         );
     }
 

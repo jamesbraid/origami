@@ -861,6 +861,13 @@ fn android_buffer_bytes(buffer: &AndroidBuffer) -> u64 {
     u64::from(desc.stride) * u64::from(desc.height) * 4
 }
 
+fn describe(desc: &AndroidDescription) -> String {
+    format!(
+        "{}x{} stride {} layers {} format {} usage {:#x}",
+        desc.width, desc.height, desc.stride, desc.layers, desc.format, desc.usage
+    )
+}
+
 fn check_android_description(buffer: &AndroidBuffer) -> Result<(), SessionError> {
     let desc = android_description(buffer);
     let bytes = u64::from(desc.stride)
@@ -877,9 +884,10 @@ fn check_android_description(buffer: &AndroidBuffer) -> Result<(), SessionError>
         || !matches!(desc.usage & 0xf0, 0x20 | 0x30)
         || desc.usage & 0x100 == 0
     {
-        return Err(SessionError::Protocol(
-            "Android buffer description out of range".into(),
-        ));
+        return Err(SessionError::Protocol(format!(
+            "Android buffer description out of range: {}",
+            describe(&desc)
+        )));
     }
     Ok(())
 }
@@ -895,9 +903,13 @@ fn check_android_buffer(region: &Region, buffer: &AndroidBuffer) -> Result<(), S
         || !matches!(desc.usage & 0xf0, 0x20 | 0x30)
         || desc.usage & 0x100 == 0
     {
-        return Err(SessionError::Protocol(
-            "Android buffer description mismatch".into(),
-        ));
+        return Err(SessionError::Protocol(format!(
+            "Android buffer description mismatch: {}, region {}x{} pitch {}",
+            describe(&desc),
+            plane.width,
+            plane.height,
+            plane.stride
+        )));
     }
     Ok(())
 }
