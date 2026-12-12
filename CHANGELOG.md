@@ -33,7 +33,7 @@ parking, and drawing on the host GPU.
     reset, its CPU use in cores, its folder and logs, its display, and its
     command line, kept closed until you open it. Home folders show as `~`.
 - Changed:
-  - The bundled QEMU is sgi-origami 11.1.90-8. It brings the idle
+  - The bundled QEMU is sgi-origami 11.1.90-9. It brings the idle
     processor parking below, host GPU drawing for the IMPACT, VPro and
     InfiniteReality boards and Onyx4, a VPro V10 choice for the Fuel, an
     Android arm64 build, and fixes such as lost scheduler ticks on older
