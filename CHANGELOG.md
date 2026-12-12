@@ -2,90 +2,32 @@
 
 ## 0.8.0 - 2026-12-11
 
-The Android app, the library window switching machines, idle processor
-parking, and drawing on the host GPU.
+- **Android.** Run an Indy or an Octane2 on a 64-bit ARM phone or tablet
+  (Android 11 or later). Get it from the release page or Origami's F-Droid
+  repository; see the
+  [app guide](https://github.com/jamesbraid/origami/blob/main/docs/app.md#android).
+- **Host GPU drawing.** IMPACT, VPro and InfiniteReality boards can draw on
+  your GPU: turn on Draw on the host GPU in the machine's settings.
+- **Lower idle CPU.** Idle Origin, Onyx2, Octane, Fuel and Tezro machines
+  park their idle processors, cutting host CPU by up to 92% under IRIX 6.5.30.
+- **One window.** The library sidebar replaces in-window tabs, and each
+  machine has its own console.
+- **Better emulation** (QEMU sgi-origami 11.1.90-9). O2 OpenGL runs Quake
+  and PrBoom, faster. Smoke plays every frame, Flame records from the
+  Octane's digital audio, and Inferno on the Onyx2 shows every frame. The
+  Onyx 350 has USB, and the Fuel offers a VPro V10.
 
-- New:
-  - The Android app, for 64-bit ARM phones and tablets on Android 11 or
-    later. It runs an Indy on Iris and an Octane2 on QEMU from an IRIX
-    disk you download or pick in Files, with a console, outbound
-    networking and shared folders that show in Files. Machines keep
-    running when you leave the app. Install
-    `origami-<version>-android-arm64.apk` from the release page or from
-    Origami's F-Droid repository. The
-    [app guide](https://github.com/jamesbraid/origami/blob/main/docs/app.md#android)
-    has the details.
-  - A machine with an IMPACT, VPro or InfiniteReality board can draw on
-    your GPU: turn on `host-gpu` under `[engine.private]` in machine.toml.
-    The picture then goes from QEMU to your GPU without the CPU copying
-    it, on macOS, Windows and Linux, and Diagnostics says when it has to
-    copy instead.
-  - The Indy and Indigo2 install IRIX 6.2 and 5.3 as well as 6.5.22, and
-    no longer offer 6.5.30, which does not install on them.
-  - About lists the versions of Origami, QEMU, iris and Instigator (the
-    install media server), and clicking them copies them for a bug
-    report. `origami version` prints the same lines. Diagnostics opens
-    with no machine selected and shows the versions and this computer
-    before the machine, with Show logs. A machine that cannot start has
-    the versions in Show details.
-  - Diagnostics tells more about the selected machine: the version of the
-    engine that is running it, when it started, how many times it has
-    reset, its CPU use in cores, its folder and logs, its display, and its
-    command line, kept closed until you open it. Home folders show as `~`.
-- Changed:
-  - The bundled QEMU is sgi-origami 11.1.90-9. It brings the idle
-    processor parking below, host GPU drawing for the IMPACT, VPro and
-    InfiniteReality boards and Onyx4, a VPro V10 choice for the Fuel, an
-    Android arm64 build, and fixes such as lost scheduler ticks on older
-    IRIX 6.5 kernels on Octane and VPro's 1920x1200 mode scanning out
-    whole.
-  - An idle Origin 200, Origin 2000, Onyx2, Octane, Octane2, Fuel, Tezro,
-    Origin 300 or Origin 350 now parks its idle processors, which cut idle
-    host CPU by 43 to 92% in measurements with IRIX 6.5.30. It needs a
-    QEMU that offers the `idle-detect` setting. Other machines are
-    unchanged. Set `idle-detect = false` under `[engine.private]` in
-    machine.toml to leave it off for one machine.
-  - The library is the only way to move between machines, on macOS,
-    Windows and Linux: there are no in-window tabs. A click or an arrow
-    key selects a machine and shows it, and the machine you leave keeps
-    running. Cmd+1 to 9 (Ctrl+Shift+1 to 9 elsewhere) pick the first nine
-    rows, and Fit to window on macOS moves to Cmd+Option+9.
-  - Open in new window gives a machine a window of its own, with no
-    library. Closing it with the machine running asks whether to keep it
-    running. The library window's Cmd+W is dimmed instead of quitting.
-  - The library window keeps the status bar's height while a machine is
-    stopped, so the picture no longer resizes when a machine starts.
-  - The app remembers the selected machine and reopens the windows of
-    machines left running.
-  - A machine holds its console as well as its screen. The Console
-    button switches between them, Show console panel puts the console
-    below the screen, and Console in new window keeps the old window for
-    a second monitor. Each machine keeps its own terminal while it
-    runs, and the install assistant uses it too.
-  - A machine starts on the console and moves to the screen by itself
-    once the screen shows a picture for two seconds, unless you are using
-    the console; then it says the screen is ready and leaves the choice
-    to you.
-  - The selected row uses each platform's own selected style instead of
-    the machine's colour.
-  - The Linux About window shows the full build version in release builds
-    too, so two builds of one version can be told apart.
-  - The packages carry the standard licence text for each bundled Rust
-    crate that ships no licence text of its own.
-- Fixed:
-  - New Machine chose the Fuel instead of the Octane2 as its starting
-    machine.
-  - Install IRIX could not prepare an Indy or Indigo2: Iris machines were
-    refused the private network the install uses.
-  - On Linux, on a slow host, stopping a machine that held the mouse, once
-    it had shown no picture for 25 seconds, made the app stop answering.
-  - Linux Actual Size on a display scaled to 1.5 or 1.75 drew the guest
-    a device pixel too large and smoothed all of it. It now shows one
-    device pixel per guest pixel, on whole device pixels of the window.
-- Known issue:
-  - Octane with SI graphics: after the Icon Catalog moves, its pane shows
-    in the wrong colours until it redraws. 0.7.0 and 0.7.1 had the same
-    problem.
+Also:
+- Indy and Indigo2 install IRIX 6.2 and 5.3, and no longer offer 6.5.30.
+- About copies component versions for bug reports; Diagnostics shows more.
+- macOS: Fit to window moves to Cmd+Option+9; Cmd+1 to 9 pick library rows.
+
+Fixed:
+- New Machine defaulted to the Fuel instead of the Octane2.
+- Install IRIX failed on the Indy and Indigo2.
+- The Linux app could hang when stopping a machine that held the mouse.
+- Linux Actual Size was blurred at 1.5 and 1.75 scaling.
+- Octane SI: the Icon Catalog showed wrong colours after it moved.
 
 ## 0.7.1 - 2026-12-03
 
