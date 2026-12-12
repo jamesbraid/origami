@@ -1,0 +1,112 @@
+#!/bin/sh
+# usage: instrumented-run.sh OUT_DIR [CLASS...]: each class alone, then all in one, on ANDROID_SERIAL's device.
+# Fails on a failure, hang, dead process or class with no tests; CLASS_TIMEOUT (default 1500 s) bounds each run.
+set -eu
+out=${1:?usage: instrumented-run.sh OUT_DIR [CLASS...]}
+shift
+: "${ANDROID_HOME:?set ANDROID_HOME}"
+repo=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
+apks=$repo/apps/android/app/build/outputs/apk
+adb=$ANDROID_HOME/platform-tools/adb
+[ -z "${ANDROID_SERIAL:-}" ] || adb="$adb -s $ANDROID_SERIAL"
+pkg=fans.irix.origami
+runner=$pkg.test/androidx.test.runner.AndroidJUnitRunner
+mkdir -p "$out"
+out=$(CDPATH= cd -- "$out" && pwd)
+
+timeout 300 $adb wait-for-device || { echo "no device came up within 300 s" >&2; exit 1; }
+boot_deadline=$(( $(date +%s) + 300 ))
+until [ "$($adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do
+  [ "$(date +%s)" -lt "$boot_deadline" ] || { echo "the device did not finish booting within 300 s" >&2; exit 1; }
+  sleep 3
+done
+# Name the device the results come from, so a phone run and a tablet run cannot be mistaken for each other.
+device="serial=$($adb get-serialno | tr -d '\r') model=$($adb shell getprop ro.product.model | tr -d '\r')"
+device="$device sdk=$($adb shell getprop ro.build.version.sdk | tr -d '\r') abi=$($adb shell getprop ro.product.cpu.abi | tr -d '\r')"
+device="$device $($adb shell wm size | tr -d '\r' | tail -n 1 | sed 's/: /=/; s/ //g') $($adb shell wm density | tr -d '\r' | tail -n 1 | sed 's/: /=/; s/ //g')"
+echo "# device $device" | tee "$out/device.txt"
+$adb install --user current -r -t "$apks/debug/app-debug.apk" > /dev/null
+$adb install --user current -r -t "$apks/androidTest/debug/app-debug-androidTest.apk" > /dev/null
+# Animations stay on: the predictive-back test needs them, and Compose tests wait for them anyway.
+$adb shell settings put global hide_error_dialogs 1
+$adb shell settings put system screen_off_timeout 2147483647
+# The predictive-back tests need the gesture bar's back inset, and the stock fullscreen prompt would cover the guest.
+$adb shell cmd overlay enable com.android.internal.systemui.navbar.gestural > /dev/null
+$adb shell settings put secure immersive_mode_confirmations confirmed
+$adb shell input keyevent KEYCODE_WAKEUP
+$adb shell wm dismiss-keyguard
+
+[ $# -gt 0 ] || set -- $(grep -rl '^ *@Test' "$repo"/apps/android/app/src/androidTest | xargs -n1 basename | sed 's/\.kt$//' | sort)
+
+# One "STATUS class#test" line per test from `am instrument -r`; a test that never finished is CRASH.
+tally() {
+  awk '
+    /^INSTRUMENTATION_STATUS: class=/ { cls = $0; sub(/^[^=]*=/, "", cls) }
+    /^INSTRUMENTATION_STATUS: test=/ { test = $0; sub(/^[^=]*=/, "", test) }
+    /^INSTRUMENTATION_STATUS_CODE:/ {
+      code = $2
+      if (code == 1) { open = cls "#" test; next }
+      open = ""
+      name = (code == 0 ? "PASS" : code == -3 ? "IGNORED" : code == -4 ? "SKIP" : "FAIL")
+      print name " " cls "#" test
+    }
+    END { if (open != "") print "CRASH " open }
+  '
+}
+
+# Opt-ins this build can satisfy (guest-booting ones need QEMU and a disk). WGPU_DEBUG=0 because the
+# emulator's SwiftShader segfaults on the shader debug information wgpu adds in debug builds.
+opts="-e listener fans.irix.origami.WgpuEnvListener -e fakeRenderer true -e vulkanPattern true -e vulkanGeometry true -e nativeAhbProtocol true -e foregroundImport true"
+
+: > "$out/results.txt"
+run() { # run LABEL EXTRA_ARGS...: one instrumentation process
+  label=$1; shift
+  log=$out/$label${alone:+.$alone}.instrument.txt
+  status=0
+  timeout "${CLASS_TIMEOUT:-1500}" $adb shell am instrument -w -r $opts "$@" $runner > "$log" 2>&1 || status=$?
+  if [ "$status" = 124 ]; then
+    # A hung process holds the device; stop it so the next class starts clean.
+    $adb shell am force-stop $pkg > /dev/null 2>&1 || true
+    $adb shell am force-stop $pkg.test > /dev/null 2>&1 || true
+  fi
+  $adb logcat -d -b crash > "$out/$label${alone:+.$alone}.crash.txt" 2>&1 || true
+  tally < "$log" | sed "s|$pkg\.||; s|^|$label |" | tee -a "$out/results.txt" "$out/tally.tmp"
+  if [ "$status" = 124 ]; then echo "$label TIMEOUT" | tee -a "$out/results.txt"
+  # A process that died before the first test leaves no status lines at all.
+  elif ! grep -q '^INSTRUMENTATION_CODE:' "$log"; then echo "$label DIED" | tee -a "$out/results.txt"
+  # A class name that matches nothing runs zero tests and would otherwise pass.
+  elif [ ! -s "$out/tally.tmp" ]; then echo "$label NOTESTS" | tee -a "$out/results.txt"
+  fi
+  rm -f "$out/tally.tmp"
+  $adb logcat -c
+}
+
+for class in "$@"; do
+  $adb shell pm clear $pkg > /dev/null
+  run "$class" -e class "$pkg.$class"
+  # Some tests only run when selected alone, so a skipped one gets a process of its own.
+  for test in $(awk -v c="$class" '$1 == c && $2 == "SKIP" { sub(/^[^#]*#/, "", $3); print $3 }' "$out/results.txt"); do
+    alone=$test
+    run "$class" -e class "$pkg.$class#$test"
+    alone=
+  done
+done
+$adb shell pm clear $pkg > /dev/null
+classes=$(for class in "$@"; do printf '%s,' "$pkg.$class"; done)
+run together -e class "${classes%,}"
+
+# The last result for a test stands: a rerun of a skipped test replaces its skip.
+awk '{ key = $1 " " $3; if ($2 == "DIED" || $2 == "TIMEOUT" || $2 == "NOTESTS") key = $0; if (!(key in seen)) order[++n] = key; seen[key] = $0 } END { for (i = 1; i <= n; i++) print seen[order[i]] }' \
+  "$out/results.txt" > "$out/final.txt.body"
+{ cat "$out/device.txt"; cat "$out/final.txt.body"; } > "$out/final.txt"
+rm -f "$out/final.txt.body"
+echo "== $device"
+echo "== per class"
+for what in PASS SKIP IGNORED FAIL CRASH DIED TIMEOUT NOTESTS; do
+  echo "$what $(awk -v w=$what '$1 != "together" && $2 == w' "$out/final.txt" | wc -l)"
+done
+echo "== together"
+for what in PASS SKIP IGNORED FAIL CRASH DIED TIMEOUT NOTESTS; do
+  echo "$what $(awk -v w=$what '$1 == "together" && $2 == w' "$out/final.txt" | wc -l)"
+done
+! awk '$2 == "FAIL" || $2 == "CRASH" || $2 == "DIED" || $2 == "TIMEOUT" || $2 == "NOTESTS" { bad = 1 } END { exit !bad }' "$out/final.txt"

@@ -202,7 +202,7 @@ this command passes. Its package is `fans.irix.origami.debug` and its label is
 "Origami (debug)", so it installs beside a release app. It is signed with
 `apps/android/debug.keystore`, a key checked in on purpose: its password
 (`android`) is public, it is for debug builds only and never signs a release,
-and because every machine and CI run uses it, `adb install -r` updates a debug
+and because every machine and CI run uses it, `adb install --user current -r` updates a debug
 build in place whoever built the old one. The task fails unless the APK is
 signed by that key alone (certificate SHA-256
 `74d45111c38df1856efece34f461da59929c10262c79feb42f542ccfeacddae0`). It does
@@ -339,16 +339,32 @@ crates/origami-ffi/bindings/kotlin/gen.sh "$STAGED/kotlin" \
   target/aarch64-linux-android/debug/liborigami_ffi.so
 cd apps/android
 ./gradlew :app:testDebugUnitTest -PorigamiArtifacts="$STAGED"        # JVM tests
-./gradlew :app:connectedDebugAndroidTest -PorigamiArtifacts="$STAGED" # device tests
 ```
 
 The JVM tests need no device. The instrumented tests drive the screens and
-the service, mostly against a fake engine, on a device or an emulator; they
-need one, so CI only builds them (`assembleDebugAndroidTest`) and never runs
-them. The
-debug build packages `x86_64` libraries, so an emulator needs the JNI library
-built for `x86_64-linux-android` in the staged `jniLibs/x86_64`. None of this is
-a guest boot: before a release, boot an IRIX disk on Indy and Octane2 with copy
+the service against the fake engine, so they need a different library from
+the release one: `apps/android/ci/instrumented-stage.sh STAGED` builds it for
+`x86_64-linux-android` (fake engine and Vulkan diagnostics), generates its
+Kotlin bindings and stages the pictures. The run script passes a listener that sets `WGPU_DEBUG=0` in the app's
+process, since the shader debug information wgpu adds with debug assertions
+crashes the emulator's SwiftShader. Build the debug app and test APKs with `-PorigamiArtifacts=STAGED`,
+boot an emulator with `apps/android/ci/instrumented-emulator.sh` (phone
+`1080 2400 420`, tablet `2560 1600 320`) and run
+`apps/android/ci/instrumented-run.sh OUT`. It runs each test class in its own
+process, reruns a skipped test alone for the ones that only run when selected
+by name, then runs all classes in one process, which finds state one class
+leaks into the next. The library-empty tests stop and remove every machine in
+the app under test, so run the suite only on an emulator or a device whose
+Origami has no machines you want, never through `connectedAndroidTest` on a
+phone with real ones. Install APKs by hand with `adb install --user current -r`:
+plain `adb install` also installs for every other user and work profile on the device,
+and the scripts here all pass `--user current`. The `instrumented` job of `app-android.yml` does this on
+a phone emulator on Forgejo's `podman-kvm` runner, the only one with
+`/dev/kvm`. The tests that boot a guest (`privateQemu`, `privateIris`,
+`realRuntime`, `privateGuestDisplay`, `nbdOctane`, `overlayProbe`, `realDns`,
+`nativeDns`) need QEMU, Iris and a disk, and stay skipped there. The debug
+build packages `x86_64` libraries. None of this is a
+guest boot: before a release, boot an IRIX disk on Indy and Octane2 with copy
 mode off, and check that Diagnostics shows imported frames and no CPU-copied
 pixel bytes. Shared Rust code is covered by
 `cargo xtask test`; the Android-only crates (hardware-buffer display, Vulkan,

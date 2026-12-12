@@ -97,7 +97,7 @@ until [ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do slee
 grep -q arm64-v8a "$out/abilist.txt" || { echo "this image does not run arm64-v8a code" >&2; exit 1; }
 
 say "the published APK installs and starts"
-"$adb" install -r "$installable"
+"$adb" install --user current -r "$installable"
 "$adb" logcat -c
 "$adb" shell am start -W -n "$pkg/.MainActivity"
 sleep 15
@@ -107,7 +107,7 @@ grep -q "$pkg/.MainActivity" "$out/resumed.txt"
 "$adb" logcat -d -b crash > "$out/crash.log"
 test ! -s "$out/crash.log" || { cat "$out/crash.log"; exit 1; }
 "$adb" shell pidof "$pkg" > /dev/null
-"$adb" uninstall "$pkg" > /dev/null
+"$adb" uninstall --user current "$pkg" > /dev/null
 
 say "the guest fixtures"
 fixture=$out/fixture
@@ -131,8 +131,8 @@ tests=$(ls "$repo"/apps/android/app/build/outputs/apk/androidTest/debug/*.apk)
 # with a throwaway key: same dex, resources and native files, only the signature differs.
 "$buildtools"/apksigner sign --ks "$key" --ks-pass pass:android --out "$out/resigned.apk" "$apk"
 "$buildtools"/apksigner sign --ks "$key" --ks-pass pass:android --out "$out/tests.apk" "$tests"
-"$adb" install -r "$out/resigned.apk"
-"$adb" install -r -t "$out/tests.apk"
+"$adb" install --user current -r "$out/resigned.apk"
+"$adb" install --user current -r -t "$out/tests.apk"
 
 say "Octane2 on the published natives"
 "$adb" root > /dev/null || true
@@ -201,7 +201,7 @@ sys.exit(0 if replaced else f"{src} has no {target}")
 PY
 if "$buildtools"/zipalign -f -P 16 4 "$out/hooked-unaligned.apk" "$out/hooked-aligned.apk" &&
   "$buildtools"/apksigner sign --ks "$key" --ks-pass pass:android --out "$out/hooked.apk" "$out/hooked-aligned.apk" &&
-  "$adb" install -r "$out/hooked.apk"; then
+  "$adb" install --user current -r "$out/hooked.apk"; then
   power_off power-off-broken qemuOctane2PowersOffAfterTheDisplayFails true
 else
   status=1
