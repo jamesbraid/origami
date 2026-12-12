@@ -412,6 +412,25 @@ class ScreenCaptureTest {
         compose.runOnIdle { assertTrue(attachments == 1) }
     }
 
+    @Test fun savingAnnouncesItsProgressCardOnce() {
+        val card = checkNotNull(origamiMachineCard(
+            OrigamiShownState.SAVING, null, machine.name, OrigamiPlatform.ANDROID,
+        ))
+        compose.setContent {
+            OrigamiTheme {
+                GuestScreen(
+                    input = fakeGuestInput, pointerMode = AndroidTouchMode.DIRECT,
+                    onPointerModeChange = {}, guestWidth = 640, guestHeight = 480,
+                    fullScreen = false, onFullScreenChange = {}, onBack = {}, onConsole = {},
+                    onPower = {}, onKeyboard = {}, saving = true,
+                ) { modifier -> Box(modifier.background(Color.White)) }
+            }
+        }
+        compose.onNode(hasText(card.title) and hasText(card.body) and
+            SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, androidx.compose.ui.semantics.LiveRegionMode.Polite))
+            .assertIsDisplayed()
+    }
+
     @Test fun pausedGuestDimsThePictureAndCanResume() {
         var paused by mutableStateOf(true)
         val resume = checkNotNull(origamiMachineCard(

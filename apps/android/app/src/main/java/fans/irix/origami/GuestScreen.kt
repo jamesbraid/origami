@@ -597,16 +597,15 @@ internal fun GuestScreen(
           GuestScreenAnnouncements(machineStateWord, surfaceAnnouncement, Modifier.align(Alignment.TopStart))
       }
       if (saving) {
-        Surface(
-            Modifier.matchParentSize().testTag("guest-saving-overlay").pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) awaitPointerEvent().changes.forEach { it.consume() }
-                }
-            },
-            color = granite,
-        ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { SavingCard() }
-        }
+        Box(
+            Modifier.matchParentSize().testTag("guest-saving-overlay").background(Color.Black.copy(alpha = 0.6f))
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) { SavingCard() }
       }
     }
 }
@@ -733,15 +732,31 @@ internal fun GuestThermalNotice(message: String, onPause: (() -> Unit)?) {
         tone = BannerTone.CAUTION, actionLabel = onPause?.let { origamiUiString(OrigamiUiString.PAUSE) }, onAction = onPause)
 }
 
+/** Shutdown progress: calm and unmissable, read once by TalkBack, with nothing to press. */
 @Composable
 private fun SavingCard() {
     val card = remember { origamiMachineCard(OrigamiShownState.SAVING, null, "", OrigamiPlatform.ANDROID) }
         ?: return
-    Card(Modifier.padding(16.dp).widthIn(max = 384.dp)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(card.title, style = MaterialTheme.typography.headlineSmall)
-            Text(card.body, style = MaterialTheme.typography.bodyMedium)
-            LinearProgressIndicator(Modifier.fillMaxWidth())
+    val visible = remember { androidx.compose.animation.core.MutableTransitionState(false) }.apply { targetState = true }
+    androidx.compose.animation.AnimatedVisibility(visible, enter = androidx.compose.animation.fadeIn() +
+        androidx.compose.animation.scaleIn(initialScale = 0.92f)) {
+        Surface(
+            Modifier.padding(24.dp).widthIn(max = 360.dp).testTag("guest-saving-card")
+                .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+        ) {
+            Column(Modifier.padding(horizontal = 24.dp, vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(Modifier.size(48.dp).testTag("guest-saving-progress"), strokeWidth = 4.dp,
+                    strokeCap = StrokeCap.Round)
+                Spacer(Modifier.height(24.dp))
+                Text(card.title, style = MaterialTheme.typography.headlineSmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.semantics { heading() })
+                Spacer(Modifier.height(8.dp))
+                Text(card.body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
         }
     }
 }
