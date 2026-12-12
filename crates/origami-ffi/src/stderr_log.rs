@@ -55,6 +55,18 @@ extern "C" {
 pub(crate) fn install() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        use std::io::Write as _;
+        // The default hook prints a backtrace only when the environment asks, which an app cannot.
+        let default = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            default(info);
+            // A failed write must not panic inside the hook.
+            let _ = writeln!(
+                std::io::stderr(),
+                "{}",
+                std::backtrace::Backtrace::force_capture()
+            );
+        }));
         let _ = forward(libc::STDERR_FILENO, |line| {
             const ANDROID_LOG_INFO: libc::c_int = 4;
             let text = std::ffi::CString::new(line.replace('\0', " ")).unwrap_or_default();
