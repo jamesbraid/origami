@@ -20,6 +20,8 @@ import android.os.Binder
 import android.os.IBinder
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.service.notification.StatusBarNotification
 import android.os.PowerManager
 import android.util.Log
 import java.io.Closeable
@@ -371,6 +373,12 @@ class SessionService : Service() {
         private const val CHANNEL = "machines"
         private const val GROUP = "running-machines"
         private const val SUMMARY_NOTIFICATION = 1
+        // Android sheds a package's notification updates above about five a second, so post at most four.
+        private const val MIN_POST_INTERVAL_MS = 250L
+        private const val SUMMARY_CANCEL_TRIES = 12
+        private const val ANCHOR_REPOST_TRIES = 5
+        // A post newer than this may still be queued, so its absence from the shown notifications means nothing.
+        private const val POST_SETTLE_MS = 500L
 
         // A replacement service queues work after the old instance's shutdown.
         private val workerThread = WorkerThread()
@@ -400,6 +408,13 @@ class SessionService : Service() {
     private var foregroundId: Int? = null
     @Volatile private var lastStartId = 0
     private var summaryPosted = false
+    private val postedSignatures = mutableMapOf<Int, String>()
+    private val postTimes = ArrayDeque<Long>()
+    private val postedAt = mutableMapOf<Int, Long>()
+    private var anchorRepostTries = 0
+    private var lastPostAt = 0L
+    private var summaryCancelTries = 0
+    private val flushNotifications = Runnable { flushNotifications() }
     @Volatile private var thermalStatus = PowerManager.THERMAL_STATUS_NONE
     private var headroom = Float.NaN
     private var pollingHeadroom = false
@@ -498,6 +513,8 @@ class SessionService : Service() {
         fun audioErrorFor(key: String): String? = sessions.get(key)?.audioError
         fun copyModeFor(key: String): Boolean? = sessions.get(key)?.copyMode
         fun mutedFor(key: String): Boolean = sessions.get(key)?.userMuted == true
+        /** When the service last posted notifications, in elapsedRealtime milliseconds, for tests of the post rate. */
+        fun notificationPostTimes(): List<Long> = synchronized(postTimes) { postTimes.toList() }
         fun setMuted(key: String, muted: Boolean) {
             val record = sessions.get(key) ?: return
             onMain(record) {
@@ -1147,32 +1164,107 @@ class SessionService : Service() {
     private fun refreshNotifications(forceForeground: Boolean = false) {
         if (destroyed) return
         val records = sessions.all()
-        val grouped = records.size > 1
         val anchor = records.firstOrNull()
+        // A new anchor cannot wait: the service must be foreground on it before the old one goes.
         if (anchor == null) {
             if (foregroundId != null) stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-            val detail = notification(anchor, grouped)
-            val id = anchor.notificationId
-            if (foregroundId != id || forceForeground) {
-                if (Build.VERSION.SDK_INT >= 34) {
-                    startForeground(id, detail, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-                } else {
-                    startForeground(id, detail)
-                }
-            } else {
-                notifications.notify(id, detail)
-            }
-            for (record in records.drop(1)) {
-                notifications.notify(record.notificationId, notification(record, grouped))
-            }
+            foregroundId = null
+        } else if (foregroundId != anchor.notificationId || forceForeground) {
+            startForegroundOn(anchor, records.size > 1)
         }
-        foregroundId = anchor?.notificationId
-        if (grouped) notifications.notify(SUMMARY_NOTIFICATION, summary(records.size))
-        else if (summaryPosted) notifications.cancel(SUMMARY_NOTIFICATION)
-        summaryPosted = grouped
+        if (!main.hasCallbacks(flushNotifications)) {
+            val wait = lastPostAt + MIN_POST_INTERVAL_MS - SystemClock.elapsedRealtime()
+            if (wait <= 0) flushNotifications() else main.postDelayed(flushNotifications, wait)
+        }
         listeners.forEach { it() }
     }
+
+    private fun startForegroundOn(anchor: SessionRecord, grouped: Boolean) {
+        val detail = notification(anchor, grouped)
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(anchor.notificationId, detail, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(anchor.notificationId, detail)
+        }
+        foregroundId = anchor.notificationId
+        notePosted(anchor.notificationId, detail)
+    }
+
+    // Posts the latest state at most once every MIN_POST_INTERVAL_MS, and only what differs from the last post.
+    private fun flushNotifications() {
+        if (destroyed) return
+        val records = sessions.all()
+        val grouped = records.size > 1
+        val wanted = linkedMapOf<Int, Notification>()
+        records.forEach { wanted[it.notificationId] = notification(it, grouped) }
+        if (grouped) wanted[SUMMARY_NOTIFICATION] = summary(records.size)
+        val active = notifications.activeNotifications.associateBy { it.id }
+        val now = SystemClock.elapsedRealtime()
+        // The user can swipe the anchor away and the system can cancel a child, so forget what is no longer shown.
+        postedSignatures.keys.retainAll { it in wanted && (it in active || now - (postedAt[it] ?: 0L) < POST_SETTLE_MS) }
+        postedAt.keys.retainAll(wanted.keys)
+        val anchor = records.firstOrNull()
+        val anchorSettled = anchor != null && now - (postedAt[anchor.notificationId] ?: 0L) >= POST_SETTLE_MS
+        val anchorUnheld = anchorSettled && anchor!!.notificationId == foregroundId &&
+            ((active[anchor.notificationId]?.notification?.flags ?: 0) and Notification.FLAG_FOREGROUND_SERVICE) == 0
+        var again = false
+        if (anchorUnheld && anchorRepostTries < ANCHOR_REPOST_TRIES) {
+            // The handoff post was dropped, or the anchor was swiped away or cancelled with its group.
+            anchorRepostTries++
+            startForegroundOn(anchor!!, grouped)
+            again = true
+        } else {
+            if (!anchorUnheld) anchorRepostTries = 0
+            val changed = wanted.filter { (id, notification) -> postedSignatures[id] != notificationSignature(notification) }
+            changed.entries.firstOrNull()?.let { (id, notification) ->
+                notifications.notify(id, notification)
+                if (id == SUMMARY_NOTIFICATION) summaryPosted = true
+                notePosted(id, notification)
+            }
+            again = changed.size > 1
+        }
+        if (!grouped && summaryPosted) again = !cancelSummaryOnceAnchorIsForeground(records, active) || again
+        if (again) main.postDelayed(flushNotifications, MIN_POST_INTERVAL_MS)
+    }
+
+    // Cancelling the summary takes its group children with it, except one that holds the foreground flag.
+    private fun cancelSummaryOnceAnchorIsForeground(records: List<SessionRecord>, active: Map<Int, StatusBarNotification>): Boolean {
+        val anchor = records.firstOrNull()
+        val held = anchor?.let { active[it.notificationId] }
+        if (anchor == null || held != null && held.notification.flags and Notification.FLAG_FOREGROUND_SERVICE != 0) {
+            notifications.cancel(SUMMARY_NOTIFICATION)
+            summaryPosted = false
+            summaryCancelTries = 0
+            return true
+        }
+        // The handoff post was dropped or is still queued; ask again, then leave the summary up rather than lose the anchor.
+        if (++summaryCancelTries == SUMMARY_CANCEL_TRIES / 2) startForegroundOn(anchor, false)
+        if (summaryCancelTries < SUMMARY_CANCEL_TRIES) return false
+        Log.w("Origami", "The foreground notification never showed, so the group summary stays up")
+        summaryCancelTries = 0
+        return true
+    }
+
+    private fun notePosted(id: Int, notification: Notification) {
+        postedSignatures[id] = notificationSignature(notification)
+        lastPostAt = SystemClock.elapsedRealtime()
+        postedAt[id] = lastPostAt
+        synchronized(postTimes) {
+            postTimes.addLast(lastPostAt)
+            if (postTimes.size > 64) postTimes.removeFirst()
+        }
+    }
+
+    private fun notificationSignature(notification: Notification): String = listOf(
+        notification.smallIcon?.resId,
+        notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+        notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        notification.extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
+        notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
+        notification.extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE),
+        notification.group,
+        notification.actions?.map { it.title.toString() },
+    ).toString()
 
     private fun summary(count: Int): Notification = notificationBuilder()
         .setContentTitle(origamiUiString(OrigamiUiString.ORIGAMI))

@@ -131,6 +131,57 @@ class ConcurrentSessionServiceTest {
         await("restarted machine released") { binder.copyModeFor(first) == null }
     }
 
+    // Android sheds a package's notification updates above about five a second, which loses the foreground handoff.
+    @Test fun quickStateChangesAcrossAStopKeepTheForegroundAndStayUnderTheRateLimit() = withService { binder ->
+        if (Build.VERSION.SDK_INT >= 33) {
+            InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(
+                context.packageName, Manifest.permission.POST_NOTIFICATIONS,
+            )
+        }
+        val notifications = context.getSystemService(NotificationManager::class.java)
+        fun own() = notifications.activeNotifications.filter { it.packageName == context.packageName }
+        fun notification(name: String) = own().singleOrNull {
+            it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == name
+        }
+        fun foreground(name: String) =
+            ((notification(name)?.notification?.flags ?: 0) and Notification.FLAG_FOREGROUND_SERVICE) != 0
+        fun summaryShown() = own().any { (it.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0 }
+        fun offers(name: String, label: String) = notification(name)?.notification?.actions?.any { it.title == label } == true
+        val (first, firstName) = create(binder, "First")
+        val (second, secondName) = create(binder, "Second")
+        command(first, SessionService.ACTION_START)
+        command(second, SessionService.ACTION_START)
+        await("both machines running with a summary") {
+            state(binder, first) == OrigamiMachineState.RUNNING && state(binder, second) == OrigamiMachineState.RUNNING &&
+                notification(firstName) != null && notification(secondName) != null && summaryShown()
+        }
+        Thread.sleep(500)
+        val since = SystemClock.elapsedRealtime()
+        for (step in listOf<() -> Unit>(
+            { command(first, SessionService.ACTION_PAUSE) },
+            { command(second, SessionService.ACTION_PAUSE) },
+            { command(first, SessionService.ACTION_RESUME) },
+            { binder.setMuted(second, true) },
+            { command(second, SessionService.ACTION_RESUME) },
+            { command(second, SessionService.ACTION_PAUSE) },
+            { command(first, SessionService.ACTION_STOP) },
+        )) {
+            step()
+            Thread.sleep(70)
+        }
+        await("only the second machine's paused notification is left, and it is foreground") {
+            notification(firstName) == null && foreground(secondName) && !summaryShown() &&
+                offers(secondName, origamiUiString(OrigamiUiString.RESUME))
+        }
+        Thread.sleep(1_000)
+        val posts = binder.notificationPostTimes().filter { it >= since }
+        assertTrue("no notification was posted after the first change", posts.isNotEmpty())
+        val busiest = posts.maxOf { start -> posts.count { it in start until start + 1_000 } }
+        assertTrue("$busiest notifications posted within a second, above Android's limit of about five: $posts", busiest <= 5)
+        command(second, SessionService.ACTION_STOP)
+        await("last machine stopped") { binder.copyModeFor(second) == null }
+    }
+
     @Test fun notificationSwitchesTheVisibleGuestAndItsInput() = withVisibleGuest { binder, activity, first ->
         val (second, secondName) = create(binder, "Second guest")
         AutoCloseable { remove(binder, second) }.use {
