@@ -60,6 +60,10 @@ class SerialConsoleInstrumentedTest {
             context.cacheDir.absolutePath,
             null,
         )
+        // Handle drags are measured in cells, so the font size is pinned and its cell width read back.
+        context.getSharedPreferences("display", Context.MODE_PRIVATE).edit().putFloat("console_font_size", 14f).commit()
+        val cellWidth = serialFontMetrics(context.resources.getFont(R.font.jetbrains_mono_regular),
+            14f * context.resources.displayMetrics.density * context.resources.configuration.fontScale).cellWidth
         var machine: OrigamiMachine? = null
         var reader: OrigamiTerminal? = null
         val selectedMachine = mutableStateOf<OrigamiMachine?>(null)
@@ -171,7 +175,7 @@ class SerialConsoleInstrumentedTest {
             }
             compose.onNodeWithTag("serial-selection-handle-left", useUnmergedTree = true).performTouchInput {
                 down(Offset(0f, center.y))
-                moveBy(Offset(30f, 0f))
+                moveBy(Offset(1.5f * cellWidth, 0f))
                 up()
             }
             val adjusted = compose.onNodeWithTag("serial-terminal", useUnmergedTree = true).fetchSemanticsNode().config
@@ -179,7 +183,7 @@ class SerialConsoleInstrumentedTest {
             assertTrue("dragging a native handle did not adjust the selected cells", adjusted.isNotEmpty() && adjusted != selected)
             compose.onNodeWithTag("serial-selection-handle-left", useUnmergedTree = true).performTouchInput {
                 down(Offset(0f, center.y))
-                moveBy(Offset(20f, 0f))
+                moveBy(Offset(1.5f * cellWidth, 0f))
                 up()
             }
             val adjustedAgain = compose.onNodeWithTag("serial-terminal", useUnmergedTree = true).fetchSemanticsNode().config
