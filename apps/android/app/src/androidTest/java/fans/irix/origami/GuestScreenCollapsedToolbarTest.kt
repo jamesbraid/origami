@@ -42,7 +42,7 @@ class GuestScreenCollapsedToolbarTest {
                         (if (dark.value) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO)
                 }
                 CompositionLocalProvider(LocalConfiguration provides configuration) {
-                    OrigamiTheme {
+                    AccessibilityTheme {
                         val colors = MaterialTheme.colorScheme
                         val currentDensity = LocalDensity.current.density
                         SideEffect {

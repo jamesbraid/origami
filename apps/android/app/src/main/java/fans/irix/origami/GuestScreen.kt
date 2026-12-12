@@ -69,6 +69,9 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
+/** Stands in for the system's accessibility state, which a test process shares with every earlier test. */
+internal val LocalAccessibilityEnabled = staticCompositionLocalOf<Boolean?> { null }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GuestScreen(
@@ -131,12 +134,13 @@ internal fun GuestScreen(
         input.guestHeight = guestHeight
     }
     val accessibility = LocalContext.current.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
-    var accessibilityEnabled by remember { mutableStateOf(accessibility.isEnabled) }
+    var systemAccessibilityEnabled by remember { mutableStateOf(accessibility.isEnabled) }
+    val accessibilityEnabled = LocalAccessibilityEnabled.current ?: systemAccessibilityEnabled
     var touchExplorationEnabled by remember { mutableStateOf(accessibility.isTouchExplorationEnabled) }
     val modifierState = remember(input) { GuestModifierState() }
     DisposableEffect(accessibility) {
         val accessibilityListener = android.view.accessibility.AccessibilityManager.AccessibilityStateChangeListener {
-            accessibilityEnabled = it
+            systemAccessibilityEnabled = it
         }
         val touchExplorationListener = android.view.accessibility.AccessibilityManager.TouchExplorationStateChangeListener {
             touchExplorationEnabled = it

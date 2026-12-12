@@ -42,7 +42,7 @@ class GuestScreenToolbarTimerTest {
         compose.mainClock.autoAdvance = false
         try {
             compose.setContent {
-                OrigamiTheme {
+                AccessibilityTheme {
                     Box(Modifier.fillMaxSize()) {
                         GuestScreen(
                             input = GuestInput(OrigamiMachine(NoHandle)),
@@ -83,7 +83,7 @@ class GuestScreenToolbarTimerTest {
         try {
             compose.setContent {
                 CompositionLocalProvider(LocalDensity provides Density(0.5f)) {
-                    OrigamiTheme {
+                    AccessibilityTheme {
                       Box(Modifier.size(800.dp, 600.dp)) {
                         GuestScreen(
                             input = GuestInput(OrigamiMachine(NoHandle)),
@@ -114,6 +114,38 @@ class GuestScreenToolbarTimerTest {
         }
     }
 
+    @Test fun accessibilityKeepsTheToolbarUp() {
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.setContent {
+                AccessibilityTheme(enabled = true) {
+                    Box(Modifier.fillMaxSize()) {
+                        GuestScreen(
+                            input = GuestInput(OrigamiMachine(NoHandle)),
+                            pointerMode = AndroidTouchMode.DIRECT,
+                            onPointerModeChange = {},
+                            guestWidth = 640,
+                            guestHeight = 480,
+                            fullScreen = false,
+                            onFullScreenChange = {},
+                            onBack = {},
+                            onConsole = {},
+                            onPower = {},
+                            onKeyboard = {},
+                            compactLayout = true,
+                        ) { modifier -> Box(modifier) }
+                    }
+                }
+            }
+            compose.mainClock.advanceTimeByFrame()
+            compose.mainClock.advanceTimeBy(8_000)
+            compose.onNodeWithTag("guest-toolbar-more").assertIsDisplayed()
+            compose.onNodeWithTag("guest-toolbar-expand").assertDoesNotExist()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
     // A wide window carries the controls in a top app bar, which stays put; only the phone bar hides.
     @Test fun expandedControlsStayInTheTopBar() {
         var screenshots = 0
@@ -121,7 +153,7 @@ class GuestScreenToolbarTimerTest {
         try {
             compose.setContent {
                 CompositionLocalProvider(LocalDensity provides Density(0.5f)) {
-                    OrigamiTheme {
+                    AccessibilityTheme {
                         Box(Modifier.size(800.dp, 600.dp)) {
                             GuestScreen(
                                 input = GuestInput(OrigamiMachine(NoHandle)),
