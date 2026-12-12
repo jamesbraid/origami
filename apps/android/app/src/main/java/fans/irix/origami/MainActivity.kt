@@ -151,7 +151,6 @@ import uniffi.origami_ffi.origamiExported
 import uniffi.origami_ffi.origamiGuestLabel
 import uniffi.origami_ffi.origamiLibraryLabel
 import uniffi.origami_ffi.origamiMachineReady
-import uniffi.origami_ffi.origamiScreenStopped
 import uniffi.origami_ffi.origamiSettingsLabel
 import uniffi.origami_ffi.origamiTransferLabel
 import uniffi.origami_ffi.origamiRequiresLocalProm
@@ -244,6 +243,18 @@ internal fun ChdDiskChoiceDialog(runId: String, onChoose: (String, Boolean) -> U
         confirmButton = { TextButton(onClick = { onChoose(runId, keepApart) }) { Text(origamiUiString(OrigamiUiString.CONTINUE)) } },
         dismissButton = { TextButton(onClick = onCancel) { Text(origamiUiString(OrigamiUiString.CANCEL)) } },
     )
+}
+
+/** A display that ends while the machine saves or stops has not failed. */
+internal fun displayEndsWithStop(state: OrigamiMachineState, shown: OrigamiShownState): Boolean =
+    shown == OrigamiShownState.SAVING || state == OrigamiMachineState.STOPPING ||
+        state == OrigamiMachineState.EXITED || state == OrigamiMachineState.NOT_RUNNING
+
+/** What a stopped display tells the user, in the core's words: nothing when the machine is stopping. */
+internal fun displayStopNotice(copyMode: Boolean, state: OrigamiMachineState, shown: OrigamiShownState): OrigamiAndroidError? = when {
+    displayEndsWithStop(state, shown) -> null
+    copyMode -> OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SCREEN
+    else -> OrigamiAndroidError.THE_HARDWARE_DISPLAY_IS_UNAVAILABLE
 }
 
 internal fun shouldShowPortraitHint(ready: Boolean, widthDp: Int, heightDp: Int, seen: Boolean): Boolean =
@@ -2277,7 +2288,7 @@ class MainActivity : ComponentActivity() {
                         }
                         GuestStorageNotice(machineView) { key -> sendSessionAction(key, SessionService.ACTION_STOP) }
                         ShowStopFailure(active.key)
-                        screenError?.let { message ->
+                        screenError?.takeUnless { displayEndsWithStop(machineView.state, machineView.shown) }?.let { message ->
                             OrigamiBanner(message, R.drawable.ic_warning, Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                 tone = BannerTone.CRITICAL)
                         }
@@ -2388,8 +2399,10 @@ class MainActivity : ComponentActivity() {
                                 onError = { status ->
                                     if (screen === active && screenView === currentView) {
                                         screenReady = false
-                                        screenError = if (active.copyMode) origamiScreenStopped(status.toString())
-                                        else origamiAndroidError(OrigamiAndroidError.THE_HARDWARE_DISPLAY_IS_UNAVAILABLE)
+                                        // The status is a native code for the log, never for the user.
+                                        android.util.Log.w("OrigamiScreen", "display for ${active.key} stopped with status $status")
+                                        val view = currentScreenView(active)
+                                        displayStopNotice(active.copyMode, view.state, view.shown)?.let { screenError = origamiAndroidError(it) }
                                     }
                                 },
                             ) { attached ->
