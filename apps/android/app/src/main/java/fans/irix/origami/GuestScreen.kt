@@ -366,6 +366,9 @@ internal fun GuestScreen(
             if (shortWindow) Modifier.verticalScroll(bodyScrollState) else Modifier,
         )
         Column(bodyModifier) {
+        // In portrait the picture and its mouse buttons sit centred in the space they leave.
+        val centredPortrait = pictureHeight != null && !panelShown && !shortWindow
+        if (centredPortrait) Spacer(Modifier.weight(1f))
         val pictureModifier = when {
             pictureHeight != null -> Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.displayCutout)
                 .height(if (shortWindow) pictureContentHeight else pictureHeight.dp)
@@ -432,15 +435,17 @@ internal fun GuestScreen(
         }
         if (pointerMode == AndroidTouchMode.TRACKPAD && !hardwareMousePresent) {
             Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                .padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)) {
                 listOf(
                     Triple("screen_left", OrigamiGuestLabel.LEFT to OrigamiGuestLabel.LEFT_MOUSE_BUTTON, OrigamiPointerButton.LEFT),
                     Triple("screen_middle", OrigamiGuestLabel.MIDDLE to OrigamiGuestLabel.MIDDLE_MOUSE_BUTTON, OrigamiPointerButton.MIDDLE),
                     Triple("screen_right", OrigamiGuestLabel.RIGHT to OrigamiGuestLabel.RIGHT_MOUSE_BUTTON, OrigamiPointerButton.RIGHT),
-                ).forEach { (tag, words, button) ->
+                ).forEachIndexed { index, (tag, words, button) ->
                     val accessible = origamiGuestLabel(words.second)
+                    val outer = 24.dp
+                    val inner = 4.dp
                     Surface(
-                        modifier = Modifier.weight(1f).height(48.dp).testTag(tag)
+                        modifier = Modifier.weight(1f).widthIn(max = 160.dp).height(48.dp).testTag(tag)
                             .semantics {
                                 contentDescription = accessible
                                 onClick {
@@ -458,8 +463,13 @@ internal fun GuestScreen(
                                     } finally { input.mouseButton(button, false) }
                                 }
                             },
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        // One connected group, rounded only at its outer ends.
+                        shape = RoundedCornerShape(
+                            topStart = if (index == 0) outer else inner, bottomStart = if (index == 0) outer else inner,
+                            topEnd = if (index == 2) outer else inner, bottomEnd = if (index == 2) outer else inner,
+                        ),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     ) { Box(contentAlignment = Alignment.Center) { Text(origamiGuestLabel(words.first), style = MaterialTheme.typography.labelLarge) } }
                 }
             }

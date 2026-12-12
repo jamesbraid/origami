@@ -2254,8 +2254,13 @@ class MainActivity : ComponentActivity() {
                 GuestScreen(
                     notices = {
                         if (screenReady && active.copyMode) {
-                            Text(origamiSettingsLabel(OrigamiSettingsLabel.COPY_DISPLAY_MODE), Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                                style = MaterialTheme.typography.labelMedium, color = androidx.compose.ui.graphics.Color.White)
+                            // A quiet state pill: the picture comes through CPU copies, as Preferences chose.
+                            Surface(Modifier.align(androidx.compose.ui.Alignment.CenterHorizontally).padding(vertical = 4.dp),
+                                shape = androidx.compose.foundation.shape.CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f)) {
+                                Text(origamiSettingsLabel(OrigamiSettingsLabel.COPY_DISPLAY_MODE),
+                                    Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
+                            }
                         }
                         thermalNotices[active.key]?.let { message ->
                             GuestThermalNotice(
