@@ -5,7 +5,6 @@ import android.content.ServiceConnection
 import android.os.Bundle
 
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -16,6 +15,8 @@ import org.junit.Rule
 import org.junit.Test
 import uniffi.origami_ffi.OrigamiAndroidError
 import uniffi.origami_ffi.OrigamiLibraryLabel
+import uniffi.origami_ffi.OrigamiUiString
+import uniffi.origami_ffi.origamiUiString
 import uniffi.origami_ffi.origamiAndroidError
 import uniffi.origami_ffi.origamiLibraryLabel
 
@@ -28,12 +29,14 @@ class MainActivityTest {
 
     @Test fun diagnosticsOpensWithoutMachineAndSurvivesRecreation() {
         fun assertReport() {
-            val groups = hasText("Versions", substring = true) and hasText("This computer", substring = true)
+            // Each group is its own text node, so the two titles are matched apart.
+            val versions = origamiUiString(OrigamiUiString.VERSIONS)
+            val computer = origamiUiString(OrigamiUiString.THIS_COMPUTER)
+            val copy = origamiUiString(OrigamiUiString.COPY_REPORT)
             compose.waitUntil(10_000) {
-                compose.onAllNodes(groups).fetchSemanticsNodes().isNotEmpty() &&
-                    compose.onAllNodesWithText("Copy report").fetchSemanticsNodes().isNotEmpty()
+                listOf(versions, computer, copy).all { compose.onAllNodesWithText(it).fetchSemanticsNodes().isNotEmpty() }
             }
-            compose.onNodeWithText("Copy report").assertIsDisplayed()
+            listOf(versions, computer, copy).forEach { compose.onNodeWithText(it).assertIsDisplayed() }
         }
         compose.onNodeWithContentDescription(origamiLibraryLabel(OrigamiLibraryLabel.MORE_OPTIONS)).performClick()
         compose.onNodeWithText("Diagnostics").performClick()

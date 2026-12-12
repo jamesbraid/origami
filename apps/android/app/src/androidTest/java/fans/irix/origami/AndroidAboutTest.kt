@@ -176,8 +176,8 @@ class AndroidAboutTest {
             SideEffect { view = currentView }
             AndroidAbout(expanded = false, onBack = {}, onVersions = { complete -> complete(parts, report) })
         }
-        compose.onNodeWithText("fixture-qemu").assertIsDisplayed()
-        compose.onNodeWithText("fixture-iris").assertIsDisplayed()
+        compose.onNodeWithText("fixture-qemu").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("fixture-iris").performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("Instigator") and hasText(origamiLibraryLabel(OrigamiLibraryLabel.NOT_FOUND)))
             .performScrollTo().assertIsDisplayed()
         val clipboard = InstrumentationRegistry.getInstrumentation().targetContext.getSystemService(ClipboardManager::class.java)
