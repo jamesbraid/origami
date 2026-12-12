@@ -1,6 +1,6 @@
 name: app-android
 # Android app (apps/android): lints the Android-only Rust with the NDK, generates the Kotlin
-# bindings and runs the JVM tests. build.yml builds the release APK.
+# bindings and runs the JVM tests and, when dispatched on Forgejo, the instrumented tests. build.yml builds the release APK.
 on:
   push:
     branches: [main]
@@ -134,6 +134,79 @@ jobs:
         run: |
           (cd apps/android && ./gradlew --no-daemon :app:dependencies --configuration releaseRuntimeClasspath > /dev/null)
           cargo test --locked -p xtask -- --ignored the_android_notices
+
+  # Instrumented tests on the podman-kvm runner (the only one with /dev/kvm, one job at a time).
+  # Dispatch-only until this repository may use that lane; an unenrolled lane would hold PRs.
+  instrumented:
+    if: github.event_name == 'workflow_dispatch' && github.server_url != 'https://github.com'
+    runs-on: podman-kvm
+    container:
+      image: docker.io/library/node:22-trixie
+    timeout-minutes: 55
+    env:
+      ANDROID_HOME: /opt/android-rig/sdk
+      ANDROID_AVD_HOME: /opt/android-rig/avd
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: JDK, C toolchain, emulator libraries and Rust
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends openjdk-21-jdk-headless unzip cmake clang libclang-dev \
+            libx11-6 libxext6 libxrender1 libxcb1 libpulse0 libnss3 libdrm2 libgbm1 libxcomposite1 libxdamage1 \
+            libxfixes3 libxi6 libxtst6 libasound2t64 libfontconfig1 libfreetype6 libbsd0 libxkbfile1 libatomic1
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+          sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal \
+            --default-toolchain "$(cat apps/android/ci/rust-version)" --target x86_64-linux-android
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: android-gradle-${{ hashFiles('apps/android/gradle/wrapper/gradle-wrapper.properties', 'apps/android/app/gradle.lockfile') }}
+          restore-keys: android-gradle-
+      - uses: ./.github/actions/cargo-cache
+        with:
+          name: app-android-x86_64
+      - name: Android SDK, emulator and system image
+        run: |
+          apps/android/ci/sdk.sh
+          apps/android/ci/sdk.sh emulator platform-tools 'system-images;android-34;google_apis;x86_64'
+      # The tests need the fake engine and the Vulkan diagnostics, which the release library has not.
+      - name: Fake-engine library for x86_64 and the test APKs
+        run: |
+          apps/android/ci/instrumented-stage.sh "$RUNNER_TEMP/native"
+          cd apps/android
+          ./gradlew --no-daemon -Pkotlin.compiler.execution.strategy=in-process -PorigamiArtifacts="$RUNNER_TEMP/native" \
+            :app:assembleDebug :app:assembleDebugAndroidTest
+      # The shared rig directory can hold other AVDs, so only this job's own names are made and removed.
+      - name: Boot the emulator
+        run: |
+          mkdir -p "$ANDROID_AVD_HOME"
+          apps/android/ci/instrumented-emulator.sh origami-itest-phone 1080 2400 420 5554
+      - name: Run the instrumented tests
+        run: apps/android/ci/instrumented-run.sh "$RUNNER_TEMP/instrumented"
+      - name: Stop the emulator
+        if: always()
+        run: |
+          "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 emu kill || true
+          sleep 5
+          rm -rf "$ANDROID_AVD_HOME/origami-itest-phone.avd" "$ANDROID_AVD_HOME/origami-itest-phone.ini"
+      - uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: instrumented
+          path: |
+            ${{ runner.temp }}/instrumented/final.txt
+            ${{ runner.temp }}/instrumented/*.instrument.txt
+            ${{ runner.temp }}/instrumented/*.crash.txt
+            ${{ runner.temp }}/instrumented/device.txt
+            ${{ env.ANDROID_AVD_HOME }}/origami-itest-phone.log
+          if-no-files-found: ignore
+          retention-days: 14
 
   # The same checks on GitHub's runners, which have the JDK, CMake and clang the container installs.
   github:
