@@ -31,6 +31,8 @@ mod engines;
 mod flow;
 mod frame;
 mod keys;
+#[cfg(all(unix, any(target_os = "android", test)))]
+mod stderr_log;
 mod terminal;
 mod ux;
 mod wake;

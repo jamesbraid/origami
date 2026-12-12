@@ -2221,6 +2221,7 @@ impl OrigamiCore {
     ) -> Res<Arc<Self>> {
         use std::os::unix::fs::DirBuilderExt;
 
+        crate::stderr_log::install();
         let cache_dir = PathBuf::from(cache_dir);
         let socket_root = cache_dir.join("s");
         match std::fs::DirBuilder::new().mode(0o700).create(&socket_root) {
