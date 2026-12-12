@@ -44,7 +44,9 @@ class MachineImportForegroundTest {
 
     // Pass an indexed synthetic .img filename with -e import_disk_name.
     @Test fun filesGrantSurvivesActivityCloseAndCompletesImport() {
-        val diskName = requireNotNull(InstrumentationRegistry.getArguments().getString("import_disk_name"))
+        val diskName = InstrumentationRegistry.getArguments().getString("import_disk_name")
+        assumeTrue("needs -e import_disk_name, a synthetic image already in the Files app's Downloads", diskName != null)
+        requireNotNull(diskName)
         val staging = File(context.filesDir, "media-staging")
         val before = staging.listFiles()?.map { it.name }.orEmpty().toSet()
         val result = CountDownLatch(1)
@@ -106,8 +108,8 @@ class MachineImportForegroundTest {
         return false
     }
 
-    // Grant POST_NOTIFICATIONS to the test app before this case.
     @Test fun notificationOpensAndCancelsAStalledImport() {
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
         assertTrue("notifications must be granted for this test", manager.areNotificationsEnabled())
         val staging = File(context.filesDir, "media-staging")
         val before = staging.listFiles()?.map { it.name }.orEmpty().toSet()
@@ -122,7 +124,12 @@ class MachineImportForegroundTest {
             val posted = awaitNotification()
             val monitor = instrumentation.addMonitor(MainActivity::class.java.name, null, false)
             scenario.close()
-            posted.notification.contentIntent.send()
+            // The system lets a tap start the activity from the background; a send from the app's own process needs this opt-in.
+            val allowed = android.app.ActivityOptions.makeBasic().apply {
+                if (Build.VERSION.SDK_INT >= 34) setPendingIntentBackgroundActivityStartMode(
+                    android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+            }.toBundle()
+            posted.notification.contentIntent.send(context, 0, null, null, null, null, allowed)
             val opened = instrumentation.waitForMonitorWithTimeout(monitor, 5000)
             assertNotNull("notification did not open the app", opened)
             val roots = linkedSetOf<String>()
