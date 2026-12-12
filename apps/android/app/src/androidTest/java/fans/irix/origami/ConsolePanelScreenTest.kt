@@ -40,6 +40,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -57,6 +58,9 @@ import uniffi.origami_ffi.origamiUiString
 
 class ConsolePanelScreenTest {
     @get:Rule val compose = createComposeRule()
+    private var unrotate: (() -> Unit)? = null
+
+    @After fun freeRotation() { unrotate?.invoke() }
 
     @Test fun panelKeepsSurfaceAndDisablesConsoleToggle() {
         var shown by mutableStateOf(false)
@@ -119,6 +123,7 @@ class ConsolePanelScreenTest {
         var windowHeightDp = 0f
         var densityScale = 1f
         var safeBottomPx = 0
+        unrotate = forceLandscape()
         val input = GuestInput(OrigamiMachine(NoHandle))
         val cpuKeys = listOf(OrigamiOsviewKey("user", 0x0000ffu), OrigamiOsviewKey("system", 0xff0000u))
         val cpuSample = OrigamiOsview(
