@@ -438,11 +438,13 @@ private fun LibraryList(
         },
         floatingActionButton = {
             if (!loading && machines.isNotEmpty()) {
+                val newLabel = origamiUiString(OrigamiUiString.NEW_MACHINE)
+                // The accessibility tree shows no text on the FAB label, so name the button itself.
                 ExtendedFloatingActionButton(
-                    onClick = onNew, modifier = Modifier.testTag("library-new-fab"),
+                    onClick = onNew, modifier = Modifier.testTag("library-new-fab").semantics { contentDescription = newLabel },
                     expanded = !listState.canScrollBackward,
                     icon = { Icon(painterResource(R.drawable.ic_add), contentDescription = null) },
-                    text = { Text(origamiUiString(OrigamiUiString.NEW_MACHINE)) },
+                    text = { Text(newLabel) },
                 )
             }
         },
