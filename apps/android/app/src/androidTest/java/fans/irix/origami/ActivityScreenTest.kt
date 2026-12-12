@@ -42,8 +42,8 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.rules.ExternalResource
@@ -109,7 +109,7 @@ class ActivityScreenTest {
                 }
                 android.util.Log.i("OrigamiUiTest", "First mount after ${android.os.SystemClock.elapsedRealtime() - startTime} ms")
                 if (compose.onAllNodesWithTag("guest-surface", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) {
-                    compose.onNodeWithText(origamiUiString(OrigamiUiString.SHOW_SCREEN)).performClick()
+                    compose.showScreenIfOffered()
                     compose.waitUntil(10_000) {
                         compose.onAllNodesWithTag("guest-surface", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
                     }
@@ -392,7 +392,7 @@ class ActivityScreenTest {
             toggleFullscreen()
             val arguments = InstrumentationRegistry.getArguments()
             if (arguments.getString("panelCapture") == "true") {
-                val window = requireNotNull(arguments.getString("window"))
+                val window = captureWindow()
                 val theme = requireNotNull(arguments.getString("theme"))
                 val directory = File(context.getExternalFilesDir(null), "console-panel-captures").apply { mkdirs() }
                 val screenshot = requireNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
@@ -435,7 +435,7 @@ class ActivityScreenTest {
 
     @Test fun unavailableHardwareDoesNotFallBackAndKeepsSerialAccessible() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("fakeRenderer") == "true")
-        assertFalse("test requires a build without the hardware renderer", NativeDisplay.hardwareRendererBuilt())
+        assumeFalse("needs a library built without the hardware renderer", NativeDisplay.hardwareRendererBuilt())
         val context = ApplicationProvider.getApplicationContext<Context>()
         grantNotifications(context)
         val binder = service.bindService(Intent(context, SessionService::class.java)) as SessionService.LocalBinder

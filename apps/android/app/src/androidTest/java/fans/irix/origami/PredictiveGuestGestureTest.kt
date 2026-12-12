@@ -22,6 +22,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -35,6 +36,7 @@ import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -61,6 +63,9 @@ class PredictiveGuestGestureTest {
     @Test fun dispatcherBackPreviewCancelsWithoutReplacingGuestThenCommits() = exerciseGuestBack(systemGesture = false)
 
     private fun exerciseGuestBack(systemGesture: Boolean) {
+        assumeFalse("the emulator sends no Back progress for an injected edge swipe: on the phone the gesture inset " +
+            "is 0, and on the tablet the surface stays put, with gesture navigation and predictive back on",
+            systemGesture && runsOnEmulator())
         assumeTrue(InstrumentationRegistry.getArguments().getString("fakeRenderer") == "true")
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val ui = instrumentation.uiAutomation
@@ -99,7 +104,7 @@ class PredictiveGuestGestureTest {
         try {
             awaitMachineInLibrary(machineKey)
             compose.onNodeWithTag("machine-list").performScrollToNode(hasText(name))
-            compose.onNodeWithText(name).performClick()
+            compose.onAllNodesWithText(name).onFirst().performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("machine-start-$machineKey").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("machine-start-$machineKey").performClick()
             compose.waitUntil(60_000) {
@@ -107,7 +112,7 @@ class PredictiveGuestGestureTest {
                     compose.onAllNodesWithText(origamiUiString(OrigamiUiString.SHOW_SCREEN)).fetchSemanticsNodes().isNotEmpty()
             }
             if (compose.onAllNodesWithTag("guest-surface", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) {
-                compose.onNodeWithText(origamiUiString(OrigamiUiString.SHOW_SCREEN)).performClick()
+                compose.showScreenIfOffered()
             }
             val ready = origamiGuestLabel(OrigamiGuestLabel.SCREEN_READY)
             compose.waitUntil(10_000) {
@@ -135,7 +140,7 @@ class PredictiveGuestGestureTest {
             }
             awaitMachineInLibrary(machineKey)
             compose.onNodeWithTag("machine-list").performScrollToNode(hasText(name))
-            compose.onNodeWithText(name).performClick()
+            compose.onAllNodesWithText(name).onFirst().performClick()
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithTag("guest-surface", useUnmergedTree = true).fetchSemanticsNodes().any {
                     it.config.getOrNull(SemanticsProperties.StateDescription) == ready
@@ -234,7 +239,7 @@ class PredictiveGuestGestureTest {
             assertTrue(running.await(10, TimeUnit.SECONDS))
             assertEquals(OrigamiMachineState.RUNNING, stateAfterBack)
             compose.onNodeWithTag("machine-list").performScrollToNode(hasText(name))
-            compose.onNodeWithText(name).performClick()
+            compose.onAllNodesWithText(name).onFirst().performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("guest-toolbar-console").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("guest-toolbar-console").performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("serial-terminal", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
@@ -276,7 +281,7 @@ class PredictiveGuestGestureTest {
         try {
             awaitMachineInLibrary(machineKey)
             compose.onNodeWithTag("machine-list").performScrollToNode(hasText(name))
-            compose.onNodeWithText(name).performClick()
+            compose.onAllNodesWithText(name).onFirst().performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("machine-start-$machineKey").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("machine-start-$machineKey").performClick()
             compose.waitUntil(60_000) {
@@ -284,7 +289,7 @@ class PredictiveGuestGestureTest {
                     compose.onAllNodesWithText(origamiUiString(OrigamiUiString.SHOW_SCREEN)).fetchSemanticsNodes().isNotEmpty()
             }
             if (compose.onAllNodesWithTag("guest-surface", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) {
-                compose.onNodeWithText(origamiUiString(OrigamiUiString.SHOW_SCREEN)).performClick()
+                compose.showScreenIfOffered()
             }
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("guest-toolbar-console").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("guest-toolbar-console").assertIsDisplayed().assertIsEnabled().performClick()

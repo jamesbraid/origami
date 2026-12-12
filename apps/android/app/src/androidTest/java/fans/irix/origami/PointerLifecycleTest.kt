@@ -212,7 +212,7 @@ class PointerLifecycleTest {
             compose.waitUntil(60_000) {
                 hasTag("guest-surface") || compose.onAllNodesWithText(origamiUiString(OrigamiUiString.SHOW_SCREEN)).fetchSemanticsNodes().isNotEmpty()
             }
-            if (!hasTag("guest-surface")) compose.onNodeWithText(origamiUiString(OrigamiUiString.SHOW_SCREEN)).performClick()
+            if (!hasTag("guest-surface")) compose.showScreenIfOffered()
             exercise("initial")
             val destroyed = CountDownLatch(1)
             lateinit var surface: FrameSurface
