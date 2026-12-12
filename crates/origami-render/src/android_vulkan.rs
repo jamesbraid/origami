@@ -141,9 +141,16 @@ impl DeviceState {
                 .enumerate_physical_devices()
                 .map_err(|e| error("enumerate Vulkan devices", e))?;
             let mut selected = None;
+            let mut rejected = Vec::new();
             for physical in physicals {
                 let properties = renderer.instance.get_physical_device_properties(physical);
+                let name =
+                    std::ffi::CStr::from_ptr(properties.device_name.as_ptr()).to_string_lossy();
                 if properties.api_version < vk::API_VERSION_1_1 {
+                    rejected.push(format!(
+                        "{name}: Vulkan {:#x} is below 1.1",
+                        properties.api_version
+                    ));
                     continue;
                 }
                 let extensions = renderer
@@ -155,11 +162,18 @@ impl DeviceState {
                         .iter()
                         .any(|ext| std::ffi::CStr::from_ptr(ext.extension_name.as_ptr()) == name)
                 };
-                if !supports(ash::android::external_memory_android_hardware_buffer::NAME)
-                    || !supports(ash::ext::queue_family_foreign::NAME)
-                    || !supports(ash::khr::swapchain::NAME)
-                    || !supports(ash::ext::swapchain_maintenance1::NAME)
-                {
+                let missing: Vec<_> = [
+                    ash::android::external_memory_android_hardware_buffer::NAME,
+                    ash::ext::queue_family_foreign::NAME,
+                    ash::khr::swapchain::NAME,
+                    ash::ext::swapchain_maintenance1::NAME,
+                ]
+                .into_iter()
+                .filter(|name| !supports(name))
+                .map(|name| name.to_string_lossy())
+                .collect();
+                if !missing.is_empty() {
+                    rejected.push(format!("{name}: lacks {}", missing.join(", ")));
                     continue;
                 }
                 let mut maintenance = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default();
@@ -169,6 +183,7 @@ impl DeviceState {
                     .instance
                     .get_physical_device_features2(physical, &mut features);
                 if maintenance.swapchain_maintenance1 == vk::FALSE {
+                    rejected.push(format!("{name}: swapchainMaintenance1 feature is off"));
                     continue;
                 }
                 let queues = renderer
@@ -184,8 +199,14 @@ impl DeviceState {
                     selected = Some((physical, family));
                     break;
                 }
+                rejected.push(format!("{name}: no graphics queue presents to the window"));
             }
-            let (physical, family) = selected.ok_or_else(|| io::Error::other("no Vulkan graphics device supports Android hardware buffers and foreign queues"))?;
+            let (physical, family) = selected.ok_or_else(|| {
+                io::Error::other(format!(
+                    "no Vulkan graphics device supports Android hardware buffers and foreign queues ({})",
+                    rejected.join("; ")
+                ))
+            })?;
             let priorities = [1.0];
             let queues = [vk::DeviceQueueCreateInfo::default()
                 .queue_family_index(family)
@@ -254,9 +275,10 @@ impl DeviceState {
             || desc.usage & 0x100 == 0
             || !matches!(desc.usage & 0x30, 0x20 | 0x30)
         {
-            return Err(io::Error::other(
-                "incompatible Android hardware buffer descriptor",
-            ));
+            return Err(io::Error::other(format!(
+                "incompatible Android hardware buffer descriptor: {}x{} layers {} format {} usage {:#x}, expected {width}x{height}",
+                desc.width, desc.height, desc.layers, desc.format, desc.usage
+            )));
         }
         unsafe { AHardwareBuffer_acquire(buffer) };
         let mut imported = Imported {
@@ -394,9 +416,10 @@ impl Imported {
             || size == 0
             || bits == 0
         {
-            return Err(io::Error::other(
-                "Android hardware buffer is not sampled RGBA8",
-            ));
+            return Err(io::Error::other(format!(
+                "Android hardware buffer is not sampled RGBA8: format {:?}, external format {:#x}, features {:?}, size {size}, memory types {bits:#x}",
+                format.format, format.external_format, format.format_features
+            )));
         }
         let mut external = vk::ExternalMemoryImageCreateInfo::default()
             .handle_types(vk::ExternalMemoryHandleTypeFlags::ANDROID_HARDWARE_BUFFER_ANDROID);
