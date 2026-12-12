@@ -15,6 +15,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -84,7 +85,16 @@ internal fun RemovableMedia(
     Column {
         Text(origamiTransferLabel(OrigamiTransferLabel.CD), style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.padding(bottom = 8.dp).semantics { heading() })
-        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+        if (cdName == null && actions.reason == null) {
+            // An empty drive has nothing to describe, only the way to fill it.
+            OutlinedButton(onClick = onChoose, enabled = actions.canChoose) {
+                ButtonIcon(R.drawable.ic_album)
+                Text(origamiUiString(OrigamiUiString.INSERT_A_CD_IMAGE))
+            }
+            if (slotPending) TextButton(onClick = onDiscard, enabled = actions.canRecover) {
+                Text(origamiTransferLabel(OrigamiTransferLabel.CLEAR_INTERRUPTED_CD_IMPORT))
+            }
+        } else Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(painterResource(R.drawable.ic_album), null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Column(Modifier.weight(1f).padding(start = 16.dp)) {
