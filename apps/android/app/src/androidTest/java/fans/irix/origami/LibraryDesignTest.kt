@@ -288,7 +288,7 @@ class LibraryDesignTest {
             }
             val machineMore = hasContentDescription(origamiUiString(uniffi.origami_ffi.OrigamiUiString.MORE)) and
                 hasAnyAncestor(hasTestTag("machine-details"))
-            compose.onNode(machineMore).performScrollTo().performClick()
+            compose.onNode(machineMore).performClick()
             try {
                 compose.onNodeWithText(origamiUiString(OrigamiUiString.DELETE)).performClick()
             } catch (failure: AssertionError) {
@@ -309,7 +309,7 @@ class LibraryDesignTest {
             compose.runOnIdle { assertEquals(listOf(machine.key), requests) }
 
             compose.runOnIdle { deleteKeys.value = emptySet() }
-            compose.onNode(machineMore).performScrollTo().performClick()
+            compose.onNode(machineMore).performClick()
             compose.onNodeWithText(origamiUiString(OrigamiUiString.DELETE)).assertDoesNotExist()
         }
     }

@@ -2,10 +2,17 @@ package fans.irix.origami
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import org.junit.Assert.assertEquals
@@ -28,8 +35,8 @@ class LibraryScreenTest {
     @Test fun phoneOpensDetailsAndReturnsToLibrary() {
         compose.setContent { MachineLibrary(listOf(machine), expanded = false) }
         compose.onNodeWithText("Test machine").performClick()
-        compose.onNodeWithText("Machine details").assertIsDisplayed()
-        compose.onNodeWithText("Back").performClick()
+        compose.onNodeWithTag("machine-details").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("Machines").assertIsDisplayed()
     }
 
@@ -37,7 +44,15 @@ class LibraryScreenTest {
         compose.setContent { MachineLibrary(listOf(machine), expanded = true) }
         compose.onNodeWithText("Test machine").performClick()
         compose.onNodeWithText("Machines").assertIsDisplayed()
-        compose.onNodeWithText("Machine details").assertIsDisplayed()
+        compose.onNodeWithTag("machine-details").assertIsDisplayed()
+    }
+
+    @Test fun tabletMarksTheOpenMachineInTheList() {
+        compose.setContent { MachineLibrary(listOf(machine), expanded = true) }
+        val row = compose.onNode(hasAnyAncestor(hasTestTag("machine-list")) and hasClickAction())
+        row.assertIsNotSelected()
+        compose.onNodeWithText("Test machine").performClick()
+        row.assertIsSelected()
     }
 
     @Test fun startUsesSelectedMachine() {
@@ -94,6 +109,7 @@ class LibraryScreenTest {
             MachineLibrary(listOf(machine), expanded = false, onDiagnostics = { selected = it })
         }
         compose.onNodeWithText("Test machine").performClick()
+        compose.onNodeWithContentDescription(origamiUiString(OrigamiUiString.MORE)).performClick()
         compose.onNodeWithText("Diagnostics").performClick()
         compose.runOnIdle { assertEquals("test", selected) }
     }

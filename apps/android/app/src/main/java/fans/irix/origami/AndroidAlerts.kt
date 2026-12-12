@@ -1,18 +1,11 @@
 package fans.irix.origami
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import uniffi.origami_ffi.OrigamiAlertKind
 import uniffi.origami_ffi.OrigamiButtonRole
 import uniffi.origami_ffi.OrigamiPlatform
@@ -44,14 +37,12 @@ internal fun ForceQuitDialog(name: String, onDismiss: () -> Unit, onConfirm: () 
 }
 
 @Composable
-internal fun StorageWarningBanner(freeBytes: ULong, onManageStorage: () -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(origamiAlertText(OrigamiAlertText.STORAGE_ALMOST_FULL), style = MaterialTheme.typography.titleMedium)
-            Text(origamiFreeLeft(origamiSizeLabel(freeBytes)))
-            Button(onClick = onManageStorage) { Text(origamiSettingsLabel(OrigamiSettingsLabel.MANAGE_STORAGE)) }
-        }
-    }
+internal fun StorageWarningBanner(freeBytes: ULong, onManageStorage: () -> Unit, modifier: Modifier = Modifier) {
+    OrigamiBanner(
+        origamiFreeLeft(origamiSizeLabel(freeBytes)), R.drawable.ic_storage, modifier,
+        title = origamiAlertText(OrigamiAlertText.STORAGE_ALMOST_FULL), tone = BannerTone.CAUTION,
+        actionLabel = origamiSettingsLabel(OrigamiSettingsLabel.MANAGE_STORAGE), onAction = onManageStorage,
+    )
 }
 
 @Composable

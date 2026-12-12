@@ -28,7 +28,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
@@ -2837,17 +2841,11 @@ class MainActivity : ComponentActivity() {
                     } while (event.changes.any { it.pressed })
                 }
             }) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                if (notificationNotice && notificationHasRun) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text(origamiAlertText(OrigamiAlertText.NOTIFICATIONS_ARE_OFF_FOR_ORIGAMI), Modifier.weight(1f))
-                        TextButton(onClick = {}) { Text(origamiSettingsLabel(OrigamiSettingsLabel.TURN_ON)) }
-                    }
-                }
+            Column(Modifier.fillMaxSize()) {
                 MachineLibrary(machines, expanded = false, loading = libraryLoading,
                     libraryError = libraryError, libraryFailureMessage = libraryFailureMessage,
-                    storageWarningFreeBytes = lowStorageFree, onSelect = {})
+                    storageWarningFreeBytes = lowStorageFree, onSelect = {},
+                    onNotifications = if (notificationNotice && notificationHasRun) ({}) else null)
             }
         }
     }
@@ -2876,7 +2874,9 @@ class MainActivity : ComponentActivity() {
             onDispose { if (!guestOpen) controller.show(WindowInsetsCompat.Type.systemBars()) }
         }
         Surface(Modifier.fillMaxSize()) {
-            val padding = if (fullScreen || guestOpen) Modifier else Modifier.safeDrawingPadding()
+            // Top bars take the status bar inset themselves, so their colour runs under it.
+            val padding = if (fullScreen || guestOpen) Modifier
+                else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
             BoxWithConstraints(Modifier.fillMaxSize().then(padding)) {
                 val expanded = maxWidth >= 600.dp
                 SideEffect {
@@ -2965,13 +2965,6 @@ class MainActivity : ComponentActivity() {
                     }
                 } else {
                     Column(Modifier.fillMaxSize()) {
-                        if (notificationNotice && notificationHasRun && !fullScreen) {
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                                Text(origamiAlertText(OrigamiAlertText.NOTIFICATIONS_ARE_OFF_FOR_ORIGAMI), Modifier.weight(1f))
-                                TextButton(onClick = ::openNotificationSettings) { Text(origamiSettingsLabel(OrigamiSettingsLabel.TURN_ON)) }
-                            }
-                        }
                         val detailContent: (@Composable () -> Unit)? = when {
                             expanded && (detail || startingKey != null) -> ({
                                 Box(Modifier.fillMaxSize()) {
@@ -3026,6 +3019,7 @@ class MainActivity : ComponentActivity() {
                             startCommand = commands.firstOrNull { it.id == "machine.start" },
                             storageWarningFreeBytes = lowStorageFree,
                             onManageStorage = ::openStoragePreferences,
+                            onNotifications = if (notificationNotice && notificationHasRun && !fullScreen) ::openNotificationSettings else null,
                             machineView = if (selected?.state == OrigamiMachineState.NOT_RUNNING ||
                                 selected?.state == OrigamiMachineState.EXITED) selectedMachineView else null,
                             stopFailure = selected?.key?.let(stopFailures::get),

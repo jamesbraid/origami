@@ -97,9 +97,9 @@ class ActivityScreenTest {
             compose.onNodeWithText(name).performClick()
             compose.activityRule.scenario.recreate()
             compose.waitUntil(10_000) {
-                compose.onAllNodesWithText(origamiLibraryLabel(OrigamiLibraryLabel.MACHINE_DETAILS)).fetchSemanticsNodes().isNotEmpty()
+                compose.onAllNodesWithTag("machine-details").fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithText(origamiLibraryLabel(OrigamiLibraryLabel.MACHINE_DETAILS)).assertIsDisplayed()
+            compose.onNodeWithTag("machine-details").assertIsDisplayed()
             val startTime = android.os.SystemClock.elapsedRealtime()
             startMachine(requireNotNull(key))
             try {

@@ -2,9 +2,8 @@ package fans.irix.origami
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,39 +11,56 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.FlowRowScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LargeTopAppBar
-import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,26 +68,30 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import uniffi.origami_ffi.OrigamiActionKind
@@ -100,6 +120,10 @@ import uniffi.origami_ffi.origamiSummaryCard
 import uniffi.origami_ffi.origamiRow
 import uniffi.origami_ffi.origamiStateLabel
 import uniffi.origami_ffi.origamiUiString
+import uniffi.origami_ffi.OrigamiAlertText
+import uniffi.origami_ffi.OrigamiSettingsLabel
+import uniffi.origami_ffi.origamiAlertText
+import uniffi.origami_ffi.origamiSettingsLabel
 import uniffi.origami_ffi.OrigamiAndroidError
 import uniffi.origami_ffi.OrigamiLibraryLabel
 import uniffi.origami_ffi.origamiAndroidClosedOrigami
@@ -222,6 +246,7 @@ internal fun MachineLibrary(
     storageWarningFreeBytes: ULong? = null,
     machineMemoryAdmissions: Map<String, OrigamiAndroidMemoryAdmission>? = null,
     onManageStorage: (() -> Unit)? = null,
+    onNotifications: (() -> Unit)? = null,
 ) {
     if (libraryError != null || libraryFailureMessage != null) {
         LibraryFailurePage(libraryError, libraryFailureMessage.orEmpty(), onLibraryRetry, loading)
@@ -255,11 +280,13 @@ internal fun MachineLibrary(
                     networkModes = networkModes,
                     storageWarningFreeBytes = storageWarningFreeBytes,
                     onManageStorage = onManageStorage,
+                    onNotifications = onNotifications,
                     onSettings = onSettings,
                     onDiagnostics = onDiagnostics,
                     modifier = Modifier.then(if (expanded) Modifier.width(360.dp) else Modifier.weight(1f)),
                 )
             }
+            if (expanded && !hideList) VerticalDivider()
             if (expanded || selected != null) {
                 Box(Modifier.weight(1f).fillMaxSize()) {
                     when {
@@ -294,9 +321,15 @@ internal fun MachineLibrary(
                             machineMemoryAdmissions = machineMemoryAdmissions,
                             deleteEnabledKeys = deleteEnabledKeys,
                             onDeleteMachine = onDeleteMachine,
+                            onExportMachine = onExportMachine,
                         )
-                        else -> Box(Modifier.fillMaxSize().testTag("library-empty-detail"), contentAlignment = Alignment.Center) {
-                            Text(origamiEmptyState(OrigamiEmptyKind.NONE_SELECTED).title, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        else -> Column(Modifier.fillMaxSize().testTag("library-empty-detail").padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            Icon(painterResource(R.drawable.ic_desktop_windows), null, Modifier.size(64.dp),
+                                tint = MaterialTheme.colorScheme.outline)
+                            Spacer(Modifier.height(16.dp))
+                            Text(origamiEmptyState(OrigamiEmptyKind.NONE_SELECTED).title, style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                         }
                     }
                 }
@@ -311,22 +344,44 @@ private fun LibraryFailurePage(error: OrigamiErrorInfo?, fallback: String, onRet
     val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
     val message = error?.message ?: fallback
     val detail = error?.detail?.takeIf { it.isNotBlank() }
-    Box(Modifier.fillMaxSize().testTag("library-error"), contentAlignment = Alignment.Center) {
-        Column(Modifier.padding(24.dp).widthIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(origamiAndroidError(OrigamiAndroidError.COULD_NOT_LOAD_THE_MACHINE_LIBRARY), style = MaterialTheme.typography.headlineSmall)
-            Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+        .verticalScroll(rememberScrollState()).testTag("library-error"), contentAlignment = Alignment.Center) {
+        Column(Modifier.padding(24.dp).widthIn(max = 480.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Icon(painterResource(R.drawable.ic_warning), null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.error)
+            Text(origamiAndroidError(OrigamiAndroidError.COULD_NOT_LOAD_THE_MACHINE_LIBRARY), style = MaterialTheme.typography.headlineSmall,
+                textAlign = TextAlign.Center)
+            Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+            onRetry?.let { retry ->
+                Button(onClick = retry, enabled = !loading) { Text(origamiUiString(OrigamiUiString.CHECK_AGAIN)) }
+            }
             detail?.let { detailText ->
                 TextButton(onClick = { detailsOpen = !detailsOpen }) {
                     Text(origamiUiString(if (detailsOpen) OrigamiUiString.DONE else OrigamiUiString.SHOW_DETAILS))
                 }
-                if (detailsOpen) {
-                    Text(detailText, fontFamily = FontFamily.Monospace)
-                    TextButton(onClick = { clipboard.setPrimaryClip(ClipData.newPlainText(message, detailText)) }) {
-                        Text(origamiUiString(OrigamiUiString.COPY))
-                    }
+                if (detailsOpen) DetailsText(detailText) {
+                    clipboard.setPrimaryClip(ClipData.newPlainText(message, detailText))
                 }
             }
-            onRetry?.let { retry -> Button(onClick = retry, enabled = !loading) { Text(origamiUiString(OrigamiUiString.CHECK_AGAIN)) } }
+        }
+    }
+}
+
+/** Selectable detail text in a tinted block, with Copy under it. */
+@Composable
+internal fun DetailsText(text: String, onCopy: () -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest, shape = MaterialTheme.shapes.small,
+            modifier = Modifier.fillMaxWidth()) {
+            SelectionContainer {
+                Text(text, Modifier.padding(12.dp), fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        TextButton(onClick = onCopy) {
+            Icon(painterResource(R.drawable.ic_content_copy), null, Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(origamiUiString(OrigamiUiString.COPY))
         }
     }
 }
@@ -347,13 +402,16 @@ private fun LibraryList(
     knownNetworkKeys: Set<String>?,
     networkModes: List<OrigamiNetworkChoice>,
     storageWarningFreeBytes: ULong?, onManageStorage: (() -> Unit)?,
+    onNotifications: (() -> Unit)?,
     onSettings: (String) -> Unit, onDiagnostics: (String) -> Unit, modifier: Modifier = Modifier,
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     var menuOpen by remember { mutableStateOf(false) }
     val moreLabel = origamiLibraryLabel(OrigamiLibraryLabel.MORE_OPTIONS)
+    val listState = rememberLazyListState()
     Scaffold(
         modifier = modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
         topBar = {
             LargeTopAppBar(
                 title = { Text(origamiUiString(OrigamiUiString.MACHINES)) },
@@ -361,15 +419,18 @@ private fun LibraryList(
                 scrollBehavior = scrollBehavior,
                 actions = {
                     Box {
-                        TextButton(onClick = { menuOpen = true }, modifier = Modifier.semantics { contentDescription = moreLabel }) { Text("⋮") }
+                        TooltipIconButton(MoreIcon(), moreLabel, onClick = { menuOpen = true })
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.PREFERENCES)) }, onClick = { menuOpen = false; onPreferences() })
-                            DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.DIAGNOSTICS)) }, onClick = { menuOpen = false; onGlobalDiagnostics() })
-                            DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.ABOUT_ORIGAMI)) }, onClick = { menuOpen = false; onAbout() })
-                            onKeyboardShortcuts?.let { shortcuts ->
-                                DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.KEYBOARD_SHORTCUTS)) }, onClick = { menuOpen = false; shortcuts() })
+                            onImportMachine?.let { import ->
+                                MenuItem(origamiLibraryLabel(OrigamiLibraryLabel.IMPORT_A_MACHINE), R.drawable.ic_download) { menuOpen = false; import() }
                             }
-                            onImportMachine?.let { import -> DropdownMenuItem(text = { Text(origamiLibraryLabel(OrigamiLibraryLabel.IMPORT_A_MACHINE)) }, onClick = { menuOpen = false; import() }) }
+                            MenuItem(origamiUiString(OrigamiUiString.DIAGNOSTICS), R.drawable.ic_stethoscope) { menuOpen = false; onGlobalDiagnostics() }
+                            onKeyboardShortcuts?.let { shortcuts ->
+                                MenuItem(origamiUiString(OrigamiUiString.KEYBOARD_SHORTCUTS), R.drawable.ic_keyboard) { menuOpen = false; shortcuts() }
+                            }
+                            HorizontalDivider()
+                            MenuItem(origamiUiString(OrigamiUiString.PREFERENCES), R.drawable.ic_settings) { menuOpen = false; onPreferences() }
+                            MenuItem(origamiUiString(OrigamiUiString.ABOUT_ORIGAMI), R.drawable.ic_info) { menuOpen = false; onAbout() }
                         }
                     }
                 },
@@ -377,35 +438,47 @@ private fun LibraryList(
         },
         floatingActionButton = {
             if (!loading && machines.isNotEmpty()) {
-                ExtendedFloatingActionButton(onClick = onNew, modifier = Modifier.testTag("library-new-fab"),
-                    icon = { Text("+", Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.headlineSmall) },
-                    text = { Text(origamiUiString(OrigamiUiString.NEW_MACHINE)) })
+                ExtendedFloatingActionButton(
+                    onClick = onNew, modifier = Modifier.testTag("library-new-fab"),
+                    expanded = !listState.canScrollBackward,
+                    icon = { Icon(painterResource(R.drawable.ic_add), contentDescription = null) },
+                    text = { Text(origamiUiString(OrigamiUiString.NEW_MACHINE)) },
+                )
             }
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            if (onNotifications != null) {
+                OrigamiBanner(origamiAlertText(OrigamiAlertText.NOTIFICATIONS_ARE_OFF_FOR_ORIGAMI), R.drawable.ic_notifications_off,
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    actionLabel = origamiSettingsLabel(OrigamiSettingsLabel.TURN_ON), onAction = onNotifications)
+            }
             if (storageWarningFreeBytes != null && onManageStorage != null) {
-                StorageWarningBanner(storageWarningFreeBytes, onManageStorage)
+                StorageWarningBanner(storageWarningFreeBytes, onManageStorage, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
             }
             when {
-                loading -> Column(Modifier.padding(16.dp)) {
-                    Text(origamiLibraryLabel(OrigamiLibraryLabel.LOADING_MACHINES))
-                    repeat(3) { Spacer(Modifier.fillMaxWidth().padding(vertical = 8.dp).height(48.dp).background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.medium)) }
-                }
+                loading -> LibraryPlaceholder()
                 machines.isEmpty() -> {
                     val empty = origamiEmptyState(OrigamiEmptyKind.NO_MACHINES)
-                    Column(Modifier.weight(1f).fillMaxWidth().testTag("library-empty").padding(24.dp),
+                    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                        .testTag("library-empty").padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                         IdentityCube(Modifier.size(128.dp))
-                        Spacer(Modifier.height(16.dp))
-                        Text(empty.title, style = MaterialTheme.typography.headlineSmall)
-                        Text(empty.sentence, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(16.dp))
-                        Button(onClick = onNew) { Text(empty.button ?: origamiUiString(OrigamiUiString.NEW_MACHINE)) }
+                        Spacer(Modifier.height(24.dp))
+                        Text(empty.title, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+                        Spacer(Modifier.height(8.dp))
+                        Text(empty.sentence, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                        Spacer(Modifier.height(24.dp))
+                        Button(onClick = onNew, contentPadding = ButtonDefaults.ButtonWithIconContentPadding) {
+                            Icon(painterResource(R.drawable.ic_add), null, Modifier.size(ButtonDefaults.IconSize))
+                            Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                            Text(empty.button ?: origamiUiString(OrigamiUiString.NEW_MACHINE))
+                        }
                     }
                 }
                 else -> {
-                    LazyColumn(Modifier.weight(1f).testTag("machine-list"), contentPadding = PaddingValues(bottom = 88.dp)) {
+                    LazyColumn(Modifier.weight(1f).testTag("machine-list"), state = listState,
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp)) {
                         items(machines, key = { it.key }) { machine ->
                             val row = origamiRow(machine, false)
                             val admission = machineMemoryAdmissions?.get(machine.key)
@@ -429,75 +502,73 @@ private fun LibraryList(
                                 row.state != OrigamiShownState.CANT_OPEN &&
                                 row.state != OrigamiShownState.LEFT_RUNNING
                             val selected = expanded && machine.key == selectedKey
-                            var menuOpen by remember(machine.key) { mutableStateOf(false) }
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)
-                                .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, MaterialTheme.shapes.large)
-                                .onKeyEvent { event ->
-                                    if (event.type == KeyEventType.KeyDown &&
-                                        (event.key == Key.Menu || (event.key == Key.F10 && event.isShiftPressed))) {
-                                        menuOpen = true
-                                        true
-                                    } else false
-                                }
-                                .pointerInput(machine.key) {
-                                    awaitPointerEventScope {
-                                        while (true) {
-                                            val event = awaitPointerEvent()
-                                            if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
-                                                menuOpen = true
+                            var rowMenuOpen by remember(machine.key) { mutableStateOf(false) }
+                            Box {
+                                OrigamiListItem(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                                        .clip(MaterialTheme.shapes.large)
+                                        .onKeyEvent { event ->
+                                            if (event.type == KeyEventType.KeyDown &&
+                                                (event.key == Key.Menu || (event.key == Key.F10 && event.isShiftPressed))) {
+                                                rowMenuOpen = true
+                                                true
+                                            } else false
+                                        }
+                                        .pointerInput(machine.key) {
+                                            awaitPointerEventScope {
+                                                while (true) {
+                                                    val event = awaitPointerEvent()
+                                                    if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                                                        rowMenuOpen = true
+                                                    }
+                                                }
                                             }
                                         }
-                                    }
-                                }
-                                .combinedClickable(onClick = { onSelect(machine.key) }, onLongClick = { menuOpen = true })
-                                .semantics {
-                                    contentDescription = listOfNotNull(row.description, if (rowStartAvailable) rowStartProblem else null)
-                                        .joinToString(", ")
-                                }
-                                .padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                MachineArtwork(machine.product, machine.topology, hero = false, modifier = Modifier.size(40.dp))
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(machine.name, modifier = Modifier.testTag("row-name-${machine.key}"), maxLines = 1, overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.titleMedium)
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Spacer(Modifier.size(8.dp).background(toneColor(row.line.tone), CircleShape))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(row.line.text, color = toneColor(row.line.tone), style = MaterialTheme.typography.bodyMedium)
-                                    }
-                                    if (rowStartAvailable && rowStartProblem != null) {
-                                        Text(rowStartProblem, color = MaterialTheme.colorScheme.error,
-                                            style = MaterialTheme.typography.bodySmall)
-                                    }
-                                }
-                                if (rowStartAvailable) {
-                                    IconButton(
-                                        onClick = { onStart(machine.key) },
-                                        enabled = admission?.allowed != false && !admissionUnavailable &&
-                                            !networkCheckUnavailable && startBlockedKey != machine.key &&
-                                            machine.key !in pendingStartKeys &&
-                                            (machine.key !in privateNetworkKeys || privateNetworkEnabled),
-                                        modifier = Modifier.testTag("row-start-${machine.key}")
-                                            .semantics { contentDescription = startCommand?.title.orEmpty() },
-                                    ) {
-                                        val iconColor = LocalContentColor.current
-                                        Canvas(Modifier.size(18.dp)) {
-                                            val triangle = Path().apply {
-                                                moveTo(size.width * 0.2f, 0f)
-                                                lineTo(size.width * 0.85f, size.height / 2f)
-                                                lineTo(size.width * 0.2f, size.height)
-                                                close()
+                                        .combinedClickable(role = Role.Button, onClick = { onSelect(machine.key) }, onLongClick = { rowMenuOpen = true })
+                                        .semantics {
+                                            contentDescription = listOfNotNull(row.description, if (rowStartAvailable) rowStartProblem else null)
+                                                .joinToString(", ")
+                                            this.selected = selected
+                                        },
+                                    containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                                    leadingContent = {
+                                        MachineArtwork(machine.product, machine.topology, hero = false, modifier = Modifier.size(48.dp))
+                                    },
+                                    headlineContent = {
+                                        Text(machine.name, modifier = Modifier.testTag("row-name-${machine.key}"), maxLines = 1,
+                                            overflow = TextOverflow.MiddleEllipsis)
+                                    },
+                                    supportingContent = {
+                                        Column {
+                                            OrigamiStatus(row.line.text, row.line.tone.statusTone())
+                                            if (rowStartAvailable && rowStartProblem != null) {
+                                                Text(rowStartProblem, color = MaterialTheme.colorScheme.error,
+                                                    style = MaterialTheme.typography.bodySmall)
                                             }
-                                            drawPath(triangle, iconColor)
                                         }
+                                    },
+                                    trailingContent = if (rowStartAvailable) ({
+                                        val label = startCommand?.title.orEmpty()
+                                        TooltipIconButton(
+                                            painterResource(R.drawable.ic_play_arrow), label,
+                                            onClick = { onStart(machine.key) },
+                                            enabled = admission?.allowed != false && !admissionUnavailable &&
+                                                !networkCheckUnavailable && startBlockedKey != machine.key &&
+                                                machine.key !in pendingStartKeys &&
+                                                (machine.key !in privateNetworkKeys || privateNetworkEnabled),
+                                            modifier = Modifier.testTag("row-start-${machine.key}"),
+                                        )
+                                    }) else null,
+                                )
+                                DropdownMenu(expanded = rowMenuOpen, onDismissRequest = { rowMenuOpen = false }) {
+                                    MenuItem(origamiLibraryLabel(OrigamiLibraryLabel.SHOW), null) { rowMenuOpen = false; onSelect(machine.key) }
+                                    MenuItem(origamiUiString(OrigamiUiString.SETTINGS), R.drawable.ic_settings) { rowMenuOpen = false; onSettings(machine.key) }
+                                    MenuItem(origamiUiString(OrigamiUiString.DIAGNOSTICS), R.drawable.ic_stethoscope) { rowMenuOpen = false; onDiagnostics(machine.key) }
+                                    onExportMachine?.let { export ->
+                                        MenuItem(origamiLibraryLabel(OrigamiLibraryLabel.EXPORT), R.drawable.ic_upload) { rowMenuOpen = false; export(machine.key) }
                                     }
-                                }
-                                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                    DropdownMenuItem(text = { Text(origamiLibraryLabel(OrigamiLibraryLabel.SHOW)) }, onClick = { menuOpen = false; onSelect(machine.key) })
-                                    DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.SETTINGS)) }, onClick = { menuOpen = false; onSettings(machine.key) })
-                                    DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.DIAGNOSTICS)) }, onClick = { menuOpen = false; onDiagnostics(machine.key) })
-                                    onExportMachine?.let { export -> DropdownMenuItem(text = { Text(origamiLibraryLabel(OrigamiLibraryLabel.EXPORT)) }, onClick = { menuOpen = false; export(machine.key) }) }
                                     if (onDeleteMachine != null && machine.key in deleteEnabledKeys) {
-                                        DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.DELETE)) }, onClick = { menuOpen = false; onDeleteMachine(machine.key) })
+                                        MenuItem(origamiUiString(OrigamiUiString.DELETE), R.drawable.ic_delete) { rowMenuOpen = false; onDeleteMachine(machine.key) }
                                     }
                                 }
                             }
@@ -509,17 +580,44 @@ private fun LibraryList(
     }
 }
 
+/** Placeholder rows while the core lists machines; static, so nothing flashes. */
 @Composable
-private fun toneColor(tone: OrigamiTone): Color {
-    return when (tone) {
-        OrigamiTone.SUCCESS -> OrigamiThemeColors.status.success
-        OrigamiTone.CAUTION -> OrigamiThemeColors.status.caution
-        OrigamiTone.CRITICAL -> MaterialTheme.colorScheme.error
-        OrigamiTone.NONE -> MaterialTheme.colorScheme.onSurfaceVariant
+private fun LibraryPlaceholder() {
+    val label = origamiLibraryLabel(OrigamiLibraryLabel.LOADING_MACHINES)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 8.dp)
+        .semantics(mergeDescendants = true) { contentDescription = label }) {
+        Text(label, Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val shade = MaterialTheme.colorScheme.surfaceContainerHighest
+        repeat(3) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.size(48.dp).background(shade, MaterialTheme.shapes.medium))
+                Spacer(Modifier.width(16.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Spacer(Modifier.width(160.dp).height(14.dp).background(shade, MaterialTheme.shapes.extraSmall))
+                    Spacer(Modifier.width(96.dp).height(12.dp).background(shade, MaterialTheme.shapes.extraSmall))
+                }
+            }
+        }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun MenuItem(text: String, @androidx.annotation.DrawableRes icon: Int?, enabled: Boolean = true, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(text) }, onClick = onClick, enabled = enabled,
+        leadingIcon = icon?.let { { Icon(painterResource(it), contentDescription = null) } },
+    )
+}
+
+internal fun OrigamiTone.statusTone(): OrigamiStatusTone = when (this) {
+    OrigamiTone.SUCCESS -> OrigamiStatusTone.Success
+    OrigamiTone.CAUTION -> OrigamiStatusTone.Caution
+    OrigamiTone.CRITICAL -> OrigamiStatusTone.Critical
+    OrigamiTone.NONE -> OrigamiStatusTone.None
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun MachineDetail(
     machine: OrigamiMachineSummary, expanded: Boolean, displayKeys: Set<String>, interruption: InterruptionWarning.Notice?,
@@ -535,6 +633,7 @@ private fun MachineDetail(
     onUpgradeMachine: ((String) -> Unit)?, onReconnectMachine: ((String) -> Unit)?,
     machineMemoryAdmissions: Map<String, OrigamiAndroidMemoryAdmission>?,
     deleteEnabledKeys: Set<String>, onDeleteMachine: ((String) -> Unit)?,
+    onExportMachine: ((String) -> Unit)?,
 ) {
     val row = origamiRow(machine, false)
     val shown = when (row.state) {
@@ -578,132 +677,264 @@ private fun MachineDetail(
         network?.pending == false && network.mode != null && startBlockedKey != machine.key &&
         machine.key !in pendingStartKeys && !memoryBlocksStart &&
         (network.mode != OrigamiNetworkMode.PRIVATE || privateNetworkEnabled)
-    Column(Modifier.fillMaxSize().testTag("machine-details").verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (!expanded) TextButton(onClick = onBack) { Text(origamiUiString(OrigamiUiString.BACK)) }
-        Text(origamiLibraryLabel(OrigamiLibraryLabel.MACHINE_DETAILS), style = MaterialTheme.typography.labelLarge)
-        MachineArtwork(machine.product, machine.topology, hero = true, modifier = Modifier.width(240.dp).height(180.dp).align(Alignment.CenterHorizontally))
-        Text(machine.name, style = MaterialTheme.typography.headlineSmall)
-        if (failure?.title != row.word) {
-            Text(row.word, color = toneColor(row.tone), style = MaterialTheme.typography.labelMedium)
-        }
-        Row {
-            TextButton(onClick = { onSettings(machine.key) }) { Text(origamiUiString(OrigamiUiString.SETTINGS)) }
-            TextButton(onClick = { onDiagnostics(machine.key) }) { Text(origamiUiString(OrigamiUiString.DIAGNOSTICS)) }
-            var moreOpen by remember(machine.key) { mutableStateOf(false) }
-            Box {
-                TextButton(onClick = { moreOpen = true }, modifier = Modifier.semantics {
-                    contentDescription = origamiUiString(OrigamiUiString.MORE)
-                }) { Text("⋮") }
-                DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                    if (onDeleteMachine != null && machine.key in deleteEnabledKeys) {
-                        DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.DELETE)) }, onClick = {
-                            moreOpen = false
-                            onDeleteMachine(machine.key)
-                        })
-                    }
-                }
-            }
-        }
-        interruption?.let {
-            InterruptionNoticeCard(machine.name, row.word, it, startEnabled) { onStart(machine.key) }
-        }
-        stopFailure?.let { failure ->
-            StopFailureNotice(machine.name, failure) { onForceQuit(machine.key, failure) }
-        }
-        stateCard?.let { card ->
-            MachineCardNotice(machine.key, card, onAction, onFailureFix,
-                onStart, onSerial, onUpgradeMachine, onReconnectMachine)
-        }
-        when (machine.state) {
-            OrigamiMachineState.NOT_RUNNING, OrigamiMachineState.EXITED -> {
-                val canConfigure = row.state != OrigamiShownState.NEEDS_UPGRADE &&
-                    row.state != OrigamiShownState.CANT_OPEN
-                if (canConfigure) {
-                    if (failure == null) {
-                        Button(
-                            onClick = { onStart(machine.key) },
-                            modifier = Modifier.widthIn(min = 120.dp).testTag("machine-start-${machine.key}"),
-                            enabled = startEnabled) {
-                            Text(origamiUiString(OrigamiUiString.START))
-                        }
-                    } else {
-                        MachineFailureNotice(machine.key, failure, startEnabled) { action ->
-                            if (action == OrigamiActionKind.TRY_AGAIN) onStart(machine.key)
-                            else onFailureFix(machine.key, action)
-                        }
-                    }
-                    startProblem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                }
-                if (machine.cards.isNotEmpty()) {
-                    BoxWithConstraints(Modifier.fillMaxWidth()) {
-                        val minCardWidth = (140.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)).coerceAtMost(maxWidth)
-                        FlowRow(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            maxItemsInEachRow = if (expanded) 4 else 2,
-                        ) {
-                            machine.cards.forEach { card -> ElevatedCard(Modifier.weight(1f).widthIn(min = minCardWidth)) {
-                                Column(Modifier.padding(16.dp)) {
-                                    Text(card.title, style = MaterialTheme.typography.labelMedium)
-                                    Text(card.value, style = MaterialTheme.typography.titleMedium)
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    val paneLabel = origamiLibraryLabel(OrigamiLibraryLabel.MACHINE_DETAILS)
+    Scaffold(
+        modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection)
+            .semantics { paneTitle = paneLabel }.testTag("machine-details"),
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+        topBar = {
+            OrigamiTopBar(
+                title = machine.name,
+                subtitle = row.word.takeIf { failure?.title != it },
+                navigation = if (expanded) null else TopBarNavigation.BACK,
+                onNavigate = onBack,
+                scrollBehavior = scrollBehavior,
+                actions = {
+                    TooltipIconButton(painterResource(R.drawable.ic_settings), origamiUiString(OrigamiUiString.SETTINGS),
+                        onClick = { onSettings(machine.key) })
+                    var moreOpen by remember(machine.key) { mutableStateOf(false) }
+                    Box {
+                        TooltipIconButton(MoreIcon(), origamiUiString(OrigamiUiString.MORE), onClick = { moreOpen = true })
+                        DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                            MenuItem(origamiUiString(OrigamiUiString.DIAGNOSTICS), R.drawable.ic_stethoscope) {
+                                moreOpen = false
+                                onDiagnostics(machine.key)
+                            }
+                            onExportMachine?.let { export ->
+                                MenuItem(origamiLibraryLabel(OrigamiLibraryLabel.EXPORT), R.drawable.ic_upload) {
+                                    moreOpen = false
+                                    export(machine.key)
                                 }
-                            } }
-                        }
-                    }
-                }
-                if (canConfigure) {
-                    Text(origamiUiString(OrigamiUiString.NETWORK), style = MaterialTheme.typography.titleMedium)
-                    val pending = network?.pending != false
-                    networkModes.forEach { choice ->
-                        val selected = network?.mode == choice.mode
-                        val enabled = !pending && when (choice.mode) {
-                            OrigamiNetworkMode.USER -> network?.outboundAvailable == true
-                            OrigamiNetworkMode.PRIVATE -> privateNetworkEnabled
-                            else -> true
-                        }
-                        Row(Modifier.selectable(selected = selected, enabled = enabled,
-                            role = Role.RadioButton, onClick = { onNetwork(machine.key, choice.mode) }),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = selected, onClick = null, enabled = enabled)
-                            Column {
-                                Text(choice.label)
-                                Text(choice.detail, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (onDeleteMachine != null && machine.key in deleteEnabledKeys) {
+                                MenuItem(origamiUiString(OrigamiUiString.DELETE), R.drawable.ic_delete) {
+                                    moreOpen = false
+                                    onDeleteMachine(machine.key)
+                                }
                             }
                         }
                     }
-                    if (network?.pending != false) Text(origamiLibraryLabel(OrigamiLibraryLabel.LOADING_NETWORK_SETTINGS))
-                    network?.error?.let { problem ->
-                        val message = when (problem) {
-                            NetworkProblem.OutboundUnavailable -> origamiAndroidError(OrigamiAndroidError.OUTBOUND_NETWORKING_IS_UNAVAILABLE_FOR_THIS_MACHINE)
-                            NetworkProblem.InvalidMode -> origamiLibraryLabel(OrigamiLibraryLabel.CHOOSE_A_NETWORK_MODE)
-                            NetworkProblem.Load -> origamiAndroidError(OrigamiAndroidError.COULD_NOT_LOAD_NETWORK_SETTINGS)
-                            NetworkProblem.Save -> origamiAndroidError(OrigamiAndroidError.COULD_NOT_SAVE_NETWORK_SETTINGS)
-                            is NetworkProblem.Core -> problem.message
-                        }
-                        Text(message, color = MaterialTheme.colorScheme.error)
-                        TextButton(onClick = { onNetworkRetry(machine.key) }) { Text(origamiUiString(OrigamiUiString.CHECK_AGAIN)) }
-                    }
-                    removableMedia(machine)
+                },
+            )
+        },
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                Box(Modifier.padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
+                    MachineArtwork(machine.product, machine.topology, hero = true, modifier = Modifier.width(240.dp).height(180.dp))
                 }
             }
-            OrigamiMachineState.RUNNING, OrigamiMachineState.PAUSED -> {
-                TextButton(onClick = { onSerial(machine.key) }) { Text(origamiUiString(OrigamiUiString.CONSOLE)) }
-                if (machine.hasDisplay || machine.key in displayKeys) Button(onClick = { onScreen(machine.key) }) { Text(origamiUiString(OrigamiUiString.SCREEN)) }
-                val paused = machine.state == OrigamiMachineState.PAUSED
-                Button(onClick = { onAction(machine.key, if (paused) SessionService.ACTION_RESUME else SessionService.ACTION_PAUSE) }) { Text(origamiUiString(if (paused) OrigamiUiString.RESUME else OrigamiUiString.PAUSE)) }
-                Button(onClick = { onAction(machine.key, SessionService.ACTION_RESET) }) { Text(origamiUiString(OrigamiUiString.RESET)) }
-                Button(onClick = { onAction(machine.key, SessionService.ACTION_STOP) }) { Text(origamiUiString(OrigamiUiString.POWER_OFF)) }
+            interruption?.let {
+                InterruptionNoticeCard(machine.name, row.word, it, startEnabled) { onStart(machine.key) }
             }
-            OrigamiMachineState.STARTING -> Text(origamiUiString(OrigamiUiString.STARTING_UP_THE_SYSTEM))
-            else -> Text(row.line.text)
+            stopFailure?.let { failure ->
+                StopFailureNotice(machine.name, failure) { onForceQuit(machine.key, failure) }
+            }
+            stateCard?.let { card ->
+                MachineCardNotice(machine.key, card, onAction, onFailureFix,
+                    onStart, onSerial, onUpgradeMachine, onReconnectMachine)
+            }
+            when (machine.state) {
+                OrigamiMachineState.NOT_RUNNING, OrigamiMachineState.EXITED -> {
+                    val canConfigure = row.state != OrigamiShownState.NEEDS_UPGRADE &&
+                        row.state != OrigamiShownState.CANT_OPEN
+                    if (canConfigure) {
+                        if (failure == null) {
+                            Button(
+                                onClick = { onStart(machine.key) },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("machine-start-${machine.key}"),
+                                contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                                enabled = startEnabled) {
+                                Icon(painterResource(R.drawable.ic_play_arrow), null, Modifier.size(ButtonDefaults.IconSize))
+                                Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                                Text(origamiUiString(OrigamiUiString.START))
+                            }
+                        } else {
+                            MachineFailureNotice(machine.key, failure, startEnabled) { action ->
+                                if (action == OrigamiActionKind.TRY_AGAIN) onStart(machine.key)
+                                else onFailureFix(machine.key, action)
+                            }
+                        }
+                        startProblem?.let {
+                            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.align(if (expanded) Alignment.Start else Alignment.CenterHorizontally),
+                                textAlign = if (expanded) TextAlign.Start else TextAlign.Center)
+                        }
+                    }
+                    if (machine.cards.isNotEmpty()) SummaryCards(machine, expanded)
+                    if (canConfigure) {
+                        NetworkChoices(machine.key, network, networkModes, privateNetworkEnabled, onNetwork, onNetworkRetry)
+                        removableMedia(machine)
+                    }
+                }
+                OrigamiMachineState.RUNNING, OrigamiMachineState.PAUSED -> {
+                    val paused = machine.state == OrigamiMachineState.PAUSED
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (machine.hasDisplay || machine.key in displayKeys) {
+                            IconLabelButton(origamiUiString(OrigamiUiString.SCREEN), R.drawable.ic_monitor, filled = true) { onScreen(machine.key) }
+                        }
+                        IconLabelButton(origamiUiString(OrigamiUiString.CONSOLE), R.drawable.ic_terminal, filled = false) { onSerial(machine.key) }
+                    }
+                    OutlinedCard(Modifier.fillMaxWidth()) {
+                        FlowRow(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = { onAction(machine.key, if (paused) SessionService.ACTION_RESUME else SessionService.ACTION_PAUSE) }) {
+                                Icon(painterResource(if (paused) R.drawable.ic_play_arrow else R.drawable.ic_pause), null, Modifier.size(ButtonDefaults.IconSize))
+                                Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                                Text(origamiUiString(if (paused) OrigamiUiString.RESUME else OrigamiUiString.PAUSE))
+                            }
+                            TextButton(onClick = { onAction(machine.key, SessionService.ACTION_RESET) }) {
+                                Icon(painterResource(R.drawable.ic_restart_alt), null, Modifier.size(ButtonDefaults.IconSize))
+                                Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                                Text(origamiUiString(OrigamiUiString.RESET))
+                            }
+                            TextButton(onClick = { onAction(machine.key, SessionService.ACTION_STOP) },
+                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+                                Icon(painterResource(R.drawable.ic_power_settings_new), null, Modifier.size(ButtonDefaults.IconSize))
+                                Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                                Text(origamiUiString(OrigamiUiString.POWER_OFF))
+                            }
+                        }
+                    }
+                    if (machine.cards.isNotEmpty()) SummaryCards(machine, expanded)
+                }
+                OrigamiMachineState.STARTING -> Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
+                    Text(origamiUiString(OrigamiUiString.STARTING_UP_THE_SYSTEM))
+                }
+                else -> Text(row.line.text)
+            }
+            Spacer(Modifier.height(8.dp))
         }
     }
 }
 
+@Composable
+private fun IconLabelButton(label: String, @androidx.annotation.DrawableRes icon: Int, filled: Boolean, onClick: () -> Unit) {
+    val content: @Composable RowScope.() -> Unit = {
+        Icon(painterResource(icon), null, Modifier.size(ButtonDefaults.IconSize))
+        Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+        Text(label)
+    }
+    if (filled) Button(onClick = onClick, contentPadding = ButtonDefaults.ButtonWithIconContentPadding, content = content)
+    else FilledTonalButton(onClick = onClick, contentPadding = ButtonDefaults.ButtonWithIconContentPadding, content = content)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SummaryCards(machine: OrigamiMachineSummary, expanded: Boolean) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val minCardWidth = (140.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)).coerceAtMost(maxWidth)
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            maxItemsInEachRow = if (expanded) 4 else 2,
+        ) {
+            machine.cards.forEach { card ->
+                Card(Modifier.weight(1f).widthIn(min = minCardWidth),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                    Column(Modifier.padding(16.dp).semantics(mergeDescendants = true) {}) {
+                        Text(card.title, style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(card.value, style = MaterialTheme.typography.titleMedium)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NetworkChoices(
+    key: String, network: NetworkSetting?, networkModes: List<OrigamiNetworkChoice>, privateNetworkEnabled: Boolean,
+    onNetwork: (String, OrigamiNetworkMode) -> Unit, onNetworkRetry: (String) -> Unit,
+) {
+    Column {
+        Text(origamiUiString(OrigamiUiString.NETWORK), style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(bottom = 8.dp).semantics { heading() })
+        val pending = network?.pending != false
+        Card(Modifier.fillMaxWidth().selectableGroup(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+            networkModes.forEach { choice ->
+                val selected = network?.mode == choice.mode
+                val enabled = !pending && when (choice.mode) {
+                    OrigamiNetworkMode.USER -> network?.outboundAvailable == true
+                    OrigamiNetworkMode.PRIVATE -> privateNetworkEnabled
+                    else -> true
+                }
+                OrigamiListItem(
+                    modifier = Modifier.selectable(selected = selected, enabled = enabled,
+                        role = Role.RadioButton, onClick = { onNetwork(key, choice.mode) }),
+                    leadingContent = { RadioButton(selected = selected, onClick = null, enabled = enabled) },
+                    headlineContent = { Text(choice.label) },
+                    supportingContent = { Text(choice.detail) },
+                )
+            }
+            if (pending) {
+                LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
+                Text(origamiLibraryLabel(OrigamiLibraryLabel.LOADING_NETWORK_SETTINGS),
+                    Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        network?.error?.let { problem ->
+            val message = when (problem) {
+                NetworkProblem.OutboundUnavailable -> origamiAndroidError(OrigamiAndroidError.OUTBOUND_NETWORKING_IS_UNAVAILABLE_FOR_THIS_MACHINE)
+                NetworkProblem.InvalidMode -> origamiLibraryLabel(OrigamiLibraryLabel.CHOOSE_A_NETWORK_MODE)
+                NetworkProblem.Load -> origamiAndroidError(OrigamiAndroidError.COULD_NOT_LOAD_NETWORK_SETTINGS)
+                NetworkProblem.Save -> origamiAndroidError(OrigamiAndroidError.COULD_NOT_SAVE_NETWORK_SETTINGS)
+                is NetworkProblem.Core -> problem.message
+            }
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(message, Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = { onNetworkRetry(key) }) { Text(origamiUiString(OrigamiUiString.CHECK_AGAIN)) }
+            }
+        }
+    }
+}
+
+/** A card for a condition the user should act on: icon, title, body, actions and folded details. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun NoticeCard(
+    title: String?,
+    body: List<String>,
+    modifier: Modifier = Modifier,
+    critical: Boolean = true,
+    details: String? = null,
+    detailsKey: Any? = null,
+    onCopyDetails: ((String) -> Unit)? = null,
+    actions: @Composable FlowRowScope.() -> Unit = {},
+) {
+    var open by remember(detailsKey, details) { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    Card(modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerHigh)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(painterResource(R.drawable.ic_warning), null, Modifier.size(24.dp),
+                tint = if (critical) colors.error else OrigamiThemeColors.status.caution)
+            if (!title.isNullOrBlank()) Text(title, style = MaterialTheme.typography.titleMedium)
+            body.filter { it.isNotBlank() }.forEach {
+                Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            }
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                actions()
+                if (!details.isNullOrBlank()) {
+                    TextButton(onClick = { open = !open }) {
+                        Text(origamiUiString(if (open) OrigamiUiString.DONE else OrigamiUiString.SHOW_DETAILS))
+                    }
+                }
+            }
+            if (open && details != null) DetailsText(details) { onCopyDetails?.invoke(details) }
+        }
+    }
+}
+
 @Composable
 private fun InterruptionNoticeCard(
     name: String,
@@ -717,32 +948,77 @@ private fun InterruptionNoticeCard(
         add(notice.coreDetail)
         notice.androidExit?.description?.takeIf { lowMemory && it.isNotBlank() }?.let { add(it.take(1024)) }
     }.joinToString("\n")
-    var detailsOpen by remember(name, notice) { mutableStateOf(false) }
     val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
-    Card(Modifier.fillMaxWidth().testTag("machine-interruption-card")) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                if (lowMemory) origamiStoppedByAndroid(name) else stateWord,
-                style = MaterialTheme.typography.headlineSmall,
-            )
-            if (lowMemory) {
-                Text(origamiAndroidClosedOrigami(name))
-                Text(origamiCloseOtherApps(name))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = onStart, enabled = startEnabled) {
-                    Text(origamiUiString(OrigamiUiString.START_AGAIN))
+    NoticeCard(
+        title = if (lowMemory) origamiStoppedByAndroid(name) else stateWord,
+        body = if (lowMemory) listOf(origamiAndroidClosedOrigami(name), origamiCloseOtherApps(name)) else emptyList(),
+        modifier = Modifier.testTag("machine-interruption-card"),
+        details = details, detailsKey = name to notice,
+        onCopyDetails = { clipboard.setPrimaryClip(ClipData.newPlainText(name, it)) },
+    ) {
+        Button(onClick = onStart, enabled = startEnabled) { Text(origamiUiString(OrigamiUiString.START_AGAIN)) }
+    }
+}
+
+@Composable
+private fun MachineCardNotice(
+    key: String,
+    card: OrigamiCard,
+    onAction: (String, String) -> Unit,
+    onFailureFix: (String, OrigamiActionKind) -> Unit,
+    onStart: (String) -> Unit,
+    onSerial: (String) -> Unit,
+    onUpgradeMachine: ((String) -> Unit)?,
+    onReconnectMachine: ((String) -> Unit)?,
+) {
+    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
+    NoticeCard(card.title, listOf(card.body), Modifier.testTag("machine-state-card"), critical = false,
+        details = card.details, detailsKey = key to card,
+        onCopyDetails = { clipboard.setPrimaryClip(ClipData.newPlainText(card.title, it)) }) {
+        card.actions.forEachIndexed { index, action ->
+            val invoke: () -> Unit = {
+                when (action.kind) {
+                    OrigamiActionKind.RECONNECT -> onReconnectMachine?.invoke(key)
+                    OrigamiActionKind.UPGRADE -> onUpgradeMachine?.invoke(key)
+                    OrigamiActionKind.TRY_AGAIN -> onStart(key)
+                    OrigamiActionKind.POWER_OFF -> onAction(key, SessionService.ACTION_STOP)
+                    OrigamiActionKind.RESUME -> onAction(key, SessionService.ACTION_RESUME)
+                    OrigamiActionKind.OPEN_CONSOLE -> onSerial(key)
+                    OrigamiActionKind.OPEN_SETTINGS,
+                    OrigamiActionKind.CHOOSE_FIRMWARE,
+                    OrigamiActionKind.CHOOSE_DISK -> onFailureFix(key, action.kind)
+                    OrigamiActionKind.SHOW_IN_FOLDER ->
+                        error("Android machine cards cannot open a file manager")
                 }
-                TextButton(onClick = { detailsOpen = !detailsOpen }) {
-                    Text(origamiUiString(if (detailsOpen) OrigamiUiString.DONE else OrigamiUiString.SHOW_DETAILS))
-                }
             }
-            if (detailsOpen) {
-                Text(details, fontFamily = FontFamily.Monospace)
-                TextButton(onClick = {
-                    clipboard.setPrimaryClip(ClipData.newPlainText(name, details))
-                }) { Text(origamiUiString(OrigamiUiString.COPY)) }
+            if (index == 0) Button(onClick = invoke) { Text(action.label) }
+            else OutlinedButton(onClick = invoke) { Text(action.label) }
+        }
+    }
+}
+
+@Composable
+private fun MachineFailureNotice(key: String, card: OrigamiCard, startEnabled: Boolean, onAction: (OrigamiActionKind) -> Unit) {
+    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
+    NoticeCard(card.title, listOf(card.body), details = card.details, detailsKey = key to card,
+        onCopyDetails = { clipboard.setPrimaryClip(ClipData.newPlainText(card.title, it)) }) {
+        card.actions.forEachIndexed { index, action ->
+            val enabled = action.kind != OrigamiActionKind.TRY_AGAIN || startEnabled
+            if (index == 0) {
+                Button(onClick = { onAction(action.kind) }, enabled = enabled) { Text(action.label) }
+            } else {
+                OutlinedButton(onClick = { onAction(action.kind) }, enabled = enabled) { Text(action.label) }
             }
+        }
+    }
+}
+
+@Composable
+internal fun StopFailureNotice(name: String, failure: StopFailure, onForceQuit: () -> Unit) {
+    val alert = origamiAlert(OrigamiAlertKind.PowerOffFailed(listOf(name)), OrigamiPlatform.ANDROID)
+    NoticeCard(alert.title, listOf(failure.message)) {
+        TextButton(onClick = onForceQuit, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+            Text(origamiUiString(OrigamiUiString.FORCE_QUIT_INSTEAD))
         }
     }
 }
@@ -769,104 +1045,4 @@ private fun failureCard(
         listOf(OrigamiCardAction(OrigamiActionKind.TRY_AGAIN, origamiUiString(OrigamiUiString.START_AGAIN))),
         view.exitDetail ?: view.lastError,
     )
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun MachineCardNotice(
-    key: String,
-    card: OrigamiCard,
-    onAction: (String, String) -> Unit,
-    onFailureFix: (String, OrigamiActionKind) -> Unit,
-    onStart: (String) -> Unit,
-    onSerial: (String) -> Unit,
-    onUpgradeMachine: ((String) -> Unit)?,
-    onReconnectMachine: ((String) -> Unit)?,
-) {
-    var expanded by remember(key, card) { mutableStateOf(false) }
-    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
-    Card(Modifier.fillMaxWidth().testTag("machine-state-card")) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (card.title.isNotBlank()) Text(card.title, style = MaterialTheme.typography.headlineSmall)
-            if (card.body.isNotBlank()) Text(card.body, style = MaterialTheme.typography.bodyMedium)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                card.actions.forEachIndexed { index, action ->
-                    val invoke: () -> Unit = {
-                        when (action.kind) {
-                            OrigamiActionKind.RECONNECT -> onReconnectMachine?.invoke(key)
-                            OrigamiActionKind.UPGRADE -> onUpgradeMachine?.invoke(key)
-                            OrigamiActionKind.TRY_AGAIN -> onStart(key)
-                            OrigamiActionKind.POWER_OFF -> onAction(key, SessionService.ACTION_STOP)
-                            OrigamiActionKind.RESUME -> onAction(key, SessionService.ACTION_RESUME)
-                            OrigamiActionKind.OPEN_CONSOLE -> onSerial(key)
-                            OrigamiActionKind.OPEN_SETTINGS,
-                            OrigamiActionKind.CHOOSE_FIRMWARE,
-                            OrigamiActionKind.CHOOSE_DISK -> onFailureFix(key, action.kind)
-                            OrigamiActionKind.SHOW_IN_FOLDER ->
-                                error("Android machine cards cannot open a file manager")
-                        }
-                    }
-                    if (index == 0) Button(onClick = invoke) { Text(action.label) }
-                    else FilledTonalButton(onClick = invoke) { Text(action.label) }
-                }
-                if (!card.details.isNullOrBlank()) {
-                    TextButton(onClick = { expanded = !expanded }) {
-                        Text(origamiUiString(if (expanded) OrigamiUiString.DONE else OrigamiUiString.SHOW_DETAILS))
-                    }
-                }
-            }
-            if (expanded) card.details?.let { details ->
-                Text(details, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
-                TextButton(onClick = { clipboard.setPrimaryClip(ClipData.newPlainText(card.title, details)) }) {
-                    Text(origamiUiString(OrigamiUiString.COPY))
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun MachineFailureNotice(key: String, card: OrigamiCard, startEnabled: Boolean, onAction: (OrigamiActionKind) -> Unit) {
-    var expanded by remember(key, card) { mutableStateOf(false) }
-    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(card.title, style = MaterialTheme.typography.headlineSmall)
-            if (card.body.isNotBlank()) Text(card.body, style = MaterialTheme.typography.bodyMedium)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                card.actions.forEachIndexed { index, action ->
-                    val enabled = action.kind != OrigamiActionKind.TRY_AGAIN || startEnabled
-                    if (index == 0) {
-                        Button(onClick = { onAction(action.kind) }, enabled = enabled) { Text(action.label) }
-                    } else {
-                        FilledTonalButton(onClick = { onAction(action.kind) }, enabled = enabled) { Text(action.label) }
-                    }
-                }
-                if (!card.details.isNullOrBlank()) {
-                    TextButton(onClick = { expanded = !expanded }) {
-                        Text(origamiUiString(if (expanded) OrigamiUiString.DONE else OrigamiUiString.SHOW_DETAILS))
-                    }
-                }
-            }
-            if (expanded) card.details?.let { details ->
-                Text(details, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
-                TextButton(onClick = { clipboard.setPrimaryClip(ClipData.newPlainText(card.title, details)) }) {
-                    Text(origamiUiString(OrigamiUiString.COPY))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun StopFailureNotice(name: String, failure: StopFailure, onForceQuit: () -> Unit) {
-    val alert = origamiAlert(OrigamiAlertKind.PowerOffFailed(listOf(name)), OrigamiPlatform.ANDROID)
-    Card {
-        Column(Modifier.padding(16.dp)) {
-            Text(alert.title, style = MaterialTheme.typography.titleMedium)
-            Text(failure.message)
-            TextButton(onClick = onForceQuit) { Text(origamiUiString(OrigamiUiString.FORCE_QUIT_INSTEAD)) }
-        }
-    }
 }
