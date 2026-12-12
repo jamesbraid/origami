@@ -207,6 +207,10 @@ fn an_entry_shows_on_the_platforms_it_names() {
         .iter()
         .flat_map(|g| &g.entries)
         .any(|e| e.components == ["JetBrains Mono"]));
+    assert!(c.built_on.iter().any(|p| p.name == "Material Symbols"));
+    assert!(c.licences.iter().flat_map(|g| &g.entries).any(|e| {
+        e.components.iter().any(|x| x == "Material Symbols") && e.text.contains("Apache License")
+    }));
 }
 
 #[test]
@@ -220,7 +224,7 @@ fn the_people_are_credited() {
         "Instigator",
     ];
     if cfg!(target_os = "android") {
-        expected.push("JetBrains Mono");
+        expected.extend(["JetBrains Mono", "Material Symbols"]);
     }
     assert_eq!(built, expected);
     assert_eq!(c.built_on[1].by, "Dominik Behr and contributors");

@@ -1,5 +1,10 @@
 <resources>
+    <!-- The window draws the theme's surface before Compose does, so there is no flash on launch. -->
     <style name="Theme.Origami.Android" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@color/origami_window</item>
+        <item name="android:colorBackground">@color/origami_window</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 </resources>

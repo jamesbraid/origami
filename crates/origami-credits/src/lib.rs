@@ -22,6 +22,10 @@ const TEXTS: &[(&str, &str)] = &[
         include_str!("../../../resources/credits/jetbrains-mono.LICENSE"),
     ),
     (
+        "material-symbols.LICENSE",
+        include_str!("../../../resources/credits/material-symbols.LICENSE"),
+    ),
+    (
         "instigator.LICENSE",
         include_str!("../../../resources/credits/instigator.LICENSE"),
     ),

@@ -41,6 +41,14 @@ licence = "OFL-1.1"
 note = "The Android console font."
 platforms = ["android"]
 
+[[built_on]]
+name = "Material Symbols"
+by = "Google"
+url = "https://github.com/google/material-design-icons"
+licence = "Apache-2.0"
+note = "The Android app's icons."
+platforms = ["android"]
+
 [[thanks]]
 name = "jrra.zone"
 for = "The archive of SGI software"
@@ -96,4 +104,10 @@ file = "GPL-2.0.txt"
 licence = "SIL Open Font License 1.1"
 components = ["JetBrains Mono"]
 file = "jetbrains-mono.LICENSE"
+platforms = ["android"]
+
+[[licence_text]]
+licence = "Apache License 2.0"
+components = ["Material Symbols"]
+file = "material-symbols.LICENSE"
 platforms = ["android"]

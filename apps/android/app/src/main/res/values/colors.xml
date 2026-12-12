@@ -1,0 +1,4 @@
+<resources>
+    <!-- The fallback scheme's surface (OrigamiTheme.kt), for the window behind Compose. -->
+    <color name="origami_window">#FFFBF8FF</color>
+</resources>
