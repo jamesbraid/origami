@@ -211,7 +211,8 @@ fn fetch_to(dir: &Path, url: &str, name: &str, sha: &str) -> PathBuf {
             "=https",
             "--tlsv1.2",
             "--retry",
-            "3",
+            "6",
+            "--retry-all-errors",
             "-o",
         ])
         .arg(&path)

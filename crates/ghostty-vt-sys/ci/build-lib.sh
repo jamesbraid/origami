@@ -22,7 +22,7 @@ if [ "$(zig version 2>/dev/null)" != "$ZIG_V" ]; then
   esac
   ZIG_DIR=$OUT/../zig-$ZIG_V-$ARCH
   if [ ! -x "$ZIG_DIR/zig" ]; then
-    curl -fsSL --proto '=https' --tlsv1.2 -o "$W/zig.tar.xz" "https://ziglang.org/download/$ZIG_V/zig-$ARCH-linux-$ZIG_V.tar.xz"
+    curl -fsSL --proto '=https' --tlsv1.2 --retry 6 --retry-all-errors -o "$W/zig.tar.xz" "https://ziglang.org/download/$ZIG_V/zig-$ARCH-linux-$ZIG_V.tar.xz"
     echo "$ZIG_SHA  $W/zig.tar.xz" | sha256sum -c -
     mkdir -p "$ZIG_DIR" && tar -xJf "$W/zig.tar.xz" -C "$ZIG_DIR" --strip-components=1
   fi
@@ -31,9 +31,9 @@ fi
 
 cd "$W"
 for f in libghostty-vt-$V.tar.gz libghostty-vt-$V-deps.tar.gz; do
-  curl -fsSL --proto '=https' --tlsv1.2 -O "$BASE/$f"
+  curl -fsSL --proto '=https' --tlsv1.2 --retry 6 --retry-all-errors -O "$BASE/$f"
   if command -v minisign >/dev/null 2>&1; then
-    curl -fsSL --proto '=https' --tlsv1.2 -O "$BASE/$f.minisig"
+    curl -fsSL --proto '=https' --tlsv1.2 --retry 6 --retry-all-errors -O "$BASE/$f.minisig"
     minisign -V -P "$KEY" -m "$f"
   fi
 done
