@@ -41,9 +41,9 @@ class CpuLoadScreenTest {
     @Test fun capturesTheSharedCpuPanelInBothThemes() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val arguments = InstrumentationRegistry.getArguments()
-        val window = requireNotNull(arguments.getString("window"))
-        val expectedWidth = requireNotNull(arguments.getString("width")).toInt()
-        val expectedHeight = requireNotNull(arguments.getString("height")).toInt()
+        val window = captureWindow()
+        val expectedWidth = arguments.getString("width")?.toInt() ?: displayPixels().first
+        val expectedHeight = arguments.getString("height")?.toInt() ?: displayPixels().second
         val context = instrumentation.targetContext
         val output = File(requireNotNull(context.getExternalFilesDir(null)), "cpu-load-captures")
         assertTrue(output.isDirectory || output.mkdirs())

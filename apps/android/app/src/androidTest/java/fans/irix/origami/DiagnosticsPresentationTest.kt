@@ -21,7 +21,6 @@ import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.junit.Assert.assertEquals
-import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -128,12 +127,13 @@ class DiagnosticsPresentationTest {
     }
 
     @Test fun capturesDiagnosticsInBothThemes() {
-        val layout = InstrumentationRegistry.getArguments().getString("diagnosticsCapture")
-        assumeTrue(layout == "compact" || layout == "expanded")
+        val layout = InstrumentationRegistry.getArguments().getString("diagnosticsCapture") ?: captureWindow()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val width = instrumentation.targetContext.resources.configuration.screenWidthDp
         val expanded = width >= 600
-        assertEquals("window width was $width dp", layout == "expanded", expanded)
+        if (InstrumentationRegistry.getArguments().getString("diagnosticsCapture") != null) {
+            assertEquals("window width was $width dp", layout == "expanded", expanded)
+        }
         val dark = mutableStateOf(false)
         val report = mutableStateOf<List<OrigamiDiagnosticsGroup>?>(null)
         val directory = File(instrumentation.targetContext.filesDir, "diagnostics-captures")

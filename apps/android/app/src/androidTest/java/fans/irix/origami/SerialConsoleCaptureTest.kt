@@ -39,10 +39,11 @@ class SerialConsoleCaptureTest {
     @Test fun capturesConnectedEmptyAndDisconnectedInBothThemes() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val layout = requireNotNull(InstrumentationRegistry.getArguments().getString("window"))
+        val layout = captureWindow()
         val expanded = context.resources.configuration.screenWidthDp >= 600
-        assertEquals(layout == "expanded", expanded)
         require(layout == "compact" || layout == "expanded")
+        // A window argument must describe the window the device shows; with none, the layout is read from it.
+        InstrumentationRegistry.getArguments().getString("window")?.let { assertEquals(it == "expanded", expanded) }
         val root = File(context.cacheDir, "serial-capture-${System.nanoTime()}").apply { mkdirs() }
         val prom = File(root, "prom.bin").apply { writeBytes(ByteArray(16)) }
         val core = OrigamiCore.openAndroid(root.absolutePath, context.applicationInfo.nativeLibraryDir,
