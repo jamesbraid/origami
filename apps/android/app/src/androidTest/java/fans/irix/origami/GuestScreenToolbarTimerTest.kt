@@ -9,6 +9,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -54,6 +56,7 @@ class GuestScreenToolbarTimerTest {
                             onConsole = { consoleClicks++ },
                             onPower = {},
                             onKeyboard = {},
+                            compactLayout = true,
                         ) { modifier -> Box(modifier) }
                     }
                 }
@@ -102,16 +105,17 @@ class GuestScreenToolbarTimerTest {
             }
             compose.mainClock.advanceTimeByFrame()
             compose.mainClock.advanceTimeBy(3_500)
-            compose.onNodeWithText(origamiUiString(OrigamiUiString.MORE)).assertIsDisplayed().performClick()
+            compose.onNodeWithTag("guest-toolbar-more").assertIsDisplayed().performClick()
             compose.mainClock.advanceTimeBy(5_000)
-            compose.onNodeWithText(origamiUiString(OrigamiUiString.MORE)).assertIsDisplayed()
+            compose.onNodeWithTag("guest-toolbar-more").assertIsDisplayed()
             compose.onNodeWithText(origamiGuestLabel(OrigamiGuestLabel.TYPE_TEXT)).assertIsDisplayed()
         } finally {
             compose.mainClock.autoAdvance = true
         }
     }
 
-    @Test fun expandedScreenshotActionRestartsTheFourSecondHideDeadline() {
+    // A wide window carries the controls in a top app bar, which stays put; only the phone bar hides.
+    @Test fun expandedControlsStayInTheTopBar() {
         var screenshots = 0
         compose.mainClock.autoAdvance = false
         try {
@@ -137,14 +141,14 @@ class GuestScreenToolbarTimerTest {
                     }
                 }
             }
+            val screenshot = origamiUiString(OrigamiUiString.SCREENSHOT)
+            val control = hasText(screenshot) or hasContentDescription(screenshot)
             compose.mainClock.advanceTimeByFrame()
-            compose.mainClock.advanceTimeBy(3_500)
-            compose.onNodeWithText(origamiUiString(OrigamiUiString.SCREENSHOT)).assertIsDisplayed().performClick()
+            compose.onNode(control).assertIsDisplayed().performClick()
             compose.runOnIdle { assertEquals(1, screenshots) }
-            compose.mainClock.advanceTimeBy(3_500)
-            compose.onNodeWithText(origamiUiString(OrigamiUiString.SCREENSHOT)).assertIsDisplayed()
-            compose.mainClock.advanceTimeBy(700)
-            compose.onNodeWithTag("guest-toolbar-expand").assertIsDisplayed()
+            compose.mainClock.advanceTimeBy(8_000)
+            compose.onNode(control).assertIsDisplayed()
+            compose.onNodeWithTag("guest-toolbar-expand").assertDoesNotExist()
         } finally {
             compose.mainClock.autoAdvance = true
         }

@@ -63,6 +63,7 @@ class GuestScreenCollapsedToolbarTest {
                                 onConsole = {},
                                 onPower = {},
                                 onKeyboard = {},
+                                compactLayout = true,
                             ) { modifier -> Box(modifier) }
                         }
                     }

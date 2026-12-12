@@ -2250,20 +2250,28 @@ class MainActivity : ComponentActivity() {
             ?.takeIf { cdBusyKey == null && cdTransferKey == null && !importing }
         val backMotion = predictivePaneBack(previewLibrary = !expanded || !fullScreen) { backFromGuest(expanded) }
         Column(Modifier.fillMaxSize().then(backMotion)) {
-            if (screenReady && active.copyMode) Text(origamiSettingsLabel(OrigamiSettingsLabel.COPY_DISPLAY_MODE), Modifier.padding(horizontal = 16.dp))
-            thermalNotices[active.key]?.let { message ->
-                GuestThermalNotice(
-                    message,
-                    onPause = if (machineView.state == OrigamiMachineState.RUNNING) {
-                        { dispatchSessionAction(active.key, SessionService.ACTION_PAUSE) }
-                    } else null,
-                )
-            }
-            GuestStorageNotice(machineView) { key -> sendSessionAction(key, SessionService.ACTION_STOP) }
-            ShowStopFailure(active.key)
-            screenError?.let { Text(it, Modifier.padding(horizontal = 16.dp)) }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 GuestScreen(
+                    notices = {
+                        if (screenReady && active.copyMode) {
+                            Text(origamiSettingsLabel(OrigamiSettingsLabel.COPY_DISPLAY_MODE), Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                style = MaterialTheme.typography.labelMedium, color = androidx.compose.ui.graphics.Color.White)
+                        }
+                        thermalNotices[active.key]?.let { message ->
+                            GuestThermalNotice(
+                                message,
+                                onPause = if (machineView.state == OrigamiMachineState.RUNNING) {
+                                    { dispatchSessionAction(active.key, SessionService.ACTION_PAUSE) }
+                                } else null,
+                            )
+                        }
+                        GuestStorageNotice(machineView) { key -> sendSessionAction(key, SessionService.ACTION_STOP) }
+                        ShowStopFailure(active.key)
+                        screenError?.let { message ->
+                            OrigamiBanner(message, R.drawable.ic_warning, Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                tone = BannerTone.CRITICAL)
+                        }
+                    },
                     input = input ?: inactiveInput,
                     extraKeysEnabled = preferences.extraKeys,
                     hardwareMousePresent = mousePresent,
@@ -2407,6 +2415,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
     @Composable
     private fun DetailContent(expanded: Boolean) {
         val active = screen
@@ -2419,22 +2428,28 @@ class MainActivity : ComponentActivity() {
                 Column(Modifier.fillMaxSize().then(backMotion)) {
                     GuestScreenAnnouncements(origamiStateLabel(console.view().shown).word,
                         surfaceAnnouncement.takeIf { surfaceAnnouncementKey == serialKey })
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        TextButton(onClick = { backFromGuest(expanded) }) { Text(origamiUiString(OrigamiUiString.BACK)) }
-                        Text(origamiUiString(OrigamiUiString.CONSOLE), style = MaterialTheme.typography.titleLarge,
-                            modifier = Modifier.weight(1f))
-                        serialKey?.takeIf { key ->
-                            consoleWindowKey == null && console.stage(OrigamiPlatform.ANDROID).hasScreen &&
-                                machines.firstOrNull { it.key == key }?.let { commandEnabled("view.console", it.state) } == true
-                        }?.let { key ->
-                            TextButton(onClick = {
-                                console.showSurface(OrigamiSurface.SCREEN)
-                                retireSerial()
-                                serialReturnKey = null
-                                showScreen(key)
-                            }) { Text(console.stage(OrigamiPlatform.ANDROID).toggle) }
-                        }
-                    }
+                    OrigamiTopBar(
+                        title = origamiUiString(OrigamiUiString.CONSOLE),
+                        subtitle = machines.firstOrNull { it.key == serialKey }?.name,
+                        navigation = TopBarNavigation.BACK,
+                        onNavigate = { backFromGuest(expanded) },
+                        actions = {
+                            serialKey?.takeIf { key ->
+                                consoleWindowKey == null && console.stage(OrigamiPlatform.ANDROID).hasScreen &&
+                                    machines.firstOrNull { it.key == key }?.let { commandEnabled("view.console", it.state) } == true
+                            }?.let { key ->
+                                TextButton(onClick = {
+                                    console.showSurface(OrigamiSurface.SCREEN)
+                                    retireSerial()
+                                    serialReturnKey = null
+                                    showScreen(key)
+                                }, modifier = Modifier.padding(end = 8.dp)) {
+                                    ButtonIcon(R.drawable.ic_monitor)
+                                    Text(console.stage(OrigamiPlatform.ANDROID).toggle)
+                                }
+                            }
+                        },
+                    )
                     serialKey?.let { ShowStopFailure(it) }
                     serialKey?.let { TrackedSerialConsole(it, console, serialOwner) }
                 }
@@ -3038,6 +3053,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 SnackbarHost(snackbars, Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
+                    .then(if (screen != null) Modifier.windowInsetsPadding(WindowInsets.safeDrawing) else Modifier)
                     .padding(bottom = if (screen != null) 64.dp else 0.dp))
                 Confirmations()
                 RemoveMachineConfirmation()

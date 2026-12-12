@@ -30,6 +30,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performSemanticsAction
@@ -98,7 +99,7 @@ class ConsolePanelScreenTest {
             assertEquals(1, commits.size)
             assertEquals(height, commits.single(), 0.01f)
         }
-        compose.onNodeWithText("Switch console").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Switch console").assertIsNotEnabled()
         compose.openGuestMore()
         compose.onNodeWithText(origamiConsolePanelTitle(true, OrigamiPlatform.ANDROID)).performClick()
         compose.onNodeWithTag("console-panel").assertDoesNotExist()
@@ -190,7 +191,7 @@ class ConsolePanelScreenTest {
         val pictureBounds = pictureNodes.singleOrNull()?.boundsInRoot
         val geometry = "window=${windowWidthDp}x$windowHeightDp dp density=$densityScale safeBottom=$safeBottomPx px " +
             "maxPanelHeight=$maximumHeight root=$rootBounds toolbar=$toolbarBounds picture=$pictureBounds"
-        compose.onNodeWithText("Switch console").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Switch console").assertIsNotEnabled()
         compose.onNodeWithTag("console-panel-handle").apply { if (!isDisplayed()) performScrollTo() }.assertIsDisplayed()
         compose.onNodeWithTag("console-panel").apply { if (!isDisplayed()) performScrollTo() }.assertIsDisplayed()
         assertTrue("More target is 48 dp and clears the safe bottom inset: $geometry", toolbarBounds != null &&

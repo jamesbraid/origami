@@ -44,6 +44,8 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.ViewModelProvider
@@ -67,6 +69,7 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GuestScreen(
     input: GuestInput,
@@ -118,6 +121,7 @@ internal fun GuestScreen(
     hardwareMousePresent: Boolean = false,
     machineStateWord: String? = null,
     surfaceAnnouncement: String? = null,
+    notices: @Composable ColumnScope.() -> Unit = {},
     surface: @Composable (Modifier) -> Unit,
 ) {
     SideEffect {
@@ -209,18 +213,20 @@ internal fun GuestScreen(
         }
     }
 
-    LaunchedEffect(toolbarEpoch, toolbarVisible, accessibilityEnabled, keyboardVisible, moreOpen, powerMenuOpen) {
-        if (keyboardVisible) toolbarVisible = true
-        if (toolbarVisible && !accessibilityEnabled && !keyboardVisible && !moreOpen && !powerMenuOpen) {
-            kotlinx.coroutines.delay(4000)
-            toolbarVisible = false
-        }
-    }
     BoxWithConstraints(
         Modifier.fillMaxSize().background(granite).onGloballyPositioned { guestBoundsInRoot = it.boundsInRoot() },
     ) {
       val availableHeight = maxHeight
       val compact = compactLayout ?: (maxWidth < 600.dp)
+      // Only the bottom bar hides itself; the wide window's top app bar stays.
+      val topBarShown = !compact && !fullScreen
+      LaunchedEffect(toolbarEpoch, toolbarVisible, accessibilityEnabled, keyboardVisible, moreOpen, powerMenuOpen, topBarShown) {
+          if (keyboardVisible || topBarShown) toolbarVisible = true
+          if (toolbarVisible && !topBarShown && !accessibilityEnabled && !keyboardVisible && !moreOpen && !powerMenuOpen) {
+              kotlinx.coroutines.delay(4000)
+              toolbarVisible = false
+          }
+      }
       val portrait = compact && maxHeight > maxWidth
       val immersive = compact || fullScreen
       DisposableEffect(activity, immersive) {
@@ -239,9 +245,10 @@ internal fun GuestScreen(
       val pictureContentHeight = (pictureHeight?.dp ?: 48.dp).coerceAtLeast(48.dp)
       val minimumPictureHeight = pictureContentHeight + pictureCutoutHeight
       val toolbarTextHeight = with(density) { MaterialTheme.typography.labelLarge.lineHeight.toDp() + 16.dp }
-      val toolbarHeight = maxOf(48.dp, toolbarTextHeight) + safeBottomHeight
+      val topBarHeight = 64.dp + with(density) { WindowInsets.systemBars.getTop(this).toDp() }
+      val toolbarHeight = if (!compact && !fullScreen) topBarHeight + safeBottomHeight else maxOf(48.dp, toolbarTextHeight) + safeBottomHeight
       val statusStripHeight = if (!compact && !fullScreen && (pictureStatus != null || pointerStatus != null)) 24.dp else 0.dp
-      val pointerButtonsHeight = if (pointerMode == AndroidTouchMode.TRACKPAD && !hardwareMousePresent) 48.dp else 0.dp
+      val pointerButtonsHeight = if (pointerMode == AndroidTouchMode.TRACKPAD && !hardwareMousePresent) 56.dp else 0.dp
       val extraKeysHeight = if (extraKeysEnabled) 48.dp else 0.dp
       val resizablePanel = panelShown && !portrait
       val resizeHandleHeight = if (resizablePanel) 48.dp else 0.dp
@@ -265,7 +272,95 @@ internal fun GuestScreen(
       val currentPanelHeightRange = rememberUpdatedState(panelHeightRange)
       val appliedPanelHeight = panelHeight.coerceIn(panelHeightRange.start, panelHeightRange.endInclusive).dp
       val guestSemantics = if (saving) Modifier.clearAndSetSemantics {} else Modifier
+      val moreMenuItems: @Composable ColumnScope.() -> Unit = {
+          if (onCaptureMouse != null) DropdownMenuItem(
+              text = { Text(origamiUiString(OrigamiUiString.CAPTURE_MOUSE)) },
+              onClick = { onCaptureMouse(); moreOpen = false },
+          )
+          if (!compact) {
+              if (onPause != null) MenuItem(origamiUiString(OrigamiUiString.PAUSE), R.drawable.ic_pause) { onPause(); moreOpen = false }
+              else if (onResume != null) MenuItem(origamiUiString(OrigamiUiString.RESUME), R.drawable.ic_play_arrow) { onResume(); moreOpen = false }
+              if (onReset != null) MenuItem(origamiUiString(OrigamiUiString.RESET), R.drawable.ic_restart_alt) { onReset(); moreOpen = false }
+              if (onForceQuit != null && forceQuitLabel != null) MenuItem(forceQuitLabel, R.drawable.ic_warning) { onForceQuit(); moreOpen = false }
+              HorizontalDivider()
+          }
+          if (onMute != null) DropdownMenuItem(
+              text = { Text(origamiGuestLabel(if (muted) OrigamiGuestLabel.UNMUTE else OrigamiGuestLabel.MUTE)) },
+              onClick = { onMute(!muted); moreOpen = false },
+          )
+          DropdownMenuItem(
+              text = { Text(uniffi.origami_ffi.origamiCommandTooltip("machine.release-keys", OrigamiPlatform.ANDROID).orEmpty()) },
+              onClick = { input.releaseAllKeys(); moreOpen = false },
+          )
+          if (onPictureCommand != null) {
+              DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.FIT)) }, onClick = { onPictureCommand(PictureCommand.FIT); moreOpen = false })
+              DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.ACTUAL_SIZE)) }, onClick = { onPictureCommand(PictureCommand.ACTUAL_SIZE); moreOpen = false })
+              DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.TWO_TIMES)) }, onClick = { onPictureCommand(PictureCommand.DOUBLE_SIZE); moreOpen = false })
+          }
+          if (compact && onScreenshot != null) DropdownMenuItem(
+              text = { Text(origamiUiString(OrigamiUiString.SCREENSHOT)) },
+              onClick = { onScreenshot(); moreOpen = false },
+          )
+          DropdownMenuItem(
+              text = { Text(origamiGuestLabel(OrigamiGuestLabel.TYPE_TEXT)) },
+              enabled = textRequest.canOpen(guestKey),
+              onClick = { typeTextOpen = textRequest.open(guestKey); moreOpen = false },
+          )
+          if (onKeyboardShortcuts != null) DropdownMenuItem(
+              text = { Text(origamiUiString(OrigamiUiString.KEYBOARD_SHORTCUTS)) },
+              onClick = { onKeyboardShortcuts(); moreOpen = false },
+          )
+          if (onDiagnostics != null) DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.DIAGNOSTICS)) }, onClick = { onDiagnostics(); moreOpen = false })
+          if (onSettings != null) DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.SETTINGS)) }, onClick = { onSettings(); moreOpen = false })
+          if (onChangeCd != null) DropdownMenuItem(
+              text = { Text(origamiUiString(OrigamiUiString.CHANGE_CD)) },
+              onClick = { onChangeCd(); moreOpen = false },
+          )
+          if (onEjectCd != null) DropdownMenuItem(
+              text = { Text(origamiUiString(OrigamiUiString.EJECT)) },
+              onClick = { onEjectCd(); moreOpen = false },
+          )
+          if (onPanelToggle != null) DropdownMenuItem(
+              text = { Text(origamiConsolePanelTitle(panelShown, OrigamiPlatform.ANDROID)) },
+              onClick = { onPanelToggle(); moreOpen = false },
+          )
+          if (onConsoleWindow != null) DropdownMenuItem(
+              text = { Text(origamiUiString(OrigamiUiString.CONSOLE_IN_NEW_WINDOW)) },
+              onClick = { onConsoleWindow(); moreOpen = false },
+          )
+          if (cpuLoadSample != null) DropdownMenuItem(
+              text = { Text(origamiUiString(OrigamiUiString.CPU_LOAD)) },
+              trailingIcon = { Checkbox(checked = cpuLoadVisible, onCheckedChange = null) },
+              onClick = { cpuLoadVisible = !cpuLoadVisible; moreOpen = false },
+          )
+      }
       Column(Modifier.fillMaxSize().then(guestSemantics)) {
+        if (!compact && !fullScreen) {
+            OrigamiTopBar(
+                title = guestName,
+                subtitle = machineStateWord,
+                navigation = TopBarNavigation.BACK,
+                onNavigate = onBack,
+                actions = {
+                    ToolbarIcon(origamiGuestLabel(if (keyboardVisible) OrigamiGuestLabel.HIDE_KEYBOARD else OrigamiGuestLabel.SHOW_KEYBOARD),
+                        if (keyboardVisible) R.drawable.ic_keyboard_hide else R.drawable.ic_keyboard, "guest-toolbar-keyboard", onKeyboard)
+                    ToolbarIcon(origamiGuestLabel(if (pointerMode == AndroidTouchMode.TRACKPAD) OrigamiGuestLabel.TRACKPAD else OrigamiGuestLabel.DIRECT_TOUCH),
+                        if (pointerMode == AndroidTouchMode.TRACKPAD) R.drawable.ic_mouse else R.drawable.ic_touch_app, "guest-toolbar-pointer",
+                        { onPointerModeChange(if (pointerMode == AndroidTouchMode.TRACKPAD) AndroidTouchMode.DIRECT else AndroidTouchMode.TRACKPAD) })
+                    ToolbarIcon(consoleToggleLabel ?: origamiUiString(OrigamiUiString.SHOW_CONSOLE), R.drawable.ic_terminal,
+                        "guest-toolbar-console", onConsole, enabled = consoleToggleEnabled && !panelShown)
+                    if (onScreenshot != null) ToolbarIcon(origamiUiString(OrigamiUiString.SCREENSHOT), R.drawable.ic_screenshot_monitor,
+                        "guest-toolbar-screenshot", onScreenshot)
+                    ToolbarIcon(origamiUiString(OrigamiUiString.FULL_SCREEN), R.drawable.ic_fullscreen, "guest-toolbar-fullscreen",
+                        { onFullScreenChange(true) })
+                    // As on the desktop toolbars, Power off acts at once and the rest of the power commands sit in a menu.
+                    ToolbarIcon(origamiUiString(OrigamiUiString.POWER_OFF), R.drawable.ic_power_settings_new, "guest-toolbar-power", onPower)
+                    GuestMoreAnchor(moreOpen = moreOpen, saving = saving, onOpen = { moreOpen = true },
+                        onDismiss = { moreOpen = false }, menuContent = { moreMenuItems() })
+                },
+            )
+        }
+        notices()
         val bodyScrollState = rememberScrollState()
         val bodyModifier = Modifier.weight(1f).fillMaxWidth().then(
             if (shortWindow) Modifier.verticalScroll(bodyScrollState) else Modifier,
@@ -304,8 +399,9 @@ internal fun GuestScreen(
                     modifier = Modifier.align(Alignment.TopCenter).heightIn(max = available * 0.6f))
             }
             if (captureHint != null) {
-                Surface(Modifier.align(Alignment.TopCenter).padding(8.dp), color = toolbarColor) {
-                    Text(captureHint, Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                Surface(Modifier.align(Alignment.TopCenter).padding(12.dp), shape = CircleShape,
+                    color = MaterialTheme.colorScheme.inverseSurface, contentColor = MaterialTheme.colorScheme.inverseOnSurface) {
+                    Text(captureHint, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.labelLarge)
                 }
             }
             if (onResume != null) {
@@ -313,14 +409,21 @@ internal fun GuestScreen(
                     Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.6f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Button(onClick = onResume) { Text(origamiUiString(OrigamiUiString.RESUME)) }
+                    Button(onClick = onResume, modifier = Modifier.heightIn(min = 56.dp),
+                        contentPadding = PaddingValues(horizontal = 24.dp)) {
+                        Icon(painterResource(R.drawable.ic_play_arrow), null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(origamiUiString(OrigamiUiString.RESUME), style = MaterialTheme.typography.titleMedium)
+                    }
                 }
             }
         }
         if (!compact && !fullScreen && (pictureStatus != null || pointerStatus != null)) {
-            Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).height(24.dp).background(toolbarColor), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(pictureStatus.orEmpty(), style = MaterialTheme.typography.labelSmall)
-                Text(pointerStatus.orEmpty(), style = MaterialTheme.typography.labelSmall)
+            Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).height(24.dp)
+                .background(toolbarColor).padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(pictureStatus.orEmpty(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(pointerStatus.orEmpty(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         if (!cpuLoadOverlay && cpuLoadVisible && cpuLoadSample != null) {
@@ -328,7 +431,8 @@ internal fun GuestScreen(
                 .onSizeChanged { cpuLoadHeightPx = it.height })
         }
         if (pointerMode == AndroidTouchMode.TRACKPAD && !hardwareMousePresent) {
-            Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+            Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf(
                     Triple("screen_left", OrigamiGuestLabel.LEFT to OrigamiGuestLabel.LEFT_MOUSE_BUTTON, OrigamiPointerButton.LEFT),
                     Triple("screen_middle", OrigamiGuestLabel.MIDDLE to OrigamiGuestLabel.MIDDLE_MOUSE_BUTTON, OrigamiPointerButton.MIDDLE),
@@ -354,9 +458,9 @@ internal fun GuestScreen(
                                     } finally { input.mouseButton(button, false) }
                                 }
                             },
-                        shape = RoundedCornerShape(4.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                    ) { Box(contentAlignment = Alignment.Center) { Text(origamiGuestLabel(words.first)) } }
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    ) { Box(contentAlignment = Alignment.Center) { Text(origamiGuestLabel(words.first), style = MaterialTheme.typography.labelLarge) } }
                 }
             }
         }
@@ -403,7 +507,7 @@ internal fun GuestScreen(
                             height = (height - drag / density.density).coerceIn(range.start, range.endInclusive)
                             updatePanelHeight(height)
                         }
-                    }, contentAlignment = Alignment.Center) { Text("━━") }
+                    }, contentAlignment = Alignment.Center) { DragHandle() }
             }
             val panelModifier = if (portrait && !shortWindow) Modifier.weight(1f).fillMaxWidth()
                 else Modifier.fillMaxWidth().height(appliedPanelHeight)
@@ -411,156 +515,68 @@ internal fun GuestScreen(
         } else if (pictureHeight != null) Spacer(Modifier.weight(1f))
         if (extraKeysEnabled) GuestExtraKeys(input, modifierState, Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)))
         }
-        val moreMenuItems: @Composable ColumnScope.() -> Unit = {
-            if (onCaptureMouse != null) DropdownMenuItem(
-                text = { Text(origamiUiString(OrigamiUiString.CAPTURE_MOUSE)) },
-                onClick = { onCaptureMouse(); moreOpen = false },
-            )
-            if (onPause != null && !compact) DropdownMenuItem(
-                text = { Text(origamiUiString(OrigamiUiString.PAUSE)) },
-                onClick = { onPause(); moreOpen = false },
-            )
-            if (onMute != null) DropdownMenuItem(
-                text = { Text(origamiGuestLabel(if (muted) OrigamiGuestLabel.UNMUTE else OrigamiGuestLabel.MUTE)) },
-                onClick = { onMute(!muted); moreOpen = false },
-            )
-            DropdownMenuItem(
-                text = { Text(uniffi.origami_ffi.origamiCommandTooltip("machine.release-keys", OrigamiPlatform.ANDROID).orEmpty()) },
-                onClick = { input.releaseAllKeys(); moreOpen = false },
-            )
-            if (onPictureCommand != null) {
-                DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.FIT)) }, onClick = { onPictureCommand(PictureCommand.FIT); moreOpen = false })
-                DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.ACTUAL_SIZE)) }, onClick = { onPictureCommand(PictureCommand.ACTUAL_SIZE); moreOpen = false })
-                DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.TWO_TIMES)) }, onClick = { onPictureCommand(PictureCommand.DOUBLE_SIZE); moreOpen = false })
-            }
-            if (compact && onScreenshot != null) DropdownMenuItem(
-                text = { Text(origamiUiString(OrigamiUiString.SCREENSHOT)) },
-                onClick = { onScreenshot(); moreOpen = false },
-            )
-            DropdownMenuItem(
-                text = { Text(origamiGuestLabel(OrigamiGuestLabel.TYPE_TEXT)) },
-                enabled = textRequest.canOpen(guestKey),
-                onClick = { typeTextOpen = textRequest.open(guestKey); moreOpen = false },
-            )
-            if (onKeyboardShortcuts != null) DropdownMenuItem(
-                text = { Text(origamiUiString(OrigamiUiString.KEYBOARD_SHORTCUTS)) },
-                onClick = { onKeyboardShortcuts(); moreOpen = false },
-            )
-            if (onDiagnostics != null) DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.DIAGNOSTICS)) }, onClick = { onDiagnostics(); moreOpen = false })
-            if (onSettings != null) DropdownMenuItem(text = { Text(origamiUiString(OrigamiUiString.SETTINGS)) }, onClick = { onSettings(); moreOpen = false })
-            if (onChangeCd != null) DropdownMenuItem(
-                text = { Text(origamiUiString(OrigamiUiString.CHANGE_CD)) },
-                onClick = { onChangeCd(); moreOpen = false },
-            )
-            if (onEjectCd != null) DropdownMenuItem(
-                text = { Text(origamiUiString(OrigamiUiString.EJECT)) },
-                onClick = { onEjectCd(); moreOpen = false },
-            )
-            if (onPanelToggle != null) DropdownMenuItem(
-                text = { Text(origamiConsolePanelTitle(panelShown, OrigamiPlatform.ANDROID)) },
-                onClick = { onPanelToggle(); moreOpen = false },
-            )
-            if (onConsoleWindow != null) DropdownMenuItem(
-                text = { Text(origamiUiString(OrigamiUiString.CONSOLE_IN_NEW_WINDOW)) },
-                onClick = { onConsoleWindow(); moreOpen = false },
-            )
-            if (cpuLoadSample != null) DropdownMenuItem(
-                text = { Text(origamiUiString(OrigamiUiString.CPU_LOAD)) },
-                trailingIcon = { Checkbox(checked = cpuLoadVisible, onCheckedChange = null) },
-                onClick = { cpuLoadVisible = !cpuLoadVisible; moreOpen = false },
-            )
-        }
-        if (!toolbarVisible) {
+        if (!compact && !fullScreen) {
+            // The top app bar carries the controls; keep clear of the taskbar.
+            Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.safeDrawing))
+        } else if (!toolbarVisible) {
             Surface(
                 modifier = Modifier.align(Alignment.CenterHorizontally)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                    .padding(bottom = 8.dp),
+                tonalElevation = 3.dp, shadowElevation = 3.dp,
                 shape = CircleShape,
                 color = toolbarColor,
             ) {
-                GuestToolbarIconButton(
-                    label = origamiUiString(OrigamiUiString.MORE),
-                    glyph = GuestToolbarGlyph.MORE,
-                    testTag = "guest-toolbar-expand",
-                    onClick = { toolbarAction { toolbarVisible = true } },
-                )
+                ToolbarIcon(origamiUiString(OrigamiUiString.MORE), null, "guest-toolbar-expand",
+                    { toolbarAction { toolbarVisible = true } })
             }
-        } else if (compact) {
-            Row(
-                Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)).background(toolbarColor),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                GuestToolbarIconButton(
-                    label = origamiGuestLabel(if (keyboardVisible) OrigamiGuestLabel.HIDE_KEYBOARD else OrigamiGuestLabel.SHOW_KEYBOARD),
-                    glyph = GuestToolbarGlyph.KEYBOARD,
-                    testTag = "guest-toolbar-keyboard",
-                    onClick = { toolbarAction(onKeyboard) },
-                )
-                GuestToolbarIconButton(
-                    label = origamiGuestLabel(if (pointerMode == AndroidTouchMode.TRACKPAD) OrigamiGuestLabel.TRACKPAD else OrigamiGuestLabel.DIRECT_TOUCH),
-                    glyph = if (pointerMode == AndroidTouchMode.TRACKPAD) GuestToolbarGlyph.TRACKPAD else GuestToolbarGlyph.DIRECT_TOUCH,
-                    testTag = "guest-toolbar-pointer",
-                    onClick = { toolbarAction { onPointerModeChange(if (pointerMode == AndroidTouchMode.TRACKPAD) AndroidTouchMode.DIRECT else AndroidTouchMode.TRACKPAD) } },
-                )
-                GuestToolbarIconButton(
-                    label = consoleToggleLabel ?: origamiUiString(OrigamiUiString.SHOW_CONSOLE),
-                    glyph = GuestToolbarGlyph.CONSOLE,
-                    testTag = "guest-toolbar-console",
-                    enabled = consoleToggleEnabled && !panelShown,
-                    onClick = { toolbarAction(onConsole) },
-                )
-                GuestPowerMenuAnchor(
-                    label = origamiUiString(OrigamiUiString.POWER_OFF),
-                    testTag = "guest-toolbar-power",
-                    expanded = powerMenuOpen,
-                    saving = saving,
-                    onOpen = { toolbarAction { powerMenuOpen = true } },
-                    onDismiss = { powerMenuOpen = false },
-                    onPause = onPause,
-                    onResume = onResume,
-                    onReset = onReset,
-                    onPowerOff = onPower,
-                    onForceQuit = onForceQuit,
-                    forceQuitLabel = forceQuitLabel,
-                )
-                GuestMoreAnchor(
-                    compact = true,
-                    moreOpen = moreOpen,
-                    saving = saving,
-                    onOpen = { toolbarAction { moreOpen = true } },
-                    onDismiss = { moreOpen = false },
-                    menuContent = moreMenuItems,
-                )
-            }
-        } else Row(
-            Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)).background(toolbarColor),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = { toolbarAction(onBack) }) { Text(origamiUiString(OrigamiUiString.BACK)) }
-                TextButton(onClick = { toolbarAction(onKeyboard) }) { Text(origamiGuestLabel(if (keyboardVisible) OrigamiGuestLabel.HIDE_KEYBOARD else OrigamiGuestLabel.SHOW_KEYBOARD)) }
-                TextButton(onClick = { toolbarAction { onPointerModeChange(if (pointerMode == AndroidTouchMode.TRACKPAD) AndroidTouchMode.DIRECT else AndroidTouchMode.TRACKPAD) } }) {
-                    Text(origamiGuestLabel(if (pointerMode == AndroidTouchMode.TRACKPAD) OrigamiGuestLabel.TRACKPAD else OrigamiGuestLabel.DIRECT_TOUCH))
-                }
-                TextButton(onClick = { toolbarAction(onConsole) }, enabled = consoleToggleEnabled && !panelShown) { Text(consoleToggleLabel ?: origamiUiString(OrigamiUiString.SHOW_CONSOLE)) }
-                if (onScreenshot != null) TextButton(onClick = { toolbarAction(onScreenshot) }) { Text(origamiUiString(OrigamiUiString.SCREENSHOT)) }
-                TextButton(onClick = { toolbarAction(onPower) }) { Text(origamiUiString(OrigamiUiString.POWER_OFF)) }
-                TextButton(onClick = { toolbarAction { onFullScreenChange(!fullScreen) } }) {
-                    Text(if (fullScreen) origamiGuestLabel(OrigamiGuestLabel.EXIT_FULL_SCREEN) else origamiUiString(OrigamiUiString.FULL_SCREEN))
+        } else {
+            Surface(color = toolbarColor) {
+                Row(
+                    Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                        .padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ToolbarIcon(origamiGuestLabel(if (keyboardVisible) OrigamiGuestLabel.HIDE_KEYBOARD else OrigamiGuestLabel.SHOW_KEYBOARD),
+                        if (keyboardVisible) R.drawable.ic_keyboard_hide else R.drawable.ic_keyboard, "guest-toolbar-keyboard",
+                        { toolbarAction(onKeyboard) })
+                    ToolbarIcon(origamiGuestLabel(if (pointerMode == AndroidTouchMode.TRACKPAD) OrigamiGuestLabel.TRACKPAD else OrigamiGuestLabel.DIRECT_TOUCH),
+                        if (pointerMode == AndroidTouchMode.TRACKPAD) R.drawable.ic_mouse else R.drawable.ic_touch_app, "guest-toolbar-pointer",
+                        { toolbarAction { onPointerModeChange(if (pointerMode == AndroidTouchMode.TRACKPAD) AndroidTouchMode.DIRECT else AndroidTouchMode.TRACKPAD) } })
+                    ToolbarIcon(consoleToggleLabel ?: origamiUiString(OrigamiUiString.SHOW_CONSOLE), R.drawable.ic_terminal,
+                        "guest-toolbar-console", { toolbarAction(onConsole) }, enabled = consoleToggleEnabled && !panelShown)
+                    if (!compact) {
+                        if (onScreenshot != null) ToolbarIcon(origamiUiString(OrigamiUiString.SCREENSHOT), R.drawable.ic_screenshot_monitor,
+                            "guest-toolbar-screenshot", { toolbarAction(onScreenshot) })
+                        ToolbarIcon(origamiGuestLabel(OrigamiGuestLabel.EXIT_FULL_SCREEN), R.drawable.ic_fullscreen_exit,
+                            "guest-toolbar-fullscreen", { toolbarAction { onFullScreenChange(false) } })
+                    }
+                    if (!compact) ToolbarIcon(origamiUiString(OrigamiUiString.POWER_OFF), R.drawable.ic_power_settings_new,
+                        "guest-toolbar-power", { toolbarAction(onPower) })
+                    else GuestPowerMenuAnchor(
+                        label = origamiUiString(OrigamiUiString.POWER_OFF),
+                        testTag = "guest-toolbar-power",
+                        expanded = powerMenuOpen,
+                        saving = saving,
+                        onOpen = { toolbarAction { powerMenuOpen = true } },
+                        onDismiss = { powerMenuOpen = false },
+                        onPause = onPause,
+                        onResume = onResume,
+                        onReset = onReset,
+                        onPowerOff = onPower,
+                        onForceQuit = onForceQuit,
+                        forceQuitLabel = forceQuitLabel,
+                    )
+                    GuestMoreAnchor(
+                        moreOpen = moreOpen,
+                        saving = saving,
+                        onOpen = { toolbarAction { moreOpen = true } },
+                        onDismiss = { moreOpen = false },
+                        menuContent = moreMenuItems,
+                    )
                 }
             }
-            GuestMoreAnchor(
-                compact = false,
-                moreOpen = moreOpen,
-                saving = saving,
-                onOpen = { toolbarAction { moreOpen = true } },
-                onDismiss = { moreOpen = false },
-                menuContent = moreMenuItems,
-            )
         }
       }
       if (typeTextOpen && textRequest.ownerKey == guestKey) {
@@ -597,7 +613,6 @@ internal fun GuestScreen(
 
 @Composable
 private fun GuestMoreAnchor(
-    compact: Boolean,
     moreOpen: Boolean,
     saving: Boolean,
     onOpen: () -> Unit,
@@ -605,18 +620,7 @@ private fun GuestMoreAnchor(
     menuContent: @Composable ColumnScope.() -> Unit,
 ) {
     Box {
-        if (compact) {
-            GuestToolbarIconButton(
-                label = origamiUiString(OrigamiUiString.MORE),
-                glyph = GuestToolbarGlyph.MORE,
-                testTag = "guest-toolbar-more",
-                onClick = onOpen,
-            )
-        } else {
-            TextButton(onClick = onOpen, modifier = Modifier.height(48.dp).testTag("guest-toolbar-more")) {
-                Text(origamiUiString(OrigamiUiString.MORE))
-            }
-        }
+        ToolbarIcon(origamiUiString(OrigamiUiString.MORE), null, "guest-toolbar-more", onOpen)
         DropdownMenu(expanded = moreOpen && !saving, onDismissRequest = onDismiss, content = menuContent)
     }
 }
@@ -637,110 +641,33 @@ private fun GuestPowerMenuAnchor(
     forceQuitLabel: String?,
 ) {
     Box {
-        GuestToolbarIconButton(label, GuestToolbarGlyph.POWER, testTag, onOpen)
+        ToolbarIcon(label, R.drawable.ic_power_settings_new, testTag, onOpen)
         DropdownMenu(expanded = expanded && !saving, onDismissRequest = onDismiss) {
-            if (onPause != null) DropdownMenuItem(
-                text = { Text(origamiUiString(OrigamiUiString.PAUSE)) },
-                onClick = { onDismiss(); onPause() },
-            ) else if (onResume != null) DropdownMenuItem(
-                text = { Text(origamiUiString(OrigamiUiString.RESUME)) },
-                onClick = { onDismiss(); onResume() },
-            )
-            if (onReset != null) DropdownMenuItem(
-                text = { Text(origamiUiString(OrigamiUiString.RESET)) },
-                onClick = { onDismiss(); onReset() },
-            )
-            DropdownMenuItem(
-                text = { Text(origamiUiString(OrigamiUiString.POWER_OFF)) },
-                onClick = { onDismiss(); onPowerOff() },
-            )
-            if (onForceQuit != null && forceQuitLabel != null) DropdownMenuItem(
-                text = { Text(forceQuitLabel) },
-                onClick = { onDismiss(); onForceQuit() },
-            )
+            if (onPause != null) MenuItem(origamiUiString(OrigamiUiString.PAUSE), R.drawable.ic_pause) { onDismiss(); onPause() }
+            else if (onResume != null) MenuItem(origamiUiString(OrigamiUiString.RESUME), R.drawable.ic_play_arrow) { onDismiss(); onResume() }
+            if (onReset != null) MenuItem(origamiUiString(OrigamiUiString.RESET), R.drawable.ic_restart_alt) { onDismiss(); onReset() }
+            MenuItem(origamiUiString(OrigamiUiString.POWER_OFF), R.drawable.ic_power_settings_new) { onDismiss(); onPowerOff() }
+            if (onForceQuit != null && forceQuitLabel != null) {
+                HorizontalDivider()
+                MenuItem(forceQuitLabel, R.drawable.ic_warning) { onDismiss(); onForceQuit() }
+            }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** A 48 dp toolbar icon with a tooltip; a null icon is the overflow mark. */
 @Composable
-private fun GuestToolbarIconButton(
+private fun ToolbarIcon(
     label: String,
-    glyph: GuestToolbarGlyph,
+    @androidx.annotation.DrawableRes icon: Int?,
     testTag: String,
     onClick: () -> Unit,
     enabled: Boolean = true,
-    modifier: Modifier = Modifier,
 ) {
-    TooltipBox(
-        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-        tooltip = { PlainTooltip { Text(label) } },
-        state = rememberTooltipState(),
-    ) {
-        IconButton(
-            onClick = onClick,
-            enabled = enabled,
-            modifier = modifier.size(48.dp).semantics { contentDescription = label }.testTag(testTag),
-        ) {
-            GuestToolbarGlyphIcon(glyph)
-        }
-    }
-}
-
-private enum class GuestToolbarGlyph { KEYBOARD, TRACKPAD, DIRECT_TOUCH, CONSOLE, POWER, MORE }
-
-@Composable
-private fun GuestToolbarGlyphIcon(glyph: GuestToolbarGlyph) {
-    val tint = androidx.compose.material3.LocalContentColor.current
-    Canvas(Modifier.size(24.dp)) {
-        val scale = size.minDimension / 24f
-        val strokeWidth = 2.dp.toPx()
-        fun point(x: Float, y: Float) = Offset(x * scale, y * scale)
-        when (glyph) {
-            GuestToolbarGlyph.KEYBOARD -> {
-                drawRoundRect(
-                    tint,
-                    point(2f, 5f),
-                    Size(20f * scale, 14f * scale),
-                    CornerRadius(2f * scale),
-                    style = Stroke(strokeWidth),
-                )
-                for (row in 0..1) for (column in 0..4) {
-                    drawCircle(tint, 0.8f * scale, point(5f + column * 3.5f, 10f + row * 4f))
-                }
-                drawLine(tint, point(8f, 16f), point(16f, 16f), strokeWidth)
-            }
-            GuestToolbarGlyph.TRACKPAD -> {
-                val pointer = Path().apply {
-                    moveTo(5f * scale, 2f * scale)
-                    lineTo(19f * scale, 14f * scale)
-                    lineTo(12f * scale, 15f * scale)
-                    lineTo(15f * scale, 21f * scale)
-                    lineTo(12f * scale, 22f * scale)
-                    lineTo(9f * scale, 16f * scale)
-                    close()
-                }
-                drawPath(pointer, tint)
-            }
-            GuestToolbarGlyph.DIRECT_TOUCH -> {
-                drawCircle(tint, 8f * scale, point(12f, 12f), style = Stroke(strokeWidth))
-                drawCircle(tint, 2f * scale, point(12f, 12f))
-            }
-            GuestToolbarGlyph.CONSOLE -> {
-                drawRoundRect(tint, point(3f, 4f), Size(18f * scale, 16f * scale), CornerRadius(2f * scale), style = Stroke(strokeWidth))
-                drawLine(tint, point(7f, 9f), point(10f, 12f), strokeWidth, cap = StrokeCap.Round)
-                drawLine(tint, point(10f, 12f), point(7f, 15f), strokeWidth, cap = StrokeCap.Round)
-                drawLine(tint, point(12f, 15f), point(16f, 15f), strokeWidth, cap = StrokeCap.Round)
-            }
-            GuestToolbarGlyph.POWER -> {
-                drawArc(tint, 135f, 270f, false, point(3f, 3f), Size(18f * scale, 18f * scale), style = Stroke(strokeWidth, cap = StrokeCap.Round))
-                drawLine(tint, point(12f, 2f), point(12f, 12f), strokeWidth, cap = StrokeCap.Round)
-            }
-            GuestToolbarGlyph.MORE -> {
-                for (y in listOf(5f, 12f, 19f)) drawCircle(tint, 1.8f * scale, point(12f, y))
-            }
-        }
-    }
+    TooltipIconButton(
+        if (icon == null) MoreIcon() else painterResource(icon), label, onClick,
+        Modifier.size(48.dp).testTag(testTag), enabled,
+    )
 }
 
 @Composable
@@ -802,23 +729,8 @@ internal fun guestScreenGestureExclusions(
 
 @Composable
 internal fun GuestThermalNotice(message: String, onPause: (() -> Unit)?) {
-    val colors = MaterialTheme.colorScheme
-    Surface(Modifier.fillMaxWidth(), color = colors.tertiaryContainer) {
-        Row(
-            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(message, Modifier.weight(1f).padding(vertical = 8.dp))
-            if (onPause != null) {
-                TextButton(
-                    onClick = onPause,
-                    colors = ButtonDefaults.textButtonColors(contentColor = colors.onTertiaryContainer),
-                ) {
-                    Text(origamiUiString(OrigamiUiString.PAUSE))
-                }
-            }
-        }
-    }
+    OrigamiBanner(message, R.drawable.ic_device_thermostat, Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        tone = BannerTone.CAUTION, actionLabel = onPause?.let { origamiUiString(OrigamiUiString.PAUSE) }, onAction = onPause)
 }
 
 @Composable
@@ -839,14 +751,16 @@ private fun SavingCard() {
 private fun NoPictureCard(onConsole: () -> Unit, onPower: () -> Unit, consoleEnabled: Boolean) {
     val card = remember { origamiMachineCard(OrigamiShownState.NO_PICTURE, null, "", OrigamiPlatform.ANDROID) }
         ?: return
-    Card(Modifier.padding(16.dp).widthIn(max = 384.dp).testTag("no-picture-card")) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(card.title, style = MaterialTheme.typography.titleLarge)
-            Text(card.body, style = MaterialTheme.typography.bodyMedium)
+    Surface(Modifier.padding(24.dp).widthIn(max = 384.dp).testTag("no-picture-card"), shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Icon(painterResource(R.drawable.ic_monitor), null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(card.title, style = MaterialTheme.typography.headlineSmall)
+            Text(card.body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (action in card.actions) when (action.kind) {
                     OrigamiActionKind.OPEN_CONSOLE -> Button(onClick = onConsole, enabled = consoleEnabled) { Text(action.label) }
-                    OrigamiActionKind.POWER_OFF -> FilledTonalButton(onClick = onPower) { Text(action.label) }
+                    OrigamiActionKind.POWER_OFF -> OutlinedButton(onClick = onPower) { Text(action.label) }
                     else -> Unit
                 }
             }

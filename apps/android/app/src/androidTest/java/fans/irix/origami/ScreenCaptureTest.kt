@@ -435,7 +435,8 @@ class ScreenCaptureTest {
         val action = compose.onNodeWithText(resume).assertIsDisplayed()
         assertTrue(picture.contains(action.fetchSemanticsNode().boundsInRoot.center))
         fun picturePixel() = android.graphics.Color.red(
-            compose.onNodeWithTag("pause-fixture").captureToImage().asAndroidBitmap().getPixel(8, 8),
+            compose.onNodeWithTag("pause-fixture").captureToImage().asAndroidBitmap()
+                .getPixel(picture.left.toInt() + 8, picture.top.toInt() + 8),
         )
         assertTrue("Paused picture should retain 40% brightness", picturePixel() in 100..104)
         action.performClick()
