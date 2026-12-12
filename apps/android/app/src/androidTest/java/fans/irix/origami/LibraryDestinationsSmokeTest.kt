@@ -66,7 +66,8 @@ class LibraryDestinationsSmokeTest {
             click(origamiUiString(OrigamiUiString.ABOUT_ORIGAMI))
             node(origamiUiString(OrigamiUiString.ABOUT_ORIGAMI))
             node(origamiUiString(OrigamiUiString.ACKNOWLEDGEMENTS))
-            click(origamiUiString(OrigamiUiString.BACK))
+            val tablet = activity.resources.configuration.screenWidthDp >= 600
+            click(origamiUiString(if (tablet) OrigamiUiString.CLOSE else OrigamiUiString.BACK))
             node(origamiEmptyState(OrigamiEmptyKind.NO_MACHINES).title)
         } finally {
             instrumentation.runOnMainSync { activity.finish() }

@@ -2553,15 +2553,20 @@ class MainActivity : ComponentActivity() {
     private fun ShowStopFailure(key: String) {
         stopFailures[key]?.let { failure ->
             val name = machines.firstOrNull { it.key == key }?.name ?: key
-            StopFailureNotice(name, failure) { forceConfirmation = key to failure }
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                StopFailureNotice(name, failure) { forceConfirmation = key to failure }
+            }
         }
     }
 
     @Composable
     private fun Confirmations() {
+        // A failure is transient: it shows as a snackbar and clears when that goes.
         error?.let { message ->
-            AlertDialog(onDismissRequest = { error = null }, text = { Text(message) },
-                confirmButton = { TextButton(onClick = { error = null }) { Text(origamiUiString(OrigamiUiString.OK)) } })
+            LaunchedEffect(message) {
+                snackbars.showSnackbar(message, withDismissAction = true, duration = SnackbarDuration.Long)
+                if (error == message) error = null
+            }
         }
         if (discardSetup) {
             AlertDialog(onDismissRequest = { discardSetup = false },
@@ -2813,10 +2818,13 @@ class MainActivity : ComponentActivity() {
             AlertDialog(
                 onDismissRequest = { transferVisible = false },
                 title = { Text(origamiTransferLabel(machineImport.titleString())) },
-                text = { Column {
-                    progress?.second?.takeIf { it.isNotBlank() }?.let { Text(it) }
+                text = { Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
                     val fraction = progress?.first
-                    if (fraction == null) LinearProgressIndicator() else LinearProgressIndicator(progress = { fraction })
+                    if (fraction == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    else LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                    progress?.second?.takeIf { it.isNotBlank() }?.let {
+                        Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 } },
                 confirmButton = { if (canCancel) TextButton(onClick = { machineImport.cancel() }) { Text(origamiUiString(OrigamiUiString.CANCEL)) } },
             )
@@ -2904,12 +2912,13 @@ class MainActivity : ComponentActivity() {
                         Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
                             val failure = libraryError?.message ?: libraryFailureMessage
                             if (failure == null) androidx.compose.material3.CircularProgressIndicator()
-                            else Column {
-                                Text(failure)
+                            else Column(Modifier.padding(24.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                                Text(failure, style = MaterialTheme.typography.bodyLarge)
                                 TextButton(onClick = ::retryLibrary) { Text(origamiUiString(OrigamiUiString.CHECK_AGAIN)) }
                             }
                         }
                     }
+                    SnackbarHost(snackbars, Modifier.align(androidx.compose.ui.Alignment.BottomCenter))
                     Confirmations()
                     return@BoxWithConstraints
                 }

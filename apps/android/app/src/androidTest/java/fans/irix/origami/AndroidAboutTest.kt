@@ -20,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -198,9 +199,9 @@ class AndroidAboutTest {
         compose.onNodeWithText(licences).performScrollTo().performClick()
         compose.onNodeWithText(licences).assertIsDisplayed()
         compose.onNodeWithText(origami).assertDoesNotExist()
-        compose.onNodeWithText(back).performClick()
+        compose.onNodeWithContentDescription(back).performClick()
         compose.onNodeWithText(origami).assertIsDisplayed()
-        compose.onNodeWithText(back).performClick()
+        compose.onNodeWithContentDescription(back).performClick()
         compose.runOnIdle { assertEquals(1, exits) }
     }
 
@@ -213,12 +214,12 @@ class AndroidAboutTest {
             .put("licences", JSONArray().put(JSONObject().put("name", "Fixture licence")
                 .put("entries", JSONArray().put(JSONObject()
                     .put("components", JSONArray().put("Fixture component")).put("text", body)))))
-        compose.setContent { AboutLicences(credits, onBack = {}) }
+        compose.setContent { AboutLicences(credits) }
 
         compose.onNodeWithText(source).assertIsDisplayed()
         compose.onNodeWithText("Last licence line", substring = true).assertDoesNotExist()
 
-        compose.onNodeWithTag("about-licences").performScrollToIndex(5)
+        compose.onNodeWithTag("about-licences").performScrollToIndex(3)
         val chunks = compose.onAllNodes(hasText(line.trim(), substring = true)).fetchSemanticsNodes()
         assertTrue("first licence chunk is missing", chunks.isNotEmpty())
         assertTrue(chunks.all { node ->
@@ -227,7 +228,7 @@ class AndroidAboutTest {
         assertTrue(chunks.any { node ->
             body.startsWith(node.config[SemanticsProperties.Text].single().text)
         })
-        compose.onNodeWithTag("about-licences").performScrollToIndex(5 + body.lastIndex / LICENCE_CHUNK_SIZE)
+        compose.onNodeWithTag("about-licences").performScrollToIndex(3 + body.lastIndex / LICENCE_CHUNK_SIZE)
         val end = compose.onNodeWithText("Last licence line", substring = true).fetchSemanticsNode()
         assertTrue(body.endsWith(end.config[SemanticsProperties.Text].single().text))
     }
@@ -236,7 +237,7 @@ class AndroidAboutTest {
         var exits = 0
         compose.setContent { AndroidAbout(expanded = true, onBack = { exits++ }) }
         compose.onNode(isDialog()).assertExists()
-        compose.onNodeWithText(origamiUiString(OrigamiUiString.BACK)).performClick()
+        compose.onNodeWithContentDescription(origamiUiString(OrigamiUiString.CLOSE)).performClick()
         compose.runOnIdle { assertEquals(1, exits) }
     }
 }

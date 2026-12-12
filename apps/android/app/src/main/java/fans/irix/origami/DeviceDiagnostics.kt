@@ -14,8 +14,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import uniffi.origami_ffi.OrigamiDisplayCounters
 import uniffi.origami_ffi.OrigamiMachine
-import uniffi.origami_ffi.OrigamiUiString
-import uniffi.origami_ffi.origamiUiString
 import uniffi.origami_ffi.OrigamiDiagnosticsLabel
 import uniffi.origami_ffi.origamiDiagnosticsLabel
 
@@ -38,12 +36,8 @@ internal suspend fun readDeviceIdentity(context: Context): List<Pair<String, Str
 }
 
 internal fun deviceDiagnosticsReport(identity: List<Pair<String, String>>, machine: OrigamiMachine?): String {
-    val view = machine?.view()
     val counters = machine?.androidDisplayCounters()
     val fields = identity.toMutableList()
-    if (view != null) {
-        fields += listOf(origamiUiString(OrigamiUiString.ENGINE) to view.engine, origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.GUEST) to view.product, origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.GUEST_STATE) to view.state.name)
-    }
     fields += origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.DISPLAY_PATH) to origamiDiagnosticsLabel(measuredDisplayPath(counters).text)
     if (counters == null) {
         fields += origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.DISPLAY_COUNTERS) to origamiDiagnosticsLabel(OrigamiDiagnosticsLabel.UNAVAILABLE)

@@ -11,6 +11,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,7 +23,10 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,7 +46,11 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -100,7 +108,7 @@ private fun sceneManifest(manifest: JSONObject): AboutScenes {
     )
 }
 
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun AndroidAbout(
     expanded: Boolean,
@@ -165,9 +173,9 @@ internal fun AndroidAbout(
     }
     val currentStepScene = rememberUpdatedState(stepScene)
 
-    val body: @Composable () -> Unit = {
+    val content: @Composable () -> Unit = {
         if (page == AboutPage.LICENCES) {
-            AboutLicences(credits, back)
+            AboutLicences(credits)
         } else key(page) {
             val focus = remember { FocusRequester() }
             LaunchedEffect(focus) { focus.requestFocus() }
@@ -203,13 +211,12 @@ internal fun AndroidAbout(
                     .focusRequester(focus)
                     .focusable()
                     .verticalScroll(rememberScrollState())
-                    .padding(24.dp),
+                    .padding(horizontal = 24.dp, vertical = 8.dp),
             ) {
-                TextButton(onClick = back) { Text(origamiUiString(OrigamiUiString.BACK)) }
                 when (page) {
                     AboutPage.ABOUT -> {
                         Box(
-                            Modifier.fillMaxWidth().aspectRatio(2.4f)
+                            Modifier.fillMaxWidth().aspectRatio(2.4f).clip(MaterialTheme.shapes.extraLarge)
                                 .background(MaterialTheme.colorScheme.surfaceVariant).pointerInteropFilter { event ->
                                 val shift = event.metaState and android.view.KeyEvent.META_SHIFT_ON != 0
                                 if (shift && event.isFromSource(android.view.InputDevice.SOURCE_MOUSE) &&
@@ -267,8 +274,9 @@ internal fun AndroidAbout(
                             }
                             if (cubePresented) Box(Modifier.fillMaxSize().testTag("about-cube-presented"))
                         }
-                        Text(origamiUiString(OrigamiUiString.ORIGAMI), style = MaterialTheme.typography.headlineMedium)
-                        Text(origamiVersionLine(version))
+                        Text(origamiUiString(OrigamiUiString.ORIGAMI), style = MaterialTheme.typography.headlineMedium,
+                            modifier = Modifier.padding(top = 24.dp))
+                        Text(origamiVersionLine(version), color = MaterialTheme.colorScheme.onSurfaceVariant)
                         versions.forEach { part ->
                             val value = part.version ?: origamiLibraryLabel(OrigamiLibraryLabel.NOT_FOUND)
                             ListItem(
@@ -282,7 +290,10 @@ internal fun AndroidAbout(
                         TextButton(
                             enabled = versionReport != null,
                             onClick = { versionReport?.let { clipboard.setPrimaryClip(ClipData.newPlainText("", it)) } },
-                        ) { Text(origamiUiString(OrigamiUiString.COPY_VERSION_INFORMATION)) }
+                        ) {
+                            ButtonIcon(R.drawable.ic_content_copy)
+                            Text(origamiUiString(OrigamiUiString.COPY_VERSION_INFORMATION))
+                        }
                         credits.optJSONObject("qemu")?.optString("label").nonBlankText()
                         credits.optString("copyright").nonBlankText()
                         AboutSection(OrigamiUiString.BUILT_ON)
@@ -292,13 +303,9 @@ internal fun AndroidAbout(
                         if (credits.optJSONArray("thanks").objects().isNotEmpty() ||
                             credits.optJSONArray("photographs").objects().isNotEmpty() ||
                             credits.optJSONArray("artwork").objects().isNotEmpty()) {
-                            TextButton(onClick = { page = AboutPage.ACKNOWLEDGEMENTS }) {
-                                Text(origamiUiString(OrigamiUiString.ACKNOWLEDGEMENTS))
-                            }
+                            AboutLink(origamiUiString(OrigamiUiString.ACKNOWLEDGEMENTS)) { page = AboutPage.ACKNOWLEDGEMENTS }
                         }
-                        TextButton(onClick = { page = AboutPage.LICENCES }) {
-                            Text(origamiUiString(OrigamiUiString.LICENCES))
-                        }
+                        AboutLink(origamiUiString(OrigamiUiString.LICENCES)) { page = AboutPage.LICENCES }
                     }
                     AboutPage.ACKNOWLEDGEMENTS -> {
                         AboutSection(OrigamiUiString.ACKNOWLEDGEMENTS)
@@ -328,6 +335,22 @@ internal fun AndroidAbout(
         }
     }
 
+    val body: @Composable () -> Unit = {
+        Column(Modifier.fillMaxSize()) {
+            OrigamiTopBar(
+                title = origamiUiString(when (page) {
+                    AboutPage.ACKNOWLEDGEMENTS -> OrigamiUiString.ACKNOWLEDGEMENTS
+                    AboutPage.LICENCES -> OrigamiUiString.LICENCES
+                    else -> OrigamiUiString.ABOUT_ORIGAMI
+                }),
+                navigation = if (expanded && page == AboutPage.ABOUT) TopBarNavigation.CLOSE else TopBarNavigation.BACK,
+                onNavigate = back,
+                windowInsets = if (expanded) WindowInsets(0) else TopAppBarDefaults.windowInsets,
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+            )
+            Box(Modifier.weight(1f)) { content() }
+        }
+    }
     if (expanded) {
         Dialog(onDismissRequest = back) {
             Surface(Modifier.heightIn(max = 720.dp), shape = MaterialTheme.shapes.extraLarge) { body() }
@@ -342,14 +365,12 @@ internal const val LICENCE_CHUNK_SIZE = 2_048
 private const val LICENCE_BREAK_LOOKBACK = 128
 
 @Composable
-internal fun AboutLicences(credits: JSONObject, onBack: () -> Unit) {
+internal fun AboutLicences(credits: JSONObject) {
     SelectionContainer {
         LazyColumn(
             modifier = Modifier.fillMaxSize().testTag("about-licences"),
-            contentPadding = PaddingValues(24.dp),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp),
         ) {
-            item { TextButton(onClick = onBack) { Text(origamiUiString(OrigamiUiString.BACK)) } }
-            item { AboutSection(OrigamiUiString.LICENCES) }
             credits.optJSONObject("qemu")?.let {
                 item {
                     AboutEntry(it.optString("label"), listOf(it.optString("note"), it.optString("url"), it.optString("archive_url")))
@@ -387,6 +408,15 @@ private fun licenceBreak(text: String, offset: Int): Int {
         if (whitespace == null && text[i].isWhitespace()) whitespace = i + 1
     }
     return whitespace ?: if (text[offset].isLowSurrogate()) offset - 1 else offset
+}
+
+@Composable
+private fun AboutLink(label: String, onClick: () -> Unit) {
+    OrigamiListItem(
+        headlineContent = { Text(label) },
+        trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), null) },
+        modifier = Modifier.clickable(role = Role.Button, onClick = onClick),
+    )
 }
 
 @Composable

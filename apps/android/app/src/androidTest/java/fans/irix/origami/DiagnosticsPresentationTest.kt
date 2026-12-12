@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -137,8 +138,8 @@ class DiagnosticsPresentationTest {
         val report = mutableStateOf<List<OrigamiDiagnosticsGroup>?>(null)
         val directory = File(instrumentation.targetContext.filesDir, "diagnostics-captures")
         assertTrue(directory.isDirectory || directory.mkdirs())
-        val sample = "Device=Android fixture\nAndroid API=36\nEngine=qemu\nGuest=octane2\n" +
-            "Guest state=RUNNING\nDisplay path=GPU import requested\nFrames=12\n" +
+        val sample = "Device=Android fixture\nAndroid API=36\n" +
+            "Display path=GPU import requested\nFrames=12\n" +
             "Imported lines=5760\nCPU-copied pixel bytes=0"
         compose.setContent {
             val configuration = Configuration(LocalConfiguration.current).apply {
@@ -194,7 +195,7 @@ class DiagnosticsPresentationTest {
         val dialog = compose.onNodeWithTag("diagnostics-dialog").assertIsDisplayed()
         val limit = with(compose.density) { 560.dp.roundToPx() }
         assertTrue(dialog.fetchSemanticsNode().size.width <= limit)
-        compose.onNodeWithText("Close").performClick()
+        compose.onNodeWithContentDescription("Close").performClick()
         compose.onNodeWithTag("diagnostics-dialog").assertDoesNotExist()
         compose.onNodeWithTag("details-under-diagnostics").assertIsDisplayed()
     }

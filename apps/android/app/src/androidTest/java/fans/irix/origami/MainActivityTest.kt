@@ -41,7 +41,7 @@ class MainActivityTest {
         compose.activityRule.scenario.recreate()
         assertReport()
         val close = if (compose.activity.resources.configuration.screenWidthDp >= 600) "Close" else "Back"
-        compose.onNodeWithText(close).performClick()
+        compose.onNodeWithContentDescription(close).performClick()
         compose.onNodeWithText("Machines").assertIsDisplayed()
         compose.onNodeWithContentDescription(origamiLibraryLabel(OrigamiLibraryLabel.MORE_OPTIONS)).performClick()
         compose.onNodeWithText("Diagnostics").performClick()
