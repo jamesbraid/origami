@@ -190,10 +190,10 @@ internal class SessionStartFailureState {
 }
 
 /** Names the session worker's thread so a stalled power off can say what blocks it. */
-internal class WorkerThread : ThreadFactory {
+internal class WorkerThread(private val name: String = "origami-session") : ThreadFactory {
     @Volatile private var thread: Thread? = null
 
-    override fun newThread(task: Runnable): Thread = Thread(task, "origami-session").also { thread = it }
+    override fun newThread(task: Runnable): Thread = Thread(task, name).also { thread = it }
 
     fun describe(): String = thread?.let { worker ->
         "${worker.name} ${worker.state}" + worker.stackTrace.joinToString("") { "\n  at $it" }
@@ -305,9 +305,12 @@ internal class SessionRecord(
     val stateRefresh = CoalescedRefresh()
     val runStatePublication = CoalescedRefresh()
 
-    // Core handles and applied output state belong to the service worker.
+    // The start's core handles and applied output state belong to the service worker.
     var operation: OrigamiOperation? = null
     var poll: ScheduledFuture<*>? = null
+    // The stop's belong to the stopper; onDestroy reads them on the worker.
+    @Volatile var stopOperation: OrigamiOperation? = null
+    @Volatile var stopPoll: ScheduledFuture<*>? = null
     var outputMuted = true
     var exitReceiptAttempted = false
     var interruptionCountBeforeStart: ULong? = null
@@ -372,6 +375,9 @@ class SessionService : Service() {
         // A replacement service queues work after the old instance's shutdown.
         private val workerThread = WorkerThread()
         private val worker = ScheduledThreadPoolExecutor(1, workerThread).apply { removeOnCancelPolicy = true }
+        // Power off runs apart from the worker, so a core call stuck there cannot hold it back.
+        private val stopperThread = WorkerThread("origami-stop")
+        private val stopper = ScheduledThreadPoolExecutor(1, stopperThread).apply { removeOnCancelPolicy = true }
         private val readyLookup = LatestLookup(Executors.newSingleThreadExecutor())
     }
 
@@ -383,7 +389,9 @@ class SessionService : Service() {
     private val consoleUses = ConsoleUses()
     private val pendingConsoleUse = PendingConsoleUpdates()
     private val pendingConsoleKey = PendingConsoleUpdates()
-    private var core: OrigamiCore? = null
+    @Volatile private var core: OrigamiCore? = null
+    // Opening the core copies assets; the binder's own lock guards calls from the main thread.
+    private val coreLock = Any()
     private val dns = SharedSessionDns { SessionDns.open(this) }
     private val sessions = SessionRecords(dns::acquire)
     private val startFailures = SessionStartFailureState()
@@ -608,25 +616,32 @@ class SessionService : Service() {
             }
         }
 
-        fun withCore(onFailure: (Exception) -> Unit = {}, action: (OrigamiCore) -> Unit) {
-            worker.execute {
+        fun withCore(
+            onFailure: (Exception) -> Unit = {},
+            on: ScheduledThreadPoolExecutor = worker,
+            action: (OrigamiCore) -> Unit,
+        ) {
+            on.execute {
                 if (destroyed) {
                     onFailure(IllegalStateException("The machine service has stopped"))
                     return@execute
                 }
                 try {
-                    val current = core ?: run {
-                        val data = File(filesDir, "qemu")
-                        val digest = copyQemuRuntimeData(assets, data)
-                        OrigamiCore.openAndroid(
-                            File(filesDir, "machines").absolutePath,
-                            applicationInfo.nativeLibraryDir,
-                            data.absolutePath,
-                            digest,
-                            cacheDir.absolutePath,
-                            observer,
-                            androidMediaCache(cacheDir, noBackupFilesDir).absolutePath,
-                        ).also { core = it }
+                    val current = core ?: synchronized(coreLock) {
+                        if (destroyed) throw IllegalStateException("The machine service has stopped")
+                        core ?: run {
+                            val data = File(filesDir, "qemu")
+                            val digest = copyQemuRuntimeData(assets, data)
+                            OrigamiCore.openAndroid(
+                                File(filesDir, "machines").absolutePath,
+                                applicationInfo.nativeLibraryDir,
+                                data.absolutePath,
+                                digest,
+                                cacheDir.absolutePath,
+                                observer,
+                                androidMediaCache(cacheDir, noBackupFilesDir).absolutePath,
+                            ).also { core = it }
+                        }
                     }
                     action(current)
                 } catch (failure: Exception) {
@@ -695,13 +710,15 @@ class SessionService : Service() {
 
     private fun deferStartupControl(record: SessionRecord, action: String?) {
         if (action == null || (action != ACTION_PAUSE && action != ACTION_STOP) || record.cancelStart) return
-        binder.withCore(onFailure = ::logActionFailure) { core ->
+        val stop = action == ACTION_STOP
+        binder.withCore(onFailure = ::logActionFailure, on = if (stop) stopper else worker) { core ->
             if (!current(record) || record.cancelStart) return@withCore
             val state = core.openMachine(record.key).use { it.view().state }
             if (state != OrigamiMachineState.RUNNING && state != OrigamiMachineState.PAUSED) return@withCore
             onMain(record) {
                 if (record.cancelStart) return@onMain
-                if (record.ready) dispatchControl(record, action) else record.startupControl.defer(action)
+                // A running machine can power off before the worker has published it.
+                if (record.ready || stop) dispatchControl(record, action) else record.startupControl.defer(action)
             }
         }
     }
@@ -797,24 +814,28 @@ class SessionService : Service() {
     private fun watchOperation(
         record: SessionRecord,
         operation: OrigamiOperation,
+        stop: Boolean = false,
         done: (Result<OrigamiOperationState>) -> Unit,
     ) {
-        record.operation = operation
+        val on = if (stop) stopper else worker
+        fun hold(operation: OrigamiOperation?) { if (stop) record.stopOperation = operation else record.operation = operation }
+        fun schedule(poll: ScheduledFuture<*>?) { if (stop) record.stopPoll = poll else record.poll = poll }
+        hold(operation)
         val poll = object : Runnable {
             override fun run() {
-                record.poll = null
+                schedule(null)
                 if (!current(record)) return
                 val result = runCatching(operation::state)
                 if (result.getOrNull() == OrigamiOperationState.Running) {
-                    record.poll = worker.schedule(this, 100, TimeUnit.MILLISECONDS)
+                    schedule(on.schedule(this, 100, TimeUnit.MILLISECONDS))
                 } else {
-                    record.operation = null
+                    hold(null)
                     runCatching(operation::close).onFailure(::logActionFailure)
                     done(result)
                 }
             }
         }
-        record.poll = worker.schedule(poll, 0, TimeUnit.MILLISECONDS)
+        schedule(on.schedule(poll, 0, TimeUnit.MILLISECONDS))
     }
 
     private fun requestStop(record: SessionRecord, how: OrigamiStopKind) {
@@ -837,11 +858,11 @@ class SessionService : Service() {
             logActionFailure(it)
             failed((it as? CoreException)?.let { core -> origamiErrorInfo(core).message } ?: unavailable)
         }
-        binder.withCore(onFailure = onFailure) { core ->
+        binder.withCore(onFailure = onFailure, on = stopper) { core ->
             if (!current(record)) return@withCore
             val operation = core.openMachine(record.key).use { it.stop(how) }
             Log.i("Origami", "power off ($how) sent to the machine")
-            watchOperation(record, operation) { result ->
+            watchOperation(record, operation, stop = true) { result ->
                 when (val state = result.getOrNull()) {
                     OrigamiOperationState.Succeeded -> {
                         Log.i("Origami", "power off ($how) finished")
@@ -860,11 +881,12 @@ class SessionService : Service() {
         }
     }
 
-    // A power off that never ends was silent; every 10 s say what the worker is doing.
+    // A power off that never ends was silent; every 10 s say what both threads are doing.
     private fun watchStop(record: SessionRecord, how: OrigamiStopKind, round: Int) {
         main.postDelayed({
             if (current(record) && record.saving) {
-                Log.w("Origami", "power off ($how) still waiting after ${round * 10} s; ${workerThread.describe()}")
+                Log.w("Origami", "power off ($how) still waiting after ${round * 10} s; " +
+                    "${stopperThread.describe()}; ${workerThread.describe()}")
                 watchStop(record, how, round + 1)
             }
         }, 10_000)
@@ -1067,6 +1089,8 @@ class SessionService : Service() {
     private fun finish(record: SessionRecord) {
         if (!current(record)) return
         record.finishing = true
+        // A stop can end a session whose start poll never runs again.
+        worker.execute { if (launching.remove(record)) core?.let(::launchPending) }
         record.cancelRefreshes()
         if (record.exitReceiptAttempted) {
             runCatching { exitEvidence.retire(record.key, record.token) }.onFailure(::logActionFailure)
@@ -1244,14 +1268,18 @@ class SessionService : Service() {
                     if (record in launching) runCatching(it::cancel).onFailure(::logActionFailure)
                     runCatching(it::close).onFailure(::logActionFailure)
                 }
+                record.stopPoll?.cancel(false)
+                record.stopOperation?.let { runCatching(it::close).onFailure(::logActionFailure) }
             }
             launching.clear()
-            try {
-                core?.shutdown()
-            } finally {
-                runCatching { core?.close() }.onFailure(::logActionFailure)
-                core = null
-                records.forEach(::closeDns)
+            synchronized(coreLock) {
+                try {
+                    core?.shutdown()
+                } finally {
+                    runCatching { core?.close() }.onFailure(::logActionFailure)
+                    core = null
+                    records.forEach(::closeDns)
+                }
             }
         }
         super.onDestroy()
