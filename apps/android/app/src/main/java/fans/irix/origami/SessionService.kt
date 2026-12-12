@@ -29,6 +29,7 @@ import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import uniffi.origami_ffi.OrigamiAndroidHostMemory
@@ -186,6 +187,17 @@ internal class SessionStartFailureState {
     @Synchronized fun forgetMissing(keys: Set<String>) {
         attempts.entries.removeAll { (key, attempt) -> key !in keys && attempt.message != null }
     }
+}
+
+/** Names the session worker's thread so a stalled power off can say what blocks it. */
+internal class WorkerThread : ThreadFactory {
+    @Volatile private var thread: Thread? = null
+
+    override fun newThread(task: Runnable): Thread = Thread(task, "origami-session").also { thread = it }
+
+    fun describe(): String = thread?.let { worker ->
+        "${worker.name} ${worker.state}" + worker.stackTrace.joinToString("") { "\n  at $it" }
+    } ?: "no worker thread"
 }
 
 internal class StopFailure(val message: String)
@@ -358,7 +370,8 @@ class SessionService : Service() {
         private const val SUMMARY_NOTIFICATION = 1
 
         // A replacement service queues work after the old instance's shutdown.
-        private val worker = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
+        private val workerThread = WorkerThread()
+        private val worker = ScheduledThreadPoolExecutor(1, workerThread).apply { removeOnCancelPolicy = true }
         private val readyLookup = LatestLookup(Executors.newSingleThreadExecutor())
     }
 
@@ -807,6 +820,8 @@ class SessionService : Service() {
     private fun requestStop(record: SessionRecord, how: OrigamiStopKind) {
         record.saving = true
         refreshNotifications()
+        Log.i("Origami", "power off ($how) requested")
+        watchStop(record, how, 1)
         val unavailable = origamiAlert(
             OrigamiAlertKind.PowerOffFailed(listOf(record.name ?: record.key)), OrigamiPlatform.ANDROID,
         ).body
@@ -825,9 +840,13 @@ class SessionService : Service() {
         binder.withCore(onFailure = onFailure) { core ->
             if (!current(record)) return@withCore
             val operation = core.openMachine(record.key).use { it.stop(how) }
+            Log.i("Origami", "power off ($how) sent to the machine")
             watchOperation(record, operation) { result ->
                 when (val state = result.getOrNull()) {
-                    OrigamiOperationState.Succeeded -> finish(record)
+                    OrigamiOperationState.Succeeded -> {
+                        Log.i("Origami", "power off ($how) finished")
+                        finish(record)
+                    }
                     is OrigamiOperationState.Failed -> {
                         Log.w("Origami", state.message)
                         failed(state.message)
@@ -839,6 +858,16 @@ class SessionService : Service() {
                 }
             }
         }
+    }
+
+    // A power off that never ends was silent; every 10 s say what the worker is doing.
+    private fun watchStop(record: SessionRecord, how: OrigamiStopKind, round: Int) {
+        main.postDelayed({
+            if (current(record) && record.saving) {
+                Log.w("Origami", "power off ($how) still waiting after ${round * 10} s; ${workerThread.describe()}")
+                watchStop(record, how, round + 1)
+            }
+        }, 10_000)
     }
 
     private fun inspectState(record: SessionRecord, onStart: Boolean = false) {

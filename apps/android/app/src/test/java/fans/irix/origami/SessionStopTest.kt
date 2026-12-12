@@ -6,6 +6,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ScheduledThreadPoolExecutor
 
 class SessionStopTest {
     @Test fun failureEnablesForceOnlyForTheCurrentConfirmation() {
@@ -23,6 +25,24 @@ class SessionStopTest {
         assertNotNull(stop.failure)
         stop.clear()
         assertNull(stop.failure)
+    }
+
+    @Test fun aStalledWorkerNamesTheCallItIsBlockedIn() {
+        val thread = WorkerThread()
+        val worker = ScheduledThreadPoolExecutor(1, thread)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        worker.execute { blockedInCoreCall(started, release) }
+        started.await()
+        val report = thread.describe()
+        release.countDown()
+        worker.shutdown()
+        assertTrue(report, report.contains("blockedInCoreCall"))
+    }
+
+    private fun blockedInCoreCall(started: CountDownLatch, release: CountDownLatch) {
+        started.countDown()
+        release.await()
     }
 
     @Test fun liveForceConfirmationIsSingleUseAndBelongsToItsSession() {
