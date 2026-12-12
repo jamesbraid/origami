@@ -4,31 +4,50 @@ import android.net.Uri
 import android.content.ContentResolver
 import android.provider.OpenableColumns
 import android.os.CancellationSignal
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,10 +58,16 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -105,11 +130,12 @@ internal fun MediaSetupDialog(onDismiss: () -> Unit, content: @Composable () -> 
         Surface(
             modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().fillMaxHeight(0.9f).testTag("setup-dialog"),
             shape = MaterialTheme.shapes.extraLarge,
-            color = MaterialTheme.colorScheme.surface,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) { content() }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MediaSetup(
     offerings: List<OrigamiOffering>, selected: OrigamiOffering?, name: String,
@@ -210,44 +236,64 @@ internal fun MediaSetup(
         if (onDiskChoice != null) onDiskChoice(choice)
         else onDiskMode(choice == OrigamiDiskChoice.READY)
     }
+    val create = {
+        when {
+            onCreateWithOptions != null -> onCreateWithOptions.invoke(currentIdentity, selectedMemory)
+            onCreateWithIdentity != null -> onCreateWithIdentity.invoke(currentIdentity)
+            else -> onCreate()
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val dialog = maxWidth >= 600.dp
         Surface(
-            modifier = Modifier.widthIn(max = if (maxWidth >= 600.dp) 560.dp else maxWidth).fillMaxWidth().fillMaxHeight(if (maxWidth >= 600.dp) 0.9f else 1f),
-            shape = if (maxWidth >= 600.dp) MaterialTheme.shapes.large else MaterialTheme.shapes.extraSmall,
-            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.widthIn(max = if (dialog) 560.dp else maxWidth).fillMaxWidth().fillMaxHeight(if (dialog) 0.9f else 1f),
+            shape = if (dialog) MaterialTheme.shapes.extraLarge else MaterialTheme.shapes.extraSmall,
+            color = if (dialog) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
         ) {
             Column(Modifier.fillMaxSize()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onCancel) { Text(origamiUiString(if (busy) OrigamiUiString.CANCEL else OrigamiUiString.BACK)) }
-                    Text(origamiUiString(OrigamiUiString.NEW_MACHINE), Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleLarge)
-                    if (!busy) TextButton(
-                        onClick = {
-                            when {
-                                onCreateWithOptions != null -> onCreateWithOptions.invoke(currentIdentity, selectedMemory)
-                                onCreateWithIdentity != null -> onCreateWithIdentity.invoke(currentIdentity)
-                                else -> onCreate()
-                            }
-                        },
-                        enabled = canCreate,
-                        modifier = Modifier.testTag("setup-create"),
-                    ) { Text(origamiUiString(OrigamiUiString.CREATE)) }
-                }
+                OrigamiTopBar(
+                    title = origamiUiString(OrigamiUiString.NEW_MACHINE),
+                    navigation = if (busy) null else TopBarNavigation.CANCEL,
+                    onNavigate = onCancel,
+                    windowInsets = if (dialog) WindowInsets(0) else TopAppBarDefaults.windowInsets,
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                    actions = {
+                        if (!busy) TextButton(onClick = create, enabled = canCreate,
+                            modifier = Modifier.padding(end = 8.dp).testTag("setup-create")) {
+                            Text(origamiUiString(OrigamiUiString.CREATE))
+                        }
+                    },
+                )
                 if (busy) {
-                    Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Text(origamiTransferLabel(OrigamiTransferLabel.CREATING_MACHINE), style = MaterialTheme.typography.titleMedium)
-                        if (progress == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        else LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-                        if (message != null) Text(message, modifier = Modifier.testTag("setup-progress"))
+                    Column(Modifier.fillMaxWidth().weight(1f).padding(24.dp), verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(origamiTransferLabel(OrigamiTransferLabel.CREATING_MACHINE), style = MaterialTheme.typography.titleLarge,
+                            textAlign = TextAlign.Center)
+                        Spacer(Modifier.height(24.dp))
+                        if (progress == null) LinearProgressIndicator(Modifier.widthIn(max = 360.dp).fillMaxWidth())
+                        else LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth())
+                        if (message != null) Text(message, modifier = Modifier.padding(top = 16.dp).testTag("setup-progress"),
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center)
+                        Spacer(Modifier.height(24.dp))
+                        OutlinedButton(onClick = onCancel) { Text(origamiUiString(OrigamiUiString.CANCEL)) }
                     }
                 } else {
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (message != null) {
-                            Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("setup-error"))
-                            retryCreation?.let { retry ->
-                                TextButton(onClick = retry) { Text(origamiUiString(OrigamiUiString.START_AGAIN)) }
+                            Surface(color = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(16.dp)) {
+                                    Text(message, modifier = Modifier.testTag("setup-error"))
+                                    retryCreation?.let { retry ->
+                                        TextButton(onClick = retry, modifier = Modifier.align(Alignment.End)) {
+                                            Text(origamiUiString(OrigamiUiString.START_AGAIN))
+                                        }
+                                    }
+                                }
                             }
                         }
-                        Text(origamiUiString(OrigamiUiString.MACHINE), style = MaterialTheme.typography.titleMedium)
+                        SetupSection(origamiUiString(OrigamiUiString.MACHINE))
                         val engines = offerings.map { it.engine }.distinct()
                         if (catalogueError == null && !loading && engines.size > 1) {
                             SetupPicker(origamiUiString(OrigamiUiString.ENGINE), selected?.engine.orEmpty(), engines) { engine ->
@@ -256,7 +302,7 @@ internal fun MediaSetup(
                         }
                         val models = offerings.filter { selected == null || it.engine == selected.engine }
                         if (loading) {
-                            Text(origamiLibraryLabel(OrigamiLibraryLabel.LOADING_MACHINES))
+                            Text(origamiLibraryLabel(OrigamiLibraryLabel.LOADING_MACHINES), color = MaterialTheme.colorScheme.onSurfaceVariant)
                             LinearProgressIndicator(Modifier.fillMaxWidth())
                         } else if (catalogueError != null) {
                             Text(catalogueError, color = MaterialTheme.colorScheme.error)
@@ -274,32 +320,35 @@ internal fun MediaSetup(
                                 .firstOrNull { it.memoryPerNodeMib == selectedMemory }
                                 ?.takeUnless { it.allowed }
                                 ?.problem
-                            SettingChoice(
+                            SetupPicker(
                                 settingText(OrigamiUiString.MEMORY_PER_NODE),
                                 selectedMemory?.let { origamiMib(it) }.orEmpty(),
                                 selectedAdmissions.map { memory ->
-                                    SettingOption(
-                                        memory.memoryPerNodeMib,
-                                        origamiMib(memory.memoryPerNodeMib),
-                                        memory.allowed,
-                                        memory.problem,
-                                    )
+                                    SettingOption(memory.memoryPerNodeMib, origamiMib(memory.memoryPerNodeMib), memory.allowed, memory.problem)
                                 },
                                 enabled = selectedAdmissions.size > 1,
+                                isError = selectedMemoryProblem != null,
                                 onSelect = ::changeMemoryPerNode,
                             )
                             selectedMemoryProblem?.let {
-                                Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("setup-memory-error"))
+                                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.testTag("setup-memory-error"))
                             }
                         }
                         OutlinedTextField(value = name, onValueChange = {
                             onName(it)
                             onValidateName?.invoke(it)
-                        }, label = { Text(origamiUiString(OrigamiUiString.NAME)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("setup-name"))
-                        nameProblem?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("setup-name-error")) }
-                        Text(origamiUiString(OrigamiUiString.DISK), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+                        }, label = { Text(origamiUiString(OrigamiUiString.NAME)) }, singleLine = true, isError = nameProblem != null,
+                            modifier = Modifier.fillMaxWidth().testTag("setup-name"))
+                        nameProblem?.let {
+                            Text(it, Modifier.padding(start = 16.dp).testTag("setup-name-error"),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                        SetupSection(origamiUiString(OrigamiUiString.DISK))
                         selectedDiskProblem?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("setup-disk-error")) }
-                        if (ready?.loading == true) Text(origamiLibraryLabel(OrigamiLibraryLabel.LOADING_MACHINES))
+                        if (ready?.loading == true) {
+                            Text(origamiLibraryLabel(OrigamiLibraryLabel.LOADING_MACHINES), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         ready?.error?.let { problem ->
                             Text(problem, color = MaterialTheme.colorScheme.error)
                             TextButton(onClick = onReadyRetry) { Text(origamiUiString(OrigamiUiString.CHECK_AGAIN)) }
@@ -308,17 +357,23 @@ internal fun MediaSetup(
                             it.choice == OrigamiDiskChoice.READY || it.choice == OrigamiDiskChoice.IMAGE ||
                                 (it.choice == OrigamiDiskChoice.NO_DISK && onDiskChoice != null)
                         }
-                        options.forEach { option ->
-                            val chosen = option.choice == selectedDiskChoice
-                            Row(Modifier.fillMaxWidth().selectable(selected = chosen, role = Role.RadioButton,
-                                onClick = { chooseDisk(option.choice) }),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                RadioButton(selected = chosen, onClick = null)
-                                Column {
-                                    Text(option.title)
-                                    Text(option.caption, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    if (option.recommended) Text(origamiUiString(OrigamiUiString.RECOMMENDED), style = MaterialTheme.typography.labelSmall)
-                                }
+                        Card(Modifier.fillMaxWidth().selectableGroup(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                            options.forEach { option ->
+                                val chosen = option.choice == selectedDiskChoice
+                                OrigamiListItem(
+                                    modifier = Modifier.selectable(selected = chosen, role = Role.RadioButton,
+                                        onClick = { chooseDisk(option.choice) }),
+                                    leadingContent = { RadioButton(selected = chosen, onClick = null) },
+                                    headlineContent = { Text(option.title) },
+                                    supportingContent = {
+                                        Column {
+                                            Text(option.caption)
+                                            if (option.recommended) Text(origamiUiString(OrigamiUiString.RECOMMENDED),
+                                                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                    },
+                                )
                             }
                         }
                         if (selectedDiskChoice == OrigamiDiskChoice.READY) {
@@ -326,27 +381,31 @@ internal fun MediaSetup(
                                 ReadyDiskPicker(ready.selected, ready.disks, onReadyDisk)
                             }
                         }
+                        if (selectedDiskChoice == OrigamiDiskChoice.IMAGE) {
+                            val selectedImageName = externalDiskName?.takeIf { it.isNotBlank() }
+                                ?: disk?.let { setupMediaName(diskName, disk.lastPathSegment, origamiTransferLabel(OrigamiTransferLabel.DISK_SELECTED)) }
+                            FileChoice(selectedImageName, R.drawable.ic_hard_drive,
+                                origamiTransferLabel(if (disk == null && externalDiskName == null) OrigamiTransferLabel.CHOOSE_DISK else OrigamiTransferLabel.CHANGE_DISK),
+                                onDisk)
+                            Text(origamiTransferLabel(OrigamiTransferLabel.THE_ORIGINAL_FILES_STAY_UNCHANGED), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         if (needsProm || firmwareProblem != null) {
-                            Text(origamiTransferLabel(OrigamiTransferLabel.FIRMWARE), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
-                            if (needsProm) OutlinedButton(onClick = onProm, modifier = Modifier.fillMaxWidth()) {
-                                Text(origamiTransferLabel(if (prom == null) OrigamiTransferLabel.CHOOSE_ROM else OrigamiTransferLabel.CHANGE_ROM))
-                            }
-                            if (prom != null) Text(setupMediaName(promName, prom.lastPathSegment, origamiTransferLabel(OrigamiTransferLabel.ROM_SELECTED)), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            SetupSection(origamiTransferLabel(OrigamiTransferLabel.FIRMWARE))
+                            if (needsProm) FileChoice(
+                                prom?.let { setupMediaName(promName, prom.lastPathSegment, origamiTransferLabel(OrigamiTransferLabel.ROM_SELECTED)) },
+                                R.drawable.ic_memory,
+                                origamiTransferLabel(if (prom == null) OrigamiTransferLabel.CHOOSE_ROM else OrigamiTransferLabel.CHANGE_ROM),
+                                onProm,
+                            )
                             firmwareProblem?.let {
                                 Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("setup-firmware-error"))
                             }
                         }
-                        if (selectedDiskChoice == OrigamiDiskChoice.IMAGE) {
-                            OutlinedButton(onClick = onDisk, modifier = Modifier.fillMaxWidth()) {
-                                Text(origamiTransferLabel(if (disk == null && externalDiskName == null) OrigamiTransferLabel.CHOOSE_DISK else OrigamiTransferLabel.CHANGE_DISK))
-                            }
-                            val selectedImageName = externalDiskName?.takeIf { it.isNotBlank() }
-                                ?: disk?.let { setupMediaName(diskName, disk.lastPathSegment, origamiTransferLabel(OrigamiTransferLabel.DISK_SELECTED)) }
-                            selectedImageName?.let { Text(it, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                            Text(origamiTransferLabel(OrigamiTransferLabel.THE_ORIGINAL_FILES_STAY_UNCHANGED), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
                         TextButton(onClick = { advanced = !advanced }, modifier = Modifier.testTag("setup-advanced")) {
                             Text(settingText(OrigamiUiString.ADVANCED))
+                            Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                            Icon(rememberVectorPainter(if (advanced) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown), null,
+                                Modifier.size(ButtonDefaults.IconSize))
                         }
                         if (advanced) {
                             SettingChoice(
@@ -405,7 +464,7 @@ internal fun MediaSetup(
                             }
                             if (identityPreview?.problemField == null) IdentityProblem(identityProblem)
                         }
-                        Box(Modifier.padding(bottom = 24.dp))
+                        Spacer(Modifier.height(24.dp))
                     }
                 }
             }
@@ -421,19 +480,65 @@ private fun IdentityProblem(problem: String?) {
 }
 
 @Composable
-private fun SetupPicker(label: String, selected: String, options: List<String>, onSelect: (String) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxWidth()) {
-        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
-            Text(if (selected.isEmpty()) label else "$label: $selected", maxLines = 2, overflow = TextOverflow.Ellipsis)
+private fun SetupSection(text: String) {
+    Text(text, Modifier.padding(top = 8.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary)
+}
+
+/** A chosen file, or none yet, with the button that picks it. */
+@Composable
+private fun FileChoice(name: String?, @DrawableRes icon: Int, buttonLabel: String, onChoose: () -> Unit) {
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(icon), null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(name.orEmpty(), Modifier.weight(1f).padding(horizontal = 16.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyLarge)
+            FilledTonalButton(onClick = onChoose) { Text(buttonLabel) }
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+    }
+}
+
+/** An M3 exposed dropdown: a read-only field that opens its options. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun <T> SetupPicker(
+    label: String?,
+    value: String,
+    options: List<SettingOption<T>>,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    isError: Boolean = false,
+    onSelect: (T) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(expanded = expanded && enabled, onExpandedChange = { if (enabled) expanded = it }) {
+        OutlinedTextField(
+            value = value, onValueChange = {}, readOnly = true, enabled = enabled, isError = isError,
+            label = label?.let { { Text(it) } }, singleLine = true,
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            modifier = modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled),
+        )
+        ExposedDropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
             options.forEach { option ->
-                DropdownMenuItem(text = { Text(option) }, onClick = { expanded = false; onSelect(option) })
+                DropdownMenuItem(
+                    enabled = option.enabled,
+                    text = {
+                        Column(Modifier.padding(vertical = 4.dp)) {
+                            Text(option.label)
+                            option.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                        }
+                    },
+                    onClick = { expanded = false; onSelect(option.value) },
+                    contentPadding = ExposedDropdownMenuDefaults.ItemContentPadding,
+                )
             }
         }
     }
 }
+
+@Composable
+private fun SetupPicker(label: String, selected: String, options: List<String>, onSelect: (String) -> Unit) =
+    SetupPicker(label, selected, options.map { SettingOption(it, it) }, onSelect = onSelect)
 
 @Composable
 private fun OfferingPicker(
@@ -442,45 +547,29 @@ private fun OfferingPicker(
     admissions: List<OrigamiAndroidOffering>?,
     onSelect: (OrigamiOffering) -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxWidth()) {
-        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().testTag("setup-model")) {
-            Text(selected?.label ?: origamiUiString(OrigamiUiString.MODEL), maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            offerings.forEach { offering ->
-                val memory = admissions?.firstOrNull {
-                    it.offering.id == offering.id && it.offering.engine == offering.engine
-                }?.memory
-                val enabled = admissions == null || memory?.any { it.allowed } == true
-                val problem = if (enabled) null else memory?.firstNotNullOfOrNull { it.problem }
-                    ?: origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE)
-                DropdownMenuItem(
-                    enabled = enabled,
-                    text = {
-                        Column {
-                            Text(origamiModelWithMemory(offering.label, offering.memoryDefaultMib))
-                            problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-                        }
-                    },
-                    onClick = { expanded = false; onSelect(offering) },
-                )
-            }
-        }
-    }
+    SetupPicker(
+        origamiUiString(OrigamiUiString.MODEL), selected?.label.orEmpty(),
+        offerings.map { offering ->
+            val memory = admissions?.firstOrNull {
+                it.offering.id == offering.id && it.offering.engine == offering.engine
+            }?.memory
+            val enabled = admissions == null || memory?.any { it.allowed } == true
+            val problem = if (enabled) null else memory?.firstNotNullOfOrNull { it.problem }
+                ?: origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE)
+            SettingOption(offering, origamiModelWithMemory(offering.label, offering.memoryDefaultMib), enabled, problem)
+        },
+        Modifier.testTag("setup-model"),
+        onSelect = onSelect,
+    )
 }
 
 @Composable
 private fun ReadyDiskPicker(selected: OrigamiReadyDisk?, disks: List<OrigamiReadyDisk>, onSelect: (String) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxWidth()) {
-        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().testTag("setup-ready-disk")) {
-            Text(selected?.label.orEmpty(), maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            disks.forEach { disk ->
-                DropdownMenuItem(text = { Text(disk.label) }, onClick = { expanded = false; onSelect(disk.name) })
-            }
-        }
-    }
+    // The Disk section heading already names this field.
+    SetupPicker(
+        null, selected?.label.orEmpty(),
+        disks.map { SettingOption(it.name, it.label) },
+        Modifier.testTag("setup-ready-disk"),
+        onSelect = onSelect,
+    )
 }

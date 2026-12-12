@@ -21,7 +21,7 @@ class MediaSetupScreenTest {
         smoke.click("New machine")
         val create = smoke.node("Create machine")
         assertFalse("Create must be disabled", create.parent.isEnabled)
-        smoke.click("Back")
+        smoke.click("Cancel")
         smoke.node("Machines")
     }
 }

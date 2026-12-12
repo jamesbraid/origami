@@ -37,7 +37,7 @@ internal class LibrarySmoke {
     fun node(text: String): AccessibilityNodeInfo {
         fun find(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
             if (node == null) return null
-            if (node.text?.toString() == text && node.isVisibleToUser) return node
+            if ((node.text?.toString() == text || node.contentDescription?.toString() == text) && node.isVisibleToUser) return node
             for (index in 0 until node.childCount) {
                 find(node.getChild(index))?.let { return it }
             }
