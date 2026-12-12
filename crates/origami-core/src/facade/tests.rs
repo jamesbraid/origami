@@ -2078,6 +2078,58 @@ fn a_cached_ready_disk_is_copied_into_the_machine_and_the_cache_is_left_alone() 
     assert!(f.core.cached_disks().unwrap().is_empty());
 }
 
+#[test]
+fn a_games_disk_is_told_from_its_base_disk_in_the_downloaded_list() {
+    let cache = tempfile::tempdir().unwrap();
+    let (base, games) = ("a".repeat(64), "b".repeat(64));
+    let entry = |name: &str, sha: &str, size: u64, contents: &str| {
+        format!(
+            r#"{{"name":"irix/{name}","url":"https://origami-dist.irix.fans/irix/{name}","sha256":"{sha}",
+            "size":{size},"version":"6.5.30","board":"ip30","machines":["fake"]{contents}}}"#
+        )
+    };
+    let index = format!(
+        r#"{{"format":1,"disks":[{},{}]}}"#,
+        entry(
+            "base.chd",
+            &base,
+            1_400_000_000,
+            r#","contents":{"irix":"6.5.30"}"#
+        ),
+        entry(
+            "games.chd",
+            &games,
+            1_500_000_000,
+            r#","contents":{"based_on":"irix/base.chd","games":["SGI Quake","SGI Doom"]}"#
+        ),
+    );
+    std::fs::create_dir_all(cache.path().join("disks")).unwrap();
+    std::fs::write(cache.path().join("disks/index.json"), &index).unwrap();
+    for (sha, file) in [(&base, "base.chd"), (&games, "games.chd")] {
+        let folder = cache.path().join("disks").join(sha);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(file), b"x").unwrap();
+    }
+    let f = fixture_tuned(None, |config| {
+        config.cache_dir = Some(cache.path().to_path_buf())
+    });
+    let mut cached: Vec<String> = f
+        .core
+        .cached_disks()
+        .unwrap()
+        .into_iter()
+        .map(|d| d.label)
+        .collect();
+    cached.sort();
+    assert_eq!(
+        cached,
+        [
+            "IRIX 6.5.30 (base.chd)",
+            "IRIX 6.5.30 with games (games.chd)"
+        ]
+    );
+}
+
 fn setup(release: &str, profile: &str, addons: &[&str]) -> InstallSetup {
     InstallSetup {
         method: None,

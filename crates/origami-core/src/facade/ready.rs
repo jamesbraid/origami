@@ -40,6 +40,31 @@ fn fits(disk: &ready::Disk, product: &str, topology: &str) -> bool {
         && (product != "indigo2" || topology.to_ascii_lowercase().contains(&disk.board))
 }
 
+/// The release, with a mark when the disk adds games to its base disk.
+fn release_label(d: &ready::Disk) -> String {
+    let with = if d.games.is_empty() {
+        ""
+    } else {
+        " with games"
+    };
+    format!("IRIX {}{with}", d.version)
+}
+
+/// The list label, such as `IRIX 6.5.22, 835 MB`.
+fn ready_label(d: &ready::Disk, cached: bool) -> String {
+    format!(
+        "{}, {}{}",
+        release_label(d),
+        size_label(d.size),
+        if cached { ", downloaded" } else { "" }
+    )
+}
+
+/// The Preferences label, such as `IRIX 6.5.22 (ip30-uber-05d2f7a8.chd)`.
+fn cached_label(d: &ready::Disk, file: &str) -> String {
+    format!("{} ({file})", release_label(d))
+}
+
 fn failure(error: DownloadError) -> CoreError {
     match error {
         DownloadError::Cancelled => {
@@ -163,12 +188,7 @@ impl Core {
                     version: d.version.clone(),
                     bytes: d.size,
                     cached,
-                    label: format!(
-                        "IRIX {}, {}{}",
-                        d.version,
-                        size_label(d.size),
-                        if cached { ", downloaded" } else { "" }
-                    ),
+                    label: ready_label(d, cached),
                 }
             })
             .collect())
@@ -184,7 +204,7 @@ impl Core {
             .into_iter()
             .map(|c| {
                 let label = match index.iter().find(|d| d.sha256 == c.key) {
-                    Some(d) => format!("IRIX {} ({})", d.version, c.file),
+                    Some(d) => cached_label(d, &c.file),
                     None => c.file,
                 };
                 CachedDisk {
@@ -278,6 +298,7 @@ mod tests {
             version: "6.5.22".into(),
             board: board.into(),
             machines: machines.iter().map(|m| m.to_string()).collect(),
+            games: Vec::new(),
         }
     }
 
@@ -314,6 +335,25 @@ mod tests {
             core.check_cached_disks(true)
                 .wait(Some(std::time::Duration::from_secs(10))),
             super::super::OperationState::Succeeded
+        );
+    }
+
+    #[test]
+    fn a_games_disk_is_listed_apart_from_its_base_disk() {
+        let base = ready::Disk {
+            size: 1_400_000_000,
+            ..disk("ip30", &["octane2"])
+        };
+        let games = ready::Disk {
+            size: 1_500_000_000,
+            games: vec!["SGI Quake".into(), "SGI Doom".into()],
+            ..base.clone()
+        };
+        assert_eq!(ready_label(&base, false), "IRIX 6.5.22, 1.4 GB");
+        assert_eq!(ready_label(&games, false), "IRIX 6.5.22 with games, 1.5 GB");
+        assert_eq!(
+            ready_label(&games, true),
+            "IRIX 6.5.22 with games, 1.5 GB, downloaded"
         );
     }
 

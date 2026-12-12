@@ -21,6 +21,15 @@ pub struct Disk {
     pub board: String,
     /// SGI product names, lowercase.
     pub machines: Vec<String>,
+    /// The games a disk adds to its base disk; empty on a base disk.
+    #[serde(default, rename = "contents", deserialize_with = "games_of")]
+    pub games: Vec<String>,
+}
+
+/// The `games` list of a disk's `contents`; anything else reads as no games.
+fn games_of<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<String>, D::Error> {
+    let contents = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(contents["games"].clone()).unwrap_or_default())
 }
 
 #[derive(Deserialize)]
@@ -653,6 +662,34 @@ mod tests {
         assert_eq!(parse(&text, BASE).unwrap().len(), 1);
     }
 
+    #[test]
+    fn the_index_reads_the_games_a_disk_adds_and_tolerates_their_absence() {
+        let sha = "a".repeat(64);
+        let with = |contents: &str| {
+            let text = entry("irix/a.chd", &sha).replace(
+                r#""contents":["anything"]"#,
+                &format!(r#""contents":{contents}"#),
+            );
+            parse(&format!(r#"{{"format":1,"disks":[{text}]}}"#), BASE).unwrap()
+        };
+        let games = with(r#"{"based_on":"irix/b.chd","games":["SGI Quake","SGI Doom"]}"#);
+        assert_eq!(games[0].games, ["SGI Quake", "SGI Doom"]);
+        for contents in [
+            r#"{"irix":"6.5.30"}"#,
+            r#"["anything"]"#,
+            r#"{"games":3}"#,
+            r#"{"games":null}"#,
+            "null",
+        ] {
+            let disks = with(contents);
+            assert_eq!(disks.len(), 1, "{contents}");
+            assert!(disks[0].games.is_empty(), "{contents}");
+        }
+        let text = entry("irix/a.chd", &sha).replace(r#","contents":["anything"]"#, "");
+        let disks = parse(&format!(r#"{{"format":1,"disks":[{text}]}}"#), BASE).unwrap();
+        assert!(disks[0].games.is_empty());
+    }
+
     fn disk(sha: &str) -> Disk {
         Disk {
             name: "irix/a.chd".into(),
@@ -662,6 +699,7 @@ mod tests {
             version: "6.5.22".into(),
             board: "ip30".into(),
             machines: vec!["octane".into()],
+            games: Vec::new(),
         }
     }
 

@@ -166,7 +166,8 @@ System card on the machine's page. This is
 
 When the disk server lists a ready-made, boot-checked IRIX disk for the model
 you picked, **Ready-made IRIX disk** is offered, with a list of IRIX
-releases and their sizes.
+releases and their sizes. A disk whose index entry lists games reads "with
+games".
 
 ![New machine with the Ready-made IRIX disk chosen](images/app/linux-ready-disk.png)
 
