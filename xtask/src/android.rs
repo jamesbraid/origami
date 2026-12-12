@@ -91,12 +91,21 @@ pub fn is_release(version: &str) -> bool {
     parse_version(version).is_some_and(|v| !v.4)
 }
 
+pub fn not_a_tag(version: &str) -> String {
+    if version == "unknown" || version.bytes().all(|b| b.is_ascii_hexdigit()) {
+        format!(
+            "no v* tag is reachable from this checkout (git describe gave {version}); \
+             run `git fetch --tags`, and `git fetch --unshallow` in a shallow clone"
+        )
+    } else {
+        format!("{version} is not X.Y.Z or X.Y.Z-rcN; build from a checkout with its v* tags")
+    }
+}
+
 /// major·10⁶ + minor·10⁴ + patch·100, plus N for `-rcN` or 99 for the release,
 /// so codes rise through candidates to the release; a build after a tag takes its code.
 pub fn version_code(version: &str) -> Result<u32> {
-    let (major, minor, patch, rc, _) = parse_version(version).ok_or_else(|| {
-        format!("{version} is not X.Y.Z or X.Y.Z-rcN; build from a checkout with its v* tags")
-    })?;
+    let (major, minor, patch, rc, _) = parse_version(version).ok_or_else(|| not_a_tag(version))?;
     let slot = rc.unwrap_or(99);
     if major > 2000 || minor > 99 || patch > 99 || !(1..=99).contains(&slot) || rc == Some(99) {
         return Err(format!("{version} has no Android versionCode").into());
@@ -695,18 +704,26 @@ fn gradle(project: &Path, version: &str, code: u32, args: &[&str]) -> Command {
         .env("ORIGAMI_VERSION", version)
         .env("ORIGAMI_VERSION_CODE", code.to_string())
         .current_dir(project);
+    // The one cache the resolve, the build and the notices all read.
+    if let Ok(home) = gradle_user_home() {
+        command.env("GRADLE_USER_HOME", home);
+    }
     command
+}
+
+/// `GRADLE_USER_HOME`, else `~/.gradle`: where Gradle caches the Maven POMs the notices read.
+fn gradle_user_home() -> Result<PathBuf> {
+    std::env::var_os("GRADLE_USER_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".gradle")))
+        .ok_or_else(|| "set GRADLE_USER_HOME or HOME".into())
 }
 
 /// The Maven libraries the APK carries, from the release runtime classpath
 /// Gradle locks, each with the licences its POM declares.
 fn maven_notices(project: &Path) -> Result<String> {
     let lockfile = fs::read_to_string(project.join("app/gradle.lockfile"))?;
-    let cache = std::env::var_os("GRADLE_USER_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".gradle")))
-        .ok_or("set GRADLE_USER_HOME or HOME")?
-        .join("caches/modules-2/files-2.1");
+    let cache = gradle_user_home()?.join("caches/modules-2/files-2.1");
     let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for line in lockfile.lines() {
         let Some((coordinate, configurations)) = line.split_once('=') else {
@@ -1060,7 +1077,8 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
         let error = dist("abc1234", false, Some(missing), Path::new("/nonexistent"))
             .unwrap_err()
             .to_string();
-        assert!(error.contains("is not X.Y.Z"), "{error}");
+        assert!(error.contains("no v* tag is reachable"), "{error}");
+        assert!(error.contains("git fetch --tags"), "{error}");
     }
 
     #[test]
@@ -1084,6 +1102,15 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
             TREE
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_checkout_without_tags_is_told_how_to_get_them() {
+        for version in ["unknown", "ce931d5c"] {
+            let error = not_a_tag(version);
+            assert!(error.contains("git fetch --tags"), "{error}");
+        }
+        assert!(not_a_tag("0.8.0-beta1").contains("is not X.Y.Z"));
     }
 
     /// Where a synthetic image's `coroutine_asm_switch` is, if anywhere.
