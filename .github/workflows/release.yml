@@ -161,26 +161,13 @@ jobs:
         if: steps.sign-android.outputs.sign == 'true'
         env:
           ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
-        run: |
-          set -eu
-          mkdir "$RUNNER_TEMP/receipt"
-          receipt="$RUNNER_TEMP/receipt/origami-${GITHUB_REF_NAME#v}-android-arm64.receipt.json"
-          build/sign/android-verify.sh dist/origami-*-android-arm64.apk > "$receipt"
-          cat "$receipt"
+        run: build/sign/android-verify.sh dist/origami-*-android-arm64.apk
       - uses: actions/upload-artifact@v4
         if: steps.sign-android.outputs.sign == 'true'
         with:
           name: origami-app-android-arm64
           path: dist/origami-*
           overwrite: true
-          if-no-files-found: error
-          retention-days: 3
-      # Published with the APK; the release notes read the certificate from it.
-      - uses: actions/upload-artifact@v4
-        if: steps.sign-android.outputs.sign == 'true'
-        with:
-          name: origami-android-receipt
-          path: ${{ runner.temp }}/receipt/origami-*
           if-no-files-found: error
           retention-days: 3
 
@@ -242,9 +229,6 @@ jobs:
           .github/scripts/release-notes.sh "$version" > notes.md
           # GPL: the corresponding source of the bundled QEMU, next to the binaries.
           qemu=$(sed -n 's/^tag = "\(sgi-origami-[^"]*\)"/\1/p' runtime.lock)
-          printf '\nOn Windows, the -setup.exe installers add the Start menu entry and the origami command to PATH. The zips need no install.\n' >> notes.md
-          cert=$(jq -r .certificate_sha256 assets/origami-"$version"-android-arm64.receipt.json)
-          printf '\nOn Android 11 or newer (arm64), open the .apk on the device and allow installs from the app you opened it with. It updates over an earlier release only because both carry the same signing certificate, SHA-256 %s; `apksigner verify --print-certs` shows it.\n' "$cert" >> notes.md
           printf '\nQEMU source: https://github.com/jamesbraid/qemu-sgi-origami/tree/%s\n' "$qemu" >> notes.md
       - name: Publish
         env:

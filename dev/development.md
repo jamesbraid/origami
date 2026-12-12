@@ -557,8 +557,7 @@ release's APK to check the new one can update it. It fails on any `gh` or networ
 error: only a release listing no APK counts as having none. A `-rcN` tag skips the
 candidate check, and a candidate publishes as a prerelease with the notes of the
 `## X.Y.Z` section of `CHANGELOG.md`, so write that section before the first
-candidate. The release notes carry the signing certificate's fingerprint, and the
-signing receipt is published beside the APK.
+candidate. The signing receipt is printed in the job's log.
 
 ### F-Droid repository
 

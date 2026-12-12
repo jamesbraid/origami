@@ -47,10 +47,10 @@ See [Android](#android).
 
 Releases are signed: the Mac app is signed and notarized, and the Windows
 installer, app and command are signed. The Android APK is signed with the release
-key, whose SHA-256 fingerprint is in the release notes; `apksigner verify
---print-certs` shows it, and an APK signed by another key cannot update the
-installed app. A build from a fork or a development
-build is not, and macOS Gatekeeper blocks it and Windows SmartScreen flags it.
+key, SHA-256 `2C:35:B7:F6:C8:20:7B:B9:E7:C8:01:58:66:7D:64:9F:CE:54:85:19:23:D1:B4:64:C2:27:71:36:A8:CA:F6:73`;
+`apksigner verify --print-certs` shows it in lowercase without colons, and an APK
+signed by another key cannot update the installed app. A build from a fork or a
+development build is not, and macOS Gatekeeper blocks it and Windows SmartScreen flags it.
 On macOS, run `xattr -dr com.apple.quarantine Origami.app` once after
 extracting. On Windows, choose More info, then Run anyway.
 
