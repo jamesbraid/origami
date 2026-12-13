@@ -120,7 +120,11 @@ class StartingTransitionTest {
                                             assertTrue(compose.onAllNodesWithTag("starting-cube-native").fetchSemanticsNodes().isEmpty())
                                             captureStarting("reduced-motion", night)
                                         }
-                                        if (motion) compose.waitUntil(30_000) { windowPixel(screenX, screenY) == android.graphics.Color.rgb(40, 42, 48) }
+                                        // The clock is manual, so a frame the one advance above missed is never drawn unless the wait asks for it.
+                                        if (motion) compose.waitUntil(30_000) {
+                                            compose.mainClock.advanceTimeByFrame()
+                                            windowPixel(screenX, screenY) == android.graphics.Color.rgb(40, 42, 48)
+                                        }
                                         compose.runOnIdle {
                                             assertTrue(surface.isAttachedToWindow)
                                             assertEquals(1, created)

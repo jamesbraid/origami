@@ -111,8 +111,16 @@ class AndroidAboutTest {
             renderer.aboutAttaches.get() == 1 && renderer.presents.get() > 0
         }
         compose.waitUntil(10_000) { view?.hasWindowFocus() == true }
-        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-        compose.waitUntil(10_000) { renderer.steps.get() == 1 }
+        // A key sent before Compose has taken focus is dropped, so send it again until a step shows.
+        var sentAt = 0L
+        compose.waitUntil(10_000) {
+            if (renderer.steps.get() == 0 && SystemClock.uptimeMillis() - sentAt >= 1_000) {
+                sentAt = SystemClock.uptimeMillis()
+                InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            }
+            renderer.steps.get() > 0
+        }
+        val keySteps = renderer.steps.get()
         val keyboardScene = renderer.scene.get()
 
         val location = IntArray(2)
@@ -157,7 +165,7 @@ class AndroidAboutTest {
         }
         mouse(MotionEvent.ACTION_DOWN)
         mouse(MotionEvent.ACTION_UP)
-        compose.waitUntil(10_000) { renderer.steps.get() == 2 }
+        compose.waitUntil(10_000) { renderer.steps.get() > keySteps }
         assertTrue("Shift-click did not advance from the keyboard-selected scene", renderer.scene.get() != keyboardScene)
         assertEquals(1, renderer.aboutAttaches.get())
     }
