@@ -809,6 +809,7 @@ class SessionService : Service() {
                                 }
                                 OrigamiOperationState.Cancelled -> finish(record)
                                 is OrigamiOperationState.Failed -> {
+                                    // The core keeps this as the machine's start error, which the library card shows.
                                     Log.w("Origami", state.message)
                                     finish(record)
                                 }
