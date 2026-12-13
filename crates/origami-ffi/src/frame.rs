@@ -1351,6 +1351,12 @@ pub(crate) mod present {
         /// The run this view attached in; its picture is kept for that run only.
         run: u64,
         gpu: Gpu,
+        /// Which device `gpu` is, so a view does not replace a newer one.
+        gpu_generation: u64,
+        host: Host,
+        losses: Losses,
+        /// Why this view stopped rebuilding its device: shown on every draw.
+        broken: Option<String>,
         view: View,
         compose: Compose,
         texture: Option<HeadTexture>,
@@ -1372,6 +1378,93 @@ pub(crate) mod present {
 
     pub(crate) fn gpu() -> Result<Gpu, Fail> {
         crate::engines::gpu::shared().map_err(|e| Fail(Status::NoGpu, e))
+    }
+
+    fn gpu_numbered() -> Result<(u64, Gpu), Fail> {
+        let (generation, gpu) = crate::engines::gpu::current();
+        gpu.map(|g| (generation, g))
+            .map_err(|e| Fail(Status::NoGpu, e))
+    }
+
+    /// Device losses in the last minute: past the limit a failing GPU is not
+    /// rebuilt again, since each rebuild would only lose it once more.
+    #[derive(Default)]
+    pub(super) struct Losses(Vec<std::time::Instant>);
+
+    impl Losses {
+        const LIMIT: usize = 3;
+        const WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+
+        /// Note a loss at `now`; false when it is the one that reaches the limit.
+        pub(super) fn note(&mut self, now: std::time::Instant) -> bool {
+            self.0.retain(|t| now.duration_since(*t) < Self::WINDOW);
+            self.0.push(now);
+            self.0.len() < Self::LIMIT
+        }
+    }
+
+    impl Inner {
+        /// The GPU lost its device or could not draw a lent picture: open a
+        /// new device and surface, and tell the display client to measure
+        /// again and reconnect. The machine runs on. Past the limit the cause
+        /// stays on the view instead.
+        fn gpu_trouble(&mut self, why: &str) {
+            if self.broken.is_some() {
+                return;
+            }
+            eprintln!("origami: display: the view's GPU failed ({why})");
+            if !self.losses.note(std::time::Instant::now()) {
+                return self.give_up(format!("{why}; lost three times within a minute"));
+            }
+            match self.rebuild() {
+                Ok(()) => self.machine.machine.display_device_lost(why),
+                Err(e) => self.give_up(format!("{why}; the rebuild failed: {e}")),
+            }
+        }
+
+        fn rebuild(&mut self) -> Result<(), String> {
+            let gpu = crate::engines::gpu::rebuild(self.gpu_generation)?;
+            let (generation, _) = crate::engines::gpu::current();
+            // SAFETY: the host's handles stay valid until detach, as at attach.
+            let view = unsafe {
+                View::attach_to(&gpu, self.host, self.size.0, self.size.1, self.scale, false)
+            }?;
+            self.compose = Compose::new(&gpu);
+            self.gpu = gpu;
+            self.gpu_generation = generation;
+            self.view = view;
+            // What was drawn lived on the lost device: the next frame redraws it.
+            self.texture = None;
+            self.cursor_tex = None;
+            Ok(())
+        }
+
+        fn give_up(&mut self, why: String) {
+            eprintln!("origami: display: the view stops rebuilding its GPU ({why})");
+            self.broken = Some(why);
+        }
+    }
+
+    #[cfg(test)]
+    mod loss_tests {
+        use super::Losses;
+        use std::time::{Duration, Instant};
+
+        #[test]
+        fn the_third_loss_within_a_minute_is_the_one_that_stops_the_rebuilding() {
+            let (mut l, t0) = (Losses::default(), Instant::now());
+            assert!(l.note(t0));
+            assert!(l.note(t0 + Duration::from_secs(20)));
+            assert!(!l.note(t0 + Duration::from_secs(40)));
+        }
+
+        #[test]
+        fn losses_a_minute_apart_never_reach_the_limit() {
+            let (mut l, t0) = (Losses::default(), Instant::now());
+            for i in 0..10 {
+                assert!(l.note(t0 + Duration::from_secs(61 * i)), "{i}");
+            }
+        }
     }
 
     fn pointer(p: *mut c_void, what: &str) -> Result<NonNull<c_void>, Fail> {
@@ -1509,7 +1602,7 @@ pub(crate) mod present {
         scale: f64,
     ) -> Result<origami_view, Fail> {
         let host = host(surface)?;
-        let gpu = gpu()?;
+        let (gpu_generation, gpu) = gpu_numbered()?;
         // SAFETY: the caller promises the handles stay valid until detach.
         let view = unsafe { View::attach_to(&gpu, host, width, height, scale, false) }
             .map_err(|e| Fail(Status::NoGpu, e))?;
@@ -1520,6 +1613,10 @@ pub(crate) mod present {
                 head,
                 compose: Compose::new(&gpu),
                 gpu,
+                gpu_generation,
+                host,
+                losses: Losses::default(),
+                broken: None,
                 view,
                 texture: None,
                 pixels: Vec::new(),
@@ -1715,6 +1812,12 @@ pub(crate) mod present {
         }
 
         pub(super) fn present(&mut self) -> Result<u32, Fail> {
+            if let Some(why) = &self.broken {
+                return fail(
+                    Status::NoGpu,
+                    &format!("the picture cannot be shown: {why}"),
+                );
+            }
             let start = std::time::Instant::now();
             // Changes pile up in the display while hidden; the first present
             // after showing takes them.
@@ -1807,26 +1910,24 @@ pub(crate) mod present {
             if let Some(r) = &reflect {
                 r.done();
             }
+            let mut trouble = None;
             if let (Some(rows), Some(frame), Some(texture)) =
                 (rows, &pending, self.texture.as_mut())
             {
                 if !texture.note_imported(gpu, rows, frame) {
-                    self.machine
-                        .machine
-                        .report_gpu_fault("a lent picture cannot be drawn from its GPU memory");
+                    trouble =
+                        Some("a lent picture cannot be drawn from its GPU memory".to_string());
                 }
             }
-            // A lost device draws nothing more: the machine stops rather than show a stale picture.
-            if gpu.errors.lost.load(std::sync::atomic::Ordering::Relaxed) {
+            // A lost device draws nothing more: it is rebuilt, and the machine runs on.
+            if trouble.is_none() && gpu.errors.lost.load(std::sync::atomic::Ordering::Relaxed) {
                 let first = gpu
                     .errors
                     .first
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
-                self.machine
-                    .machine
-                    .report_gpu_fault(&first.unwrap_or_else(|| "the GPU device was lost".into()));
+                trouble = Some(first.unwrap_or_else(|| "the GPU device was lost".into()));
             }
             // An occluded window is drawn offscreen at its real size, which is what a runner's window gets.
             #[cfg(feature = "fake")]
@@ -1846,6 +1947,9 @@ pub(crate) mod present {
                         presents: self.view.presents,
                     });
                 }
+            }
+            if let Some(why) = trouble {
+                self.gpu_trouble(&why);
             }
             Ok(match drawn {
                 Drawn::Presented => ORIGAMI_DRAWN_PRESENTED,

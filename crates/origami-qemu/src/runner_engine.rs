@@ -1168,6 +1168,12 @@ impl FrameSource for Shown {
         }
     }
 
+    fn display_device_lost(&self, why: &str) {
+        if let Backend::V4(viewer) = &self.backend {
+            viewer.device_lost(why);
+        }
+    }
+
     fn backend_name(&self) -> Option<String> {
         Shown::backend_name(self)
     }

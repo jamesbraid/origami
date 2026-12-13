@@ -347,3 +347,26 @@ fn a_session_after_a_reconnect_asks_for_a_sample_at_once() {
     );
     drop(a);
 }
+
+#[test]
+fn a_lost_device_reconnects_with_the_full_offer_and_withholds_nothing() {
+    let p = Producer::start(|i, c: &mut Conn| {
+        c.path(GPU, 0, 0, "");
+        c.gpu_slot(3);
+        c.ready(3, 1);
+        if i == 0 {
+            c.first_request();
+        }
+        c.drain();
+    });
+    let a = attach(&p, None);
+    let _ = p.hello();
+    let _ = p.sample_now();
+    // The host renderer built a new device; the machine keeps running.
+    a.viewer().device_lost("device lost");
+    let (second, _) = p.hello();
+    assert_eq!(&second.storage[..2], &[GPU, wire::STORAGE_SHM]);
+    assert_eq!(offered(&second)[0].withheld, 0);
+    assert_eq!(a.viewer().gpu_fault(), None);
+    drop(a);
+}

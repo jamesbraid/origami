@@ -261,16 +261,40 @@ pub(crate) fn gpu_backend() -> Option<String> {
 #[cfg(feature = "render")]
 pub(crate) mod gpu {
     use origami_render::Gpu;
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, MutexGuard};
+
+    /// The device and which one it is: a lost device is replaced, and what
+    /// measured the old one measures again when the number changes.
+    static GPU: Mutex<Option<(u64, Result<Gpu, String>)>> = Mutex::new(None);
+
+    fn open() -> Result<Gpu, String> {
+        let gpu = Gpu::new()?;
+        eprintln!("origami: GPU {}; {}", gpu.describe(), gpu.import.describe());
+        Ok(gpu)
+    }
+
+    fn slot() -> MutexGuard<'static, Option<(u64, Result<Gpu, String>)>> {
+        GPU.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The device and its number, together.
+    pub(crate) fn current() -> (u64, Result<Gpu, String>) {
+        slot().get_or_insert_with(|| (0, open())).clone()
+    }
 
     pub(crate) fn shared() -> Result<Gpu, String> {
-        static GPU: OnceLock<Result<Gpu, String>> = OnceLock::new();
-        GPU.get_or_init(|| {
-            let gpu = Gpu::new()?;
-            eprintln!("origami: GPU {}; {}", gpu.describe(), gpu.import.describe());
-            Ok(gpu)
-        })
-        .clone()
+        current().1
+    }
+
+    /// A new device, unless another view already replaced the one numbered `seen`.
+    pub(crate) fn rebuild(seen: u64) -> Result<Gpu, String> {
+        let mut g = slot();
+        let (generation, current) = g.get_or_insert_with(|| (0, open()));
+        if *generation == seen {
+            *generation += 1;
+            *current = open();
+        }
+        current.clone()
     }
 }
 
@@ -283,22 +307,33 @@ pub(crate) mod gpu {
     not(target_os = "android")
 ))]
 mod lazy {
-    use super::gpu::shared;
+    use super::gpu::current;
     use origami_display::v4::regions::GpuSlot;
     use origami_display::v4::wire::import_reason;
     use origami_display::{GpuImportError, Handle, Importer, Memory};
     use origami_engine::GpuMemory;
     use origami_render::GpuImporter;
-    use std::sync::{Arc, OnceLock};
+    use std::sync::{Arc, Mutex};
+
+    /// The importer of the device that was current when it last measured.
+    type Measured = Option<(u64, Option<Arc<GpuImporter>>)>;
 
     #[derive(Default)]
-    pub(crate) struct LazyImporter(OnceLock<Option<Arc<GpuImporter>>>);
+    pub(crate) struct LazyImporter(Mutex<Measured>);
 
     impl LazyImporter {
-        fn get(&self) -> Option<&Arc<GpuImporter>> {
-            self.0
-                .get_or_init(|| shared().ok().and_then(|gpu| GpuImporter::new(&gpu)))
-                .as_ref()
+        /// The importer of the current device, measured again after a rebuild.
+        fn get(&self) -> Option<Arc<GpuImporter>> {
+            let (now, gpu) = current();
+            let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            match &*slot {
+                Some((seen, importer)) if *seen == now => importer.clone(),
+                _ => {
+                    let importer = gpu.ok().and_then(|gpu| GpuImporter::new(&gpu));
+                    *slot = Some((now, importer.clone()));
+                    importer
+                }
+            }
         }
     }
 

@@ -352,13 +352,6 @@ impl Viewer {
         std::mem::take(&mut lock(&self.state).reconnect_now)
     }
 
-    /// End the session and begin another at once: the host's GPU was rebuilt,
-    /// so what this viewer offers must be measured again.
-    pub fn reconnect(&self, why: &str) {
-        eprintln!("origami: display: {why}; reconnecting");
-        self.end_for_reconnect(false);
-    }
-
     /// Note a failed attempt to reach the socket.
     pub fn connect_failed(&self, why: String) {
         let mut st = lock(&self.state);
@@ -440,6 +433,14 @@ impl Viewer {
         }
         st.link.reconnects += 1;
         st.reconnect_now = true;
+    }
+
+    /// The host's renderer lost its GPU device and built a new one: offer what
+    /// the new device imports and reconnect. The machine keeps running.
+    pub fn device_lost(&self, why: &str) {
+        eprintln!("origami: display: the GPU was lost ({why}); reconnecting");
+        lock(&self.state).link.gpu_failures += 1;
+        self.end_for_reconnect(true);
     }
 
     /// Close the session so a new one starts at once. `full` clears every

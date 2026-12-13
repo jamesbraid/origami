@@ -110,6 +110,11 @@ pub trait FrameSource: Send + Sync {
     /// stops the machine, since it has no copying path. Others ignore it.
     fn gpu_fault(&self, _why: &str) {}
 
+    /// The view's GPU was lost or could not draw a lent picture and has been
+    /// rebuilt: the display client measures what it can import again and
+    /// reconnects. The machine keeps running.
+    fn display_device_lost(&self, _why: &str) {}
+
     /// A few words naming how pictures reach the GPU, such as "imported, gpu
     /// (iosurface)" or why they are copied; None before the first picture.
     fn backend_name(&self) -> Option<String> {

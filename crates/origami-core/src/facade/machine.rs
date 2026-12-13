@@ -1502,6 +1502,14 @@ impl Machine {
         }
     }
 
+    /// Say the view's GPU device was lost and rebuilt: the display client
+    /// offers what the new device imports and reconnects. Nothing stops.
+    pub fn display_device_lost(&self, why: &str) {
+        if let Ok(frames) = self.inner.frames() {
+            frames.display_device_lost(why);
+        }
+    }
+
     /// Tell the engine whether any view shows the machine. While hidden it
     /// sends no frame wake-ups; showing it again wakes once if it changed.
     pub fn set_visible(&self, visible: bool) -> CoreResult<()> {

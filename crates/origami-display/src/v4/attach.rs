@@ -198,6 +198,10 @@ impl FrameSource for Attached {
         self.viewer.take_pending_import()
     }
 
+    fn display_device_lost(&self, why: &str) {
+        self.viewer.device_lost(why);
+    }
+
     fn android_display_head(&self, head: usize) -> Option<origami_engine::AndroidDisplayHead> {
         self.viewer.android_display_head(head)
     }
