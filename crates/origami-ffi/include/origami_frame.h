@@ -108,6 +108,10 @@
 
 #define ORIGAMI_SURFACE_WIN32_COMPOSITION_VISUAL 8
 
+// ANDROID_NATIVE_WINDOW: `window` is the `ANativeWindow*`. The view keeps its own
+// reference until `origami_view_detach`, so the caller may release its own.
+#define ORIGAMI_SURFACE_ANDROID_NATIVE_WINDOW 9
+
 // The surface was presented, was skipped (hidden, zero size, no picture
 // yet), or was rebuilt and needs another call.
 #define ORIGAMI_DRAWN_SKIPPED 0
@@ -515,6 +519,21 @@ origami_status origami_cube_resize(struct origami_cube *cube,
                                    uint32_t height,
                                    double scale);
 
+// Show the studio the way a start screen does: the chassis colour `chassis_rgb`
+// (0xRRGGBB) on the horizon, the cube spinning, sized to about 96 logical pixels
+// across. A resize keeps that size. Call `origami_cube_present` after it.
+origami_status origami_cube_use_studio(struct origami_cube *cube, uint32_t chassis_rgb);
+
+// Show scene `scene` (below `origami_cube_scene_count`) at rest, as About does.
+// From another scene it fades through the scenes in order. Call
+// `origami_cube_present` after it.
+origami_status origami_cube_use_scene(struct origami_cube *cube, uint32_t scene);
+
+// [`origami_cube_present`] as one code, for a host that wants one number: 1 drawn
+// and at rest, 2 drawn and moving, 3 nothing new but moving or to be drawn again,
+// 0 nothing to do, or a negative `origami_status`.
+int32_t origami_cube_present_code(struct origami_cube *cube);
+
 // A hidden cube draws nothing and takes nothing from the swapchain.
 // Hide it when its window is hidden, covered or minimised, and when the first
 // picture of the machine arrives. Showing it again needs an
@@ -753,6 +772,16 @@ origami_status origami_view_set_scale(struct origami_view *view, double scale);
 // How the picture is scaled into the window. The default is
 // `ORIGAMI_SCALE_INTEGER`. Present again after changing it.
 origami_status origami_view_set_scale_mode(struct origami_view *view, uint32_t mode);
+
+// Draw the picture at the caller's own place instead of by scale mode: `scale`
+// window pixels per guest pixel, its top left at (`x`, `y`) in window physical
+// pixels, so guest x is `(window x - x) / scale`. Zoom and pan are this call.
+// A `scale` of 0 goes back to the scale mode. `origami_view_get_layout` reports
+// it. Present again after changing it.
+origami_status origami_view_set_viewport(struct origami_view *view,
+                                         double scale,
+                                         double x,
+                                         double y);
 
 // Read where the picture is drawn under the current scale mode. Set `size` to
 // `sizeof`. `NotFound` before the first picture.

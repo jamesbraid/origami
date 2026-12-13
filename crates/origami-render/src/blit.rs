@@ -53,6 +53,25 @@ pub fn layout(area: (u32, u32), src: (u32, u32), mode: ScaleMode) -> Layout {
     }
 }
 
+/// How a view draws a picture of `src` pixels at the caller's own place: `scale`
+/// window pixels per guest pixel, top left at (`x`, `y`). Whole-number scales
+/// of 1 or more are drawn flat, the rest sharp bilinear.
+pub fn viewport_layout(src: (u32, u32), scale: f32, x: f32, y: f32) -> (ScaleMode, Layout) {
+    let mode = if scale >= 1.0 && scale.fract() == 0.0 {
+        ScaleMode::Integer
+    } else {
+        ScaleMode::Fit
+    };
+    let layout = Layout {
+        x,
+        y,
+        width: src.0 as f32 * scale,
+        height: src.1 as f32 * scale,
+        scale,
+    };
+    (mode, layout)
+}
+
 /// The guest's cursor to draw into the picture: its image, where its top left
 /// falls in head pixels, and which version of the image this is.
 pub struct CursorDraw<'a> {

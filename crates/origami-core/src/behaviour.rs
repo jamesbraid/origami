@@ -75,11 +75,25 @@ pub struct Row {
     pub frame: Frame,
 }
 
+/// One `origami_view_set_viewport` call and where it must put the picture: the
+/// layout is `[x, y, width, height]` in window pixels, for the table's guest size.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ViewportRow {
+    pub id: String,
+    /// `[scale, x, y]`.
+    pub call: [f32; 3],
+    pub layout: [f32; 4],
+    /// `integer` draws guest pixels flat; `fit` blends them over one window pixel at the edges.
+    pub mode: String,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Table {
     pub guest: [u32; 2],
     pub tolerance_px: i32,
     pub rows: Vec<Row>,
+    #[serde(default)]
+    pub viewport: Vec<ViewportRow>,
 }
 
 pub fn table() -> Table {

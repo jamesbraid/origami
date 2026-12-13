@@ -34,5 +34,12 @@
     {"id": "menu-2x-fills-what-fits-1.5x", "scale": 1.5, "view_before": null, "pane": [800, 600], "action": "view2x", "room": null, "picture": "fills", "whole_pixel": null, "frame": "changes"},
     {"id": "first-window-1.5x", "scale": 1.5, "view_before": null, "pane": [800, 600], "action": "first-window", "room": [1280, 1024], "picture": {"at": [0, 0, 1920, 1536]}, "whole_pixel": false, "frame": "changes"},
     {"id": "menu-fit-fills-any-window", "scale": null, "view_before": null, "pane": null, "action": "view-fit", "room": null, "picture": "fills", "whole_pixel": null, "frame": "same"}
+  ],
+  "viewport": [
+    {"id": "viewport-fit-centred", "call": [0.5, 0, 0], "layout": [0, 0, 640, 512], "mode": "fit"},
+    {"id": "viewport-whole-1x", "call": [1.0, 10, 20], "layout": [10, 20, 1280, 1024], "mode": "integer"},
+    {"id": "viewport-whole-2x-panned-off", "call": [2.0, -640, -512], "layout": [-640, -512, 2560, 2048], "mode": "integer"},
+    {"id": "viewport-fractional-zoom", "call": [1.5, 100.5, 7.25], "layout": [100.5, 7.25, 1920, 1536], "mode": "fit"},
+    {"id": "viewport-below-1x-is-bilinear", "call": [0.25, 5, 5], "layout": [5, 5, 320, 256], "mode": "fit"}
   ]
 }

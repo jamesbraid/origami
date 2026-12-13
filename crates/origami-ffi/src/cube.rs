@@ -15,6 +15,7 @@ use crate::frame::{
     origami_view_counters, present, Fail, Status, ORIGAMI_DRAWN_AGAIN, ORIGAMI_DRAWN_OCCLUDED,
     ORIGAMI_DRAWN_PRESENTED, ORIGAMI_DRAWN_SKIPPED,
 };
+use crate::window_hold::WindowHold;
 use origami_render::{scenes, Backdrop, CubeView, Drawn, Env, Gpu, Pointer, Reflection, Style};
 use std::sync::{Arc, Mutex};
 
@@ -92,6 +93,18 @@ pub struct origami_cube {
 struct Inner {
     gpu: Gpu,
     view: CubeView,
+    /// A look chosen by `origami_cube_use_*`, applied again when the size changes.
+    preset: Option<Preset>,
+    size: (u32, u32),
+    scale: f64,
+    /// Last, so the cube stops drawing before its window is released.
+    _window: WindowHold,
+}
+
+#[derive(Clone, Copy)]
+enum Preset {
+    Studio { chassis: u32 },
+    Scene { index: u32 },
 }
 
 fn with<T>(
@@ -147,7 +160,14 @@ pub unsafe extern "C" fn origami_cube_attach(
         let view = unsafe { CubeView::attach(&gpu, host, width, height, scale) }
             .map_err(|e| Fail(Status::NoGpu, e))?;
         let cube = origami_cube {
-            inner: Mutex::new(Inner { gpu, view }),
+            inner: Mutex::new(Inner {
+                gpu,
+                view,
+                preset: None,
+                size: (width, height),
+                scale,
+                _window: WindowHold::of(surface),
+            }),
         };
         // SAFETY: `out` is non-null and writable.
         unsafe { *out = Box::into_raw(Box::new(cube)) };
@@ -179,7 +199,21 @@ pub unsafe extern "C" fn origami_cube_attach_offscreen(
         let view = CubeView::offscreen(&gpu, width, height, scale)
             .map_err(|e| Fail(Status::InvalidArgument, e))?;
         let cube = origami_cube {
-            inner: Mutex::new(Inner { gpu, view }),
+            inner: Mutex::new(Inner {
+                gpu,
+                view,
+                preset: None,
+                size: (width, height),
+                scale,
+                _window: WindowHold::of(&origami_surface {
+                    size: 0,
+                    kind: 0,
+                    window: std::ptr::null_mut(),
+                    display: std::ptr::null_mut(),
+                    window_id: 0,
+                    screen: 0,
+                }),
+            }),
         };
         // SAFETY: `out` is non-null and writable.
         unsafe { *out = Box::into_raw(Box::new(cube)) };
@@ -200,8 +234,129 @@ pub unsafe extern "C" fn origami_cube_resize(
         if !(scale.is_finite() && scale > 0.0) {
             return fail(Status::InvalidArgument, "scale is not positive");
         }
-        act(cube, |c| c.view.resize(&c.gpu, width, height, scale))
+        act(cube, |c| {
+            c.view.resize(&c.gpu, width, height, scale);
+            c.size = (width, height);
+            c.scale = scale;
+        })?;
+        // A preset sizes the cube by the view, so it follows a resize.
+        match with(cube, |c| Ok(c.preset))? {
+            Some(preset) => apply_preset(cube, preset),
+            None => Ok(()),
+        }
     })
+}
+
+/// The style a preset stands for at the cube's current size.
+fn preset_style(preset: Preset, size: (u32, u32), scale: f64) -> origami_cube_style {
+    let (env, scene, horizon_rgb, spin, fill_percent) = match preset {
+        Preset::Studio { chassis } => (
+            ORIGAMI_CUBE_ENV_STUDIO,
+            0,
+            chassis,
+            1,
+            // 96 logical pixels across, as a share of the shorter side.
+            ((96.0 * scale / f64::from(size.0.min(size.1).max(1))) * 100.0)
+                .round()
+                .clamp(1.0, 100.0) as u32,
+        ),
+        Preset::Scene { index } => (ORIGAMI_CUBE_ENV_SCENE, index, 0, 0, 90),
+    };
+    origami_cube_style {
+        size: std::mem::size_of::<origami_cube_style>() as u32,
+        env,
+        scene,
+        horizon_rgb,
+        granite_light_rgb: 0x282a30,
+        granite_dark_rgb: 0x1f2126,
+        light_look: 0,
+        spin,
+        reduce_motion: 0,
+        backdrop: ORIGAMI_CUBE_BACKDROP_BAND,
+        surround_rgb: 0x282a30,
+        settle: 0,
+        fill_percent,
+    }
+}
+
+fn apply_preset(cube: *mut origami_cube, preset: Preset) -> Result<(), Fail> {
+    let (size, scale) = with(cube, |c| Ok((c.size, c.scale)))?;
+    let style = preset_style(preset, size, scale);
+    // SAFETY: `style` is a whole, live `origami_cube_style`.
+    let status = unsafe { origami_cube_set_style(cube, &style) };
+    if status != 0 {
+        return fail(Status::Internal, "the cube refused its preset style");
+    }
+    with(cube, |c| {
+        c.preset = Some(preset);
+        Ok(())
+    })
+}
+
+/// Show the studio the way a start screen does: the chassis colour `chassis_rgb`
+/// (0xRRGGBB) on the horizon, the cube spinning, sized to about 96 logical pixels
+/// across. A resize keeps that size. Call `origami_cube_present` after it.
+#[no_mangle]
+pub unsafe extern "C" fn origami_cube_use_studio(
+    cube: *mut origami_cube,
+    chassis_rgb: u32,
+) -> origami_status {
+    guard(|| {
+        apply_preset(
+            cube,
+            Preset::Studio {
+                chassis: chassis_rgb,
+            },
+        )
+    })
+}
+
+/// Show scene `scene` (below `origami_cube_scene_count`) at rest, as About does.
+/// From another scene it fades through the scenes in order. Call
+/// `origami_cube_present` after it.
+#[no_mangle]
+pub unsafe extern "C" fn origami_cube_use_scene(
+    cube: *mut origami_cube,
+    scene: u32,
+) -> origami_status {
+    guard(|| {
+        if scene as usize >= scenes::count() {
+            return fail(Status::InvalidArgument, "unknown scene");
+        }
+        let showing = with(cube, |c| Ok(c.view.current_scene()))?;
+        if showing.is_none() {
+            return apply_preset(cube, Preset::Scene { index: scene });
+        }
+        for _ in 0..scenes::count() {
+            if with(cube, |c| Ok(c.view.current_scene()))? == Some(scene as usize) {
+                break;
+            }
+            act(cube, |c| c.view.step_scene(&c.gpu))?;
+        }
+        with(cube, |c| {
+            c.preset = Some(Preset::Scene { index: scene });
+            Ok(())
+        })
+    })
+}
+
+/// [`origami_cube_present`] as one code, for a host that wants one number: 1 drawn
+/// and at rest, 2 drawn and moving, 3 nothing new but moving or to be drawn again,
+/// 0 nothing to do, or a negative `origami_status`.
+#[no_mangle]
+pub unsafe extern "C" fn origami_cube_present_code(cube: *mut origami_cube) -> i32 {
+    let (mut drawn, mut moving) = (0, 0);
+    // SAFETY: both outs are live locals.
+    let status = unsafe { origami_cube_present(cube, &mut drawn, &mut moving) };
+    if status != 0 {
+        return status;
+    }
+    match drawn {
+        ORIGAMI_DRAWN_PRESENTED if moving == 0 => 1,
+        ORIGAMI_DRAWN_PRESENTED => 2,
+        _ if moving != 0 || drawn == ORIGAMI_DRAWN_AGAIN => 3,
+        _ => 0,
+    }
 }
 
 /// A hidden cube draws nothing and takes nothing from the swapchain.
@@ -226,6 +381,7 @@ pub unsafe extern "C" fn origami_cube_set_style(
         if style.is_null() {
             return fail(Status::NullArgument, "style is null");
         }
+        act(cube, |c| c.preset = None)?;
         // A caller built before the newest fields passes a shorter `size`:
         // copy only that many bytes, and the rest stay zero.
         // SAFETY: the first field is readable, and `size` says how much is.

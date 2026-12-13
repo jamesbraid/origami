@@ -65,7 +65,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.viewinterop.AndroidView
-import com.sun.jna.NativeLibrary
 import java.time.LocalTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -97,10 +96,7 @@ private fun sceneManifest(manifest: JSONObject): AboutScenes {
         AboutScene(it.getString("id"), it.getString("file"), it.getString("credit"))
     }
     val now = LocalTime.now()
-    val selected = runCatching {
-        NativeLibrary.getInstance("origami_ffi").getFunction("origami_cube_scene_for_time")
-            .invokeInt(arrayOf(now.hour, now.minute))
-    }.getOrNull()
+    val selected = runCatching { NativeCube.sceneForTime(now.hour, now.minute) }.getOrNull()
     return AboutScenes(
         scenes,
         manifest.getJSONObject("about").optJSONArray("order").strings(),

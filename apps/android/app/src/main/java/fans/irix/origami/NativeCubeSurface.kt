@@ -47,12 +47,25 @@ internal interface CubeRenderer {
 
 internal object NativeCube : CubeRenderer {
     init { System.loadLibrary("origami_ffi") }
-    external override fun attach(surface: Surface, width: Int, height: Int, density: Double, chassis: Int): Long
-    external override fun attachAbout(surface: Surface, width: Int, height: Int, density: Double, scene: Int): Long
+    private external fun attachSurface(surface: Surface, width: Int, height: Int, density: Double): Long
+    private external fun useStudio(handle: Long, chassis: Int): Int
+    private external fun useScene(handle: Long, scene: Int): Int
     external override fun resize(handle: Long, width: Int, height: Int, density: Double): Int
     external override fun present(handle: Long): Int
-    external override fun selectScene(handle: Long, scene: Int): Int
     external override fun detach(handle: Long)
+    external fun sceneForTime(hour: Int, minute: Int): Int
+
+    override fun attach(surface: Surface, width: Int, height: Int, density: Double, chassis: Int): Long =
+        attachSurface(surface, width, height, density).takeIf { it != 0L }?.let { cube ->
+            if (useStudio(cube, chassis) == 0) cube else { detach(cube); 0L }
+        } ?: 0L
+
+    override fun attachAbout(surface: Surface, width: Int, height: Int, density: Double, scene: Int): Long =
+        if (scene < 0) 0L else attachSurface(surface, width, height, density).takeIf { it != 0L }?.let { cube ->
+            if (useScene(cube, scene) == 0) cube else { detach(cube); 0L }
+        } ?: 0L
+
+    override fun selectScene(handle: Long, scene: Int): Int = if (scene < 0) -2 else useScene(handle, scene)
 }
 
 private object CubeThread {

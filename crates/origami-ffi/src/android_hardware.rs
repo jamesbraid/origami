@@ -1,9 +1,20 @@
-//! JNI entry points used on the Android display thread.
+//! The hardware-buffer presenter's JNI entry points, until the shared view draws hardware
+//! buffers. They are not forwarders of the C frame plane (jni.rs is); the Kotlin side picks
+//! them for the views `attachHardware` made.
 
+#[cfg(feature = "android-hardware-buffer")]
 use crate::frame::*;
 use std::ffi::c_void;
-use std::ptr::{self, NonNull};
+#[cfg(any(
+    feature = "android-hardware-buffer",
+    feature = "android-vulkan-diagnostic"
+))]
+use std::ptr::NonNull;
 
+#[cfg(any(
+    feature = "android-hardware-buffer",
+    feature = "android-vulkan-diagnostic"
+))]
 #[link(name = "android")]
 extern "C" {
     fn ANativeWindow_fromSurface(env: *mut c_void, surface: *mut c_void) -> *mut c_void;
@@ -20,8 +31,16 @@ extern "C" {
     ) -> libc::c_int;
 }
 
+#[cfg(any(
+    feature = "android-hardware-buffer",
+    feature = "android-vulkan-diagnostic"
+))]
 struct Window(NonNull<c_void>);
 
+#[cfg(any(
+    feature = "android-hardware-buffer",
+    feature = "android-vulkan-diagnostic"
+))]
 impl Drop for Window {
     fn drop(&mut self) {
         // SAFETY: this reference came from ANativeWindow_fromSurface.
@@ -43,103 +62,6 @@ const ANDROID_SURFACE_INVALIDATED: i32 = 5;
 #[cfg(feature = "android-hardware-buffer")]
 const ANDROID_SURFACE_SUBOPTIMAL: i32 = 6;
 
-struct CopiedView(NonNull<origami_view>);
-
-impl Drop for CopiedView {
-    fn drop(&mut self) {
-        // SAFETY: detach stops use of the window before the native reference drops.
-        unsafe { origami_view_detach(self.0.as_ptr()) };
-    }
-}
-
-enum Backend {
-    Copied(CopiedView),
-    #[cfg(feature = "android-hardware-buffer")]
-    Hardware(Box<android_present::HardwareView>),
-}
-
-struct AndroidView {
-    backend: Backend,
-    #[allow(dead_code)]
-    window: Option<Window>,
-}
-
-impl AndroidView {
-    fn close_hardware_window(&mut self) {
-        #[cfg(feature = "android-hardware-buffer")]
-        if let Backend::Hardware(view) = &mut self.backend {
-            let quarantined = view.close_window();
-            let window = self.window.take();
-            if quarantined {
-                std::mem::forget(window);
-            }
-        }
-    }
-}
-
-impl Drop for AndroidView {
-    fn drop(&mut self) {
-        self.close_hardware_window();
-    }
-}
-
-#[no_mangle]
-unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_attach(
-    env: *mut c_void,
-    _: *mut c_void,
-    machine: i64,
-    head: i32,
-    surface: *mut c_void,
-    width: i32,
-    height: i32,
-    scale: f64,
-) -> i64 {
-    if machine == 0
-        || surface.is_null()
-        || head < 0
-        || width < 0
-        || height < 0
-        || !scale.is_finite()
-        || scale <= 0.0
-    {
-        return 0;
-    }
-    // SAFETY: JNI gives this thread's environment and a live Surface for the call.
-    let Some(window) = NonNull::new(unsafe { ANativeWindow_fromSurface(env, surface) }) else {
-        return 0;
-    };
-    let window = Window(window);
-    let target = origami_surface {
-        size: std::mem::size_of::<origami_surface>() as u32,
-        kind: ANDROID_NATIVE_WINDOW,
-        window: window.0.as_ptr(),
-        display: ptr::null_mut(),
-        window_id: 0,
-        screen: 0,
-    };
-    let mut view = ptr::null_mut();
-    // SAFETY: the app holds the machine and Window retains the surface through detach.
-    unsafe {
-        origami_view_attach(
-            machine as *const origami_machine,
-            head as u32,
-            &target,
-            width as u32,
-            height as u32,
-            scale,
-            &mut view,
-        )
-    };
-    let Some(view) = NonNull::new(view) else {
-        return 0;
-    };
-    unsafe { origami_view_set_scale_mode(view.as_ptr(), ORIGAMI_SCALE_FIT) };
-    Box::into_raw(Box::new(AndroidView {
-        backend: Backend::Copied(CopiedView(view)),
-        window: Some(window),
-    })) as i64
-}
-
 #[no_mangle]
 extern "system" fn Java_fans_irix_origami_NativeDisplay_hardwareRendererBuilt(
     _: *mut c_void,
@@ -150,7 +72,7 @@ extern "system" fn Java_fans_irix_origami_NativeDisplay_hardwareRendererBuilt(
 
 #[cfg(not(feature = "android-hardware-buffer"))]
 #[no_mangle]
-extern "system" fn Java_fans_irix_origami_NativeDisplay_attachHardware(
+extern "system" fn Java_fans_irix_origami_NativeDisplay_attachHardwareView(
     _: *mut c_void,
     _: *mut c_void,
     _: i64,
@@ -161,8 +83,32 @@ extern "system" fn Java_fans_irix_origami_NativeDisplay_attachHardware(
 }
 
 #[cfg(feature = "android-hardware-buffer")]
+struct HardwareHandle {
+    view: Box<android_present::HardwareView>,
+    window: Option<Window>,
+}
+
+#[cfg(feature = "android-hardware-buffer")]
+impl HardwareHandle {
+    fn close_window(&mut self) {
+        let quarantined = self.view.close_window();
+        let window = self.window.take();
+        if quarantined {
+            std::mem::forget(window);
+        }
+    }
+}
+
+#[cfg(feature = "android-hardware-buffer")]
+impl Drop for HardwareHandle {
+    fn drop(&mut self) {
+        self.close_window();
+    }
+}
+
+#[cfg(feature = "android-hardware-buffer")]
 #[no_mangle]
-unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_attachHardware(
+unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_attachHardwareView(
     env: *mut c_void,
     _: *mut c_void,
     machine: i64,
@@ -185,11 +131,11 @@ unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_attachHardware(
         let machine = unsafe { machine_ref(machine as *const origami_machine) }
             .map_err(|_| std::io::Error::other("invalid machine frame handle"))?
             .core_machine();
-        // SAFETY: the JNI view keeps the window live on this display thread.
+        // SAFETY: the handle keeps the window live on this display thread.
         let view =
             unsafe { android_present::HardwareView::attach(machine, head as usize, window.0) }?;
-        Ok(Box::into_raw(Box::new(AndroidView {
-            backend: Backend::Hardware(Box::new(view)),
+        Ok(Box::into_raw(Box::new(HardwareHandle {
+            view: Box::new(view),
             window: Some(window),
         })) as i64)
     });
@@ -233,8 +179,9 @@ fn hardware_error(operation: &str, error: impl std::fmt::Display) -> i32 {
     ORIGAMI_ERR_IO
 }
 
+#[cfg(feature = "android-hardware-buffer")]
 #[no_mangle]
-unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_resize(
+unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_resizeHardware(
     _: *mut c_void,
     _: *mut c_void,
     view: i64,
@@ -242,28 +189,23 @@ unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_resize(
     height: i32,
 ) -> i32 {
     // SAFETY: the app serializes display calls and releases each handle once.
-    let Some(view) = (unsafe { (view as *mut AndroidView).as_mut() }) else {
+    let Some(view) = (unsafe { (view as *mut HardwareHandle).as_mut() }) else {
         return ORIGAMI_ERR_NULL_ARGUMENT;
     };
     if width < 0 || height < 0 {
         return ORIGAMI_ERR_INVALID_ARGUMENT;
     }
-    match &mut view.backend {
-        Backend::Copied(view) => unsafe {
-            origami_view_resize(view.0.as_ptr(), width as u32, height as u32)
-        },
-        #[cfg(feature = "android-hardware-buffer")]
-        Backend::Hardware(view) => guarded("resize", || {
-            match view.resize(width as u32, height as u32) {
-                Ok(()) => ORIGAMI_OK,
-                Err(error) => hardware_error("resize", error),
-            }
-        }),
-    }
+    guarded("resize", || {
+        match view.view.resize(width as u32, height as u32) {
+            Ok(()) => ORIGAMI_OK,
+            Err(error) => hardware_error("resize", error),
+        }
+    })
 }
 
+#[cfg(feature = "android-hardware-buffer")]
 #[no_mangle]
-unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_setPicture(
+unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_setPictureHardware(
     _: *mut c_void,
     _: *mut c_void,
     view: i64,
@@ -271,56 +213,37 @@ unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_setPicture(
     x: f32,
     y: f32,
 ) -> i32 {
-    let Some(view) = (unsafe { (view as *mut AndroidView).as_mut() }) else {
+    let Some(view) = (unsafe { (view as *mut HardwareHandle).as_mut() }) else {
         return ORIGAMI_ERR_NULL_ARGUMENT;
     };
-    match &mut view.backend {
-        Backend::Copied(view) => unsafe { android_view_set_picture(view.0.as_ptr(), scale, x, y) },
-        #[cfg(feature = "android-hardware-buffer")]
-        Backend::Hardware(view) => guarded("picture", || match view.set_picture(scale, x, y) {
-            Ok(()) => ORIGAMI_OK,
-            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
-                ORIGAMI_ERR_UNSUPPORTED
-            }
-            Err(error) => hardware_error("picture", error),
-        }),
-    }
+    guarded("picture", || match view.view.set_picture(scale, x, y) {
+        Ok(()) => ORIGAMI_OK,
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => ORIGAMI_ERR_UNSUPPORTED,
+        Err(error) => hardware_error("picture", error),
+    })
 }
 
+#[cfg(feature = "android-hardware-buffer")]
 #[no_mangle]
-unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_present(
+unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_presentHardware(
     _: *mut c_void,
     _: *mut c_void,
     view: i64,
 ) -> i32 {
     // SAFETY: the app serializes display calls and releases each handle once.
-    let Some(view) = (unsafe { (view as *mut AndroidView).as_mut() }) else {
+    let Some(view) = (unsafe { (view as *mut HardwareHandle).as_mut() }) else {
         return ORIGAMI_ERR_NULL_ARGUMENT;
     };
-    let copied = match &mut view.backend {
-        Backend::Copied(copied) => copied,
-        #[cfg(feature = "android-hardware-buffer")]
-        Backend::Hardware(view) => {
-            return guarded("present", || match view.present() {
-                Ok(Some(PresentOutcome::Presented)) => ORIGAMI_DRAWN_PRESENTED as i32,
-                Ok(Some(PresentOutcome::SurfaceInvalidated)) => ANDROID_SURFACE_INVALIDATED,
-                Ok(Some(PresentOutcome::Suboptimal)) => ANDROID_SURFACE_SUBOPTIMAL,
-                Ok(None) if view.waiting_capabilities() => ANDROID_WAITING_FOR_CAPABILITIES,
-                Ok(None) => ORIGAMI_DRAWN_SKIPPED as i32,
-                Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
-                    ORIGAMI_ERR_UNSUPPORTED
-                }
-                Err(error) => hardware_error("present", error),
-            })
-        }
-    };
-    let mut drawn = ORIGAMI_DRAWN_SKIPPED;
-    let status = unsafe { origami_view_present(copied.0.as_ptr(), &mut drawn) };
-    if status == ORIGAMI_OK {
-        drawn as i32
-    } else {
-        status
-    }
+    let view = &mut view.view;
+    guarded("present", || match view.present() {
+        Ok(Some(PresentOutcome::Presented)) => ORIGAMI_DRAWN_PRESENTED as i32,
+        Ok(Some(PresentOutcome::SurfaceInvalidated)) => ANDROID_SURFACE_INVALIDATED,
+        Ok(Some(PresentOutcome::Suboptimal)) => ANDROID_SURFACE_SUBOPTIMAL,
+        Ok(None) if view.waiting_capabilities() => ANDROID_WAITING_FOR_CAPABILITIES,
+        Ok(None) => ORIGAMI_DRAWN_SKIPPED as i32,
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => ORIGAMI_ERR_UNSUPPORTED,
+        Err(error) => hardware_error("present", error),
+    })
 }
 
 #[cfg(feature = "android-test-hooks")]
@@ -334,6 +257,7 @@ extern "system" fn Java_fans_irix_origami_DisplayTestHooks_nativeBreakAndroidSes
         .store(on != 0, std::sync::atomic::Ordering::Release);
 }
 
+#[cfg(feature = "android-hardware-buffer")]
 #[no_mangle]
 unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_closeHardwareWindow(
     _: *mut c_void,
@@ -341,58 +265,22 @@ unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_closeHardwareWind
     view: i64,
 ) {
     // SAFETY: the same worker owns view and makes all draw and teardown calls.
-    if let Some(view) = unsafe { (view as *mut AndroidView).as_mut() } {
-        view.close_hardware_window();
+    if let Some(view) = unsafe { (view as *mut HardwareHandle).as_mut() } {
+        view.close_window();
     }
 }
 
+#[cfg(feature = "android-hardware-buffer")]
 #[no_mangle]
-unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_detach(
+unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_detachHardware(
     _: *mut c_void,
     _: *mut c_void,
     view: i64,
 ) {
     if view != 0 {
-        // SAFETY: this display thread owns the handle returned by attach.
-        drop(unsafe { Box::from_raw(view as *mut AndroidView) });
+        // SAFETY: this display thread owns the handle returned by attachHardware.
+        drop(unsafe { Box::from_raw(view as *mut HardwareHandle) });
     }
-}
-
-#[no_mangle]
-unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_releaseMachine(
-    _: *mut c_void,
-    _: *mut c_void,
-    machine: i64,
-) {
-    // SAFETY: the app releases its owned frame_plane_handle once.
-    unsafe { origami_machine_release(machine as *const origami_machine) };
-}
-
-#[no_mangle]
-unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_wakeFd(
-    _: *mut c_void,
-    _: *mut c_void,
-    machine: i64,
-) -> i32 {
-    let mut descriptor = -1;
-    // SAFETY: the app keeps the machine handle alive while waiting on this descriptor.
-    let status =
-        unsafe { origami_frame_wake_handle(machine as *const origami_machine, &mut descriptor) };
-    if status == ORIGAMI_OK {
-        descriptor as i32
-    } else {
-        status
-    }
-}
-
-#[no_mangle]
-unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_clearWake(
-    _: *mut c_void,
-    _: *mut c_void,
-    machine: i64,
-) -> i32 {
-    // SAFETY: the caller still holds its owned machine handle.
-    unsafe { origami_frame_wake_clear(machine as *const origami_machine) }
 }
 
 #[cfg(feature = "android-vulkan-diagnostic")]
@@ -563,6 +451,7 @@ unsafe extern "system" fn Java_fans_irix_origami_DiagnosticDisplay_releaseVulkan
 #[cfg(all(test, not(feature = "android-hardware-buffer")))]
 mod tests {
     use super::*;
+    use std::ptr;
 
     #[test]
     fn disabled_hardware_request_does_not_attach_a_copying_view() {
@@ -573,7 +462,7 @@ mod tests {
             0
         );
         assert_eq!(
-            Java_fans_irix_origami_NativeDisplay_attachHardware(null, null, 1, 0, surface),
+            Java_fans_irix_origami_NativeDisplay_attachHardwareView(null, null, 1, 0, surface),
             0
         );
     }

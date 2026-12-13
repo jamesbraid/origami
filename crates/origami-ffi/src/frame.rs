@@ -1006,8 +1006,11 @@ pub const ORIGAMI_SURFACE_XLIB_WINDOW: u32 = 5;
 pub const ORIGAMI_SURFACE_XCB_WINDOW: u32 = 6;
 pub const ORIGAMI_SURFACE_WAYLAND_SURFACE: u32 = 7;
 pub const ORIGAMI_SURFACE_WIN32_COMPOSITION_VISUAL: u32 = 8;
+/// ANDROID_NATIVE_WINDOW: `window` is the `ANativeWindow*`. The view keeps its own
+/// reference until `origami_view_detach`, so the caller may release its own.
+pub const ORIGAMI_SURFACE_ANDROID_NATIVE_WINDOW: u32 = 9;
 #[cfg(any(target_os = "android", feature = "render"))]
-pub(crate) const ANDROID_NATIVE_WINDOW: u32 = 9;
+pub(crate) const ANDROID_NATIVE_WINDOW: u32 = ORIGAMI_SURFACE_ANDROID_NATIVE_WINDOW;
 
 /// Where to draw. Fields by `kind`:
 /// COCOA_VIEW: `window` is the `NSView*`.
@@ -1118,14 +1121,19 @@ pub unsafe extern "C" fn origami_view_set_scale_mode(
     guard(|| present::with(view, |v| v.set_scale_mode(mode)))
 }
 
-#[cfg(target_os = "android")]
-pub(crate) unsafe fn android_view_set_picture(
+/// Draw the picture at the caller's own place instead of by scale mode: `scale`
+/// window pixels per guest pixel, its top left at (`x`, `y`) in window physical
+/// pixels, so guest x is `(window x - x) / scale`. Zoom and pan are this call.
+/// A `scale` of 0 goes back to the scale mode. `origami_view_get_layout` reports
+/// it. Present again after changing it.
+#[no_mangle]
+pub unsafe extern "C" fn origami_view_set_viewport(
     view: *mut origami_view,
-    scale: f32,
-    x: f32,
-    y: f32,
+    scale: f64,
+    x: f64,
+    y: f64,
 ) -> origami_status {
-    guard(|| present::with(view, |v| v.set_picture(scale, x, y)))
+    guard(|| present::with(view, |v| v.set_viewport(scale, x, y)))
 }
 
 /// Where the picture is drawn, in window physical pixels; guest x is
@@ -1354,10 +1362,12 @@ pub(crate) mod present {
         size: (u32, u32),
         scale: f64,
         mode: ScaleMode,
-        #[cfg(target_os = "android")]
-        picture: Option<(f32, f32, f32)>,
+        /// The caller's own place for the picture, from `origami_view_set_viewport`.
+        viewport: Option<(f32, f32, f32)>,
         #[cfg(feature = "fake")]
         last: Option<origami_view_last_draw>,
+        /// Last, so the view stops drawing before the window is released.
+        _window: crate::window_hold::WindowHold,
     }
 
     pub(crate) fn gpu() -> Result<Gpu, Fail> {
@@ -1447,6 +1457,27 @@ pub(crate) mod present {
         })
     }
 
+    /// The behaviour table's `origami_view_set_viewport` rows, against the layout the view draws.
+    #[cfg(all(test, feature = "fake"))]
+    #[test]
+    fn viewport_rows_place_the_picture_where_the_table_says() {
+        let table = origami_core::behaviour::table();
+        assert!(!table.viewport.is_empty());
+        for row in &table.viewport {
+            let [scale, x, y] = row.call;
+            let (mode, l) =
+                origami_render::viewport_layout((table.guest[0], table.guest[1]), scale, x, y);
+            let got = [l.x, l.y, l.width, l.height];
+            assert_eq!(got, row.layout, "{}", row.id);
+            let want = if row.mode == "integer" {
+                ScaleMode::Integer
+            } else {
+                ScaleMode::Fit
+            };
+            assert_eq!(mode, want, "{}", row.id);
+        }
+    }
+
     #[cfg(test)]
     #[test]
     fn android_window_surface_uses_android_handles() {
@@ -1498,10 +1529,10 @@ pub(crate) mod present {
                 size: (width, height),
                 scale,
                 mode: ScaleMode::Integer,
-                #[cfg(target_os = "android")]
-                picture: None,
+                viewport: None,
                 #[cfg(feature = "fake")]
                 last: None,
+                _window: crate::window_hold::WindowHold::of(surface),
             }),
         })
     }
@@ -1547,12 +1578,11 @@ pub(crate) mod present {
             Ok(())
         }
 
-        #[cfg(target_os = "android")]
-        pub(super) fn set_picture(&mut self, scale: f32, x: f32, y: f32) -> Result<(), Fail> {
-            if !scale.is_finite() || scale <= 0.0 || !x.is_finite() || !y.is_finite() {
+        pub(super) fn set_viewport(&mut self, scale: f64, x: f64, y: f64) -> Result<(), Fail> {
+            if !scale.is_finite() || scale < 0.0 || !x.is_finite() || !y.is_finite() {
                 return fail(Status::InvalidArgument, "invalid picture viewport");
             }
-            self.picture = Some((scale, x, y));
+            self.viewport = (scale > 0.0).then_some((scale as f32, x as f32, y as f32));
             Ok(())
         }
 
@@ -1569,7 +1599,12 @@ pub(crate) mod present {
             let Some(texture) = &self.texture else {
                 return fail(Status::NotFound, "no picture has been drawn yet");
             };
-            let l = self.view.layout((texture.width, texture.height), self.mode);
+            let l = match self.viewport {
+                Some((scale, x, y)) => {
+                    origami_render::viewport_layout((texture.width, texture.height), scale, x, y).1
+                }
+                None => self.view.layout((texture.width, texture.height), self.mode),
+            };
             Ok(origami_view_layout {
                 size,
                 reserved: 0,
@@ -1730,10 +1765,7 @@ pub(crate) mod present {
             }
             let reflect = wanted.filter(|r| fresh && r.take_due());
             let mut rows = None;
-            #[cfg(target_os = "android")]
-            let picture = self.picture;
-            #[cfg(not(target_os = "android"))]
-            let picture: Option<(f32, f32, f32)> = None;
+            let picture = self.viewport;
             let mode = self.mode;
             let drawn = self
                 .view
@@ -1750,18 +1782,12 @@ pub(crate) mod present {
                     },
                     |blit, enc, target, area| {
                         if let Some((scale, x, y)) = picture {
-                            let mode = if scale >= 1.0 && scale.fract() == 0.0 {
-                                ScaleMode::Integer
-                            } else {
-                                ScaleMode::Fit
-                            };
-                            let layout = origami_render::Layout {
+                            let (mode, layout) = origami_render::viewport_layout(
+                                (texture.width, texture.height),
+                                scale,
                                 x,
                                 y,
-                                width: texture.width as f32 * scale,
-                                height: texture.height as f32 * scale,
-                                scale,
-                            };
+                            );
                             blit.encode_layout(
                                 gpu,
                                 enc,
@@ -1871,8 +1897,7 @@ mod present {
         pub(super) fn resize(&mut self, _: Option<(u32, u32)>, _: Option<f64>) -> Result<(), Fail> {
             unreachable!()
         }
-        #[cfg(target_os = "android")]
-        pub(super) fn set_picture(&mut self, _: f32, _: f32, _: f32) -> Result<(), Fail> {
+        pub(super) fn set_viewport(&mut self, _: f64, _: f64, _: f64) -> Result<(), Fail> {
             unreachable!()
         }
         pub(super) fn set_visible(&mut self, _: bool) -> Result<(), Fail> {

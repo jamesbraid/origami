@@ -20,22 +20,23 @@ macro_rules! mirror {
     };
 }
 
-#[cfg(all(target_os = "android", feature = "render"))]
-mod android_cube;
 #[cfg(target_os = "android")]
-mod android_view;
+mod android_hardware;
 mod control;
 #[cfg(feature = "render")]
 mod cube;
 mod engines;
 mod flow;
 mod frame;
+#[cfg(all(target_os = "android", feature = "render"))]
+mod jni;
 mod keys;
 #[cfg(all(unix, any(target_os = "android", test)))]
 mod stderr_log;
 mod terminal;
 mod ux;
 mod wake;
+mod window_hold;
 mod workspace;
 
 pub use control::*;
