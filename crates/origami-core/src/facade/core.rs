@@ -811,9 +811,22 @@ impl Core {
     }
 
     /// Make a machine in the library. Returns at once; the finished
-    /// operation's `result_machine` is the new machine's key.
+    /// operation's `result_machine` is the new machine's key. The host
+    /// profile decides whether images are copied in and whether the machine
+    /// appears only once its media are in place.
     pub fn create_machine(&self, request: CreateRequest) -> CoreResult<Operation> {
-        self.create_machine_inner(request, false)
+        if self.inner.config.profile.media_copied_in
+            && matches!(
+                request.system_disk,
+                Some(SystemDisk::Image { copy: false, .. } | SystemDisk::Empty { .. })
+            )
+        {
+            return Err(CoreError::new(
+                ErrorKind::Invalid,
+                "Choose a catalogue disk, an image to copy, or no system disk.",
+            ));
+        }
+        self.create_machine_inner(request)
     }
 
     /// Validate imported media before creating a private Android machine.
@@ -828,23 +841,8 @@ impl Core {
         check_android_inputs(self.inner.engines[index].as_ref(), disk, Some(prom))
     }
 
-    /// Create from imported media or a catalogue disk and publish after the private copy.
-    pub fn create_android_machine(&self, request: CreateRequest) -> CoreResult<Operation> {
-        if !matches!(
-            (&request.system_disk, &request.engine),
-            (Some(SystemDisk::Image { copy: true, .. }), Some(_))
-                | (Some(SystemDisk::Ready { .. }), Some(_))
-                | (None, Some(_))
-        ) {
-            return Err(CoreError::new(
-                ErrorKind::Invalid,
-                "Choose a catalogue disk, an image to copy, or no system disk.",
-            ));
-        }
-        self.create_machine_inner(request, true)
-    }
-
-    fn create_machine_inner(&self, request: CreateRequest, atomic: bool) -> CoreResult<Operation> {
+    fn create_machine_inner(&self, request: CreateRequest) -> CoreResult<Operation> {
+        let atomic = self.inner.config.profile.publish_after_copy;
         let inner = self.inner.clone();
         let name = request.name.clone();
         {

@@ -38,7 +38,7 @@ fn machine_name_problem_checks_syntax_and_existing_entries() {
 fn android_atomic_create_can_publish_a_firmware_only_machine() {
     let root = tempfile::tempdir().unwrap();
     let core = Core::new(
-        Config::new(root.path()),
+        private_config(root.path()),
         vec![Arc::new(FakeEngine::new())],
         None,
     )
@@ -47,7 +47,7 @@ fn android_atomic_create_can_publish_a_firmware_only_machine() {
     std::fs::write(&prom, [0u8; 16]).unwrap();
 
     let operation = core
-        .create_android_machine(CreateRequest {
+        .create_machine(CreateRequest {
             name: "console-only".into(),
             offering: "fake.1".into(),
             engine: Some("fake".into()),
@@ -116,4 +116,11 @@ fn desktop_create_accepts_an_in_place_raw_image_without_a_recognized_extension()
         std::fs::canonicalize(disk).unwrap(),
         std::fs::canonicalize(image).unwrap()
     );
+}
+
+fn private_config(root: &std::path::Path) -> Config {
+    let mut config = Config::new(root);
+    config.profile.media_copied_in = true;
+    config.profile.publish_after_copy = true;
+    config
 }

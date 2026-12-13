@@ -228,11 +228,7 @@ pub fn origami_requires_local_prom(engine: String) -> bool {
 }
 
 impl OrigamiCore {
-    fn create_machine_request(
-        &self,
-        request: OrigamiCreateRequest,
-        android: bool,
-    ) -> Res<Arc<OrigamiOperation>> {
+    fn create_machine_request(&self, request: OrigamiCreateRequest) -> Res<Arc<OrigamiOperation>> {
         let request = f::CreateRequest {
             name: request.name,
             offering: request.offering,
@@ -257,11 +253,7 @@ impl OrigamiCore {
                 OrigamiSystemDisk::Ready { name } => f::SystemDisk::Ready { name },
             }),
         };
-        let operation = if android {
-            self.core.create_android_machine(request)?
-        } else {
-            self.core.create_machine(request)?
-        };
+        let operation = self.core.create_machine(request)?;
         Ok(Arc::new(OrigamiOperation(operation)))
     }
 }
@@ -320,7 +312,7 @@ impl OrigamiCore {
         &self,
         request: OrigamiCreateRequest,
     ) -> Res<Arc<OrigamiOperation>> {
-        self.create_machine_request(request, true)
+        self.create_machine_request(request)
     }
 }
 
@@ -388,7 +380,7 @@ impl OrigamiCore {
 
     /// Long. The finished operation's `result_machine` is the new key.
     pub fn create_machine(&self, request: OrigamiCreateRequest) -> Res<Arc<OrigamiOperation>> {
-        self.create_machine_request(request, false)
+        self.create_machine_request(request)
     }
 
     /// The ID and Ethernet address a new machine of `offering` would get

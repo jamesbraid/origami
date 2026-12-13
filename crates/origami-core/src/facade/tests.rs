@@ -67,6 +67,14 @@ fn fixture_in(root: &Path) -> Fixture {
     }
 }
 
+/// A fixture whose host copies media in and publishes a machine once it is whole.
+fn fixture_private() -> Fixture {
+    fixture_tuned(None, |config| {
+        config.profile.media_copied_in = true;
+        config.profile.publish_after_copy = true;
+    })
+}
+
 fn fixture() -> Fixture {
     fixture_with(None, 1 << 20)
 }
@@ -3541,7 +3549,7 @@ fn executable(path: &Path, body: &str) {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn android_media_checks_format_and_private_create_copies_disk() {
-    let f = fixture();
+    let f = fixture_private();
     let prom = f.root.path().join("prom.bin");
     let disk = f.root.path().join("disk.img");
     std::fs::write(&prom, [0u8; 16]).unwrap();
@@ -3552,7 +3560,7 @@ fn android_media_checks_format_and_private_create_copies_disk() {
         .is_ok());
     let operation = f
         .core
-        .create_android_machine(CreateRequest {
+        .create_machine(CreateRequest {
             name: "private".into(),
             offering: "fake.1".into(),
             engine: Some("fake".into()),
@@ -3614,6 +3622,8 @@ fn android_ready_disk_is_copied_into_a_private_machine() {
     let f = fixture_tuned(None, |config| {
         config.cache_dir = Some(cache.path().into());
         config.profile.offline_by_default = true;
+        config.profile.media_copied_in = true;
+        config.profile.publish_after_copy = true;
     });
     let prom = f.root.path().join("prom.bin");
     std::fs::write(&prom, [0u8; 16]).unwrap();
@@ -3628,7 +3638,7 @@ fn android_ready_disk_is_copied_into_a_private_machine() {
         }),
         ..Default::default()
     };
-    let operation = f.core.create_android_machine(request.clone()).unwrap();
+    let operation = f.core.create_machine(request.clone()).unwrap();
     assert_eq!(operation.wait(Some(WAIT)), OperationState::Succeeded);
     let machine = f.root.path().join("ready");
     assert_eq!(std::fs::read(machine.join("drives/a.img")).unwrap(), image);
@@ -3646,7 +3656,7 @@ fn android_ready_disk_is_copied_into_a_private_machine() {
     std::fs::write(&cached, altered).unwrap();
     let operation = f
         .core
-        .create_android_machine(CreateRequest {
+        .create_machine(CreateRequest {
             name: "corrupt".into(),
             ..request.clone()
         })
@@ -3663,7 +3673,7 @@ fn android_ready_disk_is_copied_into_a_private_machine() {
     std::fs::write(folder.join("a.img.part"), &image).unwrap();
     let operation = f
         .core
-        .create_android_machine(CreateRequest {
+        .create_machine(CreateRequest {
             name: "retried".into(),
             ..request
         })
@@ -3843,7 +3853,7 @@ fn private_stage_recovers_after_creator_process_exits() {
 #[cfg(unix)]
 #[test]
 fn private_create_cancellation_discards_the_staged_machine() {
-    let f = fixture();
+    let f = fixture_private();
     let prom = f.root.path().join("prom.bin");
     let disk = f.root.path().join("disk.img");
     std::fs::write(&prom, [0u8; 16]).unwrap();
@@ -3860,7 +3870,7 @@ fn private_create_cancellation_discards_the_staged_machine() {
     }));
     let operation = f
         .core
-        .create_android_machine(CreateRequest {
+        .create_machine(CreateRequest {
             name: "cancelled".into(),
             offering: "fake.1".into(),
             engine: Some("fake".into()),
@@ -3891,7 +3901,7 @@ fn private_create_cancellation_discards_the_staged_machine() {
 
 #[test]
 fn private_create_failure_discards_the_staged_machine() {
-    let f = fixture();
+    let f = fixture_private();
     let prom = f.root.path().join("prom.bin");
     let disk = f.root.path().join("disk.img");
     std::fs::write(&prom, [0u8; 16]).unwrap();
@@ -3900,7 +3910,7 @@ fn private_create_failure_discards_the_staged_machine() {
         .set_validate_hook(Arc::new(|_| Some("attachment failed".into())));
     let operation = f
         .core
-        .create_android_machine(CreateRequest {
+        .create_machine(CreateRequest {
             name: "failed".into(),
             offering: "fake.1".into(),
             engine: Some("fake".into()),
@@ -3932,7 +3942,7 @@ fn private_create_failure_discards_the_staged_machine() {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn private_publish_waits_for_identity_scan() {
-    let f = fixture();
+    let f = fixture_private();
     let prom = f.root.path().join("prom.bin");
     let disk = f.root.path().join("disk.img");
     std::fs::write(&prom, [0u8; 16]).unwrap();
@@ -3949,7 +3959,7 @@ fn private_publish_waits_for_identity_scan() {
     }));
     let operation = f
         .core
-        .create_android_machine(CreateRequest {
+        .create_machine(CreateRequest {
             name: "waiting".into(),
             offering: "fake.1".into(),
             engine: Some("fake".into()),
@@ -3979,7 +3989,7 @@ fn private_publish_waits_for_identity_scan() {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn private_create_keeps_its_root_when_the_library_moves() {
-    let f = fixture();
+    let f = fixture_private();
     let other = tempfile::tempdir().unwrap();
     let prom = f.root.path().join("prom.bin");
     let disk = f.root.path().join("disk.img");
@@ -3997,7 +4007,7 @@ fn private_create_keeps_its_root_when_the_library_moves() {
     }));
     let operation = f
         .core
-        .create_android_machine(CreateRequest {
+        .create_machine(CreateRequest {
             name: "original-root".into(),
             offering: "fake.1".into(),
             engine: Some("fake".into()),

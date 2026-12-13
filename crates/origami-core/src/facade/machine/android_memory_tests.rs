@@ -223,7 +223,7 @@ fn android_atomic_qemu_disk_copy_can_resolve_firmware_without_a_local_prom() {
     std::fs::write(&disk, [0u8; 512]).unwrap();
 
     let operation = core
-        .create_android_machine(CreateRequest {
+        .create_machine(CreateRequest {
             name: "qemu-no-local-prom".into(),
             offering: "octane2.1".into(),
             engine: Some("qemu".into()),
@@ -258,7 +258,7 @@ fn android_firmware_only_iris_failure_cleans_its_atomic_stage() {
     .unwrap();
     core.set_android_memory_info(host_memory());
     let operation = core
-        .create_android_machine(CreateRequest {
+        .create_machine(CreateRequest {
             name: "iris-needs-prom".into(),
             offering: "indy.1".into(),
             engine: Some("iris".into()),
@@ -301,7 +301,7 @@ fn android_atomic_image_copy_can_use_engine_resolved_qemu_firmware() {
     std::fs::write(&disk, [0u8; 512]).unwrap();
 
     let operation = core
-        .create_android_machine(CreateRequest {
+        .create_machine(CreateRequest {
             name: "qemu-no-local-prom".into(),
             offering: "octane2.1".into(),
             engine: Some("qemu".into()),
@@ -681,4 +681,36 @@ fn an_offering_says_where_its_firmware_comes_from_and_which_memory_this_host_run
         qemu.catalogue().unwrap()[0].firmware,
         FirmwareSource::Downloaded
     );
+}
+
+#[test]
+fn the_android_profile_refuses_an_image_used_in_place_and_an_empty_disk() {
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::new(
+        android_config(root.path()),
+        vec![Arc::new(QemuTestEngine::new())],
+        None,
+    )
+    .unwrap();
+    core.set_android_memory_info(host_memory());
+    let image = root.path().join("disk.img");
+    std::fs::write(&image, vec![0u8; 1 << 16]).unwrap();
+    for system_disk in [
+        super::super::SystemDisk::Image {
+            file: image,
+            copy: false,
+            overlay: false,
+        },
+        super::super::SystemDisk::Empty { gb: 1 },
+    ] {
+        let refused = core.create_machine(CreateRequest {
+            name: "m".into(),
+            offering: "octane2.1".into(),
+            memory_per_node_mib: Some(64),
+            system_disk: Some(system_disk),
+            ..Default::default()
+        });
+        assert_eq!(refused.err().map(|e| e.kind), Some(ErrorKind::Invalid));
+    }
+    assert!(!root.path().join("m").exists());
 }
