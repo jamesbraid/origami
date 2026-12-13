@@ -2,20 +2,15 @@
 //! frame source and input an engine hands its front end when the producer
 //! is another process.
 
-use super::session::SessionError;
-use super::sys::UnixStream;
+use super::serve;
 use super::viewer::Viewer;
-use crate::{Importer, Taken};
+use crate::{Importer, Interrupt, Taken};
 use origami_engine::{
     CursorInfo, Frame, FrameSource, FrameStats, HeadInfo, InputEvent, MachineId, Result, Wake,
 };
-use std::net::Shutdown;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-type Interrupt = Box<dyn Fn() + Send + Sync>;
 
 pub struct Attached {
     viewer: Arc<Viewer>,
@@ -56,7 +51,16 @@ impl Attached {
             );
             std::thread::Builder::new()
                 .name("v4-display".into())
-                .spawn(move || serve(&socket, &viewer, id, &wake, &stop, &interrupt, alive))?
+                .spawn(move || {
+                    let host = Hosted {
+                        id,
+                        wake: &wake,
+                        stop: &stop,
+                        interrupt: &interrupt,
+                        alive,
+                    };
+                    serve::serve(&socket, &viewer, &host);
+                })?
         };
         Ok(Arc::new(Attached {
             viewer,
@@ -79,61 +83,31 @@ impl Attached {
     }
 }
 
-fn serve(
-    socket: &PathBuf,
-    viewer: &Viewer,
+/// `Attached`'s side of the reconnect loop: stopped by its flag, and alive
+/// while the engine says the producer exists.
+struct Hosted<'a, F: Fn() -> bool> {
     id: MachineId,
-    wake: &Wake,
-    stop: &AtomicBool,
-    interrupt: &Mutex<Option<Interrupt>>,
-    alive: impl Fn() -> bool,
-) {
-    let wake = || {
-        if viewer.visible() {
-            wake(id);
-        }
-    };
-    while !stop.load(Ordering::Acquire) {
-        let mut retry = Duration::from_millis(200);
-        let connected = UnixStream::connect(socket).and_then(|stream| {
-            // Without a second handle nothing could end a blocked read.
-            let end = stream.try_clone()?;
-            Ok((stream, end))
-        });
-        match connected {
-            Ok((stream, end)) => {
-                *lock(interrupt) = Some(Box::new(move || drop(end.shutdown(Shutdown::Both))));
-                // A drop that came before the interrupt was stored would wait forever.
-                if stop.load(Ordering::Acquire) {
-                    return;
-                }
-                if let Err(e) = viewer.run(stream, &wake) {
-                    if stop.load(Ordering::Acquire) {
-                        return;
-                    }
-                    eprintln!("origami: display: {e}");
-                    // A producer that breaks the protocol will do it again.
-                    if matches!(
-                        e,
-                        SessionError::Protocol(_)
-                            | SessionError::Producer(_)
-                            | SessionError::Unavailable(_)
-                    ) {
-                        return;
-                    }
-                }
-                // The viewer ended its own session over a GPU path: no pause.
-                if viewer.take_reconnect_now() {
-                    continue;
-                }
-                retry = Duration::from_secs(1);
-            }
-            Err(e) => viewer.connect_failed(e.to_string()),
-        }
-        if stop.load(Ordering::Acquire) || !alive() {
-            return;
-        }
-        std::thread::sleep(retry);
+    wake: &'a Wake,
+    stop: &'a AtomicBool,
+    interrupt: &'a Mutex<Option<Interrupt>>,
+    alive: F,
+}
+
+impl<F: Fn() -> bool> serve::Host for Hosted<'_, F> {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+
+    fn set_interrupt(&self, interrupt: Interrupt) {
+        *lock(self.interrupt) = Some(interrupt);
+    }
+
+    fn wake(&self) {
+        (self.wake)(self.id);
+    }
+
+    fn alive(&self, _: u32) -> bool {
+        (self.alive)()
     }
 }
 

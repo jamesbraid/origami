@@ -367,3 +367,25 @@ fn a_lost_device_reconnects_with_the_full_offer_and_withholds_nothing() {
     assert_eq!(offered(&second)[0].withheld, 0);
     drop(a);
 }
+
+#[test]
+fn a_cause_that_ends_every_session_at_once_does_not_spin() {
+    let p = Producer::start(|_, c: &mut Conn| {
+        c.send(
+            gpu_error(gpu_buffers::reason::GPU_STARTING, "the GPU is starting"),
+            None,
+        );
+    });
+    let a = attach(&p, None);
+    std::thread::sleep(Duration::from_millis(1500));
+    let connects = p
+        .notes
+        .try_iter()
+        .filter(|n| matches!(n, Note::Hello(..)))
+        .count();
+    assert!(
+        (2..=12).contains(&connects),
+        "{connects} connections in 1.5 s"
+    );
+    drop(a);
+}

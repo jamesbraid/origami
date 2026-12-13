@@ -5,6 +5,7 @@ pub mod attach;
 pub mod follow;
 #[cfg(target_os = "macos")]
 pub mod mach;
+pub mod serve;
 pub mod session;
 pub mod viewer;
 

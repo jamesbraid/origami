@@ -17,7 +17,6 @@
 
 use crate::engine::screendump_target;
 use crate::{control as qemu_control, runtime, QemuEngine, Runtime, ENGINE};
-use origami_display::v4::session::SessionError;
 use origami_display::v4::viewer::{Viewer, ViewerInput};
 use origami_display::{Display, Taken};
 use origami_engine::status::Facts as DisplayFacts;
@@ -1361,85 +1360,66 @@ fn reader_thread(m: &Arc<Shown>) {
     }
 }
 
-/// The version 4 display thread: connect, serve sessions, and mark the
-/// machine gone once QMP goes quiet or its runner has exited. The runner holds the listening
-/// socket, so a connection waits for QEMU to accept it.
+/// The version 4 display thread: connect and serve sessions through the
+/// shared loop, and mark the machine gone once QMP goes quiet or its runner has
+/// exited. The runner holds the listening socket, so a connection waits for
+/// QEMU to accept it.
 fn reader_thread_v4(m: &Arc<Shown>, viewer: &Arc<Viewer>) {
-    let socket = m.socket.clone();
-    let started = std::time::Instant::now();
-    let (mut ever, mut misses) = (false, 0u32);
-    let wake = || {
-        if viewer.visible() {
-            (m.wake)(m.id);
-        }
-    };
-    while !m.stop.load(Ordering::Acquire) && !m.gone.load(Ordering::Acquire) {
-        match origami_display::v4::sys::UnixStream::connect(&socket) {
-            Ok(stream) => {
-                misses = 0;
-                ever = true;
-                if let Ok(end) = stream.try_clone() {
-                    let interrupt: origami_display::Interrupt =
-                        Box::new(move || drop(end.shutdown(std::net::Shutdown::Both)));
-                    *lock(&m.interrupt) = Some(interrupt);
-                }
-                // A drop that came before the interrupt was stored would wait forever.
-                if m.stop.load(Ordering::Acquire) {
-                    return;
-                }
-                let ran = viewer.run(stream, &wake);
-                if let Err(e) = ran {
-                    if m.stop.load(Ordering::Acquire) {
-                        return;
-                    }
-                    eprintln!("origami: display: {e}");
-                    // A producer that breaks the protocol will do it again; one
-                    // that says it is quitting leads to the exit check below.
-                    if terminal_display_failure(&e) {
-                        return;
-                    }
-                    // A private QMP cannot say QEMU is quitting; the producer does.
-                    if producer_quitting(&e) && has_private_qmp(&m.dir) {
-                        m.gone.store(true, Ordering::Release);
-                        (m.wake)(m.id);
-                        return;
-                    }
-                }
-                // The viewer ended its own session over a GPU path: no pause.
-                if viewer.take_reconnect_now() {
-                    continue;
-                }
-            }
-            Err(e) => {
-                misses += 1;
-                viewer.connect_failed(e.to_string());
-            }
-        }
-        if m.stop.load(Ordering::Acquire) || m.gone.load(Ordering::Acquire) {
-            return;
-        }
+    origami_display::v4::serve::serve(&m.socket, viewer, &RunnerHost(m));
+}
+
+struct RunnerHost<'a>(&'a Arc<Shown>);
+
+impl RunnerHost<'_> {
+    fn mark_gone(&self) {
+        let m = self.0;
+        m.gone.store(true, Ordering::Release);
+        // The UI shows the state even for a machine nobody is looking at.
+        (m.wake)(m.id);
+    }
+}
+
+impl origami_display::v4::serve::Host for RunnerHost<'_> {
+    fn stopped(&self) -> bool {
+        self.0.stop.load(Ordering::Acquire) || self.0.gone.load(Ordering::Acquire)
+    }
+
+    fn set_interrupt(&self, interrupt: origami_display::Interrupt) {
+        *lock(&self.0.interrupt) = Some(interrupt);
+    }
+
+    fn wake(&self) {
+        (self.0.wake)(self.0.id);
+    }
+
+    fn alive(&self, misses: u32) -> bool {
+        let m = self.0;
         // QMP gone quiet means QEMU is quitting, minutes before the runner ends
         // if a CHD disk folds. Asking takes the QMP port other clients want.
         if (misses == 0 || misses % 10 == 1) && qmp_quiet(&m.dir) {
-            m.gone.store(true, Ordering::Release);
-            (m.wake)(m.id);
-            return;
+            self.mark_gone();
+            return false;
         }
         // A runner that is gone has quit; the runner watcher takes two ticks to
         // see it, and QMP may be unreachable while it lives.
         if !runner_alive(&m.dir) {
-            m.gone.store(true, Ordering::Release);
-            (m.wake)(m.id);
-            return;
+            self.mark_gone();
+            return false;
         }
-        if !ever && started.elapsed() > Duration::from_secs(300) {
-            eprintln!(
-                "origami: no shared-memory display from {} after 300 s",
-                m.dir.display()
-            );
-            return;
+        true
+    }
+
+    // A private QMP cannot say QEMU is quitting; the producer does.
+    fn quitting(&self) -> bool {
+        let private = has_private_qmp(&self.0.dir);
+        if private {
+            self.mark_gone();
         }
-        std::thread::sleep(Duration::from_millis(if misses > 0 { 200 } else { 1000 }));
+        private
+    }
+
+    fn first_connection_limit(&self) -> Option<Duration> {
+        Some(Duration::from_secs(300))
     }
 }
 
@@ -1454,18 +1434,6 @@ fn qmp_quiet(dir: &Path) -> bool {
 
 fn has_private_qmp(dir: &Path) -> bool {
     machine_control::read(dir).is_ok_and(|record| record.qmp_socket.is_some())
-}
-
-fn terminal_display_failure(error: &SessionError) -> bool {
-    matches!(
-        error,
-        SessionError::Unavailable(_) | SessionError::Protocol(_)
-    ) || matches!(error, SessionError::Producer(_)) && !producer_quitting(error)
-}
-
-/// The producer sent its shutdown error: QEMU is quitting, not misbehaving.
-fn producer_quitting(error: &SessionError) -> bool {
-    matches!(error, SessionError::Producer(e) if e.code == origami_display::v4::wire::err::SHUTDOWN)
 }
 
 const NOTE_POLL: Duration = Duration::from_millis(50);
@@ -1937,23 +1905,6 @@ mod tests {
     }
 
     #[test]
-    fn a_producer_that_says_it_is_quitting_is_not_a_protocol_break() {
-        use origami_display::v4::wire::{err, ErrorMsg};
-        let said = |code| {
-            SessionError::Producer(ErrorMsg {
-                code,
-                major_min: 0,
-                major_max: 0,
-                reserved: 0,
-                text: String::new(),
-            })
-        };
-        assert!(producer_quitting(&said(err::SHUTDOWN)));
-        assert!(!producer_quitting(&said(err::INTERNAL)));
-        assert!(!producer_quitting(&SessionError::Closed));
-    }
-
-    #[test]
     fn launch_cleanup_targets_only_the_runner_it_started() {
         let old = machine_control::Record {
             pid: 1,
@@ -1967,14 +1918,6 @@ mod tests {
         };
         assert!(owns_runner(&old, 1));
         assert!(!owns_runner(&new, 1));
-    }
-
-    #[test]
-    fn unavailable_display_is_terminal_without_stopping_the_machine() {
-        assert!(terminal_display_failure(&SessionError::Unavailable(
-            "copy disabled".into()
-        )));
-        assert!(!terminal_display_failure(&SessionError::Closed));
     }
 
     #[cfg(unix)]
