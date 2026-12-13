@@ -885,6 +885,23 @@ mod tests {
     }
 
     #[test]
+    fn a_first_frame_comes_from_a_sample_begun_after_the_viewer_joined() {
+        let mut rig = slow_rig();
+        let (mut a, va) = rig.join(&[]);
+        request(&mut rig, &mut a, va);
+        assert_eq!(frames(&a), 1);
+        // A sample just finished, within a quarter period of B's join.
+        let (mut b, vb) = rig.join(&[]);
+        sample_now(&mut rig, &mut b, vb, 0);
+        assert_eq!(frames(&b), 0, "B was given a sample from before it joined");
+        assert!(rig.e.heads[0].reserved.is_some());
+        let (id, _) = rig.e.push_begin(0).unwrap();
+        rig.e.push_complete(0, id, Some(&[9; 256 * 8]));
+        rig.pump(&mut b, vb);
+        assert_eq!(frames(&b), 1);
+    }
+
+    #[test]
     fn a_viewer_limit_of_zero_means_no_limit() {
         for (w, h, too_large) in [(0, 0, false), (0, 4096, false), (63, 0, true)] {
             let mut rig = Rig::new(cfg());

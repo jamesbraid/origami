@@ -809,16 +809,22 @@ impl Engine {
         if !rq.sample_now_pending || !self.free_credit(vi, h) {
             return;
         }
-        let id = self.bind_sample(h);
+        // A first frame must come from a sample begun after the viewer's start point.
+        let fresh_only = self.viewers[vi].heads[hu].reset_pending;
+        // A pull host samples inside bind_sample and delivers from there, so the
+        // request must not look unbound and pending to the nested delivery.
+        if let Some(q) = self.viewers[vi].heads[hu].request.as_mut() {
+            q.sample_now_pending = false;
+        }
+        let id = self.bind_sample(h, fresh_only);
         if let Some(q) = self.viewers[vi].heads[hu].request.as_mut() {
             q.bound = Some(id);
-            q.sample_now_pending = false;
         }
     }
 
     // --- sampling ---
 
-    fn bind_sample(&mut self, h: u32) -> u64 {
+    fn bind_sample(&mut self, h: u32, fresh_only: bool) -> u64 {
         let q = self.quarter_ns(h);
         let now = now_ns();
         let hd = &self.heads[h as usize];
@@ -831,7 +837,7 @@ impl Engine {
             return id;
         }
         match hd.latest {
-            Some((id, start)) if now.saturating_sub(start) <= q => id,
+            Some((id, start)) if !fresh_only && now.saturating_sub(start) <= q => id,
             _ => self.schedule_sample(h),
         }
     }
