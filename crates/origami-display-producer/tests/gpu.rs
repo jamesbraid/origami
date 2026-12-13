@@ -514,7 +514,6 @@ fn a_gpu_slot_that_cannot_be_imported_is_reported_and_the_session_goes_on() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(&px[..4], &PIXEL.to_le_bytes());
-    assert_eq!(v.gpu_fault(), None);
     v.close();
     t.join().unwrap().expect("the session ends cleanly");
 }
@@ -649,34 +648,6 @@ fn a_plane_the_importers_cannot_draw_is_refused_when_it_is_lent() {
         "{:?}",
         v.backend()
     );
-    v.close();
-    t.join().unwrap().expect("the session ends cleanly");
-}
-
-/// The host renderer's own failure is recorded for the host to act on; the
-/// session itself goes on.
-#[test]
-fn a_gpu_failure_after_an_import_is_recorded() {
-    let p = Producer::start(1, false);
-    let v = viewer_with(Some(wire::STORAGE_DMABUF), None);
-    assert!(!v.gpu_slots_lent());
-    let (stream, v2) = (p.connect(), v.clone());
-    let t = std::thread::spawn(move || v2.run(stream, &|| {}));
-    let _ = p.hello();
-    let _ = p.feedback();
-    let mut px = Vec::new();
-    let t0 = std::time::Instant::now();
-    let held = loop {
-        assert!(t0.elapsed() < Duration::from_secs(10), "no imported frame");
-        match v.take(0, &mut px) {
-            Taken::Imported(u) => break u,
-            _ => std::thread::sleep(Duration::from_millis(5)),
-        }
-    };
-    assert!(v.gpu_slots_lent());
-    v.gpu_failed("device lost");
-    assert_eq!(v.gpu_fault().as_deref(), Some("device lost"));
-    drop(held);
     v.close();
     t.join().unwrap().expect("the session ends cleanly");
 }

@@ -118,8 +118,6 @@ struct Shown {
     gone: AtomicBool,
     /// How the machine ended, kept once the runner's note has been read.
     ended: std::sync::OnceLock<machine_control::Exit>,
-    /// Why the host GPU could not show the picture; the machine was stopped for it.
-    gpu_fault: std::sync::OnceLock<String>,
     paused: AtomicBool,
     runner_name: Option<String>,
     /// Ask the runner whether a disk write has failed for lack of space.
@@ -585,7 +583,6 @@ impl Engine for RunnerEngine {
             stop: AtomicBool::new(false),
             gone: AtomicBool::new(false),
             ended: std::sync::OnceLock::new(),
-            gpu_fault: std::sync::OnceLock::new(),
             paused: AtomicBool::new(false),
             runner_name: machine_control::read(&dir)
                 .ok()
@@ -923,11 +920,7 @@ impl Session for RunnerSession {
             .gone
             .load(Ordering::Acquire)
             .then(|| self.shown.ended())
-            .flatten()
-            .map(|mut ended| {
-                ended.last_error = self.shown.gpu_fault.get().cloned().or(ended.last_error);
-                ended
-            });
+            .flatten();
         let state = if let Some(ended) = ended {
             RunState::Exited {
                 code: ended.code,
@@ -1158,14 +1151,6 @@ impl FrameSource for Shown {
             runner_error: None,
             picture,
         }))
-    }
-
-    fn gpu_fault(&self, why: &str) {
-        if let Backend::V4(viewer) = &self.backend {
-            if viewer.gpu_slots_lent() {
-                viewer.gpu_failed(why);
-            }
-        }
     }
 
     fn display_device_lost(&self, why: &str) {
@@ -1461,11 +1446,6 @@ fn reader_thread_v4(m: &Arc<Shown>, viewer: &Arc<Viewer>) {
                     return;
                 }
                 let ran = viewer.run(stream, &wake);
-                if let Some(why) = viewer.gpu_fault() {
-                    stop_for_gpu_fault(m, &why);
-                    return;
-                }
-
                 if let Err(e) = ran {
                     if m.stop.load(Ordering::Acquire) {
                         return;
@@ -1520,31 +1500,6 @@ fn reader_thread_v4(m: &Arc<Shown>, viewer: &Arc<Viewer>) {
         std::thread::sleep(Duration::from_millis(if misses > 0 { 200 } else { 1000 }));
     }
 }
-
-/// The host GPU cannot show what QEMU's GPU drew. There is no copying path to
-/// fall back on, so the machine stops and its exit says why.
-fn stop_for_gpu_fault(m: &Arc<Shown>, why: &str) {
-    let mut message = format!(
-        "the host GPU cannot show the machine's picture ({why}); restart it with the host GPU off"
-    );
-    eprintln!("origami: display: {message}");
-    // A clean quit gets a minute; after that, or if it cannot be asked, QEMU is killed.
-    let stopped = qemu_control::stop_within(&m.dir, GPU_STOP_LIMIT)
-        .map_err(|e| e.to_string())
-        .or_else(|e| {
-            eprintln!("origami: display: clean stop failed ({e}); killing QEMU");
-            qemu_control::force_stop(&m.dir).map_err(|k| format!("{e}; then {k}"))
-        });
-    if let Err(e) = stopped {
-        message = format!("{message}; QEMU could not be stopped: {e}");
-        eprintln!("origami: display: {e}");
-    }
-    let _ = m.gpu_fault.set(message);
-    m.gone.store(true, Ordering::Release);
-    (m.wake)(m.id);
-}
-
-const GPU_STOP_LIMIT: Duration = Duration::from_secs(60);
 
 /// QEMU no longer answers QMP. A private QMP socket takes one client and may
 /// stay silent while QEMU lives; today only the Android build creates one.
@@ -1699,7 +1654,6 @@ mod tests {
             stop: AtomicBool::new(false),
             gone: AtomicBool::new(false),
             ended: std::sync::OnceLock::new(),
-            gpu_fault: std::sync::OnceLock::new(),
             paused: AtomicBool::new(false),
             runner_name: None,
             detect_disk_full: true,
@@ -1957,69 +1911,6 @@ mod tests {
         record.pid = std::process::id();
         machine_control::write(dir.path(), &record).unwrap();
         assert!(session.process_times().unwrap().is_some());
-    }
-
-    #[test]
-    fn a_gpu_fault_is_the_reason_the_machine_exited() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("state")).unwrap();
-        let session = RunnerSession {
-            shown: shown(dir.path()),
-            cpus: Default::default(),
-            threads: Mutex::new(vec![]),
-            qmp_timeout: Duration::from_millis(300),
-        };
-        // No runner holds the machine: the stop has nothing to wait for.
-        stop_for_gpu_fault(&session.shown, "another adapter");
-        match session.status().state {
-            RunState::Exited {
-                last_error: Some(why),
-                ..
-            } => {
-                assert!(
-                    why.contains("another adapter") && why.contains("host GPU off"),
-                    "{why}"
-                )
-            }
-            other => panic!("expected an exit with a reason, got {other:?}"),
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_viewer_fault_stops_the_machine_and_says_why() {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = runtime::display_socket(dir.path());
-        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        let m = shown(dir.path());
-        let Backend::V4(viewer) = &m.backend else {
-            unreachable!()
-        };
-        viewer.gpu_failed("device lost");
-        // A producer that takes the connection and hangs up: the session ends
-        // at once, and the thread must see the fault and stop the machine.
-        let accepting = std::thread::spawn(move || drop(listener.accept()));
-        let thread = {
-            let (m, viewer) = (m.clone(), viewer.clone());
-            std::thread::spawn(move || reader_thread_v4(&m, &viewer))
-        };
-        let t = std::time::Instant::now();
-        while !m.gone.load(Ordering::Acquire) {
-            assert!(
-                t.elapsed() < Duration::from_secs(20),
-                "the machine was not stopped"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        thread.join().unwrap();
-        accepting.join().unwrap();
-        // No runner or record exists here, so the stop itself failed, and that shows.
-        let why = m.gpu_fault.get().expect("the fault is the exit reason");
-        assert!(
-            why.contains("device lost") && why.contains("could not be stopped"),
-            "{why}"
-        );
     }
 
     #[test]

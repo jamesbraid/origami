@@ -1494,14 +1494,6 @@ impl Machine {
         self.inner.frames().ok()?.stats()
     }
 
-    /// Say the host GPU failed to draw the machine's picture. A machine whose
-    /// pictures are lent GPU slots is stopped, with `why` as the cause.
-    pub fn report_gpu_fault(&self, why: &str) {
-        if let Ok(frames) = self.inner.frames() {
-            frames.gpu_fault(why);
-        }
-    }
-
     /// Say the view's GPU device was lost and rebuilt: the display client
     /// offers what the new device imports and reconnects. Nothing stops.
     pub fn display_device_lost(&self, why: &str) {

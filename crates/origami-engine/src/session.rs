@@ -106,10 +106,6 @@ pub trait FrameSource: Send + Sync {
         None
     }
 
-    /// The host GPU failed to draw a picture; a source lending GPU slots
-    /// stops the machine, since it has no copying path. Others ignore it.
-    fn gpu_fault(&self, _why: &str) {}
-
     /// The view's GPU was lost or could not draw a lent picture and has been
     /// rebuilt: the display client measures what it can import again and
     /// reconnects. The machine keeps running.

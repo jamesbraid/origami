@@ -112,10 +112,6 @@ struct State {
     accepted: Vec<(String, u8)>,
     /// The id the producer gave this viewer.
     viewer_id: u32,
-    /// Set only by the host's renderer through `gpu_failed`.
-    fault: Option<String>,
-    /// This connection has been given a GPU slot.
-    gpu_seen: bool,
     session_id: u64,
     /// GPU kinds not offered for use, with the reason code that made it so.
     /// They stay withheld until the next start point.
@@ -276,26 +272,6 @@ impl Viewer {
         let st = lock(&self.state);
         let h = st.heads.get(head)?;
         h.pending.as_ref().and_then(sampled).or(h.taken_lit)
-    }
-
-    /// Why the host's renderer could not draw, if it said so.
-    pub fn gpu_fault(&self) -> Option<String> {
-        lock(&self.state).fault.clone()
-    }
-
-    /// Whether this connection has been lent a GPU slot.
-    pub fn gpu_slots_lent(&self) -> bool {
-        lock(&self.state).gpu_seen
-    }
-
-    /// The host GPU failed to draw a slot it imported.
-    pub fn gpu_failed(&self, why: &str) {
-        let mut st = lock(&self.state);
-        if st.fault.is_none() {
-            eprintln!("origami: display: GPU failed ({why})");
-            st.backend = Some(format!("GPU failed ({why})"));
-            st.fault = Some(why.to_string());
-        }
     }
 
     pub fn backend(&self) -> Option<String> {
@@ -523,7 +499,6 @@ impl Viewer {
             st.link.connects += 1;
             st.link.protocol_error = None;
             st.viewer_id = session.welcome.viewer_id;
-            st.gpu_seen = false;
             st.session_id = session.welcome.session_id;
             st.accepted = session
                 .welcome
@@ -794,9 +769,6 @@ impl Viewer {
         let mut st = lock(&self.state);
         match imported {
             Some(Ok((slot, backend))) => {
-                if matches!(lease.backing, Backing::Gpu(_)) {
-                    st.gpu_seen = true;
-                }
                 st.slots.insert(region, slot);
                 self.note_backend(&mut st, backend);
             }

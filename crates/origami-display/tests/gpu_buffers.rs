@@ -290,8 +290,6 @@ fn a_refused_import_sends_the_text_and_stops_nothing() {
         offered(&second)[0].withheld,
         gpu_buffers::reason::VIEWER_IMPORT
     );
-    // Nothing ended the machine: the viewer carries no fault.
-    assert_eq!(a.viewer().gpu_fault(), None);
     drop(a);
 }
 
@@ -367,6 +365,5 @@ fn a_lost_device_reconnects_with_the_full_offer_and_withholds_nothing() {
     let (second, _) = p.hello();
     assert_eq!(&second.storage[..2], &[GPU, wire::STORAGE_SHM]);
     assert_eq!(offered(&second)[0].withheld, 0);
-    assert_eq!(a.viewer().gpu_fault(), None);
     drop(a);
 }
