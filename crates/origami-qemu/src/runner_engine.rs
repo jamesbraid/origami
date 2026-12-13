@@ -24,7 +24,8 @@ use origami_engine::status::Facts as DisplayFacts;
 use origami_engine::{
     Catalogue, ConsoleInfo, ConsoleIo, ConsoleKind, Control, CpuReading, CursorInfo,
     DisplayEndpoint, Engine, EngineInfo, Facts, Frame, FrameSource, HeadInfo, InputEvent,
-    InputSink, LaunchPlan, MachineId, Report, Result, RunState, Session, Stop, Wake, Wiring,
+    InputSink, LaunchPlan, MachineId, Report, Result, RunState, RunnerOptions, Session, Stop, Wake,
+    Wiring,
 };
 use origami_machine::control as machine_control;
 use origami_machine::dir::MachineDir;
@@ -82,7 +83,9 @@ pub struct RunnerEngine {
     inner: QemuEngine,
     /// The `origami` executable that runs machines in the background.
     runner: PathBuf,
-    socket_root: Option<PathBuf>,
+    options: RunnerOptions,
+    /// Whether each start carries the machine's memory contract to the runner.
+    check_admission: bool,
     #[cfg(target_os = "android")]
     allow_copy: AtomicBool,
     importer: Mutex<Option<Arc<dyn Importer>>>,
@@ -187,7 +190,8 @@ impl RunnerEngine {
         RunnerEngine {
             inner: QemuEngine::new(runtime),
             runner,
-            socket_root: None,
+            options: RunnerOptions::default(),
+            check_admission: false,
             #[cfg(target_os = "android")]
             allow_copy: AtomicBool::new(false),
             importer: Mutex::new(None),
@@ -196,10 +200,24 @@ impl RunnerEngine {
         }
     }
 
-    pub fn with_socket_root(runtime: Runtime, runner: PathBuf, root: PathBuf) -> RunnerEngine {
+    /// An engine whose runners start with `options`.
+    pub fn with_options(runtime: Runtime, runner: PathBuf, options: RunnerOptions) -> RunnerEngine {
         let mut engine = Self::new(runtime, runner);
-        engine.socket_root = Some(root);
+        engine.options = options;
         engine
+    }
+
+    /// The engine the Android app runs: its runner options, and the memory
+    /// contract checked at every start.
+    pub fn for_android(runtime: Runtime, runner: PathBuf, socket_root: PathBuf) -> RunnerEngine {
+        Self::with_options(runtime, runner, RunnerOptions::android(socket_root))
+            .checking_admission()
+    }
+
+    /// Have the runner check each machine against its memory contract.
+    pub fn checking_admission(mut self) -> RunnerEngine {
+        self.check_admission = true;
+        self
     }
 
     /// Permit the Android copy renderer for sessions started after this call.
@@ -241,20 +259,19 @@ impl RunnerEngine {
 
     /// Start the machine in `dir` in the background with the shared-memory
     /// display, exporting its scanout memory on the viewer's GPU where it can.
-    fn start_runner(&self, dir: &Path, android_admission: Option<String>) -> Result<u32> {
+    fn start_runner(&self, dir: &Path, admission: Option<String>) -> Result<u32> {
         let gpu = lock(&self.importer)
             .as_ref()
             .and_then(|i| i.export_uuid())
             .map(runtime::GpuUuid);
         let start = |gpu| {
-            runtime::start_background_configured_with_admission(
+            runtime::start_background_configured(
                 &self.runner,
                 dir,
                 runtime::Display::Shm { gpu },
                 &[],
                 self.inner.runtime(),
-                self.socket_root.as_deref(),
-                android_admission.as_deref(),
+                &self.options.with_admission(admission.clone()),
             )
             .map_err(|e| e.to_string())
         };
@@ -482,15 +499,11 @@ impl Engine for RunnerEngine {
         let file = m.to_file();
         let offering = origami_machine::offering(&catalogue, &file.machine)?;
         let heads = runtime::head_devices(&catalogue, offering, &file);
-        #[cfg(target_os = "android")]
-        let payload = {
-            let mut payload = serde_json::json!({ "heads": heads });
+        let mut payload = serde_json::json!({ "heads": heads });
+        if self.check_admission {
             payload["android_admission"] =
                 serde_json::to_value(AndroidLaunchContract::from_model(m))?;
-            payload
-        };
-        #[cfg(not(target_os = "android"))]
-        let payload = serde_json::json!({ "heads": heads });
+        }
         Ok(LaunchPlan::new(ENGINE, dir.path().to_path_buf(), payload))
     }
 
@@ -499,7 +512,7 @@ impl Engine for RunnerEngine {
         let heads = serde_json::from_value(plan.payload()["heads"].clone()).unwrap_or_default();
         let running = qemu_control::running(&dir).map_err(|e| e.to_string())?;
         #[cfg(unix)]
-        if let (Some(root), Some(record)) = (&self.socket_root, &running) {
+        if let (Some(root), Some(record)) = (self.options.sockets.private_dir(), &running) {
             let paths = machine_control::PrivatePaths::new(root, &dir)?;
             if record.control_socket.as_deref() != Some(paths.control.as_path())
                 || record.qmp_socket.as_deref() != Some(paths.qmp.as_path())
@@ -508,13 +521,12 @@ impl Engine for RunnerEngine {
             }
         }
         let started = if running.is_none() {
-            #[cfg(target_os = "android")]
-            let admission = Some(
-                serde_json::to_string(&plan.payload()["android_admission"])
-                    .map_err(|error| error.to_string())?,
-            );
-            #[cfg(not(target_os = "android"))]
-            let admission = None;
+            let admission = match &plan.payload()["android_admission"] {
+                serde_json::Value::Null => None,
+                contract => {
+                    Some(serde_json::to_string(contract).map_err(|error| error.to_string())?)
+                }
+            };
             Some(self.start_runner(&dir, admission)?)
         } else {
             None
@@ -525,7 +537,7 @@ impl Engine for RunnerEngine {
             armed: true,
         });
         #[cfg(unix)]
-        let socket = match &self.socket_root {
+        let socket = match self.options.sockets.private_dir() {
             Some(root) => machine_control::PrivatePaths::new(root, &dir)?.display,
             None => runtime::display_socket(&dir),
         };
@@ -2019,6 +2031,46 @@ mod tests {
         let mut changed_nodes = file.clone();
         changed_nodes.machine.nodes = 2;
         assert!(verify_android_launch_contract(&contract, &catalogue, &changed_nodes).is_err());
+    }
+
+    #[test]
+    fn the_android_engine_has_the_android_options_and_checks_admission() {
+        let engine = RunnerEngine::for_android(
+            Runtime::with_paths("/q", "/q", None),
+            "x".into(),
+            "/s".into(),
+        );
+        assert_eq!(engine.options, RunnerOptions::android("/s"));
+        assert!(engine.check_admission);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plan_carries_the_memory_contract_only_when_the_engine_checks_it() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = crate::test_support::fake_runtime(root.path());
+        let text = include_str!("../../../tests/fixtures/machines/format5-octane2-everything.toml");
+        let file = origami_machine::MachineFile::parse(text).unwrap();
+        let model =
+            origami_machine::model::Machine::from_file(&crate::test_machines(), &file).unwrap();
+        let wiring = Wiring {
+            display: origami_engine::DisplayRequest::None,
+            console_port: 0,
+            control_port: 0,
+            name: "m".into(),
+            paused: false,
+            shares: None,
+            once: vec![],
+        };
+        let dir = MachineDir::new(root.path());
+        let engine = RunnerEngine::new(Runtime::with_paths(&runtime, &runtime, None), "x".into());
+        let plain = engine.plan(&model, &dir, &wiring).unwrap();
+        assert!(plain.payload()["android_admission"].is_null());
+        let checked = engine
+            .checking_admission()
+            .plan(&model, &dir, &wiring)
+            .unwrap();
+        assert!(!checked.payload()["android_admission"].is_null());
     }
 
     #[test]

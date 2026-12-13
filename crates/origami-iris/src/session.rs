@@ -3,8 +3,8 @@
 
 use crate::engine::IrisPlan;
 use origami_engine::{
-    ConsoleInfo, ConsoleIo, Control, CpuReading, DisplayEndpoint, Facts, MachineId, Polled, Result,
-    RunProblem, RunState, Session, Stop, Wake,
+    ConsoleInfo, ConsoleIo, Control, CpuReading, DisplayEndpoint, Facts, Lifetime, MachineId,
+    Polled, Result, RunProblem, RunState, Session, Stop, Wake,
 };
 use origami_machine::control::{read, Record};
 use origami_machine::supervisor::ManagedChild;
@@ -89,11 +89,9 @@ pub(crate) fn launch(
     if plan.hold {
         command.arg("--hold");
     }
-    if let Some(root) = &plan.socket_root {
-        command.arg("--socket-root").arg(root);
-    }
+    command.args(plan.options.arguments());
     #[cfg(unix)]
-    let display_path = match &plan.socket_root {
+    let display_path = match plan.options.sockets.private_dir() {
         Some(root) => origami_machine::control::PrivatePaths::new(root, dir)?.display,
         None => crate::display_socket(dir),
     };
@@ -103,7 +101,7 @@ pub(crate) fn launch(
         .stdin(Stdio::null())
         .stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log));
-    let child = ManagedChild::spawn(command, plan.socket_root.is_some())?;
+    let child = ManagedChild::spawn(command, plan.options.lifetime == Lifetime::TiedToHost)?;
     let pid = child.id();
     let inner = Arc::new(Inner {
         child: Mutex::new(child),

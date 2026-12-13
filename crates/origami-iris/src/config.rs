@@ -53,7 +53,16 @@ pub fn check(file: &MachineFile) -> Result<()> {
 }
 
 pub fn check_private(file: &MachineFile) -> Result<()> {
-    check_mode(file, true)
+    check_private_on(file, cfg!(target_os = "android"))
+}
+
+/// The share switch and its NAT peer are wired only on Android so far.
+fn check_private_on(file: &MachineFile, switch_wired: bool) -> Result<()> {
+    check_mode(file, true)?;
+    if !switch_wired && (!file.share.is_empty() || file.network.mode == "private") {
+        return Err("private Iris runners cannot yet host shares or a private network here".into());
+    }
+    Ok(())
 }
 
 fn check_mode(file: &MachineFile, private: bool) -> Result<()> {
@@ -200,7 +209,7 @@ fn iris_toml_for(
         guest: guest_socket,
     } = sockets;
     if serial_socket.is_some() {
-        check_private(file)?;
+        check_mode(file, true)?;
     } else {
         check(file)?;
     }
@@ -461,7 +470,7 @@ mod tests {
             name: "shared".into(),
             path: "/private/shared".into(),
         });
-        assert!(check_private(&file).is_ok());
+        assert!(check_private_on(&file, true).is_ok());
         assert!(check(&file).is_err());
         let (offering, _) = indy();
         let ports = Ports {
@@ -492,6 +501,22 @@ mod tests {
     }
 
     #[test]
+    fn private_iris_refuses_what_the_switch_does_not_serve_off_android() {
+        let (_, mut file) = indy();
+        file.network.mode = "user".into();
+        assert!(check_private_on(&file, false).is_ok());
+        file.share.push(origami_machine::Share {
+            name: "shared".into(),
+            path: "/private/shared".into(),
+        });
+        assert!(check_private_on(&file, false).is_err());
+        file.share.clear();
+        file.network.mode = "private".into();
+        assert!(check_private_on(&file, false).is_err());
+        assert!(check_private_on(&file, true).is_ok());
+    }
+
+    #[test]
     fn private_indy_allows_only_saved_offline_or_user_network() {
         let (offering, mut file) = indy();
         let ports = Ports {
@@ -513,7 +538,7 @@ mod tests {
         file.network.mode = "tap".into();
         assert!(check_private(&file).is_err());
         file.network.mode = "private".into();
-        assert!(check_private(&file).is_ok());
+        assert!(check_private_on(&file, true).is_ok());
         file.network.endpoint = Some("tcp:127.0.0.1:1234".into());
         assert!(check_private(&file).is_err());
         file.network.endpoint = None;

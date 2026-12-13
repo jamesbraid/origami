@@ -37,12 +37,13 @@ pub use runtime::Runtime;
 /// The machine list of the QEMU that launches guests.
 pub fn machines(runtime: &Runtime) -> Result<Machines> {
     let qemu = runtime.qemu();
-    #[cfg(target_os = "android")]
-    if let Some(release) =
-        catalogue::load_android_archive(runtime.data(), runtime.release_digest())?
-    {
-        release.check_executable(&qemu)?;
-        release.check_helpers(runtime)?;
+    if runtime.release_digest().is_some() {
+        if let Some(release) =
+            catalogue::load_android_archive(runtime.data(), runtime.release_digest())?
+        {
+            release.check_executable(&qemu)?;
+            release.check_helpers(runtime)?;
+        }
     }
     catalogue::load(&qemu)
 }

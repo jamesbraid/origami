@@ -43,7 +43,7 @@ pub fn serve(
             hold,
             display,
             no_audio: false,
-            socket_root: None,
+            runner: Default::default(),
         },
     )
 }
@@ -53,22 +53,23 @@ pub fn serve_with_options(
     dir: &Path,
     machine_file: Option<&Path>,
     started_by: &str,
-    options: crate::ServeOptions<'_>,
+    options: crate::ServeOptions,
 ) -> Result<Exit> {
     let crate::ServeOptions {
         foreground,
         hold,
         display,
         no_audio,
-        socket_root,
+        runner,
     } = options;
+    let socket_root = runner.sockets.private_dir();
     #[cfg(target_os = "android")]
     if socket_root.is_none() {
         return Err("Android requires a private socket root".into());
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(unix))]
     if socket_root.is_some() {
-        return Err("private Iris sockets are supported on Android only".into());
+        return Err("private runner requires Unix sockets".into());
     }
     install_panic_exit();
     let file = match machine_file {

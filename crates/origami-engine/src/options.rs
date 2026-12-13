@@ -1,0 +1,145 @@
+//! What a runner process is started with, one option per behaviour. A host
+//! picks values from its profile; nothing here asks which platform it is.
+
+use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+/// Whether the runner outlives the process that started it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Lifetime {
+    /// It keeps running after its starter exits.
+    #[default]
+    Detached,
+    /// It and its engine are killed when the starter dies.
+    TiedToHost,
+}
+
+/// Where the runner's control, console and display endpoints live.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Sockets {
+    /// Loopback TCP ports, found when the machine starts.
+    #[default]
+    Ports,
+    /// Unix sockets under a directory only the host can enter, and no ports.
+    PrivateDir(PathBuf),
+}
+
+impl Sockets {
+    /// The private directory, if sockets are private.
+    pub fn private_dir(&self) -> Option<&Path> {
+        match self {
+            Self::Ports => None,
+            Self::PrivateDir(root) => Some(root),
+        }
+    }
+}
+
+/// The cache mode drives get, by image format.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DriveCache {
+    /// Write a writable qcow2 image through, so a killed engine loses no
+    /// write the guest saw complete.
+    pub qcow2_write_through: bool,
+}
+
+/// The runner's start-up options.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnerOptions {
+    pub lifetime: Lifetime,
+    pub sockets: Sockets,
+    /// The memory contract the runner checks against the machine before it
+    /// launches, as the host serialised it; none is checked when absent.
+    pub admission: Option<String>,
+    pub drive_cache: DriveCache,
+}
+
+impl RunnerOptions {
+    /// What the Android app starts QEMU runners with: tied to the app,
+    /// private sockets, qcow2 write-through. Its memory contract is added per start.
+    pub fn android(socket_root: impl Into<PathBuf>) -> Self {
+        Self {
+            lifetime: Lifetime::TiedToHost,
+            sockets: Sockets::PrivateDir(socket_root.into()),
+            admission: None,
+            drive_cache: DriveCache {
+                qcow2_write_through: true,
+            },
+        }
+    }
+
+    /// The runner's command-line arguments for these options.
+    pub fn arguments(&self) -> Vec<OsString> {
+        let mut args: Vec<OsString> = Vec::new();
+        if self.lifetime == Lifetime::TiedToHost {
+            args.push("--tied-to-host".into());
+        }
+        if let Sockets::PrivateDir(root) = &self.sockets {
+            args.push("--private-sockets".into());
+            args.push(root.into());
+        }
+        if let Some(contract) = &self.admission {
+            args.push("--admission".into());
+            args.push(contract.into());
+        }
+        if self.drive_cache.qcow2_write_through {
+            args.push("--qcow2-write-through".into());
+        }
+        args
+    }
+
+    /// These options with `contract` as the admission.
+    pub fn with_admission(&self, contract: Option<String>) -> Self {
+        Self {
+            admission: contract,
+            ..self.clone()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_options_add_no_arguments() {
+        assert!(RunnerOptions::default().arguments().is_empty());
+    }
+
+    #[test]
+    fn the_android_set_is_tied_private_and_writes_through() {
+        let options = RunnerOptions::android("/data/s");
+        assert_eq!(options.lifetime, Lifetime::TiedToHost);
+        assert_eq!(options.sockets.private_dir(), Some(Path::new("/data/s")));
+        assert!(options.drive_cache.qcow2_write_through);
+        assert_eq!(options.admission, None);
+    }
+
+    #[test]
+    fn every_option_is_its_own_argument() {
+        let options = RunnerOptions {
+            lifetime: Lifetime::TiedToHost,
+            sockets: Sockets::PrivateDir("/run/s".into()),
+            admission: Some("{}".into()),
+            drive_cache: DriveCache {
+                qcow2_write_through: true,
+            },
+        };
+        let args: Vec<_> = options
+            .arguments()
+            .iter()
+            .map(|a| a.to_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "--tied-to-host",
+                "--private-sockets",
+                "/run/s",
+                "--admission",
+                "{}",
+                "--qcow2-write-through"
+            ]
+        );
+    }
+}

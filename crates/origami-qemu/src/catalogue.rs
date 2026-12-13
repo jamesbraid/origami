@@ -149,13 +149,11 @@ impl AndroidQemuArchive {
         self.check_file(ANDROID_QEMU_PROGRAM, path)
     }
 
-    #[cfg(target_os = "android")]
     pub(crate) fn check_helpers(&self, runtime: &crate::Runtime) -> Result<()> {
         self.check_file(ANDROID_QEMU_IMG, &runtime.qemu_img())?;
         self.check_file(ANDROID_QEMU_INIT, &runtime.machine_init())
     }
 
-    #[cfg(target_os = "android")]
     pub(crate) fn check_chd(&self, qemu: &Path, qemu_img: &Path) -> Result<()> {
         if !self.qualified() {
             probe_chd_format(qemu_img)?;
@@ -234,18 +232,15 @@ fn read_android_archive(
     Ok(Some(manifest))
 }
 
-#[cfg(target_os = "android")]
 #[derive(Serialize)]
 struct QueryQmpSchema {}
 
-#[cfg(target_os = "android")]
 impl qapi::Command for QueryQmpSchema {
     type Ok = Value;
     const NAME: &'static str = "query-qmp-schema";
     const ALLOW_OOB: bool = false;
 }
 
-#[cfg(any(target_os = "android", test))]
 fn qmp_has_chd(schema: &Value) -> bool {
     let Some(entries) = schema.as_array() else {
         return false;
@@ -264,7 +259,6 @@ fn qmp_has_chd(schema: &Value) -> bool {
         .is_some_and(|variants| variants.iter().any(|variant| variant["case"] == "chd"))
 }
 
-#[cfg(target_os = "android")]
 fn probe_chd_format(qemu_img: &Path) -> Result<()> {
     let limit = crate::runtime::PROBE_TIMEOUT;
     let deadline = std::time::Instant::now() + limit;
@@ -300,7 +294,6 @@ fn probe_chd_format(qemu_img: &Path) -> Result<()> {
     Err("Could not verify CHD support in the packaged qemu-img.".into())
 }
 
-#[cfg(any(target_os = "android", test))]
 fn qemu_img_lists_chd(output: &[u8]) -> bool {
     String::from_utf8_lossy(output)
         .split_once("Supported image formats:\n")

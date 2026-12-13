@@ -103,8 +103,9 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
     #[cfg(unix)]
     let paths = a
         .options
-        .socket_root
-        .as_deref()
+        .runner
+        .sockets
+        .private_dir()
         .map(|root| record::PrivatePaths::new(root, a.dir))
         .transpose()?;
     let start = |wake| {

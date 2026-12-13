@@ -471,10 +471,18 @@ pub struct ServeArgs {
     /// machine only
     #[arg(long, value_name = "FILE")]
     pub machine_file: Option<PathBuf>,
+    /// Keep the runner and its engine on the host's lifetime
     #[arg(long, hide = true)]
-    pub socket_root: Option<PathBuf>,
+    pub tied_to_host: bool,
+    /// Bind the runner's sockets under this directory, and no TCP ports
     #[arg(long, hide = true)]
-    pub android_admission: Option<String>,
+    pub private_sockets: Option<PathBuf>,
+    /// The memory contract to check the machine against before launching
+    #[arg(long, hide = true)]
+    pub admission: Option<String>,
+    /// Write a writable qcow2 image through
+    #[arg(long, hide = true)]
+    pub qcow2_write_through: bool,
     #[arg(long, hide = true)]
     pub qemu_executable: Option<PathBuf>,
     #[arg(long, hide = true)]
@@ -491,26 +499,57 @@ pub struct ServeArgs {
     pub instigator_executable: Option<PathBuf>,
 }
 
+impl ServeArgs {
+    /// The options the starting process asked this runner to run with.
+    pub fn runner_options(&self) -> origami_engine::RunnerOptions {
+        use origami_engine::{DriveCache, Lifetime, RunnerOptions, Sockets};
+        RunnerOptions {
+            lifetime: if self.tied_to_host {
+                Lifetime::TiedToHost
+            } else {
+                Lifetime::Detached
+            },
+            sockets: self
+                .private_sockets
+                .clone()
+                .map_or(Sockets::Ports, Sockets::PrivateDir),
+            admission: self.admission.clone(),
+            drive_cache: DriveCache {
+                qcow2_write_through: self.qcow2_write_through,
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Action, Cli};
     use clap::Parser;
 
     #[test]
-    fn hidden_serve_arguments_keep_the_android_admission_contract() {
-        let encoded = r#"{"engine":"qemu","product":"octane2","topology":"octane2","nodes":1,"memory_per_node_mib":256}"#;
-        let cli = Cli::try_parse_from([
-            "origami",
-            "_serve",
-            "/machines/octane",
-            "--android-admission",
-            encoded,
-        ])
-        .unwrap();
-        let Some(Action::Serve(args)) = cli.command else {
+    fn a_runner_reads_back_the_options_its_starter_wrote() {
+        use origami_engine::{DriveCache, Lifetime, RunnerOptions, Sockets};
+        let sent = RunnerOptions {
+            lifetime: Lifetime::TiedToHost,
+            sockets: Sockets::PrivateDir("/run/s".into()),
+            admission: Some(r#"{"engine":"qemu"}"#.into()),
+            drive_cache: DriveCache {
+                qcow2_write_through: true,
+            },
+        };
+        let mut argv = vec!["origami".into(), "_serve".into(), "/machines/m".into()];
+        argv.extend(sent.arguments());
+        let Some(Action::Serve(args)) = Cli::try_parse_from(argv).unwrap().command else {
             panic!("expected hidden Serve action");
         };
-        assert_eq!(args.android_admission.as_deref(), Some(encoded));
+        assert_eq!(args.runner_options(), sent);
+        let Some(Action::Serve(plain)) = Cli::try_parse_from(["origami", "_serve", "/m"])
+            .unwrap()
+            .command
+        else {
+            panic!("expected hidden Serve action");
+        };
+        assert_eq!(plain.runner_options(), RunnerOptions::default());
     }
 
     #[test]

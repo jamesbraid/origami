@@ -186,6 +186,58 @@ fn the_core_creates_starts_and_stops_an_iris_machine() {
     assert_eq!(view.exit_code, Some(0));
 }
 
+/// The sockets option is not an Android feature: on any Unix host the runner
+/// binds its endpoints under the directory it is given and no TCP ports.
+#[cfg(unix)]
+#[test]
+fn an_iris_machine_runs_on_private_sockets() {
+    use origami_core::facade::{
+        Config, Core, CreateRequest, MachineState, OperationState, StopKind,
+    };
+    use origami_engine::{Lifetime, RunnerOptions, Sockets};
+
+    let root = tempfile::tempdir().unwrap();
+    let sockets = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        sockets.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let options = RunnerOptions {
+        lifetime: Lifetime::TiedToHost,
+        sockets: Sockets::PrivateDir(sockets.path().to_owned()),
+        ..Default::default()
+    };
+    let engine = IrisEngine::with_options(env!("CARGO_BIN_EXE_origami"), options);
+    let core = Core::new(Config::new(root.path()), vec![Arc::new(engine)], None).unwrap();
+    let created = core
+        .create_machine(CreateRequest {
+            name: "indy".into(),
+            offering: "indy.1".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(created.wait(None), OperationState::Succeeded);
+
+    let machine = core.start_machine("indy").unwrap();
+    assert_eq!(machine.view().state, MachineState::Running);
+    let dir = std::fs::read_dir(root.path())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.join("machine.toml").is_file())
+        .expect("the machine's directory");
+    let record = origami_machine::control::read(&dir).unwrap();
+    assert_eq!(record.control_port, 0, "the control channel is a socket");
+    assert_eq!((record.console_port, record.qmp_port), (0, 0));
+    let control = record.control_socket.expect("a private control socket");
+    assert!(control.starts_with(sockets.path()), "{}", control.display());
+    assert_eq!(
+        machine.stop(StopKind::Clean).unwrap().wait(None),
+        OperationState::Succeeded
+    );
+}
+
 /// The runner serves the PROM's picture on the display protocol 4 socket in
 /// the machine directory under `root`.
 #[cfg(target_os = "linux")]

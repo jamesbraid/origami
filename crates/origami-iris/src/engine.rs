@@ -6,7 +6,7 @@ use crate::ENGINE;
 use origami_engine::{
     Capabilities, Catalogue, ConsoleTransport, Control, DiskFormat, DisplayKind, DisplayRequest,
     DriveFormats, DriveKind, Engine, EngineInfo, IdentityKind, LaunchPlan, MachineId, Report,
-    Result, Session, Wake, Wiring,
+    Result, RunnerOptions, Session, Wake, Wiring,
 };
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
@@ -22,7 +22,7 @@ pub struct IrisEngine {
     /// The `origami` executable that hosts the machine: it is run as
     /// `_serve DIR`, and has iris linked in.
     runner: PathBuf,
-    socket_root: Option<PathBuf>,
+    options: RunnerOptions,
     allow_copy: AtomicBool,
     catalogue: OnceLock<Arc<Catalogue>>,
     next_id: AtomicU32,
@@ -39,7 +39,7 @@ impl IrisEngine {
     pub fn new(runner: impl Into<PathBuf>) -> Self {
         Self {
             runner: runner.into(),
-            socket_root: None,
+            options: RunnerOptions::default(),
             allow_copy: AtomicBool::new(false),
             catalogue: OnceLock::new(),
             next_id: AtomicU32::new(1),
@@ -49,10 +49,10 @@ impl IrisEngine {
         }
     }
 
-    /// Select an app-owned root for private runner sockets.
-    pub fn with_socket_root(runner: impl Into<PathBuf>, root: impl Into<PathBuf>) -> Self {
+    /// An engine whose runners start with `options`.
+    pub fn with_options(runner: impl Into<PathBuf>, options: RunnerOptions) -> Self {
         let mut engine = Self::new(runner);
-        engine.socket_root = Some(root.into());
+        engine.options = options;
         engine
     }
 
@@ -74,7 +74,7 @@ impl IrisEngine {
 pub(crate) struct IrisPlan {
     pub runner: PathBuf,
     #[serde(default)]
-    pub socket_root: Option<PathBuf>,
+    pub options: RunnerOptions,
     /// The machine as planned, in machine file form: the runner reads it,
     /// so a launch does not depend on what `machine.toml` says.
     pub machine: String,
@@ -175,7 +175,7 @@ impl Engine for IrisEngine {
         let file = m.to_file();
         let checked =
             origami_machine::validate(&catalogue, dir.path(), &file).and_then(|offering| {
-                if self.socket_root.is_some() {
+                if self.options.sockets.private_dir().is_some() {
                     crate::config::check_private(&file)?;
                 } else {
                     crate::config::check(&file)?;
@@ -248,7 +248,7 @@ impl Engine for IrisEngine {
         }
         let plan = IrisPlan {
             runner: self.runner.clone(),
-            socket_root: self.socket_root.clone(),
+            options: self.options.clone(),
             machine: toml::to_string_pretty(&file)?,
             name: w.name.clone(),
             hold: w.paused,

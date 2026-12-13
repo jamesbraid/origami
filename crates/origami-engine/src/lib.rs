@@ -8,6 +8,7 @@ mod caps;
 mod cpu_load;
 mod engine;
 mod input;
+mod options;
 mod plan;
 mod report;
 mod session;
@@ -30,6 +31,7 @@ pub use cpu_load::{
 };
 pub use engine::{Engine, EngineInfo, Session};
 pub use input::{InputEvent, Key, PointerButton};
+pub use options::{DriveCache, Lifetime, RunnerOptions, Sockets};
 pub use plan::{DisplayRequest, LaunchPlan, Wiring};
 pub use report::{Problem, Report, Severity};
 pub use session::{

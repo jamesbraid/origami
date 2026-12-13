@@ -28,12 +28,12 @@ pub const ENGINE: &str = "iris";
 pub use engine::IrisEngine;
 
 /// Launch options for an Iris machine hosted by the runner.
-pub struct ServeOptions<'a> {
+pub struct ServeOptions {
     pub foreground: bool,
     pub hold: bool,
     pub display: bool,
     pub no_audio: bool,
-    pub socket_root: Option<&'a std::path::Path>,
+    pub runner: origami_engine::RunnerOptions,
 }
 
 /// Where a machine in `dir` serves its display, in a directory of its own because the

@@ -120,7 +120,7 @@ fn serve_iris(
     dir: &Path,
     machine_file: Option<&Path>,
     started_by: &str,
-    options: ServeOptions<'_>,
+    options: ServeOptions,
 ) -> Result<()> {
     use std::io::Write;
     let exit = origami_iris::runner::serve_with_options(dir, machine_file, started_by, options)?;
@@ -130,7 +130,7 @@ fn serve_iris(
 }
 
 #[cfg(not(feature = "iris"))]
-fn serve_iris(_: &Path, _: Option<&Path>, _: &str, _: ServeOptions<'_>) -> Result<()> {
+fn serve_iris(_: &Path, _: Option<&Path>, _: &str, _: ServeOptions) -> Result<()> {
     Err("this origami was built without iris; rebuild it with --features iris".into())
 }
 
@@ -293,8 +293,7 @@ fn command(action: Action) -> Result<()> {
                     no_audio: args.no_audio,
                     started_by: "cli",
                     runtime: None,
-                    socket_root: None,
-                    android_admission: None,
+                    options: Default::default(),
                 };
                 let pid = runtime::start_background_with(
                     &std::env::current_exe()?,
@@ -315,7 +314,7 @@ fn command(action: Action) -> Result<()> {
                         hold: args.hold,
                         display: shared,
                         no_audio: args.no_audio,
-                        socket_root: None,
+                        runner: Default::default(),
                     },
                 )?;
             } else {
@@ -332,7 +331,7 @@ fn command(action: Action) -> Result<()> {
                     options: runtime::LaunchOptions {
                         hold: args.hold,
                         no_audio: args.no_audio,
-                        socket_root: None,
+                        runner: Default::default(),
                     },
                 })?;
                 if !exit.success() {
@@ -357,7 +356,7 @@ fn command(action: Action) -> Result<()> {
                         hold: args.hold,
                         display: shared,
                         no_audio: args.no_audio,
-                        socket_root: args.socket_root.as_deref(),
+                        runner: args.runner_options(),
                     },
                 );
             }
@@ -371,14 +370,16 @@ fn command(action: Action) -> Result<()> {
             let (machines, file) = (&loaded.catalogue, &loaded.file);
             let offer = loaded.offering()?;
             #[cfg(target_os = "android")]
-            if file.engine.id == origami_qemu::ENGINE && args.android_admission.is_none() {
+            if args.private_sockets.is_none()
+                || (file.engine.id == origami_qemu::ENGINE && args.admission.is_none())
+            {
                 return Err(
                     origami_core::facade::AndroidError::OrigamiCouldntCheckTheMemoryAvailable
                         .text()
                         .into(),
                 );
             }
-            if let Some(encoded) = args.android_admission.as_deref() {
+            if let Some(encoded) = args.admission.as_deref() {
                 let expected: AndroidLaunchContract = serde_json::from_str(encoded)?;
                 verify_android_launch_contract(&expected, machines, file).map_err(|_| {
                     origami_core::facade::AndroidError::TheMachinesSettingsChangedWhileOrigami
@@ -396,7 +397,7 @@ fn command(action: Action) -> Result<()> {
                         hold: args.hold,
                         display: shared,
                         no_audio: args.no_audio,
-                        socket_root: args.socket_root.as_deref(),
+                        runner: args.runner_options(),
                     },
                 );
             }
@@ -414,7 +415,7 @@ fn command(action: Action) -> Result<()> {
                 options: runtime::LaunchOptions {
                     hold: args.hold,
                     no_audio: args.no_audio,
-                    socket_root: args.socket_root.clone(),
+                    runner: args.runner_options(),
                 },
             })?;
             if !exit.success() {

@@ -1,5 +1,6 @@
 use crate::catalogue::{offering_data, OfferingData};
 use crate::{control, qemu_path_option};
+use origami_engine::{DriveCache, Lifetime, RunnerOptions};
 use origami_machine::addressing::{dhcp_hostname, Addresses};
 use origami_machine::stores::state_path;
 use origami_machine::supervisor::ManagedChild;
@@ -697,7 +698,17 @@ pub fn arguments_with(
     display: Display,
     shares: Option<&origami_machine::shares::Ports>,
 ) -> Result<Vec<String>> {
-    launch_arguments(machines, dir, file, offering, display, shares, false, false)
+    launch_arguments(
+        machines,
+        dir,
+        file,
+        offering,
+        display,
+        shares,
+        DriveCache::default(),
+        false,
+        false,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -708,6 +719,7 @@ fn launch_arguments(
     offering: &Offering,
     display: Display,
     shares: Option<&origami_machine::shares::Ports>,
+    drive_cache: DriveCache,
     android_ahb: bool,
     ipv4_only: bool,
 ) -> Result<Vec<String>> {
@@ -900,7 +912,7 @@ fn launch_arguments(
         ]);
     }
     for (index, drive) in file.drive.iter().enumerate() {
-        add_drive(&mut args, dir, offering, drive, index);
+        add_drive(&mut args, dir, offering, drive, index, drive_cache);
     }
     // Lines before the console get no backend, so each device can tell it
     // has none. Later lines are left off.
@@ -1009,16 +1021,23 @@ fn nic_option(
 /// would otherwise lose writes the guest saw complete.
 const QCOW2_CACHE: &str = "writethrough";
 
-/// The cache option of a drive: Android's private qcow2 overlays write through.
-fn drive_cache(format: &str, read_only: bool, android: bool) -> String {
-    if android && format == "qcow2" && !read_only {
+/// The cache option of a drive, from the runner's drive cache choice.
+fn drive_cache(format: &str, read_only: bool, cache: DriveCache) -> String {
+    if cache.qcow2_write_through && format == "qcow2" && !read_only {
         format!(",cache={QCOW2_CACHE}")
     } else {
         String::new()
     }
 }
 
-fn add_drive(args: &mut Vec<String>, dir: &Path, offering: &Offering, drive: &Drive, index: usize) {
+fn add_drive(
+    args: &mut Vec<String>,
+    dir: &Path,
+    offering: &Offering,
+    drive: &Drive,
+    index: usize,
+    cache: DriveCache,
+) {
     let path = resolve(dir, &drive.image);
     let format = if path.extension().is_some_and(|ext| ext == "qcow2") {
         "qcow2"
@@ -1030,7 +1049,7 @@ fn add_drive(args: &mut Vec<String>, dir: &Path, offering: &Offering, drive: &Dr
     // A CHD disk takes guest writes into <image>.diff.chd and folds them
     // back at a clean exit; overlay=on keeps the diff instead.
     let overlay = if drive.overlay { ",overlay=on" } else { "" };
-    let cache = drive_cache(format, drive.read_only, cfg!(target_os = "android"));
+    let cache = drive_cache(format, drive.read_only, cache);
     let id = format!("drive{index}");
     args.extend([
         "-drive".into(),
@@ -1079,8 +1098,7 @@ pub struct Start {
     /// `cli` or `app`, as `run.json` records it.
     pub started_by: &'static str,
     pub runtime: Option<Runtime>,
-    pub socket_root: Option<PathBuf>,
-    pub android_admission: Option<String>,
+    pub options: RunnerOptions,
 }
 
 /// Start the machine in a background runner and return the runner's pid.
@@ -1115,26 +1133,12 @@ pub fn start_background_configured(
     display: Display,
     once: &[String],
     runtime: &Runtime,
-    socket_root: Option<&Path>,
-) -> Result<u32> {
-    start_background_configured_with_admission(exe, dir, display, once, runtime, socket_root, None)
-}
-
-/// Start an app runner with explicit runtime paths and an Android admission record.
-pub fn start_background_configured_with_admission(
-    exe: &Path,
-    dir: &Path,
-    display: Display,
-    once: &[String],
-    runtime: &Runtime,
-    socket_root: Option<&Path>,
-    android_admission: Option<&str>,
+    options: &RunnerOptions,
 ) -> Result<u32> {
     let start = Start {
         started_by: "app",
         runtime: Some(runtime.clone()),
-        socket_root: socket_root.map(Path::to_path_buf),
-        android_admission: android_admission.map(str::to_owned),
+        options: options.clone(),
         ..Start::default()
     };
     start_background_with(exe, dir, display, once, &start)
@@ -1187,12 +1191,7 @@ pub fn start_background_with(
     if let Some(runtime) = &start.runtime {
         child.args(runtime.runner_arguments());
     }
-    if let Some(root) = &start.socket_root {
-        child.arg("--socket-root").arg(root);
-    }
-    if let Some(contract) = &start.android_admission {
-        child.arg("--android-admission").arg(contract);
-    }
+    child.args(start.options.arguments());
     if let Display::Vnc { port } = display {
         child.arg("--vnc-port").arg(port.to_string());
     }
@@ -1233,7 +1232,8 @@ pub fn start_background_with(
         .stdin(Stdio::null())
         .stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log));
-    let mut child = ManagedChild::spawn(child, start.socket_root.is_some())?;
+    let tied = start.options.lifetime == Lifetime::TiedToHost;
+    let mut child = ManagedChild::spawn(child, tied)?;
     // The runner process waits qmp_ready_timeout() for QEMU, so wait a little longer.
     let deadline = Instant::now() + qmp_ready_timeout() + Duration::from_secs(10);
     while Instant::now() < deadline {
@@ -1243,7 +1243,7 @@ pub fn start_background_with(
                 && (record.qmp_port == 0 && record.qmp_socket.is_none()
                     || control::verified_qmp(&record).is_ok())
             {
-                if start.socket_root.is_some() {
+                if tied {
                     std::thread::Builder::new()
                         .name("runner-reaper".into())
                         .spawn(move || {
@@ -1277,7 +1277,7 @@ pub struct LaunchOptions {
     pub hold: bool,
     /// Give the guest no sound. Audio is on unless this is set.
     pub no_audio: bool,
-    pub socket_root: Option<PathBuf>,
+    pub runner: RunnerOptions,
 }
 
 /// A QEMU the runner has started and found answering QMP. Dropping it
@@ -1352,18 +1352,21 @@ pub fn launch(
     if !qemu.is_file() {
         return Err(format!("packaged QEMU missing: {}", qemu.display()).into());
     }
-    let android_release = if cfg!(target_os = "android") {
+    // Android's runners always carry these; refuse a start that lost them.
+    #[cfg(target_os = "android")]
+    if rt.release_digest().is_none() || options.runner.sockets.private_dir().is_none() {
+        return Err("Android requires a release digest and a private socket root".into());
+    }
+    // A runtime given the signed release digest is checked against it.
+    let android_release = if rt.release_digest().is_some() {
         crate::catalogue::load_android_archive(rt.data(), rt.release_digest())?
     } else {
         None
     };
     if let Some(release) = &android_release {
         release.check_executable(&qemu)?;
-        #[cfg(target_os = "android")]
-        {
-            release.check_helpers(rt)?;
-            release.check_chd(&qemu, &rt.qemu_img())?;
-        }
+        release.check_helpers(rt)?;
+        release.check_chd(&qemu, &rt.qemu_img())?;
     } else {
         let keymap = rt.data().join("keymaps/en-us");
         if !keymap.is_file() {
@@ -1373,7 +1376,7 @@ pub fn launch(
     // Asked before the machine lock and the share switch are taken: a QEMU
     // that hangs must not hold them while the probe times out.
     let want_android_ahb = cfg!(target_os = "android")
-        && options.socket_root.is_some()
+        && options.runner.sockets.private_dir().is_some()
         && matches!(display, Display::Shm { .. } | Display::ShmV4 { .. })
         && matches!(offering.product.as_str(), "octane" | "octane2");
     let (protocol, android_ahb) =
@@ -1391,14 +1394,11 @@ pub fn launch(
     // A machine without its storage is not started, and gains nothing.
     origami_machine::stores::check_state(dir, offering)?;
     let lock = run_record::lock_for_edit(dir, "starting it again")?;
-    #[cfg(target_os = "android")]
-    if options.socket_root.is_none() {
-        return Err("Android requires a private socket root".into());
-    }
     #[cfg(unix)]
     let private = options
-        .socket_root
-        .as_deref()
+        .runner
+        .sockets
+        .private_dir()
         .map(|root| run_record::PrivatePaths::new(root, dir))
         .transpose()?;
     let android_user_network =
@@ -1416,7 +1416,7 @@ pub fn launch(
         paths.clear_stale(&lock)?;
     }
     #[cfg(not(unix))]
-    if options.socket_root.is_some() {
+    if options.runner.sockets.private_dir().is_some() {
         return Err("private runner requires Unix sockets".into());
     }
     for warning in origami_machine::emu_id::running_twin_warnings(dir, file) {
@@ -1424,10 +1424,12 @@ pub fn launch(
     }
     // The switch runs in the runner, which also waits on QEMU, so it
     // lives exactly as long as the guest.
-    #[cfg(target_os = "android")]
-    let share_net =
-        origami_machine::shares::start_private(dir, file, options.socket_root.as_deref().unwrap())?;
-    #[cfg(not(target_os = "android"))]
+    #[cfg(unix)]
+    let share_net = match options.runner.sockets.private_dir() {
+        Some(root) => origami_machine::shares::start_private(dir, file, root)?,
+        None => origami_machine::shares::start(dir, file)?,
+    };
+    #[cfg(not(unix))]
     let share_net = origami_machine::shares::start(dir, file)?;
     // A hosted private network is the NIC's own peer; any other switch sits
     // beside the machine's network.
@@ -1486,6 +1488,7 @@ pub fn launch(
         offering,
         display,
         ports.as_ref(),
+        options.runner.drive_cache,
         android_ahb,
         android_user_network,
     )?;
@@ -1591,7 +1594,8 @@ pub fn launch(
                 });
             }
         }
-        let mut child = ManagedChild::spawn(command, options.socket_root.is_some())?;
+        let mut child =
+            ManagedChild::spawn(command, options.runner.lifetime == Lifetime::TiedToHost)?;
         let relay = child
             .take_stderr()
             .map(|stderr| std::thread::spawn(move || crate::quiet::relay(stderr)));
@@ -1649,7 +1653,8 @@ pub fn launch(
                         .chain(args.iter().cloned())
                         .collect(),
                     #[cfg(any(all(unix, test), target_os = "android"))]
-                    host_audio_disabled: options.socket_root.is_some() && !start_muted,
+                    host_audio_disabled: options.runner.sockets.private_dir().is_some()
+                        && !start_muted,
                     #[cfg(unix)]
                     display_listener,
                     _lock: lock,
@@ -2130,6 +2135,7 @@ mod tests {
             offering,
             Display::None,
             None,
+            DriveCache::default(),
             false,
             true,
         )
@@ -2155,6 +2161,7 @@ mod tests {
             offering,
             Display::None,
             Some(&ports),
+            DriveCache::default(),
             false,
             true,
         )
@@ -2206,6 +2213,7 @@ mod tests {
             offering,
             Display::None,
             None,
+            DriveCache::default(),
             false,
             true,
         )
@@ -2713,11 +2721,119 @@ mod tests {
     }
 
     #[test]
-    fn only_an_android_writable_qcow2_disk_writes_through() {
-        assert_eq!(drive_cache("qcow2", false, true), ",cache=writethrough");
-        assert_eq!(drive_cache("qcow2", true, true), "");
-        assert_eq!(drive_cache("chd", false, true), "");
-        assert_eq!(drive_cache("qcow2", false, false), "");
+    fn only_a_writable_qcow2_disk_writes_through_when_asked() {
+        let through = DriveCache {
+            qcow2_write_through: true,
+        };
+        assert_eq!(drive_cache("qcow2", false, through), ",cache=writethrough");
+        assert_eq!(drive_cache("qcow2", true, through), "");
+        assert_eq!(drive_cache("chd", false, through), "");
+        assert_eq!(drive_cache("qcow2", false, DriveCache::default()), "");
+    }
+
+    #[test]
+    fn a_runtime_given_a_release_digest_is_checked_before_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let digest = "ab".repeat(32);
+        let rt = Runtime::with_paths(dir.path(), dir.path().join("data"), None)
+            .with_release_digest(digest);
+        fs::write(rt.qemu(), "").unwrap();
+        let machines = test_machines();
+        let offer = preset(&machines, "origin200-1").unwrap();
+        let error = launch(
+            &rt,
+            &machines,
+            dir.path(),
+            &machine(offer),
+            offer,
+            Display::None,
+            &[],
+            &LaunchOptions::default(),
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(error.contains("release manifest"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_runner_is_started_with_the_options_it_is_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("runner");
+        crate::test_support::script(&exe, "printf '%s\\n' \"$@\" > \"$0.args\"\nexit 1");
+        let machine_dir = dir.path().join("m");
+        fs::create_dir(&machine_dir).unwrap();
+        let rt = Runtime::with_paths(dir.path(), dir.path(), None);
+        let options = RunnerOptions {
+            lifetime: Lifetime::TiedToHost,
+            sockets: origami_engine::Sockets::PrivateDir("/run/s".into()),
+            admission: Some("{}".into()),
+            drive_cache: DriveCache {
+                qcow2_write_through: true,
+            },
+        };
+        let result =
+            start_background_configured(&exe, &machine_dir, Display::None, &[], &rt, &options);
+        assert!(result.is_err());
+        let args = fs::read_to_string(dir.path().join("runner.args")).unwrap();
+        let args: Vec<_> = args.lines().collect();
+        for expected in [
+            "--tied-to-host",
+            "--private-sockets",
+            "/run/s",
+            "--admission",
+            "--qcow2-write-through",
+        ] {
+            assert!(args.contains(&expected), "{expected} missing from {args:?}");
+        }
+    }
+
+    #[test]
+    fn the_drive_cache_choice_reaches_the_drive_options() {
+        let machines = test_machines();
+        let offer = preset(&machines, "origin200-1").unwrap();
+        let mut file = machine(offer);
+        let drive = |name: &str, image: &str, read_only| origami_machine::Drive {
+            name: name.into(),
+            kind: "disk".into(),
+            bus: 0,
+            target: 1,
+            image: image.into(),
+            read_only,
+            overlay: false,
+        };
+        file.drive = vec![
+            drive("a", "a.qcow2", false),
+            drive("b", "b.qcow2", true),
+            drive("c", "c.chd", false),
+        ];
+        let options = |cache| {
+            let args = launch_arguments(
+                &machines,
+                Path::new("/m"),
+                &file,
+                offer,
+                Display::None,
+                None,
+                cache,
+                false,
+                false,
+            )
+            .unwrap();
+            args.into_iter()
+                .filter(|a| a.starts_with("if=none,id=drive"))
+                .collect::<Vec<_>>()
+        };
+        let through = options(DriveCache {
+            qcow2_write_through: true,
+        });
+        assert!(through[0].ends_with(",cache=writethrough"), "{through:?}");
+        assert!(!through[1].contains("cache="), "{through:?}");
+        assert!(!through[2].contains("cache="), "{through:?}");
+        assert!(options(DriveCache::default())
+            .iter()
+            .all(|o| !o.contains("cache=")));
     }
 
     #[test]
@@ -2977,6 +3093,7 @@ mod tests {
             offer,
             Display::ShmV4 { fd: Some(7) },
             None,
+            DriveCache::default(),
             true,
             false,
         )
@@ -3055,6 +3172,7 @@ mod tests {
                 offer,
                 Display::ShmV4 { fd: Some(7) },
                 None,
+                DriveCache::default(),
                 false,
                 false,
             )

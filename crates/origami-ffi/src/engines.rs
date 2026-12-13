@@ -191,7 +191,7 @@ pub(crate) fn build_android(
     )
     .with_cache_dir(media_cache)
     .with_release_digest(release_digest);
-    let qemu = Arc::new(origami_qemu::RunnerEngine::with_socket_root(
+    let qemu = Arc::new(origami_qemu::RunnerEngine::for_android(
         runtime,
         runner.clone(),
         socket_root.to_owned(),
@@ -199,9 +199,12 @@ pub(crate) fn build_android(
     #[allow(unused_mut)]
     let mut list: Vec<Arc<dyn Engine>> = vec![qemu.clone()];
     #[cfg(feature = "iris")]
-    let iris = Arc::new(origami_iris::IrisEngine::with_socket_root(
+    let iris = Arc::new(origami_iris::IrisEngine::with_options(
         runner,
-        socket_root,
+        origami_engine::RunnerOptions {
+            drive_cache: Default::default(),
+            ..origami_engine::RunnerOptions::android(socket_root)
+        },
     ));
     #[cfg(feature = "iris")]
     {
