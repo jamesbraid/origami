@@ -362,7 +362,6 @@ mirror!(
     OrigamiSettingsLabel,
     f::SettingsLabel,
     Allow,
-    CopyDisplayMode,
     Default,
     DetachDrive,
     ExtraKeysWithAHardwareKeyboard,

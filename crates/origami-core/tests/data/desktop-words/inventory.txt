@@ -980,7 +980,6 @@
 "Control"
 "Copied"
 "Copy"
-"Copy display mode"
 "Copy report"
 "Copy version information"
 "Could not change the CD."

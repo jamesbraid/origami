@@ -358,7 +358,6 @@ ui_strings! {
 ui_strings! {
     SettingsLabel,
     Allow => "Allow",
-    CopyDisplayMode => "Copy display mode",
     Default => "Default",
     DetachDrive => "Detach drive?",
     ExtraKeysWithAHardwareKeyboard => "Extra keys with a hardware keyboard",
