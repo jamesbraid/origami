@@ -25,7 +25,7 @@ class PrivateQemuLaunchTest {
         val root = File(context.filesDir, "launch-${System.nanoTime()}")
         val data = File(context.filesDir, "qemu")
         val digest = copyQemuRuntimeData(context.assets, data)
-        val core = OrigamiCore.openAndroid(root.absolutePath, context.applicationInfo.nativeLibraryDir,
+        val core = openAndroidCore(root.absolutePath, context.applicationInfo.nativeLibraryDir,
             data.absolutePath, digest, context.cacheDir.absolutePath, null)
         try {
             val offering = core.catalogue().first { it.engine == "qemu" && it.product == "octane2" }

@@ -52,7 +52,7 @@ class SerialConsoleInstrumentedTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val root = File(context.cacheDir, "serial-${System.nanoTime()}").apply { mkdirs() }
         val prom = File(root, "prom.bin").apply { writeBytes(ByteArray(16)) }
-        val core = OrigamiCore.openAndroid(
+        val core = openAndroidCore(
             root.absolutePath,
             context.applicationInfo.nativeLibraryDir,
             root.absolutePath,

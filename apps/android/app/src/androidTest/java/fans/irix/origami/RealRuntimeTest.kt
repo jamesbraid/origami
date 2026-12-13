@@ -28,7 +28,7 @@ class RealRuntimeTest {
             assertFalse("writable: $name", file.canWrite())
         }
         val (data, digest) = copyAndCheckQemuRuntime(context)
-        OrigamiCore.openAndroid(File(context.filesDir, "machines").absolutePath, native.absolutePath,
+        openAndroidCore(File(context.filesDir, "machines").absolutePath, native.absolutePath,
             data.absolutePath, digest, context.cacheDir.absolutePath, null).use { core ->
             try {
                 assertEquals(setOf("qemu", "iris"), core.engines().map { it.id }.toSet())
@@ -51,7 +51,7 @@ class RealRuntimeTest {
         assumeTrue(InstrumentationRegistry.getArguments().getString("staticCatalogue") == "true")
         val context = ApplicationProvider.getApplicationContext<Context>()
         val (data, digest) = copyAndCheckQemuRuntime(context)
-        OrigamiCore.openAndroid(File(context.filesDir, "machines").absolutePath,
+        openAndroidCore(File(context.filesDir, "machines").absolutePath,
             context.applicationInfo.nativeLibraryDir, data.absolutePath, digest, context.cacheDir.absolutePath, null).use { core ->
             try {
                 assertSupportedOfferings(core)

@@ -69,7 +69,7 @@ class NbdOctaneProbeTest {
         args.getString("expectedChdSha256")?.let { assertEquals("unexpected CHD fixture", it, original) }
         val data = File(context.filesDir, "qemu")
         val digest = copyQemuRuntimeData(context.assets, data)
-        val core = OrigamiCore.openAndroid(root.absolutePath, context.applicationInfo.nativeLibraryDir,
+        val core = openAndroidCore(root.absolutePath, context.applicationInfo.nativeLibraryDir,
             data.absolutePath, digest, context.cacheDir.absolutePath, null)
         try {
             val key = if (existingMachine != null) {

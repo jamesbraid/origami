@@ -49,7 +49,7 @@ class PrivateIrisLaunchTest {
         val original = hash()
         assertEquals("ad5c07c61c6e4f64eb3c864e3af501a3ffe13f5dead40102fd4322ca31dd02b5", original)
         val root = File(context.filesDir, "indy-${System.nanoTime()}")
-        val core = OrigamiCore.openAndroid(root.absolutePath, context.applicationInfo.nativeLibraryDir,
+        val core = openAndroidCore(root.absolutePath, context.applicationInfo.nativeLibraryDir,
             File(context.filesDir, "qemu").absolutePath, "", context.cacheDir.absolutePath, null)
         try {
             val offering = core.catalogue().first { it.engine == "iris" && it.product == "indy" }

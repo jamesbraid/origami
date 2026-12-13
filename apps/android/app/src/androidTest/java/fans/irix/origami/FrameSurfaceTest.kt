@@ -32,7 +32,7 @@ class FrameSurfaceTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val root = File(context.cacheDir, "surface-${System.nanoTime()}").apply { mkdirs() }
         val prom = File(root, "prom.bin").apply { writeBytes(ByteArray(16)) }
-        val core = OrigamiCore.openAndroid(root.absolutePath, context.applicationInfo.nativeLibraryDir,
+        val core = openAndroidCore(root.absolutePath, context.applicationInfo.nativeLibraryDir,
             root.absolutePath, "", context.cacheDir.absolutePath, null)
         try {
             val operation = core.createMachine(OrigamiCreateRequest("Display", "fake.1", null, null,

@@ -21,7 +21,7 @@ class HardwareDiskBenchTest {
         val root = File(context.filesDir, "bench-${System.nanoTime()}")
         val data = File(context.filesDir, "qemu")
         val digest = copyQemuRuntimeData(context.assets, data)
-        OrigamiCore.openAndroid(root.absolutePath, context.applicationInfo.nativeLibraryDir,
+        openAndroidCore(root.absolutePath, context.applicationInfo.nativeLibraryDir,
             data.absolutePath, digest, context.cacheDir.absolutePath, null).use { core ->
             try {
                 core.setAndroidMemoryInfo(androidHostMemory(context))

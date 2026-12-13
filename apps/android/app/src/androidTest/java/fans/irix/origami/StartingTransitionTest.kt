@@ -48,7 +48,7 @@ class StartingTransitionTest {
         val root = File(context.cacheDir, "startup-transition-${System.nanoTime()}").apply { mkdirs() }
         try {
             val prom = File(root, "prom.bin").apply { writeBytes(ByteArray(16)) }
-            OrigamiCore.openAndroid(root.absolutePath, context.applicationInfo.nativeLibraryDir,
+            openAndroidCore(root.absolutePath, context.applicationInfo.nativeLibraryDir,
                 root.absolutePath, "", context.cacheDir.absolutePath, null).use { core ->
                 try {
                     val machineKey = core.createMachine(OrigamiCreateRequest("Transition", "fake.1", null, null,

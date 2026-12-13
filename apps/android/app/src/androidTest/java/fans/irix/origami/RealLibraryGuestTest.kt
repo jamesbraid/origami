@@ -50,7 +50,7 @@ class RealLibraryGuestTest {
         val root = File(context.filesDir, "machines")
         val data = File(context.filesDir, "qemu")
         val digest = copyQemuRuntimeData(context.assets, data)
-        val key = OrigamiCore.openAndroid(root.absolutePath, context.applicationInfo.nativeLibraryDir,
+        val key = openAndroidCore(root.absolutePath, context.applicationInfo.nativeLibraryDir,
             data.absolutePath, digest, context.cacheDir.absolutePath, null).use { core ->
             try {
                 val offering = core.catalogue().first { it.engine == engine && it.id == "$product.1" && it.hasDisplay }

@@ -46,7 +46,7 @@ class SerialConsoleCaptureTest {
         InstrumentationRegistry.getArguments().getString("window")?.let { assertEquals(it == "expanded", expanded) }
         val root = File(context.cacheDir, "serial-capture-${System.nanoTime()}").apply { mkdirs() }
         val prom = File(root, "prom.bin").apply { writeBytes(ByteArray(16)) }
-        val core = OrigamiCore.openAndroid(root.absolutePath, context.applicationInfo.nativeLibraryDir,
+        val core = openAndroidCore(root.absolutePath, context.applicationInfo.nativeLibraryDir,
             root.absolutePath, "", context.cacheDir.absolutePath, null)
         var machine: OrigamiMachine? = null
         val selected = mutableStateOf<OrigamiMachine?>(null)
