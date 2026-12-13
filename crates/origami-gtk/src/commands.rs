@@ -92,7 +92,22 @@ fn extra(id: &str, title: &str, accels: &[&str], group: Group) -> Command {
 
 /// The commands, the core's first.
 pub fn table(core: &Core) -> Vec<Command> {
-    let mut out: Vec<Command> = core.commands().into_iter().map(from_core).collect();
+    // This app words and places the View scales itself until it takes the core's.
+    let mut out: Vec<Command> = core
+        .commands()
+        .into_iter()
+        .filter(|c| {
+            !matches!(
+                c.id.as_str(),
+                "view.fit"
+                    | "view.actual-size"
+                    | "view.scale-1x"
+                    | "view.scale-2x"
+                    | "machine.follow-mouse"
+            )
+        })
+        .map(from_core)
+        .collect();
     // The core's Capture mouse has no Linux shortcut; this app has had one.
     if let Some(c) = out.iter_mut().find(|c| c.id == "machine.capture-mouse") {
         c.accels.push("<Control><Shift>g".into());
@@ -131,22 +146,22 @@ pub fn table(core: &Core) -> Vec<Command> {
             &["F11"],
             Group::View,
         ),
-        extra(
-            "view.fit",
-            UiString::Fit.text(),
-            &["<Control>9"],
-            Group::View,
-        ),
+        extra("view.fit", "Fit to window", &["<Control>9"], Group::View),
         extra(
             "view.actual-size",
             UiString::ActualSize.text(),
             &["<Control>0"],
             Group::View,
         ),
-        extra("view.scale-1x", "1×", &["<Control><Alt>1"], Group::View),
+        extra(
+            "view.scale-1x",
+            "Scale 1×",
+            &["<Control><Alt>1"],
+            Group::View,
+        ),
         extra(
             "view.scale-2x",
-            UiString::TwoTimes.text(),
+            "Scale 2×",
             &["<Control><Alt>2"],
             Group::View,
         ),

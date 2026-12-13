@@ -962,7 +962,7 @@ public static class Selftest
 
         // --- picture size: the menu sizes the window once, then the picture fills it ---
         var dip = disp.DeviceScale; // device pixels per DIP
-        foreach (var (id, target) in new[] { ("view.actual-size", 1.0), ("view.scale1x", dip), ("view.scale2x", 2 * dip) })
+        foreach (var (id, target) in new[] { ("view.actual-size", 1.0), ("view.scale-1x", dip), ("view.scale-2x", 2 * dip) })
         {
             w.Invoke(id);
             Check($"view: {id} sizes the window so the picture is {target:F2} device px per guest px", await Until(() => ScaleIs(target), 2000), $"factor={disp.LastFactor:F3} window={w.AppWindow.Size.Width}x{w.AppWindow.Size.Height}");
@@ -1154,8 +1154,8 @@ public static class Selftest
         // the view shortcuts, as real keys over the screen: the app takes them and the guest never sees the digit
         var viewKeys = new (string Name, string Id, int[] Scans, int Digit, double? Target)[]
         {
-            ("Ctrl+Alt+2", "view.scale2x", new[] { 0x1D, 0x38, 0x03 }, 3, 2 * dip),
-            ("Ctrl+Alt+1", "view.scale1x", new[] { 0x1D, 0x38, 0x02 }, 2, dip),
+            ("Ctrl+Alt+2", "view.scale-2x", new[] { 0x1D, 0x38, 0x03 }, 3, 2 * dip),
+            ("Ctrl+Alt+1", "view.scale-1x", new[] { 0x1D, 0x38, 0x02 }, 2, dip),
             ("Ctrl+0", "view.actual-size", new[] { 0x1D, 0x0B }, 11, 1.0),
             ("Ctrl+9", "view.fit", new[] { 0x1D, 0x0A }, 10, null),
         };
@@ -1207,7 +1207,7 @@ public static class Selftest
         Win.Scan(0x1D, false, true); Win.Scan(0x38, false, true);
         Check("capture: Ctrl+Alt releases the pointer", await Until(() => !disp.Captured, 2000));
         Win.Scan(0x02, false, true); Win.Scan(0x02, false, false); // '1' with the chord still held: the view shortcut, not a guest key
-        Check("capture: Ctrl+Alt+1 after the release is the view shortcut", await Until(() => w.LastViewCommand == "view.scale1x", 2000), w.LastViewCommand ?? "none");
+        Check("capture: Ctrl+Alt+1 after the release is the view shortcut", await Until(() => w.LastViewCommand == "view.scale-1x", 2000), w.LastViewCommand ?? "none");
         w.Invoke("view.fit");
         Win.Scan(0x38, false, false); Win.Scan(0x1D, false, false); Win.Scan(0x1E, false, false);
         await Task.Delay(150);
@@ -1460,7 +1460,7 @@ public static class Selftest
                 Check("big picture: first window's picture fills the pane on one axis, aspect 1.25", (Math.Abs(brw - (bpw * bdip - bpad)) <= 2 || Math.Abs(brh - (bph * bdip - bpad)) <= 2) && Math.Abs(brw / (double)brh - 1.25) < 0.01,
                     $"picture {brw}x{brh}, pane {bpw * bdip:F0}x{bph * bdip:F0} px, padding {bpad:F0}");
             }
-            foreach (var (id, dpg) in new[] { ("view.actual-size", 1 / bdip), ("view.scale1x", 1.0), ("view.scale2x", 2.0) })
+            foreach (var (id, dpg) in new[] { ("view.actual-size", 1 / bdip), ("view.scale-1x", 1.0), ("view.scale-2x", 2.0) })
             {
                 var wb = WinRect();
                 var (p0w, p0h) = disp.PaneSize;

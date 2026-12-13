@@ -352,6 +352,42 @@ pub fn commands_for(platform: Platform) -> Vec<Command> {
             Always,
             ["Cmd+Q", "Alt+F4", "Ctrl+Q"],
         ),
+        // The View commands, one id each and the macOS words everywhere.
+        command(
+            "view.fit",
+            "Fit to window",
+            "Fill the window with the picture, keeping its shape",
+            MachineRunning,
+            ["Alt+Cmd+9", "Ctrl+9", "Ctrl+9"],
+        ),
+        command(
+            "view.actual-size",
+            UiString::ActualSize.text(),
+            "Show one device pixel for each pixel the machine draws",
+            MachineRunning,
+            ["Cmd+0", "Ctrl+0", "Ctrl+0"],
+        ),
+        command(
+            "view.scale-1x",
+            "Scale 1×",
+            "Show one point for each pixel the machine draws",
+            MachineRunning,
+            ["Alt+Cmd+1", "Ctrl+Alt+1", "Ctrl+Alt+1"],
+        ),
+        command(
+            "view.scale-2x",
+            "Scale 2×",
+            "Show two points for each pixel the machine draws",
+            MachineRunning,
+            ["Alt+Cmd+2", "Ctrl+Alt+2", "Ctrl+Alt+2"],
+        ),
+        command(
+            "machine.follow-mouse",
+            UiString::FollowMyMouse.text(),
+            "Move the pointer into the machine without capturing it",
+            MachineRunning,
+            ["", "", ""],
+        ),
     ]
 }
 

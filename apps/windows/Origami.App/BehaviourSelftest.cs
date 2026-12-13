@@ -86,7 +86,7 @@ static class BehaviourSelftest
         check("behaviour: the core view reports what it drew", reads,
             $"renderer {disp.Renderer}, core view status {disp.CoreViewStatus}, presents {disp.Presents}, error {disp.LastError}, draw {(disp.LastDrawn() is { } d0 ? $"{d0.Width}x{d0.Height} in {d0.SurfaceWidth}x{d0.SurfaceHeight}" : "none")}");
         if (!reads) return;
-        var menu = new Dictionary<string, string> { ["view-fit"] = "view.fit", ["view-actual"] = "view.actual-size", ["view1x"] = "view.scale1x", ["view2x"] = "view.scale2x" };
+        var menu = new Dictionary<string, string> { ["view-fit"] = "view.fit", ["view-actual"] = "view.actual-size", ["view1x"] = "view.scale-1x", ["view2x"] = "view.scale-2x" };
 
         // The core's checker: one JSON request in, one answer out.
         JsonElement Evaluate(object request) => JsonDocument.Parse(uniffi.origami_ffi.OrigamiFfiMethods.OrigamiBehaviourEvaluate(JsonSerializer.Serialize(request))).RootElement;

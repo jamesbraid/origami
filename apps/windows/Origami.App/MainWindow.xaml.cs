@@ -845,8 +845,8 @@ public sealed partial class MainWindow : Window
         new("app.preferences", "Preferences", "Ctrl+,"),
         new("app.about", "About Origami", null),
         new("view.fit", "Fit to window", "Ctrl+9"),
-        new("view.scale1x", "Scale 1x", "Ctrl+Alt+1"),
-        new("view.scale2x", "Scale 2x", "Ctrl+Alt+2"),
+        new("view.scale-1x", "Scale 1×", "Ctrl+Alt+1"),
+        new("view.scale-2x", "Scale 2×", "Ctrl+Alt+2"),
         new("view.actual-size", Ui.T(OrigamiUiString.ActualSize), "Ctrl+0"),
     };
 
@@ -860,7 +860,8 @@ public sealed partial class MainWindow : Window
     /// <summary>Words and clicks for the command bar: titles and tooltips come from the core's table, so no app writes its own.</summary>
     void BuildToolbar()
     {
-        _commands.AddRange(_core.Commands());
+        // The View scales and Follow my mouse are worded and placed here until this app takes the core's.
+        _commands.AddRange(_core.Commands().Where(c => c.Id is not ("view.fit" or "view.actual-size" or "view.scale-1x" or "view.scale-2x" or "machine.follow-mouse")));
         _commands.AddRange(AppOnly);
         string Title(string id) => _commands.First(c => c.Id == id).Title;
         void Tip(DependencyObject o, string id) => ToolTipService.SetToolTip(o, Ui.Tooltip(id));
@@ -978,8 +979,8 @@ public sealed partial class MainWindow : Window
             case "machine.new" when !_dialogOpen: _ = RunAsync(NewMachineAsync); break;
             case "window.diagnostics": OpenDiagnostics(); break;
             case "view.fit": LastViewCommand = id; Say(OrigamiFfiMethods.OrigamiToast(new OrigamiToastKind.PictureSize(Ui.T(OrigamiUiString.Fit)), OrigamiPlatform.Windows).Text); break; // it always does
-            case "view.scale1x": LastViewCommand = id; SizeWindowForPicture(1, "scale 1x"); break;
-            case "view.scale2x": LastViewCommand = id; SizeWindowForPicture(2, "scale 2x"); break;
+            case "view.scale-1x": LastViewCommand = id; SizeWindowForPicture(1, "scale 1x"); break;
+            case "view.scale-2x": LastViewCommand = id; SizeWindowForPicture(2, "scale 2x"); break;
             case "view.actual-size": LastViewCommand = id; SizeWindowForPicture(1 / Root.XamlRoot.RasterizationScale, "actual size"); break;
             case "app.about": OpenAbout(); break;
             case "app.quit": Win.RequestClose(LibraryWindow.Hwnd); break;
