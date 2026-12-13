@@ -2,6 +2,7 @@
 
 use crate::catalogue::offering_data;
 use crate::runtime::Runtime;
+use origami_machine::error::{Kind, Kinded};
 use origami_machine::stores::StorePreparer;
 use origami_machine::{assets, Offering, Result};
 use std::ffi::OsString;
@@ -82,11 +83,20 @@ fn firmware_in(
             None => assets::acquire(&input.kind),
         }
         .map(Some)
-        .map_err(|error| format!("{error}; supply {option} FILE").into())
+        .map_err(|error| with_supply_hint(error, option))
     };
     let boot_prom = image("boot-prom", boot_prom, "--prom")?
         .ok_or_else(|| format!("{} reads no boot PROM", offering.topology))?;
     Ok((boot_prom, image("io-prom", io_prom, "--io-prom")?))
+}
+
+/// `error` with the option that supplies the file, keeping the kind it was raised with.
+fn with_supply_hint(error: origami_machine::Error, option: &str) -> origami_machine::Error {
+    let text = format!("{error}; supply {option} FILE");
+    match Kinded::kind_of(error.as_ref()) {
+        Some(kind) => Kinded::new(kind, text).into(),
+        None => text.into(),
+    }
 }
 
 /// The 256-byte update header that opens an O2 PROM media image, which the
@@ -115,8 +125,12 @@ fn flash_image_boot_prom(
     else {
         return Ok(None);
     };
-    let mut image = fs::read(boot_prom)
-        .map_err(|error| format!("cannot read PROM image {}: {error}", boot_prom.display()))?;
+    let mut image = fs::read(boot_prom).map_err(|error| {
+        Kinded::new(
+            Kind::NotFound,
+            format!("cannot read PROM image {}: {error}", boot_prom.display()),
+        )
+    })?;
     if image.starts_with(b"PROM") && image.len() > O2_UPDATE_HEADER {
         image.drain(..O2_UPDATE_HEADER);
     }
@@ -198,6 +212,31 @@ impl StorePreparer for Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_supply_hint_keeps_the_kind_the_error_was_raised_with() {
+        let offline: origami_machine::Error =
+            Kinded::new(Kind::MissingFirmware, "cannot acquire PROM p.bin").into();
+        let hinted = with_supply_hint(offline, "--prom");
+        assert_eq!(
+            hinted.to_string(),
+            "cannot acquire PROM p.bin; supply --prom FILE"
+        );
+        assert_eq!(
+            Kinded::kind_of(hinted.as_ref()),
+            Some(Kind::MissingFirmware)
+        );
+        let plain = with_supply_hint("no manifest".into(), "--prom");
+        assert_eq!(Kinded::kind_of(plain.as_ref()), None);
+    }
+
+    #[test]
+    fn an_unreadable_prom_image_is_not_found_by_kind() {
+        let machines = crate::test_machines();
+        let o2 = origami_machine::preset(&machines, "o2").unwrap();
+        let error = flash_image_boot_prom(o2, Path::new("/no/such/prom")).unwrap_err();
+        assert_eq!(Kinded::kind_of(error.as_ref()), Some(Kind::NotFound));
+    }
 
     #[test]
     fn the_o2_flash_image_drops_the_media_header_and_pads_with_ff() {

@@ -18,6 +18,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+/// What a start says when Iris has no PROM to run, which only a build
+/// without the embedded PROMs can lack.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn needs_a_prom() -> origami_machine::Error {
+    origami_machine::error::Kinded::new(
+        origami_machine::error::Kind::MissingFirmware,
+        "iris needs a PROM file on Android",
+    )
+    .into()
+}
+
 pub struct IrisEngine {
     /// The `origami` executable that hosts the machine: it is run as
     /// `_serve DIR`, and has iris linked in.
@@ -139,7 +150,7 @@ impl Engine for IrisEngine {
                 return Err("iris does not take an I/O PROM".into());
             }
             Ok(FirmwareSet {
-                boot_prom: boot_prom.ok_or("iris needs a PROM file on Android")?.into(),
+                boot_prom: boot_prom.ok_or_else(needs_a_prom)?.into(),
                 io_prom: None,
             })
         }
@@ -289,6 +300,15 @@ impl Engine for IrisEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_prom_is_missing_firmware_by_kind() {
+        let error = needs_a_prom();
+        assert_eq!(
+            origami_machine::error::Kinded::kind_of(error.as_ref()),
+            Some(origami_machine::error::Kind::MissingFirmware)
+        );
+    }
 
     #[test]
     fn the_version_is_the_commit_the_lock_pins() {

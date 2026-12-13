@@ -165,7 +165,13 @@ impl Drop for HeldLock {
 /// Hold the returned lock for the edit. A running machine holds the same lock
 /// for its whole life, so no separate liveness probe is needed.
 pub fn lock_for_edit(dir: &Path, action: &str) -> Result<EditLock> {
-    try_lock_for_edit(dir)?.ok_or_else(|| format!("stop the machine before {action}").into())
+    try_lock_for_edit(dir)?.ok_or_else(|| {
+        crate::error::Kinded::new(
+            crate::error::Kind::Busy,
+            format!("stop the machine before {action}"),
+        )
+        .into()
+    })
 }
 
 /// Take a machine lock if it is free, or return None when another holder owns it.
@@ -307,6 +313,17 @@ pub fn is_locked(dir: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editing_a_held_machine_is_busy_by_kind() {
+        let root = tempfile::tempdir().unwrap();
+        let _held = lock_for_edit(root.path(), "test").unwrap();
+        let error = lock_for_edit(root.path(), "changing it").err().unwrap();
+        assert_eq!(
+            crate::error::Kinded::kind_of(error.as_ref()),
+            Some(crate::error::Kind::Busy)
+        );
+    }
 
     #[test]
     fn interrupted_private_run_is_recorded_and_cleared_under_its_lock() {

@@ -1166,7 +1166,11 @@ pub fn start_background_with(
     start: &Start,
 ) -> Result<u32> {
     if !runner_released(dir, Duration::from_secs(5))? {
-        return Err("machine is already running".into());
+        return Err(origami_machine::error::Kinded::new(
+            origami_machine::error::Kind::Busy,
+            "machine is already running",
+        )
+        .into());
     }
     fs::create_dir_all(dir.join("logs"))?;
     let log_path = dir.join("logs/runner.log");
