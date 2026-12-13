@@ -318,8 +318,9 @@ impl Engine {
             (hd.w, hd.h, hd.present, hd.spec.unsupported)
         };
         let hello = self.viewers[vi].hello.clone().unwrap();
-        let too_large = width > hello.max_width
-            || height > hello.max_height
+        // A limit of 0 means unlimited, as in QEMU's C producer.
+        let too_large = (hello.max_width != 0 && width > hello.max_width)
+            || (hello.max_height != 0 && height > hello.max_height)
             || (hello.max_slot_bytes != 0
                 && self.slot_size(h) > hello.max_slot_bytes as u64 * wire::REGION_ALIGN);
         {

@@ -700,6 +700,10 @@ mod tests {
 
         /// Connect a viewer that lists `kinds`, and read what it is sent.
         fn join(&mut self, kinds: &[KindOffer]) -> (Conn, usize) {
+            self.join_limited(kinds, 4096, 4096)
+        }
+
+        fn join_limited(&mut self, kinds: &[KindOffer], max_w: u32, max_h: u32) -> (Conn, usize) {
             let (viewer, producer) = UnixStream::pair().unwrap();
             self.e.accept(producer);
             let vi = self.e.viewers.len() - 1;
@@ -717,8 +721,8 @@ mod tests {
                 name: "unit".into(),
                 storage,
                 credit: 2,
-                max_width: 4096,
-                max_height: 4096,
+                max_width: max_w,
+                max_height: max_h,
                 prev_viewer_id: 0,
                 max_slot_bytes: 0,
                 prev_handles_taken: 0,
@@ -820,6 +824,24 @@ mod tests {
         // Credit 2 is now used up: a third picture waits for a release.
         request_with(&mut rig, &mut c, vi, 11);
         assert_eq!(frames(&c).len(), 2);
+    }
+
+    #[test]
+    fn a_viewer_limit_of_zero_means_no_limit() {
+        for (w, h, too_large) in [(0, 0, false), (0, 4096, false), (63, 0, true)] {
+            let mut rig = Rig::new(cfg());
+            let (c, _) = rig.join_limited(&[], w, h);
+            let head = c.got.iter().find_map(|m| match m {
+                ToViewer::Head(x) => Some(x),
+                _ => None,
+            });
+            let head = head.unwrap();
+            assert_eq!(
+                head.flags & wire::HEAD_TOO_LARGE != 0,
+                too_large,
+                "limits {w}x{h}"
+            );
+        }
     }
 
     #[test]

@@ -72,6 +72,7 @@ pub const CHECKS: &[(&str, Check)] = &[
     ("input/ownership", input_owner),
     ("limits/queue-overflow", limits_overflow),
     ("limits/head-too-large", limits_too_large),
+    ("limits/zero-means-unlimited", limits_zero_unlimited),
     ("security/silent-connection", security_silent),
     ("gpu/no-extension-no-path", crate::gpu::no_extension),
     #[cfg(unix)]
@@ -1832,6 +1833,23 @@ fn limits_too_large(c: &Ctx) -> R<()> {
     );
     v.s.request(0, false).map_err(|e| e.to_string())?;
     v.quiet(QUIET, "head beyond max_width")?;
+    Ok(())
+}
+
+fn limits_zero_unlimited(c: &Ctx) -> R<()> {
+    let v = V::connect(
+        &c.t,
+        &Opts {
+            max_w: 0,
+            max_h: 0,
+            ..Opts::default()
+        },
+    )?;
+    let h = v.head(0)?;
+    ensure!(
+        h.flags & wire::HEAD_TOO_LARGE == 0 && !h.slot_region.is_empty(),
+        "HEAD {h:?} is TOO_LARGE for a viewer with no limit"
+    );
     Ok(())
 }
 
