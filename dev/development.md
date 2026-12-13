@@ -105,8 +105,8 @@ dependency, including git ones, so the default test run skips it.
 
 The Windows runner has no compiler. Build the Rust parts elsewhere with
 `cargo xtask dist --app --platform windows-x86_64 --target x86_64-pc-windows-gnu
---prebuild DIR` (needs `uniffi-bindgen-cs`, pinned in
-`crates/origami-ffi/bindings/csharp/gen.sh`), then run the cross-built
+--prebuild DIR` (which installs `uniffi-bindgen-cs`, pinned in
+`xtask/src/bindings.rs`, into `target/tools`), then run the cross-built
 `DIR/xtask.exe dist --app --prebuilt DIR` on Windows, where `dotnet publish`
 builds the app. `.github/workflows/package-windows.yml` does both.
 
@@ -243,7 +243,10 @@ writes the unsigned `origami-<version>-android-arm64.apk` to `DIR` (default
   library that needs one. Each library must be an AArch64 ELF with 16 KiB
   segment alignment whose dependencies are bundled or in the NDK's API 30
   sysroot.
-- `crates/origami-ffi/bindings/kotlin/gen.sh` generates the Kotlin bindings
+- `cargo xtask bindings check --library LIB` generates Kotlin (from LIB), Swift and C#
+  and fails on an item they do not all declare unless
+  `crates/origami-ffi/bindings/surface-allowlist.txt` names it.
+- `cargo xtask bindings kotlin --library LIB --out DIR` generates the Kotlin bindings
   from the JNI library, and the machine pictures come from `cargo xtask stills`
   as for the other apps.
 - Gradle assembles the release APK from a copy of `apps/android`. A release
@@ -346,8 +349,8 @@ instrumented tests, on Forgejo and on GitHub:
 ```sh
 cargo xtask ndk-cargo build --locked -p origami-ffi --lib --no-default-features \
   --features qemu,iris,render,android-hardware-buffer
-crates/origami-ffi/bindings/kotlin/gen.sh "$STAGED/kotlin" \
-  target/aarch64-linux-android/debug/liborigami_ffi.so
+cargo xtask bindings kotlin --out "$STAGED/kotlin" \
+  --library target/aarch64-linux-android/debug/liborigami_ffi.so
 cd apps/android
 ./gradlew :app:testDebugUnitTest -PorigamiArtifacts="$STAGED"        # JVM tests
 ```

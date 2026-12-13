@@ -24,7 +24,6 @@ concurrency:
 
 env:
   CBINDGEN_VERSION: 0.29.4
-  UNIFFI_BINDGEN_CS_TAG: v0.12.0+v0.32.0
 
 jobs:
   linux:
@@ -54,12 +53,6 @@ jobs:
           bin: cbindgen
           key: cbindgen-${{ env.CBINDGEN_VERSION }}
           install: cargo install cbindgen --version "$CBINDGEN_VERSION" --locked
-      - name: Install the C# generator
-        uses: ./.github/actions/cargo-bin
-        with:
-          bin: uniffi-bindgen-cs
-          key: uniffi-bindgen-cs-${{ env.UNIFFI_BINDGEN_CS_TAG }}
-          install: cargo install uniffi-bindgen-cs --locked --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag "$UNIFFI_BINDGEN_CS_TAG"
       - name: Format
         run: cargo fmt --all --check
       - name: Lint
@@ -77,9 +70,9 @@ jobs:
       - name: Compile and run the C program
         run: crates/origami-ffi/bindings/c/run.sh
       - name: Generate the Swift bindings
-        run: crates/origami-ffi/bindings/swift/gen.sh "$RUNNER_TEMP/swift"
+        run: cargo xtask bindings swift --out "$RUNNER_TEMP/swift"
       - name: Generate the C# bindings
-        run: crates/origami-ffi/bindings/csharp/gen.sh "$RUNNER_TEMP/csharp"
+        run: cargo xtask bindings csharp --out "$RUNNER_TEMP/csharp"
       - name: Check the desktop bindings name nothing Android-only
         run: |
           # Only the Platform value `android` may appear; Android's words and helpers are gated to its target.
@@ -123,9 +116,5 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
-      - name: Install the C# generator
-        run: |
-          cargo install uniffi-bindgen-cs --locked \
-            --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag "$UNIFFI_BINDGEN_CS_TAG"
       - name: Generate the C# bindings, build the test program and run it
         run: crates/origami-ffi/bindings/csharp/run.sh

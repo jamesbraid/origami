@@ -36,12 +36,6 @@ jobs:
       - uses: ./.github/actions/cargo-cache
         with:
           name: package-windows
-      - name: Install the C# generator (the pin crates/origami-ffi/bindings/csharp/gen.sh names)
-        uses: ./.github/actions/cargo-bin
-        with:
-          bin: uniffi-bindgen-cs
-          key: uniffi-bindgen-cs-v0.12.0+v0.32.0
-          install: cargo install uniffi-bindgen-cs --locked --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag v0.12.0+v0.32.0
       # The runner must not import libstdc++-6.dll, which a user's machine lacks: put only the
       # static archives where the linker looks first, so -lstdc++ and -lwinpthread resolve to them.
       - name: Static MinGW runtime

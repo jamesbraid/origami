@@ -7,7 +7,7 @@ repo=$(cd "$here/../../../.." && pwd)
 target=${CARGO_TARGET_DIR:-$repo/target}
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-"$here/gen.sh" "$out" "$target"
+(cd "$repo" && cargo xtask bindings swift --out "$out")
 swiftc -o "$out/bindings-test" "$here/main.swift" "$out/origami_ffi.swift" \
   -Xcc -fmodule-map-file="$out/origami_ffiFFI.modulemap" \
   -Xcc -fmodule-map-file="$here/../../include/module.modulemap" \

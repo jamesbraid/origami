@@ -16,13 +16,15 @@
 //! cargo xtask tokens [--check]
 //! cargo xtask icons [--check]
 //! cargo xtask selftest --display [--out DIR]
-//! cargo xtask setup android [--check] [sdk | build-tools | emulator | rust]...
+//! cargo xtask setup android [--check] [--default] [sdk | build-tools | emulator | rust]...
 //! cargo xtask check android-cfg
+//! cargo xtask bindings kotlin|swift|csharp --out DIR [--library FILE] | check --library FILE
 //! ```
 
 mod android;
 mod app;
 mod archive;
+mod bindings;
 mod check;
 mod container;
 mod design;
@@ -605,9 +607,12 @@ fn main() {
     let result = (|| -> Result<()> {
         let Some((command, rest)) = args.split_first() else {
             return Err(
-                "usage: cargo xtask runtime | test | selftest --display | dist | container | setup android | stills | bump qemu|instigator TAG | tokens [--check] | icons [--check] | check android-cfg".into(),
+                "usage: cargo xtask runtime | test | selftest --display | dist | container | setup android | bindings | stills | bump qemu|instigator TAG | tokens [--check] | icons [--check] | check android-cfg".into(),
             );
         };
+        if command == "bindings" {
+            return bindings::run_bindings(rest);
+        }
         if command == "setup" {
             return setup::run_setup(rest);
         }

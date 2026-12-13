@@ -8,9 +8,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Installed as `bindings/csharp/gen.sh` documents: v0.12.0+v0.32.0, `--locked`.
-const BINDGEN_CS: &str = "uniffi-bindgen-cs";
-
 /// Everything the app step needs from the shared product staging.
 pub struct Product<'a> {
     pub platform: &'a str,
@@ -436,14 +433,7 @@ fn windows_prebuild(out: &Path, target: Option<&str>, platform: &str) -> Result<
         archive::copy_file(&from, &out.join(to))?;
     }
     fs::create_dir_all(out.join("Generated"))?;
-    let mut bindgen = Command::new(BINDGEN_CS);
-    bindgen
-        .arg("--library")
-        .arg(release.join("origami_ffi.dll"))
-        .arg("--out-dir")
-        .arg(out.join("Generated"))
-        .current_dir(root().join("crates/origami-ffi"));
-    run(bindgen)?;
+    crate::bindings::csharp(&release.join("origami_ffi.dll"), &out.join("Generated"))?;
     fs::copy(&notices_file, out.join("THIRD_PARTY_NOTICES"))?;
     Ok(())
 }

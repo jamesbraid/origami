@@ -34,17 +34,11 @@ runs:
       run: |
         cargo build --locked --release --target x86_64-pc-windows-gnu -p origami-ffi
         cargo build --locked --release --target x86_64-pc-windows-gnu --bin origami
-    - uses: ./.github/actions/cargo-bin
-      with:
-        bin: uniffi-bindgen-cs
-        key: uniffi-bindgen-cs-v0.12.0+v0.32.0
-        install: cargo install uniffi-bindgen-cs --locked --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag v0.12.0+v0.32.0
     - name: Generate the C# bindings and collect
       shell: bash
-      # uniffi-bindgen-cs runs cargo metadata, so it must run inside a crate.
       run: |
-        mkdir -p out/Generated out/native-out
-        (cd crates/origami-ffi && uniffi-bindgen-cs --library ../../target/x86_64-pc-windows-gnu/release/origami_ffi.dll --out-dir "$GITHUB_WORKSPACE/out/Generated")
+        mkdir -p out/native-out
+        cargo xtask bindings csharp --library target/x86_64-pc-windows-gnu/release/origami_ffi.dll --out out/Generated
         cp target/x86_64-pc-windows-gnu/release/origami_ffi.dll out/native-out/
         cp target/ghostty-vt/1.0.1-windows-x86_64/ghostty-vt.dll out/native-out/
         cp target/x86_64-pc-windows-gnu/release/origami.exe out/native-out/

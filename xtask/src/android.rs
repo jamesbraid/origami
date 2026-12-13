@@ -1005,11 +1005,13 @@ pub fn dist(
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         check_elf(&name, &fs::read(&path)?, Some(&sysroot))?;
     }
-    let mut bindings = Command::new(root().join("crates/origami-ffi/bindings/kotlin/gen.sh"));
-    bindings
-        .arg(stage.join("kotlin"))
-        .arg(libs.join("liborigami_ffi.so"));
-    run(bindings)?;
+    crate::bindings::run_bindings(&[
+        "kotlin".into(),
+        "--out".into(),
+        stage.join("kotlin").display().to_string(),
+        "--library".into(),
+        libs.join("liborigami_ffi.so").display().to_string(),
+    ])?;
 
     let artifacts = format!("-PorigamiArtifacts={}", stage.display());
     let (task, built) = if debug {
