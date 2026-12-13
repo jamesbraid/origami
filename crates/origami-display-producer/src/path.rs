@@ -826,6 +826,64 @@ mod tests {
         assert_eq!(frames(&c).len(), 2);
     }
 
+    fn sample_now(rig: &mut Rig, c: &mut Conn, vi: usize, frame_seen: u64) {
+        (&c.sock)
+            .write_all(
+                &wire::Request {
+                    head: 0,
+                    kinds: wire::REQ_FRAME,
+                    frame_seen,
+                    cursor_seen: 0,
+                    flags: wire::REQ_SAMPLE_NOW,
+                }
+                .encode(),
+            )
+            .unwrap();
+        rig.e.on_readable(vi);
+        rig.pump(c, vi);
+    }
+
+    fn frames(c: &Conn) -> usize {
+        c.got
+            .iter()
+            .filter(|m| matches!(m, ToViewer::Frame(_)))
+            .count()
+    }
+
+    /// A rig whose head is slow enough that a quarter period outlasts the test.
+    fn slow_rig() -> Rig {
+        let mut rig = Rig::new(cfg());
+        rig.e.heads[0].spec.refresh_mhz = 1000;
+        rig
+    }
+
+    #[test]
+    fn a_sample_now_after_a_cancelled_composition_asks_for_a_new_one() {
+        let mut rig = slow_rig();
+        let (mut c, vi) = rig.join(&[]);
+        request(&mut rig, &mut c, vi);
+        assert_eq!(frames(&c), 1);
+        // The last sample is older than a quarter period, so SAMPLE_NOW starts its own.
+        let (id, start) = rig.e.heads[0].latest.unwrap();
+        rig.e.heads[0].latest = Some((id, start.saturating_sub(10_000_000_000)));
+        // The viewer's SAMPLE_NOW reserves a composition, then the machine pauses.
+        sample_now(&mut rig, &mut c, vi, 1);
+        assert!(rig.e.heads[0].reserved.is_some());
+        rig.e.set_paused(true);
+        assert!(rig.e.heads[0].reserved.is_none());
+        rig.e.set_paused(false);
+        // Nothing was composed for the cancelled one, so it cannot answer this request.
+        sample_now(&mut rig, &mut c, vi, 1);
+        assert!(
+            rig.e.heads[0].reserved.is_some(),
+            "the request shared a composition that never ran"
+        );
+        let (id, _) = rig.e.push_begin(0).unwrap();
+        rig.e.push_complete(0, id, Some(&[9; 256 * 8]));
+        rig.pump(&mut c, vi);
+        assert_eq!(frames(&c), 2);
+    }
+
     #[test]
     fn a_viewer_limit_of_zero_means_no_limit() {
         for (w, h, too_large) in [(0, 0, false), (0, 4096, false), (63, 0, true)] {

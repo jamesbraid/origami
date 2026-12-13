@@ -944,6 +944,8 @@ impl Engine {
         let hd = &mut self.heads[h as usize];
         hd.done_ctr = hd.sample_ctr;
         hd.reserved = None;
+        // Nothing composed for these ids, so a later request must not share them.
+        hd.latest = None;
         self.evaluate(h);
     }
 
