@@ -7,7 +7,7 @@ stage=${1:?usage: instrumented-stage.sh STAGE_DIR}
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
 triple=x86_64-linux-android
 # The NDK version is the one the release build uses.
-ndk=$(sed -n 's/^const NDK: &str = "\(.*\)";$/\1/p' "$repo/xtask/src/android.rs")
+ndk=$(sed -n 's/^\(pub \)\{0,1\}const NDK: &str = "\([^"]*\)";$/\2/p' "$repo/xtask/src/android.rs")
 [ -n "$ndk" ] || { echo "no NDK version in xtask/src/android.rs" >&2; exit 1; }
 llvm=$ANDROID_HOME/ndk/$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
 target=${CARGO_TARGET_DIR:-$repo/target}
