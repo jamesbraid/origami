@@ -770,6 +770,10 @@ mod tests {
     }
 
     fn request(rig: &mut Rig, c: &mut Conn, vi: usize) {
+        request_with(rig, c, vi, 7);
+    }
+
+    fn request_with(rig: &mut Rig, c: &mut Conn, vi: usize, fill: u8) {
         (&c.sock)
             .write_all(
                 &wire::Request {
@@ -784,8 +788,38 @@ mod tests {
             .unwrap();
         rig.e.on_readable(vi);
         let (id, _) = rig.e.push_begin(0).unwrap();
-        rig.e.push_complete(0, id, Some(&[7; 256 * 8]));
+        rig.e.push_complete(0, id, Some(&[fill; 256 * 8]));
         rig.pump(c, vi);
+    }
+
+    #[test]
+    fn a_viewer_holding_its_first_gpu_buffer_is_sent_the_next_picture_in_another_slot() {
+        let mut rig = Rig::new(cfg());
+        let (mut c, vi) = rig.join(&[ahb()]);
+        assert_eq!(c.paths()[0].kind, gb::KIND_AHB);
+        let frames = |c: &Conn| -> Vec<(u32, u64)> {
+            c.got
+                .iter()
+                .filter_map(|m| match m {
+                    ToViewer::Frame(f) => Some((f.region, f.serial)),
+                    _ => None,
+                })
+                .collect()
+        };
+        // The viewer never releases the first lease, as while it still samples that buffer.
+        request_with(&mut rig, &mut c, vi, 7);
+        request_with(&mut rig, &mut c, vi, 9);
+        let sent = frames(&c);
+        assert_eq!(
+            sent.len(),
+            2,
+            "the second picture waited for the first lease"
+        );
+        assert_ne!(sent[0].0, sent[1].0, "the held buffer was written again");
+        assert!(sent[1].1 > sent[0].1);
+        // Credit 2 is now used up: a third picture waits for a release.
+        request_with(&mut rig, &mut c, vi, 11);
+        assert_eq!(frames(&c).len(), 2);
     }
 
     #[test]

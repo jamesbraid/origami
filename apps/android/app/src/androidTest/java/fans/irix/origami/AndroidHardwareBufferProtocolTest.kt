@@ -15,7 +15,7 @@ class AndroidHardwareBufferProtocolTest {
         val context = instrumentation.targetContext
         val binary = File(context.applicationInfo.nativeLibraryDir, "libahbproducer-test.so")
         assertTrue("native AHB producer test is missing", binary.isFile)
-        val name = "android::tests::two_credit_viewer_keeps_old_frame_while_producer_advances_and_drains"
+        val name = "path::tests::a_viewer_holding_its_first_gpu_buffer_is_sent_the_next_picture_in_another_slot"
 
         fun run(vararg args: String): String {
             val output = File.createTempFile("ahb-protocol-", ".log", context.cacheDir)
