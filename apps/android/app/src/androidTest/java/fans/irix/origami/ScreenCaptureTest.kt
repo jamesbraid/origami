@@ -95,6 +95,10 @@ class ScreenCaptureTest {
     private var dark by mutableStateOf(false)
     private var expanded by mutableStateOf(false)
 
+    /** The identity screens also show the memory the core allows. */
+    private fun setupOffering(state: String) = if (state.startsWith("setup-identity"))
+        offering.copy(memoryChoices = listOf(OrigamiMemoryChoice(128u, true, null))) else offering
+
     @Test fun capturesLibraryAndSetupStates() {
         var toolbarTextColor = android.graphics.Color.BLACK
         var guestAction: OrigamiActionKind? = null
@@ -148,11 +152,8 @@ class ScreenCaptureTest {
                                 locked = state == "settings-locked", busy = false, expanded = expanded,
                                 networkModes = emptyList(), bootConsole = null,
                                 onChange = {}, onNetwork = {}, onPowerOff = {}, onBack = {},
-                                memoryAdmissions = if (state == "settings-memory-limited") listOf(
-                                    OrigamiAndroidMemoryAdmission(
-                                        128u, false, 128uL * 1024uL * 1024uL,
-                                        428uL * 1024uL * 1024uL, "Needs more memory than this device has",
-                                    ),
+                                memoryChoices = if (state == "settings-memory-limited") listOf(
+                                    OrigamiMemoryChoice(128u, false, "Needs more memory than this device has"),
                                 ) else emptyList(),
                                 initialPane = if (state == "settings-memory-limited") 1 else null,
                             )
@@ -172,8 +173,8 @@ class ScreenCaptureTest {
                                 OrigamiCdChange(if (state == "cd-inserted") "install.iso" else null, 4u, true, state == "cd-inserted", null),
                                 busy = state == "cd-busy", onChoose = {}, onDetach = {})
                             else -> MediaSetup(
-                                if (state == "setup-loading" || state == "setup-catalogue-error") emptyList() else listOf(offering),
-                                if (state == "setup-loading" || state == "setup-catalogue-error") null else offering,
+                                if (state == "setup-loading" || state == "setup-catalogue-error") emptyList() else listOf(setupOffering(state)),
+                                if (state == "setup-loading" || state == "setup-catalogue-error") null else setupOffering(state),
                                 "Test Indy",
                                 if (state == "setup-ready") Uri.parse("content://example/rom.bin") else null,
                                 if (state == "setup-ready") Uri.parse("content://example/disk.chd") else null,
@@ -202,13 +203,6 @@ class ScreenCaptureTest {
                                 }.takeIf { state.startsWith("setup-identity") },
                                 identityCaption = if (state.startsWith("setup-identity")) origamiMachineIdCaption(8u) else null,
                                 onPreviewIdentity = if (state.startsWith("setup-identity")) ({}) else null,
-                                offeringAdmissions = if (state.startsWith("setup-identity")) listOf(
-                                    OrigamiAndroidOffering(
-                                        offering,
-                                        listOf(OrigamiAndroidMemoryAdmission(128u, true, 1024uL * 1024uL * 1024uL,
-                                            428uL * 1024uL * 1024uL, null)),
-                                    ),
-                                ) else null,
                                 memoryPerNodeMib = if (state.startsWith("setup-identity")) offering.memoryDefaultMib else null,
                             )
                         }

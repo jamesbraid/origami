@@ -120,9 +120,7 @@ import uniffi.origami_ffi.OrigamiSurface
 import uniffi.origami_ffi.OrigamiPlatform
 import uniffi.origami_ffi.OrigamiCachedDisk
 import uniffi.origami_ffi.OrigamiCdChange
-import uniffi.origami_ffi.OrigamiAndroidMemoryAdmission
 import uniffi.origami_ffi.OrigamiMemoryAdmission
-import uniffi.origami_ffi.OrigamiAndroidOffering
 import uniffi.origami_ffi.OrigamiComponent
 import uniffi.origami_ffi.OrigamiCommand
 import uniffi.origami_ffi.origamiCommandEnabled
@@ -137,6 +135,7 @@ import uniffi.origami_ffi.OrigamiMachine
 import uniffi.origami_ffi.OrigamiMachineState
 import uniffi.origami_ffi.OrigamiShownState
 import uniffi.origami_ffi.OrigamiMachineView
+import uniffi.origami_ffi.OrigamiMemoryChoice
 import uniffi.origami_ffi.OrigamiOsview
 import uniffi.origami_ffi.OrigamiNetworkMode
 import uniffi.origami_ffi.OrigamiOffering
@@ -170,7 +169,7 @@ private data class SettingsPage(
     val model: String,
     val settings: OrigamiMachineSettings,
     val bootConsole: OrigamiBootConsole?,
-    val memoryOptions: List<OrigamiAndroidMemoryAdmission>,
+    val memoryOptions: List<OrigamiMemoryChoice>,
     val driveRows: List<OrigamiDriveRow>,
 )
 
@@ -275,7 +274,6 @@ class MainActivity : ComponentActivity() {
     private val networkSettings = NetworkSettings()
     private var setup by mutableStateOf(false)
     private var offerings: List<OrigamiOffering> by mutableStateOf(emptyList())
-    private var offeringAdmissions: List<OrigamiAndroidOffering> by mutableStateOf(emptyList())
     private var selectedOffering: OrigamiOffering? by mutableStateOf(null)
     private var newName by mutableStateOf("")
     private var nameProblem by mutableStateOf<String?>(null)
@@ -929,12 +927,10 @@ class MainActivity : ComponentActivity() {
             }
         } }) { core ->
             core.setAndroidMemoryInfo(androidHostMemory(this))
-            val admissions = core.androidCatalogue()
-            val available = admissions.map { it.offering }
+            val available = core.catalogue()
             runOnUiThread {
                 if (!isDestroyed && setup && setupLoadGeneration == generation) {
                     offerings = available
-                    offeringAdmissions = admissions
                     setupLoading = false
                     val saved = restoreOfferingKey ?: selectedOffering?.let { it.engine + ":" + it.id }
                     // An empty list leaves the error null so the dialog says no machines are available.
@@ -1039,8 +1035,7 @@ class MainActivity : ComponentActivity() {
 
     private fun selectedMemoryAllowed(offering: OrigamiOffering): Boolean {
         val selected = setupMemoryMib ?: offering.memoryDefaultMib
-        return offeringAdmissions.firstOrNull { it.offering.engine == offering.engine && it.offering.id == offering.id }
-            ?.memory?.firstOrNull { it.memoryPerNodeMib == selected }?.allowed == true
+        return offering.memoryChoices.firstOrNull { it.mib == selected }?.allowed == true
     }
 
     private fun createMachine() {
@@ -1677,7 +1672,7 @@ class MainActivity : ComponentActivity() {
                 }
                 SettingsPage(key, view.name, settingsModelLabel(machines, key, view.product), settings,
                     runCatching { machine.bootConsole() }.getOrNull(),
-                    core.androidMemoryOptions(settings.nodes, settings.memoryAllowedMib), rows)
+                    settings.memoryChoices, rows)
             }
             runOnUiThread {
                 if (!isDestroyed && settingsKey == key) {
@@ -2071,7 +2066,7 @@ class MainActivity : ComponentActivity() {
             onIdentityDraftChange = { identityDraft = it; identityPreview = null; identityGeneration++ },
             onPreviewIdentity = ::previewIdentity,
             onCreateWithIdentity = { draft -> if (draft == identityDraft) createMachine() },
-            offeringAdmissions = offeringAdmissions, memoryPerNodeMib = setupMemoryMib,
+            memoryPerNodeMib = setupMemoryMib,
             onMemoryPerNode = { setupMemoryMib = it; pendingMetered = null },
             onCreateWithOptions = { draft, memory ->
                 if (draft == identityDraft && memory == (setupMemoryMib ?: selectedOffering?.memoryDefaultMib)) createMachine()
@@ -2490,7 +2485,7 @@ class MainActivity : ComponentActivity() {
                             onShareFolder = { name -> addSharedFolder(page.key, name) },
                             localNetworkAvailable = localNetworkGranted,
                             onAllowLocalNetwork = ::allowLocalNetwork,
-                            memoryAdmissions = page.memoryOptions,
+                            memoryChoices = page.memoryOptions,
                             driveRows = page.driveRows,
                         )
                     }

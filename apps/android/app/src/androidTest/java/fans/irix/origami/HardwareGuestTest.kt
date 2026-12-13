@@ -46,7 +46,7 @@ class HardwareGuestTest {
         val data = File(context.filesDir, "qemu")
         val digest = copyQemuRuntimeData(context.assets, data)
 
-        OrigamiCore.openAndroid(
+        openAndroidCore(
             root.absolutePath, context.applicationInfo.nativeLibraryDir,
             data.absolutePath, digest, context.cacheDir.absolutePath, null,
         ).use { core ->
@@ -60,12 +60,8 @@ class HardwareGuestTest {
                     prom.absolutePath, null, engine,
                     OrigamiSystemDisk.Image(disk.absolutePath, managedMedia, true), null,
                 )
-                val operation = if (managedMedia) {
-                    core.checkAndroidMedia(disk.absolutePath, prom.absolutePath, offering.id, engine)
-                    core.createAndroidMachine(request)
-                } else {
-                    core.createMachine(request)
-                }
+                if (managedMedia) core.checkAndroidMedia(disk.absolutePath, prom.absolutePath, offering.id, engine)
+                val operation = core.createMachine(request)
                 val key = operation.use { create ->
                     assertEquals("create $product", OrigamiOperationState.Succeeded, create.wait(startSeconds * 1000u))
                     requireNotNull(create.resultMachine())

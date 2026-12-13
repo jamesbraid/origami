@@ -1,6 +1,5 @@
 # Items the Kotlin, Swift and C# bindings do not all declare (cargo xtask bindings check).
 # Kotlin comes from the Android library. Entries only leave: a lane that removes an Android-only item deletes its line.
-constructor_origamicore_open_android
 func_origami_alert_text
 func_origami_android_closed_origami
 func_origami_android_error
@@ -39,10 +38,7 @@ func_origami_title_and_value
 func_origami_title_with_colon
 func_origami_transfer_label
 func_origami_typed_text_problem
-method_origamicore_android_catalogue
-method_origamicore_android_memory_options
 method_origamicore_check_android_media
-method_origamicore_create_android_machine
 method_origamicore_fake_advance_frame
 method_origamicore_fake_input
 method_origamicore_fake_lit

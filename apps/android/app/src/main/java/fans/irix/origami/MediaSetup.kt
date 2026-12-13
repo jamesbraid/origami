@@ -78,7 +78,6 @@ import uniffi.origami_ffi.OrigamiReadyDisk
 import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.OrigamiIdentityPreview
 import uniffi.origami_ffi.OrigamiIdentityField
-import uniffi.origami_ffi.OrigamiAndroidOffering
 import uniffi.origami_ffi.origamiDiskOptions
 import uniffi.origami_ffi.origamiUiString
 import uniffi.origami_ffi.OrigamiAndroidError
@@ -167,7 +166,6 @@ internal fun MediaSetup(
     onIdentityDraftChange: ((AndroidIdentityDraft) -> Unit)? = null,
     onPreviewIdentity: ((AndroidIdentityDraft) -> Unit)? = null,
     onCreateWithIdentity: ((AndroidIdentityDraft) -> Unit)? = null,
-    offeringAdmissions: List<OrigamiAndroidOffering>? = null,
     memoryPerNodeMib: UInt? = null,
     onMemoryPerNode: ((UInt?) -> Unit)? = null,
     onCreateWithOptions: ((AndroidIdentityDraft, UInt?) -> Unit)? = null,
@@ -212,12 +210,10 @@ internal fun MediaSetup(
     val diskName = diskResult?.takeIf { it.first == disk }?.second
     val validOffering = selected != null && offerings.any { it.id == selected.id && it.engine == selected.engine }
     val selectedOffering = selected
-    val selectedAdmissions = offeringAdmissions?.firstOrNull {
-        selectedOffering != null && it.offering.id == selectedOffering.id && it.offering.engine == selectedOffering.engine
-    }?.memory.orEmpty()
+    val memoryChoices = selectedOffering?.memoryChoices.orEmpty()
     val selectedMemory = currentMemoryPerNodeMib ?: selected?.memoryDefaultMib
-    val memoryAllowed = offeringAdmissions == null || selectedMemory != null &&
-        selectedAdmissions.firstOrNull { it.memoryPerNodeMib == selectedMemory }?.allowed == true
+    val memoryAllowed = memoryChoices.isEmpty() || selectedMemory != null &&
+        memoryChoices.firstOrNull { it.mib == selectedMemory }?.allowed == true
     val needsProm = selectedDiskChoice != OrigamiDiskChoice.INSTALL &&
         selected?.let { origamiRequiresLocalProm(it.engine) } == true
     val diskReady = when (selectedDiskChoice) {
@@ -307,23 +303,23 @@ internal fun MediaSetup(
                         } else if (models.isEmpty()) {
                             Text(origamiAndroidError(OrigamiAndroidError.NO_SUPPORTED_MACHINES_ARE_AVAILABLE))
                         } else {
-                            OfferingPicker(selected, models, offeringAdmissions, ::selectOffering)
-                            if (offeringAdmissions == null) {
+                            OfferingPicker(selected, models, ::selectOffering)
+                            if (memoryChoices.isEmpty()) {
                                 selected?.let { Text(origamiMib(it.memoryDefaultMib), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
                         }
-                        if (offeringAdmissions != null && selected != null) {
-                            val selectedMemoryProblem = selectedAdmissions
-                                .firstOrNull { it.memoryPerNodeMib == selectedMemory }
+                        if (memoryChoices.isNotEmpty()) {
+                            val selectedMemoryProblem = memoryChoices
+                                .firstOrNull { it.mib == selectedMemory }
                                 ?.takeUnless { it.allowed }
                                 ?.problem
                             SetupPicker(
                                 settingText(OrigamiUiString.MEMORY_PER_NODE),
                                 selectedMemory?.let { origamiMib(it) }.orEmpty(),
-                                selectedAdmissions.map { memory ->
-                                    SettingOption(memory.memoryPerNodeMib, origamiMib(memory.memoryPerNodeMib), memory.allowed, memory.problem)
+                                memoryChoices.map { memory ->
+                                    SettingOption(memory.mib, origamiMib(memory.mib), memory.allowed, memory.problem)
                                 },
-                                enabled = selectedAdmissions.size > 1,
+                                enabled = memoryChoices.size > 1,
                                 isError = selectedMemoryProblem != null,
                                 onSelect = ::changeMemoryPerNode,
                             )
@@ -550,17 +546,14 @@ private fun EnginePicker(label: String, selected: String, engines: List<String>,
 private fun OfferingPicker(
     selected: OrigamiOffering?,
     offerings: List<OrigamiOffering>,
-    admissions: List<OrigamiAndroidOffering>?,
     onSelect: (OrigamiOffering) -> Unit,
 ) {
     SetupPicker(
         origamiUiString(OrigamiUiString.MODEL), selected?.label.orEmpty(),
         offerings.map { offering ->
-            val memory = admissions?.firstOrNull {
-                it.offering.id == offering.id && it.offering.engine == offering.engine
-            }?.memory
-            val enabled = admissions == null || memory?.any { it.allowed } == true
-            val problem = if (enabled) null else memory?.firstNotNullOfOrNull { it.problem }
+            val memory = offering.memoryChoices
+            val enabled = memory.isEmpty() || memory.any { it.allowed }
+            val problem = if (enabled) null else memory.firstNotNullOfOrNull { it.problem }
                 ?: origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE)
             SettingOption(offering, origamiModelWithMemory(offering.label, offering.memoryDefaultMib), enabled, problem)
         },

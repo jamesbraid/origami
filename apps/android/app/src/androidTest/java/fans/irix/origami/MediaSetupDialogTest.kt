@@ -24,8 +24,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import uniffi.origami_ffi.OrigamiOffering
-import uniffi.origami_ffi.OrigamiAndroidOffering
-import uniffi.origami_ffi.OrigamiAndroidMemoryAdmission
+import uniffi.origami_ffi.OrigamiMemoryChoice
 import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.OrigamiIdentityField
 import uniffi.origami_ffi.OrigamiIdentityPreview
@@ -252,20 +251,16 @@ class MediaSetupDialogTest {
     }
 
     @Test fun coreMemoryOptionsGateDefaultAndAllowASelectedSmallerSize() {
-        val offering = OrigamiOffering("indy.1", "Indy", "iris", "indy", "indy", "Indy",
-            true, true, 1u, 1u, 128u, listOf(64u, 128u))
         val blocked = "Needs more memory than this device has"
-        val admissions = listOf(
-            OrigamiAndroidMemoryAdmission(64u, true, 512uL * 1024uL * 1024uL, 364uL * 1024uL * 1024uL, null),
-            OrigamiAndroidMemoryAdmission(128u, false, 512uL * 1024uL * 1024uL, 428uL * 1024uL * 1024uL, blocked),
-        )
+        val offering = OrigamiOffering("indy.1", "Indy", "iris", "indy", "indy", "Indy",
+            true, true, 1u, 1u, 128u, listOf(64u, 128u),
+            memoryChoices = listOf(OrigamiMemoryChoice(64u, true, null), OrigamiMemoryChoice(128u, false, blocked)))
         var memory by mutableStateOf<UInt?>(128u)
         compose.setContent {
             MediaSetup(
                 listOf(offering), offering, "Indy", Uri.parse("content://fixture/rom.bin"),
                 Uri.parse("content://fixture/disk.chd"), false, null,
                 onSelect = {}, onName = {}, onProm = {}, onDisk = {}, onCreate = {}, onCancel = {},
-                offeringAdmissions = listOf(OrigamiAndroidOffering(offering, admissions)),
                 memoryPerNodeMib = memory,
                 onMemoryPerNode = { memory = it },
             )
@@ -281,16 +276,12 @@ class MediaSetupDialogTest {
 
     @Test fun modelIsVisibleButDisabledWhenEveryCoreMemoryValueIsTooLarge() {
         val offering = OrigamiOffering("indy.1", "Indy", "iris", "indy", "indy", "Indy",
-            true, true, 1u, 1u, 128u, listOf(128u))
-        val admission = OrigamiAndroidMemoryAdmission(
-            128u, false, 128uL * 1024uL * 1024uL, 428uL * 1024uL * 1024uL,
-            "Needs more memory than this device has",
-        )
+            true, true, 1u, 1u, 128u, listOf(128u),
+            memoryChoices = listOf(OrigamiMemoryChoice(128u, false, "Needs more memory than this device has")))
         compose.setContent {
             MediaSetup(
                 listOf(offering), offering, "Indy", null, null, false, null,
                 onSelect = {}, onName = {}, onProm = {}, onDisk = {}, onCreate = {}, onCancel = {},
-                offeringAdmissions = listOf(OrigamiAndroidOffering(offering, listOf(admission))),
             )
         }
         compose.onNodeWithTag("setup-model").performClick()
@@ -300,19 +291,15 @@ class MediaSetupDialogTest {
 
     @Test fun aModelWithAnyAllowedMemoryCanBeSelectedDespiteItsBlockedDefault() {
         val blockedDefault = OrigamiOffering("indy.1", "Indy", "iris", "indy", "indy", "Indy",
-            true, true, 1u, 1u, 128u, listOf(64u, 128u))
-        val admissions = OrigamiAndroidOffering(
-            blockedDefault,
-            listOf(
-                OrigamiAndroidMemoryAdmission(64u, true, 512uL, 364uL, null),
-                OrigamiAndroidMemoryAdmission(128u, false, 512uL, 428uL, "Needs more memory than this device has"),
-            ),
-        )
+            true, true, 1u, 1u, 128u, listOf(64u, 128u),
+            memoryChoices = listOf(
+                OrigamiMemoryChoice(64u, true, null),
+                OrigamiMemoryChoice(128u, false, "Needs more memory than this device has"),
+            ))
         compose.setContent {
             MediaSetup(
                 listOf(blockedDefault), blockedDefault, "Indy", null, null, false, null,
                 onSelect = {}, onName = {}, onProm = {}, onDisk = {}, onCreate = {}, onCancel = {},
-                offeringAdmissions = listOf(admissions),
                 memoryPerNodeMib = 128u,
             )
         }

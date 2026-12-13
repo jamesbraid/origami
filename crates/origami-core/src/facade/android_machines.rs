@@ -24,12 +24,6 @@ pub struct AndroidMemoryAdmission {
     pub problem: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AndroidOfferingSummary {
-    pub offering: OfferingSummary,
-    pub memory: Vec<AndroidMemoryAdmission>,
-}
-
 pub fn is_supported(engine: &str, offering: &str) -> bool {
     ANDROID_OFFERINGS
         .iter()
@@ -174,38 +168,6 @@ pub fn unsupported_admission(nodes: u32, memory_per_node_mib: u32) -> AndroidMem
     }
 }
 
-pub fn android_offerings(
-    offerings: &[OfferingSummary],
-    memory: Option<AndroidHostMemory>,
-) -> Vec<AndroidOfferingSummary> {
-    android_offerings_inner(filter_supported(offerings, ANDROID_OFFERINGS), memory)
-}
-
-#[cfg(any(test, feature = "fake"))]
-pub fn android_test_offerings(
-    offerings: &[OfferingSummary],
-    memory: AndroidHostMemory,
-) -> Vec<AndroidOfferingSummary> {
-    android_offerings_inner(offerings.to_vec(), Some(memory))
-}
-
-fn android_offerings_inner(
-    offerings: Vec<OfferingSummary>,
-    memory: Option<AndroidHostMemory>,
-) -> Vec<AndroidOfferingSummary> {
-    offerings
-        .into_iter()
-        .map(|offering| {
-            let memory = offering
-                .memory_accepted_mib
-                .iter()
-                .map(|&mib| memory_admission(memory, offering.nodes, mib))
-                .collect();
-            AndroidOfferingSummary { offering, memory }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,46 +207,17 @@ mod tests {
             offering("indy.1", "qemu", "indy", &[128]),
         ];
 
-        let picked = android_offerings(&offerings, Some(AndroidHostMemory::default()));
+        let picked = filter_supported(&offerings, ANDROID_OFFERINGS);
 
         assert_eq!(
             picked
                 .iter()
-                .map(|entry| (entry.offering.engine.as_str(), entry.offering.id.as_str()))
+                .map(|entry| (entry.engine.as_str(), entry.id.as_str()))
                 .collect::<Vec<_>>(),
             [("iris", "indy.1"), ("qemu", "octane2.1")],
         );
-        assert_eq!(
-            picked[0]
-                .memory
-                .iter()
-                .map(|m| m.memory_per_node_mib)
-                .collect::<Vec<_>>(),
-            [32, 64, 128, 256]
-        );
-        assert_eq!(
-            picked[1]
-                .memory
-                .iter()
-                .map(|m| m.memory_per_node_mib)
-                .collect::<Vec<_>>(),
-            [64, 128, 256]
-        );
-    }
-
-    #[test]
-    fn explicit_fake_diagnostic_catalogue_is_not_filtered_or_memory_gated() {
-        let offerings = vec![offering("fake.1", "fake", "fake", &[64, 128])];
-        let diagnostics = android_test_offerings(
-            &offerings,
-            AndroidHostMemory {
-                total_bytes: u64::MAX,
-                available_bytes: u64::MAX,
-                low_memory: false,
-            },
-        );
-        assert_eq!(diagnostics.len(), 1);
-        assert!(diagnostics[0].memory.iter().all(|option| option.allowed));
+        assert_eq!(picked[0].memory_accepted_mib, [32, 64, 128, 256]);
+        assert_eq!(picked[1].memory_accepted_mib, [64, 128, 256]);
     }
 
     #[test]
@@ -417,53 +350,16 @@ mod tests {
             })
             .collect();
         summaries.push(offering("indy.1", "iris", "indy", &[32, 64, 128, 256]));
-        let allowed = android_offerings(
-            &summaries,
-            Some(AndroidHostMemory {
-                total_bytes: 32 * GIB,
-                available_bytes: 32 * GIB,
-                low_memory: false,
-            }),
-        );
+        let allowed = filter_supported(&summaries, ANDROID_OFFERINGS);
 
         assert_eq!(
             allowed
                 .iter()
-                .map(|entry| (entry.offering.engine.as_str(), entry.offering.id.as_str()))
+                .map(|entry| (entry.engine.as_str(), entry.id.as_str()))
                 .collect::<Vec<_>>(),
             [("qemu", "octane2.1"), ("iris", "indy.1")],
         );
-        assert_eq!(
-            allowed[0]
-                .memory
-                .iter()
-                .map(|m| m.memory_per_node_mib)
-                .collect::<Vec<_>>(),
-            accepted,
-        );
-        assert_eq!(
-            allowed[1]
-                .memory
-                .iter()
-                .map(|m| m.memory_per_node_mib)
-                .collect::<Vec<_>>(),
-            [32, 64, 128, 256],
-        );
-        let pressured = android_offerings(
-            &summaries,
-            Some(AndroidHostMemory {
-                total_bytes: 32 * GIB,
-                available_bytes: 32 * GIB,
-                low_memory: true,
-            }),
-        );
-        assert_eq!(pressured.len(), 2);
-        assert_eq!(pressured[0].memory.len(), accepted.len());
-        assert_eq!(pressured[1].memory.len(), 4);
-        assert!(pressured
-            .iter()
-            .flat_map(|entry| &entry.memory)
-            .all(|option| !option.allowed
-                && option.problem.as_deref() == Some("Needs more memory than this device has")));
+        assert_eq!(allowed[0].memory_accepted_mib, accepted);
+        assert_eq!(allowed[1].memory_accepted_mib, [32, 64, 128, 256]);
     }
 }

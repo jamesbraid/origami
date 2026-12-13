@@ -1052,7 +1052,21 @@ impl Machine {
     pub fn settings(&self) -> CoreResult<MachineSettings> {
         let loaded = crate::open(self.inner.engine.as_ref(), self.inner.dir.path())
             .map_err(CoreError::machine)?;
-        settings::read(&loaded).map_err(CoreError::machine)
+        let mut settings = settings::read(&loaded).map_err(CoreError::machine)?;
+        let engine = self.inner.engine.info().id;
+        settings.memory_choices = settings
+            .memory_allowed_mib
+            .iter()
+            .map(|&mib| {
+                super::core::memory_choice(
+                    &self.inner.shared.android_memory,
+                    &engine,
+                    settings.nodes,
+                    mib,
+                )
+            })
+            .collect();
+        Ok(settings)
     }
 
     /// Move the stopped machine to `mode`. `device` is the Bridged field's

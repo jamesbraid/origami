@@ -167,6 +167,23 @@ settings: MachineSettings {
         128,
         256,
     ],
+    memory_choices: [
+        MemoryChoice {
+            mib: 64,
+            allowed: true,
+            problem: None,
+        },
+        MemoryChoice {
+            mib: 128,
+            allowed: true,
+            problem: None,
+        },
+        MemoryChoice {
+            mib: 256,
+            allowed: true,
+            problem: None,
+        },
+    ],
     pipes: [],
     drives: [],
     disk_target: Some(

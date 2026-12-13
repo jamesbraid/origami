@@ -116,6 +116,10 @@ pub struct OrigamiMachineSettings {
     /// Whether the machine draws on the host GPU; None where no board it has
     /// can. `OrigamiChange::SetHostGpu` changes it.
     pub host_gpu: Option<bool>,
+    /// Each of `memory_allowed_mib` and whether this host can run it beside what runs
+    /// now; the core always says, so a record built by hand in a test may leave it out.
+    #[uniffi(default = [])]
+    pub memory_choices: Vec<OrigamiMemoryChoice>,
 }
 
 impl From<f::MachineSettings> for OrigamiMachineSettings {
@@ -128,6 +132,7 @@ impl From<f::MachineSettings> for OrigamiMachineSettings {
             cpus_per_node_allowed: s.cpus_per_node_allowed,
             memory_per_node_mib: s.memory_per_node_mib,
             memory_allowed_mib: s.memory_allowed_mib,
+            memory_choices: s.memory_choices.into_iter().map(Into::into).collect(),
             pipes: s
                 .pipes
                 .into_iter()

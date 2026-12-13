@@ -490,37 +490,6 @@ impl OrigamiCore {
     }
 }
 
-#[cfg(target_os = "android")]
-#[uniffi::export]
-impl OrigamiCore {
-    /// Open the installed engines with paths owned by the Android application.
-    #[uniffi::constructor(default(media_cache_dir = None))]
-    pub fn open_android(
-        library_root: String,
-        native_library_dir: String,
-        qemu_data_dir: String,
-        qemu_release_digest: String,
-        cache_dir: String,
-        observer: Option<Arc<dyn OrigamiObserver>>,
-        media_cache_dir: Option<String>,
-    ) -> Res<Arc<Self>> {
-        Self::open(
-            OrigamiHostSetup {
-                platform: OrigamiPlatform::Android,
-                library_root,
-                installed: Some(OrigamiInstalledEngines {
-                    native_dir: native_library_dir,
-                    qemu_data_dir,
-                    qemu_release_digest,
-                    cache_dir,
-                    media_cache_dir,
-                }),
-            },
-            observer,
-        )
-    }
-}
-
 #[uniffi::export]
 impl OrigamiCore {
     /// `library_root` is the folder whose children are machine directories.
@@ -529,6 +498,14 @@ impl OrigamiCore {
         library_root: String,
         observer: Option<Arc<dyn OrigamiObserver>>,
     ) -> Res<Arc<OrigamiCore>> {
+        // The desktop layout finds no engine files on a phone and fails much later.
+        if f::Platform::host() == f::Platform::Android && !cfg!(feature = "fake") {
+            return Err(f::CoreError::new(
+                f::ErrorKind::Unsupported,
+                "Open the core with OrigamiCore.open and an OrigamiHostSetup on Android.",
+            )
+            .into());
+        }
         Self::open_for(
             f::Platform::host(),
             f::HostLayout::desktop(library_root),

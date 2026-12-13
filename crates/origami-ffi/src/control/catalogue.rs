@@ -45,6 +45,16 @@ pub struct OrigamiMemoryChoice {
     pub problem: Option<String>,
 }
 
+impl From<f::MemoryChoice> for OrigamiMemoryChoice {
+    fn from(c: f::MemoryChoice) -> Self {
+        Self {
+            mib: c.mib,
+            allowed: c.allowed,
+            problem: c.problem,
+        }
+    }
+}
+
 #[cfg(target_os = "android")]
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct OrigamiAndroidHostMemory {
@@ -76,13 +86,6 @@ impl From<f::AndroidMemoryAdmission> for OrigamiAndroidMemoryAdmission {
     }
 }
 
-#[cfg(target_os = "android")]
-#[derive(Clone, Debug, uniffi::Record)]
-pub struct OrigamiAndroidOffering {
-    pub offering: OrigamiOffering,
-    pub memory: Vec<OrigamiAndroidMemoryAdmission>,
-}
-
 impl From<f::OfferingSummary> for OrigamiOffering {
     fn from(o: f::OfferingSummary) -> Self {
         Self {
@@ -99,15 +102,7 @@ impl From<f::OfferingSummary> for OrigamiOffering {
             memory_default_mib: o.memory_default_mib,
             memory_accepted_mib: o.memory_accepted_mib,
             firmware: Some(o.firmware.into()),
-            memory_choices: o
-                .memory_choices
-                .into_iter()
-                .map(|c| OrigamiMemoryChoice {
-                    mib: c.mib,
-                    allowed: c.allowed,
-                    problem: c.problem,
-                })
-                .collect(),
+            memory_choices: o.memory_choices.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -368,30 +363,6 @@ impl OrigamiCore {
         });
     }
 
-    pub fn android_catalogue(&self) -> Res<Vec<OrigamiAndroidOffering>> {
-        Ok(self
-            .core
-            .android_catalogue()?
-            .into_iter()
-            .map(|entry| OrigamiAndroidOffering {
-                offering: entry.offering.into(),
-                memory: entry.memory.into_iter().map(Into::into).collect(),
-            })
-            .collect())
-    }
-
-    pub fn android_memory_options(
-        &self,
-        nodes: u32,
-        accepted_mib: Vec<u32>,
-    ) -> Vec<OrigamiAndroidMemoryAdmission> {
-        self.core
-            .android_memory_options(nodes, &accepted_mib)
-            .into_iter()
-            .map(Into::into)
-            .collect()
-    }
-
     pub fn check_android_media(
         &self,
         disk_path: String,
@@ -405,13 +376,6 @@ impl OrigamiCore {
             &offering,
             &engine,
         )?)
-    }
-
-    pub fn create_android_machine(
-        &self,
-        request: OrigamiCreateRequest,
-    ) -> Res<Arc<OrigamiOperation>> {
-        self.create_machine_request(request)
     }
 }
 

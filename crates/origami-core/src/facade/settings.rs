@@ -52,6 +52,8 @@ pub struct MachineSettings {
     pub cpus_per_node_allowed: Vec<u32>,
     pub memory_per_node_mib: u32,
     pub memory_allowed_mib: Vec<u32>,
+    /// Each allowed memory size and whether this host can run it beside what runs now.
+    pub memory_choices: Vec<super::MemoryChoice>,
     pub pipes: Vec<PipeSetting>,
     pub drives: Vec<DriveSetting>,
     /// The first free target on the first SCSI bus, for a disk added in Settings.
@@ -231,6 +233,7 @@ pub(crate) fn read(loaded: &Loaded) -> Result<MachineSettings> {
             .parse()
             .unwrap_or(0),
         memory_allowed_mib: offer.memory.accepted.clone(),
+        memory_choices: vec![],
         pipes: file
             .pipe
             .iter()

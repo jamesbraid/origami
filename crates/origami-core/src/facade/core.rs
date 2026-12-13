@@ -4,15 +4,14 @@
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod archive_import;
 
-use super::android_machines::{
-    self, AndroidHostMemory, AndroidMemoryAdmission, AndroidOfferingSummary,
-};
+use super::android_machines::{self, AndroidHostMemory, AndroidMemoryAdmission};
 use super::commands::{self, Command};
 use super::disks::DiskImageCheck;
 use super::error::{CoreError, CoreResult, ErrorKind};
 use super::event::{Dispatcher, EventKind, Observer, Slot};
 use super::machine::{ExitReason, Machine, MachineState, Shared};
 use super::operation::{self, Operation};
+use super::AndroidError;
 use crate::Report;
 use origami_engine::{Capabilities, Catalogue, Engine};
 use origami_machine::dir::MachineDir;
@@ -76,7 +75,7 @@ fn system_trash(path: &Path) -> Result<(), String> {
 #[cfg(feature = "selftest")]
 static TRASHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-#[cfg(all(feature = "selftest", not(target_os = "android")))]
+#[cfg(feature = "selftest")]
 fn selftest_trash(path: &Path) -> Result<(), String> {
     TRASHED
         .lock()
@@ -188,6 +187,33 @@ pub struct MemoryChoice {
     pub allowed: bool,
     /// Why it is not allowed, in the core's words.
     pub problem: Option<String>,
+}
+
+/// Whether this host can run `nodes` nodes of `mib` MiB beside what already runs,
+/// in the core's words when it cannot. A host with no memory rules allows any.
+pub(super) fn memory_choice(
+    memory: &super::android_reservations::Reservations,
+    engine: &str,
+    nodes: u32,
+    mib: u32,
+) -> MemoryChoice {
+    let allowed = |allowed, problem| MemoryChoice {
+        mib,
+        allowed,
+        problem,
+    };
+    if !memory.enforces(engine) {
+        return allowed(true, None);
+    }
+    if memory.admission(None, nodes, mib).allowed {
+        return allowed(true, None);
+    }
+    let word = if memory.memory().is_none() {
+        AndroidError::OrigamiCouldntCheckTheMemoryAvailable
+    } else {
+        AndroidError::NeedsMoreMemoryThanThisDeviceHas
+    };
+    allowed(false, Some(word.text().to_owned()))
 }
 
 fn firmware_source(profile: &super::HostProfile, engine: &str) -> FirmwareSource {
@@ -448,87 +474,6 @@ impl Core {
         self.inner.android_memory.set_memory(memory);
     }
 
-    /// Unlimited memory for a core of the fake engine, which has no phone to ask.
-    #[cfg(any(test, feature = "fake"))]
-    fn fake_memory(&self) -> Option<AndroidHostMemory> {
-        self.inner
-            .engines
-            .iter()
-            .any(|engine| engine.info().id == "fake")
-            .then_some(AndroidHostMemory {
-                total_bytes: u64::MAX,
-                available_bytes: u64::MAX,
-                low_memory: false,
-            })
-    }
-
-    /// The allowed Android offerings with a device-memory result for each
-    /// accepted memory size.
-    pub fn android_catalogue(&self) -> CoreResult<Vec<AndroidOfferingSummary>> {
-        let memory = self.inner.android_memory.memory();
-        #[cfg(any(test, feature = "fake"))]
-        if let Some(unlimited) = self.fake_memory() {
-            return Ok(android_machines::android_test_offerings(
-                &self.catalogue()?,
-                unlimited,
-            ));
-        }
-        let mut entries = android_machines::android_offerings(&self.catalogue()?, memory);
-        for entry in &mut entries {
-            for option in &mut entry.memory {
-                let result = self.inner.android_memory.admission(
-                    None,
-                    entry.offering.nodes,
-                    option.memory_per_node_mib,
-                );
-                option.budget_bytes = result.budget;
-                option.allowed = result.allowed;
-                if !option.allowed && option.problem.is_none() {
-                    option.problem = android_machines::memory_admission(
-                        Some(AndroidHostMemory::default()),
-                        entry.offering.nodes,
-                        option.memory_per_node_mib,
-                    )
-                    .problem;
-                }
-            }
-        }
-        Ok(entries)
-    }
-
-    /// Whether each accepted per-node memory size fits the current Android budget.
-    pub fn android_memory_options(
-        &self,
-        nodes: u32,
-        accepted_mib: &[u32],
-    ) -> Vec<AndroidMemoryAdmission> {
-        #[cfg(any(test, feature = "fake"))]
-        let fake = self.fake_memory();
-        #[cfg(not(any(test, feature = "fake")))]
-        let fake: Option<AndroidHostMemory> = None;
-        let memory = fake.or_else(|| self.inner.android_memory.memory());
-        accepted_mib
-            .iter()
-            .map(|&mib| {
-                let mut option = android_machines::memory_admission(memory, nodes, mib);
-                if memory.is_some() && fake.is_none() {
-                    let result = self.inner.android_memory.admission(None, nodes, mib);
-                    option.budget_bytes = result.budget;
-                    option.allowed = result.allowed;
-                    if !option.allowed && option.problem.is_none() {
-                        option.problem = android_machines::memory_admission(
-                            Some(AndroidHostMemory::default()),
-                            nodes,
-                            mib,
-                        )
-                        .problem;
-                    }
-                }
-                option
-            })
-            .collect()
-    }
-
     pub fn engines(&self) -> Vec<EngineSummary> {
         self.inner
             .engines
@@ -623,20 +568,7 @@ impl Core {
     }
 
     fn memory_choice(&self, engine: &str, nodes: u32, mib: u32) -> MemoryChoice {
-        if !self.inner.android_memory.enforces(engine) {
-            return MemoryChoice {
-                mib,
-                allowed: true,
-                problem: None,
-            };
-        }
-        let admission =
-            android_machines::memory_admission(self.inner.android_memory.memory(), nodes, mib);
-        MemoryChoice {
-            mib,
-            allowed: admission.allowed,
-            problem: admission.problem,
-        }
+        memory_choice(&self.inner.android_memory, engine, nodes, mib)
     }
 
     /// The machines under the library root, by name. A machine whose file

@@ -749,7 +749,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
                                     } }
                                     if (state.status.value != MachineImportStatus.Running) throw android.os.OperationCanceledException()
                                     core.setAndroidMemoryInfo(androidHostMemory(app))
-                                    core.createAndroidMachine(createRequest)
+                                    core.createMachine(createRequest)
                                 }
                             }
                         },

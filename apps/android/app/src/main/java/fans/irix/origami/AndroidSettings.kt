@@ -60,13 +60,13 @@ import androidx.compose.ui.unit.dp
 import uniffi.origami_ffi.OrigamiAlertKind
 import uniffi.origami_ffi.OrigamiBootConsole
 import uniffi.origami_ffi.OrigamiChange
+import uniffi.origami_ffi.OrigamiMemoryChoice
 import uniffi.origami_ffi.OrigamiDriveRow
 import uniffi.origami_ffi.OrigamiEmptyKind
 import uniffi.origami_ffi.OrigamiMachineSettings
 import uniffi.origami_ffi.OrigamiNetworkChoice
 import uniffi.origami_ffi.OrigamiNetworkMode
 import uniffi.origami_ffi.OrigamiUiString
-import uniffi.origami_ffi.OrigamiAndroidMemoryAdmission
 import uniffi.origami_ffi.origamiEmptyState
 import uniffi.origami_ffi.origamiUiString
 import uniffi.origami_ffi.origamiCheckShareName
@@ -135,7 +135,7 @@ internal fun AndroidMachineSettings(
     onAllowLocalNetwork: (() -> Unit)? = null,
     localNetworkAvailable: Boolean = true,
     onShareFolder: ((String) -> Unit)? = null,
-    memoryAdmissions: List<OrigamiAndroidMemoryAdmission> = emptyList(),
+    memoryChoices: List<OrigamiMemoryChoice> = emptyList(),
     driveRows: List<OrigamiDriveRow> = emptyList(),
     canPowerOff: Boolean = locked,
     initialPane: Int? = null,
@@ -185,16 +185,16 @@ internal fun AndroidMachineSettings(
                 SettingChoice(
                     settingText(OrigamiUiString.MEMORY_PER_NODE), origamiMib(settings.memoryPerNodeMib),
                     settings.memoryAllowedMib.map {
-                        val admission = memoryAdmissions.firstOrNull { option -> option.memoryPerNodeMib == it }
+                        val admission = memoryChoices.firstOrNull { option -> option.mib == it }
                         SettingOption(
                             it,
                             origamiMib(it),
-                            admission?.allowed ?: memoryAdmissions.isEmpty(),
-                            admission?.problem ?: if (memoryAdmissions.isNotEmpty()) origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE) else null,
+                            admission?.allowed ?: memoryChoices.isEmpty(),
+                            admission?.problem ?: if (memoryChoices.isNotEmpty()) origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE) else null,
                         )
                     }, access.hardware,
                 ) { onChange(OrigamiChange.SetMemory(it)) }
-                memoryAdmissions.firstOrNull { it.memoryPerNodeMib == settings.memoryPerNodeMib && !it.allowed }
+                memoryChoices.firstOrNull { it.mib == settings.memoryPerNodeMib && !it.allowed }
                     ?.problem?.let { problem ->
                         Text(problem, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
                     }

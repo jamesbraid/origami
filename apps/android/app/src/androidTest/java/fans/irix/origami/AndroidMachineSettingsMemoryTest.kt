@@ -10,7 +10,7 @@ import androidx.compose.runtime.setValue
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
-import uniffi.origami_ffi.OrigamiAndroidMemoryAdmission
+import uniffi.origami_ffi.OrigamiMemoryChoice
 import uniffi.origami_ffi.OrigamiBootConsole
 import uniffi.origami_ffi.OrigamiChange
 import uniffi.origami_ffi.OrigamiMachineSettings
@@ -31,8 +31,8 @@ class AndroidMachineSettingsMemoryTest {
         )
         val reason = "Needs more memory than this device has"
         val admissions = listOf(
-            OrigamiAndroidMemoryAdmission(64u, true, 512uL, 364uL, null),
-            OrigamiAndroidMemoryAdmission(128u, false, 512uL, 428uL, reason),
+            OrigamiMemoryChoice(64u, true, null),
+            OrigamiMemoryChoice(128u, false, reason),
         )
         var change: OrigamiChange? = null
         compose.setContent {
@@ -49,7 +49,7 @@ class AndroidMachineSettingsMemoryTest {
                 onNetwork = {},
                 onPowerOff = {},
                 onBack = {},
-                memoryAdmissions = admissions,
+                memoryChoices = admissions,
                 initialPane = 1,
             )
         }

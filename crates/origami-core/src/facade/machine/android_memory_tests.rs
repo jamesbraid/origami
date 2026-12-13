@@ -490,11 +490,11 @@ fn cancelled_start_releases_its_pending_memory_reservation() {
     *engine.plan_gate.lock().unwrap() = Some((entered_tx, release_rx));
     let start = machine.start().unwrap();
     entered_rx.recv_timeout(WAIT).unwrap();
-    assert!(!core.android_memory_options(1, &[64])[0].allowed);
+    assert!(!fits(&core));
     assert!(start.cancel());
     release_tx.send(()).unwrap();
     assert_eq!(start.wait(Some(WAIT)), OperationState::Cancelled);
-    assert!(core.android_memory_options(1, &[64])[0].allowed);
+    assert!(fits(&core));
 }
 
 #[test]
@@ -533,7 +533,7 @@ fn watcher_spawn_failure_releases_memory_before_engine_launch() {
         OperationState::Failed(_)
     ));
     assert!(engine.fake.sessions().is_empty());
-    assert!(core.android_memory_options(1, &[64])[0].allowed);
+    assert!(fits(&core));
 }
 
 #[test]
@@ -572,13 +572,13 @@ fn failed_watcher_handoff_reaps_exited_session_before_next_admission() {
         machine.start().unwrap().wait(Some(WAIT)),
         OperationState::Succeeded
     );
-    assert!(!core.android_memory_options(1, &[64])[0].allowed);
+    assert!(!fits(&core));
     assert_eq!(
         machine.stop(StopKind::Force).unwrap().wait(Some(WAIT)),
         OperationState::Succeeded
     );
     let deadline = std::time::Instant::now() + WAIT;
-    while !core.android_memory_options(1, &[64])[0].allowed {
+    while !fits(&core) {
         assert!(std::time::Instant::now() < deadline, "exit was not reaped");
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -627,6 +627,18 @@ fn the_android_profile_decides_offerings_offline_creation_and_removal_on_any_hos
     );
     core.remove_machine(&key).unwrap();
     assert!(!Path::new(&key).exists());
+}
+
+/// Whether the catalogue says the 64 MiB Octane2 fits beside what runs.
+fn fits(core: &Core) -> bool {
+    let all = core.catalogue().unwrap();
+    let octane = all.iter().find(|o| o.id == "octane2.1").unwrap();
+    octane
+        .memory_choices
+        .iter()
+        .find(|c| c.mib == 64)
+        .unwrap()
+        .allowed
 }
 
 #[test]

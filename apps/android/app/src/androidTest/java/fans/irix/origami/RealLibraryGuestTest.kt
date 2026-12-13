@@ -55,7 +55,7 @@ class RealLibraryGuestTest {
             try {
                 val offering = core.catalogue().first { it.engine == engine && it.id == "$product.1" && it.hasDisplay }
                 core.checkAndroidMedia(disk.absolutePath, prom.absolutePath, offering.id, engine)
-                core.createAndroidMachine(OrigamiCreateRequest(
+                core.createMachine(OrigamiCreateRequest(
                     name, offering.id, null, null, prom.absolutePath, null, engine,
                     OrigamiSystemDisk.Image(disk.absolutePath, true, true), null,
                 )).use { operation ->
