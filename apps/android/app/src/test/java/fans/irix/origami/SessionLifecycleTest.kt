@@ -100,8 +100,8 @@ class SessionLifecycleTest {
 
     @Test fun startupStopSupersedesPauseWithoutChangingAnotherMachinesCommand() {
         val sessions = SessionRecords { error("unexpected DNS server") }
-        val first = sessions.begin("first", false)!!
-        val second = sessions.begin("second", false)!!
+        val first = sessions.begin("first")!!
+        val second = sessions.begin("second")!!
         first.startupControl.defer(SessionService.ACTION_PAUSE)
         second.startupControl.defer(SessionService.ACTION_PAUSE)
         first.startupControl.defer(SessionService.ACTION_STOP)
@@ -122,9 +122,9 @@ class SessionLifecycleTest {
 
     @Test fun sessionsHaveIndependentStateAndStableNotificationIds() {
         val sessions = SessionRecords { error("unexpected DNS server") }
-        val a = sessions.begin("a", false)!!
-        val b = sessions.begin("b", true)!!
-        assertNull(sessions.begin("a", true))
+        val a = sessions.begin("a")!!
+        val b = sessions.begin("b")!!
+        assertNull(sessions.begin("a"))
         assertTrue(a.notificationId != b.notificationId)
         a.audio.started(a.generation)
         a.userMuted = true
@@ -145,7 +145,7 @@ class SessionLifecycleTest {
 
         assertTrue(sessions.remove(a))
         assertEquals(listOf(b), sessions.all())
-        val retry = sessions.begin("a", true)!!
+        val retry = sessions.begin("a")!!
         assertFalse(sessions.remove(a))
         assertTrue(a.notificationId != retry.notificationId)
         assertFalse(retry.userMuted)

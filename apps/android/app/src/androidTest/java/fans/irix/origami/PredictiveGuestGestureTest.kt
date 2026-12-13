@@ -330,3 +330,5 @@ class PredictiveGuestGestureTest {
         }
     }
 }
+
+private fun runsOnEmulator() = Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish"

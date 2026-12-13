@@ -34,6 +34,8 @@ class HardwareGuestTest {
         val serialSeconds = args.seconds("privateGuestSerialSeconds", 180uL)
         val displaySeconds = args.seconds("privateGuestDisplaySeconds", 120uL)
 
+        // The first start of a 1.4 GB overlay on an emulated arm64 CPU outlasts the 120 s default.
+        android.system.Os.setenv("ORIGAMI_QMP_TIMEOUT", "900", true)
         val context = ApplicationProvider.getApplicationContext<Context>()
         val fixture = File(context.filesDir, "fixture")
         val prom = File(fixture, promName)

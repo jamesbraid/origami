@@ -47,7 +47,7 @@ class ReadyDownloadJobInstrumentedTest {
         val sessions = SessionRecords { error("unexpected DNS server") }
         val ids = mutableSetOf(1, 2)
         repeat(64) { attempt ->
-            val guest = requireNotNull(sessions.begin("guest-$attempt", true))
+            val guest = requireNotNull(sessions.begin("guest-$attempt"))
             val job = ReadyDownloadJob.build(context, "run-$attempt", null)
             val jobId = job.extras.getInt("notification-id")
             assertTrue("reused guest notification ID ${guest.notificationId}", ids.add(guest.notificationId))
