@@ -12,7 +12,9 @@ use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::io;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 
+pub use crate::path::{GpuFault, GpuState};
 pub use origami_display_wire::sys::now_ns;
 
 #[derive(Clone, Debug)]
@@ -72,6 +74,16 @@ pub trait Host: Send {
     /// between the bit and the flag.
     fn delay_next_mark(&mut self, _head: u32, _micros: u32) {}
     fn inject(&mut self, _ev: &InputEvent) {}
+    /// One line for the host's log: a path choice or a failure.
+    fn log(&mut self, _level: LogLevel, _text: &str) {}
+    /// A path was chosen for `head` of `viewer`: its kind and reason code.
+    fn path_trace(&mut self, _viewer: u32, _head: u32, _kind: u32, _reason: u32) {}
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogLevel {
+    Info,
+    Warn,
 }
 
 pub struct Config {
@@ -87,6 +99,12 @@ pub struct Config {
     pub steering: bool,
     pub allow_uids: Vec<u32>,
     pub test_head: HeadSpec,
+    /// Make a GPU kind fail, for tests (`x-gpu-buffers-fault`).
+    pub fault: GpuFault,
+    /// How long a temporary cause stays clear before `PATH_AVAILABLE`.
+    pub path_settle: Duration,
+    /// The least time between two `PATH_AVAILABLE` of one head.
+    pub path_available_every: Duration,
 }
 
 impl Default for Config {
@@ -103,6 +121,9 @@ impl Default for Config {
             steering: false,
             allow_uids: vec![],
             test_head: HeadSpec::default(),
+            fault: GpuFault::default(),
+            path_settle: Duration::from_secs(2),
+            path_available_every: Duration::from_secs(10),
         }
     }
 }
@@ -117,30 +138,30 @@ pub(crate) struct Slot {
 
 pub(crate) enum PixelStorage {
     Shm(Shm),
-    #[cfg(target_os = "android")]
-    Android(crate::android::Buffer),
+    Ahb(crate::ahb::Buffer),
 }
 
 impl PixelStorage {
     pub(crate) fn size(&self) -> u64 {
         match self {
             Self::Shm(shm) => shm.size,
-            #[cfg(target_os = "android")]
-            Self::Android(buffer) => buffer.size(),
+            Self::Ahb(buffer) => buffer.size(),
         }
     }
 
-    pub(crate) fn available(&self, _lent: u32) -> bool {
+    /// Whether a slot with `lent` leases may be written for a new frame: a
+    /// viewer's GPU may still read a GPU buffer until its lease ends.
+    pub(crate) fn available(&self, lent: u32) -> bool {
         match self {
             Self::Shm(_) => true,
-            #[cfg(target_os = "android")]
-            Self::Android(buffer) => buffer.ready && _lent == 0,
+            Self::Ahb(_) => lent == 0,
         }
     }
 }
 
 pub(crate) struct Set {
     pub id: u32,
+    pub kind: &'static crate::kinds::Kind,
     pub writable: bool,
     /// Only this viewer joins it (a re-created set after device loss).
     pub exclusive: Option<u32>,
@@ -195,6 +216,8 @@ pub(crate) struct HeadData {
     pub sets: Vec<Set>,
     pub cursor: Cursor,
     pub skipped: u32,
+    /// The head's GPU source, for kinds the board's GPU fills.
+    pub gpu: GpuState,
 }
 
 /// A sample a host is resolving line by line: see `Engine::rows_begin`.
@@ -255,6 +278,7 @@ pub(crate) struct VHead {
     pub too_large: bool,
     pub failed: Vec<u32>,
     pub credit: u32,
+    pub path: crate::path::PathState,
 }
 
 impl VHead {
@@ -275,6 +299,7 @@ impl VHead {
             too_large: false,
             failed: vec![],
             credit: 1,
+            path: Default::default(),
         }
     }
 }
@@ -320,8 +345,10 @@ pub(crate) struct Viewer {
     pub heads: Vec<VHead>,
     pub announced: HashSet<u32>,
     pub test_index: Option<u8>,
-    #[cfg(target_os = "android")]
-    pub android: Option<crate::android::Transport>,
+    /// The viewer offered `qemu.gpu-buffers`, and what it listed.
+    pub gpu: Option<crate::path::GpuNeg>,
+    /// Hardware buffers' handles travel here, once a kind needs it.
+    pub side: Option<UnixStream>,
     /// The viewer accepted `qemu.pointer-steering`.
     pub steers: bool,
     pub hold_writes: bool,
@@ -372,6 +399,7 @@ pub struct Engine {
     pub(crate) owner: Option<u32>,
     pub(crate) echo_seq: u32,
     pub(crate) next_conn: u64,
+    pub(crate) faults: crate::path::Faults,
     /// Windows: ended connections, kept so a returning viewer learns its orphans.
     pub(crate) departed: VecDeque<Departed>,
 }
@@ -396,6 +424,7 @@ pub(crate) fn align_up(v: u64, a: u64) -> u64 {
 
 impl Engine {
     pub fn new(cfg: Config, host: Box<dyn Host>, waker: Arc<Waker>) -> io::Result<Engine> {
+        let cfg_fault = cfg.fault;
         let cap = cfg.head_capacity.min(wire::FEEDBACK_HEADS as u32);
         let steer_offset = wire::state::HEADER + cap as usize * wire::state::HEAD_STRIDE;
         let steer_bytes = if cfg.steering {
@@ -436,6 +465,7 @@ impl Engine {
             owner: None,
             echo_seq: 0,
             next_conn: 1,
+            faults: crate::path::Faults::new(cfg_fault),
             departed: VecDeque::new(),
         })
         .map(|mut e| {
@@ -453,23 +483,6 @@ impl Engine {
     /// Whether a live viewer follows the guest's cursor through the steering block.
     pub fn steered(&self) -> bool {
         self.viewers.iter().any(|v| v.live && v.steers)
-    }
-
-    pub(crate) fn viewer_uses_android(&self, _vi: usize) -> bool {
-        #[cfg(target_os = "android")]
-        return self.viewers[_vi].android.is_some();
-        #[cfg(not(target_os = "android"))]
-        false
-    }
-
-    pub(crate) fn is_draining(&self, _vi: usize) -> bool {
-        #[cfg(target_os = "android")]
-        return self.viewers[_vi]
-            .android
-            .as_ref()
-            .is_some_and(crate::android::Transport::draining);
-        #[cfg(not(target_os = "android"))]
-        false
     }
 
     pub fn head_count(&self) -> usize {
@@ -518,6 +531,7 @@ impl Engine {
             sets: vec![],
             cursor: Cursor::default(),
             skipped: 0,
+            gpu: GpuState::None,
             spec,
         };
         if hd.spec.unsupported {
@@ -702,8 +716,8 @@ impl Engine {
             heads: vec![],
             announced: HashSet::new(),
             test_index: None,
-            #[cfg(target_os = "android")]
-            android: None,
+            gpu: None,
+            side: None,
             steers: false,
             hold_writes: false,
             max_queued: 0,
@@ -814,7 +828,7 @@ impl Engine {
         match msg {
             M::Hello(_) => self.fail(vi, wire::err::PROTOCOL, "second HELLO"),
             M::Request(r) => self.on_request(vi, r),
-            M::ImportFailed { region, reason } => self.on_import_failed(vi, region, reason),
+            M::ImportFailed { region, reason } => self.on_import_failed(vi, region, reason, ""),
             M::HandlesSeen(n) => {
                 let v = &mut self.viewers[vi];
                 if n < v.handles_acked || n > v.handles_started {
@@ -828,15 +842,14 @@ impl Engine {
             M::Error(_) => self.viewers[vi].gone = true,
             M::Other { ty, flags, msg } => {
                 let idx = (ty >> 8) as u8;
-                #[cfg(target_os = "android")]
-                if self.viewers[vi]
-                    .android
-                    .as_ref()
-                    .is_some_and(|android| android.index == idx)
+                if ty >= 0x0100
+                    && self.viewers[vi]
+                        .gpu
+                        .as_ref()
+                        .is_some_and(|g| g.index == idx)
                 {
-                    return self.android_message(vi, ty as u8, flags, &msg);
-                }
-                if ty >= 0x0100 && self.viewers[vi].test_index == Some(idx) {
+                    self.on_gpu_message(vi, (ty & 0xFF) as u8, &msg);
+                } else if ty >= 0x0100 && self.viewers[vi].test_index == Some(idx) {
                     self.on_test_message(vi, (ty & 0xFF) as u8, &msg);
                 } else if flags & wire::F_MUST != 0 {
                     self.fail(vi, wire::err::UNSUPPORTED, "unsupported message type");
@@ -908,23 +921,9 @@ impl Engine {
                 payload,
             });
         }
-        #[cfg(target_os = "android")]
-        let android_grant = if crate::android::Transport::offered(&hello) {
-            let index = accepts.len() as u8 + 1;
-            match crate::android::Transport::new(index) {
-                Ok((android, grant)) => {
-                    features &= !wire::feat::RW_PIXELS;
-                    accepts.push(android.accept());
-                    self.viewers[vi].android = Some(android);
-                    Some(grant)
-                }
-                Err(_) => {
-                    return self.fail(vi, err::INTERNAL, "cannot create Android buffer socket")
-                }
-            }
-        } else {
-            None
-        };
+        if let Err(why) = self.negotiate_gpu(vi, &hello, &mut accepts) {
+            return self.fail(vi, err::PROTOCOL, why);
+        }
         let orphans = if cfg!(windows) && hello.prev_viewer_id != 0 {
             match self.recover_orphans(vi, &hello) {
                 Ok(o) => Some(o),
@@ -974,11 +973,6 @@ impl Engine {
             accepts,
         };
         self.plain(vi, welcome.encode());
-        #[cfg(target_os = "android")]
-        if let Some(grant) = android_grant {
-            let side = self.viewers[vi].android.as_ref().unwrap().side_message();
-            self.queue(vi, side, Some(grant), Tag::Plain);
-        }
         if let Some(o) = orphans {
             self.plain(vi, wire::orphans(&o));
         }
@@ -1036,12 +1030,17 @@ impl Engine {
     }
 
     /// Tell `vi` about a slot region, once.
-    pub(crate) fn announce_slot(&mut self, vi: usize, set: &Set, slot_ix: usize) {
+    pub(crate) fn announce_slot(
+        &mut self,
+        vi: usize,
+        set: &Set,
+        slot_ix: usize,
+    ) -> Result<(), crate::kinds::Failure> {
         let s = &set.slots[slot_ix];
         if self.viewers[vi].announced.contains(&s.region) {
-            return;
+            return Ok(());
         }
-        (s.pixels.kind().carry)(self, vi, set, slot_ix);
+        (s.pixels.kind().carry)(self, vi, set, slot_ix)
     }
 
     /// Remove viewer `vi` (already marked gone): release its input, retire

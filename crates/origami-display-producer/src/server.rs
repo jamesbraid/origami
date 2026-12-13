@@ -176,18 +176,8 @@ pub(crate) fn poll_set(e: &Engine, listener: &UnixListener, wake: &Waker) -> Pol
         socks.push((v.sock.sock(), !v.out.is_empty() && !v.hold_writes));
         ids.push(v.serial());
     }
-    #[cfg(target_os = "android")]
-    let timeout_ms = if e.viewers.iter().any(|v| {
-        v.android
-            .as_ref()
-            .is_some_and(crate::android::Transport::drain_pending)
-    }) {
-        10
-    } else {
-        -1
-    };
-    #[cfg(not(target_os = "android"))]
-    let timeout_ms = -1;
+    // A temporary cause is watched for, so the wait ends in time to notice it clear.
+    let timeout_ms = if e.has_temporary() { 250 } else { -1 };
     (socks, ids, timeout_ms)
 }
 
@@ -236,8 +226,7 @@ pub(crate) fn step(e: &mut Engine, listener: &UnixListener, ready: Option<&Ready
         }
     }
     e.bottom_half();
-    #[cfg(target_os = "android")]
-    e.check_android_drains();
+    e.tick();
     loop {
         for vi in 0..e.viewers.len() {
             e.flush(vi);

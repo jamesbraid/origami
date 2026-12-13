@@ -60,6 +60,22 @@ impl Engine {
                     self.set_mode(h, w, ht);
                 }
             }
+            kind::GPU_WAIT if valid => {
+                let state = if s.arg != 0 {
+                    GpuState::Opening
+                } else {
+                    GpuState::Ready
+                };
+                self.set_gpu_state(h, state);
+            }
+            kind::LEND if valid => {
+                let state = if s.arg != 0 {
+                    GpuState::Ready
+                } else {
+                    GpuState::Unusable
+                };
+                self.set_gpu_state(h, state);
+            }
             kind::HEAD => {
                 if s.arg == 1 && h as usize == self.heads.len() {
                     let spec = self.cfg.test_head.clone();
@@ -130,6 +146,18 @@ impl Engine {
             }
             op::DELAYED_MARK if valid => {
                 self.host.delay_next_mark(c.head, c.arg);
+                0
+            }
+            op::GPU_FAILED => {
+                self.faults.fail_next_fill();
+                0
+            }
+            op::GPU_ALLOC_FAILS => {
+                self.faults.set_allocate(c.arg != 0);
+                0
+            }
+            op::GPU_CARRIAGE_FAILS => {
+                self.faults.set_carriage(c.arg != 0);
                 0
             }
             op::HOLD_WRITES => match target {

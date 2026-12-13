@@ -3,6 +3,7 @@
 
 pub mod checks;
 pub mod client;
+mod gpu;
 
 use checks::{Ctx, CHECKS};
 use client::{Opts, Target, V};

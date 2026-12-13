@@ -17,8 +17,8 @@
  * closes its viewers with ERROR INTERNAL, logs through OdpHostOps.log, and
  * ignores every further call; the host keeps running.
  *
- * Not built yet: GPU-buffer kinds (images, compose, adapters), wide pictures,
- * LEDs, pointer-steering state, trace and guest-time callbacks. They arrive as
+ * Not built yet: board-GPU kinds (images, compose, adapters), wide pictures,
+ * LEDs, pointer-steering state and the guest-time callback. They arrive as
  * new fields at the end of a struct or as new functions.
  */
 #ifndef ORIGAMI_DISPLAY_PRODUCER_H
@@ -70,7 +70,17 @@ typedef struct OdpConfig {
     uint32_t n_allow_uids;
     uint32_t steering;           /* 0 off, 1 or 2 on (a viewer opts in) */
     uint32_t test;               /* offer the qemu.test extension */
+    uint32_t fault;              /* ODP_FAULT_*: make a GPU kind fail, for tests */
+    uint32_t fault_after;        /* GPU frames sent before it starts; 0: at a start point */
 } OdpConfig;
+
+enum {
+    ODP_FAULT_NONE,
+    ODP_FAULT_ALLOCATE,
+    ODP_FAULT_FILL,
+    ODP_FAULT_CARRIAGE,
+    ODP_FAULT_UNUSABLE,
+};
 
 enum { ODP_LOG_INFO, ODP_LOG_WARN };
 
@@ -96,6 +106,9 @@ typedef struct OdpHostOps {
     uint32_t size;
     void (*log)(void *opaque, uint32_t level, const char *text);
     void (*input)(void *opaque, uint32_t head, const OdpInputEvent *ev);
+    /* A head's path was chosen at a start point. kind is 1 for shared memory
+     * or a GPU kind; reason is the contract's reason code, 0 for none. */
+    void (*trace)(void *opaque, uint32_t viewer, uint32_t head, uint32_t kind, uint32_t reason);
 } OdpHostOps;
 
 /* A producer on the socket in cfg. NULL on failure, with the reason in *err
@@ -170,6 +183,8 @@ typedef struct OdpCounters {
     uint64_t frames_sent;
     uint64_t frames_acked;
     uint64_t frames_replaced;
+    uint64_t gpu_buffer_failures;
+    uint64_t path_fallbacks;
 } OdpCounters;
 
 void odp_counters(OdpProducer *p, OdpCounters *out);

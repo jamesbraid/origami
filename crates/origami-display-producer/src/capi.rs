@@ -5,8 +5,9 @@
 //! host run in `odp_dispatch`, on the host's thread, with no lock held while a
 //! host callback runs.
 
-use crate::engine::{Config, Engine, HeadSpec, Host, InputEvent, RowSample};
+use crate::engine::{Config, Engine, HeadSpec, Host, InputEvent, LogLevel, RowSample};
 use crate::lines::{Marks, Waker, MAX_LINES};
+use crate::path::{GpuFault, GpuFaultKind};
 use crate::plat;
 use crate::server::{bind_private, poll_set, step, Ready};
 use origami_display_wire::sys::{Passed, UnixListener};
@@ -112,7 +113,17 @@ pub struct OdpConfig {
     pub n_allow_uids: u32,
     pub steering: u32,
     pub test: u32,
+    /// `ODP_FAULT_*`: make a GPU kind fail, for tests (`x-gpu-buffers-fault`).
+    pub fault: u32,
+    /// GPU frames sent before the fault starts: zero fails at a start point.
+    pub fault_after: u32,
 }
+
+pub const ODP_FAULT_NONE: u32 = 0;
+pub const ODP_FAULT_ALLOCATE: u32 = 1;
+pub const ODP_FAULT_FILL: u32 = 2;
+pub const ODP_FAULT_CARRIAGE: u32 = 3;
+pub const ODP_FAULT_UNUSABLE: u32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -128,6 +139,7 @@ pub struct OdpInputEvent {
 
 type LogFn = Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char)>;
 type InputFn = Option<unsafe extern "C" fn(*mut c_void, u32, *const OdpInputEvent)>;
+type TraceFn = Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32)>;
 type SampleFn = Option<unsafe extern "C" fn(*mut c_void)>;
 type ResolveRow = Option<unsafe extern "C" fn(*mut c_void, u32, *mut u32)>;
 
@@ -137,6 +149,8 @@ pub struct OdpHostOps {
     pub size: u32,
     pub log: LogFn,
     pub input: InputFn,
+    /// A path was chosen: viewer, head, kind, reason.
+    pub trace: TraceFn,
 }
 
 #[repr(C)]
@@ -168,6 +182,8 @@ pub struct OdpCounters {
     pub frames_sent: u64,
     pub frames_acked: u64,
     pub frames_replaced: u64,
+    pub gpu_buffer_failures: u64,
+    pub path_fallbacks: u64,
 }
 
 /// A prefix-sized struct from the caller: the bytes it declares, zero for the
@@ -201,6 +217,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 enum HostCall {
     Sample(u32),
     Input(InputEvent),
+    Log(u32, String),
+    Trace(u32, u32, u32, u32),
 }
 
 /// The engine's host: it only queues; `odp_dispatch` makes the calls.
@@ -212,6 +230,16 @@ impl Host for QueueHost {
     }
     fn inject(&mut self, ev: &InputEvent) {
         lock(&self.0).push(HostCall::Input(ev.clone()));
+    }
+    fn log(&mut self, level: LogLevel, text: &str) {
+        let level = match level {
+            LogLevel::Info => ODP_LOG_INFO,
+            LogLevel::Warn => ODP_LOG_WARN,
+        };
+        lock(&self.0).push(HostCall::Log(level, text.to_string()));
+    }
+    fn path_trace(&mut self, viewer: u32, head: u32, kind: u32, reason: u32) {
+        lock(&self.0).push(HostCall::Trace(viewer, head, kind, reason));
     }
 }
 
@@ -354,6 +382,7 @@ fn build(
             size: 0,
             log: None,
             input: None,
+            trace: None,
         }
     } else {
         // SAFETY: as above.
@@ -362,6 +391,16 @@ fn build(
     let mut config = Config {
         test: c.test != 0,
         steering: c.steering != 0,
+        fault: GpuFault {
+            kind: match c.fault {
+                ODP_FAULT_ALLOCATE => GpuFaultKind::Allocate,
+                ODP_FAULT_FILL => GpuFaultKind::Fill,
+                ODP_FAULT_CARRIAGE => GpuFaultKind::Carriage,
+                ODP_FAULT_UNUSABLE => GpuFaultKind::Unusable,
+                _ => GpuFaultKind::None,
+            },
+            after: c.fault_after,
+        },
         ..Default::default()
     };
     if c.max_viewers != 0 {
@@ -482,6 +521,13 @@ fn run_calls(core: &Core) {
                     {
                         // SAFETY: the host's callback, on the host's thread.
                         unsafe { f(opaque) };
+                    }
+                }
+                HostCall::Log(level, text) => core.log(level, &text),
+                HostCall::Trace(viewer, head, kind, reason) => {
+                    if let Some(f) = core.host.ops.trace {
+                        // SAFETY: the host's callback, on the host's thread.
+                        unsafe { f(core.host.opaque, viewer, head, kind, reason) };
                     }
                 }
                 HostCall::Input(ev) => {
@@ -924,6 +970,8 @@ pub unsafe extern "C" fn odp_counters(p: *mut OdpProducer, out: *mut OdpCounters
             frames_sent: s.frames_sent,
             frames_acked: s.frames_acked,
             frames_replaced: s.frames_replaced,
+            gpu_buffer_failures: s.gpu_buffer_failures,
+            path_fallbacks: s.path_fallbacks,
         };
         let size = out.cast::<u32>().read_unaligned() as usize;
         std::ptr::copy_nonoverlapping(
@@ -976,6 +1024,8 @@ mod tests {
             n_allow_uids: 0,
             steering: 0,
             test: 0,
+            fault: 0,
+            fault_after: 0,
         }
     }
 
@@ -1110,6 +1160,7 @@ mod tests {
                 size: std::mem::size_of::<OdpHostOps>() as u32,
                 log: None,
                 input: Some(note_input),
+                trace: None,
             };
             let p = producer(&dir, Some(&ops));
             let spec = OdpHeadSpec {
@@ -1185,6 +1236,8 @@ mod tests {
                 frames_sent: 7,
                 frames_acked: 7,
                 frames_replaced: 7,
+                gpu_buffer_failures: 7,
+                path_fallbacks: 7,
             };
             let core = (*p).core.clone();
             lock(&core.engine).stats.samples = 3;

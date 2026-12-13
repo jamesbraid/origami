@@ -8,6 +8,7 @@ license = "BSD-3-Clause"
 
 [dependencies]
 origami-display = { path = "../origami-display" }
+origami-display-wire = { path = "../origami-display-wire" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

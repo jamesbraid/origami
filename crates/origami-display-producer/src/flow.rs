@@ -1,8 +1,9 @@
 //! Sampling, sets, leases and the delivery rule.
 
 use crate::engine::*;
-use crate::kinds::Reference;
+use crate::kinds::{self, Failure, Kind, Reference};
 use crate::lines::Lines;
+use origami_display_wire::gpu_buffers::reason;
 use origami_display_wire::wire::{self, Damage, Frame};
 use std::sync::atomic::{fence, Ordering};
 
@@ -213,12 +214,18 @@ impl Engine {
         align_up(hd.stride as u64 * hd.h as u64, wire::REGION_ALIGN).max(wire::REGION_ALIGN)
     }
 
-    fn new_slot(&mut self, h: u32, set_id: u32, writable: bool) -> Option<Slot> {
+    fn new_slot(&mut self, h: u32, set_id: u32, writable: bool) -> Result<Slot, Failure> {
         let size = self.slot_size(h);
+        let kind = self.heads[h as usize].sets[self.set_ix(h, set_id).unwrap()].kind;
         if size > self.cfg.max_head_bytes {
-            return None;
+            return Err(Failure::new(
+                reason::ALLOCATE,
+                format!(
+                    "a slot of {size} bytes is over max-head-bytes ({})",
+                    self.cfg.max_head_bytes
+                ),
+            ));
         }
-        let kind = self.kind_for_set(h, set_id);
         (kind.make)(self, h, set_id, size, writable)
     }
 
@@ -226,26 +233,39 @@ impl Engine {
         self.heads[h as usize].sets.iter().position(|s| s.id == id)
     }
 
-    /// Bring `set` up to its target size, announcing new slots to its viewers.
-    fn grow_set(&mut self, h: u32, set_id: u32) -> bool {
+    /// Bring `set` up to its target size, announcing new slots to the viewers
+    /// already on it. `Ok` says whether it grew; an error is the failed make.
+    fn grow_set(&mut self, h: u32, set_id: u32) -> Result<bool, Failure> {
         let mut grew = false;
         loop {
             let Some(si) = self.set_ix(h, set_id) else {
-                return grew;
+                return Ok(grew);
             };
-            let (have, target, writable) = {
+            let (have, target, writable, viewers) = {
                 let s = &self.heads[h as usize].sets[si];
                 (
                     s.slots.iter().filter(|x| !x.retired).count(),
                     s.target,
                     s.writable,
+                    s.viewers.len(),
                 )
             };
-            if have >= target {
-                return grew;
+            // A set nobody is on needs no new slots.
+            if have >= target || viewers == 0 {
+                return Ok(grew);
             }
-            let Some(slot) = self.new_slot(h, set_id, writable) else {
-                return grew;
+            let slot = match self.new_slot(h, set_id, writable) {
+                Ok(slot) => slot,
+                Err(f) if grew || have > 0 => {
+                    // The set already serves its viewers; only a GPU kind ends over it.
+                    let si = self.set_ix(h, set_id).unwrap();
+                    return if self.heads[h as usize].sets[si].kind.is_gpu() {
+                        Err(f)
+                    } else {
+                        Ok(grew)
+                    };
+                }
+                Err(f) => return Err(f),
             };
             self.heads[h as usize].sets[si].slots.push(slot);
             grew = true;
@@ -255,12 +275,21 @@ impl Engine {
     }
 
     fn announce_to_set(&mut self, h: u32, si: usize, ix: usize) {
+        let set_id = self.heads[h as usize].sets[si].id;
         let ids = self.heads[h as usize].sets[si].viewers.clone();
         for id in ids {
-            if let Some(vi) = self.viewer_index(id) {
-                let set = std::mem::replace(&mut self.heads[h as usize].sets[si], dummy_set());
-                self.announce_slot(vi, &set, ix);
-                self.heads[h as usize].sets[si] = set;
+            let Some(vi) = self.viewer_index(id) else {
+                continue;
+            };
+            // A joiner learns its slots when it commits to the set, after `PATH`.
+            if self.viewers[vi].heads[h as usize].set != Some(set_id) {
+                continue;
+            }
+            let set = std::mem::replace(&mut self.heads[h as usize].sets[si], dummy_set());
+            let sent = self.announce_slot(vi, &set, ix);
+            self.heads[h as usize].sets[si] = set;
+            if let Err(f) = sent {
+                self.fail_gpu(vi, h, f);
             }
         }
     }
@@ -302,24 +331,37 @@ impl Engine {
                 vh.damage = Lines::new(height);
             }
         }
-        let want = present && width > 0 && !too_large && !unsupported && !self.is_draining(vi);
+        let want = present && width > 0 && !too_large && !unsupported;
         if want {
-            self.enter_set(vi, h, false);
+            self.start_head(vi, h);
         }
         self.send_head(vi, h);
     }
 
-    /// Put `vi` on a set of the right access for head `h`, creating one if needed.
-    fn enter_set(&mut self, vi: usize, h: u32, exclusive: bool) {
+    /// Make `kind`'s set for `vi` on head `h`, or find one it can share, with
+    /// its slots made but not yet announced to `vi`. A failure leaves nothing behind.
+    pub(crate) fn prepare_set(
+        &mut self,
+        vi: usize,
+        h: u32,
+        kind: &'static Kind,
+        exclusive: bool,
+    ) -> Result<(u32, bool), Failure> {
         let hu = h as usize;
         let id = self.viewers[vi].id;
-        #[cfg(target_os = "android")]
-        let exclusive = exclusive || self.viewers[vi].android.is_some();
-        let writable = self.viewers[vi].features & wire::feat::RW_PIXELS != 0;
+        let gpu = kind.is_gpu();
+        let writable = !gpu && self.viewers[vi].features & wire::feat::RW_PIXELS != 0;
+        let exclusive = exclusive || gpu;
         let found = self.heads[hu]
             .sets
             .iter()
-            .find(|s| !s.dead && s.writable == writable && s.exclusive.is_none() && !exclusive)
+            .find(|s| {
+                !s.dead
+                    && s.kind.class == kind.class
+                    && s.writable == writable
+                    && s.exclusive.is_none()
+                    && !exclusive
+            })
             .map(|s| s.id);
         let set_id = match found {
             Some(s) => s,
@@ -328,6 +370,7 @@ impl Engine {
                 self.next_set += 1;
                 self.heads[hu].sets.push(Set {
                     id: sid,
+                    kind,
                     writable,
                     exclusive: exclusive.then_some(id),
                     slots: vec![],
@@ -354,20 +397,52 @@ impl Engine {
         let vh = &mut self.viewers[vi].heads[hu];
         vh.credit = vh.credit.min(room);
         self.recompute_target(h, set_id);
-        // A joiner's own slots are wholly stale new allocations; it learns all of them.
-        let grew = self.grow_set(h, set_id);
-        let si = self.set_ix(h, set_id).unwrap();
-        for ix in 0..self.heads[hu].sets[si].slots.len() {
-            let set = std::mem::replace(&mut self.heads[hu].sets[si], dummy_set());
-            if !set.slots[ix].retired {
-                self.announce_slot(vi, &set, ix);
+        match self.grow_set(h, set_id) {
+            Ok(grew) => Ok((set_id, grew)),
+            Err(f) => {
+                self.abandon_set(vi, h, set_id);
+                Err(f)
             }
-            self.heads[hu].sets[si] = set;
         }
+    }
+
+    /// Take `vi` back out of a set it never announced.
+    fn abandon_set(&mut self, vi: usize, h: u32, set_id: u32) {
+        let id = self.viewers[vi].id;
+        let Some(si) = self.set_ix(h, set_id) else {
+            return;
+        };
+        let set = &mut self.heads[h as usize].sets[si];
+        set.viewers.retain(|&v| v != id);
+        if set.viewers.is_empty() {
+            set.dead = true;
+        }
+        self.recompute_target(h, set_id);
+        self.gc_sets(h);
+    }
+
+    /// `vi` joins the set `prepare_set` made: it learns every slot, then the
+    /// others on the head learn of any it grew.
+    pub(crate) fn commit_set(&mut self, vi: usize, h: u32, set_id: u32, grew: bool) {
+        let hu = h as usize;
+        let si = self.set_ix(h, set_id).unwrap();
         let vh = &mut self.viewers[vi].heads[hu];
         vh.set = Some(set_id);
+        vh.path.kind = self.heads[hu].sets[si].kind.class;
         vh.damage_all = true;
         vh.reset_pending = true;
+        for ix in 0..self.heads[hu].sets[si].slots.len() {
+            let set = std::mem::replace(&mut self.heads[hu].sets[si], dummy_set());
+            let sent = if set.slots[ix].retired {
+                Ok(())
+            } else {
+                self.announce_slot(vi, &set, ix)
+            };
+            self.heads[hu].sets[si] = set;
+            if let Err(f) = sent {
+                return self.fail_gpu(vi, h, f);
+            }
+        }
         if grew {
             self.broadcast_head_except(h, set_id, vi);
         }
@@ -401,10 +476,10 @@ impl Engine {
             .map(|si| &hd.sets[si]);
         let slots = set.map_or_else(Vec::new, hd_slots);
         let fourcc = hd.spec.fourcc;
-        #[cfg(target_os = "android")]
+        // A buffer the allocator laid out has its own row stride.
         let (stride, fourcc) = match set.and_then(|s| s.slots.first()) {
             Some(Slot {
-                pixels: PixelStorage::Android(buffer),
+                pixels: PixelStorage::Ahb(buffer),
                 ..
             }) => (buffer.stride_bytes(), wire::FOURCC_XR24),
             _ => (stride, fourcc),
@@ -497,25 +572,15 @@ impl Engine {
     pub(crate) fn gc_sets(&mut self, h: u32) {
         let hu = h as usize;
         let mut freed = vec![];
-        #[cfg(target_os = "android")]
-        let mut retired = vec![];
         self.heads[hu].sets.retain_mut(|s| {
             let dead_or_empty = s.dead || s.viewers.is_empty();
             if dead_or_empty && s.slots.iter().all(|sl| sl.lent == 0) {
                 freed.extend(s.slots.iter().map(|sl| sl.region));
-                #[cfg(target_os = "android")]
-                if let Some(owner) = s.exclusive {
-                    retired.extend(s.slots.drain(..).map(|slot| (owner, u64::from(s.id), slot)));
-                }
                 false
             } else {
                 true
             }
         });
-        #[cfg(target_os = "android")]
-        for (owner, generation, slot) in retired {
-            self.retire_android_slot(owner, generation, &slot);
-        }
         for r in freed {
             self.region_gone(r);
         }
@@ -590,9 +655,22 @@ impl Engine {
                 set.slots.push(s);
             }
         }
-        self.grow_set(h, set_id);
+        let grown = self.grow_set(h, set_id);
         self.region_gone(region);
-        let si = self.set_ix(h, set_id).unwrap();
+        if let Err(f) = grown {
+            // A GPU set that cannot replace a slot ends its viewer's connection.
+            if let Some(owner) = self.set_ix(h, set_id).and_then(|si| {
+                self.heads[hu].sets[si]
+                    .viewers
+                    .first()
+                    .and_then(|&id| self.viewer_index(id))
+            }) {
+                self.fail_gpu(owner, h, f);
+            }
+        }
+        let Some(si) = self.set_ix(h, set_id) else {
+            return;
+        };
         for id in self.heads[hu].sets[si].viewers.clone() {
             if let Some(vj) = self.viewer_index(id) {
                 self.send_head(vj, h);
@@ -656,7 +734,6 @@ impl Engine {
             .filter_map(|(i, l)| l.as_ref().map(|l| (i, l.set, l.region)))
             .collect();
         self.leave_set(vi, h);
-        let retire_leased = !self.viewer_uses_android(vi);
         for (i, set, region) in leases {
             self.viewers[vi].heads[hu].leases[i] = None;
             self.unlend(h, set, region);
@@ -665,7 +742,7 @@ impl Engine {
                     .queued
                     .as_ref()
                     .is_some_and(|q| q.lease == i);
-            if retire_leased && !is_queued {
+            if !is_queued {
                 self.retire_slot(h, set, region);
             }
         }
@@ -677,16 +754,15 @@ impl Engine {
     pub(crate) fn on_request(&mut self, vi: usize, r: wire::Request) {
         let h = r.head;
         let hu = h as usize;
-        if hu >= self.heads.len()
-            || !self.heads[hu].present
-            || self.viewers[vi].heads.len() <= hu
-            || self.is_draining(vi)
-        {
+        if hu >= self.heads.len() || !self.heads[hu].present || self.viewers[vi].heads.len() <= hu {
             return;
         }
         if r.kinds & wire::REQ_FRAME != 0 {
             let old = self.viewers[vi].heads[hu].request;
-            let sample_now = r.flags & wire::REQ_SAMPLE_NOW != 0;
+            // The first frame of a connection or a mode comes from a sample that
+            // began after its start point, whether or not the viewer asked.
+            let sample_now =
+                r.flags & wire::REQ_SAMPLE_NOW != 0 || self.viewers[vi].heads[hu].reset_pending;
             let (bound, pending) = match old {
                 Some(o) if !sample_now => (o.bound, o.sample_now_pending),
                 _ => (None, false),
@@ -1145,10 +1221,6 @@ impl Engine {
             for (set, region) in undo {
                 self.unlend(h, set, region);
             }
-            #[cfg(target_os = "android")]
-            if self.viewers[vi].android.is_some() {
-                self.gc_sets(h);
-            }
             self.join_head(vi, h);
         }
         self.gc_sets(h);
@@ -1159,7 +1231,8 @@ impl Engine {
 
     pub(crate) fn deliver(&mut self, vi: usize, h: u32) {
         let hu = h as usize;
-        if self.is_draining(vi) {
+        // A connection that is ending is not written to again.
+        if self.viewers[vi].closing.is_some() || self.viewers[vi].gone {
             return;
         }
         {
@@ -1232,13 +1305,24 @@ impl Engine {
             vh.last_lent = saved_prev;
             return;
         };
-        if !self.heads[hu].sets[si].slots[ix].stale.is_empty() && self.fill_slot(h, si, ix).is_err()
-        {
-            return self.fail(
-                vi,
-                wire::err::INTERNAL,
-                "cannot write Android hardware buffer",
+        if !self.heads[hu].sets[si].slots[ix].stale.is_empty() {
+            if let Err(f) = self.fill_slot(h, si, ix) {
+                return if self.heads[hu].sets[si].kind.is_gpu() {
+                    self.fail_gpu(vi, h, f)
+                } else {
+                    self.fail(vi, wire::err::INTERNAL, &f.text)
+                };
+            }
+        }
+        if self.heads[hu].sets[si].kind.is_gpu() && self.faults.unusable() {
+            let f = Failure::new(
+                reason::GPU_NOT_USABLE,
+                "the board cannot compose now: injected failure",
             );
+            return self.fail_gpu(vi, h, f);
+        }
+        if self.heads[hu].sets[si].kind.is_gpu() {
+            self.faults.frame_sent();
         }
         let hd = &mut self.heads[hu];
         let region = hd.sets[si].slots[ix].region;
@@ -1327,8 +1411,13 @@ impl Engine {
             .map(|(i, _)| i)
     }
 
-    fn fill_slot(&mut self, h: u32, si: usize, ix: usize) -> std::io::Result<()> {
-        let Engine { heads, stats, .. } = self;
+    fn fill_slot(&mut self, h: u32, si: usize, ix: usize) -> Result<(), Failure> {
+        let Engine {
+            heads,
+            stats,
+            faults,
+            ..
+        } = self;
         let hd = &mut heads[h as usize];
         let reference = Reference {
             pixels: &hd.reference,
@@ -1336,6 +1425,9 @@ impl Engine {
             fourcc: hd.spec.fourcc,
         };
         let slot = &mut hd.sets[si].slots[ix];
+        if slot.pixels.kind().is_gpu() && faults.fill() {
+            return Err(Failure::new(reason::FILL, "write: injected failure"));
+        }
         stats.bytes_copied += (slot.pixels.kind().fill)(&mut slot.pixels, &slot.stale, &reference)?;
         stats.lines_copied += slot.stale.count() as u64;
         stats.fills += 1;
@@ -1345,36 +1437,37 @@ impl Engine {
 
     // --- re-homing ---
 
+    /// Make `vi` a new set on the kind it already has: the kind never changes
+    /// between start points.
     pub(crate) fn rehome(&mut self, vi: usize, h: u32, exclusive: bool) {
         self.leave_set(vi, h);
         let hu = h as usize;
         let hd = &self.heads[hu];
         if hd.present && hd.w > 0 && !self.viewers[vi].heads[hu].too_large && !hd.spec.unsupported {
-            self.enter_set(vi, h, exclusive);
+            let kind =
+                kinds::find(self.viewers[vi].heads[hu].path.kind).unwrap_or(&kinds::SHARED_MEMORY);
+            match self.prepare_set(vi, h, kind, exclusive) {
+                Ok((set, grew)) => self.commit_set(vi, h, set, grew),
+                Err(f) if kind.is_gpu() => return self.fail_gpu(vi, h, f),
+                Err(f) => return self.fail(vi, wire::err::LIMIT, &f.text),
+            }
         }
         self.send_head(vi, h);
         self.shrink_and_gc(h);
         self.evaluate(h);
     }
 
-    pub(crate) fn on_import_failed(&mut self, vi: usize, region: u32, reason: u32) {
-        #[cfg(target_os = "android")]
-        if self.viewers[vi].android.is_some() {
-            return self.fail(
-                vi,
-                wire::err::UNSUPPORTED,
-                "Android hardware-buffer import failed",
-            );
-        }
-        // Which head's set holds the region?
-        let found = (0..self.heads.len() as u32).find(|&h| {
-            self.heads[h as usize]
-                .sets
-                .iter()
-                .any(|s| s.slots.iter().any(|sl| sl.region == region))
-        });
-        let Some(h) = found else { return };
-        match reason {
+    /// The viewer says it cannot take the head's slots as `reason` says.
+    pub(crate) fn mark_too_large(&mut self, vi: usize, h: u32) {
+        self.viewers[vi].heads[h as usize].too_large = true;
+        self.leave_set(vi, h);
+        self.send_head(vi, h);
+        self.shrink_and_gc(h);
+    }
+
+    /// A refused shared-memory slot: a new private set, a writable one, or the end.
+    pub(crate) fn on_shm_import_failed(&mut self, vi: usize, h: u32, why: u32) {
+        match why {
             3 => {
                 if self.viewers[vi].dev_lost_used {
                     self.fail(vi, wire::err::UNSUPPORTED, "no storage class left");
@@ -1383,12 +1476,7 @@ impl Engine {
                     self.rehome(vi, h, true);
                 }
             }
-            5 => {
-                self.viewers[vi].heads[h as usize].too_large = true;
-                self.leave_set(vi, h);
-                self.send_head(vi, h);
-                self.shrink_and_gc(h);
-            }
+            5 => self.mark_too_large(vi, h),
             6 if self.viewers[vi].features & wire::feat::RW_PIXELS != 0 => {
                 self.rehome(vi, h, false)
             }
@@ -1398,14 +1486,6 @@ impl Engine {
     }
 
     pub(crate) fn on_set_storage(&mut self, vi: usize, head: u32, storage: [u32; 8]) {
-        #[cfg(target_os = "android")]
-        if self.viewers[vi].android.is_some() {
-            return self.fail(
-                vi,
-                wire::err::UNSUPPORTED,
-                "Android storage changes require a new session",
-            );
-        }
         let list: Vec<u32> = storage.iter().copied().take_while(|&s| s != 0).collect();
         if !list.contains(&wire::STORAGE_SHM) {
             return self.fail(vi, wire::err::PROTOCOL, "storage list lacks shm");
@@ -1451,6 +1531,7 @@ fn rows_at(p: &[u8], from: usize, to: usize, w: usize, h: usize) -> Vec<u8> {
 pub(crate) fn dummy_set() -> Set {
     Set {
         id: 0,
+        kind: &kinds::SHARED_MEMORY,
         writable: false,
         exclusive: None,
         slots: vec![],

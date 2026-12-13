@@ -18,8 +18,8 @@ pub struct Ctx {
 
 pub type Check = fn(&Ctx) -> R<()>;
 
-const SEED: u64 = 0xC0FFEE;
-const WAIT: Duration = Duration::from_secs(5);
+pub(crate) const SEED: u64 = 0xC0FFEE;
+pub(crate) const WAIT: Duration = Duration::from_secs(5);
 const QUIET: Duration = Duration::from_millis(250);
 
 pub const CHECKS: &[(&str, Check)] = &[
@@ -73,6 +73,28 @@ pub const CHECKS: &[(&str, Check)] = &[
     ("limits/queue-overflow", limits_overflow),
     ("limits/head-too-large", limits_too_large),
     ("security/silent-connection", security_silent),
+    ("gpu/no-extension-no-path", crate::gpu::no_extension),
+    #[cfg(unix)]
+    ("gpu/join-lends-the-kind", crate::gpu::join_lends),
+    (
+        "gpu/join-falls-back-with-a-reason",
+        crate::gpu::join_falls_back,
+    ),
+    (
+        "gpu/second-viewer-is-shared-then-notified",
+        crate::gpu::second_viewer_is_shared,
+    ),
+    #[cfg(unix)]
+    (
+        "gpu/mid-stream-failure-ends-the-connection",
+        crate::gpu::mid_stream_failure,
+    ),
+    (
+        "gpu/viewer-import-failed-with-text",
+        crate::gpu::viewer_import_failed,
+    ),
+    ("gpu/first-frame-is-fresh", crate::gpu::first_frame_is_fresh),
+    ("gpu/mode-change-sends-a-path", crate::gpu::mode_change_path),
 ];
 
 // --- pictures ---

@@ -1635,6 +1635,7 @@ dependencies = [
  "libc",
  "origami-display",
  "origami-display-producer",
+ "origami-display-wire",
  "windows-sys 0.61.2",
 ]
 

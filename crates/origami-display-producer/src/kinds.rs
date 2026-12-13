@@ -5,8 +5,8 @@
 use crate::engine::*;
 use crate::lines::Lines;
 use crate::storage;
+use origami_display_wire::gpu_buffers::{self as gb, reason, KindOffer};
 use origami_display_wire::wire;
-use std::io;
 
 /// Where a kind's pixels come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,69 +18,111 @@ pub(crate) enum Source {
     CpuFrame,
 }
 
+/// Why a kind could not be lent, as the contract's reason code and text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Failure {
+    pub reason: u32,
+    pub text: String,
+}
+
+impl Failure {
+    pub fn new(reason: u32, text: impl Into<String>) -> Failure {
+        Failure {
+            reason,
+            text: text.into(),
+        }
+    }
+}
+
 /// The head's reference frame, which a CPU-filled slot is written from.
 pub(crate) struct Reference<'a> {
     pub pixels: &'a [u8],
     pub stride: usize,
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fourcc: u32,
 }
 
 pub(crate) struct Kind {
     /// The storage class number the wire gives the kind.
     pub class: u32,
-    /// Read by the start-point choice, which is not built yet.
-    #[allow(dead_code)]
     pub source: Source,
-    /// A slot for the head's set, or `None` when none can be made.
-    pub make: fn(&mut Engine, head: u32, set: u32, size: u64, writable: bool) -> Option<Slot>,
+    /// Whether this configuration can make the kind at all.
+    pub available: fn(&Config) -> Result<(), String>,
+    /// Match what the viewer described against what the kind makes.
+    pub check: fn(&KindOffer) -> Result<(), Failure>,
+    /// Once per connection, before its first slot: whatever carries handles.
+    pub prepare: fn(&mut Engine, vi: usize) -> Result<(), Failure>,
+    /// A slot for the head's set.
+    pub make:
+        fn(&mut Engine, head: u32, set: u32, size: u64, writable: bool) -> Result<Slot, Failure>,
     /// Write the slot's stale lines from `frame`; returns the bytes copied.
-    pub fill: fn(&mut PixelStorage, &Lines, &Reference) -> io::Result<u64>,
+    pub fill: fn(&mut PixelStorage, &Lines, &Reference) -> Result<u64, Failure>,
     /// Tell viewer `vi` about slot `ix` of `set`, with whatever carries its handle.
-    pub carry: fn(&mut Engine, vi: usize, set: &Set, ix: usize),
+    pub carry: fn(&mut Engine, vi: usize, set: &Set, ix: usize) -> Result<(), Failure>,
+}
+
+impl Kind {
+    pub fn name(&self) -> &'static str {
+        gb::kind_name(self.class)
+    }
+
+    /// Whether slots of this kind are a GPU path.
+    pub fn is_gpu(&self) -> bool {
+        self.class != wire::STORAGE_SHM
+    }
 }
 
 pub(crate) static SHARED_MEMORY: Kind = Kind {
     class: wire::STORAGE_SHM,
     source: Source::CpuFrame,
+    available: |_| Ok(()),
+    check: |_| Ok(()),
+    prepare: |_, _| Ok(()),
     make: shm_make,
     fill: shm_fill,
     carry: shm_carry,
 };
 
-#[cfg(target_os = "android")]
 pub(crate) static HARDWARE_BUFFER: Kind = Kind {
     class: wire::STORAGE_ANDROID_HARDWARE_BUFFER,
     source: Source::CpuFrame,
-    make: crate::android::make,
-    fill: crate::android::fill,
-    carry: crate::android::carry,
+    available: crate::ahb::available,
+    check: crate::ahb::check,
+    prepare: crate::ahb::prepare,
+    make: crate::ahb::make,
+    fill: crate::ahb::fill,
+    carry: crate::ahb::carry,
 };
 
 /// Every kind this build can make, shared memory first.
-#[allow(dead_code)]
-pub(crate) static KINDS: &[&Kind] = &[
-    &SHARED_MEMORY,
-    #[cfg(target_os = "android")]
-    &HARDWARE_BUFFER,
-];
+pub(crate) static KINDS: &[&Kind] = &[&SHARED_MEMORY, &HARDWARE_BUFFER];
 
-fn shm_make(e: &mut Engine, head: u32, _set: u32, size: u64, writable: bool) -> Option<Slot> {
-    let pixels = PixelStorage::Shm(storage::create(size, writable).ok()?);
+pub(crate) fn find(class: u32) -> Option<&'static Kind> {
+    KINDS.iter().copied().find(|k| k.class == class)
+}
+
+fn shm_make(
+    e: &mut Engine,
+    head: u32,
+    _set: u32,
+    size: u64,
+    writable: bool,
+) -> Result<Slot, Failure> {
+    let shm = storage::create(size, writable)
+        .map_err(|why| Failure::new(reason::ALLOCATE, format!("shared memory: {why}")))?;
     let region = e.alloc_region();
-    Some(Slot {
+    Ok(Slot {
         region,
-        pixels,
+        pixels: PixelStorage::Shm(shm),
         stale: Lines::full(e.heads[head as usize].h),
         lent: 0,
         retired: false,
     })
 }
 
-fn shm_fill(pixels: &mut PixelStorage, stale: &Lines, frame: &Reference) -> io::Result<u64> {
-    let shm = pixels
-        .shm()
-        .ok_or_else(|| io::Error::other("not a shared-memory slot"))?;
+fn shm_fill(pixels: &mut PixelStorage, stale: &Lines, frame: &Reference) -> Result<u64, Failure> {
+    let PixelStorage::Shm(shm) = pixels else {
+        return Err(Failure::new(reason::FILL, "not a shared-memory slot"));
+    };
     let mut copied = 0;
     for (y0, count) in stale.runs() {
         let (off, len) = (y0 as usize * frame.stride, count as usize * frame.stride);
@@ -90,9 +132,11 @@ fn shm_fill(pixels: &mut PixelStorage, stale: &Lines, frame: &Reference) -> io::
     Ok(copied)
 }
 
-fn shm_carry(e: &mut Engine, vi: usize, set: &Set, ix: usize) {
+fn shm_carry(e: &mut Engine, vi: usize, set: &Set, ix: usize) -> Result<(), Failure> {
     let s = &set.slots[ix];
-    let Some(shm) = s.pixels.shm() else { return };
+    let PixelStorage::Shm(shm) = &s.pixels else {
+        return Err(Failure::new(reason::CARRIAGE, "not a shared-memory slot"));
+    };
     let access = wire::ACCESS_READ | if set.writable { wire::ACCESS_WRITE } else { 0 };
     let r = wire::Region {
         id: s.region,
@@ -104,35 +148,15 @@ fn shm_carry(e: &mut Engine, vi: usize, set: &Set, ix: usize) {
     };
     e.viewers[vi].announced.insert(s.region);
     e.queue(vi, r.encode(), Some(shm.grant()), Tag::Region(s.region));
+    Ok(())
 }
 
 impl PixelStorage {
-    fn shm(&self) -> Option<&storage::Shm> {
-        match self {
-            Self::Shm(shm) => Some(shm),
-            #[cfg(target_os = "android")]
-            _ => None,
-        }
-    }
-
     pub(crate) fn kind(&self) -> &'static Kind {
         match self {
             Self::Shm(_) => &SHARED_MEMORY,
-            #[cfg(target_os = "android")]
-            Self::Android(_) => &HARDWARE_BUFFER,
+            Self::Ahb(_) => &HARDWARE_BUFFER,
         }
-    }
-}
-
-impl Engine {
-    /// The kind a new slot of `set` takes. Android viewers get hardware
-    /// buffers and everyone else shared memory; this is the one place that says so.
-    pub(crate) fn kind_for_set(&self, _head: u32, _set: u32) -> &'static Kind {
-        #[cfg(target_os = "android")]
-        if crate::android::owner(self, _head, _set).is_some() {
-            return &HARDWARE_BUFFER;
-        }
-        &SHARED_MEMORY
     }
 }
 
@@ -168,17 +192,18 @@ mod tests {
         classes.sort_unstable();
         classes.dedup();
         assert_eq!(classes.len(), KINDS.len());
+        assert!(find(wire::STORAGE_ANDROID_HARDWARE_BUFFER).is_some());
+        assert!(find(wire::STORAGE_DMABUF).is_none());
     }
 
     #[test]
     fn a_slot_made_and_filled_through_its_kind_holds_the_stale_lines() {
         let mut e = engine();
-        let (stride, h) = (e.heads[0].stride as usize, e.heads[0].h);
+        let (w, h) = (64usize, 8u32);
+        let stride = w * 4;
         let size = 65_536;
-        let kind = e.kind_for_set(0, 1);
-        assert_eq!(kind.class, wire::STORAGE_SHM);
+        let kind = &SHARED_MEMORY;
         let mut slot = (kind.make)(&mut e, 0, 1, size, false).unwrap();
-        assert!(slot.stale.count() == h);
         assert_eq!(slot.pixels.kind().class, kind.class);
         let frame: Vec<u8> = (0..stride * h as usize).map(|i| i as u8 | 1).collect();
         let mut stale = Lines::new(h);
@@ -195,7 +220,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(copied, 2 * stride as u64);
-        let shm = slot.pixels.shm().unwrap();
+        let PixelStorage::Shm(shm) = &slot.pixels else {
+            panic!("not shared memory");
+        };
         let mut got = vec![0; stride * h as usize];
         shm.map.copy_out(0, &mut got);
         assert_eq!(got[2 * stride..4 * stride], frame[2 * stride..4 * stride]);

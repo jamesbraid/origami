@@ -9,11 +9,7 @@ crates/origami-core/src/facade/surface.rs 1
 crates/origami-core/src/facade/versions.rs 2
 crates/origami-credits/src/lib.rs 1
 crates/origami-credits/src/tests.rs 4
-crates/origami-display-producer/src/engine.rs 12
-crates/origami-display-producer/src/flow.rs 8
-crates/origami-display-producer/src/kinds.rs 6
 crates/origami-display-producer/src/lib.rs 3
-crates/origami-display-producer/src/server.rs 3
 crates/origami-display/src/v4/android.rs 14
 crates/origami-display/src/v4/attach.rs 3
 crates/origami-display/src/v4/viewer.rs 2

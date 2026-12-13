@@ -104,7 +104,7 @@ int odpt_run(const char *path, const volatile int *stage, uint32_t out[9])
     cfg.size = offsetof(OdpConfig, listen_fd) + sizeof cfg.listen_fd;
     cfg.path = path;
     cfg.listen_fd = -1;
-    OdpHostOps ops = { sizeof ops, on_log, on_input };
+    OdpHostOps ops = { sizeof ops, on_log, on_input, NULL };
     OdpProducer *p = odp_new(&cfg, &ops, &h, &err);
     if (!p) {
         fprintf(stderr, "odp_new: %s\n", err ? err : "(no reason)");

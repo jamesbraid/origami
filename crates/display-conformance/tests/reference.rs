@@ -51,11 +51,11 @@ fn push_reference_producer_passes() {
     suite(true);
 }
 
-/// The stimuli and controls QEMU's qtests use for GPU images name board-GPU
-/// kinds this producer does not have: each is answered as refused or ignored,
-/// and the connection carries on.
+/// The stimuli and controls QEMU's qtests use for GPU images: the ones the
+/// kinds here can act on take effect, the rest are refused or ignored, and the
+/// connection carries on either way.
 #[test]
-fn gpu_test_stimuli_and_controls_are_refused_without_ending_the_connection() {
+fn gpu_test_stimuli_and_controls_are_answered_without_ending_the_connection() {
     use display_conformance::client::{Opts, V};
     use origami_display::v4::testext::{kind, op};
 
@@ -67,13 +67,17 @@ fn gpu_test_stimuli_and_controls_are_refused_without_ending_the_connection() {
     for k in [6, kind::GPU_WAIT, kind::WIDE, kind::GPU_ADAPTER, kind::LEND] {
         v.stim(0, k, 0, 0, 1).unwrap();
     }
+    // Hold the threads that fill hardware buffers, and the strict viewer rule:
+    // neither exists in this producer.
     for o in [
         op::HOLD_AHB_WORKERS,
         op::RELEASE_AHB_WORKERS,
         op::GPU_STRICT,
-        op::GPU_FAILED,
     ] {
         assert_eq!(v.control(o, 0, 0, 1).unwrap(), 1, "control {o}");
+    }
+    for o in [op::GPU_FAILED, op::GPU_ALLOC_FAILS, op::GPU_CARRIAGE_FAILS] {
+        assert_eq!(v.control(o, 0, 0, 0).unwrap(), 0, "control {o}");
     }
     v.sync().unwrap();
     p.stop();
