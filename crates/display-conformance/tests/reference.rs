@@ -50,3 +50,32 @@ fn pull_reference_producer_passes() {
 fn push_reference_producer_passes() {
     suite(true);
 }
+
+/// The stimuli and controls QEMU's qtests use for GPU images name board-GPU
+/// kinds this producer does not have: each is answered as refused or ignored,
+/// and the connection carries on.
+#[test]
+fn gpu_test_stimuli_and_controls_are_refused_without_ending_the_connection() {
+    use display_conformance::client::{Opts, V};
+    use origami_display::v4::testext::{kind, op};
+
+    let dir = tempfile_dir(false).join("gpu-test-ops");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("display.sock");
+    let p = reference::start(UnixListener::bind(&path).unwrap(), 1, 256, 128, false).unwrap();
+    let mut v = V::connect(&Target { path }, &Opts::default().no_input()).unwrap();
+    for k in [6, kind::GPU_WAIT, kind::WIDE, kind::GPU_ADAPTER, kind::LEND] {
+        v.stim(0, k, 0, 0, 1).unwrap();
+    }
+    for o in [
+        op::HOLD_AHB_WORKERS,
+        op::RELEASE_AHB_WORKERS,
+        op::GPU_STRICT,
+        op::GPU_FAILED,
+    ] {
+        assert_eq!(v.control(o, 0, 0, 1).unwrap(), 1, "control {o}");
+    }
+    v.sync().unwrap();
+    p.stop();
+    let _ = std::fs::remove_dir_all(dir);
+}

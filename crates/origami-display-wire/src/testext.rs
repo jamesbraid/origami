@@ -19,6 +19,15 @@ pub mod kind {
     pub const CURSOR_IMAGE: u32 = 3;
     pub const MODE: u32 = 4;
     pub const HEAD: u32 = 5;
+    // 6 is unassigned in the pinned QEMU.
+    /// `arg` 1: the board's GPU is still opening; 0: it opened.
+    pub const GPU_WAIT: u32 = 7;
+    /// `arg` 1: the head carries 10 bits per channel; 0: 8 again.
+    pub const WIDE: u32 = 8;
+    /// The producer learns its GPU's identity; `arg` 0 gives a full one.
+    pub const GPU_ADAPTER: u32 = 9;
+    /// `arg` 1: the head can lend GPU images; 0: it cannot.
+    pub const LEND: u32 = 10;
 }
 
 pub mod pattern {
@@ -35,6 +44,13 @@ pub mod op {
     pub const DELAYED_MARK: u32 = 4;
     pub const HOLD_WRITES: u32 = 5;
     pub const RESUME_WRITES: u32 = 6;
+    /// Android builds only: hold the threads that fill hardware buffers.
+    pub const HOLD_AHB_WORKERS: u32 = 7;
+    pub const RELEASE_AHB_WORKERS: u32 = 8;
+    /// `arg` 1: apply the Android viewer rules on any host.
+    pub const GPU_STRICT: u32 = 9;
+    /// The head's GPU images could not be filled, as a worker reports.
+    pub const GPU_FAILED: u32 = 10;
 }
 
 pub mod echo {
@@ -158,8 +174,9 @@ impl InputEcho {
     }
 }
 
-/// Counters since the producer started. 96 bytes: ten u64, then u32 `sets` and
-/// u32 `max_queued`.
+/// Counters since the producer started. 112 bytes: ten u64, u32 `sets` and
+/// u32 `max_queued`, then `frames_acked` and `frames_replaced`. A shorter
+/// message decodes with zero for the counters it lacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Stats {
     pub samples: u64,
@@ -174,6 +191,10 @@ pub struct Stats {
     pub sets: u32,
     pub max_queued: u32,
     pub retained_bytes: u64,
+    /// `FRAME`s whose lease the viewer released.
+    pub frames_acked: u64,
+    /// Unsent `FRAME`s a newer one took the place of.
+    pub frames_replaced: u64,
 }
 
 impl Stats {
@@ -190,6 +211,7 @@ impl Stats {
         o.u64(self.retained_bytes)
             .u32(self.sets)
             .u32(self.max_queued);
+        o.u64(self.frames_acked).u64(self.frames_replaced);
         o.finish()
     }
     pub fn decode(m: &[u8]) -> Result<Stats, WireError> {
@@ -197,7 +219,7 @@ impl Stats {
             return Err(WireError("STATS too short"));
         }
         let mut r = Rd::new(m);
-        Ok(Stats {
+        let mut s = Stats {
             samples: r.u64()?,
             fills: r.u64()?,
             lines_produced: r.u64()?,
@@ -210,7 +232,13 @@ impl Stats {
             retained_bytes: r.u64()?,
             sets: r.u32()?,
             max_queued: r.u32()?,
-        })
+            ..Default::default()
+        };
+        if m.len() >= 112 {
+            s.frames_acked = r.u64()?;
+            s.frames_replaced = r.u64()?;
+        }
+        Ok(s)
     }
 }
 
@@ -272,4 +300,55 @@ pub fn pattern_picture(pat: u32, seed: u64, step: u32, w: u32, h: u32) -> Vec<u3
         );
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The values the pinned QEMU's `ui/display-shm-test.c` switches on.
+    #[test]
+    fn stimulus_kinds_and_control_ops_are_qemus() {
+        assert_eq!(
+            [kind::GPU_WAIT, kind::WIDE, kind::GPU_ADAPTER, kind::LEND],
+            [7, 8, 9, 10]
+        );
+        assert_eq!(
+            [
+                op::HOLD_AHB_WORKERS,
+                op::RELEASE_AHB_WORKERS,
+                op::GPU_STRICT,
+                op::GPU_FAILED
+            ],
+            [7, 8, 9, 10]
+        );
+    }
+
+    #[test]
+    fn stats_carry_the_ack_and_replace_counters_at_96_and_104() {
+        let s = Stats {
+            frames_sent: 3,
+            frames_acked: 2,
+            frames_replaced: 1,
+            ..Default::default()
+        };
+        let m = s.encode(2);
+        assert_eq!(m.len(), 112);
+        assert_eq!(u64::from_le_bytes(m[96..104].try_into().unwrap()), 2);
+        assert_eq!(u64::from_le_bytes(m[104..112].try_into().unwrap()), 1);
+        assert_eq!(Stats::decode(&m).unwrap(), s);
+    }
+
+    /// `STATS` only grows by appending: a shorter one has zero for what it lacks.
+    #[test]
+    fn a_96_byte_stats_decodes_with_zero_ack_and_replace_counters() {
+        let s = Stats {
+            samples: 9,
+            max_queued: 4,
+            ..Default::default()
+        };
+        let m = s.encode(2);
+        assert_eq!(Stats::decode(&m[..96]).unwrap(), s);
+        assert!(Stats::decode(&m[..95]).is_err());
+    }
 }
