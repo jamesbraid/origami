@@ -1,5 +1,6 @@
 package fans.irix.origami
 
+import android.util.Log
 import android.view.Surface
 
 /** The display's native calls: the C frame plane's own views, for every machine. */
@@ -21,8 +22,16 @@ object NativeDisplay {
     const val SURFACE_INVALIDATED = 5
     const val SURFACE_SUBOPTIMAL = 6
 
-    fun attach(machine: Long, head: Int, surface: Surface, width: Int, height: Int, scale: Double): Long =
-        attachView(machine, head, surface, width, height, scale).also { if (it != 0L) setScaleMode(it, SCALE_FIT) }
+    /** The view handle, or 0 when it did not attach; the native status is logged. */
+    fun attach(machine: Long, head: Int, surface: Surface, width: Int, height: Int, scale: Double): Long {
+        val view = attachView(machine, head, surface, width, height, scale)
+        if (view <= 0L) {
+            Log.w("OrigamiDisplay", "the view did not attach: status $view")
+            return 0L
+        }
+        setScaleMode(view, SCALE_FIT)
+        return view
+    }
 
     fun resize(view: Long, width: Int, height: Int): Int = resizeView(view, width, height)
 

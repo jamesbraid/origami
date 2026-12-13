@@ -27,6 +27,7 @@ fn surface_of(window: *mut c_void) -> origami_surface {
 
 // --- NativeDisplay -----------------------------------------------------------------------
 
+/// The view handle, or a negative status; no handle is negative.
 #[no_mangle]
 unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_attachView(
     env: *mut c_void,
@@ -39,18 +40,22 @@ unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_attachView(
     scale: f64,
 ) -> i64 {
     let mut view = ptr::null_mut();
-    if surface.is_null() || head < 0 || width < 0 || height < 0 {
-        return 0;
+    if surface.is_null() {
+        return i64::from(ORIGAMI_ERR_NULL_ARGUMENT);
+    }
+    // A zero size is refused as the cube refuses it.
+    if head < 0 || width <= 0 || height <= 0 {
+        return i64::from(ORIGAMI_ERR_INVALID_ARGUMENT);
     }
     // SAFETY: JNI gives this thread's environment and a live Surface for the call.
     let window = unsafe { ANativeWindow_fromSurface(env, surface) };
     if window.is_null() {
-        return 0;
+        return i64::from(ORIGAMI_ERR_INVALID_ARGUMENT);
     }
     let target = surface_of(window);
     // SAFETY: the app holds the machine; the view takes its own reference to the window.
-    unsafe {
-        origami_view_attach(
+    let status = unsafe {
+        let status = origami_view_attach(
             machine as *const origami_machine,
             head as u32,
             &target,
@@ -60,8 +65,13 @@ unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_attachView(
             &mut view,
         );
         ANativeWindow_release(window);
+        status
+    };
+    if status == ORIGAMI_OK {
+        view as i64
+    } else {
+        i64::from(status)
     }
-    view as i64
 }
 
 #[no_mangle]
