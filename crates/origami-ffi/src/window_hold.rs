@@ -14,7 +14,7 @@ extern "C" {
 /// renderer stops drawing first.
 pub(crate) struct WindowHold(
     // Only Android's drop reads it; elsewhere the value is never a window.
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))] *mut std::ffi::c_void,
+    #[allow(dead_code)] *mut std::ffi::c_void,
 );
 
 // SAFETY: an ANativeWindow reference may be released from any thread.
