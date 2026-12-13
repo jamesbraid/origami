@@ -1371,10 +1371,16 @@ mod tests {
 
     unsafe extern "C" fn log_probe(_: *mut c_void, _: u32, _: *const c_char) {
         let p = LOG_PRODUCER.load(Ordering::SeqCst);
-        // A callback that calls back in needs the engine lock free.
+        // A callback that calls back in needs the engine lock free. The IO thread may
+        // hold it for a moment; only a lock this thread holds stays taken for a second.
         let core = &(*p).core;
-        if core.engine.try_lock().is_err() {
-            LOGGED_LOCKED.store(true, Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while core.engine.try_lock().is_err() {
+            if std::time::Instant::now() > deadline {
+                LOGGED_LOCKED.store(true, Ordering::SeqCst);
+                break;
+            }
+            std::thread::yield_now();
         }
         LOGGED.fetch_add(1, Ordering::SeqCst);
     }
