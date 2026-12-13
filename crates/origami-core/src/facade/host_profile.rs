@@ -50,7 +50,7 @@ impl HostProfile {
             memory_admission: true,
             user_firmware_engines: &["iris"],
             bridged_mode: None,
-            startable_modes: Some(&[NetworkMode::None, NetworkMode::User]),
+            startable_modes: Some(&[NetworkMode::None, NetworkMode::User, NetworkMode::Private]),
             media_copied_in: true,
             publish_after_copy: true,
             guarded_removal: true,

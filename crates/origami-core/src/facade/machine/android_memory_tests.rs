@@ -768,7 +768,7 @@ fn a_machine_says_why_it_cannot_start_under_each_rule() {
     core.set_android_memory_info(host_memory());
 
     small
-        .set_network(crate::NetworkMode::Private, "", None, None)
+        .set_network(crate::NetworkMode::Vmnet, "", None, None)
         .unwrap();
     assert_eq!(
         small.start_problem().map(|p| p.kind),
@@ -817,13 +817,12 @@ fn a_machine_lists_the_network_modes_its_host_offers_and_starts() {
             .map(|c| (c.choice.mode, c.selected, c.enabled))
             .collect::<Vec<_>>()
     };
-    // Off is selected, Private is offered but this host does not start it, and
-    // there is no Bridged.
+    // Off is selected, User and Private both start, and there is no Bridged.
     assert_eq!(
         rows(&machine),
         [
             (M::User, false, true),
-            (M::Private, false, false),
+            (M::Private, false, true),
             (M::None, true, true)
         ]
     );
