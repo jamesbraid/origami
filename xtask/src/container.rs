@@ -28,6 +28,7 @@ const INPUT_OPTIONS: [&str; 7] = [
 /// The pinned compiler is checked where the build runs, then xtask replaces the shell.
 const ENTRY: &str = r#"want=$(cat apps/android/ci/rust-version); have=$(rustc --version | cut -d' ' -f2)
 [ "$have" = "$want" ] || { echo "the image's rustc $have is not the pinned $want; omit --image to build a matching image, or build yours with --build-arg RUST_VERSION=$want" >&2; exit 1; }
+case $1 in dist|ndk-cargo|verify-apk) cargo xtask setup android sdk || exit 1;; esac
 exec cargo xtask "$@""#;
 
 #[derive(Debug, PartialEq)]
@@ -81,8 +82,8 @@ fn parse(args: &[String]) -> Result<Settings> {
     Ok(settings)
 }
 
-/// The image's tag names what it is built from, so a changed Containerfile, SDK pin or Rust
-/// version is a new image rather than a stale one under an old tag.
+/// The image's tag names what it is built from, so a changed Containerfile or Rust version is a
+/// new image rather than a stale one under an old tag.
 fn image_tag(inputs: &[&[u8]]) -> String {
     let mut all = Vec::new();
     for input in inputs {
@@ -198,6 +199,7 @@ fn run_args(r: &Run) -> Vec<String> {
         ("CARGO_HOME", "cargo"),
         ("CARGO_TARGET_DIR", "target"),
         ("GRADLE_USER_HOME", "gradle"),
+        ("ANDROID_HOME", "sdk"),
     ] {
         args.extend(["-e".into(), format!("{name}={}", cache.join(dir).display())]);
     }
@@ -369,11 +371,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let rust = rust_file.trim();
     let image = match &settings.image {
         Some(image) => image.clone(),
-        None => image_tag(&[
-            &fs::read(ci.join("Containerfile"))?,
-            &fs::read(ci.join("sdk.sh"))?,
-            rust.as_bytes(),
-        ]),
+        None => image_tag(&[&fs::read(ci.join("Containerfile"))?, rust.as_bytes()]),
     };
     ensure_image(&engine, &image, settings.image.is_some(), &tree, rust)?;
     let common = git(
@@ -392,7 +390,7 @@ pub fn run(args: &[String]) -> Result<()> {
             .join("origami-android-build"),
     };
     let paths = resolve_paths(&settings.inner, &cwd)?;
-    for dir in ["home", "cargo", "target", "gradle"] {
+    for dir in ["home", "cargo", "target", "gradle", "sdk"] {
         fs::create_dir_all(cache.join(dir))?;
     }
     if let Some(out) = &paths.out {
@@ -587,13 +585,16 @@ mod tests {
             "CARGO_HOME=/c/cargo",
             "CARGO_TARGET_DIR=/c/target",
             "GRADLE_USER_HOME=/c/gradle",
+            "ANDROID_HOME=/c/sdk",
         ] {
             assert!(has(&["-e", var]), "{var}");
         }
         assert!(has(&["-e", "JAVA_TOOL_OPTIONS=-Duser.home=/c/home"]));
         // Nothing else of the host's environment is named.
-        assert_eq!(args.iter().filter(|a| *a == "-e").count(), 5);
+        assert_eq!(args.iter().filter(|a| *a == "-e").count(), 6);
         assert!(has(&["-w", "/t", "img:1", "sh", "-c"]));
+        // The SDK is in the cache, not the image, so the entry installs it before the build.
+        assert!(ENTRY.contains("dist|ndk-cargo|verify-apk) cargo xtask setup android sdk"));
         assert_eq!(&args[args.len() - 2..], words("dist --app"));
     }
 

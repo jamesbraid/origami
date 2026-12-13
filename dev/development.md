@@ -187,6 +187,8 @@ first. Files and directories named by `--qemu-archive`, `--prebuilt`, `--arm64`,
 path is visible in the container. `HOME`, the JDK's home, Cargo, the target
 directory and `GRADLE_USER_HOME` share one cache (`--cache DIR`, default
 `~/.cache/origami-android-build`), so later builds reuse the downloads. The
+Android SDK is in that cache too (`sdk/`), not in the image: the first `dist`, `ndk-cargo`
+or `verify-apk` run on a machine downloads about 1.5 GB into it, so it needs the network. The
 container's process limit is 32768 and its memory 48 GiB
 (`--pids-limit`, `--memory-gib`): Gradle starts threads per CPU, and under
 podman's default of 2048 processes a build on a 224-CPU host ended with "unable
