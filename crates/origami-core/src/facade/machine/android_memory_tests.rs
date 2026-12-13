@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+// Creation fsyncs the disk copy, which can take seconds on a busy runner.
+const WAIT: Duration = Duration::from_secs(60);
+
 struct QemuTestEngine {
     fake: FakeEngine,
     catalogue: Arc<Catalogue>,
@@ -174,10 +177,7 @@ fn shared_qemu_machine(root: &Path) -> (Core, Core, String) {
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(
-        created.wait(Some(Duration::from_secs(10))),
-        OperationState::Succeeded
-    );
+    assert_eq!(created.wait(Some(WAIT)), OperationState::Succeeded);
     (first, second, created.result_machine().unwrap())
 }
 
@@ -235,10 +235,7 @@ fn android_atomic_qemu_disk_copy_can_resolve_firmware_without_a_local_prom() {
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(
-        operation.wait(Some(Duration::from_secs(10))),
-        OperationState::Succeeded
-    );
+    assert_eq!(operation.wait(Some(WAIT)), OperationState::Succeeded);
     assert_eq!(
         core.open_machine(&operation.result_machine().unwrap())
             .unwrap()
@@ -270,7 +267,7 @@ fn android_firmware_only_iris_failure_cleans_its_atomic_stage() {
         })
         .unwrap();
 
-    match operation.wait(Some(Duration::from_secs(10))) {
+    match operation.wait(Some(WAIT)) {
         OperationState::Failed(error) => {
             assert!(error.message.to_ascii_lowercase().contains("prom"));
         }
@@ -316,10 +313,7 @@ fn android_atomic_image_copy_can_use_engine_resolved_qemu_firmware() {
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(
-        operation.wait(Some(Duration::from_secs(10))),
-        OperationState::Succeeded
-    );
+    assert_eq!(operation.wait(Some(WAIT)), OperationState::Succeeded);
     let machine = core
         .open_machine(&operation.result_machine().unwrap())
         .unwrap();
@@ -348,7 +342,7 @@ fn start_refuses_a_machine_whose_on_disk_memory_changed_after_open() {
     editing.apply_change(&Change::SetMemory(128)).unwrap();
 
     let operation = stale.start().unwrap();
-    match operation.wait(Some(Duration::from_secs(10))) {
+    match operation.wait(Some(WAIT)) {
         OperationState::Failed(error) => {
             assert!(
                 error.message.contains("enough free memory"),
@@ -374,7 +368,7 @@ fn start_refuses_an_unapproved_product_changed_after_open() {
     drop(_lock);
 
     let operation = stale.start().unwrap();
-    match operation.wait(Some(Duration::from_secs(10))) {
+    match operation.wait(Some(WAIT)) {
         OperationState::Failed(error) => assert_eq!(error.kind, ErrorKind::Unsupported),
         other => panic!("start launched an unapproved model: {other:?}"),
     }
@@ -410,10 +404,7 @@ fn concurrent_starts_hold_memory_through_pause_and_release_on_exit() {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(
-            created.wait(Some(Duration::from_secs(10))),
-            OperationState::Succeeded
-        );
+        assert_eq!(created.wait(Some(WAIT)), OperationState::Succeeded);
         machines.push(
             core.open_machine(&created.result_machine().unwrap())
                 .unwrap(),
@@ -427,7 +418,7 @@ fn concurrent_starts_hold_memory_through_pause_and_release_on_exit() {
             let gate = gate.clone();
             std::thread::spawn(move || {
                 gate.wait();
-                machine.start().unwrap().wait(Some(Duration::from_secs(10)))
+                machine.start().unwrap().wait(Some(WAIT))
             })
         })
         .collect();
@@ -451,10 +442,10 @@ fn concurrent_starts_hold_memory_through_pause_and_release_on_exit() {
         machines[winner]
             .stop(StopKind::Force)
             .unwrap()
-            .wait(Some(Duration::from_secs(10))),
+            .wait(Some(WAIT)),
         OperationState::Succeeded
     );
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + WAIT;
     while !machines[loser].android_memory_admission().allowed {
         assert!(
             std::time::Instant::now() < deadline,
@@ -463,10 +454,7 @@ fn concurrent_starts_hold_memory_through_pause_and_release_on_exit() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(
-        machines[loser]
-            .start()
-            .unwrap()
-            .wait(Some(Duration::from_secs(10))),
+        machines[loser].start().unwrap().wait(Some(WAIT)),
         OperationState::Succeeded
     );
 }
@@ -493,10 +481,7 @@ fn cancelled_start_releases_its_pending_memory_reservation() {
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(
-        created.wait(Some(Duration::from_secs(10))),
-        OperationState::Succeeded
-    );
+    assert_eq!(created.wait(Some(WAIT)), OperationState::Succeeded);
     let machine = core
         .open_machine(&created.result_machine().unwrap())
         .unwrap();
@@ -504,14 +489,11 @@ fn cancelled_start_releases_its_pending_memory_reservation() {
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     *engine.plan_gate.lock().unwrap() = Some((entered_tx, release_rx));
     let start = machine.start().unwrap();
-    entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    entered_rx.recv_timeout(WAIT).unwrap();
     assert!(!core.android_memory_options(1, &[64])[0].allowed);
     assert!(start.cancel());
     release_tx.send(()).unwrap();
-    assert_eq!(
-        start.wait(Some(Duration::from_secs(10))),
-        OperationState::Cancelled
-    );
+    assert_eq!(start.wait(Some(WAIT)), OperationState::Cancelled);
     assert!(core.android_memory_options(1, &[64])[0].allowed);
 }
 
@@ -537,10 +519,7 @@ fn watcher_spawn_failure_releases_memory_before_engine_launch() {
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(
-        created.wait(Some(Duration::from_secs(10))),
-        OperationState::Succeeded
-    );
+    assert_eq!(created.wait(Some(WAIT)), OperationState::Succeeded);
     let machine = core
         .open_machine(&created.result_machine().unwrap())
         .unwrap();
@@ -550,7 +529,7 @@ fn watcher_spawn_failure_releases_memory_before_engine_launch() {
         .fail_watch_spawn
         .store(true, std::sync::atomic::Ordering::Release);
     assert!(matches!(
-        machine.start().unwrap().wait(Some(Duration::from_secs(10))),
+        machine.start().unwrap().wait(Some(WAIT)),
         OperationState::Failed(_)
     ));
     assert!(engine.fake.sessions().is_empty());
@@ -580,10 +559,7 @@ fn failed_watcher_handoff_reaps_exited_session_before_next_admission() {
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(
-        created.wait(Some(Duration::from_secs(10))),
-        OperationState::Succeeded
-    );
+    assert_eq!(created.wait(Some(WAIT)), OperationState::Succeeded);
     let machine = core
         .open_machine(&created.result_machine().unwrap())
         .unwrap();
@@ -593,18 +569,15 @@ fn failed_watcher_handoff_reaps_exited_session_before_next_admission() {
         .fail_watch_handoff
         .store(true, std::sync::atomic::Ordering::Release);
     assert_eq!(
-        machine.start().unwrap().wait(Some(Duration::from_secs(10))),
+        machine.start().unwrap().wait(Some(WAIT)),
         OperationState::Succeeded
     );
     assert!(!core.android_memory_options(1, &[64])[0].allowed);
     assert_eq!(
-        machine
-            .stop(StopKind::Force)
-            .unwrap()
-            .wait(Some(Duration::from_secs(10))),
+        machine.stop(StopKind::Force).unwrap().wait(Some(WAIT)),
         OperationState::Succeeded
     );
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + WAIT;
     while !core.android_memory_options(1, &[64])[0].allowed {
         assert!(std::time::Instant::now() < deadline, "exit was not reaped");
         std::thread::sleep(Duration::from_millis(10));
