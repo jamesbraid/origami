@@ -1,6 +1,6 @@
 name: app-android
 # Android app (apps/android): lints the Android-only Rust with the NDK, generates the Kotlin
-# bindings and runs the JVM tests and, when dispatched on Forgejo, the instrumented tests. build.yml builds the release APK.
+# bindings and runs the JVM tests and, on Forgejo's KVM runner, the instrumented tests. build.yml builds the release APK.
 on:
   push:
     branches: [main]
@@ -94,8 +94,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends openjdk-21-jdk-headless unzip cmake clang libclang-dev
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
-          sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --component clippy \
-            --default-toolchain "$(cat apps/android/ci/rust-version)" --target aarch64-linux-android
+          sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain stable
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: The launcher icon matches the app icon
         run: cargo xtask icons --check
@@ -105,10 +104,10 @@ jobs:
             ${{ env.ANDROID_HOME }}
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: android-sdk-${{ hashFiles('apps/android/ci/sdk.sh', 'apps/android/gradle/wrapper/gradle-wrapper.properties', 'apps/android/app/gradle.lockfile') }}
+          key: android-sdk-${{ hashFiles('apps/android/ci/sdk-pins', 'apps/android/gradle/wrapper/gradle-wrapper.properties', 'apps/android/app/gradle.lockfile') }}
           restore-keys: android-sdk-
-      - name: Android SDK and NDK
-        run: apps/android/ci/sdk.sh
+      - name: Android SDK, NDK and the pinned Rust
+        run: cargo xtask setup android --default
       - uses: ./.github/actions/cargo-cache
         with:
           name: app-android
@@ -117,13 +116,16 @@ jobs:
         run: |
           cargo xtask ndk-cargo clippy --locked -p origami --bin origami --features iris -- -D warnings
           cargo xtask ndk-cargo clippy --locked -p origami-ffi --lib --no-default-features \
-            --features qemu,iris,render,android-hardware-buffer -- -D warnings
+            --features qemu,iris,render,android-hardware-buffer,ghostty -- -D warnings
       - name: Build the JNI library and its Kotlin bindings
         run: |
           cargo xtask ndk-cargo build --locked -p origami-ffi --lib --no-default-features \
-            --features qemu,iris,render,android-hardware-buffer
-          crates/origami-ffi/bindings/kotlin/gen.sh "$RUNNER_TEMP/native/kotlin" \
-            target/aarch64-linux-android/debug/liborigami_ffi.so
+            --features qemu,iris,render,android-hardware-buffer,ghostty
+          cargo xtask bindings kotlin --out "$RUNNER_TEMP/native/kotlin" \
+            --library target/aarch64-linux-android/debug/liborigami_ffi.so
+      # The Kotlin, Swift and C# bindings declare the same items, except those the allowlist names.
+      - name: One surface
+        run: cargo xtask bindings check --library target/aarch64-linux-android/debug/liborigami_ffi.so
       - name: JVM tests and the instrumented tests' build
         working-directory: apps/android
         run: |
@@ -136,9 +138,9 @@ jobs:
           cargo test --locked -p xtask -- --ignored the_android_notices
 
   # Instrumented tests on the podman-kvm runner (the only one with /dev/kvm, one job at a time).
-  # Dispatch-only until this repository may use that lane; an unenrolled lane would hold PRs.
+  # Not a required check until the suite has passed on main twice running.
   instrumented:
-    if: github.event_name == 'workflow_dispatch' && github.server_url != 'https://github.com'
+    if: github.server_url != 'https://github.com'
     runs-on: podman-kvm
     container:
       image: docker.io/library/node:22-trixie
@@ -158,8 +160,7 @@ jobs:
             libx11-6 libxext6 libxrender1 libxcb1 libpulse0 libnss3 libdrm2 libgbm1 libxcomposite1 libxdamage1 \
             libxfixes3 libxi6 libxtst6 libasound2t64 libfontconfig1 libfreetype6 libbsd0 libxkbfile1 libatomic1
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
-          sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal \
-            --default-toolchain "$(cat apps/android/ci/rust-version)" --target x86_64-linux-android
+          sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain stable
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/cache@v4
         with:
@@ -171,10 +172,10 @@ jobs:
       - uses: ./.github/actions/cargo-cache
         with:
           name: app-android-x86_64
-      - name: Android SDK, emulator and system image
+      - name: Android SDK, emulator, system image and the pinned Rust
         run: |
-          apps/android/ci/sdk.sh
-          apps/android/ci/sdk.sh emulator platform-tools 'system-images;android-34;google_apis;x86_64'
+          cargo xtask setup android --default sdk emulator rust
+          rustup target add x86_64-linux-android
       # The tests need the fake engine and the Vulkan diagnostics, which the release library has not.
       - name: Fake-engine library for x86_64 and the test APKs
         run: |
@@ -222,11 +223,7 @@ jobs:
           distribution: temurin
           java-version: '21'
       - name: Android SDK, NDK and Rust
-        run: |
-          apps/android/ci/sdk.sh
-          rust=$(cat apps/android/ci/rust-version)
-          rustup toolchain install "$rust" --profile minimal --component clippy --target aarch64-linux-android
-          rustup default "$rust"
+        run: cargo xtask setup android --default
       - name: The launcher icon matches the app icon
         run: cargo xtask icons --check
       - uses: ./.github/actions/cargo-cache
@@ -237,13 +234,16 @@ jobs:
         run: |
           cargo xtask ndk-cargo clippy --locked -p origami --bin origami --features iris -- -D warnings
           cargo xtask ndk-cargo clippy --locked -p origami-ffi --lib --no-default-features \
-            --features qemu,iris,render,android-hardware-buffer -- -D warnings
+            --features qemu,iris,render,android-hardware-buffer,ghostty -- -D warnings
       - name: Build the JNI library and its Kotlin bindings
         run: |
           cargo xtask ndk-cargo build --locked -p origami-ffi --lib --no-default-features \
-            --features qemu,iris,render,android-hardware-buffer
-          crates/origami-ffi/bindings/kotlin/gen.sh "$RUNNER_TEMP/native/kotlin" \
-            target/aarch64-linux-android/debug/liborigami_ffi.so
+            --features qemu,iris,render,android-hardware-buffer,ghostty
+          cargo xtask bindings kotlin --out "$RUNNER_TEMP/native/kotlin" \
+            --library target/aarch64-linux-android/debug/liborigami_ffi.so
+      # The Kotlin, Swift and C# bindings declare the same items, except those the allowlist names.
+      - name: One surface
+        run: cargo xtask bindings check --library target/aarch64-linux-android/debug/liborigami_ffi.so
       - name: JVM tests and the instrumented tests' build
         working-directory: apps/android
         run: |

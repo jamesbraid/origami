@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-/// The NDK the app builds with: xtask's `NDK`, and `ndk;` in apps/android/ci/sdk.sh.
+/// The NDK the app builds with: xtask's `NDK`, and `ndk=` in apps/android/ci/sdk-pins.
 pub const NDK_VERSION: &str = "28.2.13676358";
 /// The app's minSdk, xtask's `MIN_API`: the newest bionic the library may use.
 pub const ANDROID_API: u32 = 30;
@@ -77,7 +77,7 @@ mod tests {
         let xtask = read("xtask/src/android.rs");
         assert!(xtask.contains(&format!("const NDK: &str = \"{NDK_VERSION}\";")));
         assert!(xtask.contains(&format!("const MIN_API: u32 = {ANDROID_API};")));
-        assert!(read("apps/android/ci/sdk.sh").contains(&format!("'ndk;{NDK_VERSION}'")));
+        assert!(read("apps/android/ci/sdk-pins").contains(&format!("ndk='{NDK_VERSION}'")));
         let script = read("crates/ghostty-vt-sys/ci/build-lib.sh");
         for arch in ["aarch64", "x86_64"] {
             assert!(script.contains(&android_target(arch).unwrap()), "{arch}");

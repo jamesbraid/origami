@@ -149,7 +149,7 @@ fn android(arch: &str) -> (String, PathBuf) {
     let ndk = ndk_dir(|name| env::var_os(name)).unwrap_or_else(|e| panic!("{e}"));
     assert!(
         ndk.join("toolchains/llvm/prebuilt/linux-x86_64").is_dir(),
-        "no NDK {NDK_VERSION} at {}; run apps/android/ci/sdk.sh",
+        "no NDK {NDK_VERSION} at {}; run cargo xtask setup android",
         ndk.display()
     );
     (target, ndk)

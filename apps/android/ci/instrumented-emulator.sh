@@ -4,9 +4,8 @@
 set -eu
 name=$1 width=$2 height=$3 density=$4 port=$5
 : "${ANDROID_HOME:?set ANDROID_HOME}" "${ANDROID_AVD_HOME:?set ANDROID_AVD_HOME}"
-here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-image='system-images;android-34;google_apis;x86_64'
-[ -d "$ANDROID_HOME/emulator" ] && [ -d "$ANDROID_HOME/system-images" ] || "$here"/sdk.sh emulator platform-tools "$image"
+repo=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
+(cd "$repo" && cargo xtask setup android emulator)
 test -w /dev/kvm || { echo "no usable /dev/kvm" >&2; exit 1; }
 dir=$ANDROID_AVD_HOME/$name.avd
 rm -rf "$dir"

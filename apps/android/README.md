@@ -19,7 +19,7 @@ user, and how to install it, is in [the app guide](../../docs/app.md#android).
   and `FrameSurface.kt` present the guest's picture. Text and states come from
   the core, so a new word is a core change, not a string here.
 - `app/src/test` and `app/src/androidTest`: JVM and instrumented tests.
-- `ci/`: `sdk.sh`, which installs the Android SDK packages the build needs, and
+- `ci/`: `sdk-pins`, the Android SDK versions `cargo xtask setup android` installs, and
   a Containerfile for local builds. Packaging, signing and verification are
   `cargo xtask` tasks and `build/sign/android-sign.sh`.
 - `notices/`: licence texts the generated notices do not cover.

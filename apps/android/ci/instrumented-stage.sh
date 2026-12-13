@@ -31,7 +31,7 @@ cp "$lib" "$stage/jniLibs/x86_64/"
 exe=$(cargo test --locked --target $triple -p origami-display-producer --lib --no-run 2>&1 | tee /dev/stderr \
     | sed -n 's/^ *Executable unittests .*(\(.*\))$/\1/p')
 cp "$exe" "$stage/jniLibs/x86_64/libahbproducer-test.so"
-crates/origami-ffi/bindings/kotlin/gen.sh "$stage/kotlin" "$lib"
+cargo xtask bindings kotlin --out "$stage/kotlin" --library "$lib"
 
 # What xtask's APK staging copies for the app's pictures.
 cargo xtask stills
