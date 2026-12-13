@@ -84,8 +84,8 @@ pub use machine::{
     Machine, MachineState, MachineView, StopKind,
 };
 pub use network::{
-    bridged_setup, host_network_modes, BridgedSetup, IdentityField, IdentityPreview, NetworkChoice,
-    NetworkSetting,
+    bridged_setup, bridged_setup_for, host_network_modes, host_network_modes_for, BridgedSetup,
+    IdentityField, IdentityPreview, NetworkChoice, NetworkSetting,
 };
 pub use operation::{InstallFailure, Operation, OperationState};
 pub use osview::{Osview, OsviewBar, OsviewKey, OsviewSegment, CAPTION as OSVIEW_CAPTION};

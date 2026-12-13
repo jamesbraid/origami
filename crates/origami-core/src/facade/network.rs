@@ -1,7 +1,7 @@
 //! What a settings pane needs to show and change a machine's network, in
 //! the words every app uses.
 
-use super::UiString;
+use super::{Platform, UiString};
 use crate::{NetworkChange, NetworkMode};
 use origami_machine::{addressing, emu_id, mac, MachineFile, Offering};
 use std::path::PathBuf;
@@ -130,7 +130,12 @@ pub struct NetworkChoice {
 /// The modes this host can run, in the order a picker lists them: tap on
 /// Linux and Windows, socket_vmnet on macOS.
 pub fn host_network_modes() -> Vec<NetworkChoice> {
-    let bridged = if cfg!(target_os = "macos") {
+    host_network_modes_for(Platform::host())
+}
+
+/// The modes `platform` offers, for a caller that is not running on it.
+pub fn host_network_modes_for(platform: Platform) -> Vec<NetworkChoice> {
+    let bridged = if platform == Platform::Macos {
         NetworkMode::Vmnet
     } else {
         NetworkMode::Tap
@@ -139,7 +144,7 @@ pub fn host_network_modes() -> Vec<NetworkChoice> {
         (
             NetworkMode::User,
             "Shared (NAT)",
-            if cfg!(target_os = "android") {
+            if platform == Platform::Android {
                 UiString::InternetThroughThisDevice
             } else {
                 UiString::InternetThroughThisComputer
@@ -152,7 +157,7 @@ pub fn host_network_modes() -> Vec<NetworkChoice> {
             "Only Origami's own machines.",
         ),
     ];
-    if !cfg!(target_os = "android") {
+    if platform != Platform::Android {
         choices.push((bridged, "Bridged", "Its own address on your network."));
     }
     choices.push((NetworkMode::None, "Off", "No network."));
@@ -196,9 +201,15 @@ pub struct BridgedSetup {
 }
 
 pub fn bridged_setup() -> BridgedSetup {
-    let (field, field_note, example, steps, commands) = if cfg!(target_os = "macos") {
+    bridged_setup_for(Platform::host(), vmnet_endpoint())
+}
+
+/// The setup `platform` needs. `socket` is the socket_vmnet socket found on this
+/// computer, which only macOS reads.
+pub fn bridged_setup_for(platform: Platform, socket: Option<PathBuf>) -> BridgedSetup {
+    let (field, field_note, example, steps, commands) = if platform == Platform::Macos {
         let commands = "brew install socket_vmnet && sudo brew services start socket_vmnet";
-        let example: String = vmnet_endpoint().map_or_else(
+        let example: String = socket.map_or_else(
             || "/opt/homebrew/var/run/socket_vmnet".into(),
             |p| p.display().to_string(),
         );
@@ -209,7 +220,7 @@ pub fn bridged_setup() -> BridgedSetup {
             format!("Install and start socket_vmnet, once:\n{commands}\nThe default socket gives a shared network. A socket such as socket_vmnet.bridged.en0 joins your network."),
             Some(commands),
         )
-    } else if cfg!(windows) {
+    } else if platform == Platform::Windows {
         (
             "Network adapter",
             "A TAP adapter, named as Network Connections shows it.".into(),
@@ -341,6 +352,35 @@ pub(crate) fn preview(
 mod tests {
     use super::*;
     use origami_engine::{fake::FakeEngine, Engine};
+
+    #[test]
+    fn each_platform_words_its_own_network_setup() {
+        let modes = |p| {
+            host_network_modes_for(p)
+                .into_iter()
+                .map(|c| c.mode)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            host_network_modes(),
+            host_network_modes_for(Platform::host())
+        );
+        assert!(modes(Platform::Macos).contains(&NetworkMode::Vmnet));
+        assert!(modes(Platform::Linux).contains(&NetworkMode::Tap));
+        assert!(!modes(Platform::Android).contains(&NetworkMode::Tap));
+        let found = Some(PathBuf::from("/usr/local/var/run/socket_vmnet"));
+        let mac = bridged_setup_for(Platform::Macos, found);
+        assert_eq!(mac.example, "/usr/local/var/run/socket_vmnet");
+        assert_eq!(
+            bridged_setup_for(Platform::Macos, None).field,
+            "Network connection"
+        );
+        assert_eq!(
+            bridged_setup_for(Platform::Windows, None).example,
+            "OpenVPN TAP-Windows6"
+        );
+        assert_eq!(bridged_setup_for(Platform::Linux, None).example, "tap0");
+    }
 
     #[test]
     fn explicit_blank_mac_is_rejected_but_omitted_mac_is_derived() {
