@@ -46,7 +46,7 @@ impl Engine {
         });
     }
 
-    fn publish_cursor(&mut self, h: u32) {
+    pub(crate) fn publish_cursor(&mut self, h: u32) {
         use wire::state as s;
         let b = Self::head_base(h);
         let c = &self.heads[h as usize].cursor;

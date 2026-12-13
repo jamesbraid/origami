@@ -496,12 +496,66 @@ impl Engine {
 
     // --- heads ---
 
+    /// Add a head, in the lowest slot a removed head left, else a new one.
     pub fn add_head(&mut self, spec: HeadSpec) -> io::Result<u32> {
-        if self.heads.len() as u32 >= self.cfg.head_capacity.min(wire::FEEDBACK_HEADS as u32) {
+        self.place_head(spec, true)
+    }
+
+    /// `add_head`, in a slot of its own when `reuse` is false.
+    pub(crate) fn place_head(&mut self, spec: HeadSpec, reuse: bool) -> io::Result<u32> {
+        let free = self.heads.iter().position(|h| !h.present).filter(|_| reuse);
+        if free.is_none()
+            && self.heads.len() as u32 >= self.cfg.head_capacity.min(wire::FEEDBACK_HEADS as u32)
+        {
             return Err(io::Error::other("head capacity reached"));
         }
-        let n = self.heads.len() as u32;
         let marks = Marks::new(self.waker.clone());
+        if let Some(n) = free {
+            self.revive_head(n as u32, spec, marks);
+            return Ok(n as u32);
+        }
+        self.heads.push(Self::new_head(spec, marks.clone()));
+        let n = self.heads.len() as u32 - 1;
+        self.host.attach(n, marks.clone());
+        marks.mark_all();
+        for vi in 0..self.viewers.len() {
+            if self.viewers[vi].live {
+                self.viewers[vi].heads.push(VHead::new());
+                self.join_head(vi, n);
+            }
+        }
+        Ok(n)
+    }
+
+    /// A removed head's slot takes a new head: the counters viewers compare
+    /// carry on, and the mode is entered as any other change of mode is.
+    fn revive_head(&mut self, n: u32, spec: HeadSpec, marks: Arc<Marks>) {
+        let (w, h) = if spec.unsupported {
+            (0, 0)
+        } else {
+            (spec.width, spec.height)
+        };
+        let hd = &mut self.heads[n as usize];
+        hd.present = true;
+        hd.spec = spec;
+        hd.marks = marks.clone();
+        hd.latest = None;
+        hd.hold_next = false;
+        hd.held_pic = None;
+        hd.hold_owner = None;
+        hd.reserved = None;
+        hd.cursor = Cursor {
+            seq: hd.cursor.seq,
+            image_serial: hd.cursor.image_serial,
+            ..Cursor::default()
+        };
+        self.host.attach(n, marks);
+        self.publish_cursor(n);
+        // Joins every live viewer to the head, as a new mode does.
+        self.set_mode(n, w, h);
+    }
+
+    fn new_head(spec: HeadSpec, marks: Arc<Marks>) -> HeadData {
         let (w, h) = (spec.width, spec.height);
         let stride = align_up(w as u64 * 4, wire::STRIDE_ALIGN as u64) as u32;
         let mut hd = HeadData {
@@ -538,16 +592,7 @@ impl Engine {
             hd.w = 0;
             hd.h = 0;
         }
-        self.heads.push(hd);
-        self.host.attach(n, marks.clone());
-        marks.mark_all();
-        for vi in 0..self.viewers.len() {
-            if self.viewers[vi].live {
-                self.viewers[vi].heads.push(VHead::new());
-                self.join_head(vi, n);
-            }
-        }
-        Ok(n)
+        hd
     }
 
     pub fn remove_head(&mut self, head: u32) {

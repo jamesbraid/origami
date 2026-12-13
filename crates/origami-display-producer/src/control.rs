@@ -79,7 +79,7 @@ impl Engine {
             kind::HEAD => {
                 if s.arg == 1 && h as usize == self.heads.len() {
                     let spec = self.cfg.test_head.clone();
-                    if self.add_head(spec).is_ok() {
+                    if self.place_head(spec, false).is_ok() {
                         self.host.stimulus(s);
                     }
                 } else if s.arg == 0 && valid {
