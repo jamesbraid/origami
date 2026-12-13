@@ -94,43 +94,51 @@ fn opening_another_fake_core_does_not_rewrite_the_instigator() {
     );
 }
 
-/// QEMU runs in the `origami` runner beside this library; this process
-/// attaches to its display as a viewer.
-#[cfg(all(feature = "qemu", not(feature = "fake"), not(target_os = "android")))]
-pub(crate) fn build() -> Result<Engines, CoreError> {
-    let runtime = origami_qemu::Runtime::locate().map_err(CoreError::machine)?;
-    let instigator = runtime.instigator().ok().map(std::path::Path::to_path_buf);
-    let runner = origami_qemu::RunnerEngine::locate_runner().map_err(CoreError::machine)?;
-    let engine = origami_qemu::RunnerEngine::with_options(
-        runtime,
-        runner,
-        origami_engine::RunnerOptions::desktop(),
-    );
-    #[cfg(feature = "render")]
-    engine.set_importer(Arc::new(lazy::LazyImporter::default()));
-    #[allow(unused_mut)]
-    let mut list: Vec<Arc<dyn Engine>> = vec![Arc::new(engine)];
-    #[cfg(feature = "iris")]
-    {
-        let iris = origami_iris::IrisEngine::with_options(
-            origami_qemu::RunnerEngine::locate_runner().map_err(CoreError::machine)?,
-            origami_engine::RunnerOptions::desktop(),
-        );
-        #[cfg(feature = "render")]
-        iris.attach_display(Some(Arc::new(lazy::LazyImporter::default())));
-        #[cfg(not(feature = "render"))]
-        iris.attach_display(None);
-        list.push(Arc::new(iris));
-    }
-    Ok(Engines { list, instigator })
+/// Where the engines' programs and data are.
+#[cfg(all(feature = "qemu", not(feature = "fake")))]
+pub(crate) enum Layout<'a> {
+    /// Beside this executable, as a desktop install lays them out.
+    Located,
+    /// Installed files at known paths, as an app package lays them out.
+    Installed {
+        native_dir: &'a std::path::Path,
+        qemu_data: &'a std::path::Path,
+        release_digest: &'a str,
+        media_cache: &'a std::path::Path,
+    },
 }
 
-#[cfg(all(target_os = "android", feature = "qemu", not(feature = "fake")))]
+/// The desktop engines: runners found beside this library, started detached.
+#[cfg(all(feature = "qemu", not(feature = "fake")))]
 pub(crate) fn build() -> Result<Engines, CoreError> {
-    Err(CoreError::new(
-        origami_core::facade::ErrorKind::Invalid,
-        "Origami needs the Android application's installed paths.",
-    ))
+    assemble(
+        &Layout::Located,
+        origami_engine::RunnerOptions::desktop(),
+        false,
+    )
+}
+
+/// The engines of the Android app, from its installed files.
+#[cfg(all(feature = "qemu", not(feature = "fake")))]
+#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+pub(crate) fn build_android(
+    native_dir: &std::path::Path,
+    qemu_data: &std::path::Path,
+    release_digest: &str,
+    socket_root: &std::path::Path,
+    media_cache: &std::path::Path,
+) -> Result<Engines, CoreError> {
+    let layout = Layout::Installed {
+        native_dir,
+        qemu_data,
+        release_digest,
+        media_cache,
+    };
+    assemble(
+        &layout,
+        origami_engine::RunnerOptions::android(socket_root),
+        true,
+    )
 }
 
 #[cfg(all(target_os = "android", any(feature = "fake", not(feature = "qemu"))))]
@@ -144,11 +152,8 @@ pub(crate) fn build_android(
     build()
 }
 
-#[cfg(any(
-    all(target_os = "android", feature = "qemu", not(feature = "fake")),
-    all(test, unix)
-))]
-fn android_instigator(native_dir: &std::path::Path) -> Option<std::path::PathBuf> {
+#[cfg(all(feature = "qemu", not(feature = "fake"), unix))]
+fn installed_instigator(native_dir: &std::path::Path) -> Option<std::path::PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let path = native_dir.join("libinstigator.so");
     let metadata = std::fs::symlink_metadata(&path).ok()?;
@@ -156,69 +161,101 @@ fn android_instigator(native_dir: &std::path::Path) -> Option<std::path::PathBuf
         .then_some(path)
 }
 
-#[cfg(all(target_os = "android", feature = "qemu", not(feature = "fake")))]
-pub(crate) fn build_android(
-    native_dir: &std::path::Path,
-    qemu_data: &std::path::Path,
-    release_digest: &str,
-    socket_root: &std::path::Path,
-    media_cache: &std::path::Path,
+/// QEMU and, with `iris`, Iris, both run by the `origami` runner. A machine
+/// started through them is shown by this process as a viewer.
+#[cfg(all(feature = "qemu", not(feature = "fake")))]
+fn assemble(
+    layout: &Layout<'_>,
+    options: origami_engine::RunnerOptions,
+    check_admission: bool,
 ) -> Result<Engines, CoreError> {
     use origami_core::facade::ErrorKind;
-    let runner = native_dir.join("liborigami.so");
-    let qemu = native_dir.join("libqemu-system-mips64.so");
-    let qemu_img = native_dir.join("libqemu-img.so");
-    let machine_init = native_dir.join("libqemu-sgi-machine-init.so");
-    for path in [&runner, &qemu, &qemu_img, &machine_init] {
-        if !path.is_absolute() || !path.is_file() {
-            return Err(CoreError::new(
-                ErrorKind::NotFound,
-                "An installed engine file is missing.",
-            )
-            .with_detail(path.display().to_string()));
+    let (runtime, runner, instigator) = match layout {
+        Layout::Located => {
+            let runtime = origami_qemu::Runtime::locate().map_err(CoreError::machine)?;
+            let instigator = runtime.instigator().ok().map(std::path::Path::to_path_buf);
+            let runner = origami_qemu::RunnerEngine::locate_runner().map_err(CoreError::machine)?;
+            (runtime, runner, instigator)
         }
+        Layout::Installed {
+            native_dir,
+            qemu_data,
+            release_digest,
+            media_cache,
+        } => {
+            let runner = native_dir.join("liborigami.so");
+            let qemu = native_dir.join("libqemu-system-mips64.so");
+            let qemu_img = native_dir.join("libqemu-img.so");
+            let machine_init = native_dir.join("libqemu-sgi-machine-init.so");
+            for path in [&runner, &qemu, &qemu_img, &machine_init] {
+                if !path.is_absolute() || !path.is_file() {
+                    return Err(CoreError::new(
+                        ErrorKind::NotFound,
+                        "An installed engine file is missing.",
+                    )
+                    .with_detail(path.display().to_string()));
+                }
+            }
+            if !qemu_data.is_absolute()
+                || (!qemu_data.join("release.json").is_file()
+                    && !qemu_data.join("keymaps/en-us").is_file())
+            {
+                return Err(CoreError::new(
+                    ErrorKind::NotFound,
+                    "The QEMU runtime data is missing.",
+                )
+                .with_detail(qemu_data.display().to_string()));
+            }
+            #[cfg(unix)]
+            let instigator = installed_instigator(native_dir);
+            #[cfg(not(unix))]
+            let instigator = None;
+            let runtime = origami_qemu::Runtime::with_executables(
+                qemu,
+                qemu_img,
+                machine_init,
+                qemu_data,
+                instigator.clone(),
+            )
+            .with_cache_dir(media_cache)
+            .with_release_digest(*release_digest);
+            (runtime, runner, instigator)
+        }
+    };
+    let mut qemu =
+        origami_qemu::RunnerEngine::with_options(runtime, runner.clone(), options.clone());
+    if check_admission {
+        qemu = qemu.checking_admission();
     }
-    if !qemu_data.is_absolute()
-        || (!qemu_data.join("release.json").is_file() && !qemu_data.join("keymaps/en-us").is_file())
-    {
-        return Err(
-            CoreError::new(ErrorKind::NotFound, "The QEMU runtime data is missing.")
-                .with_detail(qemu_data.display().to_string()),
-        );
+    #[cfg(all(feature = "render", not(target_os = "android")))]
+    if matches!(layout, Layout::Located) {
+        qemu.set_importer(Arc::new(lazy::LazyImporter::default()));
     }
-    let instigator = android_instigator(native_dir);
-    let runtime = origami_qemu::Runtime::with_executables(
-        qemu,
-        qemu_img,
-        machine_init,
-        qemu_data,
-        instigator.clone(),
-    )
-    .with_cache_dir(media_cache)
-    .with_release_digest(release_digest);
-    let qemu = Arc::new(origami_qemu::RunnerEngine::for_android(
-        runtime,
-        runner.clone(),
-        socket_root.to_owned(),
-    ));
+    let qemu = Arc::new(qemu);
     #[allow(unused_mut)]
     let mut list: Vec<Arc<dyn Engine>> = vec![qemu.clone()];
     #[cfg(feature = "iris")]
-    let iris = Arc::new(origami_iris::IrisEngine::with_options(
-        runner,
-        origami_engine::RunnerOptions {
+    #[allow(unused_variables)]
+    let iris = {
+        // Only QEMU's drives take a cache choice.
+        let options = origami_engine::RunnerOptions {
             drive_cache: Default::default(),
-            ..origami_engine::RunnerOptions::android(socket_root)
-        },
-    ));
-    #[cfg(feature = "iris")]
-    {
+            ..options
+        };
+        let iris = Arc::new(origami_iris::IrisEngine::with_options(runner, options));
+        #[cfg(all(feature = "render", not(target_os = "android")))]
+        iris.attach_display(matches!(layout, Layout::Located).then(|| {
+            Arc::new(lazy::LazyImporter::default()) as Arc<dyn origami_display::Importer>
+        }));
+        #[cfg(any(not(feature = "render"), target_os = "android"))]
         iris.attach_display(None);
         list.push(iris.clone());
-    }
+        iris
+    };
     Ok(Engines {
         list,
         instigator,
+        #[cfg(target_os = "android")]
         android: AndroidEngines {
             qemu,
             #[cfg(feature = "iris")]
@@ -376,28 +413,70 @@ pub(crate) fn build() -> Result<Engines, CoreError> {
     ))
 }
 
-#[cfg(all(test, unix))]
-mod android_instigator_tests {
+#[cfg(all(test, unix, feature = "qemu", not(feature = "fake")))]
+mod installed_instigator_tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::{symlink, PermissionsExt};
 
     #[test]
-    fn android_instigator_requires_an_installed_executable() {
+    fn installed_instigator_requires_an_installed_executable() {
         let root = tempfile::tempdir().unwrap();
         let helper = root.path().join("libinstigator.so");
-        assert_eq!(android_instigator(root.path()), None);
+        assert_eq!(installed_instigator(root.path()), None);
 
         let other = root.path().join("local-helper");
         fs::write(&other, b"helper").unwrap();
         fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).unwrap();
         symlink(&other, &helper).unwrap();
-        assert_eq!(android_instigator(root.path()), None);
+        assert_eq!(installed_instigator(root.path()), None);
 
         fs::remove_file(&helper).unwrap();
         fs::write(&helper, b"helper").unwrap();
-        assert_eq!(android_instigator(root.path()), None);
+        assert_eq!(installed_instigator(root.path()), None);
         fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(android_instigator(root.path()), Some(helper));
+        assert_eq!(installed_instigator(root.path()), Some(helper));
+    }
+}
+
+#[cfg(all(test, unix, feature = "qemu", not(feature = "fake")))]
+mod assembly_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn an_installed_layout_assembles_its_engines_on_any_host() {
+        let root = tempfile::tempdir().unwrap();
+        let native = root.path().join("lib");
+        let data = root.path().join("data");
+        std::fs::create_dir_all(data.join("keymaps")).unwrap();
+        std::fs::create_dir_all(&native).unwrap();
+        std::fs::write(data.join("keymaps/en-us"), "").unwrap();
+        for name in [
+            "liborigami.so",
+            "libqemu-system-mips64.so",
+            "libqemu-img.so",
+            "libqemu-sgi-machine-init.so",
+            "libinstigator.so",
+        ] {
+            let path = native.join(name);
+            std::fs::write(&path, "").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let sockets = root.path().join("s");
+        let engines = build_android(&native, &data, "00", &sockets, root.path()).unwrap();
+        let ids: Vec<_> = engines.list.iter().map(|e| e.info().id).collect();
+        assert_eq!(ids[0], "qemu");
+        #[cfg(feature = "iris")]
+        assert_eq!(ids.len(), 2);
+        assert_eq!(engines.instigator, Some(native.join("libinstigator.so")));
+        let missing = build_android(
+            &root.path().join("none"),
+            &data,
+            "00",
+            &sockets,
+            root.path(),
+        );
+        assert!(missing.is_err());
     }
 }
