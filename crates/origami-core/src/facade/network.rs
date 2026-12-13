@@ -130,25 +130,21 @@ pub struct NetworkChoice {
 /// The modes this host can run, in the order a picker lists them: tap on
 /// Linux and Windows, socket_vmnet on macOS.
 pub fn host_network_modes() -> Vec<NetworkChoice> {
-    host_network_modes_for(Platform::host())
+    network_modes(&super::HostProfile::host())
 }
 
 /// The modes `platform` offers, for a caller that is not running on it.
 pub fn host_network_modes_for(platform: Platform) -> Vec<NetworkChoice> {
-    network_modes(
-        &super::HostProfile::for_platform(platform),
-        platform == Platform::Android,
-    )
+    network_modes(&super::HostProfile::for_platform(platform))
 }
 
-/// The modes a host with `profile` offers, in picker order. `device` words
-/// Shared as the device's internet rather than the computer's.
-pub(crate) fn network_modes(profile: &super::HostProfile, device: bool) -> Vec<NetworkChoice> {
+/// The modes a host with `profile` offers, in picker order.
+pub(crate) fn network_modes(profile: &super::HostProfile) -> Vec<NetworkChoice> {
     let mut choices = vec![
         (
             NetworkMode::User,
             "Shared (NAT)",
-            if device {
+            if profile.device_words {
                 UiString::InternetThroughThisDevice
             } else {
                 UiString::InternetThroughThisComputer

@@ -45,7 +45,7 @@ pub struct Config {
     pub trash: fn(&Path) -> Result<(), String>,
 }
 
-#[cfg(any(target_os = "android", test))]
+/// Delete a library entry outright, for a host that has no trash.
 pub(super) fn android_delete(path: &Path) -> Result<(), String> {
     let metadata = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if metadata.file_type().is_symlink() {
@@ -64,7 +64,9 @@ fn system_trash(path: &Path) -> Result<(), String> {
     trash::delete(path).map_err(|e| e.to_string())
 }
 
+// The trash crate is not built for Android.
 #[cfg(target_os = "android")]
+#[cfg_attr(feature = "selftest", allow(dead_code))]
 fn system_trash(path: &Path) -> Result<(), String> {
     android_delete(path)
 }
@@ -92,32 +94,43 @@ pub fn selftest_trashed() -> Vec<String> {
 impl Config {
     /// A config for a host of this profile and layout.
     pub fn for_host(profile: super::HostProfile, layout: &super::HostLayout) -> Self {
-        let mut config = Self::new(&layout.library_root);
-        config.profile = profile;
+        let mut config = Self::with_profile(&layout.library_root, profile);
         config.cache_dir = layout.installed.as_ref().map(|i| i.media_cache.clone());
         config
     }
 
     pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self::with_profile(root, super::HostProfile::host())
+    }
+
+    fn with_profile(root: impl Into<PathBuf>, profile: super::HostProfile) -> Self {
+        // A self-test build waits less for a picture, so its checks stay short.
+        #[cfg(feature = "selftest")]
+        let settle = Duration::from_millis(400);
+        #[cfg(not(feature = "selftest"))]
+        let settle = super::surface::StageTiming::default().settle;
+        let stage_timing = super::surface::StageTiming {
+            settle,
+            no_picture_after: profile.no_picture_after,
+            ..Default::default()
+        };
+        #[cfg(feature = "selftest")]
+        let host_trash: fn(&Path) -> Result<(), String> = selftest_trash;
+        #[cfg(not(feature = "selftest"))]
+        let host_trash: fn(&Path) -> Result<(), String> = system_trash;
         Self {
             root: root.into(),
             cache_dir: None,
-            profile: super::HostProfile::host(),
+            profile,
             console_ring_bytes: 1 << 20,
             stop_patience: Duration::from_secs(30),
-            // A self-test build waits less for a picture, so its checks stay short.
-            #[cfg(feature = "selftest")]
-            stage_timing: super::surface::StageTiming {
-                settle: Duration::from_millis(400),
-                ..Default::default()
-            },
-            #[cfg(not(feature = "selftest"))]
-            stage_timing: super::surface::StageTiming::default(),
+            stage_timing,
             instigator: None,
-            #[cfg(all(feature = "selftest", not(target_os = "android")))]
-            trash: selftest_trash,
-            #[cfg(any(not(feature = "selftest"), target_os = "android"))]
-            trash: system_trash,
+            trash: if profile.guarded_removal {
+                android_delete
+            } else {
+                host_trash
+            },
         }
     }
 }

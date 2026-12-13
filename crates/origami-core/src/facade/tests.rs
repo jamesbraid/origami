@@ -1778,6 +1778,35 @@ fn the_cd_is_swapped_and_ejected_on_a_stopped_machine() {
 }
 
 #[test]
+fn what_a_host_does_comes_from_its_profile_alone() {
+    let mut profile = super::HostProfile::desktop();
+    profile.guarded_removal = true;
+    let computer = super::network::network_modes(&profile);
+    profile.device_words = true;
+    let device = super::network::network_modes(&profile);
+    assert_eq!(
+        computer[0].detail,
+        UiString::InternetThroughThisComputer.text()
+    );
+    assert_eq!(device[0].detail, UiString::InternetThroughThisDevice.text());
+
+    let folder = tempfile::tempdir().unwrap();
+    let layout = super::HostLayout::desktop(folder.path());
+    let phone = Config::for_host(super::HostProfile::android(), &layout);
+    assert_eq!(
+        phone.stage_timing.no_picture_after,
+        Some(Duration::from_secs(90))
+    );
+    let entry = folder.path().join("machine");
+    std::fs::create_dir(&entry).unwrap();
+    (phone.trash)(&entry).unwrap();
+    assert!(!entry.exists());
+    let desktop = Config::for_host(super::HostProfile::desktop(), &layout);
+    assert_eq!(desktop.stage_timing.no_picture_after, None);
+}
+
+
+#[test]
 fn the_cd_is_swapped_and_ejected_on_a_running_machine_through_its_session() {
     let f = fixture();
     let key = f.create("live", "fake.1");

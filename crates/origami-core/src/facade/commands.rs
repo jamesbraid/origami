@@ -14,7 +14,7 @@ pub enum Platform {
 
 impl Platform {
     /// The platform this build runs on.
-    pub fn host() -> Self {
+    pub const fn host() -> Self {
         if cfg!(target_os = "android") {
             Platform::Android
         } else if cfg!(target_os = "macos") {

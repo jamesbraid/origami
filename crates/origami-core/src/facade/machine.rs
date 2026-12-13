@@ -549,16 +549,14 @@ impl Machine {
         let current = self.settings()?.network.mode;
         let startable = self.inner.shared.startable_modes;
         let profile = self.inner.shared.profile;
-        Ok(
-            super::network::network_modes(&profile, profile.guarded_removal)
-                .into_iter()
-                .map(|choice| MachineNetworkChoice {
-                    selected: choice.mode == current,
-                    enabled: startable.is_none_or(|modes| modes.contains(&choice.mode)),
-                    choice,
-                })
-                .collect(),
-        )
+        Ok(super::network::network_modes(&profile)
+            .into_iter()
+            .map(|choice| MachineNetworkChoice {
+                selected: choice.mode == current,
+                enabled: startable.is_none_or(|modes| modes.contains(&choice.mode)),
+                choice,
+            })
+            .collect())
     }
 
     /// Why this machine cannot be started now, in the core's words, or none

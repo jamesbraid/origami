@@ -5,6 +5,7 @@ use super::Platform;
 use crate::NetworkMode;
 use origami_machine::profiles::{AndroidOffering, ANDROID_OFFERINGS};
 use std::path::PathBuf;
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug)]
 pub struct HostProfile {
@@ -26,6 +27,11 @@ pub struct HostProfile {
     pub publish_after_copy: bool,
     /// Delete a machine under the library lock instead of moving it to the trash.
     pub guarded_removal: bool,
+    /// Words name the device the machine runs on, not a computer.
+    pub device_words: bool,
+    /// How long a blank screen waits before it counts as no picture; none means
+    /// at once. A host that is slow to show a first frame waits.
+    pub no_picture_after: Option<Duration>,
 }
 
 impl HostProfile {
@@ -40,6 +46,8 @@ impl HostProfile {
             media_copied_in: false,
             publish_after_copy: false,
             guarded_removal: false,
+            device_words: false,
+            no_picture_after: None,
         }
     }
 
@@ -54,11 +62,13 @@ impl HostProfile {
             media_copied_in: true,
             publish_after_copy: true,
             guarded_removal: true,
+            device_words: true,
+            no_picture_after: Some(Duration::from_secs(90)),
         }
     }
 
     /// The profile of `platform`; the desktops differ only in how Bridged is done.
-    pub fn for_platform(platform: Platform) -> Self {
+    pub const fn for_platform(platform: Platform) -> Self {
         match platform {
             Platform::Android => Self::android(),
             Platform::Macos => Self {
@@ -71,16 +81,7 @@ impl HostProfile {
 
     /// The profile of the platform this build runs on.
     pub const fn host() -> Self {
-        if cfg!(target_os = "android") {
-            Self::android()
-        } else if cfg!(target_os = "macos") {
-            Self {
-                bridged_mode: Some(NetworkMode::Vmnet),
-                ..Self::desktop()
-            }
-        } else {
-            Self::desktop()
-        }
+        Self::for_platform(Platform::host())
     }
 }
 

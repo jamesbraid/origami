@@ -38,7 +38,7 @@ impl Default for StageTiming {
     fn default() -> Self {
         StageTiming {
             settle: Duration::from_secs(2),
-            no_picture_after: cfg!(target_os = "android").then_some(Duration::from_secs(90)),
+            no_picture_after: None,
             key_quiet: Duration::from_secs(5),
             fresh: Duration::from_millis(250),
         }
