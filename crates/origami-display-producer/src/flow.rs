@@ -170,6 +170,7 @@ impl Engine {
                 if let Some(l) = lease {
                     let rel = fb.map.load64(base + i * 8, Ordering::Acquire);
                     if rel >= l.seq {
+                        self.stats.frames_acked += 1;
                         freed.push((l.set, l.region));
                         *lease = None;
                     }
@@ -1157,6 +1158,7 @@ impl Engine {
         );
         let mut saved_prev = prev_last;
         if old {
+            self.stats.frames_replaced += 1;
             let q = self.viewers[vi].heads[hu].queued.take().unwrap();
             if let Some(p) = self.viewers[vi].out.iter().position(|m| m.id == q.msg_id) {
                 let m = self.viewers[vi].out.remove(p).unwrap();

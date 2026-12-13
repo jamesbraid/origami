@@ -67,6 +67,7 @@ pub const CHECKS: &[(&str, Check)] = &[
     ("state/frame-record", state_record),
     ("time/timestamps", time_stamps),
     ("time/input-seq", time_input_seq),
+    ("counters/acked-and-replaced", counters_acked_replaced),
     ("input/reports", input_reports),
     ("input/ownership", input_owner),
     ("limits/queue-overflow", limits_overflow),
@@ -1509,6 +1510,47 @@ fn time_input_seq(c: &Ctx) -> R<()> {
         "input_seq {} for a sample after echo {last}",
         g.frame.input_seq
     );
+    Ok(())
+}
+
+/// `STATS` counts a released lease as acknowledged and an unsent `FRAME`
+/// that a newer one took over as replaced.
+fn counters_acked_replaced(c: &Ctx) -> R<()> {
+    let mut a = V::connect(&c.t, &Opts::default())?;
+    let mut ctl = V::connect(&c.t, &Opts::default().no_input())?;
+    let f = start_pat(&mut a, pattern::SOLID, 1)?;
+    let s0 = ctl.stats()?;
+    f.release();
+    // The producer reads the release table when the next request arrives.
+    ctl.pat(0, pattern::SOLID, SEED, 2)?;
+    let g = a.get(0, false)?;
+    let acked = ctl.stats()?.frames_acked;
+    ensure!(
+        acked > s0.frames_acked,
+        "frames_acked stayed {acked} after a released lease"
+    );
+    g.release_quiet();
+    ensure!(
+        ctl.control(op::HOLD_WRITES, 0, a.id, 0)? == 0,
+        "hold refused"
+    );
+    let r0 = ctl.stats()?.frames_replaced;
+    for step in 3..=4 {
+        ctl.pat(0, pattern::SOLID, SEED, step)?;
+        ctl.sync()?;
+        a.s.request(0, false).map_err(|e| e.to_string())?;
+        a.sync_blind();
+    }
+    let r1 = ctl.stats()?.frames_replaced;
+    ensure!(
+        ctl.control(op::RESUME_WRITES, 0, a.id, 0)? == 0,
+        "resume refused"
+    );
+    ensure!(
+        r1 > r0,
+        "frames_replaced stayed {r0} when a queued FRAME was replaced"
+    );
+    a.frame_or_fail("the newer frame after the hold")?;
     Ok(())
 }
 
