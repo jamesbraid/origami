@@ -3031,26 +3031,7 @@ def stop_captured():
         a.stop()
 
 
-def gpu_fault():
-    """The app's GPU cannot import the lent picture (run with gpu=all and `--vk-device 1`, so the app is
-    on another adapter than QEMU): the machine stops and Diagnostics says why. No shared-memory fallback."""
-    create_machine("octane2", extra_args=GPU_ARGS)
-    a = App()
-    try:
-        a.wait("library", lambda: a.state()["library"], 30)
-        a.req("open octane2")
-        a.req("invoke machine.start octane2")
-        a.wait("the machine to start", lambda: (a.machine("octane2") or {}).get("state") in ("Starting", "Running"), 60, 0.1)
-        stopped = a.wait("the machine to stop", lambda: (a.machine("octane2") or {}).get("state") == "Stopped", 900, 2)
-        check("a GPU import failure stops the machine", stopped is not None)
-        a.req("invoke window.diagnostics octane2")
-        report = a.wait("Diagnostics", lambda: (a.state().get("diagnostics") or {}).get("report"), 30, 0.5)
-        check("Diagnostics says the host GPU could not show the picture", report is not None and "restart it with the host GPU off" in report, report)
-    finally:
-        a.stop()
-
-
-SCENARIOS = {"library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "versions": versions, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "sharp": sharp, "behaviour": behaviour, "late-resize": late_resize, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "stop-captured": stop_captured, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True), "gpu-handoff": lambda: first_light(True, gpu=True), "gpu-fault": gpu_fault}
+SCENARIOS = {"library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "versions": versions, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "sharp": sharp, "behaviour": behaviour, "late-resize": late_resize, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "stop-captured": stop_captured, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True), "gpu-handoff": lambda: first_light(True, gpu=True)}
 try:
     SCENARIOS[scenario]()
 finally:

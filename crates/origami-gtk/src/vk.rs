@@ -300,8 +300,24 @@ impl Drop for ImportedBuffer {
     }
 }
 
+/// The device the viewer draws on. Recovery swaps it, so every importer made
+/// before a device loss follows to the new one.
+pub struct Live(Mutex<Arc<Dev>>);
+
+impl Live {
+    pub fn new(dev: Arc<Dev>) -> Arc<Live> {
+        Arc::new(Live(Mutex::new(dev)))
+    }
+    pub fn get(&self) -> Arc<Dev> {
+        self.0.lock().unwrap().clone()
+    }
+    pub fn set(&self, dev: Arc<Dev>) {
+        *self.0.lock().unwrap() = dev;
+    }
+}
+
 pub struct VkImporter {
-    pub dev: Arc<Dev>,
+    pub dev: Arc<Live>,
 }
 
 fn bad(why: impl Into<String>) -> io::Error {
@@ -313,31 +329,33 @@ impl Importer for VkImporter {
         CAP_VULKAN
     }
     fn device_uuid(&self) -> [u8; 16] {
-        self.dev.device_uuid
+        self.dev.get().device_uuid
     }
     fn export_uuid(&self) -> Option<[u8; 16]> {
-        Some(self.dev.device_uuid)
+        Some(self.dev.get().device_uuid)
     }
     fn accepts(&self, device_uuid: &[u8; 16], driver_uuid: &[u8; 16]) -> Result<(), String> {
-        if *device_uuid != self.dev.device_uuid {
+        let dev = self.dev.get();
+        if *device_uuid != dev.device_uuid {
             return Err(format!(
                 "QEMU exported on adapter {}, this viewer draws on {}",
                 hex(device_uuid),
-                hex(&self.dev.device_uuid)
+                hex(&dev.device_uuid)
             ));
         }
-        if *driver_uuid != self.dev.driver_uuid {
+        if *driver_uuid != dev.driver_uuid {
             return Err(format!(
                 "QEMU's driver {} is not this viewer's {}",
                 hex(driver_uuid),
-                hex(&self.dev.driver_uuid)
+                hex(&dev.driver_uuid)
             ));
         }
         Ok(())
     }
 
     fn import(&self, region: &Region, handle: Handle) -> io::Result<Arc<dyn GpuMemory>> {
-        let d = &self.dev;
+        let dev = self.dev.get();
+        let d = &dev;
         let Handle::Fd(fd) = handle;
         if region.memory_type >= d.mem.memory_type_count {
             return Err(bad(format!(
@@ -408,20 +426,21 @@ impl Importer for VkImporter {
         None
     }
     fn wrap_shm(&self, size: u64, memory: &Arc<dyn Memory>) -> Result<Arc<dyn GpuMemory>, String> {
-        Ok(Arc::new(import_host(&self.dev, memory, size)?))
+        Ok(Arc::new(import_host(&self.dev.get(), memory, size)?))
     }
     fn shm_needs_write(&self) -> bool {
         // NVIDIA refuses to import a read-only mapping.
-        self.dev.host_align.is_some()
+        self.dev.get().host_align.is_some()
     }
     fn gpu_kinds(&self) -> Vec<KindOffer> {
-        if !dmabuf_importable(&self.dev) {
+        let dev = self.dev.get();
+        if !dmabuf_importable(&dev) {
             return vec![];
         }
         let mut k = KindOffer::new(KIND_DMABUF, &[FOURCC_XR24, FOURCC_BGRA]);
         k.modifier = vec![DRM_FORMAT_MOD_LINEAR];
-        k.adapter[..16].copy_from_slice(&self.dev.device_uuid);
-        k.adapter[16..].copy_from_slice(&self.dev.driver_uuid);
+        k.adapter[..16].copy_from_slice(&dev.device_uuid);
+        k.adapter[16..].copy_from_slice(&dev.driver_uuid);
         vec![k]
     }
     fn import_gpu(&self, slot: &GpuSlot) -> Result<Arc<dyn GpuMemory>, GpuImportError> {
@@ -443,7 +462,7 @@ impl Importer for VkImporter {
                 ),
             ));
         }
-        Ok(Arc::new(import_dmabuf(&self.dev, slot)?))
+        Ok(Arc::new(import_dmabuf(&self.dev.get(), slot)?))
     }
     fn name(&self) -> &'static str {
         "vulkan import"
@@ -766,6 +785,11 @@ pub struct Ready {
 }
 
 impl Scanout {
+    /// The device the images were made on.
+    pub fn device(&self) -> &Arc<Dev> {
+        &self.dev
+    }
+
     /// Make `count` images of `width` x `height`. `gtk_mods` is what the GDK
     /// display can import for XRGB8888; the images use a modifier in both
     /// that and Vulkan's own list, or fail naming why.

@@ -289,7 +289,7 @@ pub fn present(app: &Rc<App>, from: Option<&Rc<Win>>, machine: Option<Rc<Machine
     {
         let (core, gpu, w, app) = (
             app.core.clone(),
-            app.dev.as_ref().map(|d| d.name.clone()),
+            app.dev.as_ref().map(|d| d.get().name.clone()),
             w.clone(),
             app.clone(),
         );

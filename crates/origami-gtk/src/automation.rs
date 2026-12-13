@@ -481,7 +481,7 @@ fn run(app: &Rc<App>, line: &str) -> Value {
                     })
                 })
                 .collect();
-            json!({"machines": ms, "cpu_s": cpu_seconds(), "gpu": app.dev.as_ref().map(|d| d.describe())})
+            json!({"machines": ms, "cpu_s": cpu_seconds(), "gpu": app.dev.as_ref().map(|d| d.get().describe())})
         }
         "change" => {
             // The same core call Settings makes, for tests that cannot click

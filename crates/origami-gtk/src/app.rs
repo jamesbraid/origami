@@ -46,7 +46,8 @@ pub struct App {
     pub cfg: Config,
     pub core: Core,
     pub engine: Arc<RunnerEngine>,
-    pub dev: Option<Arc<vk::Dev>>,
+    pub dev: Option<Arc<vk::Live>>,
+    pub gpu_loss: RefCell<display::GpuLoss>,
     pub gtk_mods: RefCell<Vec<u64>>,
     pub prefs: RefCell<Prefs>,
     pub library: RefCell<Vec<Entry>>,
@@ -114,6 +115,7 @@ pub fn run(mut cfg: Config) -> glib::ExitCode {
             return glib::ExitCode::from(1);
         }
     };
+    let dev = dev.map(vk::Live::new);
     if let Some(d) = &dev {
         engine.set_importer(Arc::new(vk::VkImporter { dev: d.clone() }));
     }
@@ -149,6 +151,7 @@ pub fn run(mut cfg: Config) -> glib::ExitCode {
         core,
         engine,
         dev,
+        gpu_loss: RefCell::new(display::GpuLoss::default()),
         gtk_mods: RefCell::new(Vec::new()),
         prefs: RefCell::new(prefs),
         library: RefCell::new(Vec::new()),
@@ -563,7 +566,7 @@ fn handle(app: &Rc<App>, msg: Msg) {
         Msg::Auto(req) => automation::handle(app, req),
         Msg::CopyDone(dir, p, r) => {
             if let Some(m) = app.machines.borrow().iter().find(|m| m.dir == dir).cloned() {
-                display::copy_done(&m, p, r);
+                display::copy_done(app, &m, p, r);
             }
         }
     }

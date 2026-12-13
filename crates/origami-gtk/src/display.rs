@@ -14,6 +14,7 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 use origami_engine::{Frame, ImportedUpdate};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Samples kept for the percentiles; older ones fall off.
@@ -132,40 +133,45 @@ fn shown(m: &MachineUi, w: u32, h: u32, seq: u64) {
 }
 
 fn present_imported(app: &Rc<App>, m: &Rc<MachineUi>, f: &ImportedUpdate) {
-    let Some(dev) = &app.dev else { return };
+    let Some(live) = &app.dev else { return };
+    if app.gpu_loss.borrow().broken.is_some() {
+        return;
+    }
+    let dev = live.get();
     let (w, h) = (f.update.width, f.update.height);
-    {
+    let made = {
         let mut so = m.scanout.borrow_mut();
         if so.as_ref().is_none_or(|s| (s.width, s.height) != (w, h)) {
             *so = None;
-            match vk::Scanout::new(dev, w, h, 4, &app.gtk_mods.borrow()) {
+            match vk::Scanout::new(&dev, w, h, 4, &app.gtk_mods.borrow()) {
                 Ok(s) => {
                     eprintln!(
                         "origami-gtk: {}: scanout {w}x{h}: {}",
                         m.name, s.modifier_note
                     );
                     *so = Some(s);
+                    None
                 }
-                Err(e) => {
-                    m.status.set_label(&format!("Cannot export dma-bufs: {e}"));
-                    m.status.set_visible(true);
-                    eprintln!("origami-gtk: scanout failed: {e}");
-                    m.machine.report_gpu_fault(&format!("scanout: {e}"));
-                    return;
-                }
+                Err(e) => Some(e),
             }
+        } else {
+            None
         }
+    };
+    if let Some(e) = made {
+        m.status.set_label(&format!("Cannot export dma-bufs: {e}"));
+        m.status.set_visible(true);
+        eprintln!("origami-gtk: scanout failed: {e}");
+        gpu_trouble(app, m, &format!("scanout: {e}"));
+        return;
     }
-    let pending = {
-        let mut so = m.scanout.borrow_mut();
-        match so.as_mut().unwrap().present(f) {
-            Ok(r) => r,
-            Err(e) => {
-                m.last.borrow_mut().take();
-                eprintln!("origami-gtk: present: {e}");
-                m.machine.report_gpu_fault(&format!("present: {e}"));
-                return;
-            }
+    let presented = m.scanout.borrow_mut().as_mut().unwrap().present(f);
+    let pending = match presented {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("origami-gtk: present: {e}");
+            gpu_trouble(app, m, &format!("present: {e}"));
+            return;
         }
     };
     let Some(p) = pending else {
@@ -222,7 +228,7 @@ fn worker() -> &'static std::sync::mpsc::Sender<Job> {
 
 /// A queued copy has finished on the GPU: show it, unless a newer picture is
 /// already on screen or the images were replaced meanwhile.
-pub fn copy_done(m: &Rc<MachineUi>, p: vk::Pending, r: Result<(), String>) {
+pub fn copy_done(app: &Rc<App>, m: &Rc<MachineUi>, p: vk::Pending, r: Result<(), String>) {
     let mut guard = m.scanout.borrow_mut();
     let Some(so) = guard.as_mut().filter(|s| s.id == p.scanout) else {
         return;
@@ -231,8 +237,9 @@ pub fn copy_done(m: &Rc<MachineUi>, p: vk::Pending, r: Result<(), String>) {
         // The GPU may still be using the image; wait it out, and make every
         // image take a full copy next time.
         so.fail(p.slot);
+        drop(guard);
         eprintln!("origami-gtk: gpu copy: {e}");
-        m.machine.report_gpu_fault(&format!("copy: {e}"));
+        gpu_trouble(app, m, &format!("copy: {e}"));
         return;
     }
     if p.seq < m.seq.get() {
@@ -242,10 +249,10 @@ pub fn copy_done(m: &Rc<MachineUi>, p: vk::Pending, r: Result<(), String>) {
     let ready = so.complete(&p);
     let (w, h) = (so.width, so.height);
     drop(guard);
-    show_ready(m, ready, w, h, p.seq);
+    show_ready(app, m, ready, w, h, p.seq);
 }
 
-fn show_ready(m: &Rc<MachineUi>, r: vk::Ready, w: u32, h: u32, seq: u64) {
+fn show_ready(app: &Rc<App>, m: &Rc<MachineUi>, r: vk::Ready, w: u32, h: u32, seq: u64) {
     let (free, keep) = (r.free.clone(), r.fd.clone());
     let display = m.picture.display();
     // SAFETY: the fd stays open (`keep`) until GTK drops the texture, and the
@@ -280,7 +287,64 @@ fn show_ready(m: &Rc<MachineUi>, r: vk::Ready, w: u32, h: u32, seq: u64) {
             m.status.set_label(&format!("GDK refused the dma-buf: {e}"));
             m.status.set_visible(true);
             eprintln!("origami-gtk: dmabuf texture: {e}");
-            m.machine.report_gpu_fault(&format!("dmabuf texture: {e}"));
+            gpu_trouble(app, m, &format!("dmabuf texture: {e}"));
         }
     }
+}
+
+/// How often the app's GPU has been lost, and why it stopped being rebuilt.
+#[derive(Default)]
+pub struct GpuLoss {
+    losses: origami_display::Losses,
+    /// Set once the GPU is given up on: every view then shows this cause.
+    pub broken: Option<String>,
+}
+
+/// The GPU lost its device or could not draw a lent picture: open a new
+/// device, drop the images made on the old one, and have the machine's display
+/// client offer what the new device imports and reconnect. The machine runs
+/// on. Past three losses in a minute, or if no device opens, the cause stays
+/// on the view and nothing is rebuilt.
+fn gpu_trouble(app: &Rc<App>, m: &Rc<MachineUi>, why: &str) {
+    let Some(live) = &app.dev else { return };
+    m.last.borrow_mut().take();
+    let old = m.scanout.borrow_mut().take();
+    // Images left on a device that was already replaced are the same loss.
+    let stale = old.is_some_and(|s| !Arc::ptr_eq(s.device(), &live.get()));
+    let mut loss = app.gpu_loss.borrow_mut();
+    if loss.broken.is_some() {
+        return;
+    }
+    eprintln!("origami-gtk: the view's GPU failed ({why})");
+    if !stale {
+        let why = if !loss.losses.note(Instant::now()) {
+            Some(format!("{why}; lost three times within a minute"))
+        } else {
+            match reopen(app) {
+                Ok(dev) => {
+                    live.set(dev);
+                    None
+                }
+                Err(e) => Some(format!("{why}; the rebuild failed: {e}")),
+            }
+        };
+        if let Some(why) = why {
+            eprintln!("origami-gtk: the view stops rebuilding its GPU ({why})");
+            m.status
+                .set_label(&format!("The GPU cannot show the picture: {why}"));
+            m.status.set_visible(true);
+            loss.broken = Some(why);
+            return;
+        }
+    }
+    drop(loss);
+    m.machine.display_device_lost(why);
+}
+
+fn reopen(app: &App) -> Result<Arc<vk::Dev>, String> {
+    let d = vk::Dev::open(app.cfg.vk_device.as_deref())?;
+    if d.dev_type == ash::vk::PhysicalDeviceType::CPU || !d.dma_buf_export {
+        return Err(format!("{} cannot export dma-bufs", d.describe()));
+    }
+    Ok(d)
 }

@@ -2542,7 +2542,10 @@ fn egg_keys(app: &Rc<App>, about: &adw::AboutDialog) -> gtk::EventControllerKey 
 
 /// Read the inventory off the UI thread (it reads the disk) and give it to About.
 fn show_inventory(app: &Rc<App>, about: &glib::WeakRef<adw::AboutDialog>) {
-    let (core, gpu) = (app.core.clone(), app.dev.as_ref().map(|d| d.name.clone()));
+    let (core, gpu) = (
+        app.core.clone(),
+        app.dev.as_ref().map(|d| d.get().name.clone()),
+    );
     let about = about.clone();
     glib::spawn_future_local(async move {
         let text = gio::spawn_blocking(move || {
