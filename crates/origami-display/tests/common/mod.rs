@@ -75,6 +75,50 @@ impl Importer for Fake {
     }
 }
 
+/// An importer that describes each kind in its list and takes any slot.
+pub struct Kinds(pub Vec<u32>);
+
+impl Importer for Kinds {
+    fn caps(&self) -> u32 {
+        0
+    }
+    fn device_uuid(&self) -> [u8; 16] {
+        [0; 16]
+    }
+    fn export_uuid(&self) -> Option<[u8; 16]> {
+        None
+    }
+    fn accepts(&self, a: &[u8; 16], b: &[u8; 16]) -> Result<(), String> {
+        Fake { refuse: None }.accepts(a, b)
+    }
+    fn import(
+        &self,
+        r: &origami_display::proto::Region,
+        h: origami_display::Handle,
+    ) -> std::io::Result<Arc<dyn GpuMemory>> {
+        Fake { refuse: None }.import(r, h)
+    }
+    fn wrap(
+        &self,
+        r: &origami_display::proto::Region,
+        m: &Arc<dyn Memory>,
+    ) -> Option<Arc<dyn GpuMemory>> {
+        Fake { refuse: None }.wrap(r, m)
+    }
+    fn gpu_kinds(&self) -> Vec<KindOffer> {
+        self.0
+            .iter()
+            .map(|&k| KindOffer::new(k, &[wire::FOURCC_XR24]))
+            .collect()
+    }
+    fn import_gpu(&self, _: &GpuSlot) -> Result<Arc<dyn GpuMemory>, GpuImportError> {
+        Ok(Arc::new(Mem))
+    }
+    fn name(&self) -> &'static str {
+        "kinds"
+    }
+}
+
 pub fn memfd(size: u64) -> OwnedFd {
     // SAFETY: a fresh memfd, sized here.
     unsafe {
@@ -481,9 +525,13 @@ impl Drop for Producer {
 }
 
 pub fn attach(p: &Producer, refuse: Option<u32>) -> Arc<Attached> {
+    attach_with(p, Arc::new(Fake { refuse }))
+}
+
+pub fn attach_with(p: &Producer, importer: Arc<dyn Importer>) -> Arc<Attached> {
     Attached::connect(
         p.path.clone(),
-        Some(Arc::new(Fake { refuse })),
+        Some(importer),
         MachineId(1),
         Arc::new(|_| {}),
         || true,

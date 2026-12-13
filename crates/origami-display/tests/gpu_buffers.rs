@@ -369,6 +369,100 @@ fn a_lost_device_reconnects_with_the_full_offer_and_withholds_nothing() {
 }
 
 #[test]
+fn a_lost_device_drops_the_picture_lent_from_it() {
+    let sent = Arc::new(AtomicBool::new(false));
+    let s2 = sent.clone();
+    let p = Producer::start(move |i, c: &mut Conn| {
+        c.path(GPU, 0, 0, "");
+        c.gpu_slot(3);
+        c.ready(3, 1);
+        if i == 0 {
+            let r = c.first_request();
+            c.send(frame(3, r.frame_seen + 1, 1), None);
+            s2.store(true, Ordering::SeqCst);
+        }
+        c.drain();
+    });
+    let a = attach(&p, None);
+    until("the lent frame", || sent.load(Ordering::SeqCst));
+    std::thread::sleep(Duration::from_millis(200));
+    // The session ends on its own thread; until it does, the old device's picture must not be taken.
+    a.viewer().device_lost("device lost");
+    let mut px = Vec::new();
+    assert!(
+        !matches!(a.take_frame(0, &mut px), Some(Frame::Imported(_))),
+        "a picture from the lost device was drawn"
+    );
+    drop(a);
+}
+
+#[test]
+fn a_lost_device_with_no_session_leaves_nothing_to_reconnect() {
+    let v = Viewer::new();
+    v.device_lost("device lost");
+    assert!(!v.take_reconnect_now());
+}
+
+#[test]
+fn an_error_before_any_path_withholds_every_kind_offered() {
+    let two = [GPU, gpu_buffers::KIND_AHB];
+    let p = Producer::start(|i, c: &mut Conn| {
+        if i == 0 {
+            c.send(gpu_error(gpu_buffers::reason::ALLOCATE, "no memory"), None);
+        } else {
+            c.drain();
+        }
+    });
+    let a = attach_with(&p, Arc::new(Kinds(two.to_vec())));
+    let _ = p.hello();
+    let (second, _) = p.hello();
+    let withheld: Vec<_> = offered(&second).iter().map(|k| k.withheld).collect();
+    assert_eq!(withheld, vec![gpu_buffers::reason::ALLOCATE; 2]);
+    drop(a);
+}
+
+#[test]
+fn path_available_keeps_another_kinds_permanent_failure_withheld() {
+    let two = [GPU, gpu_buffers::KIND_AHB];
+    let p = Producer::start(|i, c: &mut Conn| match i {
+        0 => {
+            c.path(gpu_buffers::KIND_AHB, 0, 0, "");
+            c.gpu_slot(3);
+            c.ready(3, 1);
+            c.first_request();
+            c.send(gpu_error(gpu_buffers::reason::FILL, "fill failed"), None);
+        }
+        1 => {
+            c.path(
+                1,
+                gpu_buffers::reason::SHARED,
+                gpu_buffers::FLAG_TEMPORARY,
+                "another viewer has the GPU buffers",
+            );
+            c.shm_slot(3);
+            c.ready(3, 1);
+            c.first_request();
+            c.send(gpu_buffers::path_available(1, 0, GPU), None);
+            c.drain();
+        }
+        _ => c.drain(),
+    });
+    let a = attach_with(&p, Arc::new(Kinds(two.to_vec())));
+    let _ = p.hello();
+    let _ = p.hello();
+    let (third, _) = p.hello();
+    let by_kind: Vec<_> = offered(&third)
+        .iter()
+        .map(|k| (k.kind, k.withheld))
+        .collect();
+    assert_eq!(
+        by_kind,
+        vec![(GPU, 0), (gpu_buffers::KIND_AHB, gpu_buffers::reason::FILL)]
+    );
+    drop(a);
+}
+
+#[test]
 fn a_cause_that_ends_every_session_at_once_does_not_spin() {
     let p = Producer::start(|_, c: &mut Conn| {
         c.send(

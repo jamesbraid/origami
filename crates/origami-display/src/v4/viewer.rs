@@ -387,9 +387,10 @@ impl Viewer {
             gpu_buffers::reason_name(reason)
         );
         if !gpu_buffers::reason::is_temporary(reason) {
+            // With no path to say which kind failed, none of the offer is safe.
             let mut kinds: Vec<u32> = kind.into_iter().chain(on_gpu.iter().map(|p| p.1)).collect();
             if kinds.is_empty() {
-                kinds.extend(importer_kinds.first().map(|k| k.kind));
+                kinds.extend(importer_kinds.iter().map(|k| k.kind));
             }
             for k in kinds {
                 st.withheld.insert(k, reason);
@@ -403,22 +404,44 @@ impl Viewer {
     /// the new device imports and reconnect. The machine keeps running.
     pub fn device_lost(&self, why: &str) {
         eprintln!("origami: display: the GPU was lost ({why}); reconnecting");
-        lock(&self.state).link.gpu_failures += 1;
+        // Memory of the old device must not reach a view on the new one while
+        // the session is still ending; leases end outside the lock.
+        let dropped: Vec<_> = {
+            let mut st = lock(&self.state);
+            st.link.gpu_failures += 1;
+            st.slots.retain(|_, s| s.gpu.is_none());
+            st.heads
+                .iter_mut()
+                .filter(|h| {
+                    h.pending
+                        .as_ref()
+                        .is_some_and(|l| matches!(l.backing, Backing::Gpu(_)))
+                })
+                .map(|h| {
+                    h.need_full = true;
+                    h.pending.take()
+                })
+                .collect()
+        };
+        drop(dropped);
         self.end_for_reconnect(true);
     }
 
-    /// Close the session so a new one starts at once. `full` clears every
-    /// withheld kind: the new connection offers all of them again.
+    /// Close the session, if there is one, so a new one starts at once. `full`
+    /// clears every withheld kind: the new connection offers all of them again.
     fn end_for_reconnect(&self, full: bool) {
+        let session = lock(&self.session).clone();
         {
             let mut st = lock(&self.state);
             if full {
                 st.withheld.clear();
             }
-            st.link.reconnects += 1;
-            st.reconnect_now = true;
+            if session.is_some() {
+                st.link.reconnects += 1;
+                st.reconnect_now = true;
+            }
         }
-        if let Some(h) = lock(&self.session).clone() {
+        if let Some(h) = session {
             h.close();
         }
     }
@@ -504,8 +527,7 @@ impl Viewer {
             }
             for n in 0..handle.head_count() {
                 if let Some(info) = handle.head(n as u32) {
-                    // No frame can be pending before the first head is described;
-                    // the first request asks for a sample, as the new connection's
+                    // The first request asks for a sample: the new connection's
                     // picture must come from one that began after it.
                     let _ = self.apply_head(&mut st, info, &handle, true);
                 }
@@ -674,7 +696,8 @@ impl Viewer {
                     "origami: display: head {head}: {} can be used again; reconnecting",
                     gpu_buffers::kind_name(kind)
                 );
-                self.end_for_reconnect(true);
+                // A temporary cause cleared: failures of other kinds still stand.
+                self.end_for_reconnect(false);
             }
             Event::CursorImage(img) => {
                 let mut st = lock(&self.state);
@@ -890,9 +913,8 @@ impl Viewer {
         }
     }
 
-    /// This GPU cannot take a slot. The producer is told, so it ends the
-    /// connection and the viewer reconnects without the kind; nothing stops.
-    /// Returns the message to send once the lock is released.
+    /// This GPU cannot take a slot: the producer is told, and the viewer
+    /// reconnects without the kind. Returns the message to send after unlocking.
     fn refuse(&self, st: &mut State, region: u32, why: &GpuImportError) -> Option<Vec<u8>> {
         eprintln!("origami: display: GPU slot refused ({})", why.why);
         st.backend = Some(format!("GPU import failed ({})", why.why));

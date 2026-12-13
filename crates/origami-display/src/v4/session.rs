@@ -1163,4 +1163,30 @@ mod tests {
             "a lost request must not leave the viewer waiting"
         );
     }
+
+    fn read_hello(peer: &mut UnixStream) -> wire::Hello {
+        let mut header = [0; 8];
+        peer.read_exact(&mut header).unwrap();
+        let parsed = wire::Header::parse(&header).unwrap();
+        assert_eq!(parsed.ty, wire::ty::HELLO);
+        let mut message = header.to_vec();
+        message.resize(parsed.len as usize, 0);
+        peer.read_exact(&mut message[header.len()..]).unwrap();
+        wire::Hello::decode(&message).unwrap()
+    }
+
+    #[test]
+    fn hello_keeps_shm_when_the_storage_list_is_full() {
+        let (viewer, mut peer) = UnixStream::pair().unwrap();
+        let thread = std::thread::spawn(move || read_hello(&mut peer).storage);
+        let p = HelloParams {
+            storage: vec![7, 8, 9, 10, 11, 12, 13],
+            ..Default::default()
+        };
+        let _ = Session::connect(viewer, &p);
+        let storage = thread.join().unwrap();
+        assert_eq!(&storage[..6], &[7, 8, 9, 10, 11, 12]);
+        assert_eq!(storage[6], wire::STORAGE_SHM);
+        assert_eq!(storage[7], 0);
+    }
 }
