@@ -5,6 +5,7 @@
 mod android;
 #[cfg(any(target_os = "android", test))]
 mod android_protocol;
+pub mod capi;
 mod control;
 mod engine;
 mod flow;

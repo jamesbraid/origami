@@ -1014,6 +1014,74 @@ impl Engine {
         }
     }
 
+    /// A host that resolves lines on request begins a sample of `h`: takes the
+    /// marked lines and the sample's id. Finish it with [`rows_complete`](Self::rows_complete).
+    pub fn rows_begin(&mut self, h: u32) -> Option<RowSample> {
+        let hu = h as usize;
+        let hd = self.heads.get_mut(hu).filter(|x| x.present)?;
+        let start = now_ns();
+        let id = hd.reserved.take().unwrap_or_else(|| {
+            hd.sample_ctr += 1;
+            hd.sample_ctr
+        });
+        hd.push_open = Some((id, start));
+        hd.latest = Some((id, start));
+        hd.sample_input_seq = self.echo_seq;
+        let lines = hd.marks.take(hd.h);
+        Some(RowSample {
+            id,
+            start,
+            mode_gen: hd.mode_gen,
+            width: hd.w,
+            lines,
+        })
+    }
+
+    /// Finish a sample begun by [`rows_begin`](Self::rows_begin): `rows` holds each
+    /// marked line's pixels. A sample from before a mode change is dropped.
+    pub fn rows_complete(&mut self, h: u32, sample: RowSample, rows: &[(u32, Vec<u32>)]) {
+        let hu = h as usize;
+        let Some(hd) = self.heads.get_mut(hu) else {
+            return;
+        };
+        if hd.mode_gen != sample.mode_gen {
+            return;
+        }
+        hd.push_open = None;
+        let (w, stride) = (hd.w as usize, hd.stride as usize);
+        let hh = hd.h;
+        let line = move |y: u32| y < hh;
+        if hd.hold_next {
+            // The test hook: this composition completes at CONTROL op 2.
+            hd.hold_next = false;
+            hd.held = Some((sample.id, sample.start, hd.mode_gen));
+            let mut pic = hd.reference.clone();
+            for (y, px) in rows.iter().filter(|r| line(r.0)) {
+                for (x, v) in px.iter().take(w).enumerate() {
+                    pic[*y as usize * stride + x * 4..][..4].copy_from_slice(&v.to_le_bytes());
+                }
+            }
+            hd.held_pic = Some(pic);
+            return;
+        }
+        let mut changed = Lines::new(hd.h);
+        self.stats.samples += 1;
+        for (y, px) in rows.iter().filter(|r| line(r.0)) {
+            let dst = &mut hd.reference[*y as usize * stride..][..w * 4];
+            self.stats.lines_produced += 1;
+            let new: Vec<u8> = px.iter().take(w).flat_map(|v| v.to_le_bytes()).collect();
+            if dst != new.as_slice() {
+                dst.copy_from_slice(&new);
+                changed.set(*y);
+                self.stats.lines_stored += 1;
+            }
+        }
+        self.complete_sample(h, sample.id, sample.start, changed);
+        if self.heads[hu].reserved.is_some() && !self.paused {
+            self.host.request_frame(h);
+        }
+    }
+
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
         if paused {

@@ -197,6 +197,26 @@ pub(crate) struct HeadData {
     pub skipped: u32,
 }
 
+/// A sample a host is resolving line by line: see `Engine::rows_begin`.
+pub struct RowSample {
+    pub(crate) id: u64,
+    pub(crate) start: u64,
+    pub(crate) mode_gen: u32,
+    pub(crate) width: u32,
+    pub(crate) lines: Lines,
+}
+
+impl RowSample {
+    /// The lines the host must resolve, each `width` pixels wide.
+    pub fn lines(&self) -> &Lines {
+        &self.lines
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+}
+
 pub(crate) struct Lease {
     pub seq: u64,
     pub region: u32,

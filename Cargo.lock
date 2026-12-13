@@ -4977,6 +4977,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "origami-display-producer-ctest"
+version = "0.0.0"
+dependencies = [
+ "cc",
+ "origami-display",
+ "origami-display-producer",
+ "origami-engine",
+]
+
+[[package]]
 name = "origami-display-wire"
 version = "0.0.0"
 dependencies = [

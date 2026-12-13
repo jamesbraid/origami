@@ -1,0 +1,18 @@
+[package]
+name = "origami-display-producer-ctest"
+version = "0.0.0"
+publish = false
+edition = "2021"
+rust-version = "1.95"
+license = "BSD-3-Clause"
+description = "Compiles tests/c against the producer's C header and runs it with a viewer."
+
+[dependencies]
+origami-display-producer = { path = ".." }
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+origami-display = { path = "../../origami-display" }
+origami-engine = { path = "../../origami-engine" }

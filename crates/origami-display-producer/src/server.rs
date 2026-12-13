@@ -93,15 +93,7 @@ impl Producer {
         host: Box<dyn Host>,
         waker: Arc<Waker>,
     ) -> io::Result<Producer> {
-        let dir = path
-            .parent()
-            .ok_or_else(|| io::Error::other("socket path has no directory"))?;
-        plat::private_dir(dir)?;
-        if UnixStream::connect(path).is_ok() {
-            return Err(io::Error::other("socket path is in use"));
-        }
-        let _ = std::fs::remove_file(path);
-        let listener = UnixListener::bind(path)?;
+        let listener = bind_private(path)?;
         let mut p = Producer::start(cfg, listener, host, waker)?;
         p.path = Some(path.to_path_buf());
         Ok(p)
@@ -137,30 +129,23 @@ impl Drop for Producer {
     }
 }
 
+/// Bind `path` as [`Producer::start_at`] does.
+pub(crate) fn bind_private(path: &Path) -> io::Result<UnixListener> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("socket path has no directory"))?;
+    plat::private_dir(dir)?;
+    if UnixStream::connect(path).is_ok() {
+        return Err(io::Error::other("socket path is in use"));
+    }
+    let _ = std::fs::remove_file(path);
+    UnixListener::bind(path)
+}
+
 fn serve(inner: Arc<Inner>, listener: UnixListener) {
     loop {
-        let mut socks = vec![(listener.sock(), false), (inner.waker.0.sock(), false)];
-        let (ids, timeout_ms) = {
-            let e = inner.engine.lock().unwrap();
-            let mut ids = vec![];
-            for v in &e.viewers {
-                socks.push((v.sock.sock(), !v.out.is_empty() && !v.hold_writes));
-                ids.push(v.serial());
-            }
-            #[cfg(target_os = "android")]
-            let timeout_ms = if e.viewers.iter().any(|v| {
-                v.android
-                    .as_ref()
-                    .is_some_and(crate::android::Transport::drain_pending)
-            }) {
-                10
-            } else {
-                -1
-            };
-            #[cfg(not(target_os = "android"))]
-            let timeout_ms = -1;
-            (ids, timeout_ms)
-        };
+        let (socks, ids, timeout_ms) =
+            poll_set(&inner.engine.lock().unwrap(), &listener, &inner.waker);
         let Ok(ready) = plat::poll(&socks, timeout_ms) else {
             return;
         };
@@ -171,30 +156,96 @@ fn serve(inner: Arc<Inner>, listener: UnixListener) {
         if ready[1].0 {
             e.waker.drain();
         }
-        if ready[0].0 {
+        step(&mut e, &listener, Some(&Ready::from_poll(&ready, &ids)));
+    }
+}
+
+/// The sockets one wait covers: the listener, the wake channel, then each
+/// viewer (write-interest where output is queued), with the viewers' serials
+/// and how long to wait.
+pub(crate) type PollSet = (
+    Vec<(origami_display_wire::sys::RawSock, bool)>,
+    Vec<u64>,
+    i32,
+);
+
+pub(crate) fn poll_set(e: &Engine, listener: &UnixListener, wake: &Waker) -> PollSet {
+    let mut socks = vec![(listener.sock(), false), (wake.0.sock(), false)];
+    let mut ids = vec![];
+    for v in &e.viewers {
+        socks.push((v.sock.sock(), !v.out.is_empty() && !v.hold_writes));
+        ids.push(v.serial());
+    }
+    #[cfg(target_os = "android")]
+    let timeout_ms = if e.viewers.iter().any(|v| {
+        v.android
+            .as_ref()
+            .is_some_and(crate::android::Transport::drain_pending)
+    }) {
+        10
+    } else {
+        -1
+    };
+    #[cfg(not(target_os = "android"))]
+    let timeout_ms = -1;
+    (socks, ids, timeout_ms)
+}
+
+/// What a wait found ready: the listener, the serials of the viewers whose
+/// socket can be read, and whether any can take queued output.
+pub(crate) struct Ready {
+    pub listener: bool,
+    pub viewers: Vec<(u64, bool)>,
+    pub writable: bool,
+}
+
+impl Ready {
+    /// Read a `plat::poll` result laid out as [`poll_set`] describes.
+    pub(crate) fn from_poll(ready: &[(bool, bool)], ids: &[u64]) -> Ready {
+        Ready {
+            listener: ready[0].0,
+            viewers: ids
+                .iter()
+                .enumerate()
+                .map(|(k, &id)| (id, ready[2 + k].0))
+                .collect(),
+            writable: (0..ids.len()).any(|k| ready[2 + k].1),
+        }
+    }
+
+    pub(crate) fn any(&self) -> bool {
+        self.listener || self.writable || self.viewers.iter().any(|v| v.1)
+    }
+}
+
+/// One pass of the socket work: take new connections, read what is ready,
+/// run the samples the marks call for, write what is queued, drop the gone.
+pub(crate) fn step(e: &mut Engine, listener: &UnixListener, ready: Option<&Ready>) {
+    if let Some(r) = ready {
+        if r.listener {
             while let Ok((s, _)) = listener.accept() {
                 e.accept(s);
             }
         }
-        for (k, serial) in ids.iter().enumerate() {
-            if ready[2 + k].0 {
-                if let Some(vi) = e.viewers.iter().position(|v| v.serial() == *serial) {
+        for &(serial, readable) in &r.viewers {
+            if readable {
+                if let Some(vi) = e.viewers.iter().position(|v| v.serial() == serial) {
                     e.on_readable(vi);
                 }
             }
         }
-        e.bottom_half();
-        #[cfg(target_os = "android")]
-        e.check_android_drains();
-        loop {
-            for vi in 0..e.viewers.len() {
-                e.flush(vi);
-            }
-            let Some(vi) = e.viewers.iter().position(|v| v.gone) else {
-                break;
-            };
-            e.drop_viewer(vi);
-            e.bottom_half();
+    }
+    e.bottom_half();
+    #[cfg(target_os = "android")]
+    e.check_android_drains();
+    loop {
+        for vi in 0..e.viewers.len() {
+            e.flush(vi);
         }
+        let Some(vi) = e.viewers.iter().position(|v| v.gone) else {
+            break;
+        };
+        e.drop_viewer(vi);
+        e.bottom_half();
     }
 }
