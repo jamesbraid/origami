@@ -92,20 +92,11 @@ fn extra(id: &str, title: &str, accels: &[&str], group: Group) -> Command {
 
 /// The commands, the core's first.
 pub fn table(core: &Core) -> Vec<Command> {
-    // This app words and places the View scales itself until it takes the core's.
+    // Follow my mouse is `machine.pointer-follow` here, one of two pointer modes the window sets.
     let mut out: Vec<Command> = core
         .commands()
         .into_iter()
-        .filter(|c| {
-            !matches!(
-                c.id.as_str(),
-                "view.fit"
-                    | "view.actual-size"
-                    | "view.scale-1x"
-                    | "view.scale-2x"
-                    | "machine.follow-mouse"
-            )
-        })
+        .filter(|c| c.id != "machine.follow-mouse")
         .map(from_core)
         .collect();
     // The core's Capture mouse has no Linux shortcut; this app has had one.
@@ -146,25 +137,6 @@ pub fn table(core: &Core) -> Vec<Command> {
             &["F11"],
             Group::View,
         ),
-        extra("view.fit", "Fit to window", &["<Control>9"], Group::View),
-        extra(
-            "view.actual-size",
-            UiString::ActualSize.text(),
-            &["<Control>0"],
-            Group::View,
-        ),
-        extra(
-            "view.scale-1x",
-            "Scale 1×",
-            &["<Control><Alt>1"],
-            Group::View,
-        ),
-        extra(
-            "view.scale-2x",
-            "Scale 2×",
-            &["<Control><Alt>2"],
-            Group::View,
-        ),
         extra(
             "app.preferences",
             "Preferences",
@@ -184,6 +156,33 @@ pub fn action(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_view_commands_come_from_the_core_with_the_words_this_app_has_always_had() {
+        let view: Vec<_> = origami_core::facade::commands_for(Platform::Linux)
+            .into_iter()
+            .filter(|c| c.id.starts_with("view.") && c.id != "view.shortcuts")
+            .filter(|c| c.id.contains("fit") || c.id.contains("size") || c.id.contains("scale"))
+            .map(from_core)
+            .map(|c| (c.id, c.title, c.accels))
+            .collect();
+        let strings = |id: &str, title: &str, accel: &str| {
+            (id.to_string(), title.to_string(), vec![accel.to_string()])
+        };
+        assert_eq!(
+            view,
+            [
+                strings("view.fit", "Fit to window", "<Control>9"),
+                strings(
+                    "view.actual-size",
+                    UiString::ActualSize.text(),
+                    "<Control>0"
+                ),
+                strings("view.scale-1x", "Scale 1×", "<Control><Alt>1"),
+                strings("view.scale-2x", "Scale 2×", "<Control><Alt>2"),
+            ]
+        );
+    }
 
     #[test]
     fn core_accelerators_become_gtk_ones() {

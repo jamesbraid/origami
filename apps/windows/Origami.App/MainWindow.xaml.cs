@@ -838,16 +838,12 @@ public sealed partial class MainWindow : Window
 
     // ---- the command bar and the shortcuts ---------------------------------------------------
 
-    /// <summary>Commands only this app has; the core's table has no view or preferences commands.</summary>
+    /// <summary>Commands only this app has; the core's table has no preferences or pointer-mode commands.</summary>
     static readonly CommandInfo[] AppOnly =
     {
         new("machine.pointer-mode", "Toggle Follow / Capture", "Ctrl+Shift+M"),
         new("app.preferences", "Preferences", "Ctrl+,"),
         new("app.about", "About Origami", null),
-        new("view.fit", "Fit to window", "Ctrl+9"),
-        new("view.scale-1x", "Scale 1×", "Ctrl+Alt+1"),
-        new("view.scale-2x", "Scale 2×", "Ctrl+Alt+2"),
-        new("view.actual-size", Ui.T(OrigamiUiString.ActualSize), "Ctrl+0"),
     };
 
     readonly List<CommandInfo> _commands = new();
@@ -860,8 +856,8 @@ public sealed partial class MainWindow : Window
     /// <summary>Words and clicks for the command bar: titles and tooltips come from the core's table, so no app writes its own.</summary>
     void BuildToolbar()
     {
-        // The View scales and Follow my mouse are worded and placed here until this app takes the core's.
-        _commands.AddRange(_core.Commands().Where(c => c.Id is not ("view.fit" or "view.actual-size" or "view.scale-1x" or "view.scale-2x" or "machine.follow-mouse")));
+        // Follow my mouse is machine.pointer-mode here, one toggle for Follow and Capture.
+        _commands.AddRange(_core.Commands().Where(c => c.Id != "machine.follow-mouse"));
         _commands.AddRange(AppOnly);
         string Title(string id) => _commands.First(c => c.Id == id).Title;
         void Tip(DependencyObject o, string id) => ToolTipService.SetToolTip(o, Ui.Tooltip(id));

@@ -35,6 +35,11 @@ enum CommandID: String, CaseIterable {
         case .resume: return "machine.resume"
         case .screenshot: return "machine.screenshot"
         case .captureInput: return "machine.capture-mouse"
+        case .followMouse: return "machine.follow-mouse"
+        case .fit: return "view.fit"
+        case .actualSize: return "view.actual-size"
+        case .pointScale: return "view.scale-1x"
+        case .doubleScale: return "view.scale-2x"
         case .console: return "view.console"
         case .consolePanel: return "view.console-panel"
         case .consoleWindow: return "window.console"
@@ -66,7 +71,7 @@ enum CommandID: String, CaseIterable {
         case .resume: return Info(title: "Resume", menu: .machine, key: nil, modifiers: [])
         case .screenshot: return Info(title: ui(.screenshot), menu: .machine, key: "s", modifiers: [.command, .shift])
         case .captureInput: return Info(title: "Capture mouse", menu: .machine, key: nil, modifiers: [])
-        case .followMouse: return Info(title: "Follow my mouse", menu: .machine, key: nil, modifiers: [])
+        case .followMouse: return Info(title: "", menu: .machine, key: nil, modifiers: [])
         case .pasteAsTyping: return Info(title: "Paste as typing", menu: .machine, key: "v", modifiers: [.command, .option], needsCore: true)
         case .settings: return Info(title: "Settings", menu: .machine, key: "i", modifiers: .command)
         case .installIrix: return Info(title: "Install IRIX…", menu: .machine, key: nil, modifiers: [])
@@ -75,11 +80,11 @@ enum CommandID: String, CaseIterable {
         case .cancelStart: return Info(title: "Cancel start", menu: .machine, key: nil, modifiers: [])
         case .cpuLoad: return Info(title: "CPU load", menu: .view, key: nil, modifiers: [])
         case .showLibrary: return Info(title: "Show library", menu: .view, key: "s", modifiers: [.control, .command])
-        case .fit: return Info(title: "Fit to window", menu: .view, key: "9", modifiers: [.command, .option])
-        case .actualSize: return Info(title: ui(.actualSize), menu: .view, key: "0", modifiers: .command)
-        case .pointScale: return Info(title: "Scale 1×", menu: .view, key: "1", modifiers: [.command, .option])
-        case .doubleScale: return Info(title: "Scale 2×", menu: .view, key: "2", modifiers: [.command, .option])
-        // The core's table words these three; the empty title is never shown.
+        case .fit: return Info(title: "", menu: .view, key: "9", modifiers: [.command, .option])
+        case .actualSize: return Info(title: "", menu: .view, key: "0", modifiers: .command)
+        case .pointScale: return Info(title: "", menu: .view, key: "1", modifiers: [.command, .option])
+        case .doubleScale: return Info(title: "", menu: .view, key: "2", modifiers: [.command, .option])
+        // The core's table words these; the empty title is never shown.
         case .console: return Info(title: "", menu: .view, key: "c", modifiers: [.command, .option])
         case .consolePanel: return Info(title: "", menu: .view, key: nil, modifiers: [])
         case .consoleWindow: return Info(title: "", menu: .window, key: nil, modifiers: [])
