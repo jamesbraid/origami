@@ -184,7 +184,8 @@ public static class Selftest
         Check("window is the foreground window", front, front ? $"fg=0x{Win.ForegroundHandle().ToInt64():x} retakes={Win.Retakes}"
             : $"fg={Win.Describe(Win.ForegroundHandle())} ours={Win.Describe(w.Hwnd)} retakes={Win.Retakes} {Win.Trace}");
         Check("library lists two machines", w.LibraryCount == 2, $"count={w.LibraryCount} engines={core.EngineIds}");
-        var coreCommands = core.Commands();
+        // The window toggles Follow and Capture with machine.pointer-mode and has no machine.follow-mouse.
+        var coreCommands = core.Commands().Where(c => c.Id != "machine.follow-mouse").ToList();
         var missing = coreCommands.Where(c => !w.Shortcuts.ContainsKey(c.Id) || w.Shortcuts[c.Id] != c.WindowsAccelerator).Select(c => c.Id).ToList();
         Check("shortcuts: the window carries every core command with its Windows shortcut", coreCommands.Count > 10 && missing.Count == 0,
             $"{coreCommands.Count} core commands, {w.Commands.Count} in the window, mismatched: {string.Join(",", missing)}");
