@@ -555,7 +555,7 @@ pub fn set_method(dir: &Path, method: Option<&str>) -> Result<()> {
 pub fn read_media(dir: &Path) -> Result<InstallMedia> {
     let path = dir.join("install/media.toml");
     let text = fs::read_to_string(&path).map_err(|error| {
-        format!("cannot read {}: {error}. Configure installation first with origami install-init {} --mac MAC --profile standard", path.display(), dir.display())
+        crate::error::Kinded::new(crate::error::Kind::NotFound, format!("cannot read {}: {error}. Configure installation first with origami install-init {} --mac MAC --profile standard", path.display(), dir.display()))
     })?;
     let file: InstallMedia = toml::from_str(&text)
         .map_err(|error| format!("invalid install configuration {}: {error}", path.display()))?;

@@ -35,8 +35,12 @@ pub fn upgrade(
     // A running machine, or another edit, holds this lock.
     let _lock = crate::control::lock_for_edit(dir, "upgrading it")?;
     let path = dir.join("machine.toml");
-    let text = fs::read_to_string(&path)
-        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let text = fs::read_to_string(&path).map_err(|error| {
+        crate::error::Kinded::new(
+            crate::error::Kind::NotFound,
+            format!("cannot read {}: {error}", path.display()),
+        )
+    })?;
     let format = format(&text);
     let result = match format {
         Some(found) if found > i64::from(crate::MACHINE_FORMAT) => {

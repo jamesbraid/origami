@@ -419,8 +419,12 @@ fn store_path(dir: &Path) -> PathBuf {
 pub fn open(dir: &Path, offering: &Offering) -> Result<Store> {
     let layout = Layout::for_offering(offering)?;
     let path = store_path(dir);
-    let data =
-        fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let data = fs::read(&path).map_err(|error| {
+        crate::error::Kinded::new(
+            crate::error::Kind::NotFound,
+            format!("cannot read {}: {error}", path.display()),
+        )
+    })?;
     let store = Store::new(layout, data).map_err(|error| format!("{}: {error}", path.display()))?;
     store.check()?;
     Ok(store)
@@ -474,8 +478,12 @@ pub fn prefer_serial_console(
         return Ok(Console::Unsupported);
     };
     let path = store_path(dir);
-    let data =
-        fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let data = fs::read(&path).map_err(|error| {
+        crate::error::Kinded::new(
+            crate::error::Kind::NotFound,
+            format!("cannot read {}: {error}", path.display()),
+        )
+    })?;
     let mut store =
         Store::new(layout, data).map_err(|error| format!("{}: {error}", path.display()))?;
     if !layout.initialised(store.bytes()) {
@@ -506,8 +514,12 @@ pub fn apply_first_boot(
     };
     let layout = Layout::for_offering(offering)?;
     let path = store_path(dir);
-    let data =
-        fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let data = fs::read(&path).map_err(|error| {
+        crate::error::Kinded::new(
+            crate::error::Kind::NotFound,
+            format!("cannot read {}: {error}", path.display()),
+        )
+    })?;
     let mut store =
         Store::new(layout, data).map_err(|error| format!("{}: {error}", path.display()))?;
     if !layout.initialised(store.bytes()) {
