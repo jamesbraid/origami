@@ -853,6 +853,14 @@ impl Viewer {
         let slot = match &lease.backing {
             Backing::Gpu(g) => {
                 use super::wire::import_reason as why;
+                // A test names the reason this importer reports, for any GPU slot.
+                #[cfg(feature = "test-hooks")]
+                if let Some(reason) = std::env::var("ORIGAMI_DISPLAY_FORCE_IMPORT_FAULT")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                {
+                    return Err(GpuImportError::new(reason, "forced by the test hook"));
+                }
                 // The importers draw blue-first planes only; XB24 would be a stale picture.
                 if !matches!(g.fourcc(), wire::FOURCC_XR24 | wire::FOURCC_BGRA) {
                     return Err(GpuImportError::new(
