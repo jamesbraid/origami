@@ -21,6 +21,28 @@ pub struct OrigamiOffering {
     pub cpus: u32,
     pub memory_default_mib: u32,
     pub memory_accepted_mib: Vec<u32>,
+    /// Where the firmware comes from on this host; the core always says, so a
+    /// record built by hand in a test may leave it out.
+    #[uniffi(default = None)]
+    pub firmware: Option<OrigamiFirmwareSource>,
+    /// Each accepted memory size and whether this host can run it now.
+    #[uniffi(default = [])]
+    pub memory_choices: Vec<OrigamiMemoryChoice>,
+}
+
+mirror!(
+    OrigamiFirmwareSource,
+    f::FirmwareSource,
+    Bundled,
+    Downloaded,
+    UserSupplied
+);
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OrigamiMemoryChoice {
+    pub mib: u32,
+    pub allowed: bool,
+    pub problem: Option<String>,
 }
 
 #[cfg(target_os = "android")]
@@ -76,6 +98,16 @@ impl From<f::OfferingSummary> for OrigamiOffering {
             cpus: o.cpus,
             memory_default_mib: o.memory_default_mib,
             memory_accepted_mib: o.memory_accepted_mib,
+            firmware: Some(o.firmware.into()),
+            memory_choices: o
+                .memory_choices
+                .into_iter()
+                .map(|c| OrigamiMemoryChoice {
+                    mib: c.mib,
+                    allowed: c.allowed,
+                    problem: c.problem,
+                })
+                .collect(),
         }
     }
 }

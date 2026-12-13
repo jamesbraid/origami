@@ -51,8 +51,8 @@ pub use commands::{
 #[cfg(feature = "selftest")]
 pub use core::selftest_trashed;
 pub use core::{
-    default_offering, Config, Core, CreateRequest, EngineSummary, MachineSummary, OfferingSummary,
-    Removed, SystemDisk,
+    default_offering, Config, Core, CreateRequest, EngineSummary, FirmwareSource, MachineSummary,
+    MemoryChoice, OfferingSummary, Removed, SystemDisk,
 };
 pub use cpu::{CpuLoadReport, CpuLoadSource};
 pub use diagnostics::{CpuUse, MachineFacts, Redactor};

@@ -2311,6 +2311,8 @@ mod engine_tests {
             cpus: 1,
             memory_default_mib: 0,
             memory_accepted_mib: Vec::new(),
+            firmware: origami_core::facade::FirmwareSource::Bundled,
+            memory_choices: Vec::new(),
         }
     }
 

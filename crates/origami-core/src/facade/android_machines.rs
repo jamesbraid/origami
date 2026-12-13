@@ -225,6 +225,8 @@ mod tests {
             cpus: 1,
             memory_default_mib: accepted[0],
             memory_accepted_mib: accepted.to_vec(),
+            firmware: crate::facade::FirmwareSource::Bundled,
+            memory_choices: vec![],
         }
     }
 
@@ -410,6 +412,8 @@ mod tests {
                 cpus: offering.cpus,
                 memory_default_mib: offering.memory.default,
                 memory_accepted_mib: offering.memory.accepted.clone(),
+                firmware: crate::facade::FirmwareSource::Bundled,
+                memory_choices: vec![],
             })
             .collect();
         summaries.push(offering("indy.1", "iris", "indy", &[32, 64, 128, 256]));

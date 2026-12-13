@@ -643,3 +643,42 @@ fn the_desktop_profile_lists_every_offering_and_leaves_networking_on() {
         .collect();
     assert_eq!(ids, ["octane2.1", "o2.1"]);
 }
+
+#[test]
+fn an_offering_says_where_its_firmware_comes_from_and_which_memory_this_host_runs() {
+    use super::super::FirmwareSource;
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::new(
+        android_config(root.path()),
+        vec![Arc::new(QemuTestEngine::iris())],
+        None,
+    )
+    .unwrap();
+    core.set_android_memory_info(host_memory());
+    let indy = core.catalogue().unwrap().remove(0);
+    assert_eq!(indy.firmware, FirmwareSource::UserSupplied);
+    let choices: Vec<_> = indy
+        .memory_choices
+        .iter()
+        .map(|c| (c.mib, c.allowed))
+        .collect();
+    assert_eq!(choices, [(64, true), (128, false)]);
+    assert!(indy.memory_choices[1].problem.is_some());
+
+    let mut config = Config::new(root.path());
+    config.profile = HostProfile::desktop();
+    let desktop = Core::new(config, vec![Arc::new(QemuTestEngine::iris())], None).unwrap();
+    let indy = desktop.catalogue().unwrap().remove(0);
+    assert_eq!(indy.firmware, FirmwareSource::Bundled);
+    assert!(indy
+        .memory_choices
+        .iter()
+        .all(|c| c.allowed && c.problem.is_none()));
+    let mut config = Config::new(root.path());
+    config.profile = HostProfile::desktop();
+    let qemu = Core::new(config, vec![Arc::new(QemuTestEngine::new())], None).unwrap();
+    assert_eq!(
+        qemu.catalogue().unwrap()[0].firmware,
+        FirmwareSource::Downloaded
+    );
+}

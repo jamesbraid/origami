@@ -11,6 +11,8 @@ pub struct HostProfile {
     pub offline_by_default: bool,
     /// Hold machines to the host's memory and launch rules.
     pub memory_admission: bool,
+    /// Engines whose firmware the person supplies, such as Iris's PROM on Android.
+    pub user_firmware_engines: &'static [&'static str],
     /// Delete a machine under the library lock instead of moving it to the trash.
     pub guarded_removal: bool,
 }
@@ -21,6 +23,7 @@ impl HostProfile {
             offerings: None,
             offline_by_default: false,
             memory_admission: false,
+            user_firmware_engines: &[],
             guarded_removal: false,
         }
     }
@@ -30,6 +33,7 @@ impl HostProfile {
             offerings: Some(ANDROID_OFFERINGS),
             offline_by_default: true,
             memory_admission: true,
+            user_firmware_engines: &["iris"],
             guarded_removal: true,
         }
     }

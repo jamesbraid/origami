@@ -143,6 +143,40 @@ pub struct OfferingSummary {
     pub cpus: u32,
     pub memory_default_mib: u32,
     pub memory_accepted_mib: Vec<u32>,
+    /// Where the firmware comes from on this host.
+    pub firmware: FirmwareSource,
+    /// Each accepted memory size and whether this host can run it now.
+    pub memory_choices: Vec<MemoryChoice>,
+}
+
+/// Where a new machine's firmware comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirmwareSource {
+    /// The engine carries it.
+    Bundled,
+    /// The core fetches and verifies it when the machine is made.
+    Downloaded,
+    /// The person picks the files.
+    UserSupplied,
+}
+
+/// One memory size an offering accepts, with the host's answer for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryChoice {
+    pub mib: u32,
+    pub allowed: bool,
+    /// Why it is not allowed, in the core's words.
+    pub problem: Option<String>,
+}
+
+fn firmware_source(profile: &super::HostProfile, engine: &str) -> FirmwareSource {
+    if profile.user_firmware_engines.contains(&engine) {
+        FirmwareSource::UserSupplied
+    } else if engine == "iris" {
+        FirmwareSource::Bundled
+    } else {
+        FirmwareSource::Downloaded
+    }
 }
 
 /// The index, among `(id, product)` pairs, of the model New Machine selects:
@@ -544,6 +578,13 @@ impl Core {
                     cpus: o.cpus,
                     memory_default_mib: origami_machine::profiles::default_memory(o),
                     memory_accepted_mib: o.memory.accepted.clone(),
+                    firmware: firmware_source(&self.inner.config.profile, &id),
+                    memory_choices: o
+                        .memory
+                        .accepted
+                        .iter()
+                        .map(|&mib| self.memory_choice(&id, o.nodes, mib))
+                        .collect(),
                 });
             }
         }
@@ -553,6 +594,23 @@ impl Core {
             }
         }
         Ok(out)
+    }
+
+    fn memory_choice(&self, engine: &str, nodes: u32, mib: u32) -> MemoryChoice {
+        if !self.inner.android_memory.enforces(engine) {
+            return MemoryChoice {
+                mib,
+                allowed: true,
+                problem: None,
+            };
+        }
+        let admission =
+            android_machines::memory_admission(self.inner.android_memory.memory(), nodes, mib);
+        MemoryChoice {
+            mib,
+            allowed: admission.allowed,
+            problem: admission.problem,
+        }
     }
 
     /// The machines under the library root, by name. A machine whose file
