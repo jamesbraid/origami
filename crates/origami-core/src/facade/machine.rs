@@ -37,8 +37,8 @@ use super::{
 use crate::Change;
 use origami_engine::{
     ConsoleIo, Control, CursorInfo, DisplayEndpoint, DisplayRequest, Engine, Frame, FrameSource,
-    FrameStats, InputEvent, Key, LaunchPlan, PointerButton, RunProblem, RunState, Session, Stop,
-    Wiring,
+    FrameStats, InputEvent, Key, LaunchPlan, PointerButton, RunProblem, RunState, Session,
+    StartMute, Stop, Wiring,
 };
 use origami_machine::dir::MachineDir;
 use origami_machine::model;
@@ -199,6 +199,8 @@ pub struct MachineView {
     pub reason: String,
     pub heads: Vec<HeadView>,
     pub console: ConsoleView,
+    /// Whether host audio is muted for this run; false once the machine stops.
+    pub host_audio_muted: bool,
     /// The long call in flight on this machine.
     pub operation: Option<u64>,
 }
@@ -395,9 +397,21 @@ pub(crate) struct MachineInner {
     pub(crate) diag: Mutex<super::diagnostics::DiagCache>,
     /// Resets this core asked for, which count for an engine that reports none.
     pub(crate) asked_resets: AtomicU32,
+    /// The live run's host audio: the person's mute, a silence the host holds
+    /// (audio focus lost), and whether the engine was last told to be muted.
+    host_audio: HostAudio,
     pub(crate) app_visible: AtomicBool,
     /// The stage needs pictures to decide, shown or not.
     pub(crate) watching: AtomicBool,
+}
+
+#[derive(Default)]
+struct HostAudio {
+    user: AtomicBool,
+    silenced: AtomicBool,
+    engine: AtomicBool,
+    /// One change at a time, so the engine ends up as the two flags say.
+    gate: Mutex<()>,
 }
 
 struct Kept {
@@ -485,6 +499,7 @@ impl Machine {
                 stepped: Mutex::new(None),
                 diag: Mutex::default(),
                 asked_resets: AtomicU32::new(0),
+                host_audio: HostAudio::default(),
                 app_visible: AtomicBool::new(true),
                 watching: AtomicBool::new(false),
             }),
@@ -874,12 +889,35 @@ impl Machine {
         Ok(())
     }
 
-    #[cfg(target_os = "android")]
+    /// Silence the machine's host output, or restore it; the guest's sound hardware is untouched.
     pub fn set_host_audio_muted(&self, muted: bool) -> CoreResult<()> {
-        self.inner
-            .session()?
-            .set_host_audio_muted(muted)
-            .map_err(CoreError::engine)
+        self.change_host_audio(Some(muted), None)
+    }
+
+    /// Silence the machine's host output for a reason that is not the person's
+    /// choice, such as lost audio focus. The view still reports only the person's
+    /// mute, and the output is silent while either is set.
+    pub fn set_host_audio_silenced(&self, silenced: bool) -> CoreResult<()> {
+        self.change_host_audio(None, Some(silenced))
+    }
+
+    fn change_host_audio(&self, user: Option<bool>, silenced: Option<bool>) -> CoreResult<()> {
+        let session = self.inner.session()?;
+        let audio = &self.inner.host_audio;
+        let _one = audio.gate.lock().unwrap_or_else(|e| e.into_inner());
+        let user = user.unwrap_or_else(|| audio.user.load(Ordering::Acquire));
+        let silenced = silenced.unwrap_or_else(|| audio.silenced.load(Ordering::Acquire));
+        let wanted = user || silenced;
+        if wanted != audio.engine.load(Ordering::Acquire) {
+            session
+                .set_host_audio_muted(wanted)
+                .map_err(CoreError::engine)?;
+            audio.engine.store(wanted, Ordering::Release);
+        }
+        audio.user.store(user, Ordering::Release);
+        audio.silenced.store(silenced, Ordering::Release);
+        self.inner.shared.slot.raise(&[EventKind::State]);
+        Ok(())
     }
 
     /// Copy a raw CD into private storage and attach it to a stopped machine.
@@ -1951,6 +1989,14 @@ impl MachineInner {
                 down_reason,
                 total,
             },
+            host_audio_muted: self.host_audio.user.load(Ordering::Acquire)
+                && matches!(
+                    state,
+                    MachineState::Starting
+                        | MachineState::Running
+                        | MachineState::Paused
+                        | MachineState::Stopping
+                ),
             operation: operation
                 .filter(|_| matches!(state, MachineState::Starting | MachineState::Stopping)),
         }
@@ -2116,6 +2162,17 @@ impl MachineInner {
             .find(|console| console.primary)
             .map(|console| session.open_console(&console.name));
         let has_frames = frames.is_some();
+        let start = self.engine.starts_muted();
+        let audio = &self.host_audio;
+        audio
+            .user
+            .store(start == StartMute::User, Ordering::Release);
+        audio
+            .silenced
+            .store(start == StartMute::Host, Ordering::Release);
+        audio
+            .engine
+            .store(start != StartMute::No, Ordering::Release);
         {
             let mut run = self.run.lock().unwrap();
             // `stop` cancels under this lock: either it sees the cancel here or the session.

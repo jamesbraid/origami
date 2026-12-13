@@ -267,6 +267,14 @@ pub fn commands_for(platform: Platform) -> Vec<Command> {
             MachinePaused,
             ["Cmd+P", "Ctrl+P", "Ctrl+P"],
         ),
+        // The word swaps to Unmute while muted; each front end keeps that state.
+        command(
+            "machine.mute",
+            UiString::Mute.text(),
+            "Silence the machine's sound, or bring it back",
+            MachineLive,
+            ["", "", ""],
+        ),
         command(
             "machine.release-keys",
             "Release keys",

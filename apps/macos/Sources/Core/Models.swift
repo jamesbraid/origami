@@ -54,6 +54,8 @@ final class MachineModel: ObservableObject, Identifiable {
     @Published private(set) var picture: (width: Int, height: Int)?
     @Published var pointerMode: PointerMode { didSet { if oldValue != pointerMode { refresh() } } }
     @Published private(set) var captured = false
+    /// Whether the core reports this machine's sound as muted on the host.
+    @Published private(set) var muted = false
     /// The capture hint shows until this moment.
     @Published private(set) var hudUntil: Date?
     @Published private(set) var failure: String?
@@ -187,6 +189,7 @@ final class MachineModel: ObservableObject, Identifiable {
 
     func apply(_ view: OrigamiMachineView, stage readStage: OrigamiStage? = nil) {
         coreView = view
+        if muted != view.hostAudioMuted { muted = view.hostAudioMuted }
         session?.setHead(from: view)
         let head = view.heads.first
         let active = head?.active ?? false
@@ -439,6 +442,23 @@ final class MachineModel: ObservableObject, Identifiable {
     func resume(done: (@MainActor (Error?) -> Void)? = nil) {
         guard state == .paused, busy == nil else { done?(nil); return }
         background("Resuming…", { s in try s.machine.control(control: .resume) }, done: done)
+    }
+
+    /// Silence the machine's sound here, or bring it back. The guest's sound hardware is untouched.
+    func toggleMute(done: @escaping @MainActor (Error?) -> Void) {
+        guard let machine = session?.machine, isUp else { done(nil); return }
+        let next = !muted
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: Error?
+            do { try machine.setHostAudioMuted(muted: next) } catch let e { failure = e }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    // The core's view says what happened; read it now rather than at the next poll.
+                    if failure == nil { self.refresh() }
+                    done(failure)
+                }
+            }
+        }
     }
 
     /// Save the machine's screen to `url` as a PNG.
@@ -955,6 +975,7 @@ final class AppModel: ObservableObject {
         case .reset: return (m?.state == .running)
         case .pause: return m?.state == .running
         case .resume: return m?.state == .paused
+        case .mute: return m?.isUp ?? false
         case .screenshot: return (m?.state == .running || m?.state == .paused) && m?.busy == nil
         case .captureInput: return m?.state == .running && !(m?.captured ?? false)
         case .followMouse: return m != nil
@@ -998,6 +1019,7 @@ final class AppModel: ObservableObject {
             if let m, confirmed(.reset(name: m.name)) { m.reset() }
         case .pause: m?.pause()
         case .resume: m?.resume()
+        case .mute: m?.toggleMute { [weak self] e in if let e { self?.announce(Self.sentence(of: e)) } }
         case .cancelStart: m?.stop(force: true)
         case .cpuLoad: showsCpu.toggle()
         case .screenshot:

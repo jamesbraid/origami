@@ -314,6 +314,7 @@ mod tests {
                 down_reason: None,
                 total: 143,
             },
+            host_audio_muted: false,
             operation: None,
         }
     }

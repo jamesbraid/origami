@@ -76,7 +76,6 @@ GuestLabel Middle: "Middle"
 GuestLabel MiddleMouseButton: "Middle mouse button"
 GuestLabel MoveSelectionEnd: "Move selection end"
 GuestLabel MoveSelectionStart: "Move selection start"
-GuestLabel Mute: "Mute"
 GuestLabel ResizeConsolePanel: "Resize console panel"
 GuestLabel Retry: "Retry"
 GuestLabel Right: "Right"
@@ -86,7 +85,6 @@ GuestLabel ShowKeyboard: "Show keyboard"
 GuestLabel TextToType: "Text to type"
 GuestLabel Trackpad: "Trackpad"
 GuestLabel TypeText: "Type text"
-GuestLabel Unmute: "Unmute"
 SettingsLabel Allow: "Allow"
 SettingsLabel Default: "Default"
 SettingsLabel DetachDrive: "Detach drive?"
@@ -387,6 +385,13 @@ machine.resume: (
         "Ctrl+P",
     ],
     "Resume the machine (Ctrl+P)",
+)
+machine.mute: (
+    "Mute",
+    "Silence the machine's sound, or bring it back",
+    MachineLive,
+    [],
+    "Silence the machine's sound, or bring it back",
 )
 machine.release-keys: (
     "Release keys",

@@ -513,6 +513,8 @@ pub struct OrigamiMachineView {
     pub note: Option<String>,
     pub heads: Vec<OrigamiHeadView>,
     pub console: OrigamiConsoleView,
+    /// Whether host audio is muted for this run; false once the machine stops.
+    pub host_audio_muted: bool,
     pub operation: Option<u64>,
 }
 
@@ -552,6 +554,7 @@ impl From<f::MachineView> for OrigamiMachineView {
                 down_reason: v.console.down_reason,
                 total: v.console.total,
             },
+            host_audio_muted: v.host_audio_muted,
             operation: v.operation,
         }
     }
@@ -1018,17 +1021,18 @@ pub struct OrigamiInterruption {
 #[cfg(target_os = "android")]
 #[uniffi::export]
 impl OrigamiMachine {
+    /// Silence host output while audio focus is lost, apart from the person's
+    /// mute. Call off the UI thread.
+    pub fn set_host_audio_silenced(&self, silenced: bool) -> Res<()> {
+        Ok(self.0.set_host_audio_silenced(silenced)?)
+    }
+
     /// Check for a previous interruption from a background thread.
     pub fn interruption(&self) -> Res<Option<OrigamiInterruption>> {
         Ok(self.0.interruption()?.map(|receipt| OrigamiInterruption {
             count: receipt.count,
             detail: receipt.detail,
         }))
-    }
-
-    /// Request host audio mute. Call off the UI thread.
-    pub fn set_host_audio_muted(&self, muted: bool) -> Res<()> {
-        Ok(self.0.set_host_audio_muted(muted)?)
     }
 }
 
@@ -1126,6 +1130,11 @@ impl OrigamiMachine {
             OrigamiControl::Resume => f::Control::Resume,
         })?;
         Ok(())
+    }
+
+    /// Request host audio mute. Call off the UI thread.
+    pub fn set_host_audio_muted(&self, muted: bool) -> Res<()> {
+        Ok(self.0.set_host_audio_muted(muted)?)
     }
 
     /// The machine file's settings. Reads the disk: off the UI thread.
@@ -1297,6 +1306,7 @@ mod machine_view_tests {
                 down_reason: None,
                 total: 0,
             },
+            host_audio_muted: false,
             operation: None,
         }
     }

@@ -20,7 +20,7 @@ class ScreenMachineViewTest {
             state = OrigamiMachineState.RUNNING, shown = OrigamiShownState.RUNNING,
             exitCode = null, exitReason = null, exitDetail = null, lastError = null, problem = null,
             startError = null, reason = "", note = null, heads = listOf(head), console = console,
-            operation = null,
+            hostAudioMuted = false, operation = null,
         )
         val latest = mutableStateOf(initial)
         val screen = screenMachineUiState { latest.value }

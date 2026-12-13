@@ -29,7 +29,7 @@ pub use cpu_load::{
     iris_cpu_index, load_between, named_thread_times, process_pct_between, process_times,
     thread_times, CpuLoad, CpuReading, CpuTimes, HostThread, CAN_NAME_THREADS,
 };
-pub use engine::{Engine, EngineInfo, Session};
+pub use engine::{Engine, EngineInfo, Session, StartMute};
 pub use input::{InputEvent, Key, PointerButton};
 pub use options::{DriveCache, Lifetime, RunnerOptions, Sockets};
 pub use plan::{DisplayRequest, LaunchPlan, Wiring};

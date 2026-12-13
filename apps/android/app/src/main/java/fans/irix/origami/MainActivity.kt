@@ -415,7 +415,6 @@ class MainActivity : ComponentActivity() {
     }
     private var machines: List<OrigamiMachineSummary> by mutableStateOf(emptyList())
     private var startProblems by mutableStateOf<Map<String, OrigamiStartProblem>>(emptyMap())
-    private var mutedKeys by mutableStateOf<Set<String>>(emptySet())
     private var pendingStartKeys by mutableStateOf<Set<String>>(emptySet())
     private var sessionOwnedKeys by mutableStateOf<Set<String>>(emptySet())
     private var commands: List<OrigamiCommand> by mutableStateOf(emptyList())
@@ -584,7 +583,6 @@ class MainActivity : ComponentActivity() {
             diagnosticsFailure = origamiAndroidError(OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SERVICE)
             pendingNetworkStart = null
             startProblems = emptyMap()
-            mutedKeys = emptySet()
             pendingStartKeys = emptySet()
             sessionOwnedKeys = emptySet()
             nameValidationGeneration++
@@ -646,7 +644,6 @@ class MainActivity : ComponentActivity() {
                 if (!isDestroyed && local === session) {
                     machines = list
                     notificationHasRun = prefs().getBoolean(PreferenceKeys.NOTIFICATION_HAS_RUN, false)
-                    mutedKeys = list.filter { local.mutedFor(it.key) }.map { it.key }.toSet()
                     pendingStartKeys = list.filter { local.startCancellation(it.key) != null }.map { it.key }.toSet()
                     sessionOwnedKeys = list.filter { local.owns(it.key) }.map { it.key }.toSet()
                     startProblems = problems
@@ -2267,7 +2264,7 @@ class MainActivity : ComponentActivity() {
                     hardwareMousePresent = mousePresent,
                     machineStateWord = origamiStateLabel(machineView.shown).word,
                     surfaceAnnouncement = surfaceAnnouncement.takeIf { surfaceAnnouncementKey == active.key },
-                    muted = active.key in mutedKeys,
+                    muted = machineView.hostAudioMuted,
                     onMute = local?.let { binder -> { value -> binder.setMuted(active.key, value) } },
                     onSettings = { openSettings(active.key) },
                     onDiagnostics = { showDiagnostics(active.key) },

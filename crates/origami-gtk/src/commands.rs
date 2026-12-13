@@ -125,6 +125,13 @@ pub fn table(core: &Core) -> Vec<Command> {
             &[],
             Group::Machine,
         ),
+        // The core's Mute command, in its other word: one is on at a time, as Pause and Resume are.
+        extra(
+            "machine.unmute",
+            UiString::Unmute.text(),
+            &[],
+            Group::Machine,
+        ),
         extra(
             "card.show-folder",
             &show_in_label(Platform::Linux),

@@ -46,6 +46,7 @@ pub struct FakeEngine {
     validations: AtomicU32,
     validate_hook: Mutex<Option<ValidateHook>>,
     launch_hook: Mutex<Option<LaunchHook>>,
+    start_mute: Mutex<crate::StartMute>,
 }
 
 /// Called with the number of each `validate` call; an error text fails it.
@@ -70,6 +71,7 @@ impl FakeEngine {
             validations: AtomicU32::new(0),
             validate_hook: Mutex::new(None),
             launch_hook: Mutex::new(None),
+            start_mute: Mutex::new(crate::StartMute::No),
         }
     }
 
@@ -81,6 +83,11 @@ impl FakeEngine {
     /// Run `hook` on every later `validate`, numbered from the count so far.
     pub fn set_validate_hook(&self, hook: ValidateHook) {
         *self.validate_hook.lock().unwrap() = Some(hook);
+    }
+
+    /// Whether later launches start with host audio muted.
+    pub fn set_start_mute(&self, mute: crate::StartMute) {
+        *self.start_mute.lock().unwrap() = mute;
     }
 
     /// How many times `validate` has been called.
@@ -188,6 +195,10 @@ fn size_of(offering: &Offering) -> serde_json::Value {
 }
 
 impl Engine for FakeEngine {
+    fn starts_muted(&self) -> crate::StartMute {
+        *self.start_mute.lock().unwrap()
+    }
+
     fn info(&self) -> EngineInfo {
         EngineInfo {
             id: ID.into(),
@@ -410,6 +421,7 @@ impl Engine for FakeEngine {
             resets: AtomicU32::new(0),
             run_info_reads: AtomicU32::new(0),
             process_times_fail: AtomicBool::new(false),
+            host_audio_muted: AtomicBool::new(self.starts_muted() != crate::StartMute::No),
             record: Mutex::new(Record {
                 state,
                 problem: None,
@@ -450,9 +462,15 @@ pub struct FakeSession {
     resets: AtomicU32,
     run_info_reads: AtomicU32,
     process_times_fail: AtomicBool,
+    host_audio_muted: AtomicBool,
 }
 
 impl FakeSession {
+    /// Whether the host asked for this machine's output to be silenced.
+    pub fn host_audio_muted(&self) -> bool {
+        self.host_audio_muted.load(Ordering::Acquire)
+    }
+
     pub fn pause_for_problem(&self, problem: RunProblem) {
         let mut record = self.record.lock().unwrap();
         record.state = RunState::Paused;
@@ -631,8 +649,10 @@ impl Session for FakeSession {
         Ok(())
     }
 
-    fn set_host_audio_muted(&self, _muted: bool) -> Result<()> {
-        self.running()
+    fn set_host_audio_muted(&self, muted: bool) -> Result<()> {
+        self.running()?;
+        self.host_audio_muted.store(muted, Ordering::Release);
+        Ok(())
     }
 
     fn can_mute_host_audio(&self) -> bool {

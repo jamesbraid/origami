@@ -289,7 +289,7 @@ internal fun GuestScreen(
               HorizontalDivider()
           }
           if (onMute != null) DropdownMenuItem(
-              text = { Text(origamiGuestLabel(if (muted) OrigamiGuestLabel.UNMUTE else OrigamiGuestLabel.MUTE)) },
+              text = { Text(origamiUiString(if (muted) OrigamiUiString.UNMUTE else OrigamiUiString.MUTE)) },
               onClick = { onMute(!muted); moreOpen = false },
           )
           DropdownMenuItem(

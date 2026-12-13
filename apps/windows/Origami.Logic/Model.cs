@@ -26,7 +26,7 @@ public sealed record MachineSummary(
 public sealed record SummaryCard(string Title, string Value);
 
 /// <summary>Note is the core's reason when it says more than the state pill does.</summary>
-public sealed record MachineStatus(MachineState State, string Reason, string? LastError, string? Note = null, string? DiskFull = null);
+public sealed record MachineStatus(MachineState State, string Reason, string? LastError, string? Note = null, string? DiskFull = null, bool HostAudioMuted = false);
 
 /// <summary>One head's picture as the core reports it. Seq moves when the picture does.</summary>
 public sealed record DisplayInfo(bool Active, int Width, int Height, ulong Seq);

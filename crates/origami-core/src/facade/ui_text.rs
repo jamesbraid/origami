@@ -147,6 +147,7 @@ ui_strings! {
     Mode => "Mode",
     Model => "Model",
     More => "More",
+    Mute => "Mute",
     Name => "Name",
     NameInIrix => "Name in IRIX",
     NeedsAnInternetConnection => "Needs an internet connection until the install ends.",
@@ -220,6 +221,7 @@ ui_strings! {
     TwoTimes => "2×",
     TypeIt => "Type it",
     TypeLabel => "Type",
+    Unmute => "Unmute",
     Upgrade => "Upgrade",
     UseDiscsIAlreadyHave => "Use discs I already have",
     UseThisAddressInstead => "Use this address instead",
@@ -341,7 +343,6 @@ ui_strings! {
     MiddleMouseButton => "Middle mouse button",
     MoveSelectionEnd => "Move selection end",
     MoveSelectionStart => "Move selection start",
-    Mute => "Mute",
     ResizeConsolePanel => "Resize console panel",
     Retry => "Retry",
     Right => "Right",
@@ -351,7 +352,6 @@ ui_strings! {
     TextToType => "Text to type",
     Trackpad => "Trackpad",
     TypeText => "Type text",
-    Unmute => "Unmute",
 }
 
 // The Android settings and preferences screens.

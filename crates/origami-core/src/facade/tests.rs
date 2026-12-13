@@ -2,6 +2,7 @@ use super::error::{plain_start, plain_upgrade};
 use super::*;
 use crate::{Change, NetworkMode};
 use origami_engine::fake::{FakeEngine, FakeSession};
+use origami_engine::StartMute;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Sender};
@@ -738,12 +739,21 @@ fn the_command_table_names_each_command_and_when_it_applies() {
         "machine.pause",
         "machine.resume",
         "machine.release-keys",
+        "machine.mute",
         "machine.screenshot",
         "app.quit",
     ] {
         assert!(ids.contains(&id), "{id}");
     }
     let by = |id: &str| commands.iter().find(|c| c.id == id).unwrap();
+    // Mute is for a machine that is up; its words, Mute and Unmute, come from UiString.
+    assert_eq!(by("machine.mute").title, "Mute");
+    assert!(by("machine.mute")
+        .enabled_when
+        .holds(Some(MachineState::Running)));
+    assert!(!by("machine.mute")
+        .enabled_when
+        .holds(Some(MachineState::NotRunning)));
     assert!(by("machine.new").enabled_when.holds(None));
     assert!(!by("machine.start").enabled_when.holds(None));
     assert!(by("machine.start")
@@ -771,6 +781,75 @@ fn the_command_table_names_each_command_and_when_it_applies() {
     assert!(!cancel.enabled_when.holds(Some(MachineState::Running)));
     assert_eq!(by("view.cpu-load").title, "CPU load");
     assert_eq!(by("app.quit").shortcuts[0].accelerator, "Cmd+Q");
+}
+
+#[test]
+fn the_mute_command_silences_the_machines_host_output_on_every_platform() {
+    let f = fixture();
+    let (machine, session) = f.started("indy");
+    assert!(!session.host_audio_muted());
+    machine.set_host_audio_muted(true).unwrap();
+    assert!(session.host_audio_muted());
+    machine.set_host_audio_muted(false).unwrap();
+    assert!(!session.host_audio_muted());
+    assert_eq!(
+        (UiString::Mute.text(), UiString::Unmute.text()),
+        ("Mute", "Unmute")
+    );
+}
+
+#[test]
+fn the_view_says_whether_host_audio_is_muted_until_the_machine_stops() {
+    let f = fixture();
+    f.engine.set_start_mute(StartMute::User);
+    let (machine, session) = f.started("indy");
+    assert!(machine.view().host_audio_muted, "a start with start_muted");
+    machine.set_host_audio_muted(false).unwrap();
+    assert!(!machine.view().host_audio_muted);
+    machine.set_host_audio_muted(true).unwrap();
+    assert!(machine.view().host_audio_muted && session.host_audio_muted());
+    let op = machine.stop(StopKind::Clean).unwrap();
+    assert_eq!(op.wait(Some(WAIT)), OperationState::Succeeded);
+    assert!(!machine.view().host_audio_muted, "a stop clears it");
+    f.engine.set_start_mute(StartMute::No);
+    let op = machine.start().unwrap();
+    assert_eq!(op.wait(Some(WAIT)), OperationState::Succeeded);
+    assert!(
+        !machine.view().host_audio_muted,
+        "a start that is not muted"
+    );
+}
+
+#[test]
+fn a_silence_the_host_holds_is_not_the_users_mute() {
+    let f = fixture();
+    let (machine, session) = f.started("indy");
+    // Losing audio focus silences the engine and leaves what the person chose.
+    machine.set_host_audio_silenced(true).unwrap();
+    assert!(session.host_audio_muted());
+    assert!(!machine.view().host_audio_muted);
+    // Unmuting during the loss changes the choice and takes effect on regaining focus.
+    machine.set_host_audio_muted(true).unwrap();
+    machine.set_host_audio_muted(false).unwrap();
+    assert!(session.host_audio_muted(), "still silenced");
+    machine.set_host_audio_silenced(false).unwrap();
+    assert!(!session.host_audio_muted() && !machine.view().host_audio_muted);
+    // A mute made before the loss survives it.
+    machine.set_host_audio_muted(true).unwrap();
+    machine.set_host_audio_silenced(true).unwrap();
+    machine.set_host_audio_silenced(false).unwrap();
+    assert!(session.host_audio_muted() && machine.view().host_audio_muted);
+}
+
+#[test]
+fn a_start_the_host_silenced_is_not_reported_as_muted() {
+    let f = fixture();
+    f.engine.set_start_mute(StartMute::Host);
+    let (machine, session) = f.started("indy");
+    assert!(session.host_audio_muted());
+    assert!(!machine.view().host_audio_muted);
+    machine.set_host_audio_silenced(false).unwrap();
+    assert!(!session.host_audio_muted());
 }
 
 #[test]

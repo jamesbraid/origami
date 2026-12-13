@@ -524,6 +524,7 @@ impl ServeArgs {
                 qcow2_write_through: self.qcow2_write_through,
             },
             start_muted: self.start_muted,
+            start_mute_is_host_silence: false,
             disk_full_detection: self.detect_disk_full,
         }
     }
@@ -545,6 +546,7 @@ mod tests {
                 qcow2_write_through: true,
             },
             start_muted: true,
+            start_mute_is_host_silence: false,
             disk_full_detection: true,
         };
         let mut argv = vec!["origami".into(), "_serve".into(), "/machines/m".into()];

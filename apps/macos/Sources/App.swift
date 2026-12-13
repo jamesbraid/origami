@@ -141,6 +141,9 @@ struct OrigamiCommands: Commands {
             let paused = app.current?.state == .paused
             Button(paused ? CommandID.resume.title : c.title) { app.invoke(paused ? .resume : .pause) }
                 .keyboardShortcut("p", modifiers: .command).disabled(!app.isEnabled(paused ? .resume : .pause))
+        case .mute:
+            // One item that changes its name, as Pause does.
+            Button(app.current?.muted == true ? ui(.unmute) : c.title) { app.invoke(c) }.disabled(!enabled)
         default:
             if let key = c.info.key {
                 Button(c.title) { app.invoke(c) }.keyboardShortcut(key, modifiers: c.info.modifiers).disabled(!enabled)
@@ -162,7 +165,7 @@ struct OrigamiCommands: Commands {
         CommandMenu(ui(.machine)) {
             item(.start); item(.cancelStart); item(.powerOff); item(.forceQuit); item(.reset)
             Divider()
-            item(.pause); item(.screenshot)
+            item(.pause); item(.mute); item(.screenshot)
             Divider()
             item(.captureInput); item(.followMouse); item(.pasteAsTyping)
             Divider()

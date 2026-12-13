@@ -66,7 +66,7 @@ class MachineFailureTest {
     )
     private val view = OrigamiMachineView(
         "indy", "Indy", "indy", "iris", false, OrigamiMachineState.NOT_RUNNING, OrigamiShownState.STOPPED, null, null,
-        null, null, null, null, "", null, emptyList(), OrigamiConsoleView(false, null, 0uL), null,
+        null, null, null, null, "", null, emptyList(), OrigamiConsoleView(false, null, 0uL), false, null,
     )
     private val navigation = LibraryNavigation().apply { select(machine.key) }
 

@@ -440,6 +440,7 @@ mod tests {
                 down_reason: None,
                 total: 0,
             },
+            host_audio_muted: false,
             operation: None,
         }
     }

@@ -1451,6 +1451,8 @@ pub fn run(app: &Rc<App>, w: &Rc<Win>, id: &str) {
         }
         ("machine.pause", Some(m)) => app::control(app, &m, Control::Pause),
         ("machine.resume", Some(m)) => app::control(app, &m, Control::Resume),
+        ("machine.mute", Some(m)) => app::set_muted(app, &m, true),
+        ("machine.unmute", Some(m)) => app::set_muted(app, &m, false),
         ("machine.release-keys", Some(m)) => input::release_all(app, &m),
         ("machine.screenshot", Some(m)) => screenshot(w, &m),
         ("machine.capture-mouse", Some(m)) => {
@@ -1744,7 +1746,8 @@ pub fn enabled(app: &App, w: &Win, id: &str) -> bool {
         .find(|c| c.id == id)
         .and_then(|c| c.when)
     {
-        let core_state = m.as_ref().map(|m| m.machine.view().state);
+        let view = m.as_ref().map(|m| m.machine.view());
+        let core_state = view.as_ref().map(|v| v.state);
         return match id {
             "machine.start" if m.is_none() => selected,
             "machine.remove" if m.is_none() => selected,
@@ -1764,6 +1767,9 @@ pub fn enabled(app: &App, w: &Win, id: &str) -> bool {
                 runs && (m.is_none() || when.holds(core_state))
             }
             "machine.force-quit" => up,
+            "machine.mute" => {
+                when.holds(core_state) && view.as_ref().is_some_and(|v| !v.host_audio_muted)
+            }
             "machine.cancel-start" => st == Some(State::Starting),
             // The toggle has nothing to swap to without a screen, or while the panel shows both.
             "view.console" => {
@@ -1785,6 +1791,9 @@ pub fn enabled(app: &App, w: &Win, id: &str) -> bool {
     match id {
         "machine.capture-mouse" => running,
         "machine.pointer-follow" | "machine.pointer-capture" => m.is_some(),
+        "machine.unmute" => m
+            .as_ref()
+            .is_some_and(|m| m.machine.view().host_audio_muted),
         "view.cpu-load" => m.is_some(),
         id if id.starts_with("window.show-machine-") => w.has_library,
         _ => true,

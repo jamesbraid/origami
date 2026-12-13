@@ -219,6 +219,7 @@
 "Show the previous running machine"
 "Show the versions, this computer and how the machine is doing"
 "Show two points for each pixel the machine draws"
+"Silence the machine's sound, or bring it back"
 "Start"
 "Start the machine"
 "Stop starting the machine"

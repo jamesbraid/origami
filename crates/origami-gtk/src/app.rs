@@ -528,6 +528,25 @@ pub fn control(app: &Rc<App>, m: &Rc<MachineUi>, c: Control) {
     });
 }
 
+/// Silence the machine's sound here, or bring it back.
+pub fn set_muted(app: &Rc<App>, m: &Rc<MachineUi>, muted: bool) {
+    let (app, m) = (app.clone(), m.clone());
+    glib::spawn_future_local(async move {
+        let machine = m.machine.clone();
+        match gio::spawn_blocking(move || machine.set_host_audio_muted(muted)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => *m.error.borrow_mut() = Some(e),
+            Err(_) => {
+                *m.error.borrow_mut() = Some(CoreError::new(
+                    ErrorKind::Internal,
+                    "The machine did not answer.",
+                ))
+            }
+        }
+        window::refresh(&app);
+    });
+}
+
 fn handle(app: &Rc<App>, msg: Msg) {
     match msg {
         Msg::Wake(key) => {

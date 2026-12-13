@@ -123,6 +123,13 @@ machine.resume: (
     ],
     "Resume the machine (Ctrl+P)",
 )
+machine.mute: (
+    "Mute",
+    "Silence the machine's sound, or bring it back",
+    MachineLive,
+    [],
+    "Silence the machine's sound, or bring it back",
+)
 machine.release-keys: (
     "Release keys",
     "Let go of every key the machine thinks is held",

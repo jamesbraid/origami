@@ -104,6 +104,7 @@ mirror!(
     Mode,
     Model,
     More,
+    Mute,
     Name,
     NameInIrix,
     NeedsAnInternetConnection,
@@ -177,6 +178,7 @@ mirror!(
     TwoTimes,
     TypeIt,
     TypeLabel,
+    Unmute,
     Upgrade,
     UseDiscsIAlreadyHave,
     UseThisAddressInstead,
@@ -337,7 +339,6 @@ mirror!(
     MiddleMouseButton,
     MoveSelectionEnd,
     MoveSelectionStart,
-    Mute,
     ResizeConsolePanel,
     Retry,
     Right,
@@ -346,8 +347,7 @@ mirror!(
     ShowKeyboard,
     TextToType,
     Trackpad,
-    TypeText,
-    Unmute
+    TypeText
 );
 
 #[cfg(target_os = "android")]

@@ -30,6 +30,16 @@ pub struct EngineInfo {
     pub capabilities: Capabilities,
 }
 
+/// How a launched machine's host audio starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartMute {
+    No,
+    /// Muted because the person asked for it.
+    User,
+    /// Silenced by the host app, which lifts it itself once it can play audio.
+    Host,
+}
+
 pub trait Engine: Send + Sync {
     fn info(&self) -> EngineInfo;
 
@@ -90,6 +100,12 @@ pub trait Engine: Send + Sync {
     /// What a launch would run. Pure: equal inputs give equal plans, and
     /// nothing on disk or in the network is touched.
     fn plan(&self, m: &Machine, dir: &MachineDir, w: &Wiring) -> Result<LaunchPlan>;
+
+    /// Whether a machine this engine launches starts with host audio muted,
+    /// and whose choice that is.
+    fn starts_muted(&self) -> StartMute {
+        StartMute::No
+    }
 
     /// Start the machine `plan` describes and return once it answers.
     /// `wake` is called from an engine thread when the session has news,

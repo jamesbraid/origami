@@ -6,7 +6,7 @@ import SwiftUI
 
 enum CommandID: String, CaseIterable {
     case newMachine, chooseLibrary, closeWindow
-    case start, powerOff, forceQuit, reset, pause, resume, screenshot
+    case start, powerOff, forceQuit, reset, pause, resume, mute, screenshot
     case captureInput, followMouse, pasteAsTyping
     case console, consolePanel, consoleWindow, diagnostics, library, settings, installIrix, showInFinder, remove, cancelStart, cpuLoad
     case showLibrary, fit, actualSize, pointScale, doubleScale
@@ -33,6 +33,7 @@ enum CommandID: String, CaseIterable {
         case .reset: return "machine.reset"
         case .pause: return "machine.pause"
         case .resume: return "machine.resume"
+        case .mute: return "machine.mute"
         case .screenshot: return "machine.screenshot"
         case .captureInput: return "machine.capture-mouse"
         case .followMouse: return "machine.follow-mouse"
@@ -69,6 +70,7 @@ enum CommandID: String, CaseIterable {
         case .reset: return Info(title: "Reset", menu: .machine, key: nil, modifiers: [])
         case .pause: return Info(title: "Pause", menu: .machine, key: "p", modifiers: .command)
         case .resume: return Info(title: "Resume", menu: .machine, key: nil, modifiers: [])
+        case .mute: return Info(title: "Mute", menu: .machine, key: nil, modifiers: [])
         case .screenshot: return Info(title: ui(.screenshot), menu: .machine, key: "s", modifiers: [.command, .shift])
         case .captureInput: return Info(title: "Capture mouse", menu: .machine, key: nil, modifiers: [])
         case .followMouse: return Info(title: "", menu: .machine, key: nil, modifiers: [])

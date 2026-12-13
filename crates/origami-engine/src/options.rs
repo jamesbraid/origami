@@ -54,6 +54,9 @@ pub struct RunnerOptions {
     pub drive_cache: DriveCache,
     /// Start with host audio muted, until the host unmutes it.
     pub start_muted: bool,
+    /// The host app, not the person, asked for the muted start and lifts it
+    /// itself, so the machine does not report it as the person's mute.
+    pub start_mute_is_host_silence: bool,
     /// Pause the guest when a disk write fails for lack of space, and report
     /// it as a run problem.
     pub disk_full_detection: bool,
@@ -80,7 +83,17 @@ impl RunnerOptions {
                 qcow2_write_through: true,
             },
             start_muted: true,
+            start_mute_is_host_silence: true,
             disk_full_detection: true,
+        }
+    }
+
+    /// How a machine started with these options has its host audio.
+    pub fn start_mute(&self) -> crate::StartMute {
+        match (self.start_muted, self.start_mute_is_host_silence) {
+            (false, _) => crate::StartMute::No,
+            (true, false) => crate::StartMute::User,
+            (true, true) => crate::StartMute::Host,
         }
     }
 
@@ -149,6 +162,15 @@ mod tests {
         assert!(options.drive_cache.qcow2_write_through);
         assert_eq!(options.admission, None);
         assert!(options.start_muted && options.disk_full_detection);
+        assert_eq!(options.start_mute(), crate::StartMute::Host);
+        assert_eq!(
+            RunnerOptions {
+                start_muted: true,
+                ..RunnerOptions::default()
+            }
+            .start_mute(),
+            crate::StartMute::User
+        );
     }
 
     #[test]
@@ -161,6 +183,7 @@ mod tests {
                 qcow2_write_through: true,
             },
             start_muted: true,
+            start_mute_is_host_silence: false,
             disk_full_detection: true,
         };
         let args: Vec<_> = options

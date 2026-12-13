@@ -327,6 +327,7 @@ internal class SessionRecord(
     // The stop's belong to the stopper; onDestroy reads them on the worker.
     @Volatile var stopOperation: OrigamiOperation? = null
     @Volatile var stopWatch: OperationWatch? = null
+    /** Whether the core was last told to hold host output silent for focus or run state; the person's mute is the core's. */
     var outputMuted = true
     var exitReceiptAttempted = false
     var interruptionCountBeforeStart: ULong? = null
@@ -339,9 +340,8 @@ internal class SessionRecord(
     @Volatile var saving = false
     @Volatile var pauseReason: PauseReason? = null
     @Volatile var audioError: String? = null
+    /** The person's last mute request, for the focus-denied notice; the core's view is what menus show. */
     @Volatile var userMuted = false
-
-    val muted: Boolean get() = audio.muted || userMuted
 
     fun cancelRefreshes() {
         stateRefresh.cancel()
@@ -534,7 +534,7 @@ class SessionService : Service() {
             val record = sessions.get(key) ?: return
             onMain(record) {
                 record.userMuted = muted
-                updateAudioMute(record)
+                applyUserMute(record, muted)
                 refreshNotifications()
             }
         }
@@ -947,7 +947,7 @@ class SessionService : Service() {
         }
         pauseAudio({ machine.control(OrigamiControl.PAUSE) }, {
             try {
-                applyOutputMute(record, machine, true)
+                applyOutputSilence(record, machine, true)
             } catch (failure: Exception) {
                 reportAudioError(record, failure)
             }
@@ -962,7 +962,7 @@ class SessionService : Service() {
             thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) return
         resumeAudio({
             try {
-                applyOutputMute(record, machine, true)
+                applyOutputSilence(record, machine, true)
             } catch (failure: Exception) {
                 reportAudioError(record, failure)
                 throw failure
@@ -1075,19 +1075,30 @@ class SessionService : Service() {
     private fun updateAudioMute(record: SessionRecord) {
         if (!record.ready || !current(record)) return
         worker.execute {
-            val muted = record.running != true || record.muted
-            if (!current(record) || record.outputMuted == muted) return@execute
+            val silenced = record.running != true || record.audio.muted
+            if (!current(record) || record.outputMuted == silenced) return@execute
             try {
-                core?.openMachine(record.key)?.use { applyOutputMute(record, it, muted) }
+                core?.openMachine(record.key)?.use { applyOutputSilence(record, it, silenced) }
             } catch (failure: Exception) {
                 reportAudioError(record, failure)
             }
         }
     }
 
-    private fun applyOutputMute(record: SessionRecord, machine: OrigamiMachine, muted: Boolean) {
-        machine.setHostAudioMuted(muted)
-        record.outputMuted = muted
+    private fun applyUserMute(record: SessionRecord, muted: Boolean) {
+        worker.execute {
+            if (!current(record)) return@execute
+            try {
+                core?.openMachine(record.key)?.use { it.setHostAudioMuted(muted) }
+            } catch (failure: Exception) {
+                reportAudioError(record, failure)
+            }
+        }
+    }
+
+    private fun applyOutputSilence(record: SessionRecord, machine: OrigamiMachine, silenced: Boolean) {
+        machine.setHostAudioSilenced(silenced)
+        record.outputMuted = silenced
         if (record.audioError != null) {
             record.audioError = null
             onMain(record, ::refreshNotifications)

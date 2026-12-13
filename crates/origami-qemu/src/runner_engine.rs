@@ -441,6 +441,10 @@ impl Drop for LaunchGuard {
 }
 
 impl Engine for RunnerEngine {
+    fn starts_muted(&self) -> origami_engine::StartMute {
+        self.options.start_mute()
+    }
+
     fn info(&self) -> EngineInfo {
         self.inner.info()
     }

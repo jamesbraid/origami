@@ -106,6 +106,8 @@ public interface ICoreClient : IDisposable
     Task PowerOffAsync(string key, CancellationToken ct = default);
     Task ForceQuitAsync(string key, CancellationToken ct = default);
     Task ControlAsync(string key, MachineControl what, CancellationToken ct = default);
+    /// <summary>Silences the machine's output on this computer, or restores it. The guest's sound hardware is untouched.</summary>
+    Task SetHostAudioMutedAsync(string key, bool muted, CancellationToken ct = default);
     /// <summary>Writes the head's picture as a PPM file.</summary>
     void Screendump(string key, int head, string path);
 

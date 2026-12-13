@@ -2767,6 +2767,7 @@ mod tests {
                 qcow2_write_through: true,
             },
             start_muted: true,
+            start_mute_is_host_silence: false,
             disk_full_detection: true,
         };
         let result =

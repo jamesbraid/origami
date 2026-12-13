@@ -87,6 +87,10 @@ fn pin() -> Option<String> {
 }
 
 impl Engine for IrisEngine {
+    fn starts_muted(&self) -> origami_engine::StartMute {
+        self.options.start_mute()
+    }
+
     fn info(&self) -> EngineInfo {
         let formats = |kind| DriveFormats {
             kind,

@@ -143,6 +143,7 @@ fn view(state: MachineState) -> MachineView {
             down_reason: None,
             total: 143,
         },
+        host_audio_muted: false,
         operation: None,
     }
 }
