@@ -166,8 +166,8 @@ mod tests {
     }
 
     /// The suite QEMU's device runs against, against a C host built the way
-    /// QEMU's glue is: its test head is driven by the stimulus callback. The
-    /// GPU rows need board images, which the C interface does not have yet.
+    /// QEMU's glue is: its test head is driven by the stimulus callback, and its board makes
+    /// memfd images for the GPU rows.
     #[test]
     fn a_c_host_passes_the_conformance_suite() {
         use display_conformance::client::Target;
@@ -188,7 +188,7 @@ mod tests {
         }
         let target = Target { path: path.clone() };
         let mut failed = vec![];
-        for (name, _) in CHECKS.iter().filter(|(n, _)| !n.starts_with("gpu/")) {
+        for (name, _) in CHECKS.iter() {
             let report = run(&target, name, false, |_, _, _| {}).unwrap();
             for (n, outcome, _) in report.results {
                 match outcome {

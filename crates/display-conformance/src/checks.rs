@@ -102,6 +102,26 @@ pub const CHECKS: &[(&str, Check)] = &[
     ),
     ("gpu/first-frame-is-fresh", crate::gpu::first_frame_is_fresh),
     ("gpu/mode-change-sends-a-path", crate::gpu::mode_change_path),
+    #[cfg(target_os = "linux")]
+    (
+        "gpu/board-lends-the-composed-picture",
+        crate::gpu::board_lends_the_composed_picture,
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "gpu/board-state-gives-the-reason",
+        crate::gpu::board_state_gives_the_reason,
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "gpu/board-compose-failure-ends-the-connection",
+        crate::gpu::board_compose_failure_ends_the_connection,
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "gpu/board-adapter-is-matched",
+        crate::gpu::board_adapter_is_matched,
+    ),
 ];
 
 // --- pictures ---

@@ -2,13 +2,17 @@
  * A host that does what QEMU's display-shm glue does, through
  * origami_display_producer.h alone: a test head driven by qemu.test stimuli,
  * the guest clock, and a delayed mark from a second thread. The Rust test next
- * to it runs the conformance suite against it. It has no GPU images.
+ * to it runs the conformance suite against it. Its board makes memfd images and
+ * composes the test picture into them.
  */
 #define _GNU_SOURCE
 #include "origami_display_producer.h"
 
 #include <poll.h>
 #include <pthread.h>
+#ifdef __linux__
+#include <sys/mman.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -16,8 +20,11 @@
 
 enum { TEST_W = 128, TEST_H = 64, HEADS = 32 };
 
+#define IMAGES 24
+
 struct th {
     OdpHead *h;
+    struct { uint32_t id; int fd; uint32_t stride; } image[IMAGES];
     uint32_t width, height;
     uint32_t pattern;
     uint64_t seed;
@@ -95,13 +102,86 @@ static void on_sample(void *opaque)
     odp_sample(t->h, resolve, t->wide ? resolve10 : NULL, t);
 }
 
+#ifdef __linux__
+/* The board: a memfd per image, sent as a dma-buf, composed from the same rows. */
+static bool on_image_new(void *opaque, uint32_t id, uint32_t kind, uint32_t w, uint32_t h,
+                         OdpImage *out, const char **why)
+{
+    struct th *t = opaque;
+    if (kind != 2) {
+        *why = "this board makes dma-bufs";
+        return false;
+    }
+    for (int i = 0; i < IMAGES; i++) {
+        if (!t->image[i].id) {
+            uint32_t stride = (w * 4 + 255) / 256 * 256;
+            int fd = memfd_create("odpt-image", MFD_CLOEXEC);
+            if (fd < 0 || ftruncate(fd, (off_t)stride * h) != 0) {
+                *why = "no memory for the image";
+                return false;
+            }
+            t->image[i].id = id;
+            t->image[i].fd = fd;
+            t->image[i].stride = stride;
+            out->width = w;
+            out->height = h;
+            out->stride = stride;
+            out->fourcc = 0x34325258; /* XR24 */
+            out->handle.type = ODP_HANDLE_FD;
+            out->handle.u.fd = dup(fd);
+            return true;
+        }
+    }
+    *why = "too many images";
+    return false;
+}
+
+static void on_image_free(void *opaque, uint32_t id)
+{
+    struct th *t = opaque;
+    for (int i = 0; i < IMAGES; i++) {
+        if (t->image[i].id == id) {
+            close(t->image[i].fd);
+            t->image[i].id = 0;
+        }
+    }
+}
+
+static bool on_compose(void *opaque, uint32_t id, uint64_t token)
+{
+    struct th *t = opaque;
+    for (int i = 0; i < IMAGES; i++) {
+        if (t->image[i].id != id) {
+            continue;
+        }
+        size_t len = (size_t)t->image[i].stride * t->height;
+        uint8_t *px = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, t->image[i].fd, 0);
+        if (px == MAP_FAILED) {
+            return false;
+        }
+        for (uint32_t y = 0; y < t->height; y++) {
+            resolve(t, y, (uint32_t *)(px + (size_t)y * t->image[i].stride));
+        }
+        munmap(px, len);
+        odp_compose_done(producer, token, true, NULL);
+        return true;
+    }
+    return false;
+}
+#endif
+
 static struct th *head_new(uint32_t w, uint32_t h)
 {
     struct th *t = calloc(1, sizeof(*t));
     OdpHeadSpec spec = { .size = sizeof spec, .width = w, .height = h, .refresh_mhz = 60000,
                          .pointer_mode = 3, .flags = ODP_HEAD_FRESH,
                          .label = "test" };
-    OdpHeadOps ops = { .size = sizeof ops, .sample = on_sample };
+    OdpHeadOps ops = { .size = sizeof ops, .sample = on_sample,
+#ifdef __linux__
+                       .image_new = on_image_new, .image_free = on_image_free,
+                       .compose = on_compose
+#endif
+    };
 
     t->width = w;
     t->height = h;
@@ -189,6 +269,14 @@ static void on_stimulus(void *opaque, uint32_t head, uint32_t kind,
     if (kind == 8 && t) {
         t->wide = arg != 0;
         odp_head_set_wide(t->h, t->wide);
+        return;
+    }
+    if (kind == 7 && t) {
+        odp_head_set_gpu(t->h, arg ? ODP_GPU_OPENING : ODP_GPU_READY);
+        return;
+    }
+    if (kind == 10 && t) {
+        odp_head_set_gpu(t->h, arg ? ODP_GPU_READY : ODP_GPU_UNUSABLE);
         return;
     }
     if (kind == 9) {

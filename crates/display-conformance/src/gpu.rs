@@ -743,3 +743,277 @@ pub fn mode_change_path(c: &Ctx) -> R<()> {
     );
     Ok(())
 }
+
+// --- board-GPU kinds, on a producer whose board is the test's ---
+
+/// What a viewer that can import dma-bufs lists.
+#[cfg(target_os = "linux")]
+fn board() -> gb::KindOffer {
+    let mut k = gb::KindOffer::new(gb::KIND_DMABUF, &[wire::FOURCC_XR24]);
+    k.modifier = vec![0];
+    k
+}
+
+/// The board is ready (`LEND` 1), or cannot compose (0).
+#[cfg(target_os = "linux")]
+fn lend(ctl: &mut V, on: bool) -> R<()> {
+    ctl.stim(0, kind::LEND, 0, 0, on as u32)?;
+    ctl.sync()
+}
+
+#[cfg(target_os = "linux")]
+impl G {
+    /// A dma-buf slot's picture as `0x00RRGGBB` words, read through its descriptor.
+    fn dmabuf_picture(&self, region: u32, w: u32, h: u32) -> R<Vec<u32>> {
+        use origami_display::v4::regions::{Expect, Mapping};
+        let (r, fd) = self
+            .r
+            .received
+            .iter()
+            .find_map(|(m, _, _, fd)| match m {
+                ToViewer::Region(r) if r.id == region => Some((r, fd)),
+                _ => None,
+            })
+            .ok_or("no such region")?;
+        ensure!(
+            r.storage == wire::STORAGE_DMABUF,
+            "region {region} is storage {}, not a dma-buf",
+            r.storage
+        );
+        let plane = wire::GpuRegion::decode(&r.payload).map_err(|e| e.0.to_string())?;
+        ensure!(
+            plane.fourcc == wire::FOURCC_XR24 && plane.modifier == 0 && plane.offset == 0,
+            "plane {plane:?} is not linear XRGB8888"
+        );
+        let fd = fd
+            .as_ref()
+            .ok_or("the slot came without a descriptor")?
+            .try_clone()
+            .map_err(|e| e.to_string())?;
+        let len = std::fs::File::from(fd.try_clone().map_err(|e| e.to_string())?)
+            .metadata()
+            .map_err(|e| e.to_string())?
+            .len();
+        let map = Mapping::map(fd, len, false, Expect::Nothing).map_err(|e| e.to_string())?;
+        let mut out = Vec::with_capacity((w * h) as usize);
+        let mut row = vec![0u8; w as usize * 4];
+        for y in 0..h {
+            map.copy_out(y as usize * plane.stride as usize, &mut row);
+            out.extend(
+                row.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|p| u32::from_le_bytes(*p) & 0xFF_FFFF),
+            );
+        }
+        Ok(out)
+    }
+
+    /// The accept's carriage for `kind`.
+    fn carriage(&self, kind: u32) -> R<Vec<u8>> {
+        let w = self
+            .r
+            .received
+            .iter()
+            .find_map(|(m, ..)| match m {
+                ToViewer::Welcome(w) => Some(w),
+                _ => None,
+            })
+            .ok_or("no WELCOME")?;
+        let a = w
+            .accepts
+            .iter()
+            .find(|a| a.name == gb::NAME)
+            .ok_or("no accept")?;
+        gb::decode_accept(&a.payload)
+            .map_err(|e| e.0.to_string())?
+            .into_iter()
+            .find(|k| k.kind == kind)
+            .map(|k| k.carriage)
+            .ok_or_else(|| "the accept does not answer the kind".to_string())
+    }
+}
+
+/// A board that composes into a dma-buf lends the picture whole, then each change in another
+/// image, and never rewrites an image a viewer still holds.
+#[cfg(target_os = "linux")]
+pub fn board_lends_the_composed_picture(c: &Ctx) -> R<()> {
+    let mut ctl = control(&c.t)?;
+    ctl.pat(0, pattern::SOLID, SEED, 3)?;
+    lend(&mut ctl, true)?;
+    let res = (|| -> R<()> {
+        let mut g = G::connect(&c.t, &[board()])?;
+        let p = g.only_path()?;
+        ensure!(
+            p.kind == gb::KIND_DMABUF && p.reason == gb::reason::NONE && !p.temporary(),
+            "PATH {p:?}, expected dma-buf with reason 0"
+        );
+        let slots = g.slots();
+        ensure!(slots.len() >= 2, "{} slots", slots.len());
+        ensure!(
+            slots.iter().all(|(_, r)| r.storage == wire::STORAGE_DMABUF),
+            "a slot is not a dma-buf"
+        );
+        g.request(false)?;
+        g.wait_for("FRAME", |g| !g.frames().is_empty())?;
+        let first = g.frames()[0].clone();
+        ensure!(
+            first.damage == Damage::Whole,
+            "first frame damage {:?}",
+            first.damage
+        );
+        let want = origami_display::v4::testext::pattern_picture(pattern::SOLID, SEED, 3, c.w, c.h);
+        ensure!(
+            g.dmabuf_picture(first.region, c.w, c.h)? == want,
+            "the first image does not hold step 3"
+        );
+        // The viewer keeps its first lease; the next picture goes to another image.
+        ctl.pat(0, pattern::SOLID, SEED, 4)?;
+        g.request(false)?;
+        g.wait_for("a second FRAME", |g| g.frames().len() >= 2)?;
+        let second = g.frames()[1].clone();
+        ensure!(
+            second.region != first.region,
+            "the held image was composed into again"
+        );
+        let want = origami_display::v4::testext::pattern_picture(pattern::SOLID, SEED, 4, c.w, c.h);
+        ensure!(
+            g.dmabuf_picture(second.region, c.w, c.h)? == want,
+            "the second image does not hold step 4"
+        );
+        let held = origami_display::v4::testext::pattern_picture(pattern::SOLID, SEED, 3, c.w, c.h);
+        ensure!(
+            g.dmabuf_picture(first.region, c.w, c.h)? == held,
+            "the held image changed under the viewer"
+        );
+        Ok(())
+    })();
+    let _ = lend(&mut ctl, false);
+    res
+}
+
+/// The board's state decides the reason, and a temporary one ends in a notice.
+#[cfg(target_os = "linux")]
+pub fn board_state_gives_the_reason(c: &Ctx) -> R<()> {
+    let mut ctl = control(&c.t)?;
+    // Cannot compose: temporary, shared memory.
+    lend(&mut ctl, false)?;
+    let mut g = G::connect(&c.t, &[board()])?;
+    let p = g.only_path()?;
+    on_shm(&p, gb::reason::GPU_NOT_USABLE)?;
+    ensure!(p.temporary(), "reason 9 is not marked temporary");
+    shm_frame(&mut g, &mut ctl, 1)?;
+    // Still opening: temporary, and the notice follows once it has opened and stayed so.
+    ctl.stim(0, kind::GPU_WAIT, 0, 0, 1)?;
+    ctl.sync()?;
+    let mut g = G::connect(&c.t, &[board()])?;
+    let p = g.only_path()?;
+    on_shm(&p, gb::reason::GPU_STARTING)?;
+    ensure!(p.temporary(), "reason 8 is not marked temporary");
+    ctl.stim(0, kind::GPU_WAIT, 0, 0, 0)?;
+    ctl.sync()?;
+    let res = g.wait_for("PATH_AVAILABLE", |g| !g.available().is_empty());
+    let _ = lend(&mut ctl, false);
+    res?;
+    ensure!(
+        g.available() == [(0, gb::KIND_DMABUF)],
+        "notice {:?}",
+        g.available()
+    );
+    Ok(())
+}
+
+/// A compose that fails ends the connection with reason 5, and the images are not written again.
+#[cfg(target_os = "linux")]
+pub fn board_compose_failure_ends_the_connection(c: &Ctx) -> R<()> {
+    let mut ctl = control(&c.t)?;
+    let s0 = ctl.stats()?;
+    lend(&mut ctl, true)?;
+    let res = (|| -> R<()> {
+        let mut g = G::connect(&c.t, &[board()])?;
+        ensure!(g.only_path()?.kind == gb::KIND_DMABUF, "no dma-bufs");
+        g.request(false)?;
+        g.wait_for("FRAME", |g| !g.frames().is_empty())?;
+        let shown = g.frames()[0].region;
+        let before = g.dmabuf_picture(shown, c.w, c.h)?;
+        ensure!(
+            ctl.control(op::GPU_FAILED, 0, 0, 0)? == 0,
+            "control refused"
+        );
+        ctl.pat(0, pattern::SOLID, SEED, 5)?;
+        g.request(false)?;
+        let e = g.error()?;
+        ensure!(
+            e.code == wire::err::GPU_BUFFERS && e.reserved == gb::reason::FILL,
+            "ERROR code {} reserved {}: {}",
+            e.code,
+            e.reserved,
+            e.text
+        );
+        ensure!(
+            e.text.starts_with(gb::kind_name(gb::KIND_DMABUF)),
+            "text {:?} does not start with the kind",
+            e.text
+        );
+        ensure!(
+            g.slots()
+                .iter()
+                .all(|(_, r)| r.storage == wire::STORAGE_DMABUF),
+            "a shared-memory REGION followed the failure"
+        );
+        ensure!(
+            g.dmabuf_picture(shown, c.w, c.h)? == before,
+            "the lent image changed after the failure"
+        );
+        let s1 = ctl.stats()?;
+        ensure!(
+            s1.gpu_buffer_failures == s0.gpu_buffer_failures + 1,
+            "gpu-buffer-failures moved by {}",
+            s1.gpu_buffer_failures - s0.gpu_buffer_failures
+        );
+        Ok(())
+    })();
+    let _ = lend(&mut ctl, false);
+    res
+}
+
+/// A viewer lists its adapter; a producer that knows its own lends only to a match.
+#[cfg(target_os = "linux")]
+pub fn board_adapter_is_matched(c: &Ctx) -> R<()> {
+    let mut ctl = control(&c.t)?;
+    lend(&mut ctl, true)?;
+    // The test's own identity: bytes 0x10.. and 0xa0.. in each half.
+    ctl.stim(0, kind::GPU_ADAPTER, 0, 0, 0)?;
+    ctl.sync()?;
+    let res = (|| -> R<()> {
+        let mut other = board();
+        other.adapter = [9; 32];
+        let g = G::connect(&c.t, &[other])?;
+        let p = g.only_path()?;
+        on_shm(&p, gb::reason::MISMATCH)?;
+        ensure!(
+            p.text.contains("adapter"),
+            "text {:?} names no field",
+            p.text
+        );
+        let mut ours = board();
+        for i in 0..16 {
+            ours.adapter[i] = 0x10 + i as u8;
+            ours.adapter[16 + i] = 0xa0 + i as u8;
+        }
+        let g = G::connect(&c.t, &[ours.clone()])?;
+        let p = g.only_path()?;
+        ensure!(
+            p.kind == gb::KIND_DMABUF && p.reason == 0,
+            "a matching adapter got PATH {p:?}"
+        );
+        ensure!(
+            g.carriage(gb::KIND_DMABUF)? == ours.adapter,
+            "the accept does not carry the producer's adapter id"
+        );
+        Ok(())
+    })();
+    let _ = ctl.stim(0, kind::GPU_ADAPTER, 0, 0, 1);
+    let _ = lend(&mut ctl, false);
+    res
+}
