@@ -3069,7 +3069,19 @@ fn a_start_that_cannot_find_its_disk_or_graphics_says_so_with_a_fix() {
         plain_start("fuel", raw("unsupported SCSI slot"), None).fix,
         ErrorFix::None
     );
-    let upgrade = plain_upgrade("old", raw("download failed; supply --prom FILE"));
+    let kinded = CoreError::machine(
+        origami_machine::error::Kinded::new(
+            origami_machine::error::Kind::MissingFirmware,
+            "any words at all",
+        )
+        .into(),
+    );
+    // The engine's words no longer decide: text alone is not firmware.
+    assert_eq!(
+        plain_upgrade("old", raw("download failed; supply --prom FILE")).fix,
+        ErrorFix::None
+    );
+    let upgrade = plain_upgrade("old", kinded);
     assert_eq!(
         upgrade.message,
         "old can't be upgraded: it has no firmware files."

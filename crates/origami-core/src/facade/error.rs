@@ -68,28 +68,17 @@ impl CoreError {
             .unwrap_or_else(|| Self::new(ErrorKind::Engine, error.to_string()))
     }
 
-    /// An error from the machine library, whose errors are plain text too.
-    /// The kind the library set wins; otherwise the kinds are recovered from
-    /// its own wording here, in one place, until it sets them at every source.
+    /// An error from the machine library: the kind it set, else I/O, else invalid.
     pub fn machine(error: Box<dyn std::error::Error + Send + Sync>) -> Self {
         if let Some(kinded) = Self::from_kind(&*error, ErrorKind::Invalid) {
             return kinded;
         }
-        let message = error.to_string();
-        let kind = if message.starts_with("stop the machine before") {
-            ErrorKind::Busy
-        } else if message.contains("upgrade it once with origami upgrade")
-            || message.contains("; upgrade it once")
-        {
-            ErrorKind::NeedsUpgrade
-        } else if message.starts_with("cannot read") {
-            ErrorKind::NotFound
-        } else if error.downcast_ref::<std::io::Error>().is_some() {
+        let kind = if error.downcast_ref::<std::io::Error>().is_some() {
             ErrorKind::Io
         } else {
             ErrorKind::Invalid
         };
-        Self::new(kind, message)
+        Self::new(kind, error.to_string())
     }
 
     /// The error `error` says it is, if the library set its kind. Missing
@@ -144,8 +133,7 @@ pub(crate) fn plain_serve(error: &str) -> CoreError {
 
 /// An upgrade that needs firmware files the person has not given.
 pub(crate) fn plain_upgrade(name: &str, error: CoreError) -> CoreError {
-    // An engine that sets no kind says "; supply --prom FILE" when no firmware is given or found.
-    if error.fix != ErrorFix::ChooseFirmware && !error.message.contains("; supply --") {
+    if error.fix != ErrorFix::ChooseFirmware {
         return error;
     }
     let detail = error
