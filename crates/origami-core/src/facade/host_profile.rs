@@ -1,6 +1,7 @@
 //! What a host offers and how it behaves, as data the core reads. The shells
 //! pick one; the core never asks which operating system it was built for.
 
+use crate::NetworkMode;
 use origami_machine::profiles::{AndroidOffering, ANDROID_OFFERINGS};
 
 #[derive(Clone, Copy, Debug)]
@@ -13,6 +14,8 @@ pub struct HostProfile {
     pub memory_admission: bool,
     /// Engines whose firmware the person supplies, such as Iris's PROM on Android.
     pub user_firmware_engines: &'static [&'static str],
+    /// The network modes a machine may start in, or any.
+    pub startable_modes: Option<&'static [NetworkMode]>,
     /// Media are copied into the library, never used in place.
     pub media_copied_in: bool,
     /// Build a new machine in a private folder and publish it once its media are copied and checked.
@@ -28,6 +31,7 @@ impl HostProfile {
             offline_by_default: false,
             memory_admission: false,
             user_firmware_engines: &[],
+            startable_modes: None,
             media_copied_in: false,
             publish_after_copy: false,
             guarded_removal: false,
@@ -40,6 +44,7 @@ impl HostProfile {
             offline_by_default: true,
             memory_admission: true,
             user_firmware_engines: &["iris"],
+            startable_modes: Some(&[NetworkMode::None, NetworkMode::User]),
             media_copied_in: true,
             publish_after_copy: true,
             guarded_removal: true,

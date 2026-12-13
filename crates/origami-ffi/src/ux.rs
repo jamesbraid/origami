@@ -98,6 +98,8 @@ fn summary_in(m: OrigamiMachineSummary) -> f::MachineSummary {
         problem: m.problem,
         needs_upgrade: m.needs_upgrade,
         system_disk: m.system_disk,
+        memory_admission: None,
+        network_mode: None,
     }
 }
 

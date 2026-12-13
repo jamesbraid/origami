@@ -714,3 +714,74 @@ fn the_android_profile_refuses_an_image_used_in_place_and_an_empty_disk() {
     }
     assert!(!root.path().join("m").exists());
 }
+
+#[test]
+fn a_machine_says_why_it_cannot_start_under_each_rule() {
+    use super::super::StartProblemKind;
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::new(
+        android_config(root.path()),
+        vec![Arc::new(QemuTestEngine::new())],
+        None,
+    )
+    .unwrap();
+    core.set_android_memory_info(host_memory());
+    let prom = root.path().join("prom.bin");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    let make = |name: &str, mib| {
+        let op = core
+            .create_machine(CreateRequest {
+                name: name.into(),
+                offering: "octane2.1".into(),
+                boot_prom: Some(prom.clone()),
+                memory_per_node_mib: Some(mib),
+                ..Default::default()
+            })
+            .unwrap();
+        op.wait(Some(Duration::from_secs(10)));
+        core.open_machine(&op.result_machine().unwrap()).unwrap()
+    };
+    let small = make("small", 64);
+    assert_eq!(small.start_problem(), None);
+    let listed = core.list_machines().unwrap();
+    assert!(listed
+        .iter()
+        .all(|m| m.network_mode == Some(crate::NetworkMode::None)));
+    assert!(listed
+        .iter()
+        .all(|m| m.memory_admission.as_ref().is_some_and(|a| a.allowed)));
+
+    core.set_android_memory_info(AndroidHostMemory {
+        total_bytes: 400 * 1024 * 1024,
+        available_bytes: 400 * 1024 * 1024,
+        low_memory: false,
+    });
+    assert_eq!(
+        small.start_problem().map(|p| p.kind),
+        Some(StartProblemKind::Memory)
+    );
+    let listed = core.list_machines().unwrap();
+    assert_eq!(
+        listed[0].memory_admission.as_ref().map(|a| a.allowed),
+        Some(false)
+    );
+    core.set_android_memory_info(host_memory());
+
+    small
+        .set_network(crate::NetworkMode::Private, "", None, None)
+        .unwrap();
+    assert_eq!(
+        small.start_problem().map(|p| p.kind),
+        Some(StartProblemKind::NetworkMode)
+    );
+    small
+        .set_network(crate::NetworkMode::User, "", None, None)
+        .unwrap();
+    assert_eq!(small.start_problem(), None);
+    let started = small.start().unwrap();
+    started.wait(Some(Duration::from_secs(10)));
+    assert_eq!(
+        small.start_problem().map(|p| p.kind),
+        Some(StartProblemKind::Running)
+    );
+}

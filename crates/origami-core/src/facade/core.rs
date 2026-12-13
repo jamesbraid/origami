@@ -237,6 +237,11 @@ pub struct MachineSummary {
     /// What the system disk holds, such as `IRIX 6.5.30`, once read. A first
     /// listing starts the read and a library event follows it.
     pub system_disk: Option<String>,
+    /// Whether this host can run the machine's memory now; none where the host
+    /// does not hold machines to a memory budget, or the machine is not idle.
+    pub memory_admission: Option<AndroidMemoryAdmission>,
+    /// The machine's network mode, none where its file cannot be read.
+    pub network_mode: Option<crate::NetworkMode>,
 }
 
 /// What [`Core::remove_machine`] left behind.
@@ -671,6 +676,7 @@ impl Core {
                         .parse()
                         .unwrap_or(0);
                     let system_disk = self.system_disk_label(&path, &file, state);
+                    let memory_admission = self.listed_admission(&key, state);
                     MachineSummary {
                         runs_irix: origami_machine::install::runs_irix(
                             &file.machine.model,
@@ -695,6 +701,8 @@ impl Core {
                         state,
                         problem: None,
                         needs_upgrade: legacy,
+                        network_mode: crate::NetworkMode::parse(&file.network.mode),
+                        memory_admission,
                     }
                 }
                 Err(error) => {
@@ -715,12 +723,27 @@ impl Core {
                         needs_upgrade: error.kind == ErrorKind::NeedsUpgrade,
                         system_disk: None,
                         problem: Some(error.message),
+                        memory_admission: None,
+                        network_mode: None,
                     }
                 }
             });
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
+    }
+
+    /// The host's memory answer for an idle machine, where the host holds machines to one.
+    fn listed_admission(&self, key: &str, state: MachineState) -> Option<AndroidMemoryAdmission> {
+        let idle = matches!(state, MachineState::NotRunning | MachineState::Exited);
+        if !idle || !self.inner.config.profile.memory_admission {
+            return None;
+        }
+        let machine = self.open_machine(key).ok()?;
+        self.inner
+            .android_memory
+            .enforces(&machine.engine().info().id)
+            .then(|| machine.android_memory_admission())
     }
 
     /// The label of the system disk if it is known. Otherwise a read of it
@@ -1322,6 +1345,7 @@ impl Core {
                 stop_patience: self.inner.config.stop_patience,
                 timing: self.inner.config.stage_timing,
                 android_memory: self.inner.android_memory.clone(),
+                startable_modes: self.inner.config.profile.startable_modes,
                 #[cfg(test)]
                 fail_watch_spawn: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(test)]

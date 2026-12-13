@@ -141,6 +141,50 @@ pub struct OrigamiMachineSummary {
     /// What the system disk holds, such as `IRIX 6.5.30`, once read; a first
     /// listing starts the read and a library event follows.
     pub system_disk: Option<String>,
+    /// Whether this host can run the machine's memory now; none where the host
+    /// holds machines to no budget, or the machine is not idle.
+    #[uniffi(default = None)]
+    pub memory_admission: Option<OrigamiMemoryAdmission>,
+    /// The machine's network mode, none where its file cannot be read.
+    #[uniffi(default = None)]
+    pub network_mode: Option<OrigamiNetworkMode>,
+}
+
+/// The host's answer for one memory size.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OrigamiMemoryAdmission {
+    pub memory_per_node_mib: u32,
+    pub allowed: bool,
+    pub budget_bytes: u64,
+    pub required_bytes: u64,
+    pub problem: Option<String>,
+}
+
+impl From<f::AndroidMemoryAdmission> for OrigamiMemoryAdmission {
+    fn from(a: f::AndroidMemoryAdmission) -> Self {
+        Self {
+            memory_per_node_mib: a.memory_per_node_mib,
+            allowed: a.allowed,
+            budget_bytes: a.budget_bytes,
+            required_bytes: a.required_bytes,
+            problem: a.problem,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum OrigamiStartProblemKind {
+    Running,
+    OperationInFlight,
+    Memory,
+    NetworkMode,
+}
+
+/// Why a machine cannot be started now.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OrigamiStartProblem {
+    pub kind: OrigamiStartProblemKind,
+    pub message: String,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -368,6 +412,8 @@ impl OrigamiCore {
                 problem: m.problem,
                 needs_upgrade: m.needs_upgrade,
                 system_disk: m.system_disk,
+                memory_admission: m.memory_admission.map(Into::into),
+                network_mode: m.network_mode.map(Into::into),
             })
             .collect())
     }

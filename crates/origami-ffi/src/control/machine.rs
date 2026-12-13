@@ -1035,6 +1035,22 @@ impl OrigamiMachine {
 
 #[uniffi::export]
 impl OrigamiMachine {
+    /// Why the machine cannot be started now, or none. Reads the machine's
+    /// file: off the UI thread.
+    pub fn start_problem(&self) -> Option<crate::OrigamiStartProblem> {
+        self.0.start_problem().map(|p| crate::OrigamiStartProblem {
+            kind: match p.kind {
+                f::StartProblemKind::Running => crate::OrigamiStartProblemKind::Running,
+                f::StartProblemKind::OperationInFlight => {
+                    crate::OrigamiStartProblemKind::OperationInFlight
+                }
+                f::StartProblemKind::Memory => crate::OrigamiStartProblemKind::Memory,
+                f::StartProblemKind::NetworkMode => crate::OrigamiStartProblemKind::NetworkMode,
+            },
+            message: p.message,
+        })
+    }
+
     pub fn key(&self) -> String {
         self.0.key().to_string()
     }

@@ -95,6 +95,25 @@ pub struct ConsoleView {
     pub total: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartProblemKind {
+    /// The machine is up, starting or stopping.
+    Running,
+    /// A long call is running on the machine.
+    OperationInFlight,
+    /// The host's memory budget does not fit it.
+    Memory,
+    /// Its network mode is not one this host starts.
+    NetworkMode,
+}
+
+/// Why a machine cannot be started now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartProblem {
+    pub kind: StartProblemKind,
+    pub message: String,
+}
+
 /// The reasons that only repeat the state pill; see [`MachineView::note`].
 const STARTING: &str = "The machine is starting.";
 const STOPPING: &str = "The machine is stopping.";
@@ -300,6 +319,7 @@ pub(crate) struct Shared {
     pub(crate) stop_patience: Duration,
     pub(crate) timing: super::surface::StageTiming,
     pub(crate) android_memory: super::android_reservations::Reservations,
+    pub(crate) startable_modes: Option<&'static [crate::NetworkMode]>,
     #[cfg(test)]
     pub(crate) fail_watch_spawn: std::sync::atomic::AtomicBool,
     #[cfg(test)]
@@ -511,6 +531,54 @@ impl Machine {
 
     pub fn name(&self) -> &str {
         &self.inner.name
+    }
+
+    /// Why this machine cannot be started now, in the core's words, or none
+    /// when it can: it is up, a long call is running on it, this host's memory
+    /// budget does not fit it, or its network mode is not one the host starts.
+    /// Reads the machine's file: off the UI thread.
+    pub fn start_problem(&self) -> Option<StartProblem> {
+        let view = self.view();
+        let problem = |kind, message: &str| {
+            Some(StartProblem {
+                kind,
+                message: message.into(),
+            })
+        };
+        if !matches!(
+            view.state,
+            MachineState::NotRunning | MachineState::Exited | MachineState::LeftRunning
+        ) {
+            return problem(StartProblemKind::Running, &view.reason);
+        }
+        if view.operation.is_some() {
+            return problem(
+                StartProblemKind::OperationInFlight,
+                "Wait for the machine to finish what it is doing.",
+            );
+        }
+        let engine = self.inner.engine.info().id;
+        if self.inner.shared.android_memory.enforces(&engine) {
+            let admission = self.android_memory_admission();
+            if !admission.allowed {
+                let why = admission
+                    .problem
+                    .unwrap_or_else(|| super::not_enough_memory(self.name()));
+                return problem(StartProblemKind::Memory, &why);
+            }
+        }
+        if let Some(modes) = self.inner.shared.startable_modes {
+            match self.settings() {
+                Ok(settings) if modes.contains(&settings.network.mode) => {}
+                _ => {
+                    return problem(
+                        StartProblemKind::NetworkMode,
+                        super::LibraryLabel::ChooseANetworkMode.text(),
+                    )
+                }
+            }
+        }
+        None
     }
 
     pub(crate) fn slot(&self) -> Arc<Slot> {
