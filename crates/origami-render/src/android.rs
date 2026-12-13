@@ -1,11 +1,5 @@
-//! The Android half of importing: a hardware buffer the producer filled is bound to a Vulkan
-//! image and wrapped as a wgpu texture, with no copy. The device is opened through the hal with the
-//! buffer extensions added, as in [`super::vulkan`]. The image's ownership moves between the
-//! producer's side of the system (the foreign queue family) and ours around each frame.
-//!
-//! wgpu will not take raw commands in its own encoder, so each barrier is a command buffer of its
-//! own, submitted before and after the draw ([`Handoff`]). Nothing here names Android: the
-//! extension is a capability, and a device without it opens as it would have.
+//! A hardware buffer the producer filled, bound to a Vulkan image and wrapped as a wgpu texture
+//! with no copy. [`Handoff`] moves the image between the foreign queue family and ours around a draw.
 
 use ash::vk;
 use origami_display::v4::hardware::HardwareBuffer;
@@ -328,9 +322,8 @@ impl ImportedHardware {
         enc.finish()
     }
 
-    /// Take the image from the producer's side before the pass that samples it. The first time
-    /// the old layout is undefined, which an acquire from the foreign queue family keeps the
-    /// contents through: the producer wrote the buffer before it was imported.
+    /// Take the image from the producer's side before the pass that samples it. The first old
+    /// layout is undefined, which an acquire from the foreign family keeps the contents through.
     fn acquire(&self, device: &wgpu::Device) -> wgpu::CommandBuffer {
         let old = if self.fresh.swap(false, Ordering::Relaxed) {
             vk::ImageLayout::UNDEFINED
@@ -437,18 +430,32 @@ mod tests {
                 depth_or_array_layers: 1,
             },
         );
-        // SAFETY: only reads the hal device's function table.
-        let raw = unsafe { gpu.device.as_hal::<Vulkan>() }
-            .expect("a Vulkan device")
-            .raw_device()
-            .clone();
+        // SAFETY: only reads the hal device's function table and the texture's handle.
+        let (raw, family) = unsafe {
+            let hal = gpu.device.as_hal::<Vulkan>().expect("a Vulkan device");
+            (hal.raw_device().clone(), hal.queue_family_index())
+        };
+        // SAFETY: as above.
+        let image = unsafe {
+            texture
+                .as_hal::<Vulkan>()
+                .expect("a Vulkan texture")
+                .raw_handle()
+        };
         ImportedHardware {
             texture,
-            image: vk::Image::null(),
+            image,
             raw,
-            family: 0,
+            family,
             fresh: AtomicBool::new(true),
         }
+    }
+
+    /// Whether the device was opened with the hardware-buffer extensions, which the barriers
+    /// need: a lavapipe or a phone has them, an adapter without them opens as it would have.
+    fn hardware(gpu: &Gpu) -> bool {
+        gpu.adapter.get_info().backend == wgpu::Backend::Vulkan
+            && matches!(gpu.import.kind, Some(crate::import::Kind::Hardware(_)))
     }
 
     fn read_back(gpu: &Gpu, t: &wgpu::Texture) -> Vec<u8> {
@@ -533,6 +540,336 @@ mod tests {
             }
         }
         gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+        assert_eq!(gpu.errors.count(), 0);
+    }
+
+    fn frame_of(memory: &Arc<ImportedHardware>, w: u32, h: u32, stride: u32) -> ImportedUpdate {
+        ImportedUpdate {
+            update: FrameUpdate {
+                seq: 1,
+                width: w,
+                height: h,
+                runs: vec![(0, h)],
+                resized: false,
+            },
+            memory: memory.clone(),
+            offset: 0,
+            stride,
+            bottom_up: false,
+            swap_rb: false,
+            hold: None,
+        }
+    }
+
+    /// One draw of `memory` into `head`, with the ownership barriers around it.
+    fn draw_handed_off(
+        gpu: &Gpu,
+        compose: &Compose,
+        head: Option<HeadTexture>,
+        memory: &Arc<ImportedHardware>,
+        stride: u32,
+    ) -> HeadTexture {
+        let frame = frame_of(
+            memory,
+            memory.texture.width(),
+            memory.texture.height(),
+            stride,
+        );
+        let mut handoff = Handoff::new(&gpu.device, &*frame.memory).expect("a hardware texture");
+        handoff.before(&gpu.queue);
+        let head = HeadTexture::apply_imported(gpu, compose, head, &frame);
+        handoff.after(&gpu.queue);
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+        head
+    }
+
+    #[test]
+    fn a_device_opened_for_hardware_buffers_has_the_extensions_it_asked_for() {
+        let Ok(gpu) = Gpu::new() else { return };
+        let Some(crate::import::Kind::Hardware(caps)) = &gpu.import.kind else {
+            return;
+        };
+        for want in REQUIRED {
+            assert!(
+                caps.enabled
+                    .iter()
+                    .any(|e| e.as_str() == want.to_string_lossy()),
+                "{want:?} missing from {:?}",
+                caps.enabled
+            );
+        }
+        assert_eq!(gpu.errors.count(), 0);
+    }
+
+    #[test]
+    fn the_handoff_barriers_wrap_a_draw_twice_and_keep_the_pixels() {
+        let Ok(gpu) = Gpu::new() else { return };
+        if !hardware(&gpu) {
+            return;
+        }
+        let memory = Arc::new(stand_in(&gpu, 8, 4, |x, y| {
+            [x as u8 + 1, y as u8 + 10, 200, 255]
+        }));
+        let compose = Compose::new(&gpu);
+        assert!(memory.fresh.load(Ordering::Relaxed));
+        let mut head = None;
+        // The second round acquires from the layout the first release left.
+        for _ in 0..2 {
+            head = Some(draw_handed_off(&gpu, &compose, head, &memory, 32));
+            assert!(!memory.fresh.load(Ordering::Relaxed));
+        }
+        let got = read_back(&gpu, &head.unwrap().texture);
+        for y in 0..4usize {
+            for x in 0..8usize {
+                let want = [200, y as u8 + 10, x as u8 + 1, 255];
+                assert_eq!(&got[(y * 8 + x) * 4..][..4], want, "pixel {x},{y}");
+            }
+        }
+        assert_eq!(gpu.errors.count(), 0);
+    }
+
+    #[test]
+    fn memory_that_is_not_a_hardware_buffer_has_no_handoff() {
+        let Ok(gpu) = Gpu::new() else { return };
+        if !hardware(&gpu) {
+            return;
+        }
+        struct Plain;
+        impl GpuMemory for Plain {
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+        }
+        assert!(Handoff::new(&gpu.device, &Plain).is_none());
+    }
+
+    /// The NDK's hardware-buffer calls, found at run time so the tests build everywhere and
+    /// skip where `libandroid.so` is absent. The instrumented run executes them on a device.
+    mod ndk {
+        use std::ffi::c_void;
+
+        #[repr(C)]
+        #[derive(Default)]
+        pub struct Desc {
+            pub width: u32,
+            pub height: u32,
+            pub layers: u32,
+            pub format: u32,
+            pub usage: u64,
+            pub stride: u32,
+            rfu0: u32,
+            rfu1: u64,
+        }
+
+        /// The function `name` in `lib`, as the type `T` the NDK declares it with.
+        ///
+        /// # Safety
+        /// `T` is a function pointer type that matches the symbol.
+        unsafe fn sym<T: Copy>(lib: *mut c_void, name: &std::ffi::CStr) -> Option<T> {
+            let p = libc::dlsym(lib, name.as_ptr());
+            (!p.is_null()).then(|| std::mem::transmute_copy(&p))
+        }
+
+        pub struct Lib {
+            allocate: unsafe extern "C" fn(*const Desc, *mut *mut c_void) -> i32,
+            release: unsafe extern "C" fn(*mut c_void),
+            describe: unsafe extern "C" fn(*const c_void, *mut Desc),
+            lock:
+                unsafe extern "C" fn(*mut c_void, u64, i32, *const c_void, *mut *mut c_void) -> i32,
+            unlock: unsafe extern "C" fn(*mut c_void, *mut i32) -> i32,
+            send: unsafe extern "C" fn(*const c_void, i32) -> i32,
+        }
+
+        /// A buffer this test allocated and releases.
+        pub struct Owned(pub *mut c_void);
+
+        impl Lib {
+            pub fn open() -> Option<Lib> {
+                // SAFETY: the symbols are looked up by name and typed as the NDK declares them.
+                unsafe {
+                    let lib = libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW);
+                    if lib.is_null() {
+                        return None;
+                    }
+                    Some(Lib {
+                        allocate: sym(lib, c"AHardwareBuffer_allocate")?,
+                        release: sym(lib, c"AHardwareBuffer_release")?,
+                        describe: sym(lib, c"AHardwareBuffer_describe")?,
+                        lock: sym(lib, c"AHardwareBuffer_lock")?,
+                        unlock: sym(lib, c"AHardwareBuffer_unlock")?,
+                        send: sym(lib, c"AHardwareBuffer_sendHandleToUnixSocket")?,
+                    })
+                }
+            }
+
+            /// An RGBA8 buffer the CPU writes and the GPU samples, with `cpu` as its CPU usage.
+            pub fn allocate(&self, side: u32, cpu: u64) -> Owned {
+                let desc = Desc {
+                    width: side,
+                    height: side,
+                    layers: 1,
+                    format: 1,
+                    usage: cpu | 0x100,
+                    ..Default::default()
+                };
+                let mut buffer = std::ptr::null_mut();
+                // SAFETY: a described buffer and a writable out pointer.
+                assert_eq!(unsafe { (self.allocate)(&desc, &mut buffer) }, 0);
+                Owned(buffer)
+            }
+
+            pub fn describe(&self, b: &Owned) -> Desc {
+                let mut d = Desc::default();
+                // SAFETY: a live buffer.
+                unsafe { (self.describe)(b.0, &mut d) };
+                d
+            }
+
+            /// Fill the buffer with one colour, rows at the allocator's stride.
+            pub fn fill(&self, b: &Owned, rgba: [u8; 4]) {
+                let d = self.describe(b);
+                let mut base = std::ptr::null_mut();
+                // SAFETY: the lock covers the whole buffer for the CPU write.
+                unsafe {
+                    assert_eq!((self.lock)(b.0, 0x30, -1, std::ptr::null(), &mut base), 0);
+                    for y in 0..d.height as usize {
+                        for x in 0..d.width as usize {
+                            let at = base.cast::<u8>().add((y * d.stride as usize + x) * 4);
+                            std::ptr::copy_nonoverlapping(rgba.as_ptr(), at, 4);
+                        }
+                    }
+                    assert_eq!((self.unlock)(b.0, std::ptr::null_mut()), 0);
+                }
+            }
+
+            pub fn send(&self, b: &Owned, socket: i32) {
+                // SAFETY: a live buffer and a connected Unix socket.
+                assert_eq!(unsafe { (self.send)(b.0, socket) }, 0);
+            }
+
+            pub fn release(&self, b: Owned) {
+                // SAFETY: the allocation's own reference.
+                unsafe { (self.release)(b.0) };
+            }
+        }
+    }
+
+    /// The buffer as the viewer receives it: sent on a side socket and taken from its table.
+    fn received(lib: &ndk::Lib, b: &ndk::Owned) -> (HardwareBuffer, GpuRegion) {
+        use origami_display::v4::hardware::BufferTable;
+        use origami_display::v4::sys::UnixStream;
+        use origami_display::v4::wire;
+        use std::io::Write;
+        use std::os::fd::{AsRawFd, OwnedFd};
+        let (mut mine, theirs) = UnixStream::pair().unwrap();
+        let table = BufferTable::new();
+        table.start(OwnedFd::from(theirs)).unwrap();
+        let mut header = [0u8; 8];
+        header[..4].copy_from_slice(&wire::AHB_MAGIC.to_le_bytes());
+        header[4..].copy_from_slice(&1u32.to_le_bytes());
+        mine.write_all(&header).unwrap();
+        lib.send(b, mine.as_raw_fd());
+        let buffer = table.take(1, std::time::Duration::from_secs(10)).unwrap();
+        table.close();
+        let d = lib.describe(b);
+        let plane = GpuRegion {
+            fourcc: wire::FOURCC_AB24,
+            flags: wire::GPU_WRITTEN,
+            modifier: 0,
+            offset: 0,
+            stride: d.stride * 4,
+            width: d.width,
+            height: d.height,
+        };
+        (buffer, plane)
+    }
+
+    /// A device and the library, or None, saying why, where there is no NDK or no
+    /// hardware-buffer device.
+    fn on_device() -> Option<(Gpu, ndk::Lib)> {
+        let Some(lib) = ndk::Lib::open() else {
+            eprintln!("skipped: no libandroid.so");
+            return None;
+        };
+        let gpu = match Gpu::new() {
+            Ok(gpu) => gpu,
+            Err(why) => {
+                eprintln!("skipped: {why}");
+                return None;
+            }
+        };
+        if !hardware(&gpu) {
+            eprintln!("skipped: {}", gpu.import.describe());
+            return None;
+        }
+        Some((gpu, lib))
+    }
+
+    fn imported(gpu: &Gpu, lib: &ndk::Lib, b: &ndk::Owned) -> (Arc<ImportedHardware>, u32) {
+        let (buffer, plane) = received(lib, b);
+        let image = import(&gpu.device, buffer, &plane).expect("the buffer imports");
+        assert_eq!(
+            (image.texture.width(), image.texture.height()),
+            (plane.width, plane.height)
+        );
+        (Arc::new(image), plane.stride)
+    }
+
+    #[test]
+    fn two_buffers_import_on_one_device() {
+        let Some((gpu, lib)) = on_device() else {
+            return;
+        };
+        let (a, b) = (lib.allocate(64, 0x30), lib.allocate(64, 0x30));
+        let (first, _) = imported(&gpu, &lib, &a);
+        let (second, _) = imported(&gpu, &lib, &b);
+        drop((first, second));
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+        lib.release(a);
+        lib.release(b);
+        assert_eq!(gpu.errors.count(), 0);
+    }
+
+    #[test]
+    fn a_buffer_the_cpu_writes_rarely_imports() {
+        let Some((gpu, lib)) = on_device() else {
+            return;
+        };
+        let b = lib.allocate(64, 0x20);
+        let (image, _) = imported(&gpu, &lib, &b);
+        drop(image);
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+        lib.release(b);
+        assert_eq!(gpu.errors.count(), 0);
+    }
+
+    #[test]
+    fn pixels_written_before_the_import_and_between_frames_reach_the_head() {
+        let Some((gpu, lib)) = on_device() else {
+            return;
+        };
+        let b = lib.allocate(64, 0x30);
+        // The producer wrote the picture before the viewer bound it.
+        lib.fill(&b, [17, 34, 51, 255]);
+        let (image, stride) = imported(&gpu, &lib, &b);
+        let compose = Compose::new(&gpu);
+        let mut head = None;
+        for color in [[17, 34, 51, 255], [68, 34, 51, 255]] {
+            if head.is_some() {
+                // The producer rewrites a frame the viewer handed back.
+                lib.fill(&b, color);
+            }
+            head = Some(draw_handed_off(&gpu, &compose, head, &image, stride));
+            let got = read_back(&gpu, &head.as_ref().unwrap().texture);
+            // The head is blue first.
+            let want = [color[2], color[1], color[0], color[3]];
+            for pixel in got.chunks(4) {
+                assert_eq!(pixel, want);
+            }
+        }
+        drop(image);
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+        lib.release(b);
         assert_eq!(gpu.errors.count(), 0);
     }
 }
