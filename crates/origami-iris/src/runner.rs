@@ -256,10 +256,7 @@ pub fn serve_with_options(
         });
         cfg.settle_jitv2_threads();
         if start_muted {
-            #[cfg(target_os = "android")]
             iris::host_audio::set_muted(true);
-            #[cfg(not(target_os = "android"))]
-            return Err("iris cannot mute host audio on this host".into());
         }
         let machine = build(cfg)?;
         #[cfg(unix)]
@@ -526,19 +523,18 @@ impl Session for LocalSession {
         Err("the runner serves the console through its broker".into())
     }
 
-    #[cfg(target_os = "android")]
     fn can_mute_host_audio(&self) -> bool {
         true
     }
 
-    #[cfg(target_os = "android")]
     fn set_host_audio_muted(&self, muted: bool) -> Result<()> {
         iris::host_audio::set_muted(muted);
-        if muted {
-            return Ok(());
-        }
-        if let Some(error) = iris::host_audio::output_error() {
-            return Err(format!("host audio output: {error}").into());
+        // Only the Android backend reports a stream that failed to open.
+        #[cfg(target_os = "android")]
+        if !muted {
+            if let Some(error) = iris::host_audio::output_error() {
+                return Err(format!("host audio output: {error}").into());
+            }
         }
         Ok(())
     }

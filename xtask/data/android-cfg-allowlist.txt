@@ -22,7 +22,7 @@ crates/origami-ffi/src/window_hold.rs 3
 crates/origami-ffi/tests/settings.rs 1
 crates/origami-ffi/tests/ux.rs 2
 crates/origami-iris/Cargo.toml 2
-crates/origami-iris/src/runner.rs 11
+crates/origami-iris/src/runner.rs 8
 crates/origami-net/Cargo.toml 1
 crates/origami-net/src/android_dns.rs 1
 crates/origami-net/src/lib.rs 2
