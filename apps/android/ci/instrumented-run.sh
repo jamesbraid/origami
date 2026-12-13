@@ -36,7 +36,9 @@ $adb shell settings put secure immersive_mode_confirmations confirmed
 $adb shell input keyevent KEYCODE_WAKEUP
 $adb shell wm dismiss-keyguard
 
-[ $# -gt 0 ] || set -- $(grep -rl '^ *@Test' "$repo"/apps/android/app/src/androidTest | xargs -n1 basename | sed 's/\.kt$//' | sort)
+# The classes that own @Test methods: a file can hold several, named apart from it.
+[ $# -gt 0 ] || set -- $(awk '/^(open |abstract |internal )?class [A-Za-z0-9_]+/ { match($0, /class [A-Za-z0-9_]+/); c = substr($0, RSTART + 6, RLENGTH - 6) } /^ *@Test/ { print c }' \
+  $(grep -rl '^ *@Test' "$repo"/apps/android/app/src/androidTest) | sort -u)
 
 # One "STATUS class#test" line per test from `am instrument -r`; a test that never finished is CRASH.
 tally() {
