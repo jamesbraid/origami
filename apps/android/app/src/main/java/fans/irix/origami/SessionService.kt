@@ -28,11 +28,10 @@ import java.io.Closeable
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.ThreadFactory
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import uniffi.origami_ffi.OrigamiAndroidHostMemory
 import uniffi.origami_ffi.OrigamiControl
@@ -293,6 +292,26 @@ internal class DeferredStartupControl {
     }
 }
 
+/** Settles an operation when the core reports a change; nothing polls it. */
+internal class OperationWatch(
+    private val on: Executor,
+    private val state: () -> OrigamiOperationState,
+    private val done: (Result<OrigamiOperationState>) -> Unit,
+) {
+    private var finished = false
+
+    /** Read the state on the watch's executor: after each Operation event, and once after registering, in case it ended first. */
+    fun poke() = on.execute(::check)
+
+    @Synchronized private fun check() {
+        if (finished) return
+        val result = runCatching(state)
+        if (result.getOrNull() == OrigamiOperationState.Running) return
+        finished = true
+        done(result)
+    }
+}
+
 internal class SessionRecord(
     val key: String,
     val notificationId: Int,
@@ -309,10 +328,10 @@ internal class SessionRecord(
 
     // The start's core handles and applied output state belong to the service worker.
     var operation: OrigamiOperation? = null
-    var poll: ScheduledFuture<*>? = null
+    @Volatile var watch: OperationWatch? = null
     // The stop's belong to the stopper; onDestroy reads them on the worker.
     @Volatile var stopOperation: OrigamiOperation? = null
-    @Volatile var stopPoll: ScheduledFuture<*>? = null
+    @Volatile var stopWatch: OperationWatch? = null
     var outputMuted = true
     var exitReceiptAttempted = false
     var interruptionCountBeforeStart: ULong? = null
@@ -464,6 +483,10 @@ class SessionService : Service() {
         override fun onEvent(event: OrigamiEvent) {
             if (destroyed) return
             val record = event.machine?.let(sessions::get)
+            if (record != null && OrigamiEventKind.OPERATION in event.kinds) {
+                record.watch?.poke()
+                record.stopWatch?.poke()
+            }
             if (record != null && OrigamiEventKind.STATE in event.kinds) {
                 record.stateRefresh.post(worker) {
                     if (current(record) && record.operation == null && record.started && !record.saving) {
@@ -834,24 +857,15 @@ class SessionService : Service() {
         done: (Result<OrigamiOperationState>) -> Unit,
     ) {
         val on = if (stop) stopper else worker
-        fun hold(operation: OrigamiOperation?) { if (stop) record.stopOperation = operation else record.operation = operation }
-        fun schedule(poll: ScheduledFuture<*>?) { if (stop) record.stopPoll = poll else record.poll = poll }
-        hold(operation)
-        val poll = object : Runnable {
-            override fun run() {
-                schedule(null)
-                if (!current(record)) return
-                val result = runCatching(operation::state)
-                if (result.getOrNull() == OrigamiOperationState.Running) {
-                    schedule(on.schedule(this, 100, TimeUnit.MILLISECONDS))
-                } else {
-                    hold(null)
-                    runCatching(operation::close).onFailure(::logActionFailure)
-                    done(result)
-                }
-            }
+        val watch = OperationWatch({ task -> on.execute { if (current(record)) task.run() } }, operation::state) { result ->
+            if (stop) { record.stopOperation = null; record.stopWatch = null }
+            else { record.operation = null; record.watch = null }
+            runCatching(operation::close).onFailure(::logActionFailure)
+            done(result)
         }
-        schedule(on.schedule(poll, 0, TimeUnit.MILLISECONDS))
+        if (stop) { record.stopOperation = operation; record.stopWatch = watch }
+        else { record.operation = operation; record.watch = watch }
+        watch.poke()
     }
 
     private fun requestStop(record: SessionRecord, how: OrigamiStopKind) {
@@ -1105,7 +1119,7 @@ class SessionService : Service() {
     private fun finish(record: SessionRecord) {
         if (!current(record)) return
         record.finishing = true
-        // A stop can end a session whose start poll never runs again.
+        // A stop can end a session whose start watch never reports again.
         worker.execute { if (launching.remove(record)) core?.let(::launchPending) }
         record.cancelRefreshes()
         if (record.exitReceiptAttempted) {
@@ -1354,12 +1368,12 @@ class SessionService : Service() {
         worker.execute {
             queuedStarts.clear()
             records.forEach { record ->
-                record.poll?.cancel(false)
+                record.watch = null
                 record.operation?.let {
                     if (record in launching) runCatching(it::cancel).onFailure(::logActionFailure)
                     runCatching(it::close).onFailure(::logActionFailure)
                 }
-                record.stopPoll?.cancel(false)
+                record.stopWatch = null
                 record.stopOperation?.let { runCatching(it::close).onFailure(::logActionFailure) }
             }
             launching.clear()
