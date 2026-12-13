@@ -5,8 +5,7 @@ use crate::ahb_native::{self as native, Native};
 use crate::engine::*;
 use crate::kinds::{Failure, Reference};
 use crate::lines::Lines;
-use origami_display_wire::gpu_buffers::{self as gb, reason, KindOffer};
-use origami_display_wire::sys::UnixStream;
+use origami_display_wire::gpu_buffers::{reason, KindOffer};
 use origami_display_wire::wire::{self, GpuRegion, Region};
 use std::io;
 
@@ -128,6 +127,8 @@ pub(crate) fn check(offer: &KindOffer) -> Result<(), Failure> {
 #[cfg(unix)]
 pub(crate) fn prepare(e: &mut Engine, vi: usize) -> Result<(), Failure> {
     use crate::plat::Grant;
+    use origami_display_wire::gpu_buffers::side_socket;
+    use origami_display_wire::sys::UnixStream;
     use std::sync::Arc;
     use std::time::Duration;
     if e.faults.carriage() {
@@ -156,7 +157,7 @@ pub(crate) fn prepare(e: &mut Engine, vi: usize) -> Result<(), Failure> {
         handle: Arc::new(peer.into()),
         writable: false,
     };
-    e.queue(vi, gb::side_socket(index), Some(grant), Tag::Plain);
+    e.queue(vi, side_socket(index), Some(grant), Tag::Plain);
     Ok(())
 }
 
@@ -245,6 +246,7 @@ pub(crate) fn carry(e: &mut Engine, vi: usize, set: &Set, ix: usize) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use origami_display_wire::gpu_buffers as gb;
 
     #[test]
     fn a_viewer_that_wants_more_than_the_buffer_gives_is_a_mismatch_naming_the_field() {
