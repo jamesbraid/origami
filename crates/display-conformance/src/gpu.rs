@@ -1,8 +1,5 @@
-//! The GPU-path rows: `qemu.gpu-buffers`, `PATH`, `ERROR GPU_BUFFERS`,
-//! the reason codes and the first-frame and retirement rules. The viewer
-//! here is a raw socket, so no importer stands between the producer and the
-//! row; a hardware-buffer slot is read from the side socket as the NDK or
-//! the producer's stand-in sends it.
+//! The GPU-path rows: `qemu.gpu-buffers`, `PATH`, `ERROR GPU_BUFFERS`, the reason codes and the
+//! first-frame and retirement rules. The viewer is a raw socket: no importer stands in the way.
 
 use crate::checks::{Ctx, SEED, WAIT};
 use crate::client::*;

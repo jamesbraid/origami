@@ -1,8 +1,5 @@
-//! `cargo xtask bindings kotlin|swift|csharp --out DIR [--library FILE]`: the UniFFI bindings of
-//! the core's library, one task for every language. Swift and C# default to the host's debug
-//! library on the fake engine, which it builds; Kotlin takes the Android library to be packaged.
-//! `cargo xtask bindings check --library FILE` generates all three and fails on any item one
-//! language has and another lacks, unless crates/origami-ffi/bindings/surface-allowlist.txt names it.
+//! `cargo xtask bindings kotlin|swift|csharp --out DIR [--library FILE]`: the core's UniFFI bindings.
+//! `bindings check --library FILE` fails on an item one language lacks, unless the allowlist names it.
 
 use crate::archive::Result;
 use crate::{cargo, root, run, target_dir};

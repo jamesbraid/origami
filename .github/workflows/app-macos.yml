@@ -1,8 +1,7 @@
 name: App (macOS)
 
 # The native macOS app, on GitHub only (Forgejo has no macOS runner), on macOS 15 and 26.
-# Every push to main that changes code builds it on the core's fake engine, so a Swift or
-# core break shows at once; nightly it also runs the headless self-test (see apps/macos/ci.sh).
+# Pushes build it on the fake engine; nightly it also runs the headless self-test.
 on:
   push:
     branches: [main]

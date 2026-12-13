@@ -1,9 +1,5 @@
-//! `cargo xtask setup android [--check] [--default] [PART]...`: installs what the Android build
-//! needs, at the versions in apps/android/ci/sdk-pins. Parts: `sdk` (platform, build tools and
-//! NDK), `build-tools` alone, `emulator` (emulator, platform tools and a system image) and
-//! `rust` (the toolchain in apps/android/ci/rust-version with the Android target). With none
-//! named it does `sdk` and `rust`. `--default` also makes that toolchain rustup's default, which
-//! CI wants and a developer's machine should not get unasked.
+//! `cargo xtask setup android [--check] [--default] [PART]...`: installs the pinned Android tools. PART is
+//! `sdk`, `build-tools`, `emulator` or `rust` (default: `sdk` and `rust`); `--default` makes the toolchain rustup's.
 
 use crate::android::TRIPLE;
 use crate::archive::{self, Result};
