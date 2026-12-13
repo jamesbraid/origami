@@ -84,7 +84,7 @@ class SerialCursorTypographyTest {
             root.absolutePath, "", context.cacheDir.absolutePath, null)
         val selected = mutableStateOf<OrigamiMachine?>(null)
         var machine: OrigamiMachine? = null
-        context.getSharedPreferences("display", Context.MODE_PRIVATE).edit().putFloat("console_font_size", 14f).commit()
+        context.getSharedPreferences(PreferenceKeys.FILE, Context.MODE_PRIVATE).edit().putFloat(PreferenceKeys.CONSOLE_FONT_SIZE, 14f).commit()
         compose.setContent { OrigamiTheme { selected.value?.let { SerialConsole(it) } } }
         try {
             assertTrue(core.engines().any { it.id == "fake" })

@@ -42,9 +42,9 @@ class ScreenStartupStateTest {
 
     @get:Rule(order = 0) val preferences = object : ExternalResource() {
         override fun before() {
-            context.getSharedPreferences(SessionService.PREFERENCES, Context.MODE_PRIVATE)
-                .edit().clear().putBoolean("power-note-seen", true)
-                .putBoolean(SessionService.COPY_MODE, true).commit()
+            context.getSharedPreferences(PreferenceKeys.FILE, Context.MODE_PRIVATE)
+                .edit().clear().putBoolean(PreferenceKeys.POWER_NOTE_SEEN, true)
+                .putBoolean(PreferenceKeys.COPY_MODE, true).commit()
         }
     }
     @get:Rule(order = 1) val service = ServiceTestRule()

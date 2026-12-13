@@ -76,8 +76,8 @@ class SessionServiceTest {
         assertTrue("machine did not start: $lastState", running)
         assertTrue("machine event was not delivered", changed.await(10, TimeUnit.SECONDS))
         binder.removeListener(listener)
-        val preferences = context.getSharedPreferences(SessionService.PREFERENCES, Context.MODE_PRIVATE)
-        val previous = preferences.all[SessionService.PAUSE_IN_BACKGROUND] as? Boolean
+        val preferences = context.getSharedPreferences(PreferenceKeys.FILE, Context.MODE_PRIVATE)
+        val previous = preferences.all[PreferenceKeys.PAUSE_IN_BACKGROUND] as? Boolean
         fun awaitState(expected: OrigamiMachineState) {
             val limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
             var state: OrigamiMachineState? = null
@@ -92,35 +92,36 @@ class SessionServiceTest {
             }
             assertEquals(expected, state)
         }
+        val background = Any()
         val firstWindow = Any()
         val secondWindow = Any()
         try {
-            preferences.edit().remove(SessionService.PAUSE_IN_BACKGROUND).apply()
-            binder.onUiHidden()
+            preferences.edit().remove(PreferenceKeys.PAUSE_IN_BACKGROUND).apply()
+            binder.onUiHidden(background)
             awaitState(OrigamiMachineState.RUNNING)
-            preferences.edit().putBoolean(SessionService.PAUSE_IN_BACKGROUND, true).apply()
-            binder.onUiHidden()
+            preferences.edit().putBoolean(PreferenceKeys.PAUSE_IN_BACKGROUND, true).apply()
+            binder.onUiHidden(background)
             awaitState(OrigamiMachineState.PAUSED)
-            binder.onUiVisible()
+            binder.onUiVisible(background)
             awaitState(OrigamiMachineState.RUNNING)
             binder.onUiVisible(firstWindow)
             binder.onUiVisible(secondWindow)
-            binder.onUiHidden()
+            binder.onUiHidden(background)
             binder.onUiHidden(firstWindow)
             awaitState(OrigamiMachineState.RUNNING)
             binder.onUiHidden(secondWindow)
             awaitState(OrigamiMachineState.PAUSED)
             binder.onUiVisible(firstWindow)
             awaitState(OrigamiMachineState.RUNNING)
-            binder.onUiVisible()
+            binder.onUiVisible(background)
             binder.onUiHidden(firstWindow)
         } finally {
-            binder.onUiVisible()
+            binder.onUiVisible(background)
             binder.onUiHidden(firstWindow)
             binder.onUiHidden(secondWindow)
             preferences.edit().apply {
-                if (previous == null) remove(SessionService.PAUSE_IN_BACKGROUND)
-                else putBoolean(SessionService.PAUSE_IN_BACKGROUND, previous)
+                if (previous == null) remove(PreferenceKeys.PAUSE_IN_BACKGROUND)
+                else putBoolean(PreferenceKeys.PAUSE_IN_BACKGROUND, previous)
             }.apply()
         }
         context.startService(Intent(context, SessionService::class.java).apply {

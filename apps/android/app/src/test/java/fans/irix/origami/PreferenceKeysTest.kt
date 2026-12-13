@@ -32,6 +32,5 @@ class PreferenceKeysTest {
     @Test fun theServiceNamesStayInStepWithTheKeys() {
         assertEquals(PreferenceKeys.FILE, SessionService.PREFERENCES)
         assertEquals(PreferenceKeys.COPY_MODE, SessionService.COPY_MODE)
-        assertEquals(PreferenceKeys.PAUSE_IN_BACKGROUND, SessionService.PAUSE_IN_BACKGROUND)
     }
 }

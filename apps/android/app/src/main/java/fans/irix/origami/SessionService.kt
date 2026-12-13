@@ -384,7 +384,7 @@ class SessionService : Service() {
         const val EXTRA_MACHINE = "machine"
         const val EXTRA_POWER_OFF = "power_off"
         const val EXTRA_STOP_FAILURE = "stop-failure"
-        const val PAUSE_IN_BACKGROUND = PreferenceKeys.PAUSE_IN_BACKGROUND
+        // HardwarePowerOffTest still reads these two.
         const val PREFERENCES = PreferenceKeys.FILE
         const val COPY_MODE = PreferenceKeys.COPY_MODE
         const val EXTRA_SESSION = "session"
@@ -411,7 +411,6 @@ class SessionService : Service() {
     @Volatile private var destroyed = false
     @Volatile private var uiHidden = false
     private val uiVisibility = UiVisibility()
-    private val legacyUiOwner = Any()
     private val consoleUses = ConsoleUses()
     private val pendingConsoleUse = PendingConsoleUpdates()
     private val pendingConsoleKey = PendingConsoleUpdates()
@@ -574,9 +573,6 @@ class SessionService : Service() {
                 if (live && record.stop.beginLiveForce(confirmation)) requestStop(record, OrigamiStopKind.FORCE)
             }
         }
-
-        fun onUiVisible() = onUiVisible(legacyUiOwner)
-        fun onUiHidden() = onUiHidden(legacyUiOwner)
 
         @Synchronized fun onUiVisible(owner: Any) {
             uiVisibility.visible(owner)

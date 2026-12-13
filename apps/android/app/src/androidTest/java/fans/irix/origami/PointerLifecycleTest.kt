@@ -42,19 +42,19 @@ import uniffi.origami_ffi.origamiUiString
 
 class PointerLifecycleTest {
     @get:Rule(order = 0) val preferences = object : ExternalResource() {
-        private val keys = listOf(SessionService.COPY_MODE, "power-note-seen", "touch-mode", "mouse-mode")
+        private val keys = listOf(PreferenceKeys.COPY_MODE, PreferenceKeys.POWER_NOTE_SEEN, PreferenceKeys.TOUCH_MODE, PreferenceKeys.MOUSE_MODE)
         private var original = emptyMap<String, Any?>()
         override fun before() {
             val prefs = ApplicationProvider.getApplicationContext<Context>()
-                .getSharedPreferences(SessionService.PREFERENCES, Context.MODE_PRIVATE)
+                .getSharedPreferences(PreferenceKeys.FILE, Context.MODE_PRIVATE)
             original = keys.associateWith { prefs.all[it] }
-            prefs.edit().putBoolean(SessionService.COPY_MODE, true).putBoolean("power-note-seen", true)
-                .putString("touch-mode", AndroidTouchMode.TRACKPAD.name)
-                .putString("mouse-mode", AndroidMouseMode.FOLLOW.name).commit()
+            prefs.edit().putBoolean(PreferenceKeys.COPY_MODE, true).putBoolean(PreferenceKeys.POWER_NOTE_SEEN, true)
+                .putString(PreferenceKeys.TOUCH_MODE, AndroidTouchMode.TRACKPAD.name)
+                .putString(PreferenceKeys.MOUSE_MODE, AndroidMouseMode.FOLLOW.name).commit()
         }
         override fun after() {
             val prefs = ApplicationProvider.getApplicationContext<Context>()
-                .getSharedPreferences(SessionService.PREFERENCES, Context.MODE_PRIVATE)
+                .getSharedPreferences(PreferenceKeys.FILE, Context.MODE_PRIVATE)
             val editor = prefs.edit()
             original.forEach { (key, value) ->
                 when (value) {

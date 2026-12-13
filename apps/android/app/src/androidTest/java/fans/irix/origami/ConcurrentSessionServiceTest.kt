@@ -503,11 +503,11 @@ class ConcurrentSessionServiceTest {
                 context.packageName, Manifest.permission.POST_NOTIFICATIONS,
             )
         }
-        val prefs = context.getSharedPreferences(SessionService.PREFERENCES, Context.MODE_PRIVATE)
-        val previous = prefs.all[SessionService.COPY_MODE] as? Boolean
-        val previousTouchMode = prefs.getString("touch-mode", null)
-        prefs.edit().putBoolean(SessionService.COPY_MODE, true).apply {
-            if (touchMode != null) putString("touch-mode", touchMode.name)
+        val prefs = context.getSharedPreferences(PreferenceKeys.FILE, Context.MODE_PRIVATE)
+        val previous = prefs.all[PreferenceKeys.COPY_MODE] as? Boolean
+        val previousTouchMode = prefs.getString(PreferenceKeys.TOUCH_MODE, null)
+        prefs.edit().putBoolean(PreferenceKeys.COPY_MODE, true).apply {
+            if (touchMode != null) putString(PreferenceKeys.TOUCH_MODE, touchMode.name)
         }.commit()
         try {
             withService { binder ->
@@ -535,8 +535,8 @@ class ConcurrentSessionServiceTest {
             }
         } finally {
             prefs.edit().apply {
-                if (previous == null) remove(SessionService.COPY_MODE) else putBoolean(SessionService.COPY_MODE, previous)
-                if (touchMode != null) putString("touch-mode", previousTouchMode)
+                if (previous == null) remove(PreferenceKeys.COPY_MODE) else putBoolean(PreferenceKeys.COPY_MODE, previous)
+                if (touchMode != null) putString(PreferenceKeys.TOUCH_MODE, previousTouchMode)
             }.commit()
         }
     }
@@ -675,15 +675,15 @@ class ConcurrentSessionServiceTest {
 
     private fun withService(test: (SessionService.LocalBinder) -> Unit) {
         val binder = service.bindService(intent) as SessionService.LocalBinder
-        val preferences = context.getSharedPreferences(SessionService.PREFERENCES, Context.MODE_PRIVATE)
-        val previous = preferences.all[SessionService.PAUSE_IN_BACKGROUND] as? Boolean
-        preferences.edit().putBoolean(SessionService.PAUSE_IN_BACKGROUND, false).commit()
+        val preferences = context.getSharedPreferences(PreferenceKeys.FILE, Context.MODE_PRIVATE)
+        val previous = preferences.all[PreferenceKeys.PAUSE_IN_BACKGROUND] as? Boolean
+        preferences.edit().putBoolean(PreferenceKeys.PAUSE_IN_BACKGROUND, false).commit()
         try {
             test(binder)
         } finally {
             preferences.edit().apply {
-                if (previous == null) remove(SessionService.PAUSE_IN_BACKGROUND)
-                else putBoolean(SessionService.PAUSE_IN_BACKGROUND, previous)
+                if (previous == null) remove(PreferenceKeys.PAUSE_IN_BACKGROUND)
+                else putBoolean(PreferenceKeys.PAUSE_IN_BACKGROUND, previous)
             }.commit()
             context.stopService(intent)
         }

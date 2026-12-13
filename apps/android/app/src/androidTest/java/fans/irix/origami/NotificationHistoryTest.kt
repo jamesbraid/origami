@@ -27,9 +27,9 @@ import uniffi.origami_ffi.origamiUiString
 
 class NotificationHistoryTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
-    private val prefs get() = context.getSharedPreferences(SessionService.PREFERENCES, Context.MODE_PRIVATE)
+    private val prefs get() = context.getSharedPreferences(PreferenceKeys.FILE, Context.MODE_PRIVATE)
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
-    private val history = "notification-has-run"
+    private val history = PreferenceKeys.NOTIFICATION_HAS_RUN
     private var oldHistory: Boolean? = null
     @get:Rule(order = 0) val setup = object : ExternalResource() {
         override fun before() {

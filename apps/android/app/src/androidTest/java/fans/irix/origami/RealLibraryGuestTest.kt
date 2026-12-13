@@ -67,9 +67,9 @@ class RealLibraryGuestTest {
             }
         }
         Log.i("OrigamiUiGuest", "created machine $key")
-        val preferences = context.getSharedPreferences(SessionService.PREFERENCES, Context.MODE_PRIVATE)
-        val previousCopyMode = preferences.getBoolean(SessionService.COPY_MODE, false)
-        assertTrue("could not select hardware display", preferences.edit().putBoolean(SessionService.COPY_MODE, false).commit())
+        val preferences = context.getSharedPreferences(PreferenceKeys.FILE, Context.MODE_PRIVATE)
+        val previousCopyMode = preferences.getBoolean(PreferenceKeys.COPY_MODE, false)
+        assertTrue("could not select hardware display", preferences.edit().putBoolean(PreferenceKeys.COPY_MODE, false).commit())
         val smoke = LibrarySmoke()
         val automation = instrumentation.uiAutomation
         fun find(node: AccessibilityNodeInfo?, predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
@@ -99,12 +99,12 @@ class RealLibraryGuestTest {
             val start = origamiUiString(OrigamiUiString.START)
             click(waitFor("Start available", 30) { it.text?.toString() == start && it.isEnabled })
             started = true
-            if (!preferences.getBoolean("power-note-seen", false)) {
+            if (!preferences.getBoolean(PreferenceKeys.POWER_NOTE_SEEN, false)) {
                 smoke.click(origamiUiString(OrigamiUiString.OK))
             }
             if (Build.VERSION.SDK_INT >= 33 &&
                 context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
-                !preferences.getBoolean("notification-explained", false)) {
+                !preferences.getBoolean(PreferenceKeys.NOTIFICATION_EXPLAINED, false)) {
                 smoke.click(origamiAlertText(OrigamiAlertText.NOT_NOW))
             }
             val bounds = screenBounds(instrumentation, requireNotNull(smoke.activity))
@@ -131,7 +131,7 @@ class RealLibraryGuestTest {
                     .putExtra(SessionService.EXTRA_MACHINE, key))
             }
             smoke.close()
-            preferences.edit().putBoolean(SessionService.COPY_MODE, previousCopyMode).commit()
+            preferences.edit().putBoolean(PreferenceKeys.COPY_MODE, previousCopyMode).commit()
         }
     }
 

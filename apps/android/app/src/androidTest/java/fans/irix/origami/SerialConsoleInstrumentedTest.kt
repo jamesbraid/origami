@@ -61,7 +61,7 @@ class SerialConsoleInstrumentedTest {
             null,
         )
         // Handle drags are measured in cells, so the font size is pinned and its cell width read back.
-        context.getSharedPreferences("display", Context.MODE_PRIVATE).edit().putFloat("console_font_size", 14f).commit()
+        context.getSharedPreferences(PreferenceKeys.FILE, Context.MODE_PRIVATE).edit().putFloat(PreferenceKeys.CONSOLE_FONT_SIZE, 14f).commit()
         val cellWidth = serialFontMetrics(context.resources.getFont(R.font.jetbrains_mono_regular),
             14f * context.resources.displayMetrics.density * context.resources.configuration.fontScale).cellWidth
         var machine: OrigamiMachine? = null

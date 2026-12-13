@@ -37,8 +37,8 @@ class CoreAlertsScreenTest {
     @get:Rule(order = 0) val preferences = object : ExternalResource() {
         override fun before() {
             ApplicationProvider.getApplicationContext<Context>()
-                .getSharedPreferences(SessionService.PREFERENCES, Context.MODE_PRIVATE).edit()
-                .clear().putBoolean("power-note-seen", true).commit()
+                .getSharedPreferences(PreferenceKeys.FILE, Context.MODE_PRIVATE).edit()
+                .clear().putBoolean(PreferenceKeys.POWER_NOTE_SEEN, true).commit()
         }
     }
     @get:Rule(order = 1) val service = ServiceTestRule()
