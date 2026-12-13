@@ -27,6 +27,9 @@ import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -154,6 +157,10 @@ internal class PrivateDnsEndpoint<N : Any>(root: File, private val path: File, p
     private val lifecycle = Any()
     private val generation = AtomicLong()
     private val sockets = ConcurrentHashMap.newKeySet<LocalSocket>()
+    // Handlers still running; close() waits for them so their client slots are back before it returns.
+    private val handlerCount = AtomicInteger()
+    private val handlerLock = ReentrantLock()
+    private val handlersIdle = handlerLock.newCondition()
     private val signals = ConcurrentHashMap.newKeySet<Resolution>()
     private val owner = LocalSocket()
     private val server: LocalServerSocket
@@ -207,24 +214,43 @@ internal class PrivateDnsEndpoint<N : Any>(root: File, private val path: File, p
                 if (stopped.get()) socket.close() else rejectBusy(socket)
                 continue
             }
+            handlerLock.withLock { handlerCount.incrementAndGet() }
             try {
                 handlers.execute {
                     try { serve(socket) } finally {
                         sockets.remove(socket)
                         try { socket.close() } catch (_: IOException) {}
                         clients.release()
+                        handlerDone()
                     }
                 }
             } catch (_: RejectedExecutionException) {
                 sockets.remove(socket)
                 clients.release()
+                handlerDone()
                 rejectBusy(socket)
             }
         }
     }
 
+    private fun handlerDone() {
+        handlerLock.withLock { if (handlerCount.decrementAndGet() == 0) handlersIdle.signalAll() }
+    }
+
+    private fun awaitHandlers(millis: Long): Boolean {
+        var left = TimeUnit.MILLISECONDS.toNanos(millis)
+        handlerLock.withLock {
+            while (handlerCount.get() > 0) {
+                if (left <= 0) return false
+                left = handlersIdle.awaitNanos(left)
+            }
+        }
+        return true
+    }
+
     private fun prepare(socket: LocalSocket): FileDescriptor {
-        val fd = socket.fileDescriptor
+        // A socket closed before its handler started has no descriptor, and polling none just waits out the timeout.
+        val fd: FileDescriptor = socket.fileDescriptor ?: throw IOException("DNS client closed")
         val flags = Os.fcntlInt(fd, OsConstants.F_GETFL, 0)
         Os.fcntlInt(fd, OsConstants.F_SETFL, flags or OsConstants.O_NONBLOCK)
         return fd
@@ -349,7 +375,9 @@ internal class PrivateDnsEndpoint<N : Any>(root: File, private val path: File, p
     override fun close() {
         synchronized(lifecycle) {
             if (!stopped.compareAndSet(false, true)) return
-            sockets.forEach { try { it.close() } catch (_: IOException) {} }
+            // Closing a descriptor does not wake a handler polling it, and its number can be reused under the
+            // poll. Shut it down instead; the handler wakes, sees the end and closes its own socket.
+            sockets.forEach { try { Os.shutdown(it.fileDescriptor, OsConstants.SHUT_RDWR) } catch (_: Exception) {} }
         }
         generation.incrementAndGet()
         var failure: Exception? = null
@@ -363,6 +391,12 @@ internal class PrivateDnsEndpoint<N : Any>(root: File, private val path: File, p
             if (failure == null) failure = e
         }
         if (acceptThread.isAlive && failure == null) failure = IOException("DNS accept thread did not stop")
+        try {
+            if (!acceptThread.isAlive && !awaitHandlers(1000) && failure == null) failure = IOException("DNS handlers did not stop")
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            if (failure == null) failure = e
+        }
         if (!acceptThread.isAlive) {
             try { removeOwnedSocket(path, device, inode) } catch (e: IOException) { if (failure == null) failure = e }
         }

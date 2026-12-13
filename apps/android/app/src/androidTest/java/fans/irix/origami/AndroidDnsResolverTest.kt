@@ -47,6 +47,12 @@ class AndroidDnsResolverTest {
         }
     }
 
+    private fun permits(name: String): Int {
+        val field = Class.forName("fans.irix.origami.AndroidDnsResolverKt").getDeclaredField(name)
+        field.isAccessible = true
+        return (field.get(null) as java.util.concurrent.Semaphore).availablePermits()
+    }
+
     private fun endpoint(fake: Fake): Pair<PrivateDnsEndpoint<String>, File> {
         val root = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
         val path = File(root, "dns-${System.nanoTime()}.sock")
@@ -326,12 +332,19 @@ class AndroidDnsResolverTest {
         val sockets = mutableListOf<LocalSocket>()
         service.use {
             try {
-                repeat(32) { sockets += connect(path).also { request(it, 5000) } }
+                repeat(32) { n ->
+                    sockets += connect(path).also {
+                        try { request(it, 5000) } catch (e: IOException) {
+                            throw AssertionError("request $n refused: clients=${permits("clients")} resolutions=${permits("resolutions")}", e)
+                        }
+                    }
+                }
                 val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
                 while (fake.calls.get() < 32 && System.nanoTime() < deadline) Thread.sleep(5)
-                assertEquals(32, fake.calls.get())
+                assertEquals("clients=${permits("clients")} resolutions=${permits("resolutions")}", 32, fake.calls.get())
                 connect(path).use { extra ->
-                    request(extra, 5000)
+                    // The endpoint answers a refused client and hangs up at accept, so the request may meet a closed socket.
+                    try { request(extra, 5000) } catch (_: IOException) {}
                     val input = DataInputStream(extra.inputStream)
                     assertEquals(3, input.readUnsignedByte())
                     assertEquals(0, input.readInt())
@@ -339,6 +352,24 @@ class AndroidDnsResolverTest {
             } finally {
                 sockets.forEach { it.close() }
             }
+        }
+    }
+
+    // close() has to return the client slots it holds, or the next endpoint in the process is refused as busy.
+    @Test fun closeReturnsEveryClientSlotBeforeItReturns() {
+        repeat(20) { round ->
+            val (service, path) = endpoint(Fake())
+            val sockets = mutableListOf<LocalSocket>()
+            try {
+                repeat(32) { sockets += connect(path) }
+                val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                while (permits("clients") != 0 && System.nanoTime() < until) Thread.sleep(2)
+                assertEquals("round $round: not every client was admitted", 0, permits("clients"))
+            } finally {
+                service.close()
+                sockets.forEach { it.close() }
+            }
+            assertEquals("round $round: client slots still held after close returned", 32, permits("clients"))
         }
     }
 
