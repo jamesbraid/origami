@@ -6,7 +6,7 @@ use origami_iris as _;
 #[cfg(all(feature = "qemu", feature = "fake"))]
 use origami_qemu as _;
 
-use origami_core::facade::CoreError;
+use origami_core::facade::{CoreError, HostLayout, HostProfile};
 use origami_engine::Engine;
 use std::sync::Arc;
 
@@ -37,7 +37,7 @@ impl AndroidEngines {
 }
 
 #[cfg(feature = "fake")]
-pub(crate) fn build() -> Result<Engines, CoreError> {
+pub(crate) fn build(_: &HostLayout, _: &HostProfile) -> Result<Engines, CoreError> {
     let fake = Arc::new(origami_engine::fake::FakeEngine::new());
     Ok(Engines {
         list: vec![fake.clone()],
@@ -94,62 +94,30 @@ fn opening_another_fake_core_does_not_rewrite_the_instigator() {
     );
 }
 
-/// Where the engines' programs and data are.
+/// The engines of a host: the desktop's, found beside this library and started
+/// detached, or an app package's, from its installed files.
 #[cfg(all(feature = "qemu", not(feature = "fake")))]
-pub(crate) enum Layout<'a> {
-    /// Beside this executable, as a desktop install lays them out.
-    Located,
-    /// Installed files at known paths, as an app package lays them out.
-    Installed {
-        native_dir: &'a std::path::Path,
-        qemu_data: &'a std::path::Path,
-        release_digest: &'a str,
-        media_cache: &'a std::path::Path,
-    },
-}
-
-/// The desktop engines: runners found beside this library, started detached.
-#[cfg(all(feature = "qemu", not(feature = "fake")))]
-pub(crate) fn build() -> Result<Engines, CoreError> {
-    assemble(
-        &Layout::Located,
-        origami_engine::RunnerOptions::desktop(),
-        false,
-    )
-}
-
-/// The engines of the Android app, from its installed files.
-#[cfg(all(feature = "qemu", not(feature = "fake")))]
-#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
-pub(crate) fn build_android(
-    native_dir: &std::path::Path,
-    qemu_data: &std::path::Path,
-    release_digest: &str,
-    socket_root: &std::path::Path,
-    media_cache: &std::path::Path,
-) -> Result<Engines, CoreError> {
-    let layout = Layout::Installed {
-        native_dir,
-        qemu_data,
-        release_digest,
-        media_cache,
+pub(crate) fn build(layout: &HostLayout, profile: &HostProfile) -> Result<Engines, CoreError> {
+    let options = match &layout.installed {
+        None => origami_engine::RunnerOptions::desktop(),
+        Some(installed) => origami_engine::RunnerOptions::android(&installed.socket_root),
     };
-    assemble(
-        &layout,
-        origami_engine::RunnerOptions::android(socket_root),
-        true,
-    )
+    assemble(layout, options, profile.memory_admission)
 }
 
-#[cfg(all(target_os = "android", any(feature = "fake", not(feature = "qemu"))))]
-pub(crate) fn build_android(
-    _: &std::path::Path,
-    _: &std::path::Path,
-    _: &str,
-    _: &std::path::Path,
-    _: &std::path::Path,
-) -> Result<Engines, CoreError> {
-    build()
+/// The private folder the runners' sockets live in, made if it is not there.
+#[cfg(all(feature = "qemu", not(feature = "fake"), unix))]
+fn prepare_socket_root(root: &std::path::Path) -> Result<(), CoreError> {
+    use std::os::unix::fs::DirBuilderExt;
+    match std::fs::DirBuilder::new().mode(0o700).create(root) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(CoreError::new(
+            origami_core::facade::ErrorKind::Io,
+            "Could not prepare the socket directory.",
+        )
+        .with_detail(error.to_string())),
+    }
 }
 
 #[cfg(all(feature = "qemu", not(feature = "fake"), unix))]
@@ -165,24 +133,23 @@ fn installed_instigator(native_dir: &std::path::Path) -> Option<std::path::PathB
 /// started through them is shown by this process as a viewer.
 #[cfg(all(feature = "qemu", not(feature = "fake")))]
 fn assemble(
-    layout: &Layout<'_>,
+    layout: &HostLayout,
     options: origami_engine::RunnerOptions,
     check_admission: bool,
 ) -> Result<Engines, CoreError> {
     use origami_core::facade::ErrorKind;
-    let (runtime, runner, instigator) = match layout {
-        Layout::Located => {
+    let (runtime, runner, instigator) = match &layout.installed {
+        None => {
             let runtime = origami_qemu::Runtime::locate().map_err(CoreError::machine)?;
             let instigator = runtime.instigator().ok().map(std::path::Path::to_path_buf);
             let runner = origami_qemu::RunnerEngine::locate_runner().map_err(CoreError::machine)?;
             (runtime, runner, instigator)
         }
-        Layout::Installed {
-            native_dir,
-            qemu_data,
-            release_digest,
-            media_cache,
-        } => {
+        Some(installed) => {
+            let (native_dir, qemu_data) = (&installed.native_dir, &installed.qemu_data);
+            let (release_digest, media_cache) = (&installed.release_digest, &installed.media_cache);
+            #[cfg(unix)]
+            prepare_socket_root(&installed.socket_root)?;
             let runner = native_dir.join("liborigami.so");
             let qemu = native_dir.join("libqemu-system-mips64.so");
             let qemu_img = native_dir.join("libqemu-img.so");
@@ -214,11 +181,11 @@ fn assemble(
                 qemu,
                 qemu_img,
                 machine_init,
-                qemu_data,
+                qemu_data.clone(),
                 instigator.clone(),
             )
-            .with_cache_dir(media_cache)
-            .with_release_digest(*release_digest);
+            .with_cache_dir(media_cache.as_path())
+            .with_release_digest(release_digest.as_str());
             (runtime, runner, instigator)
         }
     };
@@ -228,7 +195,7 @@ fn assemble(
         qemu = qemu.checking_admission();
     }
     #[cfg(all(feature = "render", not(target_os = "android")))]
-    if matches!(layout, Layout::Located) {
+    if layout.installed.is_none() {
         qemu.set_importer(Arc::new(lazy::LazyImporter::default()));
     }
     let qemu = Arc::new(qemu);
@@ -244,7 +211,7 @@ fn assemble(
         };
         let iris = Arc::new(origami_iris::IrisEngine::with_options(runner, options));
         #[cfg(all(feature = "render", not(target_os = "android")))]
-        iris.attach_display(matches!(layout, Layout::Located).then(|| {
+        iris.attach_display(layout.installed.is_none().then(|| {
             Arc::new(lazy::LazyImporter::default()) as Arc<dyn origami_display::Importer>
         }));
         #[cfg(any(not(feature = "render"), target_os = "android"))]
@@ -463,20 +430,24 @@ mod assembly_tests {
             std::fs::write(&path, "").unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let sockets = root.path().join("s");
-        let engines = build_android(&native, &data, "00", &sockets, root.path()).unwrap();
+        let layout = |native: &std::path::Path| HostLayout {
+            library_root: root.path().join("library"),
+            installed: Some(origami_core::facade::InstalledLayout {
+                native_dir: native.into(),
+                qemu_data: data.clone(),
+                release_digest: "00".into(),
+                media_cache: root.path().join("media"),
+                socket_root: root.path().join("s"),
+            }),
+        };
+        let profile = HostProfile::android();
+        let engines = build(&layout(&native), &profile).unwrap();
         let ids: Vec<_> = engines.list.iter().map(|e| e.info().id).collect();
         assert_eq!(ids[0], "qemu");
         #[cfg(feature = "iris")]
         assert_eq!(ids.len(), 2);
         assert_eq!(engines.instigator, Some(native.join("libinstigator.so")));
-        let missing = build_android(
-            &root.path().join("none"),
-            &data,
-            "00",
-            &sockets,
-            root.path(),
-        );
+        let missing = build(&layout(&root.path().join("none")), &profile);
         assert!(missing.is_err());
     }
 }

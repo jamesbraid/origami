@@ -90,6 +90,14 @@ pub fn selftest_trashed() -> Vec<String> {
 }
 
 impl Config {
+    /// A config for a host of this profile and layout.
+    pub fn for_host(profile: super::HostProfile, layout: &super::HostLayout) -> Self {
+        let mut config = Self::new(&layout.library_root);
+        config.profile = profile;
+        config.cache_dir = layout.installed.as_ref().map(|i| i.media_cache.clone());
+        config
+    }
+
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),

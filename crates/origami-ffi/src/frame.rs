@@ -312,8 +312,10 @@ pub unsafe extern "C" fn origami_core_new(
         if out.is_null() {
             return fail(Status::NullArgument, "out is null");
         }
-        let engines = crate::engines::build()?;
-        let core = Core::new(f::Config::new(root), engines.list, None)?;
+        let layout = f::HostLayout::desktop(root);
+        let profile = f::HostProfile::host();
+        let engines = crate::engines::build(&layout, &profile)?;
+        let core = Core::new(f::Config::for_host(profile, &layout), engines.list, None)?;
         let made = Box::new(CoreHandle {
             core,
             #[cfg(feature = "fake")]

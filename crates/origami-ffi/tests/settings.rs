@@ -257,3 +257,25 @@ fn interruption_receipt_survives_a_read_through_ffi() {
         receipt.detail
     );
 }
+
+#[test]
+fn opening_a_core_for_a_host_uses_its_platform_profile() {
+    use origami_ffi::{OrigamiHostSetup, OrigamiPlatform};
+    let root = tempfile::tempdir().unwrap();
+    for platform in [
+        OrigamiPlatform::Linux,
+        OrigamiPlatform::Macos,
+        OrigamiPlatform::Windows,
+    ] {
+        let core = OrigamiCore::open(
+            OrigamiHostSetup {
+                platform,
+                library_root: root.path().to_string_lossy().into_owned(),
+                installed: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(core.library_root(), root.path().to_string_lossy());
+    }
+}

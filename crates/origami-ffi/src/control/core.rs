@@ -427,6 +427,73 @@ impl OrigamiCore {
     }
 }
 
+/// Engine files an app package installs.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OrigamiInstalledEngines {
+    pub native_dir: String,
+    pub qemu_data_dir: String,
+    pub qemu_release_digest: String,
+    /// The app's cache folder; the runners' sockets and the media cache live in it.
+    pub cache_dir: String,
+    pub media_cache_dir: Option<String>,
+}
+
+/// What a shell tells the core about its host: the platform it behaves as,
+/// where the library is and, for an app package, where its engines are.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OrigamiHostSetup {
+    pub platform: OrigamiPlatform,
+    pub library_root: String,
+    pub installed: Option<OrigamiInstalledEngines>,
+}
+
+impl OrigamiHostSetup {
+    fn layout(&self) -> f::HostLayout {
+        f::HostLayout {
+            library_root: PathBuf::from(&self.library_root),
+            installed: self.installed.as_ref().map(|i| {
+                let cache = PathBuf::from(&i.cache_dir);
+                f::InstalledLayout {
+                    native_dir: PathBuf::from(&i.native_dir),
+                    qemu_data: PathBuf::from(&i.qemu_data_dir),
+                    release_digest: i.qemu_release_digest.clone(),
+                    media_cache: i
+                        .media_cache_dir
+                        .as_ref()
+                        .map_or_else(|| cache.join("media"), PathBuf::from),
+                    socket_root: cache.join("s"),
+                }
+            }),
+        }
+    }
+}
+
+#[uniffi::export]
+impl OrigamiCore {
+    /// Open the core for a host: its profile, and the engines its layout names.
+    #[uniffi::constructor]
+    pub fn open(
+        setup: OrigamiHostSetup,
+        observer: Option<Arc<dyn OrigamiObserver>>,
+    ) -> Res<Arc<Self>> {
+        Self::open_for(setup.platform.into(), setup.layout(), observer)
+    }
+}
+
+impl OrigamiCore {
+    fn open_for(
+        platform: f::Platform,
+        layout: f::HostLayout,
+        observer: Option<Arc<dyn OrigamiObserver>>,
+    ) -> Res<Arc<Self>> {
+        #[cfg(target_os = "android")]
+        crate::stderr_log::install();
+        let profile = f::HostProfile::for_platform(platform);
+        let engines = engines::build(&layout, &profile)?;
+        Self::from_engines(f::Config::for_host(profile, &layout), engines, observer)
+    }
+}
+
 #[cfg(target_os = "android")]
 #[uniffi::export]
 impl OrigamiCore {
@@ -441,34 +508,20 @@ impl OrigamiCore {
         observer: Option<Arc<dyn OrigamiObserver>>,
         media_cache_dir: Option<String>,
     ) -> Res<Arc<Self>> {
-        use std::os::unix::fs::DirBuilderExt;
-
-        crate::stderr_log::install();
-        let cache_dir = PathBuf::from(cache_dir);
-        let socket_root = cache_dir.join("s");
-        match std::fs::DirBuilder::new().mode(0o700).create(&socket_root) {
-            Ok(()) => (),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
-            Err(error) => {
-                return Err(f::CoreError::new(
-                    f::ErrorKind::Io,
-                    "Could not prepare the socket directory.",
-                )
-                .with_detail(error.to_string())
-                .into());
-            }
-        }
-        let media_cache = media_cache_dir.map_or_else(|| cache_dir.join("media"), PathBuf::from);
-        let engines = engines::build_android(
-            &PathBuf::from(native_library_dir),
-            &PathBuf::from(qemu_data_dir),
-            &qemu_release_digest,
-            &socket_root,
-            &media_cache,
-        )?;
-        let mut config = f::Config::new(library_root);
-        config.cache_dir = Some(media_cache);
-        Self::from_engines(config, engines, observer)
+        Self::open(
+            OrigamiHostSetup {
+                platform: OrigamiPlatform::Android,
+                library_root,
+                installed: Some(OrigamiInstalledEngines {
+                    native_dir: native_library_dir,
+                    qemu_data_dir,
+                    qemu_release_digest,
+                    cache_dir,
+                    media_cache_dir,
+                }),
+            },
+            observer,
+        )
     }
 }
 
@@ -480,8 +533,11 @@ impl OrigamiCore {
         library_root: String,
         observer: Option<Arc<dyn OrigamiObserver>>,
     ) -> Res<Arc<OrigamiCore>> {
-        let config = f::Config::new(library_root);
-        Self::from_engines(config, engines::build()?, observer)
+        Self::open_for(
+            f::Platform::host(),
+            f::HostLayout::desktop(library_root),
+            observer,
+        )
     }
 
     pub fn library_root(&self) -> String {

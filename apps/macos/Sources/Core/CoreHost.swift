@@ -23,7 +23,8 @@ final class CoreHost: @unchecked Sendable {
     var onChange: (@MainActor (_ machines: Set<String>, _ library: Bool) -> Void)?
 
     init(libraryRoot: String) throws {
-        core = try OrigamiCore(libraryRoot: libraryRoot, observer: forwarder)
+        let setup = OrigamiHostSetup(platform: .macos, libraryRoot: libraryRoot, installed: nil)
+        core = try OrigamiCore.open(setup: setup, observer: forwarder)
         forwarder.handler = { [unowned self] event in self.receive(event) }
     }
 

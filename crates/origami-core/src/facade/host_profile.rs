@@ -4,6 +4,7 @@
 use super::Platform;
 use crate::NetworkMode;
 use origami_machine::profiles::{AndroidOffering, ANDROID_OFFERINGS};
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug)]
 pub struct HostProfile {
@@ -79,6 +80,38 @@ impl HostProfile {
             }
         } else {
             Self::desktop()
+        }
+    }
+}
+
+/// Where the engines' programs and the machine library are, as the shell
+/// found them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostLayout {
+    /// The folder whose children are machine directories.
+    pub library_root: PathBuf,
+    /// Installed engine files at known paths, as an app package lays them
+    /// out; none where the engines sit beside this program.
+    pub installed: Option<InstalledLayout>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledLayout {
+    pub native_dir: PathBuf,
+    pub qemu_data: PathBuf,
+    pub release_digest: String,
+    /// Where downloaded media and firmware are kept.
+    pub media_cache: PathBuf,
+    /// A private folder for the runners' sockets.
+    pub socket_root: PathBuf,
+}
+
+impl HostLayout {
+    /// The desktop layout: engines beside this program.
+    pub fn desktop(library_root: impl Into<PathBuf>) -> Self {
+        Self {
+            library_root: library_root.into(),
+            installed: None,
         }
     }
 }

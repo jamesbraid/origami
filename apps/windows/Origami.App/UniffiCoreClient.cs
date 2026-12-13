@@ -60,7 +60,7 @@ public sealed class UniffiCoreClient : ICoreClient
     public UniffiCoreClient(string libraryRoot)
     {
         Directory.CreateDirectory(libraryRoot);
-        _core = new OrigamiCore(libraryRoot, new Observer(this));
+        _core = OrigamiCore.Open(new OrigamiHostSetup(OrigamiPlatform.Windows, libraryRoot, null), new Observer(this));
         _ = Task.Run(Loop);
         _ = Task.Run(() => { try { VersionText(); } catch (Exception e) { App.Log("versions: " + e.Message); } });
         _first.Wait(TimeSpan.FromSeconds(3)); // bounded: the window opens empty and fills in if the first read is slower
