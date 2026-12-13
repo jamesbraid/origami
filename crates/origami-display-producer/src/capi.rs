@@ -1,9 +1,5 @@
-//! The C interface (`include/origami_display_producer.h`): an opaque producer
-//! and head, size-prefixed structs, and an entry point that cannot unwind.
-//!
-//! One thread of ours waits on the sockets; the engine and every call into the
-//! host run in `odp_dispatch`, on the host's thread, with no lock held while a
-//! host callback runs.
+//! The C interface (`include/origami_display_producer.h`). Host callbacks run in
+//! `odp_dispatch` on the host's thread, with no lock held.
 
 use crate::engine::{Config, Engine, HeadSpec, Host, InputEvent, LogLevel, RowSample};
 use crate::lines::{Marks, Waker, MAX_LINES};
@@ -186,8 +182,7 @@ pub struct OdpCounters {
     pub path_fallbacks: u64,
 }
 
-/// A prefix-sized struct from the caller: the bytes it declares, zero for the
-/// fields it predates, at least `min` bytes.
+/// A struct from the caller: the bytes it declares, zero past them, at least `min`.
 ///
 /// # Safety
 /// `p` is null or points at `size` readable bytes, and `T` is valid all zero.
@@ -290,11 +285,18 @@ impl Core {
 
     /// A panic got out of the crate's code: close every viewer with
     /// `ERROR INTERNAL`, stop, and ignore further calls.
-    fn poison(&self, what: &str) {
+    fn poison(&self, what: &str, on_host_thread: bool) {
         if self.dead.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.log(ODP_LOG_WARN, &format!("display producer failed: {what}"));
+        let text = format!("display producer failed: {what}");
+        if on_host_thread {
+            self.log(ODP_LOG_WARN, &text);
+        } else {
+            // The host is called only from `odp_dispatch`, which still delivers this.
+            lock(&self.calls).push(HostCall::Log(ODP_LOG_WARN, text));
+            self.wake.wake();
+        }
         let _ = catch_unwind(AssertUnwindSafe(|| {
             let mut e = lock(&self.engine);
             for vi in 0..e.viewers.len() {
@@ -330,7 +332,7 @@ fn guard<R>(core: &Core, or: R, f: impl FnOnce() -> R) -> R {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(r) => r,
         Err(p) => {
-            core.poison(&panic_text(&*p));
+            core.poison(&panic_text(&*p), true);
             or
         }
     }
@@ -357,17 +359,67 @@ fn set_err(err: *mut *mut c_char, msg: &str) {
     }
 }
 
-/// The host's inherited listening socket, which this takes over.
+/// The host's inherited listening socket, taken over. A descriptor that is not
+/// a listening socket (a zeroed config's 0 is stdin) is refused and left open.
 #[cfg(unix)]
-fn inherited(fd: i32) -> Option<UnixListener> {
+fn inherited(fd: i32) -> Result<Option<UnixListener>, String> {
     use std::os::fd::FromRawFd;
+    if fd < 0 {
+        return Ok(None);
+    }
+    if !listening(fd) {
+        return Err(format!("descriptor {fd} is not a listening socket"));
+    }
     // SAFETY: the host gives up the descriptor it passes.
-    (fd >= 0).then(|| unsafe { UnixListener::from_raw_fd(fd) })
+    Ok(Some(unsafe { UnixListener::from_raw_fd(fd) }))
+}
+
+#[cfg(unix)]
+fn listening(fd: i32) -> bool {
+    let mut on: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: `on` and `len` are live and sized for the option.
+    let r = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_ACCEPTCONN,
+            (&mut on as *mut libc::c_int).cast(),
+            &mut len,
+        )
+    };
+    r == 0 && on != 0
 }
 
 #[cfg(not(unix))]
-fn inherited(_fd: i32) -> Option<UnixListener> {
-    None
+fn listening(_fd: i32) -> bool {
+    false
+}
+
+#[cfg(not(unix))]
+fn inherited(fd: i32) -> Result<Option<UnixListener>, String> {
+    if fd < 0 {
+        Ok(None)
+    } else {
+        Err("an inherited listening descriptor needs a Unix host".into())
+    }
+}
+
+/// The socket path, removed when `build` fails after binding it.
+struct Bound(Option<PathBuf>);
+
+impl Bound {
+    fn keep(mut self) -> Option<PathBuf> {
+        self.0.take()
+    }
+}
+
+impl Drop for Bound {
+    fn drop(&mut self) {
+        if let Some(p) = &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
 }
 
 fn build(
@@ -423,7 +475,11 @@ fn build(
         config.allow_uids =
             unsafe { std::slice::from_raw_parts(c.allow_uids, c.n_allow_uids as usize) }.to_vec();
     }
-    let (listener, path) = if !c.path.is_null() {
+    let (listener, bound) = if !c.path.is_null() {
+        // A refused call leaves the caller's descriptor open and its own.
+        if listening(c.listen_fd) {
+            return Err("both a path and a listening descriptor were given".into());
+        }
         // SAFETY: a NUL-terminated string.
         let path = PathBuf::from(
             unsafe { CStr::from_ptr(c.path) }
@@ -432,9 +488,9 @@ fn build(
         );
         let l =
             bind_private(&path).map_err(|e| format!("cannot listen on {}: {e}", path.display()))?;
-        (l, Some(path))
-    } else if let Some(l) = inherited(c.listen_fd) {
-        (l, None)
+        (l, Bound(Some(path)))
+    } else if let Some(l) = inherited(c.listen_fd)? {
+        (l, Bound(None))
     } else {
         return Err("neither a path nor a listening descriptor was given".into());
     };
@@ -461,14 +517,23 @@ fn build(
         taken: Condvar::new(),
         stop: AtomicBool::new(false),
         dead: AtomicBool::new(false),
-        path,
+        path: bound.0.clone(),
     });
     let c2 = core.clone();
     let io = std::thread::Builder::new()
         .name("odp-io".into())
-        .spawn(move || io_loop(&c2))
+        .spawn(move || run_io(&c2, io_loop))
         .map_err(|e| e.to_string())?;
+    bound.keep();
     Ok((core, io))
+}
+
+/// Run the socket thread's body; a panic in it fails the producer like one in
+/// an entry point, so viewers get `ERROR INTERNAL` rather than silence.
+fn run_io(core: &Core, body: impl FnOnce(&Core)) {
+    if let Err(p) = catch_unwind(AssertUnwindSafe(|| body(core))) {
+        core.poison(&panic_text(&*p), false);
+    }
 }
 
 /// Wait for the sockets, then hand what is ready to the host's `odp_dispatch`
@@ -652,6 +717,16 @@ pub unsafe extern "C" fn odp_wake_fd(p: *mut OdpProducer) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn odp_dispatch(p: *mut OdpProducer) {
     let core = &(*p).core;
+    if core.dead.load(Ordering::SeqCst) {
+        core.wake.drain();
+        let calls = std::mem::take(&mut *lock(&core.calls));
+        for call in calls {
+            if let HostCall::Log(level, text) = call {
+                core.log(level, &text);
+            }
+        }
+        return;
+    }
     guard(core, (), || {
         core.wake.drain();
         let ready = lock(&core.ready).take();
@@ -704,6 +779,10 @@ pub unsafe extern "C" fn odp_head_add(
                 return std::ptr::null_mut();
             }
         };
+        if spec.width > MAX_LINES || spec.height > MAX_LINES {
+            core.log(ODP_LOG_WARN, "odp_head_add: the mode is too large");
+            return std::ptr::null_mut();
+        }
         let label = if spec.label.is_null() {
             "head".to_string()
         } else {
@@ -724,14 +803,16 @@ pub unsafe extern "C" fn odp_head_add(
             unsupported: spec.flags & ODP_HEAD_UNSUPPORTED != 0,
             fourcc: wire::FOURCC_XR24,
         };
-        let (index, marks) = {
+        let added = {
             let mut e = lock(&core.engine);
-            match e.add_head(spec) {
-                Ok(i) => (i, e.heads[i as usize].marks.clone()),
-                Err(err) => {
-                    core.log(ODP_LOG_WARN, &format!("odp_head_add: {err}"));
-                    return std::ptr::null_mut();
-                }
+            e.add_head(spec)
+                .map(|i| (i, e.heads[i as usize].marks.clone()))
+        };
+        let (index, marks) = match added {
+            Ok(a) => a,
+            Err(err) => {
+                core.log(ODP_LOG_WARN, &format!("odp_head_add: {err}"));
+                return std::ptr::null_mut();
             }
         };
         lock(&core.heads).insert(
@@ -778,9 +859,9 @@ pub unsafe extern "C" fn odp_head_set_mode(
 ) {
     let h = &*h;
     guard(&h.core, (), || {
-        if height > MAX_LINES {
+        if width > MAX_LINES || height > MAX_LINES {
             h.core
-                .log(ODP_LOG_WARN, "odp_head_set_mode: the mode is too tall");
+                .log(ODP_LOG_WARN, "odp_head_set_mode: the mode is too large");
             return;
         }
         let unsupported = flags & ODP_HEAD_UNSUPPORTED != 0;
@@ -834,8 +915,7 @@ fn begin_sample(h: &OdpHead) -> Option<RowSample> {
     lock(&h.core.engine).rows_begin(h.head)
 }
 
-/// Resolve the marked lines through `resolve` and publish them.
-/// `resolve10` is for wide pictures, which are not produced yet: pass NULL.
+/// Resolve the marked lines through `resolve` and publish them; `resolve10` is NULL.
 ///
 /// # Safety
 /// `h` is a live head; `resolve` is NULL or fills `width` words at `dst`.
@@ -854,8 +934,7 @@ pub unsafe extern "C" fn odp_sample(
     });
 }
 
-/// The source must read back first: begin the sample now, finish it with
-/// `odp_sample_resume`.
+/// Begin a sample now and finish it with `odp_sample_resume`.
 ///
 /// # Safety
 /// `h` is a live head.
@@ -888,8 +967,7 @@ pub unsafe extern "C" fn odp_sample_resume(
     });
 }
 
-/// Define the cursor image (`argb` is `width` by `height` words), or hide it
-/// with a zero size or NULL pixels.
+/// Define the cursor image (`argb` is `width` by `height` words); a zero size hides it.
 ///
 /// # Safety
 /// `h` is a live head; `argb` is NULL or `width * height` words.
@@ -974,10 +1052,25 @@ pub unsafe extern "C" fn odp_counters(p: *mut OdpProducer, out: *mut OdpCounters
             path_fallbacks: s.path_fallbacks,
         };
         let size = out.cast::<u32>().read_unaligned() as usize;
+        // Whole fields only: a size that ends inside one stops before it.
+        let end = [
+            std::mem::offset_of!(OdpCounters, samples),
+            std::mem::offset_of!(OdpCounters, publishes),
+            std::mem::offset_of!(OdpCounters, frames_sent),
+            std::mem::offset_of!(OdpCounters, frames_acked),
+            std::mem::offset_of!(OdpCounters, frames_replaced),
+            std::mem::offset_of!(OdpCounters, gpu_buffer_failures),
+            std::mem::offset_of!(OdpCounters, path_fallbacks),
+            std::mem::size_of::<OdpCounters>(),
+        ]
+        .into_iter()
+        .rfind(|&e| e <= size)
+        .unwrap_or(0)
+        .max(std::mem::size_of::<u32>());
         std::ptr::copy_nonoverlapping(
             (&full as *const OdpCounters).cast::<u8>(),
             out.cast::<u8>(),
-            size.min(std::mem::size_of::<OdpCounters>()),
+            end,
         );
         out.cast::<u32>().write_unaligned(size as u32);
     });
@@ -1247,6 +1340,210 @@ mod tests {
                 c.size as usize,
                 std::mem::offset_of!(OdpCounters, publishes)
             );
+            odp_free(p);
+        }
+    }
+
+    fn spec(width: u32, height: u32) -> OdpHeadSpec {
+        OdpHeadSpec {
+            size: std::mem::size_of::<OdpHeadSpec>() as u32,
+            width,
+            height,
+            refresh_mhz: 60_000,
+            pointer_mode: 0,
+            source_index: 0,
+            flags: 0,
+            label: std::ptr::null(),
+        }
+    }
+
+    fn head_ops() -> OdpHeadOps {
+        OdpHeadOps {
+            size: std::mem::size_of::<OdpHeadOps>() as u32,
+            sample: Some(ignore_sample),
+        }
+    }
+
+    static LOG_PRODUCER: std::sync::atomic::AtomicPtr<OdpProducer> =
+        std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    static LOGGED_LOCKED: AtomicBool = AtomicBool::new(false);
+    static LOGGED: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn log_probe(_: *mut c_void, _: u32, _: *const c_char) {
+        let p = LOG_PRODUCER.load(Ordering::SeqCst);
+        // A callback that calls back in needs the engine lock free.
+        let core = &(*p).core;
+        if core.engine.try_lock().is_err() {
+            LOGGED_LOCKED.store(true, Ordering::SeqCst);
+        }
+        LOGGED.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_refused_head_logs_with_no_lock_held() {
+        let dir = Dir::new("loglock");
+        unsafe {
+            let ops = OdpHostOps {
+                size: std::mem::size_of::<OdpHostOps>() as u32,
+                log: Some(log_probe),
+                input: None,
+                trace: None,
+            };
+            let path = CString::new(dir.sock().to_str().unwrap()).unwrap();
+            let cfg = OdpConfig {
+                heads: 1,
+                ..config(&path)
+            };
+            let p = odp_new(&cfg, &ops, std::ptr::null_mut(), std::ptr::null_mut());
+            assert!(!p.is_null());
+            LOG_PRODUCER.store(p, Ordering::SeqCst);
+            let first = odp_head_add(p, &spec(8, 4), &head_ops(), std::ptr::null_mut());
+            assert!(!first.is_null());
+            // No room: the refusal is logged, on this thread, at once.
+            let second = odp_head_add(p, &spec(8, 4), &head_ops(), std::ptr::null_mut());
+            assert!(second.is_null());
+            assert_eq!(LOGGED.load(Ordering::SeqCst), 1);
+            assert!(
+                !LOGGED_LOCKED.load(Ordering::SeqCst),
+                "logged under the lock"
+            );
+            odp_head_remove(first);
+            odp_free(p);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_descriptor_that_is_not_a_listener_is_refused_and_stays_open() {
+        let mut fds = [0; 2];
+        // SAFETY: pipe fills two descriptors.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // A zeroed config has listen_fd 0, which must not take descriptor 0.
+        let cfg = OdpConfig {
+            path: std::ptr::null(),
+            listen_fd: fds[0],
+            ..config(&CString::new("x").unwrap())
+        };
+        let mut err = std::ptr::null_mut();
+        // SAFETY: a whole config; `err` is writable.
+        let p = unsafe { odp_new(&cfg, std::ptr::null(), std::ptr::null_mut(), &mut err) };
+        assert!(p.is_null());
+        assert!(!err.is_null());
+        // SAFETY: from `odp_new`'s `err`.
+        unsafe { odp_string_free(err) };
+        assert!(open(fds[0]));
+        // SAFETY: closing the pipe this test made.
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_and_a_listening_descriptor_together_are_refused_with_both_left_alone() {
+        use std::os::fd::IntoRawFd;
+        let dir = Dir::new("both");
+        let l = std::os::unix::net::UnixListener::bind(dir.0.join("given.sock")).unwrap();
+        let fd = l.into_raw_fd();
+        let path = CString::new(dir.sock().to_str().unwrap()).unwrap();
+        let cfg = OdpConfig {
+            listen_fd: fd,
+            ..config(&path)
+        };
+        // SAFETY: a whole config.
+        let p = unsafe {
+            odp_new(
+                &cfg,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert!(p.is_null());
+        assert!(open(fd));
+        assert!(!dir.sock().exists());
+        // SAFETY: the descriptor is still this test's.
+        unsafe { libc::close(fd) };
+    }
+
+    #[test]
+    fn a_socket_path_bound_by_a_failed_build_is_removed() {
+        let dir = Dir::new("bound");
+        std::fs::write(dir.sock(), b"").unwrap();
+        drop(Bound(Some(dir.sock())));
+        assert!(!dir.sock().exists());
+        std::fs::write(dir.sock(), b"").unwrap();
+        assert_eq!(Bound(Some(dir.sock())).keep(), Some(dir.sock()));
+        assert!(dir.sock().exists());
+    }
+
+    #[test]
+    fn a_panic_in_the_socket_thread_closes_the_viewers_with_internal_error() {
+        let dir = Dir::new("iopanic");
+        unsafe {
+            let p = producer(&dir, None);
+            let mut viewer = UnixStream::connect(dir.sock()).unwrap();
+            viewer
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let core = (*p).core.clone();
+            let t = Instant::now();
+            while lock(&core.engine).viewers.is_empty() {
+                odp_dispatch(p);
+                assert!(t.elapsed() < Duration::from_secs(5), "never accepted");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            run_io(&core, |_| panic!("boom"));
+            let expect = wire::ErrorMsg::new(wire::err::INTERNAL, "internal error").encode();
+            let mut got = vec![0; expect.len()];
+            viewer.read_exact(&mut got).unwrap();
+            assert_eq!(got, expect);
+            assert!(core.dead.load(Ordering::SeqCst));
+            odp_free(p);
+        }
+    }
+
+    #[test]
+    fn a_mode_wider_than_the_limit_is_refused_like_a_taller_one() {
+        let dir = Dir::new("wide");
+        unsafe {
+            let p = producer(&dir, None);
+            let core = (*p).core.clone();
+            for (w, h) in [(MAX_LINES + 1, 4), (8, MAX_LINES + 1), (0x4000_0001, 4)] {
+                let none = odp_head_add(p, &spec(w, h), &head_ops(), std::ptr::null_mut());
+                assert!(none.is_null(), "{w}x{h} was added");
+            }
+            let head = odp_head_add(p, &spec(8, 4), &head_ops(), std::ptr::null_mut());
+            assert!(!head.is_null());
+            odp_head_set_mode(head, MAX_LINES + 1, 4, 60_000, 0);
+            assert_eq!(lock(&core.engine).head_size(0), (8, 4));
+            odp_head_set_mode(head, MAX_LINES, 4, 60_000, 0);
+            assert_eq!(lock(&core.engine).head_size(0), (MAX_LINES, 4));
+            odp_head_remove(head);
+            odp_free(p);
+        }
+    }
+
+    #[test]
+    fn counters_stop_before_a_field_the_size_ends_inside() {
+        let dir = Dir::new("halfcounter");
+        unsafe {
+            let p = producer(&dir, None);
+            let mut c = OdpCounters {
+                size: (std::mem::offset_of!(OdpCounters, publishes) + 4) as u32,
+                samples: 7,
+                publishes: 7,
+                frames_sent: 7,
+                frames_acked: 7,
+                frames_replaced: 7,
+                gpu_buffer_failures: 7,
+                path_fallbacks: 7,
+            };
+            let core = (*p).core.clone();
+            lock(&core.engine).stats.samples = 3;
+            odp_counters(p, &mut c);
+            assert_eq!((c.samples, c.publishes), (3, 7));
             odp_free(p);
         }
     }

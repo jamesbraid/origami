@@ -59,8 +59,10 @@ typedef struct OdpHandle {
 /* Lifecycle. */
 typedef struct OdpConfig {
     uint32_t size;
-    const char *path;            /* a socket path to bind, or NULL for listen_fd */
-    int32_t listen_fd;           /* >= 0: an inherited listening socket, owned from here */
+    const char *path;            /* a socket path to bind, or NULL to use listen_fd */
+    int32_t listen_fd;           /* -1: none. Else an inherited listening socket, owned from
+                                  * here; 0 is descriptor 0, not unset, so a zeroed config needs
+                                  * a path. Not both; a refused descriptor stays open. */
     uint32_t max_viewers;
     uint32_t heads;              /* head capacity */
     uint32_t max_sets_per_head;
@@ -149,10 +151,12 @@ typedef struct OdpHeadOps {
 } OdpHeadOps;
 
 /* NULL on failure (the reason goes to OdpHostOps.log): no room for another
- * head, or a spec or ops that is too small. head is passed back to the ops. */
+ * head, a spec or ops that is too small, or a side above 16384. A removed
+ * head's slot is reused. head is passed back to the ops. */
 OdpHead *odp_head_add(OdpProducer *p, const OdpHeadSpec *spec, const OdpHeadOps *ops, void *head);
 void odp_head_remove(OdpHead *h);
-/* A new mode is a start point: viewers get it, then a first frame. */
+/* A new mode is a start point: viewers get it, then a first frame. A side
+ * above 16384 is refused and the mode stays. */
 void odp_head_set_mode(OdpHead *h, uint32_t width, uint32_t height, uint32_t refresh_mhz,
                        uint32_t flags);
 
@@ -175,7 +179,8 @@ void odp_head_cursor_move(OdpHead *h, int32_t x, int32_t y, bool on);
 void odp_head_guest_cursor(OdpHead *h, uint32_t kind, int32_t x, int32_t y);
 
 /* Counters for the device's read-only properties. Set out->size to
- * sizeof(OdpCounters); fields past it are left alone. */
+ * sizeof(OdpCounters); a field out->size ends inside, and any past it, are
+ * left alone. */
 typedef struct OdpCounters {
     uint32_t size;
     uint64_t samples;
