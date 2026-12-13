@@ -51,6 +51,8 @@ jobs:
         run: cargo test --locked
       - name: Run the engine contract suite against iris
         run: cargo test --locked --features iris --test iris
+      - name: Test the iris engine crate
+        run: cargo test --locked -p origami-iris
       - name: Test build helpers
         run: |
           apt-get install -y --no-install-recommends python3-pil jq

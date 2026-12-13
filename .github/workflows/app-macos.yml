@@ -1,9 +1,12 @@
 name: App (macOS)
 
-# The native macOS app, nightly, on GitHub only (Forgejo has no macOS runner), on macOS 15 and 26.
-# It builds the app on the core's fake engine and runs its headless self-test;
-# the logic is in apps/macos/ci.sh.
+# The native macOS app, on GitHub only (Forgejo has no macOS runner), on macOS 15 and 26.
+# Every push to main that changes code builds it on the core's fake engine, so a Swift or
+# core break shows at once; nightly it also runs the headless self-test (see apps/macos/ci.sh).
 on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**.md', 'apps/android/**']
   schedule:
     - cron: '41 5 * * *'
   workflow_dispatch:
@@ -11,13 +14,39 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: app-macos
-  cancel-in-progress: false
-
 jobs:
+  build:
+    if: github.server_url == 'https://github.com' && github.event_name != 'schedule'
+    # One group per commit: pushes build side by side and never wait for the nightly.
+    concurrency:
+      group: app-macos-build-${{ github.sha }}-${{ matrix.os }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --component clippy
+          rustup default 1.97.1
+          rustc -Vv
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.os }}
+      - name: Build the app on the fake engine
+        run: APP_OUT="$RUNNER_TEMP/Origami.app" ORIGAMI_FFI_FEATURES=fake apps/macos/build.sh
+
   selftest:
-    if: github.server_url == 'https://github.com'
+    if: github.server_url == 'https://github.com' && github.event_name != 'push'
+    concurrency:
+      group: app-macos
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
