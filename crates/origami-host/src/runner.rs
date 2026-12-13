@@ -446,7 +446,10 @@ mod private_tests {
         assert_eq!(rec.control_socket.as_deref(), Some(socket.as_path()));
         let mut client = Client::connect_unix(&socket, Duration::from_secs(2)).unwrap();
         assert_eq!(client.ping().unwrap().engine, "fake");
-        assert!(!client.offers(origami_protocol::Verb::SetAudioMuted));
+        assert!(client.offers(origami_protocol::Verb::SetAudioMuted));
+        client
+            .call(&Request::SetAudioMuted { muted: true })
+            .unwrap();
         let status = client.call_data(&Request::Status {}).unwrap();
         assert_eq!(status["state"], "paused");
         assert_eq!(

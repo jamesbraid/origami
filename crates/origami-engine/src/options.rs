@@ -52,9 +52,24 @@ pub struct RunnerOptions {
     /// launches, as the host serialised it; none is checked when absent.
     pub admission: Option<String>,
     pub drive_cache: DriveCache,
+    /// Start with host audio muted, until the host unmutes it. Needs an
+    /// audio backend the engine can mute.
+    pub start_muted: bool,
+    /// Pause the guest when a disk write fails for lack of space, and report
+    /// it as a run problem.
+    pub disk_full_detection: bool,
 }
 
 impl RunnerOptions {
+    /// What the desktop apps start runners with: the defaults, plus a pause
+    /// and a message when a disk write runs out of space.
+    pub fn desktop() -> Self {
+        Self {
+            disk_full_detection: true,
+            ..Self::default()
+        }
+    }
+
     /// What the Android app starts QEMU runners with: tied to the app,
     /// private sockets, qcow2 write-through. Its memory contract is added per start.
     pub fn android(socket_root: impl Into<PathBuf>) -> Self {
@@ -65,6 +80,8 @@ impl RunnerOptions {
             drive_cache: DriveCache {
                 qcow2_write_through: true,
             },
+            start_muted: true,
+            disk_full_detection: true,
         }
     }
 
@@ -84,6 +101,12 @@ impl RunnerOptions {
         }
         if self.drive_cache.qcow2_write_through {
             args.push("--qcow2-write-through".into());
+        }
+        if self.start_muted {
+            args.push("--start-muted".into());
+        }
+        if self.disk_full_detection {
+            args.push("--detect-disk-full".into());
         }
         args
     }
@@ -107,12 +130,26 @@ mod tests {
     }
 
     #[test]
+    fn the_desktop_set_only_adds_disk_full_detection() {
+        let options = RunnerOptions::desktop();
+        assert!(options.disk_full_detection);
+        assert_eq!(
+            RunnerOptions {
+                disk_full_detection: false,
+                ..options
+            },
+            RunnerOptions::default()
+        );
+    }
+
+    #[test]
     fn the_android_set_is_tied_private_and_writes_through() {
         let options = RunnerOptions::android("/data/s");
         assert_eq!(options.lifetime, Lifetime::TiedToHost);
         assert_eq!(options.sockets.private_dir(), Some(Path::new("/data/s")));
         assert!(options.drive_cache.qcow2_write_through);
         assert_eq!(options.admission, None);
+        assert!(options.start_muted && options.disk_full_detection);
     }
 
     #[test]
@@ -124,6 +161,8 @@ mod tests {
             drive_cache: DriveCache {
                 qcow2_write_through: true,
             },
+            start_muted: true,
+            disk_full_detection: true,
         };
         let args: Vec<_> = options
             .arguments()
@@ -138,7 +177,9 @@ mod tests {
                 "/run/s",
                 "--admission",
                 "{}",
-                "--qcow2-write-through"
+                "--qcow2-write-through",
+                "--start-muted",
+                "--detect-disk-full"
             ]
         );
     }

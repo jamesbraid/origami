@@ -1302,8 +1302,7 @@ pub struct Launched {
     pub display_protocol: u32,
     /// The program and the arguments it was started with.
     pub command_line: Vec<String>,
-    #[cfg(any(all(unix, test), target_os = "android"))]
-    pub(crate) host_audio_disabled: bool,
+    pub(crate) host_audio: crate::audio::HostAudio,
     #[cfg(unix)]
     display_listener: Option<DisplayListener>,
     _lock: run_record::EditLock,
@@ -1331,6 +1330,19 @@ impl Launched {
     /// Hand the process to whoever watches it; once.
     pub(crate) fn take_child(&mut self) -> ManagedChild {
         self.child.take().expect("the QEMU process is taken once")
+    }
+}
+
+/// Whether QEMU starts paused to be muted before the guest runs. A guest
+/// with no host sound has nothing to mute; a backend QEMU cannot mute is an error.
+fn muting_at_start(wanted: bool, audio: crate::audio::HostAudio) -> Result<bool> {
+    use crate::audio::HostAudio;
+    match (wanted, audio) {
+        (false, _) | (true, HostAudio::Silent) => Ok(false),
+        (true, HostAudio::Mutable) => Ok(true),
+        (true, HostAudio::Fixed) => {
+            Err("host audio must start muted, but this QEMU's audio backend cannot be muted".into())
+        }
     }
 }
 
@@ -1537,28 +1549,33 @@ pub fn launch(
         eprintln!("origami: {note}");
     }
     args.extend(audio);
+    let host_audio = crate::audio::HostAudio::of(&args);
+    let start_muted = muting_at_start(options.runner.start_muted, host_audio)?;
+    #[cfg(not(unix))]
+    if start_muted {
+        return Err("host audio can start muted only on Unix hosts".into());
+    }
+    let paused = options.hold || start_muted;
     let name = format!(
         "sgi-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     );
     #[cfg(unix)]
-    let (mut engine_console, mut qmp_port, mut events_port, start_muted) =
-        if let Some(paths) = &private {
-            let start_muted =
-                private_background_arguments(&mut args, file, once, paths, &name, options.hold)?;
-            (0, 0, 0, start_muted)
-        } else {
-            let (console, qmp) = fresh_ports()?;
-            background_arguments(&mut args, file, once, console, qmp, &name, options.hold)?;
-            let events = fresh_port_apart(&[console, qmp])?;
-            args.extend(["-qmp".into(), qmp_endpoint(events)]);
-            (console, qmp, events, false)
-        };
+    let (mut engine_console, mut qmp_port, mut events_port) = if let Some(paths) = &private {
+        private_background_arguments(&mut args, file, once, paths, &name, paused)?;
+        (0, 0, 0)
+    } else {
+        let (console, qmp) = fresh_ports()?;
+        background_arguments(&mut args, file, once, console, qmp, &name, paused)?;
+        let events = fresh_port_apart(&[console, qmp])?;
+        args.extend(["-qmp".into(), qmp_endpoint(events)]);
+        (console, qmp, events)
+    };
     #[cfg(not(unix))]
     let (mut engine_console, mut qmp_port, mut events_port) = {
         let (console, qmp) = fresh_ports()?;
-        background_arguments(&mut args, file, once, console, qmp, &name, options.hold)?;
+        background_arguments(&mut args, file, once, console, qmp, &name, paused)?;
         let events = fresh_port_apart(&[console, qmp])?;
         args.extend(["-qmp".into(), qmp_endpoint(events)]);
         (console, qmp, events)
@@ -1652,9 +1669,7 @@ pub fn launch(
                     command_line: std::iter::once(qemu.display().to_string())
                         .chain(args.iter().cloned())
                         .collect(),
-                    #[cfg(any(all(unix, test), target_os = "android"))]
-                    host_audio_disabled: options.runner.sockets.private_dir().is_some()
-                        && !start_muted,
+                    host_audio,
                     #[cfg(unix)]
                     display_listener,
                     _lock: lock,
@@ -1746,10 +1761,7 @@ fn private_background_arguments(
     paths: &run_record::PrivatePaths,
     name: &str,
     paused: bool,
-) -> Result<bool> {
-    let start_muted = args
-        .windows(2)
-        .any(|pair| pair == ["-audio", crate::audio::ANDROID_AAUDIO_OPTION]);
+) -> Result<()> {
     let serial = format!(
         "socket,id=origami-console,path={},server=on,wait=off,logfile=logs/serial.log,logappend=on",
         qemu_path_option(&paths.console)
@@ -1762,11 +1774,10 @@ fn private_background_arguments(
         ]);
     }
     args.extend(["-name".into(), format!("{name},debug-threads=on")]);
-    if paused || start_muted {
+    if paused {
         args.push("-S".into());
     }
-    append_extra_args(args, file, once)?;
-    Ok(start_muted)
+    append_extra_args(args, file, once)
 }
 
 pub(crate) const PORT_ATTEMPTS: u32 = 4;
@@ -2069,33 +2080,16 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn private_runner_pauses_for_aaudio_or_an_explicit_hold() {
+    fn private_runner_starts_paused_only_when_told_to() {
         let machine_dir = tempfile::tempdir().unwrap();
         let paths =
             run_record::PrivatePaths::new(Path::new("/private"), machine_dir.path()).unwrap();
         let machines = test_machines();
         let file = machine(preset(&machines, "origin200-1").unwrap());
-        for (audio, hold, expected_paused) in [
-            ("driver=aaudio,id=hostaudio", false, true),
-            ("driver=aaudio,id=hostaudio", true, true),
-            ("none", false, false),
-            ("none", true, true),
-            ("driver=pipewire", false, false),
-        ] {
-            let mut args = vec![
-                "-serial".into(),
-                "stdio".into(),
-                "-audio".into(),
-                audio.into(),
-            ];
-            let start_muted =
-                private_background_arguments(&mut args, &file, &[], &paths, "test", hold).unwrap();
-            assert_eq!(start_muted, audio == "driver=aaudio,id=hostaudio");
-            assert_eq!(
-                args.iter().any(|arg| arg == "-S"),
-                expected_paused,
-                "{audio}, hold={hold}"
-            );
+        for paused in [false, true] {
+            let mut args = vec!["-serial".into(), "stdio".into()];
+            private_background_arguments(&mut args, &file, &[], &paths, "test", paused).unwrap();
+            assert_eq!(args.iter().any(|arg| arg == "-S"), paused);
         }
     }
 
@@ -2732,6 +2726,15 @@ mod tests {
     }
 
     #[test]
+    fn starting_muted_needs_a_backend_that_can_be_muted() {
+        use crate::audio::HostAudio::{Fixed, Mutable, Silent};
+        assert!(muting_at_start(true, Mutable).unwrap());
+        assert!(!muting_at_start(true, Silent).unwrap());
+        assert!(!muting_at_start(false, Fixed).unwrap());
+        assert!(muting_at_start(true, Fixed).is_err());
+    }
+
+    #[test]
     fn a_runtime_given_a_release_digest_is_checked_before_launch() {
         let dir = tempfile::tempdir().unwrap();
         let digest = "ab".repeat(32);
@@ -2772,6 +2775,8 @@ mod tests {
             drive_cache: DriveCache {
                 qcow2_write_through: true,
             },
+            start_muted: true,
+            disk_full_detection: true,
         };
         let result =
             start_background_configured(&exe, &machine_dir, Display::None, &[], &rt, &options);
@@ -2784,6 +2789,8 @@ mod tests {
             "/run/s",
             "--admission",
             "--qcow2-write-through",
+            "--start-muted",
+            "--detect-disk-full",
         ] {
             assert!(args.contains(&expected), "{expected} missing from {args:?}");
         }

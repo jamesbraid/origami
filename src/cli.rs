@@ -483,6 +483,12 @@ pub struct ServeArgs {
     /// Write a writable qcow2 image through
     #[arg(long, hide = true)]
     pub qcow2_write_through: bool,
+    /// Start with host audio muted
+    #[arg(long, hide = true)]
+    pub start_muted: bool,
+    /// Pause the guest when a disk write runs out of space
+    #[arg(long, hide = true)]
+    pub detect_disk_full: bool,
     #[arg(long, hide = true)]
     pub qemu_executable: Option<PathBuf>,
     #[arg(long, hide = true)]
@@ -517,6 +523,8 @@ impl ServeArgs {
             drive_cache: DriveCache {
                 qcow2_write_through: self.qcow2_write_through,
             },
+            start_muted: self.start_muted,
+            disk_full_detection: self.detect_disk_full,
         }
     }
 }
@@ -536,6 +544,8 @@ mod tests {
             drive_cache: DriveCache {
                 qcow2_write_through: true,
             },
+            start_muted: true,
+            disk_full_detection: true,
         };
         let mut argv = vec!["origami".into(), "_serve".into(), "/machines/m".into()];
         argv.extend(sent.arguments());

@@ -270,21 +270,16 @@ impl Host {
             Request::Pause {} => self.control(Control::Pause),
             Request::Resume {} => self.control(Control::Resume),
             Request::SetAudioMuted { muted } => {
-                #[cfg(target_os = "android")]
-                {
-                    self.session
-                        .set_host_audio_muted(muted)
-                        .map_err(engine_error)?;
-                    ok(Reply::ok())
-                }
-                #[cfg(not(target_os = "android"))]
-                {
-                    let _ = muted;
-                    ok(Reply::err(
+                if !self.session.can_mute_host_audio() {
+                    return ok(Reply::err(
                         ErrorKind::Unsupported,
                         "host audio mute is not available",
-                    ))
+                    ));
                 }
+                self.session
+                    .set_host_audio_muted(muted)
+                    .map_err(engine_error)?;
+                ok(Reply::ok())
             }
             Request::Cont {} => {
                 if self.state() != RunState::Prelaunch {
@@ -387,7 +382,7 @@ impl Handler for Host {
     fn verbs(&self) -> Vec<Verb> {
         Verb::ALL
             .into_iter()
-            .filter(|verb| cfg!(target_os = "android") || *verb != Verb::SetAudioMuted)
+            .filter(|verb| *verb != Verb::SetAudioMuted || self.session.can_mute_host_audio())
             .collect()
     }
 

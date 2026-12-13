@@ -478,7 +478,6 @@ impl Session for IrisSession {
         Err("this session's display takes its own input".into())
     }
 
-    #[cfg(target_os = "android")]
     fn set_host_audio_muted(&self, muted: bool) -> Result<()> {
         self.call(&Request::SetAudioMuted { muted })?;
         Ok(())

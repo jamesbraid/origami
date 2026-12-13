@@ -46,11 +46,32 @@ pub fn choose(available: &[String]) -> Option<&'static str> {
         .find(|name| available.iter().any(|a| a == name))
 }
 
-pub(crate) const ANDROID_AAUDIO_OPTION: &str = "driver=aaudio,id=hostaudio";
+/// What the host can do to a guest's sound output once QEMU runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostAudio {
+    /// The guest has no host sound, so there is nothing to mute.
+    Silent,
+    /// A backend QEMU cannot mute at run time.
+    Fixed,
+    /// A backend QEMU mutes through `qom-set` on `/audiodevs/hostaudio`.
+    Mutable,
+}
 
-fn audio_option(driver: &str, android: bool) -> String {
-    if android && driver == "aaudio" {
-        ANDROID_AAUDIO_OPTION.into()
+impl HostAudio {
+    /// What the `-audio` option among `args` gives the guest.
+    pub fn of(args: &[String]) -> Self {
+        match args.windows(2).find(|pair| pair[0] == "-audio") {
+            Some(pair) if pair[1].split(',').any(|item| item == "id=hostaudio") => Self::Mutable,
+            Some(pair) if pair[1] != "none" => Self::Fixed,
+            _ => Self::Silent,
+        }
+    }
+}
+
+/// Only the aaudio backend has the `muted` property, so only it is named.
+fn audio_option(driver: &str) -> String {
+    if driver == "aaudio" {
+        format!("driver={driver},id=hostaudio")
     } else {
         format!("driver={driver}")
     }
@@ -69,13 +90,7 @@ pub fn arguments(qemu: &Path, enabled: bool) -> (Vec<String>, Option<String>) {
             "guest audio is off: could not ask QEMU which audio backends it has".into(),
         )),
         Some(list) => match choose(&list) {
-            Some(driver) => (
-                vec![
-                    "-audio".into(),
-                    audio_option(driver, cfg!(target_os = "android")),
-                ],
-                None,
-            ),
+            Some(driver) => (vec!["-audio".into(), audio_option(driver)], None),
             None => none(Some(format!(
                 "guest audio is off: this QEMU has none of the {} backends ({})",
                 std::env::consts::OS,
@@ -94,9 +109,21 @@ mod tests {
     }
 
     #[test]
-    fn android_audio_uses_the_named_aaudio_backend() {
-        assert_eq!(audio_option("aaudio", true), "driver=aaudio,id=hostaudio");
-        assert_eq!(audio_option("pipewire", false), "driver=pipewire");
+    fn only_the_aaudio_backend_is_named_for_muting() {
+        assert_eq!(audio_option("aaudio"), "driver=aaudio,id=hostaudio");
+        assert_eq!(audio_option("pipewire"), "driver=pipewire");
+    }
+
+    #[test]
+    fn the_audio_option_says_what_the_host_can_do() {
+        let args = |option: &str| vec!["-M".into(), "x".into(), "-audio".into(), option.into()];
+        assert_eq!(HostAudio::of(&args("none")), HostAudio::Silent);
+        assert_eq!(HostAudio::of(&args("driver=pa")), HostAudio::Fixed);
+        assert_eq!(
+            HostAudio::of(&args("driver=aaudio,id=hostaudio")),
+            HostAudio::Mutable
+        );
+        assert_eq!(HostAudio::of(&[]), HostAudio::Silent);
     }
 
     #[test]

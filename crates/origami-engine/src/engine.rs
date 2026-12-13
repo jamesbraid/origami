@@ -112,9 +112,13 @@ pub trait Session: Send + Sync {
     fn control(&self, c: Control) -> Result<()>;
 
     /// Mute host output without changing the guest's sound hardware.
-    #[cfg(target_os = "android")]
     fn set_host_audio_muted(&self, _muted: bool) -> Result<()> {
         Err("this engine does not expose host audio mute".into())
+    }
+
+    /// Whether [`Session::set_host_audio_muted`] can work for this machine.
+    fn can_mute_host_audio(&self) -> bool {
+        false
     }
 
     /// Deliver `events` to the guest's keyboard and pointer, in order. An

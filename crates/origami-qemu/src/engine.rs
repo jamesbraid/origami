@@ -1,5 +1,6 @@
 //! [`QemuEngine`]: QEMU behind the product's engine interface.
 
+use crate::audio::HostAudio;
 use crate::control::{verified_qmp, Qmp};
 use crate::runtime::{self, Display, GpuUuid, Runtime};
 use crate::ENGINE;
@@ -367,8 +368,7 @@ impl Engine for QemuEngine {
                 spec.heads,
                 wake,
                 None,
-                #[cfg(any(all(unix, test), target_os = "android"))]
-                false,
+                HostAudio::Fixed,
             ));
         }
     }
@@ -398,8 +398,7 @@ impl QemuEngine {
             launched.heads.clone(),
             wake,
             launched.take_display_guard(),
-            #[cfg(any(all(unix, test), target_os = "android"))]
-            launched.host_audio_disabled,
+            launched.host_audio,
         )
     }
 
@@ -415,7 +414,7 @@ impl QemuEngine {
         heads: Vec<(String, u32)>,
         wake: Wake,
         guard: Option<Box<dyn std::any::Any + Send>>,
-        #[cfg(any(all(unix, test), target_os = "android"))] host_audio_disabled: bool,
+        host_audio: crate::audio::HostAudio,
     ) -> Arc<dyn Session> {
         let id = MachineId(self.next_id.fetch_add(1, Ordering::Relaxed));
         let inner = Arc::new(Inner {
@@ -437,8 +436,7 @@ impl QemuEngine {
             heads,
             console_taken: AtomicBool::new(false),
             cpus: Default::default(),
-            #[cfg(any(all(unix, test), target_os = "android"))]
-            host_audio_disabled,
+            host_audio,
         });
         std::thread::spawn(move || {
             monitor(&inner, pump, &last_error, &wake, id);
@@ -514,13 +512,11 @@ fn query_state(record: &Record) -> Result<(RunState, Option<RunProblem>)> {
     Ok((state, problem))
 }
 
-#[cfg(any(target_os = "android", test))]
 pub(crate) enum RunnerDiskStatus {
     WriteFailed,
     Running,
 }
 
-#[cfg(any(target_os = "android", test))]
 pub(crate) fn query_runner_disk_status(record: &Record) -> Result<Option<RunnerDiskStatus>> {
     let mut client = origami_protocol::Client::connect_endpoint(
         record.control_port,
@@ -645,8 +641,7 @@ struct QemuSession {
     heads: Vec<(String, u32)>,
     console_taken: AtomicBool,
     cpus: crate::cpus::VcpuThreads,
-    #[cfg(any(all(unix, test), target_os = "android"))]
-    host_audio_disabled: bool,
+    host_audio: crate::audio::HostAudio,
 }
 
 impl QemuSession {
@@ -654,12 +649,15 @@ impl QemuSession {
         self.inner.exit.lock().unwrap().is_some()
     }
 
-    #[cfg(any(all(unix, test), target_os = "android"))]
     fn set_host_audio_muted(&self, muted: bool) -> Result<()> {
-        if self.host_audio_disabled {
-            return Ok(());
+        match self.host_audio {
+            HostAudio::Silent => Ok(()),
+            HostAudio::Fixed => Err("this machine's audio backend cannot be muted".into()),
+            #[cfg(unix)]
+            HostAudio::Mutable => crate::control::set_host_audio_muted(&mut *self.qmp()?, muted),
+            #[cfg(not(unix))]
+            HostAudio::Mutable => Err("host audio mute needs a Unix host".into()),
         }
-        crate::control::set_host_audio_muted(&mut *self.qmp()?, muted)
     }
 
     /// QMP is single-client, so each request connects and disconnects.
@@ -728,9 +726,12 @@ impl Session for QemuSession {
         }
     }
 
-    #[cfg(target_os = "android")]
     fn set_host_audio_muted(&self, muted: bool) -> Result<()> {
         QemuSession::set_host_audio_muted(self, muted)
+    }
+
+    fn can_mute_host_audio(&self) -> bool {
+        self.host_audio != HostAudio::Fixed
     }
 
     fn control(&self, c: Control) -> Result<()> {
@@ -970,15 +971,17 @@ mod tests {
             heads: vec![],
             console_taken: AtomicBool::new(false),
             cpus: Default::default(),
-            #[cfg(any(all(unix, test), target_os = "android"))]
-            host_audio_disabled: false,
+            host_audio: HostAudio::Mutable,
         };
         session.inner.child.lock().unwrap().wait().unwrap();
 
         assert!(session.set_host_audio_muted(true).is_err());
-        session.host_audio_disabled = true;
+        session.host_audio = HostAudio::Silent;
         session.set_host_audio_muted(true).unwrap();
         session.set_host_audio_muted(false).unwrap();
+        session.host_audio = HostAudio::Fixed;
+        assert!(session.set_host_audio_muted(true).is_err());
+        assert!(!session.can_mute_host_audio());
     }
 
     #[test]
@@ -1017,8 +1020,7 @@ mod tests {
             heads: vec![],
             console_taken: AtomicBool::new(false),
             cpus: Default::default(),
-            #[cfg(any(all(unix, test), target_os = "android"))]
-            host_audio_disabled: false,
+            host_audio: HostAudio::Mutable,
         };
         // The poller is now stuck waiting on its first answer.
         let deadline = Instant::now() + Duration::from_secs(5);

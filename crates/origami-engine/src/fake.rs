@@ -616,9 +616,12 @@ impl Session for FakeSession {
         Ok(())
     }
 
-    #[cfg(target_os = "android")]
     fn set_host_audio_muted(&self, _muted: bool) -> Result<()> {
         self.running()
+    }
+
+    fn can_mute_host_audio(&self) -> bool {
+        true
     }
 
     fn send_input(&self, events: &[InputEvent]) -> Result<()> {

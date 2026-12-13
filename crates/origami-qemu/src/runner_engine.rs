@@ -121,9 +121,9 @@ struct Shown {
     /// Why the host GPU could not show the picture; the machine was stopped for it.
     gpu_fault: std::sync::OnceLock<String>,
     paused: AtomicBool,
-    #[cfg(any(target_os = "android", test))]
     runner_name: Option<String>,
-    #[cfg(any(target_os = "android", test))]
+    /// Ask the runner whether a disk write has failed for lack of space.
+    detect_disk_full: bool,
     disk_write_failed: AtomicBool,
     /// The resets the run record last gave; a failed read keeps it.
     resets: AtomicU32,
@@ -587,14 +587,13 @@ impl Engine for RunnerEngine {
             ended: std::sync::OnceLock::new(),
             gpu_fault: std::sync::OnceLock::new(),
             paused: AtomicBool::new(false),
-            #[cfg(any(target_os = "android", test))]
             runner_name: machine_control::read(&dir)
                 .ok()
                 .filter(|record| {
                     Some(record.pid) == started.or_else(|| running.as_ref().map(|r| r.pid))
                 })
                 .map(|record| record.name),
-            #[cfg(any(target_os = "android", test))]
+            detect_disk_full: self.options.disk_full_detection,
             disk_write_failed: AtomicBool::new(false),
             resets: AtomicU32::new(0),
             input: Mutex::new(Some(tx)),
@@ -701,7 +700,6 @@ impl Drop for RunnerSession {
 }
 
 impl RunnerSession {
-    #[cfg(any(target_os = "android", test))]
     fn request_host_audio_mute(&self, muted: bool) -> Result<()> {
         let record = machine_control::read(&self.shown.dir)?;
         let mut client = origami_protocol::Client::connect_endpoint(
@@ -808,7 +806,6 @@ impl Session for RunnerSession {
         Ok(Box::new(PrimedConsole::new(prime, stream, replay)))
     }
 
-    #[cfg(target_os = "android")]
     fn set_host_audio_muted(&self, muted: bool) -> Result<()> {
         self.request_host_audio_mute(muted)
     }
@@ -945,7 +942,6 @@ impl Session for RunnerSession {
         Facts { state, pid: None }
     }
 
-    #[cfg(any(target_os = "android", test))]
     fn run_problem(&self) -> Option<origami_engine::RunProblem> {
         (!self.shown.gone.load(Ordering::Acquire)
             && self.shown.disk_write_failed.load(Ordering::Acquire))
@@ -991,7 +987,12 @@ impl Session for RunnerSession {
 }
 
 impl Shown {
-    #[cfg(any(target_os = "android", test))]
+    fn poll_run_problem(&self) {
+        if self.detect_disk_full {
+            self.refresh_run_problem();
+        }
+    }
+
     fn refresh_run_problem(&self) {
         let Some(name) = self.runner_name.as_deref() else {
             return;
@@ -1585,9 +1586,8 @@ fn watch_runner(m: &Arc<Shown>, tick: Duration) {
             continue;
         }
         missed = if runner_alive(&m.dir) { 0 } else { missed + 1 };
-        #[cfg(any(target_os = "android", test))]
         if missed == 0 {
-            m.refresh_run_problem();
+            m.poll_run_problem();
         }
         // Two misses in a row: a runner is never in between for a second.
         if missed == 2 {
@@ -1691,6 +1691,7 @@ mod tests {
             gpu_fault: std::sync::OnceLock::new(),
             paused: AtomicBool::new(false),
             runner_name: None,
+            detect_disk_full: true,
             disk_write_failed: AtomicBool::new(false),
             resets: AtomicU32::new(0),
             input: Mutex::new(None),
@@ -2071,6 +2072,38 @@ mod tests {
             .plan(&model, &dir, &wiring)
             .unwrap();
         assert!(!checked.payload()["android_admission"].is_null());
+    }
+
+    #[test]
+    fn a_runner_is_asked_about_a_full_disk_only_when_detection_is_on() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("state")).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let record = machine_control::Record {
+            pid: std::process::id(),
+            control_port: listener.local_addr().unwrap().port(),
+            name: "this-run".into(),
+            ..Default::default()
+        };
+        machine_control::write(dir.path(), &record).unwrap();
+        let mut off = shown(dir.path());
+        Arc::get_mut(&mut off).unwrap().runner_name = Some(record.name.clone());
+        Arc::get_mut(&mut off).unwrap().detect_disk_full = false;
+        off.poll_run_problem();
+        assert!(
+            listener.accept().is_err(),
+            "a runner was asked with detection off"
+        );
+        let mut on = shown(dir.path());
+        Arc::get_mut(&mut on).unwrap().runner_name = Some(record.name.clone());
+        listener.set_nonblocking(false).unwrap();
+        let asked = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+        });
+        on.poll_run_problem();
+        asked.join().unwrap();
     }
 
     #[test]

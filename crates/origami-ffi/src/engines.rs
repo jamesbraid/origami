@@ -101,15 +101,20 @@ pub(crate) fn build() -> Result<Engines, CoreError> {
     let runtime = origami_qemu::Runtime::locate().map_err(CoreError::machine)?;
     let instigator = runtime.instigator().ok().map(std::path::Path::to_path_buf);
     let runner = origami_qemu::RunnerEngine::locate_runner().map_err(CoreError::machine)?;
-    let engine = origami_qemu::RunnerEngine::new(runtime, runner);
+    let engine = origami_qemu::RunnerEngine::with_options(
+        runtime,
+        runner,
+        origami_engine::RunnerOptions::desktop(),
+    );
     #[cfg(feature = "render")]
     engine.set_importer(Arc::new(lazy::LazyImporter::default()));
     #[allow(unused_mut)]
     let mut list: Vec<Arc<dyn Engine>> = vec![Arc::new(engine)];
     #[cfg(feature = "iris")]
     {
-        let iris = origami_iris::IrisEngine::new(
+        let iris = origami_iris::IrisEngine::with_options(
             origami_qemu::RunnerEngine::locate_runner().map_err(CoreError::machine)?,
+            origami_engine::RunnerOptions::desktop(),
         );
         #[cfg(feature = "render")]
         iris.attach_display(Some(Arc::new(lazy::LazyImporter::default())));

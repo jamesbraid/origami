@@ -16,7 +16,6 @@ use origami_machine::control::lock_for_edit;
 use origami_machine::dir::MachineDir;
 use origami_machine::{read_machine, MachineFile};
 use std::path::Path;
-#[cfg(any(target_os = "android", test))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -71,6 +70,7 @@ pub fn serve_with_options(
     if socket_root.is_some() {
         return Err("private runner requires Unix sockets".into());
     }
+    let (detect_disk_full, start_muted) = (runner.disk_full_detection, runner.start_muted);
     install_panic_exit();
     let file = match machine_file {
         Some(path) => MachineFile::parse(&std::fs::read_to_string(path)?)?,
@@ -245,15 +245,21 @@ pub fn serve_with_options(
     let start = |wake| {
         let mut cfg: iris::config::MachineConfig = toml::from_str(&text)?;
         #[cfg(target_os = "android")]
-        let disk_write_fault = {
-            let fault = Arc::new(DiskWriteFault::default());
+        {
             cfg.dns_resolver = resolver;
+        }
+        let disk_write_fault = detect_disk_full.then(|| {
+            let fault = Arc::new(DiskWriteFault::default());
             cfg.disk_write_observer = Some(fault.clone());
             fault
-        };
+        });
         cfg.settle_jitv2_threads();
-        #[cfg(target_os = "android")]
-        iris::host_audio::set_muted(true);
+        if start_muted {
+            #[cfg(target_os = "android")]
+            iris::host_audio::set_muted(true);
+            #[cfg(not(target_os = "android"))]
+            return Err("iris cannot mute host audio on this host".into());
+        }
         let machine = build(cfg)?;
         #[cfg(unix)]
         for overlay in &overlays {
@@ -265,7 +271,6 @@ pub fn serve_with_options(
             hold,
             wake,
             display.as_deref(),
-            #[cfg(target_os = "android")]
             disk_write_fault,
         )?);
         Ok(Hosted {
@@ -397,14 +402,12 @@ enum Phase {
     },
 }
 
-#[cfg(any(target_os = "android", test))]
 #[derive(Debug, Default)]
 struct DiskWriteFault {
     reported: AtomicU64,
     acknowledged: AtomicU64,
 }
 
-#[cfg(any(target_os = "android", test))]
 impl iris::block_node::DiskWriteObserver for DiskWriteFault {
     fn write_failed(&self, error: &std::io::Error) {
         if error.kind() == std::io::ErrorKind::StorageFull {
@@ -413,7 +416,6 @@ impl iris::block_node::DiskWriteObserver for DiskWriteFault {
     }
 }
 
-#[cfg(any(target_os = "android", test))]
 impl DiskWriteFault {
     fn pause_pending(&self, pause: impl FnOnce() -> bool) -> bool {
         let reported = self.reported.load(Ordering::Acquire);
@@ -445,8 +447,7 @@ pub struct LocalSession {
     /// Held across a transition, so a status read never sees a reset or a
     /// resume half done as a guest power-off.
     phase: Mutex<Phase>,
-    #[cfg(target_os = "android")]
-    disk_write_fault: Arc<DiskWriteFault>,
+    disk_write_fault: Option<Arc<DiskWriteFault>>,
     wake: Wake,
 }
 
@@ -457,7 +458,7 @@ impl LocalSession {
         hold: bool,
         wake: Wake,
         publish: Option<&Path>,
-        #[cfg(target_os = "android")] disk_write_fault: Arc<DiskWriteFault>,
+        disk_write_fault: Option<Arc<DiskWriteFault>>,
     ) -> Result<Self> {
         machine.register_system_controller();
         let cpu = machine.get_cpu_debug();
@@ -487,7 +488,6 @@ impl LocalSession {
             } else {
                 Phase::Running
             }),
-            #[cfg(target_os = "android")]
             disk_write_fault,
             wake,
         })
@@ -523,6 +523,11 @@ impl Session for LocalSession {
 
     fn open_console(&self, _name: &str) -> Result<Box<dyn ConsoleIo>> {
         Err("the runner serves the console through its broker".into())
+    }
+
+    #[cfg(target_os = "android")]
+    fn can_mute_host_audio(&self) -> bool {
+        true
     }
 
     #[cfg(target_os = "android")]
@@ -574,9 +579,10 @@ impl Session for LocalSession {
             }
             Control::Resume => {
                 if !matches!(*phase, Phase::Running) {
-                    #[cfg(target_os = "android")]
-                    if matches!(*phase, Phase::Paused { problem: Some(_) }) {
-                        if !self.disk_write_fault.resume_after_fault(|| {
+                    if let (Phase::Paused { problem: Some(_) }, Some(fault)) =
+                        (&*phase, &self.disk_write_fault)
+                    {
+                        if !fault.resume_after_fault(|| {
                             self.cpu.start();
                             self.cpu.is_running()
                         }) {
@@ -695,11 +701,12 @@ impl Session for LocalSession {
                 self.end(&mut phase, Some(0), None);
             }
         }
-        #[cfg(target_os = "android")]
         if matches!(*phase, Phase::Running | Phase::Paused { problem: None })
-            && self.disk_write_fault.pause_pending(|| {
-                self.cpu.stop();
-                !self.cpu.is_running()
+            && self.disk_write_fault.as_ref().is_some_and(|fault| {
+                fault.pause_pending(|| {
+                    self.cpu.stop();
+                    !self.cpu.is_running()
+                })
             })
         {
             *phase = Phase::Paused {
