@@ -1068,7 +1068,8 @@ def disks(a):
         return bool(closed)
     a.wait("the dialog to close", none_left, 30, 0.5)
     a.req("invoke machine.start octane2")
-    a.wait("up", lambda: (a.machine("octane2") or {}).get("state") in ("Starting", "Running"), 60, 0.5)
+    # Starting has no session or run record yet, so a CD change then is refused as an edit.
+    a.wait("up", lambda: (a.machine("octane2") or {}).get("state") == "Running", 120, 0.5)
     time.sleep(5)
     a.req("invoke machine.settings octane2")
     a.req("pick " + cds[1])
