@@ -17,6 +17,11 @@ const BUILD_TOOLS: &str = "37.0.0";
 const MIN_API: u32 = 30;
 const PAGE: u64 = 16384;
 const APP_ID: &str = "fans.irix.origami";
+/// The debug variant's package, so it installs beside a release.
+const DEBUG_APP_ID: &str = "fans.irix.origami.debug";
+/// SHA-256 of the certificate in apps/android/debug.keystore, the public key every debug build is
+/// signed with.
+const DEBUG_CERT_SHA256: &str = "74d45111c38df1856efece34f461da59929c10262c79feb42f542ccfeacddae0";
 const LIBS: &str = "lib/arm64-v8a";
 
 /// Every native library a release APK carries, and which of them Android
@@ -380,7 +385,7 @@ pub struct Badging {
     pub version_name: String,
 }
 
-pub fn badging(apk: &Path, tools: &Path) -> Result<Badging> {
+pub fn badging(apk: &Path, tools: &Path, debug: bool) -> Result<Badging> {
     let aapt2 = |args: &[&str]| -> Result<String> {
         let out = Command::new(tools.join("aapt2"))
             .args(args)
@@ -393,7 +398,7 @@ pub fn badging(apk: &Path, tools: &Path) -> Result<Badging> {
     };
     let text = aapt2(&["dump", "badging"])?;
     let tree = aapt2(&["dump", "xmltree", "--file", "AndroidManifest.xml"])?;
-    parse_badging(&text, &tree)
+    parse_badging(&text, &tree, debug)
 }
 
 fn quoted<'a>(line: &'a str, key: &str) -> Option<&'a str> {
@@ -401,13 +406,14 @@ fn quoted<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     line[start..].split('\'').next()
 }
 
-fn parse_badging(text: &str, tree: &str) -> Result<Badging> {
+fn parse_badging(text: &str, tree: &str, debug: bool) -> Result<Badging> {
     let package = text
         .lines()
         .find(|l| l.starts_with("package: "))
         .ok_or("aapt2 reports no package")?;
-    if quoted(package, "name") != Some(APP_ID) {
-        return Err(format!("the APK is not {APP_ID}: {package}").into());
+    let id = if debug { DEBUG_APP_ID } else { APP_ID };
+    if quoted(package, "name") != Some(id) {
+        return Err(format!("the APK is not {id}: {package}").into());
     }
     let version_code = quoted(package, "versionCode")
         .and_then(|c| c.parse().ok())
@@ -417,8 +423,8 @@ fn parse_badging(text: &str, tree: &str) -> Result<Badging> {
         .unwrap_or_default()
         .to_string();
     let line = |prefix: &str| text.lines().any(|l| l == prefix);
-    if line("application-debuggable") {
-        return Err("the APK is debuggable".into());
+    if line("application-debuggable") != debug {
+        return Err(format!("the APK is {}debuggable", if debug { "not " } else { "" }).into());
     }
     if !line(&format!("minSdkVersion:'{MIN_API}'")) || !line("targetSdkVersion:'37'") {
         return Err(format!("the APK must support API {MIN_API} and target API 37").into());
@@ -637,7 +643,7 @@ pub fn verify(signed: &Signed, version: &str) -> Result<serde_json::Value> {
         zipalign.args(["-c", "-P", "16", "4"]).arg(apk);
         zipalign
     })?;
-    let found = badging(apk, &tools)?;
+    let found = badging(apk, &tools, false)?;
     if found.version_name != version || found.version_code != u64::from(version_code(version)?) {
         return Err(format!("the APK has {found:?}, not version {version}").into());
     }
@@ -661,7 +667,7 @@ pub fn verify(signed: &Signed, version: &str) -> Result<serde_json::Value> {
                     .into(),
             );
         }
-        let before = badging(previous, &tools)?;
+        let before = badging(previous, &tools, false)?;
         check_rises(before.version_code, found.version_code)?;
         receipt["previous_apk_sha256"] = archive::sha256_file(previous)?.into();
         receipt["previous_version_code"] = before.version_code.into();
@@ -907,7 +913,15 @@ fn stage_identity(stage: &Path) -> Result<()> {
 
 /// Builds the unsigned `out/origami-<version>-android-arm64.apk`. A release is
 /// built twice from fresh copies of the project, which must match byte for byte.
-pub fn dist(version: &str, release: bool, qemu_archive: Option<&Path>, out: &Path) -> Result<()> {
+/// With `debug`, the `fans.irix.origami.debug` app signed with the checked-in debug key is built once
+/// as `origami-<version>-android-arm64-debug.apk`.
+pub fn dist(
+    version: &str,
+    release: bool,
+    debug: bool,
+    qemu_archive: Option<&Path>,
+    out: &Path,
+) -> Result<()> {
     let code = version_code(version)?;
     let tools = build_tools()?;
     let llvm = ndk()?;
@@ -989,24 +1003,34 @@ pub fn dist(version: &str, release: bool, qemu_archive: Option<&Path>, out: &Pat
     run(bindings)?;
 
     let artifacts = format!("-PorigamiArtifacts={}", stage.display());
+    let (task, built) = if debug {
+        (
+            ":app:assembleDebug",
+            "app/build/outputs/apk/debug/app-debug.apk",
+        )
+    } else {
+        (
+            ":app:assembleRelease",
+            "app/build/outputs/apk/release/app-release-unsigned.apk",
+        )
+    };
     let assemble = |project: &Path| -> Result<PathBuf> {
-        run(gradle(
-            project,
-            version,
-            code,
-            &[&artifacts, ":app:assembleRelease"],
-        ))?;
-        Ok(project.join("app/build/outputs/apk/release/app-release-unsigned.apk"))
+        let mut args = vec![artifacts.as_str(), task];
+        if debug {
+            args.insert(1, "-PorigamiDebugApp=true");
+        }
+        run(gradle(project, version, code, &args))?;
+        Ok(project.join(built))
     };
     let apk = assemble(&first)?;
-    if release {
+    if release && !debug {
         let second = work.join("gradle-b");
         copy_project(&second)?;
         if fs::read(&apk)? != fs::read(assemble(&second)?)? {
             return Err("two clean builds of the release APK differ".into());
         }
     }
-    let found = badging(&apk, &tools)?;
+    let found = badging(&apk, &tools, debug)?;
     if found.version_name != version {
         return Err(format!(
             "the APK's versionName is {}, not {version}",
@@ -1015,7 +1039,16 @@ pub fn dist(version: &str, release: bool, qemu_archive: Option<&Path>, out: &Pat
         .into());
     }
     check_contents(&apk, &qemu)?;
-    let file = out.join(format!("origami-{version}-{QEMU_ANDROID_PLATFORM}.apk"));
+    let suffix = if debug { "-debug" } else { "" };
+    if debug && !signed_by_alone(&signers(&apk, &tools)?, DEBUG_CERT_SHA256) {
+        return Err(format!(
+            "the debug APK is not signed by the checked-in debug key ({DEBUG_CERT_SHA256}) alone"
+        )
+        .into());
+    }
+    let file = out.join(format!(
+        "origami-{version}-{QEMU_ANDROID_PLATFORM}{suffix}.apk"
+    ));
     archive::copy_file(&apk, &file)?;
     println!("{}", file.display());
     Ok(())
@@ -1074,9 +1107,15 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
     #[test]
     fn dist_refuses_a_version_that_is_not_a_tag_before_building() {
         let missing = Path::new("/nonexistent/qemu.tar.gz");
-        let error = dist("abc1234", false, Some(missing), Path::new("/nonexistent"))
-            .unwrap_err()
-            .to_string();
+        let error = dist(
+            "abc1234",
+            false,
+            false,
+            Some(missing),
+            Path::new("/nonexistent"),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("no v* tag is reachable"), "{error}");
         assert!(error.contains("git fetch --tags"), "{error}");
     }
@@ -1084,7 +1123,7 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
     #[test]
     fn reads_the_version_from_a_release_manifest() {
         assert_eq!(
-            parse_badging(BADGING, TREE).unwrap(),
+            parse_badging(BADGING, TREE, false).unwrap(),
             Badging {
                 version_code: 80001,
                 version_name: "0.8.0-rc1".into()
@@ -1095,13 +1134,64 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
     #[test]
     fn refuses_debuggable_or_compressed_native_programs() {
         let debuggable = format!("{BADGING}application-debuggable\n");
-        assert!(parse_badging(&debuggable, TREE).is_err());
-        assert!(parse_badging(BADGING, &TREE.replace("=true", "=false")).is_err());
+        assert!(parse_badging(&debuggable, TREE, false).is_err());
+        assert!(parse_badging(BADGING, &TREE.replace("=true", "=false"), false).is_err());
         assert!(parse_badging(
             &BADGING.replace("fans.irix.origami'", "fans.irix.origami.preview'"),
-            TREE
+            TREE,
+            false
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_debug_build_is_the_debuggable_debug_package_and_a_release_is_not() {
+        let debug = BADGING.replace("fans.irix.origami'", "fans.irix.origami.debug'")
+            + "application-debuggable\n";
+        assert_eq!(
+            parse_badging(&debug, TREE, true).unwrap().version_code,
+            80001
+        );
+        assert!(parse_badging(&debug, TREE, false).is_err());
+        assert!(parse_badging(BADGING, TREE, true).is_err());
+        let undebuggable = BADGING.replace("fans.irix.origami'", "fans.irix.origami.debug'");
+        assert!(parse_badging(&undebuggable, TREE, true).is_err());
+    }
+
+    #[test]
+    fn the_checked_in_debug_key_has_the_pinned_certificate() {
+        let keystore = root().join("apps/android/debug.keystore");
+        let out = match Command::new("keytool")
+            .args(["-list", "-v", "-storepass", "android", "-keystore"])
+            .arg(&keystore)
+            .output()
+        {
+            Ok(out) => out,
+            // A host without a JDK has nothing to read the key with; the build checks the APK too.
+            Err(_) => return,
+        };
+        let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
+        assert!(text.contains("alias name: androiddebugkey"), "{text}");
+        let fingerprint: String = text
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("sha256:"))
+            .expect("keytool prints a SHA256 line")
+            .chars()
+            .filter(|c| *c != ':' && !c.is_whitespace())
+            .collect();
+        assert_eq!(fingerprint, DEBUG_CERT_SHA256);
+    }
+
+    #[test]
+    fn a_debug_apk_must_be_signed_by_the_checked_in_key_alone() {
+        let own = vec![DEBUG_CERT_SHA256.to_string()];
+        assert!(signed_by_alone(&own, DEBUG_CERT_SHA256));
+        assert!(!signed_by_alone(&["ab12".to_string()], DEBUG_CERT_SHA256));
+        assert!(!signed_by_alone(
+            &[own[0].clone(), "ab12".into()],
+            DEBUG_CERT_SHA256
+        ));
+        assert_eq!(DEBUG_CERT_SHA256.len(), 64);
     }
 
     #[test]

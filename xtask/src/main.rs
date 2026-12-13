@@ -6,7 +6,7 @@
 //! cargo xtask test    [--qemu-archive FILE]
 //! cargo xtask dist    [--qemu-archive FILE] [--out DIR]
 //! cargo xtask dist --app [--prebuild DIR | --prebuilt DIR] [--target TRIPLE]
-//! cargo xtask dist --app --platform android-arm64 [--qemu-archive FILE] [--out DIR]
+//! cargo xtask dist --app --platform android-arm64 [--debug] [--qemu-archive FILE] [--out DIR]
 //! cargo xtask ndk-cargo SUBCOMMAND [ARGS...]
 //! cargo xtask verify-apk APK --cert SHA256 [--unsigned APK] [--previous APK] [--qualified APK] [--qemu-archive FILE]
 //! cargo xtask universal --arm64 FILE --x86_64 FILE [--out DIR]
@@ -67,6 +67,7 @@ struct Options {
     qemu_archive: Option<PathBuf>,
     out: Option<PathBuf>,
     app: bool,
+    debug: bool,
     display: bool,
     target: Option<String>,
     prebuild: Option<PathBuf>,
@@ -94,6 +95,7 @@ fn parse(args: &[String]) -> Result<Options> {
             "--qemu-archive" => options.qemu_archive = Some(value("--qemu-archive")?.into()),
             "--out" => options.out = Some(value("--out")?.into()),
             "--app" => options.app = true,
+            "--debug" => options.debug = true,
             "--display" => options.display = true,
             "--target" => options.target = Some(value("--target")?),
             "--prebuild" => options.prebuild = Some(value("--prebuild")?.into()),
@@ -333,6 +335,11 @@ fn describe() -> String {
 
 fn dist(options: &Options) -> Result<()> {
     let platform = native(options)?;
+    if options.debug && platform != lock::QEMU_ANDROID_PLATFORM {
+        return Err(
+            "--debug builds the Android debug variant; use --platform android-arm64".into(),
+        );
+    }
     if let Some(dir) = &options.prebuild {
         return app::prebuild(platform, dir, options.target.as_deref());
     }
@@ -346,6 +353,7 @@ fn dist(options: &Options) -> Result<()> {
         return android::dist(
             &version,
             android::is_release(&version),
+            options.debug,
             options.qemu_archive.as_deref(),
             &out,
         );

@@ -150,7 +150,8 @@ The Android app is a Gradle project in `apps/android`: Kotlin and Jetpack
 Compose over the same core as the other apps, bound through `origami-ffi`
 with UniFFI. QEMU and Iris run on the device as child processes of the app.
 It targets API 37 and runs on API 30 or later. Release packages are
-`arm64-v8a`; the debug build packages `x86_64`, for an emulator.
+`arm64-v8a`; a bare `assembleDebug` packages `x86_64`, for an emulator's
+instrumented tests.
 
 Build on x86-64 Linux with JDK 17 or later, a Rust toolchain with the
 `aarch64-linux-android` target, and an Android SDK that `ANDROID_HOME` (or
@@ -158,6 +159,26 @@ Build on x86-64 Linux with JDK 17 or later, a Rust toolchain with the
 r28c (28.2.13676358). `apps/android/ci/sdk.sh` installs those into
 `ANDROID_HOME`, fetching the command-line tools first when it has none. The
 `apps/android` directory has the Gradle 9.3.1 wrapper.
+
+### Debug APK
+
+```sh
+cargo xtask dist --app --platform android-arm64 --debug [--out DIR]
+```
+
+writes `origami-<version>-android-arm64-debug.apk`, built like the release APK
+but through Gradle's debug variant with `-PorigamiDebugApp=true`, which only
+this command passes. Its package is `fans.irix.origami.debug` and its label is
+"Origami (debug)", so it installs beside a release app. It is signed with
+`apps/android/debug.keystore`, a key checked in on purpose: its password
+(`android`) is public, it is for debug builds only and never signs a release,
+and because every machine and CI run uses it, `adb install -r` updates a debug
+build in place whoever built the old one. The task fails unless the APK is
+signed by that key alone (certificate SHA-256
+`74d45111c38df1856efece34f461da59929c10262c79feb42f542ccfeacddae0`). It does
+not check the byte-for-byte reproducibility a release does. A bare `assembleDebug`, and the instrumented
+tests and `apps/android/ci/release-boot.sh` that build on it, keep the release
+package `fans.irix.origami` and the x86_64 libraries.
 
 ### Release APK
 

@@ -17,6 +17,12 @@ val previewBuild = providers.gradleProperty("origamiPreview").map { value ->
     value.toBooleanStrictOrNull() ?: throw GradleException("origamiPreview must be true or false")
 }.orElse(false)
 
+// `cargo xtask dist --debug` passes this. A bare debug build keeps the release package, which
+// the instrumented tests and ci/release-boot.sh run against, and packages x86_64 for the emulator.
+val debugApp = providers.gradleProperty("origamiDebugApp").map { value ->
+    value.toBooleanStrictOrNull() ?: throw GradleException("origamiDebugApp must be true or false")
+}.orElse(false)
+
 android {
     namespace = "fans.irix.origami"
     compileSdk = 37
@@ -30,8 +36,28 @@ android {
         versionName = selectedVersionName.get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+    signingConfigs {
+        // The checked-in debug key (apps/android/debug.keystore) is public and never signs a release; it
+        // lets debug builds from any machine update each other, which a per-machine key cannot.
+        create("origamiDebug") {
+            storeFile = rootProject.file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
     buildTypes {
-        debug { ndk { abiFilters += "x86_64" } }
+        debug {
+            if (debugApp.get()) {
+                // Installs beside a release and updates over itself, whoever built it.
+                signingConfig = signingConfigs.getByName("origamiDebug")
+                applicationIdSuffix = ".debug"
+                manifestPlaceholders["origamiAppLabel"] = if (previewBuild.get()) "Origami Preview (debug)" else "Origami (debug)"
+                ndk { abiFilters += "arm64-v8a" }
+            } else {
+                ndk { abiFilters += "x86_64" }
+            }
+        }
         release { ndk { abiFilters += "arm64-v8a" } }
     }
     if (previewBuild.get()) {
