@@ -371,15 +371,14 @@ fn check_jni(image: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// The instrumented tests' JNI switch that breaks the display, built only with
-/// origami-ffi's `android-test-hooks`, must never reach a release.
-const TEST_HOOK_SYMBOL: &[u8] =
-    b"Java_fans_irix_origami_DisplayTestHooks_nativeBreakAndroidSession";
+/// The display's forced import fault, built only with origami-ffi's
+/// `android-test-hooks`, must never reach a release.
+const TEST_HOOK_MARKER: &[u8] = b"ORIGAMI_DISPLAY_FORCE_IMPORT_FAULT";
 
 fn check_no_test_hooks(image: &[u8]) -> Result<()> {
     if image
-        .windows(TEST_HOOK_SYMBOL.len())
-        .any(|window| window == TEST_HOOK_SYMBOL)
+        .windows(TEST_HOOK_MARKER.len())
+        .any(|window| window == TEST_HOOK_MARKER)
     {
         return Err("liborigami_ffi.so was built with android-test-hooks".into());
     }
@@ -1550,9 +1549,16 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
     fn a_jni_library_with_the_test_hooks_is_refused() {
         let mut image = elf(PAGE, None);
         check_no_test_hooks(&image).unwrap();
-        image.extend(TEST_HOOK_SYMBOL);
+        image.extend(TEST_HOOK_MARKER);
         let error = check_no_test_hooks(&image).unwrap_err().to_string();
         assert!(error.contains("android-test-hooks"), "{error}");
+    }
+
+    #[test]
+    fn the_test_hook_marker_is_what_the_display_reads() {
+        let viewer = include_str!("../../crates/origami-display/src/v4/viewer.rs");
+        let marker = std::str::from_utf8(TEST_HOOK_MARKER).unwrap();
+        assert!(viewer.contains(&format!("\"{marker}\"")));
     }
 
     #[test]
