@@ -171,6 +171,10 @@ pub(crate) struct HeadData {
     pub sample_ns: u64,
     pub publish_ns: u64,
     pub guest_ns: u64,
+    /// The input echo number when the sample behind `n` began, and when the
+    /// sample in flight did.
+    pub input_seq: u32,
+    pub sample_input_seq: u32,
     pub marks: Arc<Marks>,
     /// Bumped on every mode change.
     pub mode_gen: u32,
@@ -477,6 +481,8 @@ impl Engine {
             sample_ns: 0,
             publish_ns: 0,
             guest_ns: 0,
+            input_seq: 0,
+            sample_input_seq: 0,
             marks: marks.clone(),
             mode_gen: 1,
             mode_ready: false,

@@ -342,7 +342,7 @@ fn producer_messages_sit_where_the_tables_put_them() {
 }
 
 #[test]
-fn a_frame_is_72_bytes_with_the_lease_token_last() {
+fn a_frame_is_72_bytes_with_the_input_seq_before_the_lease_token() {
     let f = Frame {
         head: 1,
         region: 9,
@@ -353,6 +353,7 @@ fn a_frame_is_72_bytes_with_the_lease_token_last() {
         guest_ns: 300,
         lease: 1,
         frame_flags: 0,
+        input_seq: 0x0A0B_0C0D,
         lease_seq: 0x1000_0000_0000_0007,
         damage: Damage::Whole,
     };
@@ -366,7 +367,7 @@ fn a_frame_is_72_bytes_with_the_lease_token_last() {
         100, 0, 0, 0, 0, 0, 0, 0,                       // sample_ns
         200, 0, 0, 0, 0, 0, 0, 0,                       // publish_ns
         0x2C, 1, 0, 0, 0, 0, 0, 0,                      // guest_ns 300
-        1, 0, 0, 0,  0, 0, 0, 0,                        // lease 1, flags 0, reserved
+        1, 0, 0, 0,  0x0D, 0x0C, 0x0B, 0x0A,            // lease 1, flags 0, input_seq
         7, 0, 0, 0, 0, 0, 0, 0x10,                      // lease_seq
     ];
     assert_eq!(m, want);

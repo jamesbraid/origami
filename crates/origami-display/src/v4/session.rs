@@ -1540,6 +1540,7 @@ mod tests {
             guest_ns: 0,
             lease: 2,
             frame_flags: 0,
+            input_seq: 0,
             lease_seq: 77,
             damage: wire::Damage::Whole,
         };

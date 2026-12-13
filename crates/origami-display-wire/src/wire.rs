@@ -820,6 +820,9 @@ pub struct Frame {
     pub guest_ns: u64,
     pub lease: u16,
     pub frame_flags: u16,
+    /// The last test-input echo number before the sample this frame shows
+    /// (`qemu.test`); zero when the producer echoes nothing.
+    pub input_seq: u32,
     pub lease_seq: u64,
     pub damage: Damage,
 }
@@ -842,7 +845,7 @@ impl Frame {
             .u64(self.guest_ns);
         o.u16(self.lease)
             .u16(self.frame_flags)
-            .u32(0)
+            .u32(self.input_seq)
             .u64(self.lease_seq);
         match &self.damage {
             Damage::Whole => {}
@@ -878,7 +881,7 @@ impl Frame {
         let guest_ns = r.u64()?;
         let lease = r.u16()?;
         let frame_flags = r.u16()?;
-        r.skip(4)?;
+        let input_seq = r.u32()?;
         let lease_seq = r.u64()?;
         let damage = match kind {
             DAMAGE_WHOLE => Damage::Whole,
@@ -911,6 +914,7 @@ impl Frame {
             guest_ns,
             lease,
             frame_flags,
+            input_seq,
             lease_seq,
             damage,
         })

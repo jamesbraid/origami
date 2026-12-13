@@ -66,6 +66,7 @@ pub const CHECKS: &[(&str, Check)] = &[
     ("cursor/records-and-notify", cursor_all),
     ("state/frame-record", state_record),
     ("time/timestamps", time_stamps),
+    ("time/input-seq", time_input_seq),
     ("input/reports", input_reports),
     ("input/ownership", input_owner),
     ("limits/queue-overflow", limits_overflow),
@@ -1482,6 +1483,32 @@ fn time_stamps(c: &Ctx) -> R<()> {
         );
         (serial, seq) = (fr.serial, fr.lease_seq);
     }
+    Ok(())
+}
+
+/// `FRAME.input_seq` is the newest input echo number when the sample began.
+fn time_input_seq(c: &Ctx) -> R<()> {
+    let mut v = V::connect(&c.t, &Opts::default())?;
+    v.send(&wire::input_claim(true))?;
+    v.ack(1)?;
+    let f = start_pat(&mut v, pattern::SOLID, 1)?;
+    let before = f.frame.input_seq;
+    f.release_quiet();
+    v.echoes();
+    v.send(&wire::key(0, 30, 1))?;
+    v.ack(2)?;
+    let last = v.echoes().last().ok_or("no input echo")?.seq;
+    ensure!(
+        before < last,
+        "input_seq {before} before the input, whose echo is {last}"
+    );
+    v.pat(0, pattern::SOLID, SEED, 2)?;
+    let g = v.get(0, false)?;
+    ensure!(
+        g.frame.input_seq == last,
+        "input_seq {} for a sample after echo {last}",
+        g.frame.input_seq
+    );
     Ok(())
 }
 

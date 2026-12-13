@@ -1028,6 +1028,7 @@ pub(crate) mod tests {
             guest_ns: 0,
             lease: 2,
             frame_flags: 0,
+            input_seq: 0,
             lease_seq: 77,
             damage: wire::Damage::Whole,
         };
@@ -1361,6 +1362,7 @@ pub(crate) mod tests {
             guest_ns: 0,
             lease: 0,
             frame_flags: 0,
+            input_seq: 0,
             lease_seq: 1,
             damage: wire::Damage::Whole,
         };
@@ -1557,6 +1559,7 @@ pub(crate) mod tests {
             guest_ns: 0,
             lease: 0,
             frame_flags: 0,
+            input_seq: 0,
             lease_seq: 1,
             damage: wire::Damage::Whole,
         };
@@ -1704,6 +1707,7 @@ pub(crate) mod tests {
             guest_ns: 0,
             lease: 0,
             frame_flags: 0,
+            input_seq: 0,
             lease_seq: 7,
             damage: wire::Damage::Whole,
         };
@@ -1890,6 +1894,7 @@ pub(crate) mod tests {
             guest_ns: 0,
             lease: 0,
             frame_flags: 0,
+            input_seq: 0,
             lease_seq: 7,
             damage: wire::Damage::Whole,
         };
@@ -2282,6 +2287,7 @@ pub(crate) mod tests {
                 guest_ns: 0,
                 lease: 0,
                 frame_flags: 0,
+                input_seq: 0,
                 lease_seq: 7,
                 damage: wire::Damage::Whole,
             })
@@ -2351,6 +2357,7 @@ pub(crate) mod tests {
                 guest_ns: 0,
                 lease: 0,
                 frame_flags: 0,
+                input_seq: 0,
                 lease_seq: 7,
                 damage: wire::Damage::Whole,
             })
@@ -2519,6 +2526,7 @@ pub(crate) mod tests {
                 guest_ns: 0,
                 lease: 0,
                 frame_flags: 0,
+                input_seq: 0,
                 lease_seq: 1,
                 damage: wire::Damage::Whole,
             })
@@ -2592,6 +2600,7 @@ pub(crate) mod tests {
             guest_ns: 0,
             lease,
             frame_flags: 0,
+            input_seq: 0,
             lease_seq: 1,
             damage: wire::Damage::Whole,
         };
@@ -2833,6 +2842,7 @@ pub(crate) mod tests {
             guest_ns: 0,
             lease: 0,
             frame_flags: 0,
+            input_seq: 0,
             lease_seq: 1,
             damage: wire::Damage::Whole,
         };
@@ -2874,6 +2884,7 @@ pub(crate) mod tests {
             guest_ns: 0,
             lease: 0,
             frame_flags: 0,
+            input_seq: 0,
             lease_seq: 1,
             damage: wire::Damage::Whole,
         };
@@ -2928,6 +2939,7 @@ pub(crate) mod tests {
             guest_ns: 0,
             lease: 0,
             frame_flags: 0,
+            input_seq: 0,
             lease_seq: 1,
             damage: wire::Damage::Whole,
         };

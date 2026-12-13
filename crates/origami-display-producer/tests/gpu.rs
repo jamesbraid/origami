@@ -160,6 +160,7 @@ fn frame(region: u32, serial: u64) -> Vec<u8> {
         guest_ns: 0,
         lease: 0,
         frame_flags: wire::FRAME_CURSOR_EMBEDDED,
+        input_seq: 0,
         lease_seq: 100 + serial,
         damage: wire::Damage::Whole,
     }

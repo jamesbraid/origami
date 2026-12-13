@@ -822,6 +822,7 @@ impl Engine {
         let hu = h as usize;
         self.host.acquire(h);
         self.stats.samples += 1;
+        self.heads[hu].sample_input_seq = self.echo_seq;
         let Engine {
             host, heads, stats, ..
         } = self;
@@ -857,6 +858,7 @@ impl Engine {
             let hd = &mut self.heads[hu];
             hd.n += 1;
             hd.sample_ns = sample_ns;
+            hd.input_seq = hd.sample_input_seq;
             hd.publish_ns = now_ns();
             hd.guest_ns = 0;
             for set in hd.sets.iter_mut().filter(|s| !s.dead) {
@@ -950,6 +952,7 @@ impl Engine {
         });
         hd.push_open = Some((id, now));
         hd.latest = Some((id, now));
+        hd.sample_input_seq = self.echo_seq;
         // Changes marked before this point are in the picture the host composes next.
         let _ = hd.marks.take(hd.h);
         Some((id, now))
@@ -1191,7 +1194,8 @@ impl Engine {
         let hd = &mut self.heads[hu];
         let region = hd.sets[si].slots[ix].region;
         hd.sets[si].slots[ix].lent += 1;
-        let (serial, sample_ns, guest_ns) = (hd.n, hd.sample_ns, hd.guest_ns);
+        let (serial, sample_ns, guest_ns, input_seq) =
+            (hd.n, hd.sample_ns, hd.guest_ns, hd.input_seq);
         let v = &mut self.viewers[vi];
         let vh = &mut v.heads[hu];
         let lease_seq = vh.next_lease_seq;
@@ -1217,6 +1221,7 @@ impl Engine {
             guest_ns,
             lease: lease_ix as u16,
             frame_flags: 0,
+            input_seq,
             lease_seq,
             damage: dmg,
         };

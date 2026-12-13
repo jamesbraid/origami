@@ -116,6 +116,7 @@ fn micro() {
         guest_ns: 0,
         lease: 0,
         frame_flags: 0,
+        input_seq: 0,
         lease_seq: 5,
         damage: Damage::Lines(vec![0xFFFF; 16]),
     };
