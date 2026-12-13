@@ -74,6 +74,12 @@ pub const CHECKS: &[(&str, Check)] = &[
     ("limits/head-too-large", limits_too_large),
     ("limits/zero-means-unlimited", limits_zero_unlimited),
     ("security/silent-connection", security_silent),
+    ("wide/depth-and-pixels", wide_pixels),
+    ("steer/offer-versions", steer_versions),
+    ("steer/closed-loop-and-block", steer_basic),
+    ("steer/no-answer", steer_no_answer),
+    ("steer/click-order", steer_click_order),
+    ("steer/cancelled-by-relative-motion", steer_cancel_rel),
     ("gpu/no-extension-no-path", crate::gpu::no_extension),
     #[cfg(unix)]
     ("gpu/join-lends-the-kind", crate::gpu::join_lends),
@@ -1861,4 +1867,276 @@ fn security_silent(c: &Ctx) -> R<()> {
     std::thread::sleep(ms(100));
     drop(idle);
     Ok(())
+}
+
+// --- wide pictures ---
+
+/// The frame's `XB30` words, red low.
+fn picture10(f: &FrameLease) -> Vec<u32> {
+    let (w, h, stride) = (f.width as usize, f.height as usize, f.stride as usize);
+    let px = f.pixels();
+    (0..h)
+        .flat_map(|y| (0..w).map(move |x| y * stride + x * 4))
+        .map(|o| u32::from_le_bytes(px[o..o + 4].try_into().unwrap()) & 0x3FFF_FFFF)
+        .collect()
+}
+
+/// Wait for a frame of `v` in the depth `fourcc` showing `step` of `pat`.
+fn settle_depth(v: &mut V, fourcc: u32, pat: u32, step: u32) -> R<FrameLease> {
+    let end = Instant::now() + WAIT;
+    loop {
+        let f = v.get(0, false)?;
+        if f.fourcc == fourcc {
+            let words = if fourcc == wire::FOURCC_XB30 {
+                picture10(&f)
+            } else {
+                picture(&f)
+            };
+            let step_seen = if fourcc == wire::FOURCC_XB30 {
+                // The 8-bit picture is the top bits of each channel.
+                let narrow: Vec<u32> = words
+                    .iter()
+                    .map(|p| (p >> 22 & 0xFF) | (p >> 12 & 0xFF) << 8 | (p >> 2 & 0xFF) << 16)
+                    .collect();
+                step_of(&narrow)
+            } else {
+                step_of(&words)
+            };
+            if step_seen == step {
+                let want = testext::pattern_picture(pat, SEED, step, f.width, f.height);
+                let want: Vec<u32> = if fourcc == wire::FOURCC_XB30 {
+                    want.iter().map(|&p| testext::widen(p)).collect()
+                } else {
+                    want
+                };
+                if let Some(i) = (0..want.len()).find(|&i| words[i] != want[i]) {
+                    return Err(format!(
+                        "depth {fourcc:#x} step {step}: word {i} is {:08x}, expected {:08x}",
+                        words[i], want[i]
+                    ));
+                }
+                return Ok(f);
+            }
+        }
+        ensure!(
+            Instant::now() < end,
+            "no frame in depth {fourcc:#x} showing step {step}"
+        );
+    }
+}
+
+fn wide_pixels(c: &Ctx) -> R<()> {
+    let mut w = V::connect(&c.t, &Opts::default().no_input().wide())?;
+    let mut n = V::connect(&c.t, &Opts::default().no_input())?;
+    let mut ctl = V::connect(&c.t, &Opts::default().no_input())?;
+    let res = (|| -> R<()> {
+        start_pat(&mut w, pattern::LINES, 1)?.release_quiet();
+        let (ms_w, ms_n) = (w.head(0)?.mode_serial, n.head(0)?.mode_serial);
+        ensure!(
+            w.head(0)?.fourcc == wire::FOURCC_XR24,
+            "a head that is not wide came as {:#x}",
+            w.head(0)?.fourcc
+        );
+        ctl.stim(0, kind::WIDE, 0, 0, 1)?;
+        ctl.pat(0, pattern::LINES, SEED, 3)?;
+        ctl.sync()?;
+        settle_depth(&mut w, wire::FOURCC_XB30, pattern::LINES, 3)?.release_quiet();
+        ensure!(
+            w.head(0)?.mode_serial != ms_w,
+            "the depth change was not a new mode"
+        );
+        // A viewer that did not set WIDE is never given XB30 and sees no new mode.
+        settle_depth(&mut n, wire::FOURCC_XR24, pattern::LINES, 3)?.release_quiet();
+        ensure!(
+            n.head(0)?.mode_serial == ms_n && n.head(0)?.fourcc == wire::FOURCC_XR24,
+            "a viewer without WIDE saw the depth change"
+        );
+        ctl.stim(0, kind::WIDE, 0, 0, 0)?;
+        ctl.pat(0, pattern::LINES, SEED, 4)?;
+        ctl.sync()?;
+        settle_depth(&mut w, wire::FOURCC_XR24, pattern::LINES, 4)?.release_quiet();
+        Ok(())
+    })();
+    let _ = ctl.stim(0, kind::WIDE, 0, 0, 0);
+    res
+}
+
+// --- pointer steering ---
+
+fn steer_viewer(c: &Ctx, min: u16, max: u16) -> R<V> {
+    let mut v = V::connect(&c.t, &Opts::default().steer(min, max))?;
+    v.send(&wire::input_claim(true))?;
+    v.ack(1)?;
+    Ok(v)
+}
+
+/// Where the test cursor, standing for the guest's, is drawn.
+fn guest_cursor(ctl: &mut V, x: u64, y: u64) -> R<()> {
+    ctl.stim(0, kind::CURSOR_MOVE, x | y << 16, 0, 1)?;
+    ctl.sync()
+}
+
+fn next_echo(v: &mut V, what: &str) -> R<testext::InputEcho> {
+    v.item(WAIT, |i| match i {
+        Item::Echo(e) => Some(*e),
+        _ => None,
+    })?
+    .ok_or_else(|| format!("no echo: {what}"))
+}
+
+fn expect_echo(v: &mut V, kind: u32, code: u32, a: i32, b: i32) -> R<()> {
+    let e = next_echo(v, &format!("kind {kind}"))?;
+    ensure!(
+        e.kind == kind && (kind == echo::REPORT_END || (e.code, e.a, e.b) == (code, a, b)),
+        "echo {e:?}, expected kind {kind} code {code} ({a}, {b})"
+    );
+    Ok(())
+}
+
+/// A steering packet and the end of its report.
+fn expect_step(v: &mut V, dx: i32, dy: i32) -> R<()> {
+    expect_echo(v, echo::STEERING, 0, dx, dy)?;
+    expect_echo(v, echo::REPORT_END, 0, 0, 0)
+}
+
+fn expect_done(v: &mut V, reason: u32, at: Option<(i32, i32)>) -> R<()> {
+    let (r, x, y) = v
+        .item(WAIT, |i| match i {
+            Item::SteerDone { reason, x, y, .. } => Some((*reason, *x, *y)),
+            _ => None,
+        })?
+        .ok_or("no STEER_DONE")?;
+    ensure!(r == reason, "STEER_DONE reason {r}, expected {reason}");
+    ensure!(
+        at.is_none_or(|a| a == (x, y)),
+        "STEER_DONE at ({x}, {y}), expected {at:?}"
+    );
+    Ok(())
+}
+
+fn steer_versions(c: &Ctx) -> R<()> {
+    // Which version each offered range is accepted at, 0 for none.
+    for (min, max, want) in [
+        (1, 1, 1),
+        (1, 2, 2),
+        (2, 2, 2),
+        (1, 65535, 2),
+        (3, 4, 0),
+        (2, 1, 0),
+        (0, 2, 2),
+    ] {
+        let v = V::connect(&c.t, &Opts::default().no_input().steer(min, max))?;
+        ensure!(
+            v.steer_ver == want,
+            "offer {min}..{max} accepted at {}, expected {want}",
+            v.steer_ver
+        );
+    }
+    Ok(())
+}
+
+fn steer_basic(c: &Ctx) -> R<()> {
+    let mut ctl = V::connect(&c.t, &Opts::default().no_input())?;
+    let mut v = steer_viewer(c, 1, 2)?;
+    let one = V::connect(&c.t, &Opts::default().no_input().steer(1, 1))?;
+    let plain = V::connect(&c.t, &Opts::default().no_input())?;
+    let (h, o) = (v.head(0)?, one.head(0)?);
+    ensure!(
+        h.pointer_mode == wire::POINTER_STEERED && h.flags & wire::HEAD_STEERABLE != 0,
+        "version 2 viewer: pointer mode {}, flags {:#x}",
+        h.pointer_mode,
+        h.flags
+    );
+    ensure!(
+        o.pointer_mode == wire::POINTER_STEERED && o.flags & wire::HEAD_STEERABLE == 0,
+        "version 1 viewer: pointer mode {}, flags {:#x}",
+        o.pointer_mode,
+        o.flags
+    );
+    ensure!(
+        plain.head(0)?.pointer_mode == wire::POINTER_RELATIVE,
+        "a viewer without steering got pointer mode {}",
+        plain.head(0)?.pointer_mode
+    );
+    guest_cursor(&mut ctl, 10, 10)?;
+    v.send(&wire::abs(0, 110, 60))?;
+    v.send(&wire::sync(0, 0))?;
+    // One packet, sized from a gain of one.
+    expect_step(&mut v, 100, 50)?;
+    guest_cursor(&mut ctl, 110, 60)?;
+    expect_done(&mut v, 1, Some((110, 60)))?;
+    let (_, kind_seen, x, y) = v
+        .s
+        .state
+        .steer(
+            v.s.welcome
+                .accepts
+                .iter()
+                .find(|a| a.name == wire::STEERING_EXT)
+                .map_or(0, |a| u32::from_le_bytes(a.payload[..4].try_into().unwrap()) as usize),
+        )
+        .ok_or("no steering block")?;
+    ensure!(
+        (kind_seen, x, y) == (1, 110, 60),
+        "block holds kind {kind_seen} at ({x}, {y})"
+    );
+    Ok(())
+}
+
+fn steer_no_answer(c: &Ctx) -> R<()> {
+    let mut ctl = V::connect(&c.t, &Opts::default().no_input())?;
+    let mut v = steer_viewer(c, 1, 2)?;
+    guest_cursor(&mut ctl, 0, 0)?;
+    v.send(&wire::abs(0, 50, 50))?;
+    expect_step(&mut v, 50, 50)?;
+    // A guest that never answers ends the move in 250 ms of its time.
+    expect_done(&mut v, 3, None)
+}
+
+fn steer_click_order(c: &Ctx) -> R<()> {
+    let mut ctl = V::connect(&c.t, &Opts::default().no_input())?;
+    let mut v = steer_viewer(c, 1, 2)?;
+    guest_cursor(&mut ctl, 0, 0)?;
+    v.send(&wire::abs(0, 90, 50))?;
+    expect_step(&mut v, 90, 50)?;
+    // A click waits for the move; a key behind it waits for the click.
+    v.send(&wire::button(0, 0, 1))?;
+    v.send(&wire::key(0, 30, 1))?;
+    v.send(&wire::button(0, 0, 0))?;
+    v.sync()?;
+    ensure!(
+        v.item(ms(100), |i| matches!(i, Item::Echo(_)).then_some(()))?
+            .is_none(),
+        "a click reached the guest during the move"
+    );
+    guest_cursor(&mut ctl, 90, 50)?;
+    expect_done(&mut v, 1, Some((90, 50)))?;
+    for (kind, code, a) in [
+        (echo::BUTTON, 0, 1),
+        (echo::REPORT_END, 0, 0),
+        (echo::KEY, 30, 1),
+        (echo::REPORT_END, 0, 0),
+        (echo::BUTTON, 0, 0),
+        (echo::REPORT_END, 0, 0),
+    ] {
+        expect_echo(&mut v, kind, code, a, 0)?;
+    }
+    Ok(())
+}
+
+fn steer_cancel_rel(c: &Ctx) -> R<()> {
+    let mut ctl = V::connect(&c.t, &Opts::default().no_input())?;
+    let mut v = steer_viewer(c, 1, 2)?;
+    guest_cursor(&mut ctl, 0, 0)?;
+    v.send(&wire::abs(0, 90, 50))?;
+    expect_step(&mut v, 90, 50)?;
+    v.send(&wire::button(0, 0, 1))?;
+    v.send(&wire::rel(0, 3, 4))?;
+    v.send(&wire::sync(0, 0))?;
+    // Relative motion ends the move, the click goes first and the motion follows.
+    expect_done(&mut v, 4, None)?;
+    expect_echo(&mut v, echo::BUTTON, 0, 1, 0)?;
+    expect_echo(&mut v, echo::REPORT_END, 0, 0, 0)?;
+    expect_echo(&mut v, echo::REL, 0, 3, 4)?;
+    expect_echo(&mut v, echo::REPORT_END, 0, 0, 0)
 }

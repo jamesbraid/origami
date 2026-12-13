@@ -35,6 +35,8 @@ pub struct Opts {
     pub max_w: u32,
     pub max_h: u32,
     pub test: bool,
+    /// Offer `qemu.pointer-steering` at these versions (min, max).
+    pub steer: Option<(u16, u16)>,
 }
 
 impl Default for Opts {
@@ -45,6 +47,7 @@ impl Default for Opts {
             max_w: 16384,
             max_h: 16384,
             test: true,
+            steer: None,
         }
     }
 }
@@ -56,6 +59,15 @@ impl Opts {
     }
     pub fn rw(mut self) -> Self {
         self.features |= wire::feat::RW_PIXELS;
+        self
+    }
+    /// A viewer that can draw `XB30`.
+    pub fn wide(mut self) -> Self {
+        self.features |= wire::feat::WIDE;
+        self
+    }
+    pub fn steer(mut self, min: u16, max: u16) -> Self {
+        self.steer = Some((min, max));
         self
     }
     pub fn no_input(mut self) -> Self {
@@ -71,7 +83,9 @@ pub enum Item {
     CursorNotify { head: u32, seq: u32 },
     CursorImage(wire::CursorImage),
     InputAck(u32),
-    InputState { flags: u32 },
+    InputState { flags: u32, leds: u32 },
+    /// `STEER_DONE`: the move on `head` ended for `reason` with the guest cursor at (x, y).
+    SteerDone { head: u32, reason: u32, x: i32, y: i32 },
     RegionGone(u32),
     Echo(InputEcho),
     ControlDone { op: u32, result: u32 },
@@ -87,6 +101,9 @@ pub enum Got {
 pub struct V {
     pub s: Session,
     pub ix: u8,
+    /// The index and version `qemu.pointer-steering` was accepted at, or 0.
+    pub steer_ix: u8,
+    pub steer_ver: u16,
     pub id: u32,
     pub log: Vec<Item>,
     pending: VecDeque<Got>,
@@ -109,6 +126,14 @@ impl V {
                 payload: vec![],
             });
         }
+        if let Some((min, max)) = o.steer {
+            offers.push(wire::Offer {
+                name: wire::STEERING_EXT.into(),
+                version_min: min,
+                version_max: max,
+                payload: vec![],
+            });
+        }
         let p = HelloParams {
             name: "conformance".into(),
             features,
@@ -127,9 +152,17 @@ impl V {
             .map_or(0, |a| a.index);
         ensure!(!o.test || ix != 0, "the producer did not enable qemu.test");
         let id = s.welcome.viewer_id;
+        let steer = s
+            .welcome
+            .accepts
+            .iter()
+            .find(|a| a.name == wire::STEERING_EXT);
+        let (steer_ix, steer_ver) = steer.map_or((0, 0), |a| (a.index, a.version));
         Ok(V {
             s,
             ix,
+            steer_ix,
+            steer_ver,
             id,
             log: vec![],
             pending: VecDeque::new(),
@@ -153,9 +186,22 @@ impl V {
             }),
             Event::CursorImage(c) => Got::Item(Item::CursorImage(c)),
             Event::InputAck(s) => Got::Item(Item::InputAck(s)),
-            Event::InputState { flags, .. } => Got::Item(Item::InputState { flags }),
+            Event::InputState { flags, leds } => Got::Item(Item::InputState { flags, leds }),
             Event::RegionGone(r) => Got::Item(Item::RegionGone(r)),
             Event::Unknown { .. } => Got::Item(Item::Other),
+            Event::Ext { ty, msg } if self.steer_ix != 0 && (ty >> 8) as u8 == self.steer_ix => {
+                let word = |at: usize| u32::from_le_bytes(msg[at..at + 4].try_into().unwrap());
+                Got::Item(if (ty & 0xFF) as u8 == wire::STEER_DONE && msg.len() >= 24 {
+                    Item::SteerDone {
+                        head: word(8),
+                        reason: word(12),
+                        x: word(16) as i32,
+                        y: word(20) as i32,
+                    }
+                } else {
+                    Item::Other
+                })
+            }
             Event::Ext { ty, msg } => {
                 let local = (ty & 0xFF) as u8;
                 let it = match local {
