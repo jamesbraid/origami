@@ -51,6 +51,10 @@ pub mod op {
     pub const GPU_STRICT: u32 = 9;
     /// The head's GPU images could not be filled, as a worker reports.
     pub const GPU_FAILED: u32 = 10;
+    /// `arg` 1: the next GPU buffer the producer makes fails; 0: it works again.
+    pub const GPU_ALLOC_FAILS: u32 = 11;
+    /// `arg` 1: a GPU kind's handle cannot be carried to the viewer; 0: it can.
+    pub const GPU_CARRIAGE_FAILS: u32 = 12;
 }
 
 pub mod echo {
@@ -174,9 +178,10 @@ impl InputEcho {
     }
 }
 
-/// Counters since the producer started. 112 bytes: ten u64, u32 `sets` and
-/// u32 `max_queued`, then `frames_acked` and `frames_replaced`. A shorter
-/// message decodes with zero for the counters it lacks.
+/// Counters since the producer started. 128 bytes: ten u64, u32 `sets` and
+/// u32 `max_queued`, then `frames_acked`, `frames_replaced`,
+/// `gpu_buffer_failures` and `path_fallbacks`. A shorter message decodes with
+/// zero for the counters it lacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Stats {
     pub samples: u64,
@@ -195,6 +200,10 @@ pub struct Stats {
     pub frames_acked: u64,
     /// Unsent `FRAME`s a newer one took the place of.
     pub frames_replaced: u64,
+    /// Times a GPU kind failed: at a start point or mid-stream.
+    pub gpu_buffer_failures: u64,
+    /// Heads put on shared memory though the viewer listed a GPU kind first.
+    pub path_fallbacks: u64,
 }
 
 impl Stats {
@@ -212,6 +221,7 @@ impl Stats {
             .u32(self.sets)
             .u32(self.max_queued);
         o.u64(self.frames_acked).u64(self.frames_replaced);
+        o.u64(self.gpu_buffer_failures).u64(self.path_fallbacks);
         o.finish()
     }
     pub fn decode(m: &[u8]) -> Result<Stats, WireError> {
@@ -237,6 +247,10 @@ impl Stats {
         if m.len() >= 112 {
             s.frames_acked = r.u64()?;
             s.frames_replaced = r.u64()?;
+        }
+        if m.len() >= 128 {
+            s.gpu_buffer_failures = r.u64()?;
+            s.path_fallbacks = r.u64()?;
         }
         Ok(s)
     }
@@ -333,9 +347,23 @@ mod tests {
             ..Default::default()
         };
         let m = s.encode(2);
-        assert_eq!(m.len(), 112);
+        assert_eq!(m.len(), 128);
         assert_eq!(u64::from_le_bytes(m[96..104].try_into().unwrap()), 2);
         assert_eq!(u64::from_le_bytes(m[104..112].try_into().unwrap()), 1);
+        assert_eq!(Stats::decode(&m).unwrap(), s);
+        assert_eq!(Stats::decode(&m[..112]).unwrap(), s);
+    }
+
+    #[test]
+    fn stats_carry_the_gpu_counters_at_112_and_120() {
+        let s = Stats {
+            gpu_buffer_failures: 4,
+            path_fallbacks: 5,
+            ..Default::default()
+        };
+        let m = s.encode(2);
+        assert_eq!(u64::from_le_bytes(m[112..120].try_into().unwrap()), 4);
+        assert_eq!(u64::from_le_bytes(m[120..128].try_into().unwrap()), 5);
         assert_eq!(Stats::decode(&m).unwrap(), s);
     }
 

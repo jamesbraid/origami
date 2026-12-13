@@ -2114,6 +2114,7 @@ mod tests {
                 code,
                 major_min: 0,
                 major_max: 0,
+                reserved: 0,
                 text: String::new(),
             })
         };

@@ -322,6 +322,7 @@ fn producer_messages_sit_where_the_tables_put_them() {
         code: 1,
         major_min: 3,
         major_max: 4,
+        reserved: 0,
         text: "no".into(),
     };
     let m = e.encode();

@@ -56,6 +56,9 @@ pub mod err {
     pub const LIMIT: u32 = 5;
     pub const SHUTDOWN: u32 = 7;
     pub const INTERNAL: u32 = 8;
+    /// The GPU path of a head failed; `reserved` carries the reason code. Sent
+    /// only to a viewer that offered `qemu.gpu-buffers`, which reconnects.
+    pub const GPU_BUFFERS: u32 = 9;
 }
 
 pub mod feat {
@@ -986,6 +989,8 @@ pub struct ErrorMsg {
     pub code: u32,
     pub major_min: u16,
     pub major_max: u16,
+    /// `GPU_BUFFERS`: the reason code; zero otherwise.
+    pub reserved: u32,
     pub text: String,
 }
 
@@ -995,6 +1000,7 @@ impl ErrorMsg {
             code,
             major_min: MAJOR,
             major_max: MAJOR,
+            reserved: 0,
             text: text.into(),
         }
     }
@@ -1002,7 +1008,7 @@ impl ErrorMsg {
         let mut o = Out::new(ty::ERROR, 0);
         o.u32(self.code).u16(self.major_min).u16(self.major_max);
         o.u32(self.text.len() as u32)
-            .u32(0)
+            .u32(self.reserved)
             .bytes(self.text.as_bytes());
         o.finish()
     }
@@ -1015,12 +1021,13 @@ impl ErrorMsg {
         let major_min = r.u16()?;
         let major_max = r.u16()?;
         let n = r.u32()? as usize;
-        r.skip(4)?;
+        let reserved = r.u32()?;
         let text = String::from_utf8_lossy(r.take(n)?).into_owned();
         Ok(ErrorMsg {
             code,
             major_min,
             major_max,
+            reserved,
             text,
         })
     }
