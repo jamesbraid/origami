@@ -5,6 +5,7 @@
 pub mod android;
 
 use super::gpu_buffers::{self, KindAnswer, Path};
+use super::hardware::BufferTable;
 use super::regions::{Expect, GpuPlane, GpuSlot, Mapping, PortTable, StateView};
 use super::sys::{self, AsSock, Passed, UnixStream};
 use super::transport::{send_all, Fault, Reader};
@@ -400,6 +401,7 @@ pub struct Session {
     /// The storage classes `HELLO` listed: no other may arrive.
     classes: Vec<u32>,
     ports: Arc<PortTable>,
+    buffers: Arc<BufferTable>,
     ready: bool,
     handles_seen_sent: u64,
     pub frames_received: u64,
@@ -433,6 +435,7 @@ fn region_kind(b: &Backing) -> Option<u32> {
             GpuPlane::Dmabuf(_) => gpu_buffers::KIND_DMABUF,
             GpuPlane::Win32(_) => gpu_buffers::KIND_D3D12,
             GpuPlane::Iosurface(_) => gpu_buffers::KIND_IOSURFACE,
+            GpuPlane::Ahb(_) => gpu_buffers::KIND_AHB,
         },
         Backing::Fence => return None,
     })
@@ -504,6 +507,7 @@ impl Session {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Session, SessionError> {
         let ports = PortTable::new(mach.as_ref().map_or(release_port as fn(u32), |m| m.1));
+        let buffers = BufferTable::new();
         let mut reader = Reader::new();
         let mut welcome: Option<Welcome> = None;
         let mut gpu: Option<GpuAccept> = None;
@@ -543,8 +547,13 @@ impl Session {
                     }
                     ToViewer::Error(e) => return Err(producer_error(e)),
                     ToViewer::Region(r) => {
-                        let m = map_region(&r, fd, &classes, &ports)?;
+                        let m = map_region(&r, fd, &classes, &ports, &buffers)?;
                         regions.insert(r.id, (r, m));
+                    }
+                    ToViewer::Other { ty, .. }
+                        if welcome.as_ref().is_some_and(|w| is_side_socket(ty, w)) =>
+                    {
+                        start_side(&buffers, &classes, fd)?;
                     }
                     ToViewer::Head(h) => {
                         let n = h.head as usize;
@@ -579,7 +588,7 @@ impl Session {
                         let w = welcome
                             .ok_or_else(|| SessionError::Protocol("READY before WELCOME".into()))?;
                         return Session::finish(
-                            stream, reader, w, gpu, regions, heads, early, classes, ports,
+                            stream, reader, w, gpu, regions, heads, early, classes, ports, buffers,
                         );
                     }
                     _ => {}
@@ -612,6 +621,7 @@ impl Session {
         early: Vec<Event>,
         classes: Vec<u32>,
         ports: Arc<PortTable>,
+        buffers: Arc<BufferTable>,
     ) -> Result<Session, SessionError> {
         let closed = Arc::new(AtomicBool::new(false));
         let state_map = regions
@@ -648,6 +658,7 @@ impl Session {
             regions: regions.into_iter().map(|(k, (_, m))| (k, m)).collect(),
             classes,
             ports,
+            buffers,
             ready: true,
             handles_seen_sent: 0,
             frames_received: 0,
@@ -752,12 +763,13 @@ impl Session {
         match msg? {
             ToViewer::Frame(f) => self.on_frame(f)?,
             ToViewer::Region(r) => {
-                let m = map_region(&r, fd, &self.classes, &self.ports)?;
+                let m = map_region(&r, fd, &self.classes, &self.ports, &self.buffers)?;
                 self.regions.insert(r.id, m);
             }
             ToViewer::RegionGone(id) => {
                 self.regions.remove(&id);
                 self.ports.discard(id);
+                self.buffers.discard(id);
                 self.pending.push_back(Event::RegionGone(id));
             }
             ToViewer::Head(h) => {
@@ -787,7 +799,9 @@ impl Session {
             }
             ToViewer::Other { ty, msg, .. } => {
                 let gpu = self.gpu.as_ref().map(|g| g.index);
-                if gpu.is_some_and(|i| ty >> 8 == u16::from(i)) {
+                if is_side_socket(ty, &self.welcome) {
+                    start_side(&self.buffers, &self.classes, fd)?;
+                } else if gpu.is_some_and(|i| ty >> 8 == u16::from(i)) {
                     self.on_gpu_message((ty & 0xFF) as u8, ty, msg)?;
                 } else if ty >= 0x0100 {
                     self.pending.push_back(Event::Ext { ty, msg });
@@ -823,8 +837,6 @@ impl Session {
                 let (head, kind) = gpu_buffers::decode_path_available(&msg)?;
                 self.pending.push_back(Event::PathAvailable { head, kind });
             }
-            // The side socket of hardware buffers: no importer takes them yet.
-            gpu_buffers::SIDE_SOCKET => {}
             _ => self.pending.push_back(Event::Ext { ty, msg }),
         }
         Ok(())
@@ -908,6 +920,34 @@ fn close_orphans(orphans: &[(u64, u64)]) {
     }
 }
 
+/// Whether `ty` is the message that hands over the side socket hardware buffers travel on:
+/// local type 1 of `qemu.gpu-buffers`, or of QEMU's own `android.ahb`.
+fn is_side_socket(ty: u16, welcome: &Welcome) -> bool {
+    welcome.accepts.iter().any(|a| {
+        matches!(a.name.as_str(), gpu_buffers::NAME | wire::EXT_AHB)
+            && ty == wire::ext_type(a.index, gpu_buffers::SIDE_SOCKET)
+    })
+}
+
+fn start_side(
+    buffers: &Arc<BufferTable>,
+    classes: &[u32],
+    fd: Option<Passed>,
+) -> Result<(), SessionError> {
+    let bad = |s: &str| SessionError::Protocol(format!("side socket: {s}"));
+    if !classes.contains(&wire::STORAGE_ANDROID_HARDWARE_BUFFER) {
+        return Err(bad("this viewer did not list hardware buffers"));
+    }
+    let fd = fd.ok_or_else(|| bad("no descriptor"))?;
+    buffers.start(fd).map_err(|e| bad(&e.to_string()))
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.buffers.close();
+    }
+}
+
 /// Without a Mach registration there are no send rights to give back.
 fn release_port(_: u32) {}
 
@@ -916,18 +956,23 @@ fn map_region(
     fd: Option<Passed>,
     classes: &[u32],
     ports: &Arc<PortTable>,
+    buffers: &Arc<BufferTable>,
 ) -> Result<Backing, SessionError> {
     if !classes.contains(&r.storage) {
         return Err(SessionError::Protocol(
             "storage class this viewer did not list".into(),
         ));
     }
-    if r.storage == wire::STORAGE_IOSURFACE {
-        return gpu_region(r, None, ports);
+    // These two have no descriptor on the main stream: their handles come another way.
+    if matches!(
+        r.storage,
+        wire::STORAGE_IOSURFACE | wire::STORAGE_ANDROID_HARDWARE_BUFFER
+    ) {
+        return gpu_region(r, None, ports, buffers);
     }
     let fd = fd.ok_or_else(|| SessionError::Protocol("REGION without a handle".into()))?;
     if r.storage != wire::STORAGE_SHM {
-        return gpu_region(r, Some(fd), ports);
+        return gpu_region(r, Some(fd), ports, buffers);
     }
     if r.size == 0 || !r.size.is_multiple_of(wire::REGION_ALIGN) {
         return Err(SessionError::Protocol(
@@ -950,6 +995,7 @@ fn gpu_region(
     r: &Region,
     handle: Option<Passed>,
     ports: &Arc<PortTable>,
+    buffers: &Arc<BufferTable>,
 ) -> Result<Backing, SessionError> {
     let bad = |s: &str| SessionError::Protocol(format!("region {}: {s}", r.id));
     if r.kind == wire::KIND_FENCE && r.storage == wire::STORAGE_WIN32 && r.size == 0 {
@@ -961,10 +1007,16 @@ fn gpu_region(
     let plane = match r.storage {
         wire::STORAGE_DMABUF => GpuPlane::Dmabuf(wire::GpuRegion::decode(&r.payload)?),
         wire::STORAGE_IOSURFACE => GpuPlane::Iosurface(wire::GpuRegion::decode(&r.payload)?),
+        wire::STORAGE_ANDROID_HARDWARE_BUFFER => {
+            GpuPlane::Ahb(wire::GpuRegion::decode_android(&r.payload, r.id, r.size)?)
+        }
         _ => GpuPlane::Win32(wire::Win32Region::decode(&r.payload)?),
     };
     if r.storage == wire::STORAGE_IOSURFACE {
         ports.expect(r.id);
+    }
+    if r.storage == wire::STORAGE_ANDROID_HARDWARE_BUFFER {
+        buffers.expect(r.id);
     }
     let slot = GpuSlot {
         handle,
@@ -972,6 +1024,7 @@ fn gpu_region(
         plane,
         region: r.id,
         ports: (r.storage == wire::STORAGE_IOSURFACE).then(|| ports.clone()),
+        buffers: (r.storage == wire::STORAGE_ANDROID_HARDWARE_BUFFER).then(|| buffers.clone()),
     };
     if !slot.fits() {
         return Err(bad("the plane lies outside its memory"));

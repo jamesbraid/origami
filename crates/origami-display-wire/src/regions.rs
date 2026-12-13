@@ -300,6 +300,8 @@ pub struct GpuSlot {
     pub region: u32,
     /// Where an IOSurface slot's Mach port arrives.
     pub ports: Option<Arc<PortTable>>,
+    /// Where a hardware-buffer slot's buffer arrives.
+    pub buffers: Option<Arc<super::hardware::BufferTable>>,
 }
 
 impl GpuSlot {
@@ -308,6 +310,24 @@ impl GpuSlot {
     pub fn take_mach_port(&self, wait: Duration) -> Result<u32, String> {
         let t = self.ports.as_ref().ok_or("not an IOSurface slot")?;
         t.take(self.region, wait)
+    }
+
+    /// A hardware-buffer slot's buffer, waiting up to `wait` for it to arrive and
+    /// checked against the plane the `REGION` announced.
+    pub fn take_hardware_buffer(
+        &self,
+        wait: Duration,
+    ) -> Result<super::hardware::HardwareBuffer, String> {
+        let GpuPlane::Ahb(plane) = &self.plane else {
+            return Err("not a hardware-buffer slot".into());
+        };
+        let table = self
+            .buffers
+            .as_ref()
+            .ok_or("no side socket for this slot")?;
+        let buffer = table.take(self.region, wait)?;
+        buffer.check(plane)?;
+        Ok(buffer)
     }
 }
 
@@ -412,31 +432,32 @@ pub enum GpuPlane {
     Dmabuf(super::wire::GpuRegion),
     Win32(super::wire::Win32Region),
     Iosurface(super::wire::GpuRegion),
+    Ahb(super::wire::GpuRegion),
 }
 
 impl GpuSlot {
     pub fn fourcc(&self) -> u32 {
         match self.plane {
-            GpuPlane::Dmabuf(p) | GpuPlane::Iosurface(p) => p.fourcc,
+            GpuPlane::Dmabuf(p) | GpuPlane::Iosurface(p) | GpuPlane::Ahb(p) => p.fourcc,
             GpuPlane::Win32(p) => p.fourcc,
         }
     }
     /// Where row 0 starts, in bytes.
     pub fn offset(&self) -> u64 {
         match self.plane {
-            GpuPlane::Dmabuf(p) | GpuPlane::Iosurface(p) => u64::from(p.offset),
+            GpuPlane::Dmabuf(p) | GpuPlane::Iosurface(p) | GpuPlane::Ahb(p) => u64::from(p.offset),
             GpuPlane::Win32(_) => 0,
         }
     }
     pub fn stride(&self) -> u32 {
         match self.plane {
-            GpuPlane::Dmabuf(p) | GpuPlane::Iosurface(p) => p.stride,
+            GpuPlane::Dmabuf(p) | GpuPlane::Iosurface(p) | GpuPlane::Ahb(p) => p.stride,
             GpuPlane::Win32(p) => p.stride,
         }
     }
     pub fn size_px(&self) -> (u32, u32) {
         match self.plane {
-            GpuPlane::Dmabuf(p) | GpuPlane::Iosurface(p) => (p.width, p.height),
+            GpuPlane::Dmabuf(p) | GpuPlane::Iosurface(p) | GpuPlane::Ahb(p) => (p.width, p.height),
             GpuPlane::Win32(p) => (p.width, p.height),
         }
     }

@@ -645,6 +645,29 @@ impl GpuRegion {
         Ok(plane)
     }
 
+    /// The plane of an Android `REGION` payload, in either dialect: this
+    /// producer's own plane, or QEMU's version, size, format and stride fields.
+    pub fn decode_android(payload: &[u8], id: u32, size: u64) -> R<Self> {
+        if payload.starts_with(&FOURCC_AB24.to_le_bytes()) {
+            return Self::decode_ahb(payload, id, size);
+        }
+        let field = |at: usize| {
+            payload
+                .get(at..at + 4)
+                .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+                .ok_or(WireError("short Android hardware buffer payload"))
+        };
+        Ok(GpuRegion {
+            fourcc: FOURCC_AB24,
+            flags: GPU_WRITTEN,
+            modifier: 0,
+            offset: 0,
+            stride: field(16)? * 4,
+            width: field(4)?,
+            height: field(8)?,
+        })
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let mut o = Out::new(0, 0);
         o.u32(self.fourcc).u32(self.flags).u64(self.modifier);

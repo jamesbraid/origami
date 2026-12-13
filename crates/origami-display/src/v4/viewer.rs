@@ -460,6 +460,7 @@ impl Viewer {
                 wire::STORAGE_WIN32 => Some(wire::EXT_WIN32),
                 wire::STORAGE_IOSURFACE => Some(wire::EXT_IOSURFACE),
                 wire::STORAGE_DMABUF => Some(wire::EXT_DMABUF),
+                wire::STORAGE_ANDROID_HARDWARE_BUFFER => Some(wire::EXT_AHB),
                 _ => None,
             };
             if let Some(ext) = ext {
@@ -834,8 +835,11 @@ impl Viewer {
                 {
                     return Err(GpuImportError::new(reason, "forced by the test hook"));
                 }
-                // The importers draw blue-first planes only; XB24 would be a stale picture.
-                if !matches!(g.fourcc(), wire::FOURCC_XR24 | wire::FOURCC_BGRA) {
+                // The buffer importers draw blue-first planes only, and XB24 would be a stale
+                // picture; a hardware buffer is a texture, which carries its own channel order.
+                let drawn = matches!(g.fourcc(), wire::FOURCC_XR24 | wire::FOURCC_BGRA)
+                    || (matches!(g.plane, GpuPlane::Ahb(_)) && g.fourcc() == wire::FOURCC_AB24);
+                if !drawn {
                     return Err(GpuImportError::new(
                         why::REPRESENTATION,
                         "not a blue-first 32-bit plane",
@@ -849,6 +853,7 @@ impl Viewer {
                     GpuPlane::Dmabuf(_) => "dma-buf",
                     GpuPlane::Win32(_) => "shared handle",
                     GpuPlane::Iosurface(_) => "iosurface",
+                    GpuPlane::Ahb(_) => "hardware buffer",
                 };
                 return Ok((Slot { gpu: Some(gpu) }, format!("imported, gpu ({how})")));
             }
@@ -1194,7 +1199,7 @@ impl InputSink for ViewerInput {
 fn is_xrgb(fourcc: u32) -> bool {
     matches!(
         fourcc,
-        wire::FOURCC_XR24 | wire::FOURCC_XB24 | wire::FOURCC_BGRA
+        wire::FOURCC_XR24 | wire::FOURCC_XB24 | wire::FOURCC_BGRA | wire::FOURCC_AB24
     )
 }
 
