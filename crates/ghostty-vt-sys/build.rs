@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs, io};
 
+mod build_support;
+use build_support::{android_target, ndk_dir, ANDROID_API, NDK_VERSION};
+
 const VERSION: &str = "1.0.1";
 const BASE: &str = "https://release.files.ghostty.org/libghostty-vt/1.0.1";
 const ZIG_VERSION: &str = "0.17.1";
@@ -22,7 +25,12 @@ const WIN_ARM64: (&str, &str) = (
 );
 
 fn main() {
-    for v in ["GHOSTTY_VT_LIB_DIR", "GHOSTTY_VT_DIR"] {
+    for v in [
+        "GHOSTTY_VT_LIB_DIR",
+        "GHOSTTY_VT_DIR",
+        "ANDROID_HOME",
+        "ANDROID_SDK_ROOT",
+    ] {
         println!("cargo:rerun-if-env-changed={v}");
     }
     println!("cargo:rerun-if-changed=ci/build-lib.sh");
@@ -78,12 +86,18 @@ fn fetch(os: &str, arch: &str) -> (PathBuf, &'static str) {
         root = root.parent().unwrap();
     }
     let cache = root.join("ghostty-vt");
-    let lib = cache.join(format!("{VERSION}-{os}-{arch}"));
+    // A different NDK version or API level is a different library.
+    let lib = cache.join(match os {
+        "android" => format!("{VERSION}-android-ndk{NDK_VERSION}-api{ANDROID_API}-{arch}"),
+        _ => format!("{VERSION}-{os}-{arch}"),
+    });
     let file = lib.join(match os {
         "windows" => "ghostty-vt.lib",
         _ => "libghostty-vt.a",
     });
     if !file.exists() {
+        // Before anything is created, so a missing NDK leaves nothing behind.
+        let android = (os == "android").then(|| android(arch));
         fs::create_dir_all(&cache).unwrap();
         // Work in a private directory and rename it in, so two builds at
         // once never see a half-written library.
@@ -106,7 +120,8 @@ fn fetch(os: &str, arch: &str) -> (PathBuf, &'static str) {
                 unzip_member(&zip, "lib/ghostty-vt.lib", &tmp);
                 unzip_member(&zip, "bin/ghostty-vt.dll", &tmp);
             }
-            "linux" => build_linux(&tmp),
+            "linux" => build_with_zig(&tmp, None),
+            "android" => build_with_zig(&tmp, android),
             _ => panic!("libghostty-vt has no build for {os}"),
         }
         for z in fs::read_dir(&tmp).unwrap().flatten() {
@@ -115,7 +130,7 @@ fn fetch(os: &str, arch: &str) -> (PathBuf, &'static str) {
             }
         }
         let built = match os {
-            "linux" => tmp.join("lib"),
+            "linux" | "android" => tmp.join("lib"),
             _ => tmp.clone(),
         };
         let _ = fs::remove_dir_all(&lib);
@@ -127,10 +142,27 @@ fn fetch(os: &str, arch: &str) -> (PathBuf, &'static str) {
     (lib, lib_name(os))
 }
 
-fn build_linux(into: &Path) {
+/// Zig's target and the NDK for an Android build. Zig has no bionic, so the
+/// build gets this exact NDK from ANDROID_NDK_HOME, whatever else is installed.
+fn android(arch: &str) -> (String, PathBuf) {
+    let target = android_target(arch).unwrap_or_else(|e| panic!("{e}"));
+    let ndk = ndk_dir(|name| env::var_os(name)).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        ndk.join("toolchains/llvm/prebuilt/linux-x86_64").is_dir(),
+        "no NDK {NDK_VERSION} at {}; run apps/android/ci/sdk.sh",
+        ndk.display()
+    );
+    (target, ndk)
+}
+
+/// Runs ci/build-lib.sh, for the host or for an Android (target, NDK).
+fn build_with_zig(into: &Path, android: Option<(String, PathBuf)>) {
     let script = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("ci/build-lib.sh");
     let mut sh = Command::new("sh");
     sh.arg(&script).arg(into);
+    if let Some((target, ndk)) = android {
+        sh.arg(target).env("ANDROID_NDK_HOME", ndk);
+    }
     // A zig on PATH is used only if it is the pinned version; otherwise the
     // pinned one is fetched and unpacked here (no xz binary needed).
     let have = Command::new("zig").arg("version").output();
@@ -147,7 +179,8 @@ fn build_linux(into: &Path) {
 
 /// The pinned Zig, unpacked beside the cache.
 fn zig(into: &Path) -> PathBuf {
-    let (arch, sha) = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
+    // Zig runs on the build machine, whatever the target is.
+    let (arch, sha) = match env::consts::ARCH {
         "x86_64" => (
             "x86_64",
             "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a",

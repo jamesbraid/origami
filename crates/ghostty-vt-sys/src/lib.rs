@@ -3,6 +3,10 @@
 
 #![allow(non_camel_case_types)]
 
+#[cfg(test)]
+#[path = "../build_support.rs"]
+mod build_support;
+
 use core::ffi::c_void;
 
 pub type GhosttyTerminal = *mut c_void;

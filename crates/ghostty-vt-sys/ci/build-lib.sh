@@ -1,5 +1,6 @@
 #!/bin/sh
-# usage: build-lib.sh OUT   Builds the pinned libghostty-vt into OUT/{lib,include}.
+# usage: build-lib.sh OUT [ZIG_TARGET]   Builds the pinned libghostty-vt into OUT/{lib,include}.
+# ZIG_TARGET is aarch64-linux-android.30 or x86_64-linux-android.30, with ANDROID_NDK_HOME set.
 # Uses zig 0.17.1 from PATH, else fetches it (needs curl and xz).
 set -eu
 V=1.0.1
@@ -9,6 +10,13 @@ KEY=RWQlAjJC23149WL2sEpT/l0QKy7hMIFhYdQOFy0Z7z7PbneUgvlsnYcV
 BASE=https://release.files.ghostty.org/libghostty-vt/$V
 ZIG_V=0.17.1
 OUT=$1
+case ${2:-} in
+  '') TARGET= ;;
+  aarch64-linux-android.30|x86_64-linux-android.30)
+    : "${ANDROID_NDK_HOME:?build-lib.sh: Android needs ANDROID_NDK_HOME}"
+    TARGET=-Dtarget=$2 ;;
+  *) echo "build-lib.sh: unsupported target $2" >&2; exit 1 ;;
+esac
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 W=$(mktemp -d)
@@ -44,4 +52,4 @@ tar -xzf libghostty-vt-$V-deps.tar.gz
 cd libghostty-vt-$V
 # A fresh cache: Zig 0.17 can crash on a populated one.
 ZIG_GLOBAL_CACHE_DIR="$W/cache" zig build --prefix "$OUT" \
-  --system "$W/libghostty-vt-$V-deps" -Doptimize=ReleaseFast -Dcpu=baseline -Dstrip
+  --system "$W/libghostty-vt-$V-deps" -Doptimize=ReleaseFast -Dcpu=baseline -Dstrip ${TARGET:+"$TARGET"}

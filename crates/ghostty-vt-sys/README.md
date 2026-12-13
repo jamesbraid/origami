@@ -10,6 +10,7 @@ by a unit test; the declarations follow `ghostty/vt/*.h` of that release.
 | --- | --- | --- |
 | Linux | `libghostty-vt.a`, static | built once from upstream's source and dependency tarballs with Zig 0.17.1 (`ci/build-lib.sh`); the build script fetches the pinned Zig itself unless `zig` is on `PATH` |
 | macOS | `libghostty-vt.a`, static (universal) | the XCFramework from upstream's release |
+| Android | `libghostty-vt.a`, static (`aarch64`, `x86_64`) | the same Zig build, cross-compiled for API 30 against the pinned NDK under `ANDROID_HOME` (or `ANDROID_SDK_ROOT`), as xtask finds it; Zig has no bionic of its own. The cache name carries the NDK and API level |
 | Windows | `ghostty-vt.lib` (import library) and `ghostty-vt.dll` | upstream's `x86_64-windows-gnu` (or `aarch64`) zip; links with mingw |
 
 Everything is fetched by `curl` from `release.files.ghostty.org` (and
