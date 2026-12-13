@@ -369,7 +369,7 @@ impl Engine for QemuEngine {
                 spec.heads,
                 wake,
                 None,
-                HostAudio::Fixed,
+                HostAudio::of(&spec.args),
             ));
         }
     }
@@ -653,11 +653,7 @@ impl QemuSession {
     fn set_host_audio_muted(&self, muted: bool) -> Result<()> {
         match self.host_audio {
             HostAudio::Silent => Ok(()),
-            HostAudio::Fixed => Err("this machine's audio backend cannot be muted".into()),
-            #[cfg(unix)]
             HostAudio::Mutable => crate::control::set_host_audio_muted(&mut *self.qmp()?, muted),
-            #[cfg(not(unix))]
-            HostAudio::Mutable => Err("host audio mute needs a Unix host".into()),
         }
     }
 
@@ -732,7 +728,7 @@ impl Session for QemuSession {
     }
 
     fn can_mute_host_audio(&self) -> bool {
-        self.host_audio != HostAudio::Fixed
+        true
     }
 
     fn control(&self, c: Control) -> Result<()> {
@@ -980,9 +976,8 @@ mod tests {
         session.host_audio = HostAudio::Silent;
         session.set_host_audio_muted(true).unwrap();
         session.set_host_audio_muted(false).unwrap();
-        session.host_audio = HostAudio::Fixed;
-        assert!(session.set_host_audio_muted(true).is_err());
-        assert!(!session.can_mute_host_audio());
+        session.host_audio = HostAudio::Mutable;
+        assert!(session.can_mute_host_audio());
     }
 
     #[test]

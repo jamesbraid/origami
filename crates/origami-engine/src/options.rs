@@ -52,8 +52,7 @@ pub struct RunnerOptions {
     /// launches, as the host serialised it; none is checked when absent.
     pub admission: Option<String>,
     pub drive_cache: DriveCache,
-    /// Start with host audio muted, until the host unmutes it. Needs an
-    /// audio backend the engine can mute.
+    /// Start with host audio muted, until the host unmutes it.
     pub start_muted: bool,
     /// Pause the guest when a disk write fails for lack of space, and report
     /// it as a run problem.

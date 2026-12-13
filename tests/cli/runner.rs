@@ -318,7 +318,7 @@ fn the_control_socket_serves_every_verb_against_the_fake() {
     let ping = c.ping().unwrap();
     assert_eq!(ping.protocol, 1);
     assert_eq!(ping.engine, "qemu");
-    assert_eq!(ping.verbs.len(), 20);
+    assert_eq!(ping.verbs.len(), 21);
 
     let status = c.call_data(&Request::Status {}).unwrap();
     assert_eq!(status["state"], "running");

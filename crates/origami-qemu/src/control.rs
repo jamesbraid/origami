@@ -64,7 +64,6 @@ pub fn verified_qmp_within(record: &Record, read_timeout: Duration) -> Result<Qm
     Ok(qmp)
 }
 
-#[cfg(unix)]
 #[derive(serde::Serialize)]
 struct HostAudioMute {
     path: &'static str,
@@ -72,14 +71,12 @@ struct HostAudioMute {
     value: bool,
 }
 
-#[cfg(unix)]
 impl qapi::Command for HostAudioMute {
     type Ok = serde_json::Value;
     const NAME: &'static str = "qom-set";
     const ALLOW_OOB: bool = false;
 }
 
-#[cfg(unix)]
 pub(crate) fn set_host_audio_muted(qmp: &mut Qmp, muted: bool) -> Result<()> {
     qmp.execute(&HostAudioMute {
         path: "/audiodevs/hostaudio",

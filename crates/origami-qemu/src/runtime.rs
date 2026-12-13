@@ -1343,19 +1343,6 @@ impl Launched {
     }
 }
 
-/// Whether QEMU starts paused to be muted before the guest runs. A guest
-/// with no host sound has nothing to mute; a backend QEMU cannot mute is an error.
-fn muting_at_start(wanted: bool, audio: crate::audio::HostAudio) -> Result<bool> {
-    use crate::audio::HostAudio;
-    match (wanted, audio) {
-        (false, _) | (true, HostAudio::Silent) => Ok(false),
-        (true, HostAudio::Mutable) => Ok(true),
-        (true, HostAudio::Fixed) => {
-            Err("host audio must start muted, but this QEMU's audio backend cannot be muted".into())
-        }
-    }
-}
-
 /// Start QEMU for the machine in `dir`, with its console and QMP on private
 /// loopback ports, and return once QMP answers. The caller serves the
 /// machine's console and control sockets and writes the run record.
@@ -1553,18 +1540,14 @@ pub fn launch(
             }
         }
     }
-    let (audio, note) = crate::audio::arguments(&qemu, !options.no_audio);
+    let (audio, note) =
+        crate::audio::arguments(&qemu, !options.no_audio, options.runner.start_muted);
     if let Some(note) = note {
         eprintln!("origami: {note}");
     }
     args.extend(audio);
     let host_audio = crate::audio::HostAudio::of(&args);
-    let start_muted = muting_at_start(options.runner.start_muted, host_audio)?;
-    #[cfg(not(unix))]
-    if start_muted {
-        return Err("host audio can start muted only on Unix hosts".into());
-    }
-    let paused = options.hold || start_muted;
+    let paused = options.hold;
     let name = format!(
         "sgi-{}-{}",
         std::process::id(),
@@ -1637,19 +1620,7 @@ pub fn launch(
         };
         let deadline = Instant::now() + qmp_ready_timeout();
         while Instant::now() < deadline {
-            if let Ok(_qmp) = control::verified_qmp(&probe) {
-                #[cfg(unix)]
-                if start_muted {
-                    let mut qmp = _qmp;
-                    control::set_host_audio_muted(&mut qmp, true).map_err(|error| {
-                        format!("could not mute QEMU host audio at startup: {error}")
-                    })?;
-                    if !options.hold {
-                        qmp.execute(&qapi::qmp::cont {}).map_err(|error| {
-                            format!("could not start QEMU after muting: {error}")
-                        })?;
-                    }
-                }
+            if control::verified_qmp(&probe).is_ok() {
                 return Ok(Launched {
                     pid: child.id(),
                     child: Some(child),
@@ -2752,15 +2723,6 @@ mod tests {
         assert_eq!(drive_cache("qcow2", true, through), "");
         assert_eq!(drive_cache("chd", false, through), "");
         assert_eq!(drive_cache("qcow2", false, DriveCache::default()), "");
-    }
-
-    #[test]
-    fn starting_muted_needs_a_backend_that_can_be_muted() {
-        use crate::audio::HostAudio::{Fixed, Mutable, Silent};
-        assert!(muting_at_start(true, Mutable).unwrap());
-        assert!(!muting_at_start(true, Silent).unwrap());
-        assert!(!muting_at_start(false, Fixed).unwrap());
-        assert!(muting_at_start(true, Fixed).is_err());
     }
 
     #[test]

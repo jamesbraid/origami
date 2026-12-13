@@ -41,7 +41,11 @@ fn audio_is_on_by_default_with_the_hosts_preferred_backend() {
     let root = tempfile::tempdir().unwrap();
     let (argv, log) = run(root.path(), "lifetime=60", &[]);
     assert!(
-        has_option(&argv, "-audio", &format!("driver={}", preferred())),
+        has_option(
+            &argv,
+            "-audio",
+            &format!("driver={},id=hostaudio", preferred())
+        ),
         "{argv:?}"
     );
     assert!(!log.contains("guest audio is off"), "{log}");
