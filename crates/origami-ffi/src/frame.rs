@@ -1909,9 +1909,13 @@ mod present {
     }
 
     pub(super) unsafe fn with<T>(
-        _: *mut origami_view,
+        view: *mut origami_view,
         _: impl FnOnce(&mut Inner) -> Result<T, Fail>,
     ) -> Result<T, Fail> {
+        // A null view is the caller's mistake in every build, as with a renderer.
+        if view.is_null() {
+            return fail(Status::NullArgument, "view is null");
+        }
         fail(Status::Unsupported, "this build has no renderer")
     }
 }
