@@ -223,6 +223,49 @@ app.quit: (
     ],
     "Quit Origami (⌘Q)",
 )
+view.fit: (
+    "Fit to window",
+    "Fill the window with the picture, keeping its shape",
+    MachineRunning,
+    [
+        "⌥⌘9",
+    ],
+    "Fill the window with the picture, keeping its shape (⌥⌘9)",
+)
+view.actual-size: (
+    "Actual size",
+    "Show one device pixel for each pixel the machine draws",
+    MachineRunning,
+    [
+        "⌘0",
+    ],
+    "Show one device pixel for each pixel the machine draws (⌘0)",
+)
+view.scale-1x: (
+    "Scale 1×",
+    "Show one point for each pixel the machine draws",
+    MachineRunning,
+    [
+        "⌥⌘1",
+    ],
+    "Show one point for each pixel the machine draws (⌥⌘1)",
+)
+view.scale-2x: (
+    "Scale 2×",
+    "Show two points for each pixel the machine draws",
+    MachineRunning,
+    [
+        "⌥⌘2",
+    ],
+    "Show two points for each pixel the machine draws (⌥⌘2)",
+)
+machine.follow-mouse: (
+    "Follow my mouse",
+    "Move the pointer into the machine without capturing it",
+    MachineRunning,
+    [],
+    "Move the pointer into the machine without capturing it",
+)
 
 == shortcut groups
 Mouse: [

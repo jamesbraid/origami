@@ -92,7 +92,16 @@ fn private() -> String {
     w.item("serve", plain_serve("  cannot listen  "));
     w.item(
         "upgrade without firmware",
-        plain_upgrade("old", raw("failed; supply --prom FILE")),
+        plain_upgrade(
+            "old",
+            CoreError::machine(
+                origami_machine::error::Kinded::new(
+                    origami_machine::error::Kind::MissingFirmware,
+                    "failed; supply --prom FILE",
+                )
+                .into(),
+            ),
+        ),
     );
     w.item("upgrade other", plain_upgrade("old", raw("disk full")));
 
