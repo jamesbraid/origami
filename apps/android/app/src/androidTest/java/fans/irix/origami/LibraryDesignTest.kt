@@ -54,7 +54,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import uniffi.origami_ffi.OrigamiErrorFix
 import uniffi.origami_ffi.OrigamiErrorInfo
 import uniffi.origami_ffi.OrigamiErrorKind
-import uniffi.origami_ffi.OrigamiAndroidMemoryAdmission
+import uniffi.origami_ffi.OrigamiMemoryAdmission
 import uniffi.origami_ffi.OrigamiCommand
 import uniffi.origami_ffi.OrigamiEnabledWhen
 import uniffi.origami_ffi.OrigamiMachineState
@@ -355,8 +355,8 @@ class LibraryDesignTest {
         val darkState = mutableStateOf(false)
         val selected = LibraryNavigation().apply { select(blocked.key) }
         val allAdmissions = mapOf(
-            blocked.key to OrigamiAndroidMemoryAdmission(128u, false, 512uL, 428uL, reason),
-            available.key to OrigamiAndroidMemoryAdmission(64u, true, 512uL, 364uL, null),
+            blocked.key to OrigamiMemoryAdmission(128u, false, 512uL, 428uL, reason),
+            available.key to OrigamiMemoryAdmission(64u, true, 512uL, 364uL, null),
         )
         val admissions = mutableStateOf(allAdmissions)
         val started = mutableListOf<String>()
@@ -414,10 +414,10 @@ class LibraryDesignTest {
         val queuedTwo = machine.copy(key = "queued-two", name = "Queued Two")
         val reason = origamiNotEnoughMemory(blocked.name)
         val admissions = mapOf(
-            blocked.key to OrigamiAndroidMemoryAdmission(128u, false, 512uL, 428uL, reason),
-            available.key to OrigamiAndroidMemoryAdmission(64u, true, 512uL, 364uL, null),
-            queuedOne.key to OrigamiAndroidMemoryAdmission(64u, true, 512uL, 364uL, null),
-            queuedTwo.key to OrigamiAndroidMemoryAdmission(64u, true, 512uL, 364uL, null),
+            blocked.key to OrigamiMemoryAdmission(128u, false, 512uL, 428uL, reason),
+            available.key to OrigamiMemoryAdmission(64u, true, 512uL, 364uL, null),
+            queuedOne.key to OrigamiMemoryAdmission(64u, true, 512uL, 364uL, null),
+            queuedTwo.key to OrigamiMemoryAdmission(64u, true, 512uL, 364uL, null),
         )
         val startCommand = OrigamiCommand(
             "machine.start",

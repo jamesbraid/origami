@@ -120,6 +120,7 @@ import uniffi.origami_ffi.OrigamiSurface
 import uniffi.origami_ffi.OrigamiPlatform
 import uniffi.origami_ffi.OrigamiCachedDisk
 import uniffi.origami_ffi.OrigamiAndroidMemoryAdmission
+import uniffi.origami_ffi.OrigamiMemoryAdmission
 import uniffi.origami_ffi.OrigamiAndroidOffering
 import uniffi.origami_ffi.OrigamiComponent
 import uniffi.origami_ffi.OrigamiCommand
@@ -415,7 +416,7 @@ class MainActivity : ComponentActivity() {
         if (key != null && uri != null) importCd(key, uri, drive)
     }
     private var machines: List<OrigamiMachineSummary> by mutableStateOf(emptyList())
-    private var machineAdmissions by mutableStateOf<Map<String, OrigamiAndroidMemoryAdmission>>(emptyMap())
+    private var machineAdmissions by mutableStateOf<Map<String, OrigamiMemoryAdmission>>(emptyMap())
     private var mutedKeys by mutableStateOf<Set<String>>(emptySet())
     private var pendingStartKeys by mutableStateOf<Set<String>>(emptySet())
     private var sessionOwnedKeys by mutableStateOf<Set<String>>(emptySet())
@@ -624,13 +625,8 @@ class MainActivity : ComponentActivity() {
             if (libraryRefresh.cancelled) return@withCore
             core.setAndroidMemoryInfo(androidHostMemory(this))
             val list = core.listMachines()
-            val machineDetails = list.filter { it.state == OrigamiMachineState.NOT_RUNNING || it.state == OrigamiMachineState.EXITED }
-                .mapNotNull { row ->
-                    runCatching { core.openMachine(row.key).use { machine ->
-                        Triple(row.key, machine.androidMemoryAdmission(), machine.settings().network.mode)
-                    } }.getOrNull()
-                }
-            val admissions = machineDetails.associate { it.first to it.second }
+            val idle = list.filter { it.state == OrigamiMachineState.NOT_RUNNING || it.state == OrigamiMachineState.EXITED }
+            val admissions = idle.mapNotNull { row -> row.memoryAdmission?.let { row.key to it } }.toMap()
             val availableCommands = core.commands()
             val details = list.firstOrNull { it.key == selectedKey }?.let { row ->
                 runCatching {
@@ -658,7 +654,7 @@ class MainActivity : ComponentActivity() {
                     pendingStartKeys = list.filter { local.startCancellation(it.key) != null }.map { it.key }.toSet()
                     sessionOwnedKeys = list.filter { local.copyModeFor(it.key) != null }.map { it.key }.toSet()
                     machineAdmissions = admissions
-                    networkModeKeys = machineDetails.map { it.first }.toSet()
+                    networkModeKeys = idle.filter { it.networkMode != null }.map { it.key }.toSet()
                     libraryError = null
                     libraryFailureMessage = null
                     commands = availableCommands

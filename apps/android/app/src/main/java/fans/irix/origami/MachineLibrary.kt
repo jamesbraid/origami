@@ -95,7 +95,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import uniffi.origami_ffi.OrigamiActionKind
-import uniffi.origami_ffi.OrigamiAndroidMemoryAdmission
+import uniffi.origami_ffi.OrigamiMemoryAdmission
 import uniffi.origami_ffi.OrigamiCard
 import uniffi.origami_ffi.OrigamiCardAction
 import uniffi.origami_ffi.OrigamiCommand
@@ -238,7 +238,7 @@ internal fun MachineLibrary(
     onUpgradeMachine: ((String) -> Unit)? = null,
     onReconnectMachine: ((String) -> Unit)? = null,
     storageWarningFreeBytes: ULong? = null,
-    machineMemoryAdmissions: Map<String, OrigamiAndroidMemoryAdmission>? = null,
+    machineMemoryAdmissions: Map<String, OrigamiMemoryAdmission>? = null,
     onManageStorage: (() -> Unit)? = null,
     onNotifications: (() -> Unit)? = null,
 ) {
@@ -388,7 +388,7 @@ private fun LibraryList(
     startCommand: OrigamiCommand?, onStart: (String) -> Unit,
     startBlockedKey: String?,
     pendingStartKeys: Set<String>,
-    machineMemoryAdmissions: Map<String, OrigamiAndroidMemoryAdmission>?,
+    machineMemoryAdmissions: Map<String, OrigamiMemoryAdmission>?,
     knownNetworkKeys: Set<String>?,
     networkModes: List<OrigamiNetworkChoice>,
     storageWarningFreeBytes: ULong?, onManageStorage: (() -> Unit)?,
@@ -617,7 +617,7 @@ private fun MachineDetail(
     machineView: OrigamiMachineView?, onFailureFix: (String, OrigamiActionKind) -> Unit,
     supportedFailureFixes: Set<OrigamiActionKind>,
     onUpgradeMachine: ((String) -> Unit)?, onReconnectMachine: ((String) -> Unit)?,
-    machineMemoryAdmissions: Map<String, OrigamiAndroidMemoryAdmission>?,
+    machineMemoryAdmissions: Map<String, OrigamiMemoryAdmission>?,
     deleteEnabledKeys: Set<String>, onDeleteMachine: ((String) -> Unit)?,
     onExportMachine: ((String) -> Unit)?,
 ) {
