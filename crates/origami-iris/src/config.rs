@@ -53,16 +53,7 @@ pub fn check(file: &MachineFile) -> Result<()> {
 }
 
 pub fn check_private(file: &MachineFile) -> Result<()> {
-    check_private_on(file, cfg!(target_os = "android"))
-}
-
-/// The share switch and its NAT peer are wired only on Android so far.
-fn check_private_on(file: &MachineFile, switch_wired: bool) -> Result<()> {
-    check_mode(file, true)?;
-    if !switch_wired && (!file.share.is_empty() || file.network.mode == "private") {
-        return Err("private Iris runners cannot yet host shares or a private network here".into());
-    }
-    Ok(())
+    check_mode(file, true)
 }
 
 fn check_mode(file: &MachineFile, private: bool) -> Result<()> {
@@ -87,9 +78,7 @@ fn check_mode(file: &MachineFile, private: bool) -> Result<()> {
     if !file.network.forward.is_empty() {
         return Err("iris machines do not take port forwards yet".into());
     }
-    if !file.share.is_empty()
-        && (!private || !matches!(file.network.mode.as_str(), "user" | "private"))
-    {
+    if !file.share.is_empty() && !matches!(file.network.mode.as_str(), "user" | "private") {
         return Err("iris shares require user or hosted private networking".into());
     }
     for drive in &file.drive {
@@ -160,18 +149,43 @@ pub fn iris_toml_private(
     )
 }
 
-#[cfg(any(test, all(target_os = "android", feature = "runner")))]
+/// The console socket and the share switch's guest stream (`unix:PATH` or
+/// `tcp:HOST:PORT`) of a private runner.
+#[cfg(any(test, feature = "runner"))]
 pub(crate) struct SharedSockets<'a> {
     pub serial: &'a Path,
-    pub guest: &'a Path,
+    pub guest: &'a str,
 }
 
 struct Sockets<'a> {
     serial: Option<&'a Path>,
-    guest: Option<&'a Path>,
+    guest: Option<&'a str>,
 }
 
-#[cfg(any(test, all(target_os = "android", feature = "runner")))]
+/// [`iris_toml`] with the NIC joined to the share switch's guest stream.
+#[cfg(any(test, feature = "runner"))]
+pub(crate) fn iris_toml_switched(
+    offering: &Offering,
+    file: &MachineFile,
+    dir: &MachineDir,
+    ports: Ports,
+    guest: &str,
+) -> Result<String> {
+    iris_toml_for(
+        offering,
+        file,
+        dir,
+        ports,
+        Sockets {
+            serial: None,
+            guest: Some(guest),
+        },
+        true,
+        &[],
+    )
+}
+
+#[cfg(any(test, feature = "runner"))]
 pub(crate) fn iris_toml_shared(
     offering: &Offering,
     file: &MachineFile,
@@ -283,7 +297,7 @@ fn iris_toml_for(
         ("user" | "private", _, Some(socket)) => writeln!(
             t,
             "\n[network]\nmode = \"stream\"\nstream = {}",
-            quote_str(&format!("unix:{}", socket.display()))
+            quote_str(socket)
         )?,
         ("none", _, _) => writeln!(t, "\n[network]\nmode = \"off\"")?,
         ("private", Some(endpoint), _) => {
@@ -464,14 +478,17 @@ mod tests {
     }
 
     #[test]
-    fn android_private_shares_keep_user_mode_for_runner_wiring() {
+    fn shares_keep_user_mode_and_join_the_switch() {
         let (_, mut file) = indy();
         file.share.push(origami_machine::Share {
             name: "shared".into(),
             path: "/private/shared".into(),
         });
-        assert!(check_private_on(&file, true).is_ok());
+        assert!(check_private(&file).is_ok());
+        assert!(check(&file).is_ok());
+        file.network.mode = "tap".into();
         assert!(check(&file).is_err());
+        file.network.mode = "user".into();
         let (offering, _) = indy();
         let ports = Ports {
             console: 0,
@@ -487,7 +504,7 @@ mod tests {
                 ports,
                 SharedSockets {
                     serial: Path::new("/private/serial"),
-                    guest: Path::new("/private/switch/guest"),
+                    guest: "unix:/private/switch/guest",
                 },
                 true,
                 &[],
@@ -496,24 +513,23 @@ mod tests {
             assert!(text.contains("mode = \"stream\""));
             assert!(text.contains("stream = \"unix:/private/switch/guest\""));
         }
+        file.network.mode = "user".into();
+        let text = iris_toml_switched(
+            &offering,
+            &file,
+            &MachineDir::new("/m"),
+            Ports {
+                console: 1,
+                second: 2,
+                monitor: 3,
+            },
+            "tcp:127.0.0.1:4000",
+        )
+        .unwrap();
+        assert!(text.contains("serial_port_a"), "{text}");
+        assert!(text.contains("stream = \"tcp:127.0.0.1:4000\""), "{text}");
         file.network.mode = "none".into();
         assert!(check_private(&file).is_err());
-    }
-
-    #[test]
-    fn private_iris_refuses_what_the_switch_does_not_serve_off_android() {
-        let (_, mut file) = indy();
-        file.network.mode = "user".into();
-        assert!(check_private_on(&file, false).is_ok());
-        file.share.push(origami_machine::Share {
-            name: "shared".into(),
-            path: "/private/shared".into(),
-        });
-        assert!(check_private_on(&file, false).is_err());
-        file.share.clear();
-        file.network.mode = "private".into();
-        assert!(check_private_on(&file, false).is_err());
-        assert!(check_private_on(&file, true).is_ok());
     }
 
     #[test]
@@ -538,7 +554,7 @@ mod tests {
         file.network.mode = "tap".into();
         assert!(check_private(&file).is_err());
         file.network.mode = "private".into();
-        assert!(check_private_on(&file, true).is_ok());
+        assert!(check_private(&file).is_ok());
         file.network.endpoint = Some("tcp:127.0.0.1:1234".into());
         assert!(check_private(&file).is_err());
         file.network.endpoint = None;

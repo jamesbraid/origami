@@ -84,13 +84,14 @@ pub fn serve_with_options(
         config::check(&file)?;
     }
     let lock = lock_for_edit(dir, "starting it again")?;
+    // The guest's DNS goes through the app on Android; elsewhere iris's own resolver.
+    #[allow(unused_mut)]
+    let mut resolver: Option<Arc<dyn iris::net::DnsResolver>> = None;
     #[cfg(target_os = "android")]
-    let resolver = if file.network.mode == "user" {
+    if file.network.mode == "user" {
         let root = socket_root.ok_or("Android requires a private socket root")?;
-        Some(Arc::new(AndroidDns::open(root)?) as Arc<dyn iris::net::DnsResolver>)
-    } else {
-        None
-    };
+        resolver = Some(Arc::new(AndroidDns::open(root)?));
+    }
     #[cfg(unix)]
     let private = socket_root
         .map(|root| origami_machine::control::PrivatePaths::new(root, dir))
@@ -100,14 +101,21 @@ pub fn serve_with_options(
         paths.prepare()?;
         paths.clear_stale(&lock)?;
     }
-    #[cfg(target_os = "android")]
-    let shares = if file.share.is_empty() && file.network.mode != "private" {
-        None
-    } else {
-        let root = socket_root.ok_or("Android requires a private socket root")?;
-        origami_machine::shares::start_private(dir, &file, root)?
+    // Shares, and on private sockets a hosted private network, need the switch.
+    let shares = match socket_root {
+        #[cfg(unix)]
+        Some(root) if !file.share.is_empty() || file.network.mode == "private" => {
+            origami_machine::shares::start_private(dir, &file, root)?
+        }
+        None if !file.share.is_empty() => origami_machine::shares::start(dir, &file)?,
+        _ => None,
     };
-    #[cfg(target_os = "android")]
+    if shares.is_some() && !file.share.is_empty() {
+        eprintln!(
+            "sharing {} folder(s) on the guest network",
+            file.share.len()
+        );
+    }
     let nat_peer = if let Some(shares) = shares.as_ref().filter(|_| file.network.mode == "user") {
         let addresses = origami_machine::addressing::Addresses::of(&file)?;
         let gateway = iris::net::GatewayConfig {
@@ -162,52 +170,46 @@ pub fn serve_with_options(
     };
     #[cfg(not(unix))]
     let ports = Ports::free()?;
+    // The NIC joins the switch's guest side when there is one.
+    let guest = shares.as_ref().map(|running| match running.ports().guest {
+        origami_machine::shares::Listen::Tcp(port) => format!("tcp:127.0.0.1:{port}"),
+        origami_machine::shares::Listen::Unix(path) => format!("unix:{}", path.display()),
+    });
     #[cfg(unix)]
-    let text = match &private {
-        Some(paths) => {
-            #[cfg(target_os = "android")]
-            if let Some(shares) = &shares {
-                let origami_machine::shares::Listen::Unix(guest) = shares.ports().guest else {
-                    return Err("Android share switch needs a private socket".into());
-                };
-                config::iris_toml_shared(
-                    offering,
-                    &file,
-                    &MachineDir::new(dir),
-                    ports,
-                    config::SharedSockets {
-                        serial: &paths.console,
-                        guest: &guest,
-                    },
-                    no_audio,
-                    &diffs,
-                )?
-            } else {
-                config::iris_toml_private(
-                    offering,
-                    &file,
-                    &MachineDir::new(dir),
-                    ports,
-                    &paths.console,
-                    no_audio,
-                    &diffs,
-                )?
-            }
-            #[cfg(not(target_os = "android"))]
-            config::iris_toml_private(
-                offering,
-                &file,
-                &MachineDir::new(dir),
-                ports,
-                &paths.console,
-                no_audio,
-                &diffs,
-            )?
+    let text = match (&private, guest.as_deref()) {
+        (Some(paths), Some(guest)) => config::iris_toml_shared(
+            offering,
+            &file,
+            &MachineDir::new(dir),
+            ports,
+            config::SharedSockets {
+                serial: &paths.console,
+                guest,
+            },
+            no_audio,
+            &diffs,
+        )?,
+        (Some(paths), None) => config::iris_toml_private(
+            offering,
+            &file,
+            &MachineDir::new(dir),
+            ports,
+            &paths.console,
+            no_audio,
+            &diffs,
+        )?,
+        (None, Some(guest)) => {
+            config::iris_toml_switched(offering, &file, &MachineDir::new(dir), ports, guest)?
+        }
+        (None, None) => config::iris_toml(offering, &file, &MachineDir::new(dir), ports)?,
+    };
+    #[cfg(not(unix))]
+    let text = match guest.as_deref() {
+        Some(guest) => {
+            config::iris_toml_switched(offering, &file, &MachineDir::new(dir), ports, guest)?
         }
         None => config::iris_toml(offering, &file, &MachineDir::new(dir), ports)?,
     };
-    #[cfg(not(unix))]
-    let text = config::iris_toml(offering, &file, &MachineDir::new(dir), ports)?;
     let removable = file
         .drive
         .iter()
@@ -235,7 +237,6 @@ pub fn serve_with_options(
         .into());
     }
     let display_protocol = if display.is_some() { 4 } else { 0 };
-    #[cfg(target_os = "android")]
     let _share_lifetime = (&shares, &nat_peer);
     let name = format!("iris-{}", std::process::id());
     #[cfg(unix)]

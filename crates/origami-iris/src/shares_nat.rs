@@ -3,7 +3,8 @@
 use iris::net::{GatewayConfig, Link};
 use origami_machine::shares::Listen;
 use std::io::{self, Read, Write};
-use std::net::Shutdown;
+use std::net::{Ipv4Addr, Shutdown, TcpStream};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -12,19 +13,82 @@ use std::time::Duration;
 
 const MAX_FRAME: usize = 1518;
 
+/// The switch's network side, over a Unix socket or loopback TCP.
+enum Wire {
+    Tcp(TcpStream),
+    #[cfg(unix)]
+    Unix(UnixStream),
+}
+
+impl Wire {
+    fn connect(endpoint: &Listen) -> io::Result<Self> {
+        match endpoint {
+            Listen::Tcp(port) => {
+                let port = port.parse().map_err(io::Error::other)?;
+                Ok(Self::Tcp(TcpStream::connect((Ipv4Addr::LOCALHOST, port))?))
+            }
+            #[cfg(unix)]
+            Listen::Unix(path) => Ok(Self::Unix(UnixStream::connect(path)?)),
+            #[cfg(not(unix))]
+            Listen::Unix(_) => Err(io::Error::other("this host has no Unix sockets")),
+        }
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(match self {
+            Self::Tcp(s) => Self::Tcp(s.try_clone()?),
+            #[cfg(unix)]
+            Self::Unix(s) => Self::Unix(s.try_clone()?),
+        })
+    }
+
+    fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+        match self {
+            Self::Tcp(s) => s.shutdown(how),
+            #[cfg(unix)]
+            Self::Unix(s) => s.shutdown(how),
+        }
+    }
+}
+
+impl Read for Wire {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Tcp(s) => s.read(buf),
+            #[cfg(unix)]
+            Self::Unix(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for Wire {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Tcp(s) => s.write(buf),
+            #[cfg(unix)]
+            Self::Unix(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Tcp(s) => s.flush(),
+            #[cfg(unix)]
+            Self::Unix(s) => s.flush(),
+        }
+    }
+}
+
 pub(crate) struct NatPeer {
     stop: Arc<AtomicBool>,
-    socket: UnixStream,
+    socket: Wire,
     threads: Vec<JoinHandle<()>>,
     nat: Arc<iris::net::Running>,
 }
 
 impl NatPeer {
     pub(crate) fn start(endpoint: &Listen, config: GatewayConfig) -> io::Result<Self> {
-        let Listen::Unix(path) = endpoint else {
-            return Err(io::Error::other("share NAT needs a private Unix socket"));
-        };
-        let socket = UnixStream::connect(path)?;
+        let socket = Wire::connect(endpoint)?;
         let mut reader = socket.try_clone()?;
         let mut writer = socket.try_clone()?;
         let mut link = Link::with_gateway(config)
@@ -134,7 +198,7 @@ impl Drop for NatPeer {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use origami_net::{Endpoint, StackConfig, Switch, SwitchConfig};
@@ -247,5 +311,53 @@ mod tests {
         }
         assert!(answered, "no private DNS response through the switch");
         assert_eq!(resolver.0.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn the_nat_peer_joins_a_switch_on_loopback_tcp() {
+        let cfg = SwitchConfig::new(StackConfig {
+            mac: [8, 0, 0x69, 0, 0, 4],
+            ip: Ipv4Addr::new(10, 98, 0, 4),
+            prefix: 24,
+            aliases: vec![],
+            addressing: None,
+        });
+        let switch = Switch::start(cfg, None).unwrap();
+        let (Endpoint::Tcp(network), Endpoint::Tcp(guest)) =
+            (switch.network_endpoint(), switch.guest_endpoint())
+        else {
+            panic!("a switch with no socket directory listens on TCP")
+        };
+        let gateway = GatewayConfig {
+            gateway_ip: Ipv4Addr::new(10, 98, 0, 2),
+            client_ip: Ipv4Addr::new(10, 98, 0, 65),
+            ..Default::default()
+        };
+        let _nat = NatPeer::start(&Listen::Tcp(network.port().to_string()), gateway).unwrap();
+        let mut guest = TcpStream::connect(guest).unwrap();
+        guest
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let mut arp = vec![0xff; 6];
+        arp.extend_from_slice(&[8, 0, 0x69, 0x12, 0x34, 0x56, 8, 6]);
+        arp.extend_from_slice(&[0, 1, 8, 0, 6, 4, 0, 1, 8, 0, 0x69, 0x12, 0x34, 0x56]);
+        arp.extend_from_slice(&[10, 98, 0, 65, 0, 0, 0, 0, 0, 0, 10, 98, 0, 2]);
+        arp.resize(60, 0);
+        let mut seen = false;
+        for _ in 0..30 {
+            guest.write_all(&(arp.len() as u32).to_be_bytes()).unwrap();
+            guest.write_all(&arp).unwrap();
+            let mut header = [0; 4];
+            if guest.read_exact(&mut header).is_err() {
+                continue;
+            }
+            let mut reply = vec![0; u32::from_be_bytes(header) as usize];
+            guest.read_exact(&mut reply).unwrap();
+            if reply.len() >= 32 && reply[20..22] == [0, 2] && reply[28..32] == [10, 98, 0, 2] {
+                seen = true;
+                break;
+            }
+        }
+        assert!(seen, "the NAT gateway did not answer over TCP");
     }
 }

@@ -20,6 +20,8 @@ origami-machine = { path = "../origami-machine" }
 origami-protocol = { path = "../origami-protocol" }
 origami-qemu = { path = "../origami-qemu" }
 origami-host = { path = "../origami-host", optional = true }
+origami-net = { path = "../origami-net", optional = true }
+rtrb = { version = "0.4", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
@@ -30,8 +32,6 @@ winit = { version = "0.30", default-features = false, optional = true }
 iris = { git = "https://github.com/jamesbraid/iris", rev = "6d11fc625fa3913c566f16e969c953ec5aafab23", default-features = false, features = ["lightning", "tlbvmap", "rexdiag", "embedded-proms"], optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
-origami-net = { path = "../origami-net", optional = true }
-rtrb = { version = "0.4", optional = true }
 iris = { git = "https://github.com/jamesbraid/iris", rev = "6d11fc625fa3913c566f16e969c953ec5aafab23", default-features = false, features = ["lightning", "tlbvmap", "rexdiag"], optional = true }
 winit = { version = "0.30", default-features = false, features = ["android-native-activity"], optional = true }
 

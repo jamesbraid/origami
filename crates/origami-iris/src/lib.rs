@@ -58,5 +58,5 @@ pub fn display_socket(dir: &std::path::Path) -> std::path::PathBuf {
 /// The longest socket path the hosts take: a `sockaddr_un` holds 104 bytes on macOS.
 pub(crate) const SOCKET_PATH_MAX: usize = 100;
 
-#[cfg(all(unix, feature = "runner", any(test, target_os = "android")))]
+#[cfg(feature = "runner")]
 mod shares_nat;

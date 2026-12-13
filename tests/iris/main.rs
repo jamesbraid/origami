@@ -238,6 +238,70 @@ fn an_iris_machine_runs_on_private_sockets() {
     );
 }
 
+/// An Iris machine with a shared folder, started with `options`: the runner
+/// puts the share switch between the NIC and the NAT, on ports or on sockets.
+#[cfg(unix)]
+fn start_with_a_share(options: origami_engine::RunnerOptions) {
+    use origami_core::facade::{
+        Config, Core, CreateRequest, MachineState, OperationState, StopKind,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let engine = IrisEngine::with_options(env!("CARGO_BIN_EXE_origami"), options);
+    let core = Core::new(Config::new(root.path()), vec![Arc::new(engine)], None).unwrap();
+    let created = core
+        .create_machine(CreateRequest {
+            name: "indy".into(),
+            offering: "indy.1".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(created.wait(None), OperationState::Succeeded);
+    let dir = std::fs::read_dir(root.path())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.join("machine.toml").is_file())
+        .expect("the machine's directory");
+    let shared = tempfile::tempdir().unwrap();
+    let mut file = origami_machine::read_machine(&dir).unwrap();
+    file.share.push(origami_machine::Share {
+        name: "shared".into(),
+        path: shared.path().to_owned(),
+    });
+    origami_machine::write_machine(&dir, &file).unwrap();
+
+    let machine = core.start_machine("indy").unwrap();
+    assert_eq!(machine.view().state, MachineState::Running);
+    let log = std::fs::read_to_string(dir.join("logs/runner.log")).unwrap();
+    assert!(log.contains("sharing 1 folder(s)"), "{log}");
+    assert_eq!(
+        machine.stop(StopKind::Clean).unwrap().wait(None),
+        OperationState::Succeeded
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_iris_machine_shares_a_folder_on_ports() {
+    start_with_a_share(origami_engine::RunnerOptions::default());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_iris_machine_shares_a_folder_on_private_sockets() {
+    let sockets = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        sockets.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    start_with_a_share(origami_engine::RunnerOptions {
+        sockets: origami_engine::Sockets::PrivateDir(sockets.path().to_owned()),
+        ..Default::default()
+    });
+}
+
 /// The runner serves the PROM's picture on the display protocol 4 socket in
 /// the machine directory under `root`.
 #[cfg(target_os = "linux")]
