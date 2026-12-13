@@ -309,10 +309,7 @@ impl Engine {
             None => match neg.kinds.iter().find(|k| k.withheld != 0) {
                 Some(k) => (
                     k.kind,
-                    Failure::new(
-                        reason::WITHHELD,
-                        format!("{}: {}", gb::kind_name(k.kind), gb::reason_name(k.withheld)),
-                    ),
+                    Failure::new(reason::WITHHELD, gb::reason_name(k.withheld)),
                 ),
                 None => (
                     0,
@@ -594,6 +591,425 @@ impl Engine {
         vh.path.temp = None;
         if let Some(index) = self.viewers[vi].gpu.as_ref().map(|g| g.index) {
             self.plain(vi, gb::path_available(index, h, t.kind));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Config, HeadSpec, Producer};
+    use origami_display_wire::sys::{AsSock, UnixStream};
+    use origami_display_wire::transport::Reader;
+    use origami_display_wire::wire::{ToViewer, FOURCC_AB24};
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    type Logs = Arc<Mutex<Vec<(LogLevel, String)>>>;
+
+    struct Quiet(Logs);
+
+    impl Host for Quiet {
+        fn log(&mut self, level: LogLevel, text: &str) {
+            self.0.lock().unwrap().push((level, text.to_string()));
+        }
+    }
+
+    /// An engine, and the viewer ends of the connections made to it.
+    struct Rig {
+        e: Engine,
+        logs: Logs,
+    }
+
+    struct Conn {
+        sock: UnixStream,
+        reader: Reader,
+        got: Vec<ToViewer>,
+        index: u8,
+        /// The handles that came with messages, kept open as a viewer would.
+        kept: Vec<origami_display_wire::sys::Passed>,
+    }
+
+    impl Conn {
+        fn paths(&self) -> Vec<gb::Path> {
+            let ty = wire::ext_type(self.index, gb::PATH);
+            self.got
+                .iter()
+                .filter_map(|m| match m {
+                    ToViewer::Other { ty: t, msg, .. } if *t == ty => gb::Path::decode(msg).ok(),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn error(&self) -> Option<ErrorMsg> {
+            self.got.iter().find_map(|m| match m {
+                ToViewer::Error(e) => Some(e.clone()),
+                _ => None,
+            })
+        }
+
+        fn count_available(&self) -> usize {
+            let ty = wire::ext_type(self.index, gb::PATH_AVAILABLE);
+            self.got
+                .iter()
+                .filter(|m| matches!(m, ToViewer::Other { ty: t, .. } if *t == ty))
+                .count()
+        }
+    }
+
+    impl Rig {
+        fn new(cfg: Config) -> Rig {
+            let logs = Logs::default();
+            let mut e = Engine::new(
+                cfg,
+                Box::new(Quiet(logs.clone())),
+                Producer::waker().unwrap(),
+            )
+            .unwrap();
+            e.add_head(HeadSpec {
+                width: 64,
+                height: 8,
+                pull: false,
+                ..HeadSpec::default()
+            })
+            .unwrap();
+            Rig { e, logs }
+        }
+
+        fn pump(&mut self, c: &mut Conn, vi: usize) {
+            if vi < self.e.viewers.len() {
+                self.e.flush(vi);
+            }
+            c.sock.set_nonblocking(true).unwrap();
+            while c.reader.fill(c.sock.sock()).is_ok_and(|n| n > 0) {}
+            while let Ok(Some((m, fd))) = c
+                .reader
+                .next_with(|h, m, fd| (ToViewer::decode(h, m).unwrap(), fd))
+            {
+                c.kept.extend(fd);
+                if let ToViewer::Welcome(w) = &m {
+                    if let Some(a) = w.accepts.iter().find(|a| a.name == gb::NAME) {
+                        c.index = a.index;
+                    }
+                }
+                c.got.push(m);
+            }
+        }
+
+        /// Connect a viewer that lists `kinds`, and read what it is sent.
+        fn join(&mut self, kinds: &[KindOffer]) -> (Conn, usize) {
+            let (viewer, producer) = UnixStream::pair().unwrap();
+            self.e.accept(producer);
+            let vi = self.e.viewers.len() - 1;
+            let mut storage = [0u32; 8];
+            let mut n = 0;
+            for k in kinds.iter().filter(|k| k.withheld == 0) {
+                storage[n] = k.kind;
+                n += 1;
+            }
+            storage[n] = wire::STORAGE_SHM;
+            let hello = Hello {
+                major: wire::MAJOR,
+                minor: wire::MINOR,
+                features: 0,
+                name: "unit".into(),
+                storage,
+                credit: 2,
+                max_width: 4096,
+                max_height: 4096,
+                prev_viewer_id: 0,
+                max_slot_bytes: 0,
+                prev_handles_taken: 0,
+                prev_session_id: 0,
+                offers: vec![wire::Offer {
+                    name: gb::NAME.into(),
+                    version_min: 1,
+                    version_max: 1,
+                    payload: gb::encode_offer(kinds),
+                }],
+            };
+            (&viewer).write_all(&hello.encode()).unwrap();
+            self.e.on_readable(vi);
+            let mut c = Conn {
+                sock: viewer,
+                reader: Reader::new(),
+                got: vec![],
+                index: 0,
+                kept: vec![],
+            };
+            self.pump(&mut c, vi);
+            (c, vi)
+        }
+
+        fn lines(&self) -> Vec<String> {
+            self.logs
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, t)| t.clone())
+                .collect()
+        }
+    }
+
+    fn cfg() -> Config {
+        Config {
+            test: true,
+            ..Config::default()
+        }
+    }
+
+    fn ahb() -> KindOffer {
+        KindOffer::new(gb::KIND_AHB, &[FOURCC_AB24])
+    }
+
+    /// The test kind the board's GPU would fill, listed as a dma-buf.
+    fn board() -> KindOffer {
+        KindOffer::new(gb::KIND_DMABUF, &[wire::FOURCC_XR24])
+    }
+
+    fn request(rig: &mut Rig, c: &mut Conn, vi: usize) {
+        (&c.sock)
+            .write_all(
+                &wire::Request {
+                    head: 0,
+                    kinds: wire::REQ_FRAME,
+                    frame_seen: 0,
+                    cursor_seen: 0,
+                    flags: 0,
+                }
+                .encode(),
+            )
+            .unwrap();
+        rig.e.on_readable(vi);
+        let (id, _) = rig.e.push_begin(0).unwrap();
+        rig.e.push_complete(0, id, Some(&[7; 256 * 8]));
+        rig.pump(c, vi);
+    }
+
+    #[test]
+    fn a_board_kind_waits_for_its_gpu_and_the_reason_says_why() {
+        let mut rig = Rig::new(cfg());
+        // No GPU source: no CPU-filled kind offered either.
+        let (c, _) = rig.join(&[board()]);
+        let p = c.paths();
+        assert_eq!((p[0].kind, p[0].reason, p[0].temporary()), (1, 2, false));
+        // Opening is temporary, and a CPU-filled kind in the same list still wins.
+        rig.e.set_gpu_state(0, GpuState::Opening);
+        let (c, _) = rig.join(&[board()]);
+        let p = c.paths();
+        assert_eq!((p[0].kind, p[0].reason, p[0].temporary()), (1, 8, true));
+        let (c, _) = rig.join(&[board(), ahb()]);
+        let p = c.paths();
+        assert_eq!((p[0].kind, p[0].reason, p[0].temporary()), (6, 8, true));
+        // Unusable is temporary too.
+        rig.e.set_gpu_state(0, GpuState::Unusable);
+        let (c, _) = rig.join(&[board()]);
+        let p = c.paths();
+        assert_eq!((p[0].kind, p[0].reason, p[0].temporary()), (1, 9, true));
+    }
+
+    #[test]
+    fn a_board_kind_is_lent_when_ready_and_the_board_going_unusable_ends_the_connection() {
+        let mut rig = Rig::new(cfg());
+        rig.e.set_gpu_state(0, GpuState::Ready);
+        let (mut c, vi) = rig.join(&[board()]);
+        let p = c.paths();
+        assert_eq!((p[0].kind, p[0].reason), (2, 0));
+        rig.e.set_gpu_state(0, GpuState::Unusable);
+        rig.pump(&mut c, vi);
+        let e = c.error().expect("the board stopping ends the connection");
+        assert_eq!((e.code, e.reserved), (wire::err::GPU_BUFFERS, 9));
+        assert_eq!(rig.e.stats.gpu_buffer_failures, 1);
+    }
+
+    #[test]
+    fn a_temporary_cause_is_announced_once_after_it_has_stayed_clear() {
+        let mut rig = Rig::new(Config {
+            path_settle: Duration::from_millis(30),
+            path_available_every: Duration::from_secs(60),
+            ..cfg()
+        });
+        rig.e.set_gpu_state(0, GpuState::Opening);
+        let (mut c, vi) = rig.join(&[board()]);
+        assert!(rig.e.has_temporary());
+        rig.e.tick();
+        rig.e.set_gpu_state(0, GpuState::Ready);
+        rig.e.tick();
+        rig.pump(&mut c, vi);
+        assert_eq!(c.count_available(), 0, "not before the settle time");
+        // The cause comes back and clears again: the clock starts over.
+        rig.e.set_gpu_state(0, GpuState::Opening);
+        rig.e.tick();
+        rig.e.set_gpu_state(0, GpuState::Ready);
+        rig.e.tick();
+        std::thread::sleep(Duration::from_millis(20));
+        rig.e.tick();
+        rig.pump(&mut c, vi);
+        assert_eq!(c.count_available(), 0, "the clock started over");
+        std::thread::sleep(Duration::from_millis(40));
+        rig.e.tick();
+        rig.e.tick();
+        rig.pump(&mut c, vi);
+        assert_eq!(c.count_available(), 1);
+        assert!(!rig.e.has_temporary());
+        assert_eq!(c.paths().len(), 1, "the path never moves mid-stream");
+    }
+
+    #[test]
+    fn no_room_for_another_set_is_a_temporary_reason_for_a_gpu_kind_only() {
+        let mut rig = Rig::new(Config {
+            max_sets_per_head: 1,
+            ..cfg()
+        });
+        let (a, _) = rig.join(&[]);
+        assert_eq!(a.paths()[0].reason, 1);
+        // The shared-memory set is the only one: a GPU set has no room, and
+        // another shared-memory viewer still joins it.
+        let (b, _) = rig.join(&[ahb()]);
+        let p = b.paths();
+        assert_eq!((p[0].kind, p[0].reason, p[0].temporary()), (1, 11, true));
+        assert!(b
+            .got
+            .iter()
+            .any(|m| matches!(m, ToViewer::Region(r) if r.storage == wire::STORAGE_SHM)));
+    }
+
+    #[test]
+    fn a_shared_memory_set_that_cannot_be_fitted_is_error_limit_with_the_size() {
+        let mut rig = Rig::new(Config {
+            max_head_bytes: 65_536,
+            ..cfg()
+        });
+        rig.e.set_mode(0, 512, 512);
+        let (c, _) = rig.join(&[ahb()]);
+        let e = c.error().expect("an error, not an empty head");
+        assert_eq!(e.code, wire::err::LIMIT);
+        assert!(e.text.contains("max-head-bytes"), "{}", e.text);
+        // The hardware buffer was tried first and said why it failed.
+        assert!(rig
+            .lines()
+            .iter()
+            .any(|l| l.contains("hardware buffer failed, because allocate")));
+    }
+
+    #[test]
+    fn an_allocation_that_fails_mid_stream_ends_the_connection_with_reason_4() {
+        let mut rig = Rig::new(Config {
+            fault: GpuFault {
+                kind: GpuFaultKind::Allocate,
+                after: 1,
+            },
+            ..cfg()
+        });
+        let (mut c, vi) = rig.join(&[ahb()]);
+        assert_eq!(c.paths()[0].kind, 6);
+        request(&mut rig, &mut c, vi);
+        let (set, region) = {
+            let s = &rig.e.heads[0].sets[0];
+            (s.id, s.slots[0].region)
+        };
+        // Retiring a slot makes the set grow a new one, which now fails.
+        rig.e.retire_slot(0, set, region);
+        rig.pump(&mut c, vi);
+        let e = c
+            .error()
+            .expect("the failed allocation ends the connection");
+        assert_eq!((e.code, e.reserved), (wire::err::GPU_BUFFERS, 4));
+        assert!(e.text.starts_with("hardware buffer: "), "{}", e.text);
+    }
+
+    #[test]
+    fn a_handle_that_cannot_be_carried_mid_stream_ends_the_connection_with_reason_7() {
+        let mut rig = Rig::new(Config {
+            fault: GpuFault {
+                kind: GpuFaultKind::Carriage,
+                after: 1,
+            },
+            ..cfg()
+        });
+        let (mut c, vi) = rig.join(&[ahb()]);
+        assert_eq!(c.paths()[0].kind, 6);
+        request(&mut rig, &mut c, vi);
+        let (set, region) = {
+            let s = &rig.e.heads[0].sets[0];
+            (s.id, s.slots[0].region)
+        };
+        rig.e.retire_slot(0, set, region);
+        rig.pump(&mut c, vi);
+        let e = c.error().expect("the failed carriage ends the connection");
+        assert_eq!((e.code, e.reserved), (wire::err::GPU_BUFFERS, 7));
+    }
+
+    #[test]
+    fn the_unusable_fault_starts_at_a_start_point_or_after_its_frames() {
+        let mut rig = Rig::new(Config {
+            fault: GpuFault {
+                kind: GpuFaultKind::Unusable,
+                after: 0,
+            },
+            ..cfg()
+        });
+        let (c, _) = rig.join(&[ahb()]);
+        let p = c.paths();
+        assert_eq!((p[0].kind, p[0].reason, p[0].temporary()), (1, 9, true));
+    }
+
+    #[test]
+    fn each_path_and_each_failure_is_one_log_line_naming_the_viewer_and_head() {
+        let mut rig = Rig::new(cfg());
+        let (_c, _) = rig.join(&[ahb()]);
+        let mut held = ahb();
+        held.withheld = reason::FILL;
+        let (_d, _) = rig.join(&[held]);
+        let lines = rig.lines();
+        assert!(
+            lines
+                .contains(&"display-shm: viewer unit head 0: GPU buffers (hardware buffer)".into()),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(
+                &"display-shm: viewer unit head 0: shared memory, because withheld (fill)".into()
+            ),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_temporary_reason_is_logged_once_a_minute_and_counted_every_time() {
+        let mut rig = Rig::new(cfg());
+        let (_a, _) = rig.join(&[ahb()]);
+        let (mut b, vi) = rig.join(&[ahb()]);
+        let shared = |rig: &Rig| {
+            rig.lines()
+                .iter()
+                .filter(|l| l.contains("because shared"))
+                .count()
+        };
+        assert_eq!(shared(&rig), 1);
+        // Another start point for the same viewer and head within the minute.
+        rig.e.set_mode(0, 32, 8);
+        rig.pump(&mut b, vi);
+        assert_eq!(b.paths().len(), 2);
+        assert_eq!(shared(&rig), 1, "the second line was held back");
+        assert_eq!(rig.e.stats.path_fallbacks, 2);
+    }
+
+    #[test]
+    fn every_slot_a_closed_connection_was_sent_is_retired_whatever_its_kind() {
+        for offer in [vec![ahb()], vec![]] {
+            let mut rig = Rig::new(cfg());
+            let (mut c, vi) = rig.join(&offer);
+            request(&mut rig, &mut c, vi);
+            assert!(rig.e.heads[0].sets[0].slots.iter().any(|s| s.lent > 0));
+            rig.e.viewers[vi].gone = true;
+            rig.e.drop_viewer(vi);
+            assert!(
+                rig.e.heads[0].sets.is_empty(),
+                "a set outlived its only viewer, with its slots"
+            );
         }
     }
 }

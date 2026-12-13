@@ -94,7 +94,25 @@ pub(crate) static HARDWARE_BUFFER: Kind = Kind {
 };
 
 /// Every kind this build can make, shared memory first.
-pub(crate) static KINDS: &[&Kind] = &[&SHARED_MEMORY, &HARDWARE_BUFFER];
+pub(crate) static KINDS: &[&Kind] = &[
+    &SHARED_MEMORY,
+    &HARDWARE_BUFFER,
+    #[cfg(test)]
+    &BOARD_TEST_KIND,
+];
+
+/// A kind the board's GPU would fill, on shared memory, for policy tests.
+#[cfg(test)]
+pub(crate) static BOARD_TEST_KIND: Kind = Kind {
+    class: wire::STORAGE_DMABUF,
+    source: Source::BoardGpu,
+    available: |_| Ok(()),
+    check: |_| Ok(()),
+    prepare: |_, _| Ok(()),
+    make: shm_make,
+    fill: shm_fill,
+    carry: shm_carry,
+};
 
 pub(crate) fn find(class: u32) -> Option<&'static Kind> {
     KINDS.iter().copied().find(|k| k.class == class)
@@ -193,7 +211,7 @@ mod tests {
         classes.dedup();
         assert_eq!(classes.len(), KINDS.len());
         assert!(find(wire::STORAGE_ANDROID_HARDWARE_BUFFER).is_some());
-        assert!(find(wire::STORAGE_DMABUF).is_none());
+        assert!(find(wire::STORAGE_IOSURFACE).is_none());
     }
 
     #[test]
