@@ -14,6 +14,9 @@ use std::sync::Mutex;
 pub struct Compose {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
+    /// The same lines drawn from a hardware buffer's texture.
+    texture_pipeline: wgpu::RenderPipeline,
+    texture_layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
     /// The bind groups of the planes drawn lately: a plane stays put for many
     /// frames, and a producer's slots take turns.
@@ -111,6 +114,49 @@ impl Compose {
             multiview_mask: None,
             cache: None,
         });
+        let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("compose texture"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let texture_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("compose texture"),
+            bind_group_layouts: &[Some(&texture_layout)],
+            immediate_size: 0,
+        });
+        let texture_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("compose texture"),
+            layout: Some(&texture_pl),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_texture"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HeadTexture::FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("compose params"),
             size: std::mem::size_of::<Params>() as u64,
@@ -120,6 +166,8 @@ impl Compose {
         Compose {
             pipeline,
             layout,
+            texture_pipeline,
+            texture_layout,
             params,
             cached: Mutex::new(Cache::default()),
         }
@@ -145,6 +193,19 @@ impl Compose {
         frame: &ImportedUpdate,
     ) -> Option<u32> {
         let u = &frame.update;
+        // A hardware buffer's texture is drawn, not copied: its format is not the head's.
+        #[cfg(any(target_os = "linux", target_os = "android", windows))]
+        if let Some(src) = frame
+            .memory
+            .as_any()
+            .downcast_ref::<super::ImportedHardware>()
+        {
+            if frame.bottom_up || src.texture.width() != u.width || src.texture.height() != u.height
+            {
+                return None;
+            }
+            return Some(self.draw_texture(gpu, enc, texture, &src.texture, u));
+        }
         // A texture (an IOSurface) is copied on the GPU, line by line, into the head's texture.
         if let Some(src) = frame
             .memory
@@ -286,5 +347,54 @@ impl Compose {
             }
         }
         Some(lines)
+    }
+
+    /// Draw the lines `u` names from `src` into `texture`.
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
+    fn draw_texture(
+        &self,
+        gpu: &Gpu,
+        enc: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        src: &wgpu::Texture,
+        u: &origami_engine::FrameUpdate,
+    ) -> u32 {
+        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("compose texture"),
+            layout: &self.texture_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&src.create_view(&Default::default())),
+            }],
+        });
+        let view = texture.create_view(&Default::default());
+        let mut lines = 0;
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("compose texture"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.texture_pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        for &(y0, y1) in &u.runs {
+            if y0 >= y1 || y1 > u.height {
+                continue;
+            }
+            pass.set_scissor_rect(0, y0, u.width, y1 - y0);
+            pass.draw(0..3, 0..1);
+            lines += y1 - y0;
+        }
+        lines
     }
 }

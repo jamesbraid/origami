@@ -41,7 +41,6 @@ crates/origami-qemu/src/catalogue.rs 2
 crates/origami-qemu/src/overlay.rs 2
 crates/origami-qemu/src/runner_engine.rs 4
 crates/origami-qemu/src/runtime.rs 5
-crates/origami-render/src/import.rs 1
 crates/origami-render/src/lib.rs 1
 crates/origami-render/tests/android_vulkan.rs 1
 crates/origami-render/tests/android_vulkan_failure.rs 1

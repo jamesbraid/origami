@@ -69,11 +69,11 @@ impl Gpu {
     /// else whatever wgpu finds. `WGPU_BACKEND` overrides.
     pub fn new() -> Result<Gpu, String> {
         if wgpu::Backends::from_env().is_none() {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             let first = Some(wgpu::Backends::VULKAN);
             #[cfg(windows)]
             let first = Some(wgpu::Backends::DX12);
-            #[cfg(not(any(target_os = "linux", windows)))]
+            #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
             let first = None;
             if let Some(gpu) = first.and_then(|b| Gpu::open(b).ok()) {
                 return Ok(gpu);

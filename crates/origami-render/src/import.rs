@@ -17,6 +17,7 @@ use origami_display::proto::CAP_METAL;
 #[cfg(any(target_os = "linux", windows))]
 use origami_display::proto::CAP_VULKAN;
 use origami_display::v4::gpu_buffers::KindOffer;
+use origami_display::v4::hardware::USAGE_GPU_SAMPLED;
 use origami_display::v4::regions::GpuSlot;
 use origami_display::v4::wire;
 use origami_display::{GpuImportError, Handle, Importer, Memory};
@@ -25,6 +26,8 @@ use std::any::Any;
 use std::io;
 use std::sync::Arc;
 
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
+use super::android;
 #[cfg(windows)]
 use super::d3d12;
 #[cfg(target_os = "macos")]
@@ -68,6 +71,9 @@ pub enum Kind {
     Vulkan(native::Caps),
     #[cfg(target_os = "macos")]
     Metal,
+    /// Vulkan with the hardware-buffer extensions: the producer's buffers become textures.
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
+    Hardware(android::Caps),
     /// Direct3D 12 opens QEMU's shared-memory section as a heap.
     #[cfg(windows)]
     D3d12,
@@ -102,8 +108,26 @@ impl ImportSupport {
         if !wanted {
             return plain(format!("off ({})", super::device::ZERO_COPY_ENV));
         }
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(any(target_os = "linux", target_os = "android", windows))]
         if adapter.get_info().backend == wgpu::Backend::Vulkan {
+            // Hardware buffers first: a device that has the extensions takes the producer's own
+            // buffers, and one that lacks them (every desktop one) opens as it did.
+            let not_hardware = match android::open_device(adapter, descriptor) {
+                Ok((d, q, caps)) => {
+                    return Ok((
+                        d,
+                        q,
+                        ImportSupport {
+                            kind: Some(Kind::Hardware(caps)),
+                            why_not: String::new(),
+                        },
+                    ))
+                }
+                Err(why) => why,
+            };
+            #[cfg(not(any(target_os = "linux", windows)))]
+            return plain(not_hardware);
+            #[cfg(any(target_os = "linux", windows))]
             return match native::open_device(adapter, descriptor) {
                 Ok((d, q, caps)) => Ok((
                     d,
@@ -113,7 +137,7 @@ impl ImportSupport {
                         why_not: String::new(),
                     },
                 )),
-                Err(why) => plain(why),
+                Err(why) => plain(format!("{why}; {not_hardware}")),
             };
         }
         #[cfg(windows)]
@@ -165,6 +189,8 @@ impl ImportSupport {
             Some(Kind::Metal) => "metal no-copy".to_string(),
             #[cfg(windows)]
             Some(Kind::D3d12) => "d3d12 section heap".to_string(),
+            #[cfg(any(target_os = "linux", target_os = "android", windows))]
+            Some(Kind::Hardware(c)) => format!("hardware buffers ({})", c.name),
             _ => format!("none: {}", self.why_not),
         }
     }
@@ -172,7 +198,6 @@ impl ImportSupport {
 
 /// Imports QEMU's regions into the device the GUI draws with.
 pub struct GpuImporter {
-    #[cfg_attr(target_os = "android", allow(dead_code))]
     device: wgpu::Device,
     support: Arc<ImportSupport>,
 }
@@ -185,6 +210,24 @@ impl GpuImporter {
             device: gpu.device.clone(),
             support: gpu.import.clone(),
         }))
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
+impl GpuImporter {
+    fn import_hardware(&self, slot: &GpuSlot) -> Result<Arc<dyn GpuMemory>, GpuImportError> {
+        use origami_display::v4::regions::GpuPlane;
+        use origami_display::v4::wire::import_reason as why;
+        let GpuPlane::Ahb(plane) = &slot.plane else {
+            return Err(GpuImportError::new(
+                why::CLASS,
+                "not a hardware-buffer slot",
+            ));
+        };
+        let buffer = slot
+            .take_hardware_buffer(std::time::Duration::from_secs(2))
+            .map_err(|e| GpuImportError::new(why::REPRESENTATION, e))?;
+        Ok(Arc::new(android::import(&self.device, buffer, plane)?))
     }
 }
 
@@ -322,6 +365,16 @@ impl Importer for GpuImporter {
         #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_variables))]
         let fourcc = [wire::FOURCC_XR24, wire::FOURCC_BGRA];
         match self.support.kind {
+            // The texture is RGBA, so the plane says so.
+            #[cfg(any(target_os = "linux", target_os = "android", windows))]
+            Some(Kind::Hardware(_)) => {
+                let mut offer = KindOffer::new(
+                    origami_display::v4::gpu_buffers::KIND_AHB,
+                    &[wire::FOURCC_AB24],
+                );
+                offer.usage = USAGE_GPU_SAMPLED;
+                vec![offer]
+            }
             #[cfg(windows)]
             Some(Kind::D3d12) => vec![KindOffer::new(
                 origami_display::v4::gpu_buffers::KIND_D3D12,
@@ -339,6 +392,8 @@ impl Importer for GpuImporter {
     #[cfg_attr(not(windows), allow(unused_variables))]
     fn import_gpu(&self, slot: &GpuSlot) -> Result<Arc<dyn GpuMemory>, GpuImportError> {
         match self.support.kind {
+            #[cfg(any(target_os = "linux", target_os = "android", windows))]
+            Some(Kind::Hardware(_)) => self.import_hardware(slot),
             #[cfg(windows)]
             Some(Kind::D3d12) => Ok(Arc::new(d3d12::open_shared(&self.device, slot)?)),
             #[cfg(target_os = "macos")]
@@ -372,6 +427,8 @@ impl Importer for GpuImporter {
             Some(Kind::Metal) => "metal no-copy",
             #[cfg(windows)]
             Some(Kind::D3d12) => "d3d12 section heap",
+            #[cfg(any(target_os = "linux", target_os = "android", windows))]
+            Some(Kind::Hardware(_)) => "hardware buffers",
             _ => "none",
         }
     }

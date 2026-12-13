@@ -37,3 +37,12 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(c.z, c.y, c.x, 1.0);
 }
+
+// A hardware buffer's texture: the same lines, taken from the texture the
+// buffer was imported as. It is RGBA in memory and the texture says so.
+@group(0) @binding(0) var tex: texture_2d<f32>;
+
+@fragment
+fn fs_texture(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4<f32>(textureLoad(tex, vec2<i32>(pos.xy), 0).rgb, 1.0);
+}

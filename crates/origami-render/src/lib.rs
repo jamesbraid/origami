@@ -3,6 +3,8 @@
 //! the area of the view that shows it. Toolkit-free: it speaks wgpu, and a
 //! window toolkit or a native host supplies the surfaces.
 
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
+mod android;
 #[cfg(target_os = "android")]
 pub mod android_vulkan;
 mod blit;
@@ -21,6 +23,8 @@ mod view;
 #[cfg(any(target_os = "linux", windows))]
 mod vulkan;
 
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
+pub use android::{Handoff, ImportedHardware};
 pub use blit::{
     cursor_texture, layout, viewport_layout, Blit, CursorDraw, Layout, Presenter, ScaleMode,
 };
