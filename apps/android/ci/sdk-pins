@@ -1,0 +1,8 @@
+# The Android SDK pins. `cargo xtask setup android` reads this file, and so does the release signing
+# job, which installs the build tools in shell because it must run no cargo near the keystore.
+tools_zip='commandlinetools-linux-17093898_latest.zip'
+tools_sha256='c71a5ad028f8cd0ed744b0876beb0007f93d082a7ba3e215685bb2b6420da9d3'
+platform='platforms;android-37.0'
+build_tools='37.0.0'
+ndk='28.2.13676358'
+emulator_image='system-images;android-34;google_apis;x86_64'

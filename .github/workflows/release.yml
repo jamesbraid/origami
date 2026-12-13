@@ -135,13 +135,24 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Android build tools and Rust
+      # In shell, from the pins `cargo xtask setup android` reads: no cargo, whose build scripts
+      # and proc macros could change PATH or the unsigned APK, runs before the keystore is gone.
+      - name: Android build tools
         if: steps.sign-android.outputs.sign == 'true'
         run: |
-          apps/android/ci/sdk.sh 'build-tools;37.0.0'
-          rust=$(cat apps/android/ci/rust-version)
-          rustup toolchain install "$rust" --profile minimal
-          rustup default "$rust"
+          . apps/android/ci/sdk-pins
+          manager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+          if [ ! -x "$manager" ]; then
+            curl --fail --silent --show-error --location --proto '=https' --retry 6 --retry-all-errors \
+              --output "$RUNNER_TEMP/tools.zip" "https://dl.google.com/android/repository/$tools_zip"
+            echo "$tools_sha256  $RUNNER_TEMP/tools.zip" | sha256sum -c -
+            unzip -q "$RUNNER_TEMP/tools.zip" -d "$RUNNER_TEMP/tools"
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
+            rm -rf "$ANDROID_HOME/cmdline-tools/latest"
+            mv "$RUNNER_TEMP/tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          fi
+          yes | "$manager" --sdk_root="$ANDROID_HOME" --licenses > /dev/null || true
+          "$manager" --sdk_root="$ANDROID_HOME" "build-tools;$build_tools" > /dev/null
       - name: The last release's APK and this commit's release candidate
         if: steps.sign-android.outputs.sign == 'true'
         env:
@@ -157,6 +168,9 @@ jobs:
       - name: Remove the keystore
         if: always() && steps.sign-android.outputs.sign == 'true'
         run: build/sign/android-cleanup.sh
+      - name: Rust, for verify-apk
+        if: steps.sign-android.outputs.sign == 'true'
+        run: cargo xtask setup android --default rust
       - name: Verify the signed APK
         if: steps.sign-android.outputs.sign == 'true'
         env:

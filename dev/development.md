@@ -156,9 +156,18 @@ instrumented tests.
 Build on x86-64 Linux with JDK 17 or later, a Rust toolchain with the
 `aarch64-linux-android` target, and an Android SDK that `ANDROID_HOME` (or
 `ANDROID_SDK_ROOT`) names, holding Platform 37.0, Build Tools 37.0.0 and NDK
-r28c (28.2.13676358). `apps/android/ci/sdk.sh` installs those into
-`ANDROID_HOME`, fetching the command-line tools first when it has none. The
-`apps/android` directory has the Gradle 9.3.1 wrapper.
+r28c (28.2.13676358). `cargo xtask setup android` installs those, and the Rust
+toolchain pinned in `apps/android/ci/rust-version` with that target, fetching the
+command-line tools into `ANDROID_HOME` first when it has none. The SDK versions are in
+`apps/android/ci/sdk-pins`. It takes parts: `sdk` (the three packages), `build-tools`
+alone, `emulator` (the emulator, platform tools and the API 34 x86-64 system image) and
+`rust`; with none it does `sdk` and `rust`. A package counts as installed when its
+`package.xml` is there, and concurrent runs on one SDK take turns. `--default` also makes
+the pinned toolchain rustup's default, which CI does and a developer's machine should be
+asked for. `--check` installs nothing and names each missing package, exiting non-zero.
+The release signing job installs the build tools with a few lines of shell reading the
+same pins, and Rust only after the keystore is removed, so no cargo build script runs
+while it is on disk. The `apps/android` directory has the Gradle 9.3.1 wrapper.
 
 ### Building in a container
 

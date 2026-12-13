@@ -289,10 +289,7 @@ jobs:
           restore-keys: gradle-release-
       - name: Android SDK, NDK and Rust
         run: |
-          apps/android/ci/sdk.sh
-          rust=$(cat apps/android/ci/rust-version)
-          rustup toolchain install "$rust" --profile minimal --target aarch64-linux-android
-          rustup default "$rust"
+          cargo xtask setup android --default
           rustc -Vv
       - uses: ./.github/actions/cargo-cache
         with:

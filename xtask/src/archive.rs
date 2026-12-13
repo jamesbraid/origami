@@ -47,6 +47,20 @@ pub fn http_get(url: &str) -> Result<Vec<u8>> {
     Ok(body)
 }
 
+/// `http_get`, tried up to six times with a growing pause, as `curl --retry 6` did.
+fn get_with_retries(url: &str) -> Result<Vec<u8>> {
+    let mut pause = 1;
+    for _ in 1..6 {
+        match http_get(url) {
+            Ok(body) => return Ok(body),
+            Err(error) => eprintln!("{error}; trying again in {pause}s"),
+        }
+        std::thread::sleep(std::time::Duration::from_secs(pause));
+        pause *= 2;
+    }
+    http_get(url)
+}
+
 /// Downloads `url` into `cache` unless a file with the wanted hash is
 /// already there, and returns its path.
 pub fn fetch(url: &str, sha256: &str, cache: &Path) -> Result<PathBuf> {
@@ -57,10 +71,10 @@ pub fn fetch(url: &str, sha256: &str, cache: &Path) -> Result<PathBuf> {
         return Ok(path);
     }
     eprintln!("downloading {url}");
-    let body = http_get(url)?;
+    let body = get_with_retries(url)?;
     let actual = sha256_hex(&body);
     if actual != sha256 {
-        return Err(format!("{url}: sha256 is {actual}, runtime.lock says {sha256}").into());
+        return Err(format!("{url}: sha256 is {actual}, expected {sha256}").into());
     }
     let partial = path.with_extension("part");
     fs::write(&partial, &body)?;

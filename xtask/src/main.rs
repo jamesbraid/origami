@@ -16,6 +16,7 @@
 //! cargo xtask tokens [--check]
 //! cargo xtask icons [--check]
 //! cargo xtask selftest --display [--out DIR]
+//! cargo xtask setup android [--check] [sdk | build-tools | emulator | rust]...
 //! cargo xtask check android-cfg
 //! ```
 
@@ -30,6 +31,7 @@ mod instigator;
 mod lock;
 mod notices;
 mod selftest;
+mod setup;
 mod stills;
 mod tokens;
 mod universal;
@@ -603,9 +605,12 @@ fn main() {
     let result = (|| -> Result<()> {
         let Some((command, rest)) = args.split_first() else {
             return Err(
-                "usage: cargo xtask runtime | test | selftest --display | dist | container | stills | bump qemu|instigator TAG | tokens [--check] | icons [--check] | check android-cfg".into(),
+                "usage: cargo xtask runtime | test | selftest --display | dist | container | setup android | stills | bump qemu|instigator TAG | tokens [--check] | icons [--check] | check android-cfg".into(),
             );
         };
+        if command == "setup" {
+            return setup::run_setup(rest);
+        }
         if command == "stills" {
             return stills::run();
         }

@@ -6,7 +6,6 @@ apk=$1 out=$2
 : "${ANDROID_HOME:?set ANDROID_HOME}"
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
 here=$repo/apps/android/ci
-image=${ANDROID_IMAGE:-system-images;android-34;google_apis;x86_64}
 serial_seconds=${SERIAL_SECONDS:-1800}
 display_seconds=${DISPLAY_SECONDS:-1800}
 pkg=fans.irix.origami
@@ -60,9 +59,7 @@ fi
 
 say "the emulator"
 sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
-if [ ! -d "$ANDROID_HOME/emulator" ] || [ ! -d "$ANDROID_HOME/system-images" ]; then
-  "$here"/sdk.sh emulator platform-tools "$image"
-fi
+(cd "$repo" && cargo xtask setup android emulator)
 dir=$ANDROID_AVD_HOME/origami.avd
 if [ ! -d "$dir" ]; then
   mkdir -p "$dir"

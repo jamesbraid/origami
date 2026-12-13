@@ -60,12 +60,7 @@ jobs:
           distribution: temurin
           java-version: '21'
       - name: Android SDK, emulator and Rust
-        run: |
-          apps/android/ci/sdk.sh
-          apps/android/ci/sdk.sh emulator platform-tools 'system-images;android-34;google_apis;x86_64'
-          rust=$(cat apps/android/ci/rust-version)
-          rustup toolchain install "$rust" --profile minimal --target aarch64-linux-android
-          rustup default "$rust"
+        run: cargo xtask setup android --default sdk emulator rust
       - uses: ./.github/actions/cargo-cache
         with:
           name: app-android

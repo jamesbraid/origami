@@ -11,9 +11,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const TRIPLE: &str = "aarch64-linux-android";
-const NDK: &str = "28.2.13676358";
-const BUILD_TOOLS: &str = "37.0.0";
+pub const TRIPLE: &str = "aarch64-linux-android";
+pub const NDK: &str = "28.2.13676358";
+pub const BUILD_TOOLS: &str = "37.0.0";
 const MIN_API: u32 = 30;
 const PAGE: u64 = 16384;
 const APP_ID: &str = "fans.irix.origami";
@@ -126,24 +126,33 @@ fn env_dir(names: &[&str]) -> Result<PathBuf> {
         .ok_or_else(|| format!("set {} to the Android SDK", names.join(" or ")).into())
 }
 
+/// Where sdkmanager puts the pinned build tools and NDK under `sdk`.
+pub fn build_tools_dir(sdk: &Path) -> PathBuf {
+    sdk.join("build-tools").join(BUILD_TOOLS)
+}
+
+pub fn ndk_dir(sdk: &Path) -> PathBuf {
+    sdk.join("ndk").join(NDK)
+}
+
 pub fn build_tools() -> Result<PathBuf> {
-    let dir = env_dir(&["ANDROID_HOME", "ANDROID_SDK_ROOT"])?
-        .join("build-tools")
-        .join(BUILD_TOOLS);
+    let dir = build_tools_dir(&env_dir(&["ANDROID_HOME", "ANDROID_SDK_ROOT"])?);
     if !dir.join("aapt2").is_file() {
-        return Err(format!("{} has no aapt2; run apps/android/ci/sdk.sh", dir.display()).into());
+        return Err(format!(
+            "{} has no aapt2; run cargo xtask setup android",
+            dir.display()
+        )
+        .into());
     }
     Ok(dir)
 }
 
 fn ndk() -> Result<PathBuf> {
-    let dir = env_dir(&["ANDROID_HOME", "ANDROID_SDK_ROOT"])?
-        .join("ndk")
-        .join(NDK);
+    let dir = ndk_dir(&env_dir(&["ANDROID_HOME", "ANDROID_SDK_ROOT"])?);
     let llvm = dir.join("toolchains/llvm/prebuilt/linux-x86_64");
     if !llvm.is_dir() {
         return Err(format!(
-            "no NDK {NDK} at {}; run apps/android/ci/sdk.sh",
+            "no NDK {NDK} at {}; run cargo xtask setup android",
             dir.display()
         )
         .into());
