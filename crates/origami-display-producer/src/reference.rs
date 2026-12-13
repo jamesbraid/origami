@@ -4,7 +4,7 @@
 use crate::engine::{Config, HeadSpec, Host, InputEvent};
 use crate::lines::Marks;
 use crate::server::{Handle, Producer};
-use origami_display::v4::testext::{self, kind, pattern, Stimulus};
+use origami_display_wire::testext::{self, kind, pattern, Stimulus};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -269,7 +269,7 @@ impl Host for PushHost {
 /// Start the reference producer on `listener`: `heads` test heads of
 /// `w` by `h`, the test extension on, pulling or pushing.
 pub fn start(
-    listener: origami_display::v4::sys::UnixListener,
+    listener: origami_display_wire::sys::UnixListener,
     heads: u32,
     w: u32,
     h: u32,
@@ -286,7 +286,7 @@ pub fn start(
 
 /// [`start`] with the heads' whole description, for a pixel format or a pointer mode.
 pub fn start_with(
-    listener: origami_display::v4::sys::UnixListener,
+    listener: origami_display_wire::sys::UnixListener,
     heads: u32,
     spec: HeadSpec,
     push: bool,

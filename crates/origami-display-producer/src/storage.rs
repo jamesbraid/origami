@@ -2,8 +2,8 @@
 //! change, read-only to the viewer unless it asked for write access.
 
 use crate::plat::{self, Grant};
-use origami_display::v4::regions::{Expect, Mapping};
-use origami_display::v4::sys::Passed;
+use origami_display_wire::regions::{Expect, Mapping};
+use origami_display_wire::sys::Passed;
 use std::io;
 use std::sync::Arc;
 

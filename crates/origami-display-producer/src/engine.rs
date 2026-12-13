@@ -4,16 +4,16 @@
 use crate::lines::{Lines, Marks, Waker};
 use crate::plat::{self, Grant, Peer};
 use crate::storage::{self, Shm};
-use origami_display::v4::sys::{AsSock, UnixStream};
-use origami_display::v4::testext::{self, Stats, Stimulus};
-use origami_display::v4::transport::{self, Fault, Reader};
-use origami_display::v4::wire::{self, ErrorMsg, Header, Hello, ToProducer};
+use origami_display_wire::sys::{AsSock, UnixStream};
+use origami_display_wire::testext::{self, Stats, Stimulus};
+use origami_display_wire::transport::{self, Fault, Reader};
+use origami_display_wire::wire::{self, ErrorMsg, Header, Hello, ToProducer};
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::io;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-pub use origami_display::v4::sys::now_ns;
+pub use origami_display_wire::sys::now_ns;
 
 #[derive(Clone, Debug)]
 pub struct HeadSpec {

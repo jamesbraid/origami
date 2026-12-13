@@ -1,4 +1,4 @@
-use origami_display::v4::wire;
+use origami_display_wire::wire;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Message {

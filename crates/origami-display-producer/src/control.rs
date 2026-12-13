@@ -1,8 +1,8 @@
 //! The `qemu.test` extension's handlers.
 
 use crate::engine::*;
-use origami_display::v4::testext::{self, kind, op, Control, Stimulus};
-use origami_display::v4::wire;
+use origami_display_wire::testext::{self, kind, op, Control, Stimulus};
+use origami_display_wire::wire;
 
 impl Engine {
     pub(crate) fn on_test_message(&mut self, vi: usize, local: u8, msg: &[u8]) {

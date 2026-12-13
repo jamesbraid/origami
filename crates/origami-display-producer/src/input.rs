@@ -1,8 +1,8 @@
 //! Input reports, ownership and bounds (section 13).
 
 use crate::engine::*;
-use origami_display::v4::testext::{echo, InputEcho};
-use origami_display::v4::wire::{self, ToProducer};
+use origami_display_wire::testext::{echo, InputEcho};
+use origami_display_wire::wire::{self, ToProducer};
 
 const MAX_REPORT: u32 = 256;
 const REL_LIMIT: i64 = 32_767;

@@ -7,7 +7,7 @@ rust-version = "1.95"
 license = "BSD-3-Clause"
 
 [dependencies]
-origami-display = { path = "../origami-display" }
+origami-display-wire = { path = "../origami-display-wire" }
 memmap2 = "0.9"
 
 [target.'cfg(unix)'.dependencies]
@@ -24,4 +24,5 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+origami-display = { path = "../origami-display" }
 origami-engine = { path = "../origami-engine" }

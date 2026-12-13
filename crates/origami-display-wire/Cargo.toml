@@ -1,0 +1,29 @@
+[package]
+name = "origami-display-wire"
+version = "0.0.0"
+publish = false
+edition = "2021"
+rust-version = "1.95"
+license = "BSD-3-Clause"
+
+# What a display producer and a viewer share: the version 4 wire types, the
+# socket and handle passing, the shared-memory regions and the `qemu.test`
+# extension. It has no engine dependency, so QEMU can link a producer without
+# the rest of the app.
+
+[dependencies]
+memmap2 = "0.9"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_System_Memory",
+    "Win32_System_Performance",
+    "Win32_System_Threading",
+] }

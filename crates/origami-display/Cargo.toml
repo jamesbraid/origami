@@ -12,6 +12,7 @@ test-hooks = []
 
 [dependencies]
 origami-engine = { path = "../origami-engine" }
+origami-display-wire = { path = "../origami-display-wire" }
 memmap2 = "0.9"
 
 [target.'cfg(unix)'.dependencies]

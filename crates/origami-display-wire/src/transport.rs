@@ -154,8 +154,8 @@ pub fn send_all(sock: &impl AsSock, mut data: &[u8], mut fd: Option<RawPassed>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::v4::sys::UnixStream;
-    use crate::v4::wire;
+    use crate::sys::UnixStream;
+    use crate::wire;
 
     fn region(id: u32) -> Vec<u8> {
         wire::Region {

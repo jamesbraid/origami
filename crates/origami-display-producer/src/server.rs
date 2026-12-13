@@ -3,7 +3,7 @@
 use crate::engine::*;
 use crate::lines::Waker;
 use crate::plat;
-use origami_display::v4::sys::{AsSock, UnixListener, UnixStream};
+use origami_display_wire::sys::{AsSock, UnixListener, UnixStream};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

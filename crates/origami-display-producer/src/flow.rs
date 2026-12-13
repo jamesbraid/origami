@@ -3,7 +3,7 @@
 use crate::engine::*;
 use crate::lines::Lines;
 use crate::storage;
-use origami_display::v4::wire::{self, Damage, Frame};
+use origami_display_wire::wire::{self, Damage, Frame};
 use std::sync::atomic::{fence, Ordering};
 
 impl Engine {

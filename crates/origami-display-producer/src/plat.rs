@@ -1,7 +1,7 @@
 //! What differs by operating system on the producer's side: who the peer
 //! is, how a region's handle reaches it, the wake-up channel and a random id.
 
-use origami_display::v4::sys::{Passed, RawPassed, UnixStream};
+use origami_display_wire::sys::{Passed, RawPassed, UnixStream};
 use std::io;
 
 /// A region's handle as the producer holds it, with the access a viewer gets.
@@ -85,7 +85,7 @@ mod imp {
         if ok {
             u64::from_le_bytes(b) | 1
         } else {
-            origami_display::v4::sys::now_ns() | 1
+            origami_display_wire::sys::now_ns() | 1
         }
     }
 
@@ -154,7 +154,7 @@ mod imp {
     /// cannot resize it (nor map it writable unless `viewer_writable`).
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn seal(fd: &Passed, viewer_writable: bool) -> io::Result<()> {
-        use origami_display::v4::regions::{
+        use origami_display_wire::regions::{
             seals, SEAL_FUTURE_WRITE, SEAL_GROW, SEAL_SEAL, SEAL_SHRINK,
         };
         let mut want = SEAL_SHRINK | SEAL_GROW;
@@ -206,7 +206,7 @@ mod imp {
             // SAFETY: reading 8 bytes from a non-blocking eventfd.
             unsafe { libc::read(self.0.as_raw_fd(), (&mut v as *mut u64).cast(), 8) };
         }
-        pub fn sock(&self) -> origami_display::v4::sys::RawSock {
+        pub fn sock(&self) -> origami_display_wire::sys::RawSock {
             self.0.as_raw_fd()
         }
     }
@@ -236,7 +236,7 @@ mod imp {
             let mut b = [0u8; 64];
             while matches!((&self.rx).read(&mut b), Ok(n) if n > 0) {}
         }
-        pub fn sock(&self) -> origami_display::v4::sys::RawSock {
+        pub fn sock(&self) -> origami_display_wire::sys::RawSock {
             self.rx.as_raw_fd()
         }
     }
@@ -245,7 +245,7 @@ mod imp {
     /// listener. Returns one readiness flag per entry: `(readable, writable)`.
     /// Interrupted waits return all-false.
     pub fn poll(
-        socks: &[(origami_display::v4::sys::RawSock, bool)],
+        socks: &[(origami_display_wire::sys::RawSock, bool)],
         timeout_ms: i32,
     ) -> io::Result<Vec<(bool, bool)>> {
         let mut fds: Vec<libc::pollfd> = socks
@@ -298,7 +298,7 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::*;
-    use origami_display::v4::sys::AsSock;
+    use origami_display_wire::sys::AsSock;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
     use std::sync::atomic::{AtomicBool, Ordering};
     use windows_sys::Win32::Foundation::{
@@ -505,7 +505,7 @@ mod imp {
     pub fn random_u64() -> u64 {
         use std::hash::{BuildHasher, Hasher};
         let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u64(origami_display::v4::sys::now_ns());
+        h.write_u64(origami_display_wire::sys::now_ns());
         h.finish() | 1
     }
 
@@ -567,13 +567,13 @@ mod imp {
             // here, and must not leave `pending` set with nothing to read.
             self.pending.store(false, Ordering::Release);
         }
-        pub fn sock(&self) -> origami_display::v4::sys::RawSock {
+        pub fn sock(&self) -> origami_display_wire::sys::RawSock {
             self.rx.sock()
         }
     }
 
     pub fn poll(
-        socks: &[(origami_display::v4::sys::RawSock, bool)],
+        socks: &[(origami_display_wire::sys::RawSock, bool)],
         timeout_ms: i32,
     ) -> io::Result<Vec<(bool, bool)>> {
         let mut fds: Vec<ws::WSAPOLLFD> = socks

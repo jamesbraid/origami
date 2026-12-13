@@ -4957,6 +4957,7 @@ dependencies = [
  "libc",
  "mach2",
  "memmap2",
+ "origami-display-wire",
  "origami-engine",
  "uds_windows",
  "windows-sys 0.61.2",
@@ -4969,7 +4970,18 @@ dependencies = [
  "libc",
  "memmap2",
  "origami-display",
+ "origami-display-wire",
  "origami-engine",
+ "uds_windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "origami-display-wire"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "memmap2",
  "uds_windows",
  "windows-sys 0.61.2",
 ]
