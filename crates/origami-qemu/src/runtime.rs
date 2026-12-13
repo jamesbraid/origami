@@ -618,6 +618,12 @@ const IDLE_PARK_PRODUCTS: &[&str] = &[
     "tezro",
 ];
 
+/// Whether a private runner gives `offering` user networking: the machine
+/// list names the offerings that take it.
+fn private_user_network(offering: &Offering, private: bool) -> Result<bool> {
+    Ok(private && offering_data(offering)?.private_user_network)
+}
+
 /// Whether a launch turns the park on unasked: a listed product whose QEMU
 /// offers the setting, since an older QEMU would refuse the property.
 fn idle_park_by_default(offering: &Offering) -> bool {
@@ -1393,8 +1399,7 @@ pub fn launch(
     // that hangs must not hold them while the probe times out.
     let want_android_ahb = cfg!(target_os = "android")
         && options.runner.sockets.private_dir().is_some()
-        && matches!(display, Display::Shm { .. } | Display::ShmV4 { .. })
-        && matches!(offering.product.as_str(), "octane" | "octane2");
+        && matches!(display, Display::Shm { .. } | Display::ShmV4 { .. });
     let (protocol, android_ahb) =
         if let Some(release) = android_release.as_ref().filter(|_| want_android_ahb) {
             (released_android_display(&qemu, release.qualified())?, false)
@@ -1417,11 +1422,11 @@ pub fn launch(
         .private_dir()
         .map(|root| run_record::PrivatePaths::new(root, dir))
         .transpose()?;
-    let android_user_network =
-        cfg!(target_os = "android") && matches!(offering.product.as_str(), "octane" | "octane2");
+    let user_network =
+        private_user_network(offering, options.runner.sockets.private_dir().is_some())?;
     #[cfg(unix)]
     if let Some(paths) = &private {
-        check_private_launch(file, once, android_user_network)?;
+        check_private_launch(file, once, user_network)?;
         if matches!(display, Display::Local | Display::Vnc { .. }) {
             return Err("private runner requires shared-memory display or no display".into());
         }
@@ -1506,7 +1511,7 @@ pub fn launch(
         ports.as_ref(),
         options.runner.drive_cache,
         android_ahb,
-        android_user_network,
+        user_network,
     )?;
     args.splice(0..0, rt.data_arguments());
     let mode = file.network.mode.as_str();
@@ -2115,6 +2120,26 @@ mod tests {
         assert!(check_private_launch(&file, &[], false).is_err());
         file.network.forward.clear();
         assert!(check_private_launch(&file, &["-vnc".into(), ":0".into()], false).is_err());
+    }
+
+    fn with_private_user_network(offering: &Offering, on: bool) -> Offering {
+        let mut offering = offering.clone();
+        let data = offering.engine.get_mut(crate::ENGINE).unwrap();
+        data["private-user-network"] = on.into();
+        offering
+    }
+
+    #[test]
+    fn user_networking_in_a_private_runner_follows_the_offering_data_not_the_product() {
+        let machines = test_machines();
+        let octane2 = preset(&machines, "octane2-vpro").unwrap();
+        let origin200 = preset(&machines, "origin200-1").unwrap();
+        let no = with_private_user_network(octane2, false);
+        let yes = with_private_user_network(origin200, true);
+        assert!(!private_user_network(&no, true).unwrap());
+        assert!(private_user_network(&yes, true).unwrap());
+        // Without a private runner the flag changes nothing.
+        assert!(!private_user_network(&yes, false).unwrap());
     }
 
     #[cfg(unix)]

@@ -48,6 +48,10 @@ pub struct OfferingData {
     /// order of its `networks`.
     #[serde(default)]
     pub nics: Vec<Nic>,
+    /// Whether a private runner starts the machine with user networking, IPv6
+    /// off. Absent from a machine list that does not say, which means no.
+    #[serde(rename = "private-user-network", default)]
+    pub private_user_network: bool,
 }
 
 /// How QEMU binds one onboard Ethernet.
