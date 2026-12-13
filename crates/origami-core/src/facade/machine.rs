@@ -95,6 +95,14 @@ pub struct ConsoleView {
     pub total: u64,
 }
 
+/// One way to connect this machine, as the host offers it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachineNetworkChoice {
+    pub choice: super::NetworkChoice,
+    pub selected: bool,
+    pub enabled: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartProblemKind {
     /// The machine is up, starting or stopping.
@@ -320,6 +328,7 @@ pub(crate) struct Shared {
     pub(crate) timing: super::surface::StageTiming,
     pub(crate) android_memory: super::android_reservations::Reservations,
     pub(crate) startable_modes: Option<&'static [crate::NetworkMode]>,
+    pub(crate) profile: super::HostProfile,
     #[cfg(test)]
     pub(crate) fail_watch_spawn: std::sync::atomic::AtomicBool,
     #[cfg(test)]
@@ -531,6 +540,25 @@ impl Machine {
 
     pub fn name(&self) -> &str {
         &self.inner.name
+    }
+
+    /// The network modes this host offers for this machine, each marked
+    /// selected where the machine's file has it and enabled where the host
+    /// starts machines in it. Reads the machine's file: off the UI thread.
+    pub fn network_choices(&self) -> CoreResult<Vec<MachineNetworkChoice>> {
+        let current = self.settings()?.network.mode;
+        let startable = self.inner.shared.startable_modes;
+        let profile = self.inner.shared.profile;
+        Ok(
+            super::network::network_modes(&profile, profile.guarded_removal)
+                .into_iter()
+                .map(|choice| MachineNetworkChoice {
+                    selected: choice.mode == current,
+                    enabled: startable.is_none_or(|modes| modes.contains(&choice.mode)),
+                    choice,
+                })
+                .collect(),
+        )
     }
 
     /// Why this machine cannot be started now, in the core's words, or none

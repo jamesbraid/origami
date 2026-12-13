@@ -266,6 +266,14 @@ pub struct OrigamiNetworkChoice {
     pub detail: String,
 }
 
+/// One way to connect a machine, as the host offers it.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OrigamiMachineNetworkChoice {
+    pub choice: OrigamiNetworkChoice,
+    pub selected: bool,
+    pub enabled: bool,
+}
+
 /// How to set up the host side of Bridged on this computer.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct OrigamiBridgedSetup {
@@ -1049,6 +1057,24 @@ impl OrigamiMachine {
             },
             message: p.message,
         })
+    }
+
+    /// The network modes this host offers for the machine, in picker order.
+    pub fn network_choices(&self) -> Res<Vec<crate::OrigamiMachineNetworkChoice>> {
+        Ok(self
+            .0
+            .network_choices()?
+            .into_iter()
+            .map(|c| crate::OrigamiMachineNetworkChoice {
+                choice: OrigamiNetworkChoice {
+                    mode: c.choice.mode.into(),
+                    label: c.choice.label,
+                    detail: c.choice.detail,
+                },
+                selected: c.selected,
+                enabled: c.enabled,
+            })
+            .collect())
     }
 
     pub fn key(&self) -> String {

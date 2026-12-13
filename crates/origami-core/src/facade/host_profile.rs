@@ -1,6 +1,7 @@
 //! What a host offers and how it behaves, as data the core reads. The shells
 //! pick one; the core never asks which operating system it was built for.
 
+use super::Platform;
 use crate::NetworkMode;
 use origami_machine::profiles::{AndroidOffering, ANDROID_OFFERINGS};
 
@@ -14,6 +15,8 @@ pub struct HostProfile {
     pub memory_admission: bool,
     /// Engines whose firmware the person supplies, such as Iris's PROM on Android.
     pub user_firmware_engines: &'static [&'static str],
+    /// The Bridged mode this host runs (a tap device or socket_vmnet), if any.
+    pub bridged_mode: Option<NetworkMode>,
     /// The network modes a machine may start in, or any.
     pub startable_modes: Option<&'static [NetworkMode]>,
     /// Media are copied into the library, never used in place.
@@ -31,6 +34,7 @@ impl HostProfile {
             offline_by_default: false,
             memory_admission: false,
             user_firmware_engines: &[],
+            bridged_mode: Some(NetworkMode::Tap),
             startable_modes: None,
             media_copied_in: false,
             publish_after_copy: false,
@@ -44,6 +48,7 @@ impl HostProfile {
             offline_by_default: true,
             memory_admission: true,
             user_firmware_engines: &["iris"],
+            bridged_mode: None,
             startable_modes: Some(&[NetworkMode::None, NetworkMode::User]),
             media_copied_in: true,
             publish_after_copy: true,
@@ -51,10 +56,27 @@ impl HostProfile {
         }
     }
 
+    /// The profile of `platform`; the desktops differ only in how Bridged is done.
+    pub fn for_platform(platform: Platform) -> Self {
+        match platform {
+            Platform::Android => Self::android(),
+            Platform::Macos => Self {
+                bridged_mode: Some(NetworkMode::Vmnet),
+                ..Self::desktop()
+            },
+            Platform::Windows | Platform::Linux => Self::desktop(),
+        }
+    }
+
     /// The profile of the platform this build runs on.
     pub const fn host() -> Self {
         if cfg!(target_os = "android") {
             Self::android()
+        } else if cfg!(target_os = "macos") {
+            Self {
+                bridged_mode: Some(NetworkMode::Vmnet),
+                ..Self::desktop()
+            }
         } else {
             Self::desktop()
         }

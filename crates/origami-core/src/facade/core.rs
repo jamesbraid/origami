@@ -1346,6 +1346,7 @@ impl Core {
                 timing: self.inner.config.stage_timing,
                 android_memory: self.inner.android_memory.clone(),
                 startable_modes: self.inner.config.profile.startable_modes,
+                profile: self.inner.config.profile,
                 #[cfg(test)]
                 fail_watch_spawn: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(test)]

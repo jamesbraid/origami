@@ -785,3 +785,53 @@ fn a_machine_says_why_it_cannot_start_under_each_rule() {
         Some(StartProblemKind::Running)
     );
 }
+
+#[test]
+fn a_machine_lists_the_network_modes_its_host_offers_and_starts() {
+    use crate::NetworkMode as M;
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::new(
+        android_config(root.path()),
+        vec![Arc::new(QemuTestEngine::new())],
+        None,
+    )
+    .unwrap();
+    core.set_android_memory_info(host_memory());
+    let prom = root.path().join("prom.bin");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    let op = core
+        .create_machine(CreateRequest {
+            name: "m".into(),
+            offering: "octane2.1".into(),
+            boot_prom: Some(prom),
+            memory_per_node_mib: Some(64),
+            ..Default::default()
+        })
+        .unwrap();
+    op.wait(Some(Duration::from_secs(10)));
+    let machine = core.open_machine(&op.result_machine().unwrap()).unwrap();
+    let rows = |m: &super::super::Machine| {
+        m.network_choices()
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.choice.mode, c.selected, c.enabled))
+            .collect::<Vec<_>>()
+    };
+    // Off is selected, Private is offered but this host does not start it, and
+    // there is no Bridged.
+    assert_eq!(
+        rows(&machine),
+        [
+            (M::User, false, true),
+            (M::Private, false, false),
+            (M::None, true, true)
+        ]
+    );
+    let mut config = Config::new(root.path());
+    config.profile = HostProfile::for_platform(crate::facade::Platform::Macos);
+    let mac = Core::new(config, vec![Arc::new(QemuTestEngine::new())], None).unwrap();
+    let machine = mac.open_machine(&op.result_machine().unwrap()).unwrap();
+    let modes: Vec<_> = rows(&machine).into_iter().map(|r| r.0).collect();
+    assert_eq!(modes, [M::User, M::Private, M::Vmnet, M::None]);
+    assert!(rows(&machine).iter().all(|r| r.2));
+}

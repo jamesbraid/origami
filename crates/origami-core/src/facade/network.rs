@@ -135,16 +135,20 @@ pub fn host_network_modes() -> Vec<NetworkChoice> {
 
 /// The modes `platform` offers, for a caller that is not running on it.
 pub fn host_network_modes_for(platform: Platform) -> Vec<NetworkChoice> {
-    let bridged = if platform == Platform::Macos {
-        NetworkMode::Vmnet
-    } else {
-        NetworkMode::Tap
-    };
+    network_modes(
+        &super::HostProfile::for_platform(platform),
+        platform == Platform::Android,
+    )
+}
+
+/// The modes a host with `profile` offers, in picker order. `device` words
+/// Shared as the device's internet rather than the computer's.
+pub(crate) fn network_modes(profile: &super::HostProfile, device: bool) -> Vec<NetworkChoice> {
     let mut choices = vec![
         (
             NetworkMode::User,
             "Shared (NAT)",
-            if platform == Platform::Android {
+            if device {
                 UiString::InternetThroughThisDevice
             } else {
                 UiString::InternetThroughThisComputer
@@ -157,7 +161,7 @@ pub fn host_network_modes_for(platform: Platform) -> Vec<NetworkChoice> {
             "Only Origami's own machines.",
         ),
     ];
-    if platform != Platform::Android {
+    if let Some(bridged) = profile.bridged_mode {
         choices.push((bridged, "Bridged", "Its own address on your network."));
     }
     choices.push((NetworkMode::None, "Off", "No network."));

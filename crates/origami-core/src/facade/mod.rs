@@ -83,7 +83,8 @@ pub use lease::{connect as connect_install_console, Cancel, InstallStart, Starte
 pub(crate) use machine::classify_exit;
 pub use machine::{
     BootConsole, ConsoleChunk, ConsoleView, ExitReason, FrameHook, HeadView, HookId, Interruption,
-    Machine, MachineState, MachineView, StartProblem, StartProblemKind, StopKind,
+    Machine, MachineNetworkChoice, MachineState, MachineView, StartProblem, StartProblemKind,
+    StopKind,
 };
 pub use network::{
     bridged_setup, bridged_setup_for, host_network_modes, host_network_modes_for, BridgedSetup,
