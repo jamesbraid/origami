@@ -641,7 +641,6 @@ private fun rememberConsoleAnimationsEnabled(): Boolean {
     return enabled
 }
 
-private const val CONSOLE_FONT_SIZE = "console_font_size"
 @Composable
 internal fun SerialConsole(
     machine: OrigamiMachine,
@@ -654,9 +653,9 @@ internal fun SerialConsole(
 ) {
     val density = LocalDensity.current
     val context = LocalContext.current
-    val preferences = remember(context) { context.getSharedPreferences("display", Context.MODE_PRIVATE) }
+    val preferences = remember(context) { context.getSharedPreferences(PreferenceKeys.FILE, Context.MODE_PRIVATE) }
     var fontSize by remember(preferences) {
-        val saved = preferences.getFloat(CONSOLE_FONT_SIZE, 14f)
+        val saved = preferences.getFloat(PreferenceKeys.CONSOLE_FONT_SIZE, 14f)
         mutableStateOf(if (saved.isFinite()) saved.coerceIn(10f, 24f) else 14f)
     }
     var selection by remember(machine) { mutableStateOf<SerialSelection?>(null) }
@@ -667,7 +666,7 @@ internal fun SerialConsole(
     fun zoomConsole(factor: Float) {
         clearSelection()
         fontSize = consoleZoom(fontSize, factor)
-        preferences.edit().putFloat(CONSOLE_FONT_SIZE, fontSize).apply()
+        preferences.edit().putFloat(PreferenceKeys.CONSOLE_FONT_SIZE, fontSize).apply()
     }
     val terminalFont = fontSize.sp
     val face = remember(context) { context.resources.getFont(R.font.jetbrains_mono_regular) }

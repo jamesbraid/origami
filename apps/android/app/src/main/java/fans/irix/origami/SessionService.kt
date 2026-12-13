@@ -365,10 +365,9 @@ class SessionService : Service() {
         const val EXTRA_MACHINE = "machine"
         const val EXTRA_POWER_OFF = "power_off"
         const val EXTRA_STOP_FAILURE = "stop-failure"
-        const val PAUSE_IN_BACKGROUND = "pause_in_background"
-        const val PREFERENCES = "display"
-        const val NOTIFICATION_HAS_RUN = "notification-has-run"
-        const val COPY_MODE = "copy_mode"
+        const val PAUSE_IN_BACKGROUND = PreferenceKeys.PAUSE_IN_BACKGROUND
+        const val PREFERENCES = PreferenceKeys.FILE
+        const val COPY_MODE = PreferenceKeys.COPY_MODE
         const val EXTRA_SESSION = "session"
         private const val CHANNEL = "machines"
         private const val GROUP = "running-machines"
@@ -420,7 +419,7 @@ class SessionService : Service() {
     private var pollingHeadroom = false
     private var batteryLow = false
     private val powerManager by lazy { getSystemService(PowerManager::class.java) }
-    private val preferences by lazy { getSharedPreferences(PREFERENCES, MODE_PRIVATE) }
+    private val preferences by lazy { getSharedPreferences(PreferenceKeys.FILE, MODE_PRIVATE) }
     private val notifications by lazy { getSystemService(NotificationManager::class.java) }
     private val audioManager by lazy { getSystemService(AudioManager::class.java) }
     private val exitEvidence by lazy { AndroidExitEvidenceStore(this) }
@@ -697,7 +696,7 @@ class SessionService : Service() {
             return START_NOT_STICKY
         }
         if (intent.action == ACTION_START) {
-            val begun = sessions.begin(key, preferences.getBoolean(COPY_MODE, false))
+            val begun = sessions.begin(key, preferences.getBoolean(PreferenceKeys.COPY_MODE, false))
             if (begun == null) satisfyForegroundRequest()
             begun?.let { record ->
                 startFailures.begin(key, record.notificationId.toLong())
@@ -916,11 +915,11 @@ class SessionService : Service() {
                 when (state) {
                     OrigamiMachineState.NOT_RUNNING, OrigamiMachineState.EXITED -> finish(record)
                     OrigamiMachineState.RUNNING, OrigamiMachineState.PAUSED -> {
-                        if (!preferences.getBoolean(NOTIFICATION_HAS_RUN, false)) {
-                            preferences.edit().putBoolean(NOTIFICATION_HAS_RUN, true).apply()
+                        if (!preferences.getBoolean(PreferenceKeys.NOTIFICATION_HAS_RUN, false)) {
+                            preferences.edit().putBoolean(PreferenceKeys.NOTIFICATION_HAS_RUN, true).apply()
                         }
                         if (onStart && state == OrigamiMachineState.RUNNING) {
-                            val reason = automaticPause(preferences.getBoolean(PAUSE_IN_BACKGROUND, false), uiHidden, thermalStatus)
+                            val reason = automaticPause(preferences.getBoolean(PreferenceKeys.PAUSE_IN_BACKGROUND, false), uiHidden, thermalStatus)
                             if (reason != null) {
                                 runCatching { pauseSession(record, machine, reason) }
                                     .onSuccess { return }.onFailure(::logActionFailure)
@@ -979,7 +978,7 @@ class SessionService : Service() {
     private fun reconcileAutomaticPause() {
         worker.execute {
             if (destroyed) return@execute
-            val reason = automaticPause(preferences.getBoolean(PAUSE_IN_BACKGROUND, false), uiHidden, thermalStatus)
+            val reason = automaticPause(preferences.getBoolean(PreferenceKeys.PAUSE_IN_BACKGROUND, false), uiHidden, thermalStatus)
             for (record in sessions.all()) {
                 if (!current(record) || !record.started || record.saving) continue
                 try {

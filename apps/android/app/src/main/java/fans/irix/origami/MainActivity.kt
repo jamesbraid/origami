@@ -435,7 +435,7 @@ class MainActivity : ComponentActivity() {
     private var localNetworkAfterNotification = false
     private val localNetworkPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         localNetworkGranted = granted
-        prefs().edit().putBoolean("local-network-asked", true).apply()
+        prefs().edit().putBoolean(PreferenceKeys.LOCAL_NETWORK_ASKED, true).apply()
         if (localNetworkStart != null) {
             localNetworkResume = true
             resumeLocalNetworkStart()
@@ -654,7 +654,7 @@ class MainActivity : ComponentActivity() {
             finishLibraryRefresh {
                 if (!isDestroyed && local === session) {
                     machines = list
-                    notificationHasRun = prefs().getBoolean(SessionService.NOTIFICATION_HAS_RUN, false)
+                    notificationHasRun = prefs().getBoolean(PreferenceKeys.NOTIFICATION_HAS_RUN, false)
                     mutedKeys = list.filter { local.mutedFor(it.key) }.map { it.key }.toSet()
                     pendingStartKeys = list.filter { local.startCancellation(it.key) != null }.map { it.key }.toSet()
                     sessionOwnedKeys = list.filter { local.copyModeFor(it.key) != null }.map { it.key }.toSet()
@@ -1427,40 +1427,40 @@ class MainActivity : ComponentActivity() {
         cdMessage?.takeIf { it.first == key }?.second?.let { Text(it) }
     }
 
-    private fun prefs() = getSharedPreferences(SessionService.PREFERENCES, MODE_PRIVATE)
+    private fun prefs() = getSharedPreferences(PreferenceKeys.FILE, MODE_PRIVATE)
 
     private fun savePreferences(value: AndroidPreferencesState) {
         preferences = value
         prefs().edit()
-            .putString("touch-mode", value.touchMode.name)
-            .putString("mouse-mode", value.mouseMode.name)
-            .putBoolean(SessionService.PAUSE_IN_BACKGROUND, value.pauseInBackground)
-            .putBoolean(SessionService.COPY_MODE, value.copyMode)
-            .putBoolean("extra-keys", value.extraKeys)
-            .putBoolean("thorough-check", value.thoroughCheck)
+            .putString(PreferenceKeys.TOUCH_MODE, value.touchMode.name)
+            .putString(PreferenceKeys.MOUSE_MODE, value.mouseMode.name)
+            .putBoolean(PreferenceKeys.PAUSE_IN_BACKGROUND, value.pauseInBackground)
+            .putBoolean(PreferenceKeys.COPY_MODE, value.copyMode)
+            .putBoolean(PreferenceKeys.EXTRA_KEYS, value.extraKeys)
+            .putBoolean(PreferenceKeys.THOROUGH_CHECK, value.thoroughCheck)
             .apply()
     }
 
     private fun touchOverride(key: String): AndroidTouchMode? {
         if (touchOverrides.containsKey(key)) return touchOverrides[key]
-        return prefs().getString("touch:" + key, null)?.let { name ->
+        return prefs().getString(PreferenceKeys.touchOverride(key), null)?.let { name ->
             AndroidTouchMode.entries.firstOrNull { it.name == name }
         }
     }
 
     private fun setTouchOverride(key: String, value: AndroidTouchMode?) {
         touchOverrides = touchOverrides + (key to value)
-        prefs().edit().putString("touch:" + key, value?.name).apply()
+        prefs().edit().putString(PreferenceKeys.touchOverride(key), value?.name).apply()
     }
 
     private fun mouseOverride(key: String): AndroidMouseMode? {
         if (mouseOverrides.containsKey(key)) return mouseOverrides[key]
-        return prefs().getString("mouse:$key", null)?.let { name -> AndroidMouseMode.entries.firstOrNull { it.name == name } }
+        return prefs().getString(PreferenceKeys.mouseOverride(key), null)?.let { name -> AndroidMouseMode.entries.firstOrNull { it.name == name } }
     }
 
     private fun setMouseOverride(key: String, value: AndroidMouseMode?) {
         mouseOverrides = mouseOverrides + (key to value)
-        prefs().edit().putString("mouse:$key", value?.name).apply()
+        prefs().edit().putString(PreferenceKeys.mouseOverride(key), value?.name).apply()
     }
 
     private fun retireSerial() {
@@ -1653,7 +1653,7 @@ class MainActivity : ComponentActivity() {
 
     private fun allowLocalNetwork() {
         if (Build.VERSION.SDK_INT < 37) return
-        if (prefs().getBoolean("local-network-asked", false) &&
+        if (prefs().getBoolean(PreferenceKeys.LOCAL_NETWORK_ASKED, false) &&
             !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_LOCAL_NETWORK)) {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).setData(Uri.fromParts("package", packageName, null)))
         } else {
@@ -1822,7 +1822,7 @@ class MainActivity : ComponentActivity() {
     private fun requestStart(key: String) {
         if (!canStartMachine(key)) return
         interruption.start()
-        if (!prefs().getBoolean("power-note-seen", false)) {
+        if (!prefs().getBoolean(PreferenceKeys.POWER_NOTE_SEEN, false)) {
             powerNote = key
         } else {
             offerNotificationPermission(key)
@@ -1833,7 +1833,7 @@ class MainActivity : ComponentActivity() {
         val enabled = getSystemService(NotificationManager::class.java).areNotificationsEnabled()
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
-            !prefs().getBoolean("notification-explained", false)) {
+            !prefs().getBoolean(PreferenceKeys.NOTIFICATION_EXPLAINED, false)) {
             askNotifications = key
         } else {
             notificationNotice = !enabled
@@ -1869,7 +1869,7 @@ class MainActivity : ComponentActivity() {
         if (!canStartMachine(key) || navigation.selectedKey != key) return
         refreshLocalNetworkPermission()
         if (shouldExplainLocalNetwork(Build.VERSION.SDK_INT, networkSettings.forMachine(key)?.mode,
-                localNetworkGranted, prefs().getBoolean("local-network-asked", false))) {
+                localNetworkGranted, prefs().getBoolean(PreferenceKeys.LOCAL_NETWORK_ASKED, false))) {
             localNetworkStart = key
             localNetworkExplanation = true
         } else {
@@ -2136,7 +2136,7 @@ class MainActivity : ComponentActivity() {
         if (consolePanelShown) {
             retireSerial()
         } else {
-            consolePanelHeight = prefs().getFloat("console-panel-height:$key", 240f)
+            consolePanelHeight = prefs().getFloat(PreferenceKeys.consolePanelHeight(key), 240f)
             consolePanelShown = true
             showSerial(key)
         }
@@ -2229,9 +2229,9 @@ class MainActivity : ComponentActivity() {
         val configuration = LocalConfiguration.current
         LaunchedEffect(active.key, screenReady, configuration.screenWidthDp, configuration.screenHeightDp) {
             if (shouldShowPortraitHint(screenReady, configuration.screenWidthDp, configuration.screenHeightDp,
-                    prefs().getBoolean("portrait-hint-seen", false))) {
+                    prefs().getBoolean(PreferenceKeys.PORTRAIT_HINT_SEEN, false))) {
                 lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                    if (screen === active && screenReady && !prefs().getBoolean("portrait-hint-seen", false)) {
+                    if (screen === active && screenReady && !prefs().getBoolean(PreferenceKeys.PORTRAIT_HINT_SEEN, false)) {
                         val visuals = object : SnackbarVisuals {
                             override val message = origamiAlertText(OrigamiAlertText.TURN_THE_PHONE_SIDEWAYS_FOR_A)
                             override val actionLabel: String? = null
@@ -2242,7 +2242,7 @@ class MainActivity : ComponentActivity() {
                             launch {
                                 snapshotFlow { snackbars.currentSnackbarData?.visuals }
                                     .first { it === visuals }
-                                prefs().edit().putBoolean("portrait-hint-seen", true).apply()
+                                prefs().edit().putBoolean(PreferenceKeys.PORTRAIT_HINT_SEEN, true).apply()
                             }
                             snackbars.showSnackbar(visuals)
                         }
@@ -2349,7 +2349,7 @@ class MainActivity : ComponentActivity() {
                     panelHeight = consolePanelHeight,
                     onPanelHeightChange = { consolePanelHeight = it },
                     onPanelHeightCommit = { height ->
-                        prefs().edit().putFloat("console-panel-height:${active.key}", height).apply()
+                        prefs().edit().putFloat(PreferenceKeys.consolePanelHeight(active.key), height).apply()
                     },
                     panel = { serial?.let { TrackedSerialConsole(active.key, it, serialOwner) } },
                     onPower = { powerKey = active.key },
@@ -2646,7 +2646,7 @@ class MainActivity : ComponentActivity() {
                 confirmButton = {
                     TextButton(onClick = {
                         powerNote = null
-                        prefs().edit().putBoolean("power-note-seen", true).apply()
+                        prefs().edit().putBoolean(PreferenceKeys.POWER_NOTE_SEEN, true).apply()
                         offerNotificationPermission(key)
                     }) { Text(origamiUiString(OrigamiUiString.OK)) }
                 })
@@ -2697,13 +2697,13 @@ class MainActivity : ComponentActivity() {
                         val key = localNetworkStart
                         localNetworkExplanation = false
                         localNetworkStart = null
-                        prefs().edit().putBoolean("local-network-asked", true).apply()
+                        prefs().edit().putBoolean(PreferenceKeys.LOCAL_NETWORK_ASKED, true).apply()
                         if (key != null && navigation.selectedKey == key && canStartMachine(key)) startMachine(key)
                     }) { Text(origamiAlertText(OrigamiAlertText.NOT_NOW)) }
                 }, confirmButton = {
                     TextButton(onClick = {
                         localNetworkExplanation = false
-                        prefs().edit().putBoolean("local-network-asked", true).apply()
+                        prefs().edit().putBoolean(PreferenceKeys.LOCAL_NETWORK_ASKED, true).apply()
                         localNetworkPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
                     }) { Text(origamiUiString(OrigamiUiString.CONTINUE)) }
                 })
@@ -2715,7 +2715,7 @@ class MainActivity : ComponentActivity() {
                 dismissButton = {
                     TextButton(onClick = {
                         askNotifications = null
-                        prefs().edit().putBoolean("notification-explained", true).apply()
+                        prefs().edit().putBoolean(PreferenceKeys.NOTIFICATION_EXPLAINED, true).apply()
                         notificationNotice = true
                         offerLocalNetworkPermission(key)
                     }) { Text(origamiAlertText(OrigamiAlertText.NOT_NOW)) }
@@ -2723,7 +2723,7 @@ class MainActivity : ComponentActivity() {
                 confirmButton = {
                     TextButton(onClick = {
                         askNotifications = null
-                        prefs().edit().putBoolean("notification-explained", true).apply()
+                        prefs().edit().putBoolean(PreferenceKeys.NOTIFICATION_EXPLAINED, true).apply()
                         pendingStart = key
                         permission.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }) { Text(origamiUiString(OrigamiUiString.CONTINUE)) }
@@ -3200,16 +3200,16 @@ class MainActivity : ComponentActivity() {
             savedInstanceState.getString("cd-import-uri")?.let { key to Uri.parse(it) }
         }
         preferences = AndroidPreferencesState(
-            touchMode = prefs().getString("touch-mode", null)?.let { name ->
+            touchMode = prefs().getString(PreferenceKeys.TOUCH_MODE, null)?.let { name ->
                 AndroidTouchMode.entries.firstOrNull { it.name == name }
             } ?: AndroidTouchMode.TRACKPAD,
-            mouseMode = prefs().getString("mouse-mode", null)?.let { name ->
+            mouseMode = prefs().getString(PreferenceKeys.MOUSE_MODE, null)?.let { name ->
                 AndroidMouseMode.entries.firstOrNull { it.name == name }
             } ?: AndroidMouseMode.FOLLOW,
-            pauseInBackground = prefs().getBoolean(SessionService.PAUSE_IN_BACKGROUND, false),
-            copyMode = prefs().getBoolean(SessionService.COPY_MODE, false),
-            extraKeys = prefs().getBoolean("extra-keys", false),
-            thoroughCheck = prefs().getBoolean("thorough-check", false),
+            pauseInBackground = prefs().getBoolean(PreferenceKeys.PAUSE_IN_BACKGROUND, false),
+            copyMode = prefs().getBoolean(PreferenceKeys.COPY_MODE, false),
+            extraKeys = prefs().getBoolean(PreferenceKeys.EXTRA_KEYS, false),
+            thoroughCheck = prefs().getBoolean(PreferenceKeys.THOROUGH_CHECK, false),
         )
         preferencesOpen = savedInstanceState?.getBoolean("preferences-open") == true
         preferencesStorage = savedInstanceState?.getBoolean("preferences-storage") == true
@@ -3466,7 +3466,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        notificationHasRun = prefs().getBoolean(SessionService.NOTIFICATION_HAS_RUN, false)
+        notificationHasRun = prefs().getBoolean(PreferenceKeys.NOTIFICATION_HAS_RUN, false)
         notificationNotice = !getSystemService(NotificationManager::class.java).areNotificationsEnabled()
     }
 
