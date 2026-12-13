@@ -300,6 +300,22 @@ pub fn pattern_line(pat: u32, seed: u64, step: u32, h: u32, y: u32, row: &mut [u
     }
 }
 
+/// An `XR24` test pixel as `XB30` (red low): each channel's 8 bits, then two
+/// set bits, so the 8-bit picture is the 10-bit one's top bits. Black stays 0.
+pub fn widen(p: u32) -> u32 {
+    if p == 0 {
+        return 0;
+    }
+    let ch = |v: u32| ((v & 0xFF) << 2) | 3;
+    (ch(p) << 20) | (ch(p >> 8) << 10) | ch(p >> 16)
+}
+
+/// Line `y` of a test picture as `XB30` words: [`pattern_line`] widened.
+pub fn pattern_line10(pat: u32, seed: u64, step: u32, h: u32, y: u32, row: &mut [u32]) {
+    pattern_line(pat, seed, step, h, y, row);
+    row.iter_mut().for_each(|p| *p = widen(*p));
+}
+
 /// The whole picture, `w` by `h`, tightly packed.
 pub fn pattern_picture(pat: u32, seed: u64, step: u32, w: u32, h: u32) -> Vec<u32> {
     let mut v = vec![0; (w * h) as usize];
@@ -336,6 +352,16 @@ mod tests {
             ],
             [7, 8, 9, 10]
         );
+    }
+
+    #[test]
+    fn a_widened_pixel_keeps_its_channels_in_the_top_eight_bits() {
+        assert_eq!(widen(0), 0);
+        let p = 0x12_34_56;
+        let w = widen(p);
+        assert_eq!(w & 0x3FF, (0x12 << 2) | 3, "red low");
+        assert_eq!(w >> 10 & 0x3FF, (0x34 << 2) | 3);
+        assert_eq!(w >> 20 & 0x3FF, (0x56 << 2) | 3);
     }
 
     #[test]

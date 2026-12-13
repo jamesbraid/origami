@@ -67,11 +67,15 @@ pub mod feat {
     pub const LEDS: u32 = 4;
     pub const CURSOR_OVERLAY: u32 = 8;
     pub const TEST: u32 = 16;
+    /// The viewer can draw `FOURCC_XB30`.
+    pub const WIDE: u32 = 32;
 }
 
 /// The extension that publishes where the guest drew its cursor.
 pub const STEERING_EXT: &str = "qemu.pointer-steering";
 pub const STEER_BLOCK_BYTES: usize = 32;
+/// Local message number of `STEER_DONE` in `qemu.pointer-steering` version 2.
+pub const STEER_DONE: u8 = 0x01;
 pub const STORAGE_SHM: u32 = 1;
 pub const STORAGE_DMABUF: u32 = 2;
 pub const STORAGE_WIN32: u32 = 4;
@@ -107,8 +111,12 @@ pub const HEAD_PRESENT: u32 = 1;
 pub const HEAD_TOO_LARGE: u32 = 2;
 pub const HEAD_UNSUPPORTED: u32 = 4;
 pub const HEAD_CURSOR_OUT: u32 = 8;
+/// Steering version 2 only: the producer steers this head.
+pub const HEAD_STEERABLE: u32 = 16;
 pub const FOURCC_XR24: u32 = 0x3432_5258;
 pub const FOURCC_XB24: u32 = 0x3432_4258;
+/// `x2b10g10r10`, red in the low bits: a head with 10 bits per channel.
+pub const FOURCC_XB30: u32 = 0x3033_4258;
 pub const FOURCC_AR24: u32 = 0x3432_5241;
 pub const REQ_FRAME: u32 = 1;
 pub const REQ_CURSOR: u32 = 2;
@@ -1290,6 +1298,14 @@ pub fn cursor_notify(head: u32, seq: u32) -> Vec<u8> {
 pub fn input_ack(serial: u32) -> Vec<u8> {
     let mut o = Out::new(ty::INPUT_ACK, 0);
     o.u32(serial).u32(0);
+    o.finish()
+}
+
+/// `STEER_DONE` of the steering extension (version 2): the move toward an
+/// absolute position ended for `reason` with the guest cursor at `(x, y)`.
+pub fn steer_done(index: u8, head: u32, reason: u32, x: i32, y: i32) -> Vec<u8> {
+    let mut o = Out::new(ext_type(index, STEER_DONE), 0);
+    o.u32(head).u32(reason).i32(x).i32(y);
     o.finish()
 }
 
