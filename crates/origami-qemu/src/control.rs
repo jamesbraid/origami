@@ -138,19 +138,20 @@ fn stop_until(dir: &Path, deadline: Option<Instant>) -> Result<()> {
     // it is still alive, so keep waiting instead of reporting a dead machine.
     // The lock is read before the attempt: a refused connection takes 2 s to
     // fail on Windows, long enough for the runner to finish and let go.
+    let same_run =
+        || read(dir).is_ok_and(|current| current.pid == record.pid && current.name == record.name);
     let quit = || -> Result<()> {
         let qmp = verified_qmp(&record).or_else(|error| {
             // A private QMP client can delay the greeting. Retry before writing quit.
-            if !locked
-                || record.qmp_socket.is_none()
-                || !is_locked(dir)?
-                || !read(dir)
-                    .is_ok_and(|current| current.pid == record.pid && current.name == record.name)
-            {
+            if !locked || record.qmp_socket.is_none() || !is_locked(dir)? || !same_run() {
                 return Err(error);
             }
             verified_qmp_within(&record, PROBE_TIMEOUT)
         });
+        // A restart under the same lock can land mid-handshake, and the new machine answers it too.
+        if locked && qmp.is_ok() && !same_run() {
+            return Err("the machine was started again".into());
+        }
         qmp.and_then(|mut qmp| Ok(qmp.write_command(&qmp::quit {})?))
     };
     let mut asked = true;
@@ -165,7 +166,7 @@ fn stop_until(dir: &Path, deadline: Option<Instant>) -> Result<()> {
         // The runner's own QMP client can hold the private socket while QEMU starts.
         return wait_until_with(dir, deadline, &mut || {
             // A new run of the machine under the same lock must not get this quit.
-            if !read(dir).is_ok_and(|now| now.pid == record.pid && now.name == record.name) {
+            if !same_run() {
                 return true;
             }
             if !asked && quit().is_ok() {
@@ -626,21 +627,26 @@ mod private_qmp_tests {
 
     #[test]
     fn a_retried_quit_never_reaches_a_restarted_machine() {
-        use std::sync::atomic::{AtomicBool, Ordering};
         let dir = tempfile::tempdir().unwrap();
         let lock = origami_machine::control::lock_for_edit(dir.path(), "test").unwrap();
-        let restarted = std::sync::Arc::new(AtomicBool::new(false));
-        let serve = restarted.clone();
-        let (server, quits) = quit_server(dir.path(), move || serve.load(Ordering::Acquire));
         let machine = dir.path().to_owned();
+        let mut restarted = false;
+        // The machine starts again under another runner as the first client connects.
+        let (server, quits) = quit_server(dir.path(), {
+            let machine = machine.clone();
+            move || {
+                if !restarted {
+                    restarted = true;
+                    let mut record = read(&machine).unwrap();
+                    record.pid += 1;
+                    origami_machine::control::write(&machine, &record).unwrap();
+                }
+                true
+            }
+        });
         let worker = std::thread::spawn(move || stop(&machine));
-        std::thread::sleep(Duration::from_millis(500));
-        // The same machine starts again under another runner while the lock is held.
-        let mut record = read(dir.path()).unwrap();
-        record.pid += 1;
-        origami_machine::control::write(dir.path(), &record).unwrap();
-        restarted.store(true, Ordering::Release);
-        let quit = quits.recv_timeout(Duration::from_secs(2)).is_ok();
+        // The server drops its sender when the client hangs up, so a quit is the only message.
+        let quit = quits.recv_timeout(Duration::from_secs(5)).is_ok();
         drop(lock);
         worker.join().unwrap().unwrap();
         server.join().unwrap();
@@ -702,7 +708,10 @@ mod private_qmp_tests {
                     writeln!(stream, "{reply}").unwrap();
                 }
                 line.clear();
-                reader.read_line(&mut line).unwrap();
+                // A client that sees the machine restarted hangs up without quitting.
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    return;
+                }
                 let request: serde_json::Value = serde_json::from_str(&line).unwrap();
                 assert_eq!(request["execute"], "quit");
                 ready_tx.send(()).unwrap();
