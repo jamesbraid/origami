@@ -12,7 +12,10 @@ extern "C" {
 
 /// Releases the window it took on drop. Declare it after the renderer in a struct, so the
 /// renderer stops drawing first.
-pub(crate) struct WindowHold(*mut std::ffi::c_void);
+pub(crate) struct WindowHold(
+    // Only Android's drop reads it; elsewhere the value is never a window.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))] *mut std::ffi::c_void,
+);
 
 // SAFETY: an ANativeWindow reference may be released from any thread.
 unsafe impl Send for WindowHold {}
