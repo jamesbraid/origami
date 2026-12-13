@@ -9,4 +9,4 @@ pub mod session;
 pub mod viewer;
 
 // Moved to origami-display-wire, which the producer shares; the old paths still work.
-pub use origami_display_wire::{regions, sys, testext, transport, wire};
+pub use origami_display_wire::{gpu_buffers, regions, sys, testext, transport, wire};

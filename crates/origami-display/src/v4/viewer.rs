@@ -528,9 +528,13 @@ impl Viewer {
             .clone()
             .or_else(|| lock(&self.importer).as_ref().and_then(|i| i.mach_start()));
         // Both halves of the offer, and only when this GPU can import.
-        let gpu_class = lock(&self.importer).as_ref().and_then(|i| i.gpu_class());
-        if let Some(class) = gpu_class {
-            hello.storage.insert(0, class);
+        let kinds = lock(&self.importer)
+            .as_ref()
+            .map(|i| i.gpu_kinds())
+            .unwrap_or_default();
+        for (at, kind) in kinds.iter().enumerate() {
+            let class = kind.kind;
+            hello.storage.insert(at, class);
             let ext = match class {
                 wire::STORAGE_WIN32 => wire::EXT_WIN32,
                 wire::STORAGE_IOSURFACE => wire::EXT_IOSURFACE,

@@ -16,7 +16,9 @@ use origami_display::proto::Region;
 use origami_display::proto::CAP_METAL;
 #[cfg(any(target_os = "linux", windows))]
 use origami_display::proto::CAP_VULKAN;
+use origami_display::v4::gpu_buffers::KindOffer;
 use origami_display::v4::regions::GpuSlot;
+use origami_display::v4::wire;
 use origami_display::{GpuImportError, Handle, Importer, Memory};
 use origami_engine::GpuMemory;
 use std::any::Any;
@@ -315,13 +317,22 @@ impl Importer for GpuImporter {
         Ok(Arc::new(ImportedBuffer::new(buffer?)))
     }
 
-    fn gpu_class(&self) -> Option<u32> {
+    fn gpu_kinds(&self) -> Vec<KindOffer> {
+        // The planes this importer draws are blue-first 32-bit ones.
+        #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_variables))]
+        let fourcc = [wire::FOURCC_XR24, wire::FOURCC_BGRA];
         match self.support.kind {
             #[cfg(windows)]
-            Some(Kind::D3d12) => Some(origami_display::v4::wire::STORAGE_WIN32),
+            Some(Kind::D3d12) => vec![KindOffer::new(
+                origami_display::v4::gpu_buffers::KIND_D3D12,
+                &fourcc,
+            )],
             #[cfg(target_os = "macos")]
-            Some(Kind::Metal) => Some(origami_display::v4::wire::STORAGE_IOSURFACE),
-            _ => None,
+            Some(Kind::Metal) => vec![KindOffer::new(
+                origami_display::v4::gpu_buffers::KIND_IOSURFACE,
+                &fourcc,
+            )],
+            _ => vec![],
         }
     }
 

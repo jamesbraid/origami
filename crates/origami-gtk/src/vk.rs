@@ -13,8 +13,9 @@
 
 use ash::{ext, khr, vk};
 use origami_display::proto::{Region, CAP_VULKAN, REGION_DEDICATED};
+use origami_display::v4::gpu_buffers::{KindOffer, KIND_DMABUF};
 use origami_display::v4::regions::{GpuPlane, GpuSlot};
-use origami_display::v4::wire::{import_reason, STORAGE_DMABUF};
+use origami_display::v4::wire::{import_reason, FOURCC_BGRA, FOURCC_XR24};
 use origami_display::{GpuImportError, Handle, Importer, Memory};
 use origami_engine::{GpuMemory, ImportedUpdate};
 use std::any::Any;
@@ -413,8 +414,15 @@ impl Importer for VkImporter {
         // NVIDIA refuses to import a read-only mapping.
         self.dev.host_align.is_some()
     }
-    fn gpu_class(&self) -> Option<u32> {
-        dmabuf_importable(&self.dev).then_some(STORAGE_DMABUF)
+    fn gpu_kinds(&self) -> Vec<KindOffer> {
+        if !dmabuf_importable(&self.dev) {
+            return vec![];
+        }
+        let mut k = KindOffer::new(KIND_DMABUF, &[FOURCC_XR24, FOURCC_BGRA]);
+        k.modifier = vec![DRM_FORMAT_MOD_LINEAR];
+        k.adapter[..16].copy_from_slice(&self.dev.device_uuid);
+        k.adapter[16..].copy_from_slice(&self.dev.driver_uuid);
+        vec![k]
     }
     fn import_gpu(&self, slot: &GpuSlot) -> Result<Arc<dyn GpuMemory>, GpuImportError> {
         let GpuPlane::Dmabuf(plane) = slot.plane else {

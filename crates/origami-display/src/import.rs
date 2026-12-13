@@ -4,6 +4,7 @@
 
 use crate::proto::Region;
 use crate::region::{Handle, Memory};
+use crate::v4::gpu_buffers::KindOffer;
 use crate::v4::regions::GpuSlot;
 use origami_engine::GpuMemory;
 use std::io;
@@ -78,10 +79,10 @@ pub trait Importer: Send + Sync {
         false
     }
 
-    /// Version 4: the storage class of GPU slots this importer can import
-    /// (`STORAGE_DMABUF` or `STORAGE_WIN32`), offered in `HELLO` only when set.
-    fn gpu_class(&self) -> Option<u32> {
-        None
+    /// Version 4: the kinds of GPU slot this importer can import now, as
+    /// measured on its own device. The viewer offers each in `HELLO`.
+    fn gpu_kinds(&self) -> Vec<KindOffer> {
+        vec![]
     }
 
     /// Version 4: import a slot the producer's GPU drew. The slot keeps its

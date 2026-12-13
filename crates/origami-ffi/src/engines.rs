@@ -354,8 +354,8 @@ mod lazy {
         fn shm_needs_write(&self) -> bool {
             self.get().is_some_and(|i| i.shm_needs_write())
         }
-        fn gpu_class(&self) -> Option<u32> {
-            self.get()?.gpu_class()
+        fn gpu_kinds(&self) -> Vec<origami_display::v4::gpu_buffers::KindOffer> {
+            self.get().map(|i| i.gpu_kinds()).unwrap_or_default()
         }
         fn mach_start(&self) -> Option<origami_display::v4::session::MachStart> {
             self.get()?.mach_start()

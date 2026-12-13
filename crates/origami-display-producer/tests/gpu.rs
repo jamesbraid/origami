@@ -2,6 +2,7 @@
 //! viewer must never map.
 #![cfg(target_os = "linux")]
 
+use origami_display::v4::gpu_buffers::KindOffer;
 use origami_display::v4::regions::{Expect, GpuSlot, Mapping};
 use origami_display::v4::sys::{UnixListener, UnixStream};
 use origami_display::v4::transport::{send_all, Reader};
@@ -61,8 +62,11 @@ impl Importer for Fake {
     ) -> Option<Arc<dyn GpuMemory>> {
         None
     }
-    fn gpu_class(&self) -> Option<u32> {
+    fn gpu_kinds(&self) -> Vec<KindOffer> {
         self.class
+            .map(|c| KindOffer::new(c, &[wire::FOURCC_XR24]))
+            .into_iter()
+            .collect()
     }
     fn import_gpu(&self, _: &GpuSlot) -> Result<Arc<dyn GpuMemory>, GpuImportError> {
         match self.refuse {
@@ -562,8 +566,11 @@ fn an_iosurface_slot_waits_for_its_port_and_hands_it_to_the_importer() {
         ) -> Option<Arc<dyn GpuMemory>> {
             None
         }
-        fn gpu_class(&self) -> Option<u32> {
-            Some(wire::STORAGE_IOSURFACE)
+        fn gpu_kinds(&self) -> Vec<KindOffer> {
+            vec![KindOffer::new(
+                wire::STORAGE_IOSURFACE,
+                &[wire::FOURCC_XR24],
+            )]
         }
         fn import_gpu(&self, slot: &GpuSlot) -> Result<Arc<dyn GpuMemory>, GpuImportError> {
             let port = slot
