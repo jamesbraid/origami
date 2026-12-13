@@ -32,7 +32,7 @@ winit = { version = "0.30", default-features = false, optional = true }
 iris = { git = "https://github.com/jamesbraid/iris", rev = "6d11fc625fa3913c566f16e969c953ec5aafab23", default-features = false, features = ["lightning", "tlbvmap", "rexdiag", "embedded-proms"], optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
-iris = { git = "https://github.com/jamesbraid/iris", rev = "6d11fc625fa3913c566f16e969c953ec5aafab23", default-features = false, features = ["lightning", "tlbvmap", "rexdiag"], optional = true }
+iris = { git = "https://github.com/jamesbraid/iris", rev = "6d11fc625fa3913c566f16e969c953ec5aafab23", default-features = false, features = ["lightning", "tlbvmap", "rexdiag", "embedded-proms"], optional = true }
 winit = { version = "0.30", default-features = false, features = ["android-native-activity"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
