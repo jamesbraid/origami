@@ -215,3 +215,68 @@ fn a_buffer_that_is_not_what_its_region_says_is_refused_with_the_reason() {
         drop(a);
     }
 }
+
+/// QEMU sgi-origami-11.1.90-10 answers every hardware-buffer failure on an
+/// `android.ahb` viewer with `ERROR UNSUPPORTED "android.ahb: ..."` and closes.
+fn strict_refusal(why: &str) -> Vec<u8> {
+    wire::ErrorMsg::new(wire::err::UNSUPPORTED, &format!("android.ahb: {why}")).encode()
+}
+
+#[test]
+fn a_strict_producers_android_ahb_error_reconnects_on_shared_memory() {
+    for why in [
+        "head 0 has 2 live sets; max-sets-per-head allows 2",
+        "the viewer could not import region 3 (reason 6)",
+    ] {
+        let p = Producer::start(move |i, c: &mut Conn| {
+            if i == 0 {
+                c.send(strict_refusal(why), None);
+            } else {
+                c.path(1, gpu_buffers::reason::NONE, 0, "");
+                c.shm_slot(3);
+                c.ready(3, 1);
+                let r = c.first_request();
+                c.send(frame(3, r.frame_seen + 1, 1), None);
+                c.drain();
+            }
+        });
+        let (a, _seen) = attach_hardware(&p);
+        let _ = p.hello();
+        let (second, at) = p.hello();
+        assert!(
+            at.elapsed() < Duration::from_secs(5),
+            "{why}: the second connection came late"
+        );
+        assert!(
+            !second
+                .storage
+                .contains(&wire::STORAGE_ANDROID_HARDWARE_BUFFER),
+            "{why}: {:?}",
+            second.storage
+        );
+        assert!(second.offers.iter().all(|o| o.name != wire::EXT_AHB));
+        let kinds = offered(&second);
+        assert_eq!(kinds.len(), 1);
+        assert_ne!((kinds[0].kind, kinds[0].withheld), (AHB, 0), "{why}");
+        let mut px = Vec::new();
+        until("the shared-memory picture", || {
+            matches!(a.take_frame(0, &mut px), Some(Frame::Rows(_)))
+        });
+        assert_eq!(a.viewer().link_facts().gpu_failures, 1);
+        drop(a);
+    }
+}
+
+#[test]
+fn another_unsupported_error_still_ends_the_display() {
+    let p = Producer::start(|_, c: &mut Conn| {
+        c.send(
+            wire::ErrorMsg::new(wire::err::UNSUPPORTED, "something else").encode(),
+            None,
+        );
+    });
+    let (a, _seen) = attach_hardware(&p);
+    let _ = p.hello();
+    assert!(p.notes.recv_timeout(Duration::from_millis(1500)).is_err());
+    drop(a);
+}

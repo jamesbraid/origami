@@ -92,8 +92,9 @@ pub const EXT_AHB: &str = "android.ahb";
 pub const AHB_MAGIC: u32 = 0x4248_4144;
 pub const FOURCC_AB24: u32 = 0x3432_4241;
 pub const AHB_ACCEPT: [u8; 8] = [2, 0, 0, 0, 0, 0, 0, 0];
-pub const ANDROID_AHB_EXT: &str = "origami.android-ahb";
-pub const ANDROID_AHB_VERSION: u16 = 1;
+/// How a producer from before `qemu.gpu-buffers` starts the `ERROR` text for
+/// a failed hardware buffer.
+pub const AHB_ERROR_PREFIX: &str = "android.ahb:";
 pub const POINTER_ABSOLUTE: u32 = 1;
 pub const POINTER_RELATIVE: u32 = 2;
 pub const POINTER_STEERED: u32 = 3;

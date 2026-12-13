@@ -342,16 +342,32 @@ impl Viewer {
         stream: UnixStream,
         wake: &dyn Fn(),
     ) -> std::result::Result<(), SessionError> {
-        let result = self.run_session(stream, wake);
-        if let Err(SessionError::GpuBuffers { reason, text }) = &result {
-            self.gpu_buffers_failed(*reason, text);
+        match self.run_session(stream, wake) {
+            Err(SessionError::GpuBuffers { reason, text }) => {
+                self.gpu_buffers_failed(reason, &text, None);
+                Err(SessionError::GpuBuffers { reason, text })
+            }
+            // A producer from before the contract answers a failed hardware
+            // buffer with this error; offering the kind again would fail again.
+            Err(SessionError::Producer(e))
+                if e.code == wire::err::UNSUPPORTED
+                    && e.text.starts_with(wire::AHB_ERROR_PREFIX) =>
+            {
+                let reason = gpu_buffers::reason::ALLOCATE;
+                self.gpu_buffers_failed(reason, &e.text, Some(gpu_buffers::KIND_AHB));
+                Err(SessionError::GpuBuffers {
+                    reason,
+                    text: e.text,
+                })
+            }
+            result => result,
         }
-        result
     }
 
     /// The producer ended the connection over a head's GPU path. A failure
-    /// withholds its kind from the next offer; a temporary cause does not.
-    fn gpu_buffers_failed(&self, reason: u32, text: &str) {
+    /// withholds its kind (`kind`, else the head's) from the next offer; a
+    /// temporary cause does not.
+    fn gpu_buffers_failed(&self, reason: u32, text: &str, kind: Option<u32>) {
         let importer_kinds = lock(&self.importer)
             .as_ref()
             .map(|i| i.gpu_kinds())
@@ -371,7 +387,7 @@ impl Viewer {
             gpu_buffers::reason_name(reason)
         );
         if !gpu_buffers::reason::is_temporary(reason) {
-            let mut kinds: Vec<u32> = on_gpu.iter().map(|p| p.1).collect();
+            let mut kinds: Vec<u32> = kind.into_iter().chain(on_gpu.iter().map(|p| p.1)).collect();
             if kinds.is_empty() {
                 kinds.extend(importer_kinds.first().map(|k| k.kind));
             }
