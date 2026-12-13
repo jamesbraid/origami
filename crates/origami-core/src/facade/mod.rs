@@ -19,6 +19,7 @@ mod disks;
 mod error;
 mod event;
 mod flow;
+mod host_profile;
 mod install;
 mod key_text;
 mod labels;
@@ -65,6 +66,7 @@ pub use flow::{
     step_titles, texts, ApplyState, CheckState, CloseAction, CloseQuestion, DiskState, InstallDisk,
     InstallFlow, InstallStep, StepState, StepTitle,
 };
+pub use host_profile::HostProfile;
 pub use install::{
     default_install_releases, guide_header, install_footer, install_media_folder, install_releases,
     seen_steps, waiting_for, GuideStep, InstallAddonChoice, InstallGuide, InstallMethod,

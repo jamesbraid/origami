@@ -1,9 +1,7 @@
-#[cfg(any(target_os = "android", test))]
 use super::error::{CoreError, CoreResult, ErrorFix, ErrorKind};
-#[cfg(any(target_os = "android", test))]
 use super::not_enough_memory;
 use super::{AndroidError, OfferingSummary};
-use origami_machine::profiles::ANDROID_OFFERINGS;
+use origami_machine::profiles::{AndroidOffering, ANDROID_OFFERINGS};
 
 #[cfg(test)]
 pub const GIB: u64 = 1 << 30;
@@ -56,10 +54,17 @@ pub fn is_supported_machine(engine: &str, product: &str, topology: Option<&str>)
     })
 }
 
-pub fn filter_supported(offerings: &[OfferingSummary]) -> Vec<OfferingSummary> {
+pub fn filter_supported(
+    offerings: &[OfferingSummary],
+    allowed: &[AndroidOffering],
+) -> Vec<OfferingSummary> {
     offerings
         .iter()
-        .filter(|offering| is_supported(&offering.engine, &offering.id))
+        .filter(|offering| {
+            allowed
+                .iter()
+                .any(|a| a.engine == offering.engine && a.offering == offering.id)
+        })
         .cloned()
         .collect()
 }
@@ -95,7 +100,6 @@ pub fn admit_memory(
     }
 }
 
-#[cfg(any(target_os = "android", test))]
 pub fn require_memory(
     memory: Option<AndroidHostMemory>,
     name: &str,
@@ -116,7 +120,6 @@ pub fn require_memory(
     Err(CoreError::new(ErrorKind::Invalid, message).with_fix(ErrorFix::OpenSettings))
 }
 
-#[cfg(any(target_os = "android", test))]
 pub fn validate_create(
     engine: &str,
     offering: &str,
@@ -175,7 +178,7 @@ pub fn android_offerings(
     offerings: &[OfferingSummary],
     memory: Option<AndroidHostMemory>,
 ) -> Vec<AndroidOfferingSummary> {
-    android_offerings_inner(filter_supported(offerings), memory)
+    android_offerings_inner(filter_supported(offerings, ANDROID_OFFERINGS), memory)
 }
 
 #[cfg(any(test, feature = "fake"))]

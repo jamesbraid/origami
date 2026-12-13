@@ -143,6 +143,7 @@ pub const STARTERS: &[Profile] = &[
 
 /// An engine's offering that the Android app runs, with the product and
 /// topology a machine made from it stores.
+#[derive(Debug)]
 pub struct AndroidOffering {
     pub engine: &'static str,
     pub offering: &'static str,

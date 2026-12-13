@@ -30,16 +30,14 @@ pub struct Config {
     pub root: PathBuf,
     /// Download cache root, or the desktop default when absent.
     pub cache_dir: Option<PathBuf>,
-    /// Start newly created machines with networking disabled.
-    pub offline_by_default: bool,
+    /// What this host offers and how it behaves.
+    pub profile: super::HostProfile,
     /// How much console output a machine keeps for late readers.
     pub console_ring_bytes: usize,
     /// How long a clean stop waits for the machine to end before its
     /// operation fails. The machine is not killed; Force Quit ends it.
     pub stop_patience: Duration,
     pub stage_timing: super::surface::StageTiming,
-    /// Whether machines are held to the Android launch rules. Tests turn it on.
-    pub(crate) android_policy: bool,
     /// The install media server's program. Without it the install calls
     /// that run it fail.
     pub instigator: Option<PathBuf>,
@@ -96,8 +94,7 @@ impl Config {
         Self {
             root: root.into(),
             cache_dir: None,
-            offline_by_default: cfg!(target_os = "android"),
-            android_policy: cfg!(target_os = "android"),
+            profile: super::HostProfile::host(),
             console_ring_bytes: 1 << 20,
             stop_patience: Duration::from_secs(30),
             // A self-test build waits less for a picture, so its checks stay short.
@@ -341,7 +338,7 @@ impl Core {
             inner: Arc::new(CoreInner {
                 root: RwLock::new(config.root.clone()),
                 android_memory: super::android_reservations::Reservations::new(
-                    config.android_policy,
+                    config.profile.memory_admission,
                 ),
                 config,
                 catalogues: Mutex::new(vec![None; engines.len()]),
@@ -550,14 +547,10 @@ impl Core {
                 });
             }
         }
-        if cfg!(target_os = "android")
-            && !self
-                .inner
-                .engines
-                .iter()
-                .any(|engine| engine.info().id == "fake")
-        {
-            out = android_machines::filter_supported(&out);
+        if let Some(allowed) = self.inner.config.profile.offerings {
+            if !self.inner.engines.iter().any(|e| e.info().id == "fake") {
+                out = android_machines::filter_supported(&out, allowed);
+            }
         }
         Ok(out)
     }
@@ -796,7 +789,6 @@ impl Core {
     fn create_machine_inner(&self, request: CreateRequest, atomic: bool) -> CoreResult<Operation> {
         let inner = self.inner.clone();
         let name = request.name.clone();
-        #[cfg(any(target_os = "android", test))]
         {
             let host_memory = inner.android_memory.memory();
             if inner.android_memory.active() {
@@ -915,7 +907,7 @@ impl Core {
                 // console of a headless machine, identity and settings agree.
                 let machines = inner.catalogue(index)?;
                 let mut spec = crate::MachineSpec::new(&dir, preset_of(&machines, &offering));
-                if inner.config.offline_by_default {
+                if inner.config.profile.offline_by_default {
                     spec.network = Some(crate::NetworkChange {
                         mode: crate::NetworkMode::None,
                         endpoint: None,
@@ -1140,9 +1132,9 @@ impl Core {
     /// entry (the link, for a symlinked folder) and everything in it. Disk
     /// images used in place outside the folder stay, and are reported.
     pub fn remove_machine(&self, key: &str) -> CoreResult<Removed> {
-        #[cfg(target_os = "android")]
-        return self.remove_android_machine(key);
-        #[cfg(not(target_os = "android"))]
+        if self.inner.config.profile.guarded_removal {
+            return self.remove_android_machine(key);
+        }
         {
             let (entry, target, removed) = self.removal(key)?;
             let name = &removed.name;
@@ -1176,7 +1168,6 @@ impl Core {
         }
     }
 
-    #[cfg(any(target_os = "android", test))]
     pub(super) fn remove_android_machine(&self, key: &str) -> CoreResult<Removed> {
         let epoch = self
             .inner

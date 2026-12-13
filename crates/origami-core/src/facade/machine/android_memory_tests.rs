@@ -1,5 +1,5 @@
 use super::super::android_machines::AndroidHostMemory;
-use super::super::{Config, Core, CreateRequest, ErrorKind, OperationState};
+use super::super::{Config, Core, CreateRequest, ErrorKind, HostProfile, OperationState};
 use crate::Change;
 use origami_engine::fake::FakeEngine;
 use origami_engine::{
@@ -139,7 +139,7 @@ impl Engine for QemuTestEngine {
 
 fn android_config(root: &Path) -> Config {
     let mut config = Config::new(root);
-    config.android_policy = true;
+    config.profile = HostProfile::android();
     config
 }
 
@@ -582,4 +582,64 @@ fn failed_watcher_handoff_reaps_exited_session_before_next_admission() {
         assert!(std::time::Instant::now() < deadline, "exit was not reaped");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn the_android_profile_decides_offerings_offline_creation_and_removal_on_any_host() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Arc::new(QemuTestEngine::new());
+    let mut config = android_config(root.path());
+    config.trash = |path| std::fs::remove_dir_all(path).map_err(|e| e.to_string());
+    let core = Core::new(config, vec![engine], None).unwrap();
+    let ids: Vec<_> = core
+        .catalogue()
+        .unwrap()
+        .into_iter()
+        .map(|o| o.id)
+        .collect();
+    assert_eq!(ids, ["octane2.1"]);
+
+    core.set_android_memory_info(host_memory());
+    let prom = root.path().join("prom.bin");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    let created = core
+        .create_machine(CreateRequest {
+            name: "m".into(),
+            offering: "octane2.1".into(),
+            boot_prom: Some(prom),
+            memory_per_node_mib: Some(64),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        created.wait(Some(Duration::from_secs(10))),
+        OperationState::Succeeded
+    );
+    let key = created.result_machine().unwrap();
+    assert_eq!(
+        core.open_machine(&key)
+            .unwrap()
+            .settings()
+            .unwrap()
+            .network
+            .mode,
+        crate::NetworkMode::None
+    );
+    core.remove_machine(&key).unwrap();
+    assert!(!Path::new(&key).exists());
+}
+
+#[test]
+fn the_desktop_profile_lists_every_offering_and_leaves_networking_on() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::new(root.path());
+    config.profile = HostProfile::desktop();
+    let core = Core::new(config, vec![Arc::new(QemuTestEngine::new())], None).unwrap();
+    let ids: Vec<_> = core
+        .catalogue()
+        .unwrap()
+        .into_iter()
+        .map(|o| o.id)
+        .collect();
+    assert_eq!(ids, ["octane2.1", "o2.1"]);
 }

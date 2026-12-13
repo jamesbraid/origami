@@ -2027,7 +2027,7 @@ fn opening_an_interrupted_machine_reports_it_before_restart() {
 
 #[test]
 fn offline_default_is_applied_when_creating_a_machine() {
-    let f = fixture_tuned(None, |config| config.offline_by_default = true);
+    let f = fixture_tuned(None, |config| config.profile.offline_by_default = true);
     let key = f.create("offline", "fake.1");
     let file = origami_machine::read_machine(std::path::Path::new(&key)).unwrap();
     assert_eq!(file.network.mode, "none");
@@ -3613,7 +3613,7 @@ fn android_ready_disk_is_copied_into_a_private_machine() {
     .unwrap();
     let f = fixture_tuned(None, |config| {
         config.cache_dir = Some(cache.path().into());
-        config.offline_by_default = true;
+        config.profile.offline_by_default = true;
     });
     let prom = f.root.path().join("prom.bin");
     std::fs::write(&prom, [0u8; 16]).unwrap();

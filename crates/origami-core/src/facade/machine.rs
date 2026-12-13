@@ -355,7 +355,6 @@ pub struct Machine {
 }
 
 impl Machine {
-    #[cfg(any(target_os = "android", test))]
     pub(super) fn while_stopped<T>(&self, work: impl FnOnce() -> CoreResult<T>) -> CoreResult<T> {
         self.inner.claim_edit()?;
         let _editing = Editing(&self.inner.run);
