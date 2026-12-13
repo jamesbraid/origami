@@ -310,6 +310,20 @@ Run `cargo xtask icons` after changing the SVG and commit the result;
 `cargo xtask icons --check` fails when the output is stale. It runs in
 `app-android.yml`, `bindings.yml` and `gtk.yml`, beside `cargo xtask tokens --check`.
 
+### Android cfg guard
+
+`cargo xtask check android-cfg` keeps Android-only code in a short list of adapter files. It lexes
+the tracked `.rs` files and manifests and counts, per file, the cfg predicates (`#[cfg]`,
+`#[cfg_attr]`, `cfg!`, `[target.'cfg(..)']` tables) that name `target_os = "android"` and give a
+different answer on Android than on Linux for some setting of their other atoms. `any(linux,
+android)` does not count; `all(any(linux, android), not(linux))` does. A comment or string never
+counts. `xtask/data/android-cfg-allowlist.txt` lists each file's count, and counts only go down: an
+unlisted file with a site fails, a count above the list fails, and so does a count below it, so
+whoever removes Android code lowers or deletes that file's line in the same change. Adding a file
+or raising a count needs the review of whoever owns the list. A predicate it cannot parse, or a
+cfg value written with an escape, fails the whole check on purpose: a skipped site could hide
+Android code. The `android-cfg.yml` workflow runs it on every change.
+
 ### Tests and debug builds
 
 JVM and device tests run from `apps/android` against native files staged

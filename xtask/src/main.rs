@@ -16,11 +16,13 @@
 //! cargo xtask tokens [--check]
 //! cargo xtask icons [--check]
 //! cargo xtask selftest --display [--out DIR]
+//! cargo xtask check android-cfg
 //! ```
 
 mod android;
 mod app;
 mod archive;
+mod check;
 mod container;
 mod design;
 mod icons;
@@ -601,11 +603,17 @@ fn main() {
     let result = (|| -> Result<()> {
         let Some((command, rest)) = args.split_first() else {
             return Err(
-                "usage: cargo xtask runtime | test | selftest --display | dist | container | stills | bump qemu|instigator TAG | tokens [--check] | icons [--check]".into(),
+                "usage: cargo xtask runtime | test | selftest --display | dist | container | stills | bump qemu|instigator TAG | tokens [--check] | icons [--check] | check android-cfg".into(),
             );
         };
         if command == "stills" {
             return stills::run();
+        }
+        if command == "check" {
+            return match rest {
+                [what] if what == "android-cfg" => check::android_cfg(&root()),
+                _ => Err("usage: cargo xtask check android-cfg".into()),
+            };
         }
         if command == "container" {
             return container::run(rest);
