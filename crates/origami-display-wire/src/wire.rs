@@ -663,7 +663,9 @@ impl GpuRegion {
             flags: GPU_WRITTEN,
             modifier: 0,
             offset: 0,
-            stride: field(16)? * 4,
+            stride: field(16)?
+                .checked_mul(4)
+                .ok_or(WireError("Android hardware buffer stride overflows"))?,
             width: field(4)?,
             height: field(8)?,
         })
@@ -1384,4 +1386,20 @@ pub mod state {
 pub mod feedback {
     pub const HEADER: usize = 64;
     pub const HEAD_STRIDE: usize = 128;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_qemu_hardware_buffer_stride_that_overflows_is_refused() {
+        let mut p = [0u8; 32];
+        p[4..8].copy_from_slice(&64u32.to_le_bytes());
+        p[8..12].copy_from_slice(&64u32.to_le_bytes());
+        p[16..20].copy_from_slice(&0x4000_0001u32.to_le_bytes());
+        assert!(GpuRegion::decode_android(&p, 1, 0).is_err());
+        p[16..20].copy_from_slice(&64u32.to_le_bytes());
+        assert_eq!(GpuRegion::decode_android(&p, 1, 0).unwrap().stride, 256);
+    }
 }
