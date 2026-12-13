@@ -7,6 +7,7 @@
 //! cargo xtask dist    [--qemu-archive FILE] [--out DIR]
 //! cargo xtask dist --app [--prebuild DIR | --prebuilt DIR] [--target TRIPLE]
 //! cargo xtask dist --app --platform android-arm64 [--debug] [--qemu-archive FILE] [--out DIR]
+//! cargo xtask container [--image REF] [--cache DIR] [--pids-limit N] [--memory-gib N] -- ARGS...
 //! cargo xtask ndk-cargo SUBCOMMAND [ARGS...]
 //! cargo xtask verify-apk APK --cert SHA256 [--unsigned APK] [--previous APK] [--qualified APK] [--qemu-archive FILE]
 //! cargo xtask universal --arm64 FILE --x86_64 FILE [--out DIR]
@@ -20,6 +21,7 @@
 mod android;
 mod app;
 mod archive;
+mod container;
 mod design;
 mod icons;
 mod instigator;
@@ -599,11 +601,14 @@ fn main() {
     let result = (|| -> Result<()> {
         let Some((command, rest)) = args.split_first() else {
             return Err(
-                "usage: cargo xtask runtime | test | selftest --display | dist | stills | bump qemu|instigator TAG | tokens [--check] | icons [--check]".into(),
+                "usage: cargo xtask runtime | test | selftest --display | dist | container | stills | bump qemu|instigator TAG | tokens [--check] | icons [--check]".into(),
             );
         };
         if command == "stills" {
             return stills::run();
+        }
+        if command == "container" {
+            return container::run(rest);
         }
         if command == "ndk-cargo" {
             return android::ndk_cargo_run(rest);

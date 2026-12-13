@@ -160,6 +160,36 @@ r28c (28.2.13676358). `apps/android/ci/sdk.sh` installs those into
 `ANDROID_HOME`, fetching the command-line tools first when it has none. The
 `apps/android` directory has the Gradle 9.3.1 wrapper.
 
+### Building in a container
+
+```sh
+cargo xtask container -- dist --app --platform android-arm64 --debug --out DIR
+```
+
+runs the `cargo xtask` command after the `--` in a container, which is how to
+build the APK on a machine without the JDK, NDK and pinned Rust. The image
+comes from `apps/android/ci/Containerfile` with the Rust version in
+`apps/android/ci/rust-version`, and is built when the local store lacks it.
+`--image REF` names another image, which is pulled if it is not local and must
+have that Rust. The command fetches `v*` tags the checkout lacks, and mounts the
+checkout, its git directory and the `--out` directory, which it makes absolute
+first. Files and directories named by `--qemu-archive`, `--prebuilt`, `--arm64`,
+`--x86_64`, `--unsigned`, `--previous` and `--qualified` are mounted read-only, and a missing one is an error; no other
+path is visible in the container. `HOME`, the JDK's home, Cargo, the target
+directory and `GRADLE_USER_HOME` share one cache (`--cache DIR`, default
+`~/.cache/origami-android-build`), so later builds reuse the downloads. The
+container's process limit is 32768 and its memory 48 GiB
+(`--pids-limit`, `--memory-gib`): Gradle starts threads per CPU, and under
+podman's default of 2048 processes a build on a 224-CPU host ended with "unable
+to create native thread".
+
+`CONTAINER_ENGINE` names the engine, `podman` by default. The command tells
+podman and Docker apart by what `--version` prints, and runs as your user with
+`--userns=keep-id` under rootless podman and `--user UID:GID` otherwise. Only
+rootless podman 5.8 on Linux has been run; Docker and rootful podman are
+untested. Hosts with SELinux enforcing are refused. The host needs a Rust
+toolchain only to run xtask.
+
 ### Debug APK
 
 ```sh
