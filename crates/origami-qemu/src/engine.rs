@@ -172,7 +172,7 @@ impl Engine for QemuEngine {
         };
         match crate::validate(&catalogue, dir.path(), &m.to_file()) {
             Ok(_) => Report::default(),
-            Err(error) => Report::error(error.to_string()),
+            Err(error) => Report::error_of(&*error),
         }
     }
 

@@ -12,6 +12,8 @@ pub enum Kind {
     NotFound,
     /// The machine was made by an older Origami and needs upgrading once.
     NeedsUpgrade,
+    /// The machine's graphics boards do not fit its topology.
+    Graphics,
 }
 
 /// An error with its kind. Boxed into [`crate::Error`], where `downcast_ref` finds it.

@@ -1958,6 +1958,7 @@ impl MachineInner {
                 &self.name,
                 CoreError::new(ErrorKind::Invalid, problem.message.clone()),
                 missing.as_deref(),
+                problem.kind == Some(origami_machine::error::Kind::Graphics),
             ));
         }
         let wiring = Wiring {

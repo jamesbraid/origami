@@ -1012,7 +1012,8 @@ pub fn validate<'a>(
         .parse::<u32>()?;
     let offering = offering(machines, &file.machine)?;
     check_memory(offering, memory)?;
-    graphics::validate(machines, &offering.topology, offering.nodes, &file.pipe)?;
+    graphics::validate(machines, &offering.topology, offering.nodes, &file.pipe)
+        .map_err(|e| error::Kinded::new(error::Kind::Graphics, e.to_string()))?;
     settings::validate(machines, offering, &file.machine.inputs)?;
     serial::console_line(offering, file.machine.console.as_deref())?;
     validate_network(file)?;
@@ -1762,6 +1763,42 @@ mod tests {
             ensure_machine_mac(&machines, &machine, &mut file, Some("08:00:69:01:02:03")).is_err()
         );
     }
+    #[cfg(unix)]
+    #[test]
+    fn a_graphics_problem_is_of_the_graphics_kind_where_it_is_raised() {
+        let root = tempfile::tempdir().unwrap();
+        let prom = root.path().join("prom.bin");
+        fs::write(&prom, [0u8; 1]).unwrap();
+        let machines = test_machines();
+        let offer = preset(&machines, "origin200-1").unwrap();
+        let stores = test_support::ZeroStores { fail: false };
+        let init = MachineInit {
+            stores: &stores,
+            boot_prom: &prom,
+            io_prom: None,
+        };
+        let machine = root.path().join("machine");
+        create_configured(
+            &machine,
+            offer,
+            &init,
+            None,
+            None,
+            vec![],
+            Default::default(),
+        )
+        .unwrap();
+        let mut file = read_machine(&machine).unwrap();
+        file.pipe.push(graphics::Pipe {
+            slot: "nowhere".into(),
+            family: "none".into(),
+            product: "none".into(),
+            settings: Default::default(),
+        });
+        let error = validate(&machines, &machine, &file).unwrap_err();
+        assert_eq!(kind_of(&error), Some(error::Kind::Graphics));
+    }
+
     fn kind_of(error: &Error) -> Option<error::Kind> {
         error::Kinded::kind_of(error.as_ref())
     }

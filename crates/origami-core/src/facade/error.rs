@@ -90,6 +90,7 @@ impl CoreError {
             Kind::Busy => (ErrorKind::Busy, ErrorFix::None),
             Kind::NotFound => (ErrorKind::NotFound, ErrorFix::None),
             Kind::NeedsUpgrade => (ErrorKind::NeedsUpgrade, ErrorFix::None),
+            Kind::Graphics => (other, ErrorFix::None),
         };
         Some(Self::new(kind, error.to_string()).with_fix(fix))
     }
@@ -98,7 +99,12 @@ impl CoreError {
 /// A start that failed validation, said plainly with a way to fix it. The
 /// machine crate's own wording goes in `detail`. `missing` is the kind of a
 /// drive whose image file is gone.
-pub(crate) fn plain_start(name: &str, error: CoreError, missing: Option<&str>) -> CoreError {
+pub(crate) fn plain_start(
+    name: &str,
+    error: CoreError,
+    missing: Option<&str>,
+    graphics: bool,
+) -> CoreError {
     let (text, fix) = match missing {
         Some("disk") => (
             format!("{name}'s disk can't be found."),
@@ -115,7 +121,7 @@ pub(crate) fn plain_start(name: &str, error: CoreError, missing: Option<&str>) -
             ),
             ErrorFix::OpenSettings,
         ),
-        None if error.message.contains("graphics") => (
+        None if graphics => (
             format!("{name}'s graphics board isn't set up correctly."),
             ErrorFix::OpenSettings,
         ),

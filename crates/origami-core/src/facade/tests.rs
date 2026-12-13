@@ -3143,6 +3143,7 @@ fn a_start_that_cannot_find_its_disk_or_graphics_says_so_with_a_fix() {
         "fuel",
         raw("missing drive image /lib/fuel/disk.img"),
         Some("disk"),
+        false,
     );
     assert_eq!(
         (disk.message.as_str(), disk.fix),
@@ -3157,22 +3158,27 @@ fn a_start_that_cannot_find_its_disk_or_graphics_says_so_with_a_fix() {
         "fuel",
         raw("missing drive image /x/disc.iso"),
         Some("cdrom"),
+        false,
     );
     assert_eq!(
         cd.message,
         "fuel's CD drive points at a file that can't be found."
     );
     assert_eq!(cd.fix, ErrorFix::OpenSettings);
-    let pipe = plain_start("fuel", raw("two graphics pipes in widget-11"), None);
+    let pipe = plain_start("fuel", raw("two graphics pipes in widget-11"), None, true);
     assert_eq!(pipe.fix, ErrorFix::OpenSettings);
     plain(&pipe);
     assert_eq!(
-        plain_start("fuel", raw("memory_per_node must use MiB"), None).fix,
+        plain_start("fuel", raw("memory_per_node must use MiB"), None, false).fix,
         ErrorFix::None
     );
-    // A word that merely sounds related is not enough.
+    // A word that merely sounds related is not enough, and neither is the word graphics.
     assert_eq!(
-        plain_start("fuel", raw("unsupported SCSI slot"), None).fix,
+        plain_start("fuel", raw("unsupported SCSI slot"), None, false).fix,
+        ErrorFix::None
+    );
+    assert_eq!(
+        plain_start("fuel", raw("graphics is mentioned"), None, false).fix,
         ErrorFix::None
     );
     let kinded = CoreError::machine(

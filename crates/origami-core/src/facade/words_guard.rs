@@ -78,16 +78,16 @@ fn private() -> String {
     for missing in [Some("disk"), Some("cdrom"), Some("tape"), None] {
         w.item(
             &format!("start {missing:?}"),
-            plain_start("fuel", raw("cannot read the image"), missing),
+            plain_start("fuel", raw("cannot read the image"), missing, false),
         );
     }
     w.item(
         "start graphics",
-        plain_start("fuel", raw("the graphics board needs a pipe"), None),
+        plain_start("fuel", raw("the graphics board needs a pipe"), None, true),
     );
     w.item(
         "start passes others",
-        plain_start("fuel", raw("something else"), None),
+        plain_start("fuel", raw("something else"), None, false),
     );
     w.item("serve", plain_serve("  cannot listen  "));
     w.item(

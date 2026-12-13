@@ -192,7 +192,7 @@ impl Engine for IrisEngine {
             });
         match checked {
             Ok(()) => Report::default(),
-            Err(error) => Report::error(error.to_string()),
+            Err(error) => Report::error_of(&*error),
         }
     }
 

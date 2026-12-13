@@ -10,6 +10,8 @@ pub enum Severity {
 pub struct Problem {
     pub severity: Severity,
     pub message: String,
+    /// What the library says kind of problem it is, when it set one.
+    pub kind: Option<origami_machine::error::Kind>,
 }
 
 /// What validating a machine found.
@@ -25,10 +27,18 @@ impl Report {
         report
     }
 
+    /// An error from the machine library, keeping the kind it set.
+    pub fn error_of(error: &(dyn std::error::Error + 'static)) -> Self {
+        let mut report = Self::error(error.to_string());
+        report.problems[0].kind = origami_machine::error::Kinded::kind_of(error);
+        report
+    }
+
     pub fn push(&mut self, severity: Severity, message: impl Into<String>) {
         self.problems.push(Problem {
             severity,
             message: message.into(),
+            kind: None,
         });
     }
 

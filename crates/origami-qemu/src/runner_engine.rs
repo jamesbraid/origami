@@ -262,6 +262,7 @@ impl RunnerEngine {
             )
         };
         match start(gpu) {
+            // The words are QEMU's own property error, passed up as text; no kind exists to read.
             Err(e) if gpu.is_some() && e.to_string().contains("display-shm-gpu") => {
                 eprintln!("origami: this QEMU cannot export GPU memory; copying instead");
                 start(None)
