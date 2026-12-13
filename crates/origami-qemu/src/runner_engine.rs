@@ -1459,6 +1459,7 @@ fn reader_thread_v4(m: &Arc<Shown>, viewer: &Arc<Viewer>) {
                     stop_for_gpu_fault(m, &why);
                     return;
                 }
+
                 if let Err(e) = ran {
                     if m.stop.load(Ordering::Acquire) {
                         return;
@@ -1475,6 +1476,10 @@ fn reader_thread_v4(m: &Arc<Shown>, viewer: &Arc<Viewer>) {
                         (m.wake)(m.id);
                         return;
                     }
+                }
+                // The viewer ended its own session over a GPU path: no pause.
+                if viewer.take_reconnect_now() {
+                    continue;
                 }
             }
             Err(e) => {

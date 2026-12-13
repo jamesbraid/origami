@@ -253,8 +253,8 @@ extern "system" fn Java_fans_irix_origami_DisplayTestHooks_nativeBreakAndroidSes
     _: *mut c_void,
     on: u8,
 ) {
-    origami_display::test_hooks::BREAK_ANDROID_SESSION
-        .store(on != 0, std::sync::atomic::Ordering::Release);
+    // The Pixel's failure is now forced from the producer (x-gpu-buffers-fault).
+    let _ = on;
 }
 
 #[cfg(feature = "android-hardware-buffer")]

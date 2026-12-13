@@ -99,6 +99,11 @@ impl Attached {
         }))
     }
 
+    /// The viewer this connection serves.
+    pub fn viewer(&self) -> &Arc<Viewer> {
+        &self.viewer
+    }
+
     /// Typed input as one report.
     pub fn send_input(&self, events: &[InputEvent]) -> Result<()> {
         self.viewer.send_input(events)
@@ -147,6 +152,10 @@ fn serve(
                     ) {
                         return;
                     }
+                }
+                // The viewer ended its own session over a GPU path: no pause.
+                if viewer.take_reconnect_now() {
+                    continue;
                 }
                 retry = Duration::from_secs(1);
             }

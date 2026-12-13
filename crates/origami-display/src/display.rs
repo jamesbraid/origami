@@ -252,6 +252,7 @@ impl Display {
             connects: s.link.connects,
             connect_failures: s.link.connect_failures,
             messages: self.messages.load(Ordering::Relaxed),
+            ..Default::default()
         }
     }
 

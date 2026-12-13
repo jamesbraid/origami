@@ -493,26 +493,30 @@ fn a_gpu_slot_is_imported_with_no_cpu_copy_and_its_lease_ends_with_the_gpu() {
     t.join().unwrap();
 }
 
+/// The viewer tells a producer that predates the contract with the core
+/// `IMPORT_FAILED`; it answers by lending shared memory, and nothing stops.
 #[test]
-fn a_gpu_slot_that_cannot_be_imported_ends_the_session_and_never_falls_back() {
+fn a_gpu_slot_that_cannot_be_imported_is_reported_and_the_session_goes_on() {
     let p = Producer::start(1, false);
     let v = viewer_with(Some(wire::STORAGE_DMABUF), Some(import_reason::ADAPTER));
     let (stream, v2) = (p.connect(), v.clone());
     let t = std::thread::spawn(move || v2.run(stream, &|| {}));
     let _ = p.hello();
     let _ = p.feedback();
+    assert!(matches!(p.note(), Note::ImportFailed));
+    let mut px = Vec::new();
+    let t0 = std::time::Instant::now();
+    loop {
+        assert!(t0.elapsed() < Duration::from_secs(10), "no copied frame");
+        if matches!(v.take(0, &mut px), Taken::Frame(_)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(&px[..4], &PIXEL.to_le_bytes());
+    assert_eq!(v.gpu_fault(), None);
+    v.close();
     t.join().unwrap().expect("the session ends cleanly");
-    assert!(
-        v.gpu_fault().is_some_and(|f| f.contains("adapter")),
-        "{:?}",
-        v.gpu_fault()
-    );
-    // No picture came by shared memory, and the producer was not told to send one.
-    assert_eq!(v.stats().copied_bytes, 0);
-    assert!(
-        p.notes.try_recv().is_err(),
-        "IMPORT_FAILED would re-home the viewer"
-    );
 }
 
 #[test]
@@ -639,16 +643,20 @@ fn a_plane_the_importers_cannot_draw_is_refused_when_it_is_lent() {
     let t = std::thread::spawn(move || v2.run(stream, &|| {}));
     let _ = p.hello();
     let _ = p.feedback();
-    t.join().unwrap().expect("the session ends cleanly");
+    assert!(matches!(p.note(), Note::ImportFailed));
     assert!(
-        v.gpu_fault().is_some_and(|f| f.contains("blue-first")),
+        v.backend().is_some_and(|b| b.contains("blue-first")),
         "{:?}",
-        v.gpu_fault()
+        v.backend()
     );
+    v.close();
+    t.join().unwrap().expect("the session ends cleanly");
 }
 
+/// The host renderer's own failure is recorded for the host to act on; the
+/// session itself goes on.
 #[test]
-fn a_gpu_failure_after_an_import_ends_the_session() {
+fn a_gpu_failure_after_an_import_is_recorded() {
     let p = Producer::start(1, false);
     let v = viewer_with(Some(wire::STORAGE_DMABUF), None);
     assert!(!v.gpu_slots_lent());
@@ -667,7 +675,8 @@ fn a_gpu_failure_after_an_import_ends_the_session() {
     };
     assert!(v.gpu_slots_lent());
     v.gpu_failed("device lost");
-    t.join().unwrap().expect("the session ends cleanly");
     assert_eq!(v.gpu_fault().as_deref(), Some("device lost"));
     drop(held);
+    v.close();
+    t.join().unwrap().expect("the session ends cleanly");
 }

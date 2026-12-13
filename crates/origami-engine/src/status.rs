@@ -28,6 +28,24 @@ pub struct LinkFacts {
     pub connect_failures: u64,
     /// Messages read from QEMU, in total.
     pub messages: u64,
+    /// Where each head is: shared memory or a GPU kind, and why.
+    pub paths: Vec<PathFact>,
+    /// GPU paths that failed, and reconnects the viewer made for it.
+    pub gpu_failures: u64,
+    pub reconnects: u64,
+}
+
+/// One head's display path as the producer last announced it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathFact {
+    pub head: u32,
+    /// 1 is shared memory; 2, 4, 5 and 6 are GPU kinds.
+    pub kind: u32,
+    /// The producer's reason code; 0 on the viewer's first choice.
+    pub reason: u32,
+    /// The cause will clear by itself.
+    pub temporary: bool,
+    pub text: String,
 }
 
 /// Everything [`reason`] weighs.
