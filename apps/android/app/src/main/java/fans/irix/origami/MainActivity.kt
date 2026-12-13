@@ -176,7 +176,6 @@ private class ScreenSession(
     val key: String,
     val machine: OrigamiMachine,
     val handle: Long,
-    val copyMode: Boolean,
     val owner: SessionService.LocalBinder,
     val initialView: OrigamiMachineView,
 ) {
@@ -254,11 +253,8 @@ internal fun displayEndsWithStop(state: OrigamiMachineState, shown: OrigamiShown
         state == OrigamiMachineState.EXITED || state == OrigamiMachineState.NOT_RUNNING
 
 /** What a stopped display tells the user, in the core's words: nothing when the machine is stopping. */
-internal fun displayStopNotice(copyMode: Boolean, state: OrigamiMachineState, shown: OrigamiShownState): OrigamiAndroidError? = when {
-    displayEndsWithStop(state, shown) -> null
-    copyMode -> OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SCREEN
-    else -> OrigamiAndroidError.THE_HARDWARE_DISPLAY_IS_UNAVAILABLE
-}
+internal fun displayStopNotice(state: OrigamiMachineState, shown: OrigamiShownState): OrigamiAndroidError? =
+    if (displayEndsWithStop(state, shown)) null else OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SCREEN
 
 internal fun shouldShowPortraitHint(ready: Boolean, widthDp: Int, heightDp: Int, seen: Boolean): Boolean =
     ready && widthDp < 600 && heightDp > widthDp && !seen
@@ -652,7 +648,7 @@ class MainActivity : ComponentActivity() {
                     notificationHasRun = prefs().getBoolean(PreferenceKeys.NOTIFICATION_HAS_RUN, false)
                     mutedKeys = list.filter { local.mutedFor(it.key) }.map { it.key }.toSet()
                     pendingStartKeys = list.filter { local.startCancellation(it.key) != null }.map { it.key }.toSet()
-                    sessionOwnedKeys = list.filter { local.copyModeFor(it.key) != null }.map { it.key }.toSet()
+                    sessionOwnedKeys = list.filter { local.owns(it.key) }.map { it.key }.toSet()
                     machineAdmissions = admissions
                     networkModeKeys = idle.filter { it.networkMode != null }.map { it.key }.toSet()
                     libraryError = null
@@ -699,7 +695,7 @@ class MainActivity : ComponentActivity() {
                         presented?.state == OrigamiMachineState.EXITED) closeDetail()
                     val ready = list.firstOrNull { it.key == openOnStart }
                     if (ready?.state == OrigamiMachineState.STARTING) startingObserved = true
-                    val sessionReleased = ready?.key?.let { local.copyModeFor(it) } == null
+                    val sessionReleased = ready?.key?.let { local.owns(it) } != true
                     when (startupAfterCancellation(ready?.state, startingObserved, startingCancelPending, sessionReleased,
                         ready?.key?.let(local::startFailureFor) != null || ready?.problem != null,
                         ready != null && ready.key in pendingStartKeys)) {
@@ -763,8 +759,7 @@ class MainActivity : ComponentActivity() {
     private fun showScreen(key: String) {
         val local = session ?: return
         if (screen != null || screenLoading) return
-        val activeCopyMode = local.copyModeFor(key)
-        if (activeCopyMode == null) {
+        if (!local.owns(key)) {
             error = origamiAndroidError(OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SCREEN)
             return
         }
@@ -796,7 +791,7 @@ class MainActivity : ComponentActivity() {
                 screenReady = false
                 screenError = null
                 selectedMachineView = view
-                screen = ScreenSession(key, machine, handle, activeCopyMode, local, view)
+                screen = ScreenSession(key, machine, handle, local, view)
                 surfaceAnnouncementKey = key
                 surfaceAnnouncement = origamiUiString(OrigamiUiString.SHOWING_THE_SCREEN)
                 if (restorePanelKey == key) {
@@ -1429,7 +1424,6 @@ class MainActivity : ComponentActivity() {
             .putString(PreferenceKeys.TOUCH_MODE, value.touchMode.name)
             .putString(PreferenceKeys.MOUSE_MODE, value.mouseMode.name)
             .putBoolean(PreferenceKeys.PAUSE_IN_BACKGROUND, value.pauseInBackground)
-            .putBoolean(PreferenceKeys.COPY_MODE, value.copyMode)
             .putBoolean(PreferenceKeys.EXTRA_KEYS, value.extraKeys)
             .putBoolean(PreferenceKeys.THOROUGH_CHECK, value.thoroughCheck)
             .apply()
@@ -1803,7 +1797,7 @@ class MainActivity : ComponentActivity() {
         val row = machines.firstOrNull { it.key == key } ?: return false
         val memoryAllowed = if (row.state == OrigamiMachineState.NOT_RUNNING || row.state == OrigamiMachineState.EXITED)
             machineAdmissions[key]?.allowed != false else true
-        return key !in sessionOwnedKeys && session?.copyModeFor(key) == null && networkSettings.canStart(key) && memoryAllowed && cdBusyKey != key && cdTransferKey != key &&
+        return key !in sessionOwnedKeys && session?.owns(key) != true && networkSettings.canStart(key) && memoryAllowed && cdBusyKey != key && cdTransferKey != key &&
             diskRepairKey != key && diskAddKey != key && firmwareRepairKey != key && firmwarePickerKey != key
     }
 
@@ -2272,15 +2266,6 @@ class MainActivity : ComponentActivity() {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 GuestScreen(
                     notices = {
-                        if (screenReady && active.copyMode) {
-                            // A quiet state pill: the picture comes through CPU copies, as Preferences chose.
-                            Surface(Modifier.align(androidx.compose.ui.Alignment.CenterHorizontally).padding(vertical = 4.dp),
-                                shape = androidx.compose.foundation.shape.CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f)) {
-                                Text(origamiSettingsLabel(OrigamiSettingsLabel.COPY_DISPLAY_MODE),
-                                    Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
                         thermalNotices[active.key]?.let { message ->
                             GuestThermalNotice(
                                 message,
@@ -2384,7 +2369,7 @@ class MainActivity : ComponentActivity() {
                             )
                             ScreenInputHandoff.attach(active.key, viewInput)
                             lateinit var currentView: FrameSurface
-                            FrameSurface(context, active.handle, active.copyMode,
+                            FrameSurface(context, active.handle,
                                 onPresented = {
                                     if (screen === active && screenView === currentView) {
                                         screenReady = true
@@ -2405,13 +2390,13 @@ class MainActivity : ComponentActivity() {
                                         // The status is a native code for the log, never for the user.
                                         android.util.Log.w("OrigamiScreen", "display for ${active.key} stopped with status $status")
                                         val view = currentScreenView(active)
-                                        displayStopNotice(active.copyMode, view.state, view.shown)?.let { screenError = origamiAndroidError(it) }
+                                        displayStopNotice(view.state, view.shown)?.let { screenError = origamiAndroidError(it) }
                                     }
                                 },
                             ) { attached ->
                                 if (!attached && screen === active && screenView === currentView) {
                                     screenReady = false
-                                    screenError = origamiAndroidError(OrigamiAndroidError.THE_HARDWARE_DISPLAY_IS_UNAVAILABLE)
+                                    screenError = origamiAndroidError(OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SCREEN)
                                 }
                             }.also { view ->
                                 currentView = view
@@ -3211,7 +3196,6 @@ class MainActivity : ComponentActivity() {
                 AndroidMouseMode.entries.firstOrNull { it.name == name }
             } ?: AndroidMouseMode.FOLLOW,
             pauseInBackground = prefs().getBoolean(PreferenceKeys.PAUSE_IN_BACKGROUND, false),
-            copyMode = prefs().getBoolean(PreferenceKeys.COPY_MODE, false),
             extraKeys = prefs().getBoolean(PreferenceKeys.EXTRA_KEYS, false),
             thoroughCheck = prefs().getBoolean(PreferenceKeys.THOROUGH_CHECK, false),
         )
@@ -3314,7 +3298,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             "view.shortcuts" -> requestShowKeyboardShortcuts()
-            "machine.start" -> if (key != null && key !in sessionOwnedKeys && session?.copyModeFor(key) == null)
+            "machine.start" -> if (key != null && key !in sessionOwnedKeys && session?.owns(key) != true)
                 requestStartFromLibrary(key) else return false
             "machine.stop" -> if (key != null) sendSessionAction(key, SessionService.ACTION_STOP) else return false
             "machine.pause" -> if (key != null) dispatchSessionAction(key, SessionService.ACTION_PAUSE) else return false

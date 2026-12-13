@@ -92,7 +92,6 @@ class ActivityScreenTest {
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithText(origamiUiString(OrigamiUiString.MACHINES)).fetchSemanticsNodes().isNotEmpty()
             }
-            setCopyMode(enabled = true)
             compose.onNodeWithTag("machine-list").performScrollToNode(hasText(name))
             compose.onNodeWithText(name).performClick()
             compose.activityRule.scenario.recreate()
@@ -140,7 +139,6 @@ class ActivityScreenTest {
             compose.onNodeWithTag("guest-surface", useUnmergedTree = true)
                 .assertIsDisplayed()
                 .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, ready))
-            compose.onNodeWithText(origamiSettingsLabel(OrigamiSettingsLabel.COPY_DISPLAY_MODE)).assertIsDisplayed()
             fun findSurface(view: View): FrameSurface? {
                 if (view is FrameSurface) return view
                 if (view is ViewGroup) {
@@ -278,7 +276,9 @@ class ActivityScreenTest {
             }
             compose.activityRule.scenario.recreate()
             compose.waitUntil(10_000) {
-                compose.onAllNodesWithText(origamiSettingsLabel(OrigamiSettingsLabel.COPY_DISPLAY_MODE)).fetchSemanticsNodes().isNotEmpty()
+                compose.onAllNodesWithTag("guest-surface", useUnmergedTree = true).fetchSemanticsNodes().any {
+                    it.config.getOrNull(SemanticsProperties.StateDescription) == ready
+                }
             }
             compose.onNodeWithTag("guest-surface", useUnmergedTree = true).assertIsDisplayed()
             var originalSurface: FrameSurface? = null
@@ -433,63 +433,6 @@ class ActivityScreenTest {
         }
     }
 
-    @Test fun unavailableHardwareDoesNotFallBackAndKeepsSerialAccessible() {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("fakeRenderer") == "true")
-        assumeFalse("needs a library built without the hardware renderer", NativeDisplay.hardwareRendererBuilt())
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        grantNotifications(context)
-        val binder = service.bindService(Intent(context, SessionService::class.java)) as SessionService.LocalBinder
-        val created = CountDownLatch(1)
-        val name = "Hardware ${System.nanoTime()}"
-        var key: String? = null
-        binder.withCore { core ->
-            val prom = File(context.cacheDir, "hardware-prom.bin").apply { writeBytes(ByteArray(16)) }
-            val operation = core.createMachine(OrigamiCreateRequest(name, "fake.1", null, null,
-                prom.absolutePath, null, null, null, null))
-            assertEquals(OrigamiOperationState.Succeeded, operation.wait(10_000uL))
-            key = operation.resultMachine()
-            created.countDown()
-        }
-        assertTrue("machine creation timed out", created.await(10, TimeUnit.SECONDS))
-        try {
-            setCopyMode(enabled = false)
-            compose.onNodeWithTag("machine-list").performScrollToNode(hasText(name))
-            compose.onNodeWithText(name).performClick()
-            startMachine(requireNotNull(key))
-            val unavailable = origamiAndroidError(OrigamiAndroidError.THE_HARDWARE_DISPLAY_IS_UNAVAILABLE)
-            compose.waitUntil(10_000) {
-                compose.onAllNodesWithText(unavailable).fetchSemanticsNodes().isNotEmpty()
-            }
-            compose.onNodeWithText(unavailable).assertIsDisplayed()
-            compose.onNodeWithText(origamiSettingsLabel(OrigamiSettingsLabel.COPY_DISPLAY_MODE)).assertDoesNotExist()
-            try {
-                if (compose.onAllNodesWithTag("guest-toolbar-console").fetchSemanticsNodes().isNotEmpty()) {
-                    compose.onNodeWithTag("guest-toolbar-console").assertIsDisplayed().assertIsEnabled().performClick()
-                } else {
-                    compose.onNodeWithText(origamiUiString(OrigamiUiString.SHOW_CONSOLE)).assertIsDisplayed().assertIsEnabled().performClick()
-                }
-                compose.waitUntil(10_000) {
-                    compose.onAllNodesWithTag("serial-terminal", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
-                }
-                compose.onNodeWithTag("serial-terminal", useUnmergedTree = true).assertIsDisplayed()
-            } catch (failure: Throwable) {
-                logPanelState()
-                throw failure
-            }
-        } finally {
-            val done = CountDownLatch(1)
-            binder.withCore { core ->
-                val machine = core.openMachine(requireNotNull(key))
-                if (machine.view().state == OrigamiMachineState.RUNNING) {
-                    machine.stop(OrigamiStopKind.FORCE).wait(10_000uL)
-                }
-                done.countDown()
-            }
-            assertTrue("machine stop timed out", done.await(15, TimeUnit.SECONDS))
-            context.stopService(Intent(context, SessionService::class.java))
-        }
-    }
-
     @Test fun queuedScreenRefreshKeepsTheNewConsoleForTheSameMachine() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("fakeRenderer") == "true")
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -528,7 +471,6 @@ class ActivityScreenTest {
 
         try {
             compose.waitUntil(10_000) { hasTag("machine-list") }
-            setCopyMode(enabled = true)
             compose.onNodeWithTag("machine-list").performScrollToNode(hasText(name))
             compose.onNodeWithText(name).performClick()
             startMachine(key)
@@ -593,7 +535,7 @@ class ActivityScreenTest {
             if (surface == null) {
                 android.util.Log.e("OrigamiUiTest", "FrameSurface absent")
             } else {
-                val fields = listOf("surfaceLive", "viewHandle", "retries", "generation", "copyMode")
+                val fields = listOf("surfaceLive", "viewHandle", "retries", "generation")
                     .associateWith { name -> FrameSurface::class.java.getDeclaredField(name).apply { isAccessible = true }.get(surface) }
                 android.util.Log.e("OrigamiUiTest", "FrameSurface $fields holderValid=${surface.holder.surface.isValid} " +
                     "frame=${surface.holder.surfaceFrame} size=${surface.width}x${surface.height}")
@@ -610,15 +552,6 @@ class ActivityScreenTest {
                 context.packageName, Manifest.permission.POST_NOTIFICATIONS,
             )
         }
-    }
-
-    private fun setCopyMode(enabled: Boolean) {
-        compose.onNodeWithContentDescription(origamiLibraryLabel(OrigamiLibraryLabel.MORE_OPTIONS)).performClick()
-        compose.onNodeWithText(origamiUiString(OrigamiUiString.PREFERENCES)).performClick()
-        val copyMode = compose.onNodeWithText(origamiSettingsLabel(OrigamiSettingsLabel.COPY_DISPLAY_MODE))
-        copyMode.performScrollTo().assertIsOff()
-        if (enabled) copyMode.performClick().assertIsOn()
-        compose.onNodeWithContentDescription(origamiUiString(OrigamiUiString.BACK)).performClick()
     }
 
     private fun startMachine(key: String) {

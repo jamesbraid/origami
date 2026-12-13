@@ -82,7 +82,7 @@ class StartingTransitionTest {
                                             Box(Modifier.fillMaxSize()) {
                                                 if (mount) AndroidView(factory = { activity ->
                                                     created++
-                                                    FrameSurface(activity, handle, copyMode = true,
+                                                    FrameSurface(activity, handle,
                                                         onPresented = { presented.set(true) }) {}.also { surface = it }
                                                 }, modifier = Modifier.fillMaxSize(), update = {},
                                                     onRelease = { it.close(); released++ })

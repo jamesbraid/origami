@@ -112,7 +112,7 @@ class ConcurrentSessionServiceTest {
 
         command(first, SessionService.ACTION_STOP)
         await("second machine owns the remaining foreground notification") {
-            binder.copyModeFor(first) == null && notification(firstName) == null && summary() == null &&
+            !binder.owns(first) && notification(firstName) == null && summary() == null &&
                 foreground(secondName)
         }
         assertEquals(OrigamiMachineState.RUNNING, state(binder, second))
@@ -120,7 +120,7 @@ class ConcurrentSessionServiceTest {
         assertTrue(evidence.liveReceipts().any { it.machineKey == second })
         command(second, SessionService.ACTION_STOP)
         await("last foreground notification removed") {
-            binder.copyModeFor(second) == null && notification(secondName) == null
+            !binder.owns(second) && notification(secondName) == null
         }
         assertFalse(evidence.liveReceipts().any { it.machineKey == second })
 
@@ -128,7 +128,7 @@ class ConcurrentSessionServiceTest {
         await("first machine restarted") { state(binder, first) == OrigamiMachineState.RUNNING }
         assertFalse(binder.mutedFor(first))
         command(first, SessionService.ACTION_STOP)
-        await("restarted machine released") { binder.copyModeFor(first) == null }
+        await("restarted machine released") { !binder.owns(first) }
     }
 
     // Android sheds a package's notification updates above about five a second, which loses the foreground handoff.
@@ -179,7 +179,7 @@ class ConcurrentSessionServiceTest {
         val busiest = posts.maxOf { start -> posts.count { it in start until start + 1_000 } }
         assertTrue("$busiest notifications posted within a second, above Android's limit of about five: $posts", busiest <= 5)
         command(second, SessionService.ACTION_STOP)
-        await("last machine stopped") { binder.copyModeFor(second) == null }
+        await("last machine stopped") { !binder.owns(second) }
     }
 
     @Test fun notificationSwitchesTheVisibleGuestAndItsInput() = withVisibleGuest { binder, activity, first ->
@@ -187,7 +187,7 @@ class ConcurrentSessionServiceTest {
         AutoCloseable { remove(binder, second) }.use {
             command(second, SessionService.ACTION_START)
             await("second machine ready") {
-                binder.copyModeFor(second) != null && binder.startCancellation(second) == null &&
+                binder.owns(second) && binder.startCancellation(second) == null &&
                     state(binder, second) == OrigamiMachineState.RUNNING
             }
             val original = visibleGuest(activity, first)
@@ -376,12 +376,12 @@ class ConcurrentSessionServiceTest {
         try {
             assertTrue(held.await(10, TimeUnit.SECONDS))
             command(cancelled, SessionService.ACTION_START)
-            await("second start registered") { binder.copyModeFor(cancelled) != null }
+            await("second start registered") { binder.owns(cancelled) }
             requireNotNull(binder.startCancellation(cancelled)).invoke()
         } finally {
             release.countDown()
         }
-        await("cancelled start released") { binder.copyModeFor(cancelled) == null }
+        await("cancelled start released") { !binder.owns(cancelled) }
         assertEquals(OrigamiMachineState.NOT_RUNNING, state(binder, cancelled))
         assertEquals(OrigamiMachineState.RUNNING, state(binder, running))
     }
@@ -407,7 +407,7 @@ class ConcurrentSessionServiceTest {
                     command(pauseKey, SessionService.ACTION_START)
                     command(stopKey, SessionService.ACTION_START)
                     await("both starts registered") {
-                        binder.copyModeFor(pauseKey) != null && binder.copyModeFor(stopKey) != null
+                        binder.owns(pauseKey) && binder.owns(stopKey)
                     }
                     instrument.waitForIdleSync()
                     // Queue the barrier before the launches can schedule their first polls.
@@ -437,12 +437,12 @@ class ConcurrentSessionServiceTest {
                 }
                 try {
                     await("early pause and stop to apply") {
-                        pauseMachine.view().state == OrigamiMachineState.PAUSED && binder.copyModeFor(stopKey) == null
+                        pauseMachine.view().state == OrigamiMachineState.PAUSED && !binder.owns(stopKey)
                     }
                 } finally {
                     Log.i("OrigamiSessionRace", "outcome t=${SystemClock.uptimeMillis()} " +
                         "pause Core=${pauseMachine.view().state}, unready=${binder.startCancellation(pauseKey) != null}; " +
-                        "stop Core=${stopMachine.view().state}, owned=${binder.copyModeFor(stopKey) != null}, " +
+                        "stop Core=${stopMachine.view().state}, owned=${binder.owns(stopKey)}, " +
                         "unready=${binder.startCancellation(stopKey) != null}")
                 }
             }
@@ -454,7 +454,7 @@ class ConcurrentSessionServiceTest {
         val (second) = create(binder, "Force survivor")
 
         fun runningAndReady(key: String): Boolean =
-            binder.copyModeFor(key) != null && binder.startCancellation(key) == null &&
+            binder.owns(key) && binder.startCancellation(key) == null &&
                 state(binder, key) == OrigamiMachineState.RUNNING
 
         fun confirmationFor(key: String): LiveForceQuitConfirmation {
@@ -475,7 +475,7 @@ class ConcurrentSessionServiceTest {
 
         binder.forceQuit(first, confirmation)
         await("confirmed session stopped and released") {
-            binder.copyModeFor(first) == null && state(binder, first) == OrigamiMachineState.EXITED
+            !binder.owns(first) && state(binder, first) == OrigamiMachineState.EXITED
         }
         val exitDetail = core(binder) { core -> core.openMachine(first).use { it.view().exitDetail } }
         assertEquals("signal 9", exitDetail)
@@ -490,7 +490,7 @@ class ConcurrentSessionServiceTest {
 
         command(first, SessionService.ACTION_STOP)
         command(second, SessionService.ACTION_STOP)
-        await("both test sessions released") { binder.copyModeFor(first) == null && binder.copyModeFor(second) == null }
+        await("both test sessions released") { !binder.owns(first) && !binder.owns(second) }
     }
 
     private fun withVisibleGuest(
@@ -504,9 +504,8 @@ class ConcurrentSessionServiceTest {
             )
         }
         val prefs = context.getSharedPreferences(PreferenceKeys.FILE, Context.MODE_PRIVATE)
-        val previous = prefs.all[PreferenceKeys.COPY_MODE] as? Boolean
         val previousTouchMode = prefs.getString(PreferenceKeys.TOUCH_MODE, null)
-        prefs.edit().putBoolean(PreferenceKeys.COPY_MODE, true).apply {
+        prefs.edit().apply {
             if (touchMode != null) putString(PreferenceKeys.TOUCH_MODE, touchMode.name)
         }.commit()
         try {
@@ -524,7 +523,7 @@ class ConcurrentSessionServiceTest {
                     }.use {
                         command(key, SessionService.ACTION_START)
                         await("visible session ready") {
-                            binder.copyModeFor(key) != null && binder.startCancellation(key) == null &&
+                            binder.owns(key) && binder.startCancellation(key) == null &&
                                 state(binder, key) == OrigamiMachineState.RUNNING
                         }
                         openNotification(name)
@@ -535,7 +534,6 @@ class ConcurrentSessionServiceTest {
             }
         } finally {
             prefs.edit().apply {
-                if (previous == null) remove(PreferenceKeys.COPY_MODE) else putBoolean(PreferenceKeys.COPY_MODE, previous)
                 if (touchMode != null) putString(PreferenceKeys.TOUCH_MODE, previousTouchMode)
             }.commit()
         }
@@ -555,7 +553,7 @@ class ConcurrentSessionServiceTest {
 
     private fun remove(binder: SessionService.LocalBinder, key: String) {
         command(key, SessionService.ACTION_STOP)
-        await("owned session stopped") { binder.copyModeFor(key) == null }
+        await("owned session stopped") { !binder.owns(key) }
         core(binder) { it.removeMachine(key) }
     }
 

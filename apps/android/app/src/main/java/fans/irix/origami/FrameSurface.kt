@@ -101,7 +101,6 @@ internal class PresentedPictureUpdates(
 class FrameSurface(
     context: Context,
     private val machine: Long,
-    private val copyMode: Boolean,
     private val onPresented: () -> Unit = {},
     private val onError: (Int) -> Unit = {},
     private val onPictureUnsupported: () -> Unit = {},
@@ -289,11 +288,7 @@ class FrameSurface(
             if (viewHandle == 0L) {
                 recovery.resized()
                 viewGeneration = current
-                viewHandle = if (copyMode) {
-                    NativeDisplay.attach(machine, 0, surface, width, height, 1.0)
-                } else {
-                    NativeDisplay.attachHardware(machine, 0, surface)
-                }
+                viewHandle = NativeDisplay.attach(machine, 0, surface, width, height, 1.0)
                 if (viewHandle != 0L && !registerWake(current)) {
                     NativeDisplay.detach(viewHandle)
                     viewHandle = 0L
@@ -302,10 +297,7 @@ class FrameSurface(
                 main.post { if (isCurrentSurface(current)) onAttach(attached) }
             } else {
                 val status = NativeDisplay.resize(viewHandle, width, height)
-                if (status < 0) {
-                    reportError(status, current)
-                    if (!copyMode) return@post
-                } else recovery.resized()
+                if (status < 0) reportError(status, current) else recovery.resized()
                 if (status >= 0 && reset != null) {
                     val update = PictureUpdate(current, resetRevision, reset.scale, reset.left, reset.top, dimensions)
                     val pictureStatus = NativeDisplay.setPicture(viewHandle, update.scale, update.x, update.y)
@@ -381,10 +373,6 @@ class FrameSurface(
                 handler?.removeCallbacks(retry)
                 handler?.postDelayed(retry, 16)
             }
-            4 -> {
-                handler?.removeCallbacks(retry)
-                handler?.postDelayed(retry, 100)
-            }
             -5 -> {
                 val rejected = submittedPicture
                 submittedPicture = presentedUpdates.lastPicture(current)
@@ -426,9 +414,7 @@ class FrameSurface(
                 val view = viewHandle
                 viewHandle = 0L
                 try {
-                    if (view != 0L) {
-                        if (copyMode) NativeDisplay.detach(view) else NativeDisplay.closeHardwareWindow(view)
-                    }
+                    if (view != 0L) NativeDisplay.detach(view)
                     handler?.removeCallbacks(retry)
                     handler?.removeCallbacks(pictureUpdate)
                     pendingPicture = null
@@ -441,7 +427,6 @@ class FrameSurface(
                     wake = null
                 } finally {
                     done.countDown()
-                    if (view != 0L && !copyMode) NativeDisplay.detach(view)
                 }
             } == true && !awaitDetach(done)) {
             Log.e("Origami", "The render thread did not release the surface in $DETACH_TIMEOUT_MS ms")

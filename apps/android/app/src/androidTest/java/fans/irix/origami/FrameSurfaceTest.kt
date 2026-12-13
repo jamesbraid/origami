@@ -44,7 +44,6 @@ class FrameSurfaceTest {
                 assertNotEquals(0L, handle)
                 var workerStopped = true
                 try {
-                    var hardwareAvailable = false
                     ActivityScenario.launch<MainActivity>(MainActivity::class.java).use { scenario ->
                         val first = CountDownLatch(1)
                         val second = CountDownLatch(1)
@@ -54,7 +53,7 @@ class FrameSurfaceTest {
                         var secondAttached = false
                         lateinit var surface: FrameSurface
                         scenario.onActivity { activity ->
-                            surface = FrameSurface(activity, handle, copyMode = true, onPresented = { frames.incrementAndGet() }) { attached ->
+                            surface = FrameSurface(activity, handle, onPresented = { frames.incrementAndGet() }) { attached ->
                                 if (count.getAndIncrement() == 0) {
                                     firstAttached = attached
                                     first.countDown()
@@ -174,25 +173,12 @@ class FrameSurfaceTest {
                             return task.get(10, TimeUnit.SECONDS)
                         }
                         try {
-                            val hardware = onWorker { NativeDisplay.attachHardware(handle, 0, probe.holder.surface) }
-                            hardwareAvailable = hardware != 0L
-                            try {
-                                core.javaClass.getMethod("fakeAdvanceFrame", String::class.java)
-                                    .invoke(core, requireNotNull(operation.resultMachine()))
-                                if (hardware != 0L) repeat(4) {
-                                    assertEquals("hardware path must skip the fake CPU frame", 0,
-                                        onWorker { NativeDisplay.present(hardware) })
-                                }
-                            } finally {
-                                if (hardware != 0L) onWorker {
-                                    NativeDisplay.closeHardwareWindow(hardware)
-                                    NativeDisplay.detach(hardware)
-                                }
-                            }
+                            core.javaClass.getMethod("fakeAdvanceFrame", String::class.java)
+                                .invoke(core, requireNotNull(operation.resultMachine()))
                             val copy = onWorker {
                                 NativeDisplay.attach(handle, 0, probe.holder.surface, probe.width, probe.height, 1.0)
                             }
-                            assertNotEquals("copy positive control could not attach", 0L, copy)
+                            assertNotEquals("a second view could not attach", 0L, copy)
                             try {
                                 var status = 0
                                 repeat(20) {
@@ -201,7 +187,7 @@ class FrameSurfaceTest {
                                         if (status != 1) Thread.sleep(16)
                                     }
                                 }
-                                assertEquals("copy positive control did not present the fake frame", 1, status)
+                                assertEquals("a second view did not present the fake frame", 1, status)
                             } finally {
                                 onWorker { NativeDisplay.detach(copy) }
                             }
@@ -213,7 +199,6 @@ class FrameSurfaceTest {
                         }
                         scenario.onActivity { activity -> activity.setContentView(View(activity)) }
                     }
-                    assumeTrue("hardware renderer unavailable on this device", hardwareAvailable)
                 } finally {
                     if (workerStopped) NativeDisplay.releaseMachine(handle)
                 }

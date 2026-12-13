@@ -315,7 +315,6 @@ internal class OperationWatch(
 internal class SessionRecord(
     val key: String,
     val notificationId: Int,
-    val copyMode: Boolean,
     val network: SessionNetwork,
 ) {
     val token = UUID.randomUUID().toString()
@@ -362,9 +361,9 @@ internal class SessionRecords(private val openDns: () -> Closeable) {
 
     private val records = linkedMapOf<String, SessionRecord>()
 
-    @Synchronized fun begin(key: String, copyMode: Boolean): SessionRecord? {
+    @Synchronized fun begin(key: String): SessionRecord? {
         if (records.containsKey(key)) return null
-        val record = SessionRecord(key, nextId.getAndAdd(2), copyMode, SessionNetwork(openDns))
+        val record = SessionRecord(key, nextId.getAndAdd(2), SessionNetwork(openDns))
         records[key] = record
         return record
     }
@@ -384,9 +383,8 @@ class SessionService : Service() {
         const val EXTRA_MACHINE = "machine"
         const val EXTRA_POWER_OFF = "power_off"
         const val EXTRA_STOP_FAILURE = "stop-failure"
-        // HardwarePowerOffTest still reads these two.
+        // HardwarePowerOffTest still reads this.
         const val PREFERENCES = PreferenceKeys.FILE
-        const val COPY_MODE = PreferenceKeys.COPY_MODE
         const val EXTRA_SESSION = "session"
         private const val CHANNEL = "machines"
         private const val GROUP = "running-machines"
@@ -532,7 +530,7 @@ class SessionService : Service() {
     inner class LocalBinder : Binder() {
         fun isCurrentSession(key: String, token: String?): Boolean = token != null && sessions.get(key)?.token == token
         fun audioErrorFor(key: String): String? = sessions.get(key)?.audioError
-        fun copyModeFor(key: String): Boolean? = sessions.get(key)?.copyMode
+        fun owns(key: String): Boolean = sessions.get(key) != null
         fun mutedFor(key: String): Boolean = sessions.get(key)?.userMuted == true
         /** When the service last posted notifications, in elapsedRealtime milliseconds, for tests of the post rate. */
         fun notificationPostTimes(): List<Long> = synchronized(postTimes) { postTimes.toList() }
@@ -715,7 +713,7 @@ class SessionService : Service() {
             return START_NOT_STICKY
         }
         if (intent.action == ACTION_START) {
-            val begun = sessions.begin(key, preferences.getBoolean(PreferenceKeys.COPY_MODE, false))
+            val begun = sessions.begin(key)
             if (begun == null) satisfyForegroundRequest()
             begun?.let { record ->
                 startFailures.begin(key, record.notificationId.toLong())
@@ -779,7 +777,6 @@ class SessionService : Service() {
     private fun launchPending(core: OrigamiCore) {
         while (!destroyed) {
             val record = queuedStarts.firstOrNull() ?: return
-            if (launching.firstOrNull()?.copyMode?.let { it != record.copyMode } == true) return
             queuedStarts.remove(record)
             if (!current(record)) continue
             if (record.cancelStart) {
@@ -791,8 +788,6 @@ class SessionService : Service() {
                     val view = machine.view()
                     record.name = view.name
                     onMain(record, ::refreshNotifications)
-                    // Runners read the engine-wide copy setting inside their asynchronous start.
-                    core.setAndroidCopyMode(record.copyMode)
                     core.setAndroidMemoryInfo(androidHostMemory(this))
                     record.interruptionCountBeforeStart = runCatching { machine.interruption()?.count ?: 0uL }
                         .onFailure(::logActionFailure).getOrNull()

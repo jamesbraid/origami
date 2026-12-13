@@ -402,8 +402,6 @@ pub fn origami_credits_json() -> String {
 #[derive(uniffi::Object)]
 pub struct OrigamiCore {
     pub(crate) core: f::Core,
-    #[cfg(all(target_os = "android", feature = "qemu", not(feature = "fake")))]
-    pub(super) android: engines::AndroidEngines,
     #[cfg(feature = "fake")]
     fake: Arc<origami_engine::fake::FakeEngine>,
 }
@@ -419,8 +417,6 @@ impl OrigamiCore {
         let core = f::Core::new(config, engines.list, observer)?;
         Ok(Arc::new(Self {
             core,
-            #[cfg(all(target_os = "android", feature = "qemu", not(feature = "fake")))]
-            android: engines.android,
             #[cfg(feature = "fake")]
             fake: engines.fake,
         }))

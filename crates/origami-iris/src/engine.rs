@@ -15,7 +15,7 @@ use origami_machine::Offering;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// What a start says when Iris has no PROM to run, which only a build
@@ -34,7 +34,6 @@ pub struct IrisEngine {
     /// `_serve DIR`, and has iris linked in.
     runner: PathBuf,
     options: RunnerOptions,
-    allow_copy: AtomicBool,
     catalogue: OnceLock<Arc<Catalogue>>,
     next_id: AtomicU32,
     /// Holds the stand-in for the PROM image a create is handed: iris runs
@@ -51,7 +50,6 @@ impl IrisEngine {
         Self {
             runner: runner.into(),
             options: RunnerOptions::default(),
-            allow_copy: AtomicBool::new(false),
             catalogue: OnceLock::new(),
             next_id: AtomicU32::new(1),
             #[cfg(not(target_os = "android"))]
@@ -65,12 +63,6 @@ impl IrisEngine {
         let mut engine = Self::new(runner);
         engine.options = options;
         engine
-    }
-
-    /// Permit Android's copy renderer for sessions started after this call.
-    #[cfg(target_os = "android")]
-    pub fn allow_android_copy(&self, allow: bool) {
-        self.allow_copy.store(allow, Ordering::Release);
     }
 
     /// Draw machines' displays in this process: sessions started after this
@@ -285,14 +277,7 @@ impl Engine for IrisEngine {
         let spec: IrisPlan = serde_json::from_value(plan.payload().clone())?;
         let id = MachineId(self.next_id.fetch_add(1, Ordering::Relaxed));
         let attach = self.attach.lock().unwrap().clone();
-        let session: Arc<IrisSession> = session::launch(
-            id,
-            plan.dir(),
-            &spec,
-            wake,
-            attach,
-            self.allow_copy.load(Ordering::Acquire),
-        )?;
+        let session: Arc<IrisSession> = session::launch(id, plan.dir(), &spec, wake, attach)?;
         Ok(session)
     }
 }

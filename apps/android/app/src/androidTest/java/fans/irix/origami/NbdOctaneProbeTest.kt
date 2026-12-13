@@ -106,8 +106,6 @@ class NbdOctaneProbeTest {
             try {
                 if (existingMachine == null) machine.setNetwork(OrigamiNetworkMode.NONE, "", null, null)
                 assertEquals(OrigamiNetworkMode.NONE, machine.settings().network.mode)
-                val copyMode = args.getString("copyMode") == "true"
-                core.setAndroidCopyMode(copyMode)
                 ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                     for (pass in 0..1) {
                         val started = machine.start().wait(300_000uL)
@@ -123,7 +121,7 @@ class NbdOctaneProbeTest {
                         val displayError = AtomicInteger()
                         var ready = false
                         scenario.onActivity { activity ->
-                            val surface = FrameSurface(activity, handle, copyMode,
+                            val surface = FrameSurface(activity, handle,
                                 onPresented = { frames.incrementAndGet() }, onError = { displayError.set(it) }) { ok ->
                                 ready = ok
                                 attached.countDown()

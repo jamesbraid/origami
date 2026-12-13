@@ -4,7 +4,6 @@ package fans.irix.origami
 internal object PreferenceKeys {
     const val FILE = "display"
     const val PAUSE_IN_BACKGROUND = "pause_in_background"
-    const val COPY_MODE = "copy_mode"
     const val CONSOLE_FONT_SIZE = "console_font_size"
     const val NOTIFICATION_HAS_RUN = "notification-has-run"
     const val LOCAL_NETWORK_ASKED = "local-network-asked"

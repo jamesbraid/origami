@@ -86,8 +86,6 @@ pub struct RunnerEngine {
     options: RunnerOptions,
     /// Whether each start carries the machine's memory contract to the runner.
     check_admission: bool,
-    #[cfg(target_os = "android")]
-    allow_copy: AtomicBool,
     importer: Mutex<Option<Arc<dyn Importer>>>,
     next: AtomicU32,
     /// The latest session of each machine, by directory, for the calls the
@@ -190,8 +188,6 @@ impl RunnerEngine {
             runner,
             options: RunnerOptions::default(),
             check_admission: false,
-            #[cfg(target_os = "android")]
-            allow_copy: AtomicBool::new(false),
             importer: Mutex::new(None),
             next: AtomicU32::new(1),
             shown: Mutex::new(HashMap::new()),
@@ -216,12 +212,6 @@ impl RunnerEngine {
     pub fn checking_admission(mut self) -> RunnerEngine {
         self.check_admission = true;
         self
-    }
-
-    /// Permit the Android copy renderer for sessions started after this call.
-    #[cfg(target_os = "android")]
-    pub fn allow_android_copy(&self, allow: bool) {
-        self.allow_copy.store(allow, Ordering::Release);
     }
 
     /// Take regions into the GPU with `importer`, for machines started after
@@ -545,13 +535,7 @@ impl Engine for RunnerEngine {
         let importer = lock(&self.importer).clone();
         let v4 = runs_protocol_4(&dir)?;
         let (backend, sink): (Backend, Box<dyn InputSink>) = if v4 {
-            #[allow(unused_mut)]
-            let mut viewer = Viewer::new();
-            #[cfg(target_os = "android")]
-            if self.allow_copy.load(Ordering::Acquire) {
-                viewer = viewer.allow_android_copy();
-            }
-            let viewer = Arc::new(viewer);
+            let viewer = Arc::new(Viewer::new());
             if let Some(importer) = importer {
                 viewer.set_importer(importer);
             }
@@ -1026,48 +1010,6 @@ impl Shown {
 }
 
 impl FrameSource for Shown {
-    fn android_display_head(&self, head: usize) -> Option<origami_engine::AndroidDisplayHead> {
-        match &self.backend {
-            Backend::V4(viewer) => viewer.android_display_head(head),
-            Backend::V3 { .. } => None,
-        }
-    }
-
-    fn android_terminal_error(&self) -> Option<String> {
-        match &self.backend {
-            Backend::V4(viewer) => viewer.android_terminal_error(),
-            Backend::V3 { .. } => None,
-        }
-    }
-
-    fn begin_android_display_drain(&self) -> std::io::Result<()> {
-        match &self.backend {
-            Backend::V4(viewer) => viewer.begin_android_drain().map_err(std::io::Error::other),
-            Backend::V3 { .. } => Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "Android display drain unavailable",
-            )),
-        }
-    }
-
-    fn finish_android_display_drain(&self, timeout: Duration) -> std::io::Result<()> {
-        match &self.backend {
-            Backend::V4(viewer) => viewer
-                .finish_android_drain(timeout)
-                .map_err(std::io::Error::other),
-            Backend::V3 { .. } => Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "Android display drain unavailable",
-            )),
-        }
-    }
-
-    fn set_android_renderer_ready(&self, ready: bool) {
-        if let Backend::V4(viewer) = &self.backend {
-            viewer.set_android_renderer_ready(ready);
-        }
-    }
-
     fn take_pending_import(&self) -> Option<Arc<dyn origami_engine::GpuMemory>> {
         match &self.backend {
             Backend::V4(viewer) => viewer.take_pending_import(),
@@ -1725,20 +1667,6 @@ mod tests {
             assert_eq!(receipt.try_recv().unwrap().is_ok(), pending && live);
             assert!(InputBatchPermit::acquire(&slot).is_some());
         }
-    }
-
-    #[test]
-    fn android_drain_is_forwarded_to_the_v4_viewer() {
-        let dir = tempfile::tempdir().unwrap();
-        let frame_source = shown(dir.path());
-        assert!(frame_source.begin_android_display_drain().is_ok());
-        assert_ne!(
-            frame_source
-                .finish_android_display_drain(Duration::ZERO)
-                .unwrap_err()
-                .kind(),
-            std::io::ErrorKind::Unsupported,
-        );
     }
 
     #[test]

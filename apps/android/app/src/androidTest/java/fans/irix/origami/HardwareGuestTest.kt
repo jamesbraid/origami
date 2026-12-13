@@ -29,12 +29,10 @@ class HardwareGuestTest {
     private fun checkGuest(engine: String, product: String, promName: String, diskName: String) {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("privateGuestDisplay") == product)
-        val copyMode = args.getString("privateGuestDisplayCopy") == "true"
         val managedMedia = args.getString("privateGuestManagedMedia") == "true"
         val startSeconds = args.seconds("privateGuestStartSeconds", 120uL)
         val serialSeconds = args.seconds("privateGuestSerialSeconds", 180uL)
         val displaySeconds = args.seconds("privateGuestDisplaySeconds", 120uL)
-        if (!copyMode) assertTrue("JNI omitted the hardware renderer", NativeDisplay.hardwareRendererBuilt())
 
         val context = ApplicationProvider.getApplicationContext<Context>()
         val fixture = File(context.filesDir, "fixture")
@@ -51,7 +49,6 @@ class HardwareGuestTest {
             data.absolutePath, digest, context.cacheDir.absolutePath, null,
         ).use { core ->
             try {
-                core.setAndroidCopyMode(copyMode)
                 core.setAndroidMemoryInfo(androidHostMemory(context))
                 val offering = core.catalogue().first {
                     it.engine == engine && it.id == "$product.1" && it.hasDisplay
@@ -81,7 +78,7 @@ class HardwareGuestTest {
                                 "the running guest did not expose an in-app frame source",
                                 machine.androidDisplayCounters() != null,
                             )
-                            verifyFrames(scenario, machine, copyMode, displaySeconds)
+                            verifyFrames(scenario, machine, displaySeconds)
                             awaitSerialLogin(machine, serialSeconds)
                         } finally {
                             val stopped = machine.stop(OrigamiStopKind.FORCE).use { it.wait(30_000uL) }
@@ -98,7 +95,6 @@ class HardwareGuestTest {
     private fun verifyFrames(
         scenario: ActivityScenario<MainActivity>,
         machine: OrigamiMachine,
-        copyMode: Boolean,
         seconds: ULong,
     ) {
         val handle = machine.framePlaneHandle().toLong()
@@ -112,7 +108,7 @@ class HardwareGuestTest {
             lateinit var surface: FrameSurface
             scenario.onActivity { activity ->
                 surface = FrameSurface(
-                    activity, handle, copyMode,
+                    activity, handle,
                     onPresented = { frames.incrementAndGet() },
                     onError = { error.set(it) },
                 ) { ok ->
@@ -147,17 +143,14 @@ class HardwareGuestTest {
                 if (prior == null) first = pixels else if (!prior.contentEquals(pixels)) second = pixels
             }
             val counters = requireNotNull(machine.androidDisplayCounters())
-            Log.i("OrigamiGuestDisplay", "mode=${if (copyMode) "copy" else "hardware"} " +
+            val backend = machine.displayBackend()
+            Log.i("OrigamiGuestDisplay", "backend=$backend " +
                 "presented=${frames.get()} first=${first?.contentHashCode()} second=${second?.contentHashCode()} $counters")
             assertTrue("two distinct guest pictures were not presented", second != null && frames.get() >= 2)
             assertTrue("no display lines received", counters.lines > 0uL)
-            if (copyMode) {
-                assertEquals("copy control imported scanlines", 0uL, counters.importedLines)
-                assertTrue("copy control did not copy pixel bytes", counters.copiedBytes > 0uL)
-            } else {
-                assertTrue("no imported scanlines", counters.importedLines > 0uL)
-                assertEquals("viewer CPU-copied pixel bytes", 0uL, counters.copiedBytes)
-            }
+            assertTrue("the picture did not arrive in hardware buffers: $backend", backend?.contains("hardware buffer") == true)
+            assertTrue("no imported scanlines", counters.importedLines > 0uL)
+            assertEquals("viewer CPU-copied pixel bytes", 0uL, counters.copiedBytes)
         } finally {
             try {
                 scenario.onActivity { it.setContentView(android.view.View(it)) }

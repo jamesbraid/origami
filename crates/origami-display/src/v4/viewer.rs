@@ -172,28 +172,9 @@ impl Viewer {
         }
     }
 
-    /// The old Android hardware presenter's hooks: nothing feeds it any more.
-    #[cfg(target_os = "android")]
-    pub fn allow_android_copy(self) -> Viewer {
-        self
-    }
-
     pub fn take_pending_import(&self) -> Option<Arc<dyn GpuMemory>> {
         None
     }
-
-    pub fn begin_android_drain(&self) -> std::result::Result<(), SessionError> {
-        Ok(())
-    }
-
-    pub fn finish_android_drain(
-        &self,
-        _timeout: std::time::Duration,
-    ) -> std::result::Result<(), SessionError> {
-        Err(SessionError::Closed)
-    }
-
-    pub fn set_android_renderer_ready(&self, _ready: bool) {}
 
     /// Add a feature bit and an extension offer to what `HELLO` says.
     pub fn offer(mut self, features: u32, offer: wire::Offer) -> Viewer {
@@ -352,15 +333,6 @@ impl Viewer {
     fn pointer_mode(&self, head: u32) -> Option<u32> {
         let st = lock(&self.state);
         Some(st.heads.get(head as usize)?.info.as_ref()?.pointer_mode)
-    }
-
-    /// The old Android hardware presenter's hooks: nothing feeds it any more.
-    pub fn android_display_head(&self, _head: usize) -> Option<origami_engine::AndroidDisplayHead> {
-        None
-    }
-
-    pub fn android_terminal_error(&self) -> Option<String> {
-        None
     }
 
     /// Connect the session on `stream`, serve it until it ends, and say why.

@@ -68,8 +68,6 @@ class RealLibraryGuestTest {
         }
         Log.i("OrigamiUiGuest", "created machine $key")
         val preferences = context.getSharedPreferences(PreferenceKeys.FILE, Context.MODE_PRIVATE)
-        val previousCopyMode = preferences.getBoolean(PreferenceKeys.COPY_MODE, false)
-        assertTrue("could not select hardware display", preferences.edit().putBoolean(PreferenceKeys.COPY_MODE, false).commit())
         val smoke = LibrarySmoke()
         val automation = instrumentation.uiAutomation
         fun find(node: AccessibilityNodeInfo?, predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
@@ -131,7 +129,6 @@ class RealLibraryGuestTest {
                     .putExtra(SessionService.EXTRA_MACHINE, key))
             }
             smoke.close()
-            preferences.edit().putBoolean(PreferenceKeys.COPY_MODE, previousCopyMode).commit()
         }
     }
 

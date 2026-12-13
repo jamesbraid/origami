@@ -65,7 +65,6 @@ pub(crate) fn launch(
     plan: &IrisPlan,
     wake: Wake,
     attach: Attach,
-    allow_copy: bool,
 ) -> Result<Arc<IrisSession>> {
     if !plan.runner.is_file() {
         return Err(format!("the runner is missing: {}", plan.runner.display()).into());
@@ -142,26 +141,13 @@ pub(crate) fn launch(
     let attached = match (plan.display, attach) {
         (true, Some(importer)) => {
             let alive = inner.clone();
-            #[cfg(target_os = "android")]
-            let attached = origami_display::v4::attach::Attached::connect_with_android_copy(
+            let attached = origami_display::v4::attach::Attached::connect(
                 display_path.clone(),
                 importer,
                 id,
                 wake.clone(),
                 move || alive.exit.lock().unwrap().is_none(),
-                allow_copy,
             )?;
-            #[cfg(not(target_os = "android"))]
-            let attached = {
-                let _ = allow_copy;
-                origami_display::v4::attach::Attached::connect(
-                    display_path.clone(),
-                    importer,
-                    id,
-                    wake.clone(),
-                    move || alive.exit.lock().unwrap().is_none(),
-                )?
-            };
             Some(attached)
         }
         _ => None,

@@ -8,12 +8,12 @@ class PreferenceKeysTest {
     @Test fun keysKeepTheStringsInstalledAppsHold() {
         assertEquals(
             listOf(
-                "display", "pause_in_background", "copy_mode", "console_font_size", "notification-has-run",
+                "display", "pause_in_background", "console_font_size", "notification-has-run",
                 "local-network-asked", "power-note-seen", "notification-explained", "portrait-hint-seen",
                 "touch-mode", "mouse-mode", "extra-keys", "thorough-check",
             ),
             listOf(
-                PreferenceKeys.FILE, PreferenceKeys.PAUSE_IN_BACKGROUND, PreferenceKeys.COPY_MODE,
+                PreferenceKeys.FILE, PreferenceKeys.PAUSE_IN_BACKGROUND,
                 PreferenceKeys.CONSOLE_FONT_SIZE, PreferenceKeys.NOTIFICATION_HAS_RUN,
                 PreferenceKeys.LOCAL_NETWORK_ASKED, PreferenceKeys.POWER_NOTE_SEEN,
                 PreferenceKeys.NOTIFICATION_EXPLAINED, PreferenceKeys.PORTRAIT_HINT_SEEN,
@@ -31,6 +31,5 @@ class PreferenceKeysTest {
 
     @Test fun theServiceNamesStayInStepWithTheKeys() {
         assertEquals(PreferenceKeys.FILE, SessionService.PREFERENCES)
-        assertEquals(PreferenceKeys.COPY_MODE, SessionService.COPY_MODE)
     }
 }

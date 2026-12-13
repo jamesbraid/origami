@@ -23,11 +23,9 @@ class DisplayEndTest {
     }
 
     @Test fun aStoppedDisplayNoticeIsTheCoresWordsAndNeverAStatusCode() {
-        assertNull(displayStopNotice(true, OrigamiMachineState.RUNNING, OrigamiShownState.SAVING))
-        assertNull(displayStopNotice(false, OrigamiMachineState.STOPPING, OrigamiShownState.SAVING))
+        assertNull(displayStopNotice(OrigamiMachineState.RUNNING, OrigamiShownState.SAVING))
+        assertNull(displayStopNotice(OrigamiMachineState.STOPPING, OrigamiShownState.SAVING))
         assertEquals(OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SCREEN,
-            displayStopNotice(true, OrigamiMachineState.RUNNING, OrigamiShownState.RUNNING))
-        assertEquals(OrigamiAndroidError.THE_HARDWARE_DISPLAY_IS_UNAVAILABLE,
-            displayStopNotice(false, OrigamiMachineState.RUNNING, OrigamiShownState.RUNNING))
+            displayStopNotice(OrigamiMachineState.RUNNING, OrigamiShownState.RUNNING))
     }
 }

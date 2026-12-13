@@ -19,8 +19,8 @@ class DisplayWorkerTest {
             val workerField = FrameSurface::class.java.getDeclaredField("handler")
                 .apply { isAccessible = true }
             scenario.onActivity { activity ->
-                val first = FrameSurface(activity, 0L, copyMode = false) {}
-                val second = FrameSurface(activity, 0L, copyMode = false) {}
+                val first = FrameSurface(activity, 0L) {}
+                val second = FrameSurface(activity, 0L) {}
                 activity.setContentView(LinearLayout(activity).apply {
                     addView(first)
                     addView(second)

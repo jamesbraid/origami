@@ -35,8 +35,8 @@ pub use options::{DriveCache, Lifetime, RunnerOptions, Sockets};
 pub use plan::{DisplayRequest, LaunchPlan, Wiring};
 pub use report::{Problem, Report, Severity};
 pub use session::{
-    AndroidDisplayHead, ConsoleInfo, ConsoleIo, Control, DisplayEndpoint, Facts, FrameSource,
-    Polled, RunInfo, RunProblem, RunState, Stop,
+    ConsoleInfo, ConsoleIo, Control, DisplayEndpoint, Facts, FrameSource, Polled, RunInfo,
+    RunProblem, RunState, Stop,
 };
 pub use sink::InputSink;
 pub use stores::EngineStores;

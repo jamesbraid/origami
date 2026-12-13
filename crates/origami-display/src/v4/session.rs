@@ -1,9 +1,6 @@
 //! The viewer side of a version 4 session: handshake, regions, heads, and
 //! frame leases that release themselves.
 
-#[path = "android.rs"]
-pub mod android;
-
 use super::gpu_buffers::{self, KindAnswer, Path};
 use super::hardware::BufferTable;
 use super::regions::{Expect, GpuPlane, GpuSlot, Mapping, PortTable, StateView};

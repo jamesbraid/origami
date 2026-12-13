@@ -29,15 +29,6 @@ impl std::fmt::Debug for DisplayEndpoint {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AndroidDisplayHead {
-    pub session_id: u64,
-    pub active: bool,
-    pub mode_serial: u32,
-    pub credit: u32,
-    pub slots: Vec<u32>,
-}
-
 /// An engine's in-process pictures. The caller owns the pixel buffer, so
 /// nothing is copied twice.
 pub trait FrameSource: Send + Sync {
@@ -52,33 +43,6 @@ pub trait FrameSource: Send + Sync {
     /// Take one pending GPU import for the render thread.
     fn take_pending_import(&self) -> Option<Arc<dyn crate::GpuMemory>> {
         None
-    }
-
-    fn android_display_head(&self, _head: usize) -> Option<AndroidDisplayHead> {
-        None
-    }
-
-    fn android_terminal_error(&self) -> Option<String> {
-        None
-    }
-
-    /// Set whether the Android hardware-buffer renderer owns a live surface.
-    fn set_android_renderer_ready(&self, _ready: bool) {}
-
-    /// Stop Android display delivery before finishing GPU work.
-    fn begin_android_display_drain(&self) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Android display drain unavailable",
-        ))
-    }
-
-    /// Wait for the producer to observe all released Android frames.
-    fn finish_android_display_drain(&self, _timeout: Duration) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Android display drain unavailable",
-        ))
     }
 
     /// The guest's cursor on `head`; the image only when `known_gen` differs.

@@ -5,8 +5,6 @@
 
 #[cfg(any(target_os = "linux", target_os = "android", windows))]
 mod android;
-#[cfg(target_os = "android")]
-pub mod android_vulkan;
 mod blit;
 mod compose;
 mod cube;
@@ -25,6 +23,17 @@ mod vulkan;
 
 #[cfg(any(target_os = "linux", target_os = "android", windows))]
 pub use android::{Handoff, ImportedHardware};
+/// Metal has no hardware buffers: nothing to hand off.
+#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+pub struct Handoff;
+#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+impl Handoff {
+    pub fn new(_: &wgpu::Device, _: &dyn origami_engine::GpuMemory) -> Option<Handoff> {
+        None
+    }
+    pub fn before(&mut self, _: &wgpu::Queue) {}
+    pub fn after(&mut self, _: &wgpu::Queue) {}
+}
 pub use blit::{
     cursor_texture, layout, viewport_layout, Blit, CursorDraw, Layout, Presenter, ScaleMode,
 };

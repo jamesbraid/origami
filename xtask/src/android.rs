@@ -999,7 +999,7 @@ pub fn dist(
                 "--lib",
                 "--no-default-features",
                 "--features",
-                "qemu,iris,render,android-hardware-buffer,ghostty",
+                "qemu,iris,render,ghostty",
             ]
             .as_slice(),
             "liborigami_ffi.so",

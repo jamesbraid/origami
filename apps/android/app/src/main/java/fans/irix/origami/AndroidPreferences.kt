@@ -55,7 +55,6 @@ internal enum class AndroidMouseMode {
 internal data class AndroidPreferencesState(
     val touchMode: AndroidTouchMode = AndroidTouchMode.TRACKPAD,
     val pauseInBackground: Boolean = false,
-    val copyMode: Boolean = false,
     val extraKeys: Boolean = false,
     val mouseMode: AndroidMouseMode = AndroidMouseMode.FOLLOW,
     val thoroughCheck: Boolean = false,
@@ -117,10 +116,6 @@ internal fun AndroidPreferences(
                     SettingValue(origamiSettingsLabel(OrigamiSettingsLabel.NOTIFICATIONS), icon = R.drawable.ic_notifications_off,
                         trailing = { TextButton(onClick = onNotifications) { Text(origamiSettingsLabel(OrigamiSettingsLabel.TURN_ON)) } })
                 }
-                PreferenceSwitch(
-                    origamiSettingsLabel(OrigamiSettingsLabel.COPY_DISPLAY_MODE), preferences.copyMode,
-                    origamiSettingsLabel(OrigamiSettingsLabel.USE_CPU_COPIES_FOR_NEW_SESSIONS),
-                ) { onChange(preferences.copy(copyMode = it)) }
             }
             1 -> {
                 SettingChoice(

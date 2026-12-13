@@ -116,9 +116,8 @@ say "the instrumented tests, with Kotlin bindings built from this checkout"
 # from the same source built unstripped; the library checks their checksums when it loads.
 work=$out/stage
 rm -rf "$work"
-# Built with the test hooks, which leave the bindings alone, for the broken-display test below.
 (cd "$repo" && cargo xtask ndk-cargo build --locked -p origami-ffi --lib --no-default-features \
-  --features qemu,iris,render,android-hardware-buffer,ghostty,android-test-hooks)
+  --features qemu,iris,render,ghostty)
 (cd "$repo" && cargo xtask bindings kotlin --out "$work/kotlin" \
   --library "${CARGO_TARGET_DIR:-$repo/target}"/aarch64-linux-android/debug/liborigami_ffi.so)
 (cd "$repo"/apps/android && ./gradlew --no-daemon -Pkotlin.compiler.execution.strategy=in-process \
@@ -144,7 +143,7 @@ uid=$("$adb" shell stat -c %u /data/data/$pkg | tr -d '\r')
 shots=$!
 set +e
 "$adb" shell am instrument -w -r \
-  -e privateGuestDisplay octane2 -e privateGuestDisplayCopy "${COPY_MODE:-false}" \
+  -e privateGuestDisplay octane2 \
   -e privateGuestStartSeconds 1800 -e privateGuestDisplaySeconds "$display_seconds" -e privateGuestSerialSeconds "$serial_seconds" \
   -e class fans.irix.origami.HardwareGuestTest#qemuOctane2PresentsGuestPixels \
   "$pkg".test/androidx.test.runner.AndroidJUnitRunner > "$out/instrument.txt" 2>&1
@@ -157,12 +156,12 @@ kill "$shots" 2>/dev/null || true
 "$adb" exec-out screencap -p > "$out/octane2.png"
 
 say "Octane2 powers off through the session service"
-for case in power-off power-off-busy power-off-broken; do : > "$out/$case.txt"; done
-trap 'cat "$out/instrument.txt" "$out/power-off.txt" "$out/power-off-busy.txt" "$out/power-off-broken.txt"
+for case in power-off power-off-busy; do : > "$out/$case.txt"; done
+trap 'cat "$out/instrument.txt" "$out/power-off.txt" "$out/power-off-busy.txt"
 kill "$emulator" 2>/dev/null || true' EXIT
 # Each test creates, starts and powers off a machine; a power off must end within STOP_SECONDS.
 # A skipped test also prints OK, so each case must log its own stop time.
-power_off() { # power_off NAME METHOD BROKEN
+power_off() { # power_off NAME METHOD
   "$adb" logcat -c
   timeout "${POWER_OFF_TIMEOUT:-3600}" "$adb" shell am instrument -w -r \
     -e privateGuestDisplay octane2 -e privateGuestStopSeconds "${STOP_SECONDS:-120}" \
@@ -173,35 +172,9 @@ power_off() { # power_off NAME METHOD BROKEN
   }
   "$adb" logcat -d -s OrigamiPowerOff Origami OrigamiDisplay AndroidRuntime TestRunner > "$out/$1-logcat.txt"
   grep -q "^OK (1 test)" "$out/$1.txt" && ! grep -q "INSTRUMENTATION_STATUS_CODE: -4" "$out/$1.txt" &&
-    grep -q "OrigamiPowerOff.*breakDisplay=$3 stopped in" "$out/$1-logcat.txt" || status=1
+    grep -q "OrigamiPowerOff.*stopped in" "$out/$1-logcat.txt" || status=1
 }
-power_off power-off qemuOctane2PowersOff false
-power_off power-off-busy qemuOctane2PowersOffWhileTheServiceIsBusy false
-# The broken-display test needs the hook library in place of the published one: it runs the
-# debug JNI library built above, not the published natives.
-python3 -I - "$out/resigned.apk" "${CARGO_TARGET_DIR:-$repo/target}"/aarch64-linux-android/debug/liborigami_ffi.so \
-  "$out/hooked-unaligned.apk" <<'PY'
-import sys, zipfile
-src, lib, dst = sys.argv[1:]
-target = "lib/arm64-v8a/liborigami_ffi.so"
-replaced = False
-with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, "w") as zout:
-    for info in zin.infolist():
-        if info.filename.startswith("META-INF/") and info.filename.endswith((".SF", ".RSA", ".EC", ".MF")):
-            continue
-        replaced |= info.filename == target
-        data = open(lib, "rb").read() if info.filename == target else zin.read(info)
-        entry = zipfile.ZipInfo(info.filename, info.date_time)
-        entry.compress_type, entry.external_attr = info.compress_type, info.external_attr
-        zout.writestr(entry, data)
-sys.exit(0 if replaced else f"{src} has no {target}")
-PY
-if "$buildtools"/zipalign -f -P 16 4 "$out/hooked-unaligned.apk" "$out/hooked-aligned.apk" &&
-  "$buildtools"/apksigner sign --ks "$key" --ks-pass pass:android --out "$out/hooked.apk" "$out/hooked-aligned.apk" &&
-  "$adb" install --user current -r "$out/hooked.apk"; then
-  power_off power-off-broken qemuOctane2PowersOffAfterTheDisplayFails true
-else
-  status=1
-fi
+power_off power-off qemuOctane2PowersOff
+power_off power-off-busy qemuOctane2PowersOffWhileTheServiceIsBusy
 "$adb" exec-out "cd /data/data/$pkg/files/machines && tar -cf - */logs" > "$out/power-off-machine-logs.tar" || true
 exit "$status"

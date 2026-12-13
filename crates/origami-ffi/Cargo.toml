@@ -18,10 +18,10 @@ path = "src/bin/uniffi-bindgen.rs"
 default = ["qemu", "render", "ghostty"]
 # FakeEngine as the only engine, for the bindings tests and the app teams.
 fake = ["origami-engine/fake", "origami-core/fake", "origami-core/selftest"]
-android-vulkan-diagnostic = ["fake", "render", "origami-render/android-vulkan-diagnostic"]
+# Hardware buffers are always imported by the shared view; kept so a feature list that names it still builds.
 android-hardware-buffer = ["render"]
-# A JNI switch that makes the viewer refuse Android sessions, for instrumented tests only.
-android-test-hooks = ["android-hardware-buffer", "origami-display/test-hooks"]
+# The viewer's fault-injection environment, for instrumented tests only.
+android-test-hooks = ["render", "origami-display/test-hooks"]
 # QemuEngine as the engine, unless `fake` is on.
 qemu = ["dep:origami-qemu"]
 # The C frame plane's view functions (attach, resize, present).

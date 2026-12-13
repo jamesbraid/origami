@@ -29,17 +29,13 @@ class HardwarePowerOffTest {
     private val intent get() = Intent(context, SessionService::class.java)
     private val args = InstrumentationRegistry.getArguments()
 
-    @Test fun qemuOctane2PowersOff() = powerOff(breakDisplay = false)
-
-    // The viewer refuses the producer's session, as on a PowerVR phone.
-    @Test fun qemuOctane2PowersOffAfterTheDisplayFails() = powerOff(breakDisplay = true)
+    @Test fun qemuOctane2PowersOff() = powerOff()
 
     // Another core call stuck on the service's worker must not hold the power off back.
-    @Test fun qemuOctane2PowersOffWhileTheServiceIsBusy() = powerOff(breakDisplay = false, busyWorker = true)
+    @Test fun qemuOctane2PowersOffWhileTheServiceIsBusy() = powerOff(busyWorker = true)
 
-    private fun powerOff(breakDisplay: Boolean, busyWorker: Boolean = false) {
+    private fun powerOff(busyWorker: Boolean = false) {
         assumeTrue(args.getString("privateGuestDisplay") == "octane2")
-        if (breakDisplay) assumeTrue("natives lack the display test hook", DisplayTestHooks.available())
         val stopSeconds = args.getString("privateGuestStopSeconds")?.toLong() ?: 60L
         val fixture = File(context.filesDir, "fixture")
         val prom = File(fixture, "ip30prom.bin")
@@ -57,7 +53,6 @@ class HardwarePowerOffTest {
             core.openMachine(key).use { it.setNetwork(OrigamiNetworkMode.NONE, "", null, null) }
             key
         }
-        DisplayTestHooks.breakAndroidSession(breakDisplay)
         try {
             command(key, SessionService.ACTION_START)
             await("the machine runs", 300) { state(binder, key) == OrigamiMachineState.RUNNING }
@@ -65,19 +60,9 @@ class HardwarePowerOffTest {
                 val release = CountDownLatch(1)
                 binder.withCore { release.await(10, TimeUnit.MINUTES) }
                 try {
-                    stopAndAwait(binder, key, breakDisplay, stopSeconds)
+                    stopAndAwait(binder, key, stopSeconds)
                 } finally {
                     release.countDown()
-                }
-                // A start in the other display mode is refused while the stopped one still counts as launching.
-                val preferences = context.getSharedPreferences(SessionService.PREFERENCES, Context.MODE_PRIVATE)
-                preferences.edit().putBoolean(SessionService.COPY_MODE, true).commit()
-                try {
-                    command(key, SessionService.ACTION_START)
-                    await("the machine starts again", 300) { state(binder, key) == OrigamiMachineState.RUNNING }
-                    stopAndAwait(binder, key, breakDisplay, stopSeconds)
-                } finally {
-                    preferences.edit().remove(SessionService.COPY_MODE).commit()
                 }
                 return
             }
@@ -88,28 +73,26 @@ class HardwarePowerOffTest {
                 val error = AtomicInteger()
                 lateinit var surface: FrameSurface
                 scenario.onActivity { activity ->
-                    surface = FrameSurface(activity, handle, false,
+                    surface = FrameSurface(activity, handle,
                         onPresented = { frames.incrementAndGet() }, onError = { error.set(it) }) { attached.countDown() }
                     activity.setContentView(surface)
                 }
                 assertTrue("display attachment timed out", attached.await(60, TimeUnit.SECONDS))
-                if (breakDisplay) await("the display fails", 120) { error.get() < 0 }
-                else await("a frame is presented", 300) { frames.get() > 0 }
-                stopAndAwait(binder, key, breakDisplay, stopSeconds)
+                await("a frame is presented", 300) { frames.get() > 0 }
+                stopAndAwait(binder, key, stopSeconds)
                 scenario.onActivity { it.setContentView(android.view.View(it)) }
             }
             NativeDisplay.releaseMachine(handle)
         } finally {
-            DisplayTestHooks.breakAndroidSession(false)
             context.stopService(intent)
         }
     }
 
-    private fun stopAndAwait(binder: SessionService.LocalBinder, key: String, broken: Boolean, seconds: Long) {
+    private fun stopAndAwait(binder: SessionService.LocalBinder, key: String, seconds: Long) {
         val asked = System.nanoTime()
         command(key, SessionService.ACTION_STOP)
-        await("the machine powers off", seconds) { binder.copyModeFor(key) == null }
-        Log.i("OrigamiPowerOff", "breakDisplay=$broken stopped in " +
+        await("the machine powers off", seconds) { !binder.owns(key) }
+        Log.i("OrigamiPowerOff", "stopped in " +
             "${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - asked)} ms")
     }
 
@@ -140,24 +123,3 @@ class HardwarePowerOffTest {
     }
 }
 
-/** Natives built with the android-test-hooks feature only; never in a release. */
-object DisplayTestHooks {
-    init { System.loadLibrary("origami_ffi") }
-
-    fun available(): Boolean = try {
-        nativeBreakAndroidSession(false)
-        true
-    } catch (_: UnsatisfiedLinkError) {
-        false
-    }
-
-    fun breakAndroidSession(on: Boolean) {
-        try {
-            nativeBreakAndroidSession(on)
-        } catch (missing: UnsatisfiedLinkError) {
-            if (on) throw missing
-        }
-    }
-
-    @JvmStatic private external fun nativeBreakAndroidSession(on: Boolean)
-}

@@ -41,5 +41,5 @@ source, a staging copy and the imported copy.
 
 Pairs that boot: an Indy on Iris needs the IP24 PROM 5.3 Rev B10 and an IRIX
 5.3 disk. An Octane2 on QEMU needs the IP30 PROM 4.17 and an IRIX 6.5.30 disk.
-Check input upright and rotated with copy mode off. Diagnostics, **Copy
+Check input upright and rotated. Diagnostics, **Copy
 report**, should then show imported lines and no CPU-copied pixel bytes.

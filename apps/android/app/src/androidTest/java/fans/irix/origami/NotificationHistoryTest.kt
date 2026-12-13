@@ -108,7 +108,7 @@ class NotificationHistoryTest {
             assertTrue("fake session did not reach active state: $actual", actual == OrigamiMachineState.RUNNING || actual == OrigamiMachineState.PAUSED)
             compose.waitUntil(30_000) { compose.onAllNodesWithText(banner).fetchSemanticsNodes().isNotEmpty() }
             context.startService(Intent(context, SessionService::class.java).setAction(SessionService.ACTION_STOP).putExtra(SessionService.EXTRA_MACHINE, machine))
-            compose.waitUntil(30_000) { binder.copyModeFor(machine) == null }
+            compose.waitUntil(30_000) { !binder.owns(machine) }
             compose.activityRule.scenario.recreate()
             compose.waitUntil(10_000) { compose.onAllNodesWithText(banner).fetchSemanticsNodes().isNotEmpty() }
             compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
@@ -122,8 +122,8 @@ class NotificationHistoryTest {
                 binder.startCancellation(owned)?.invoke()
                 context.startService(Intent(context, SessionService::class.java).setAction(SessionService.ACTION_STOP).putExtra(SessionService.EXTRA_MACHINE, owned))
                 val stopDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
-                while (binder.copyModeFor(owned) != null && System.nanoTime() < stopDeadline) Thread.sleep(50)
-                assertTrue("owned session did not stop", binder.copyModeFor(owned) == null)
+                while (binder.owns(owned) && System.nanoTime() < stopDeadline) Thread.sleep(50)
+                assertTrue("owned session did not stop", !binder.owns(owned))
             }
             assertTrue("owned fixture could not be deleted", fixture.deleteRecursively())
         }

@@ -58,7 +58,7 @@ tally() {
 
 # Opt-ins this build can satisfy (guest-booting ones need QEMU and a disk). WGPU_DEBUG=0 because the
 # emulator's SwiftShader segfaults on the shader debug information wgpu adds in debug builds.
-opts="-e listener fans.irix.origami.WgpuEnvListener -e fakeRenderer true -e vulkanPattern true -e vulkanGeometry true -e nativeAhbProtocol true -e foregroundImport true"
+opts="-e listener fans.irix.origami.WgpuEnvListener -e fakeRenderer true -e nativeAhbProtocol true -e foregroundImport true"
 
 : > "$out/results.txt"
 run() { # run LABEL EXTRA_ARGS...: one instrumentation process

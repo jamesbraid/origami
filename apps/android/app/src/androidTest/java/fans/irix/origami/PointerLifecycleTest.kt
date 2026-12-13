@@ -42,13 +42,13 @@ import uniffi.origami_ffi.origamiUiString
 
 class PointerLifecycleTest {
     @get:Rule(order = 0) val preferences = object : ExternalResource() {
-        private val keys = listOf(PreferenceKeys.COPY_MODE, PreferenceKeys.POWER_NOTE_SEEN, PreferenceKeys.TOUCH_MODE, PreferenceKeys.MOUSE_MODE)
+        private val keys = listOf(PreferenceKeys.POWER_NOTE_SEEN, PreferenceKeys.TOUCH_MODE, PreferenceKeys.MOUSE_MODE)
         private var original = emptyMap<String, Any?>()
         override fun before() {
             val prefs = ApplicationProvider.getApplicationContext<Context>()
                 .getSharedPreferences(PreferenceKeys.FILE, Context.MODE_PRIVATE)
             original = keys.associateWith { prefs.all[it] }
-            prefs.edit().putBoolean(PreferenceKeys.COPY_MODE, true).putBoolean(PreferenceKeys.POWER_NOTE_SEEN, true)
+            prefs.edit().putBoolean(PreferenceKeys.POWER_NOTE_SEEN, true)
                 .putString(PreferenceKeys.TOUCH_MODE, AndroidTouchMode.TRACKPAD.name)
                 .putString(PreferenceKeys.MOUSE_MODE, AndroidMouseMode.FOLLOW.name).commit()
         }

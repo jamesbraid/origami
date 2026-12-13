@@ -1,22 +1,21 @@
 # Android hardware-buffer transport
 
-The Rust Iris producer uses the private extension below to share frames with
-Vulkan. QEMU uses the published `android.ahb` protocol.
+Hardware buffers are one kind of the `qemu.gpu-buffers` extension (kind 6, storage
+class 6). QEMU's pinned build still speaks the published `android.ahb` protocol, which
+the viewer also offers.
 [QEMU display protocol](https://github.com/jamesbraid/qemu-sgi-origami/blob/b9b1c260796fed3beec69144ccdad5d3e34205e3/docs/interop/display-shm.rst#gpu-frames-on-android-androidahb)
 
-Hardware buffer import requires Android API 31 or later for allocation identity.
-On API 30 the app can offer explicit Copy display mode.
+Protocol integers are little-endian. The viewer lists storage class 6 in `HELLO` when
+its GPU device has `VK_ANDROID_external_memory_android_hardware_buffer` and
+`VK_EXT_queue_family_foreign`, with the `qemu.gpu-buffers` kind descriptor (RGBA bytes,
+`GPU_SAMPLED_IMAGE` usage) and `android.ahb` for the QEMU that predates the contract.
+State and feedback regions use shared memory.
 
-Protocol integers are little-endian. The viewer lists storage class 6 before shared
-memory, class 1, in `HELLO` and offers `origami.android-ahb` version 1 with an empty
-payload. State and feedback regions use shared memory. A producer that supports this
-extension accepts version 1 in `WELCOME` and assigns a nonzero extension index. An
-Android viewer requesting hardware buffers fails if the extension is not accepted.
-
-After `WELCOME` and before slot announcements, the producer sends extension message
-local type 1. Its flags are `F_MUST | F_HANDLE`, its length is 16, and its trailing
-64-bit handle field is zero on Android. The descriptor carries one connected private
-Unix stream socket. Native handle transactions use this socket, never the main stream.
+After `WELCOME` and before slot announcements, the producer sends the side-socket message
+(local type 1 of either extension). Its flags are `F_MUST | F_HANDLE`, its length is 16,
+and its trailing 64-bit handle field is zero on Android. The descriptor carries one
+connected private Unix stream socket. Native handle transactions use this socket, never
+the main stream.
 
 An Android `REGION` has `F_MUST` without `F_HANDLE`, kind 3, storage 6, and read
 access. Its size is `stride * height * 4` bytes. Its 32-byte payload is:
@@ -61,53 +60,23 @@ NDK handle receiver, and bounds unmatched records and frames. A malformed, dupli
 stale, truncated or stalled transaction ends the session. The current partial-header
 and handle-receive deadline is two seconds.
 
-## First write and frame ownership
+## Frame ownership
 
-The viewer sends the import-ready acknowledgement after GPU initialization.
-It first imports the allocation into dedicated Vulkan image memory, initializes
-its image layout, releases ownership to `VK_QUEUE_FAMILY_FOREIGN_EXT`, and waits for the
-submission fence. It then sends extension local type 2 on the main stream with `F_MUST`
-and length 32:
+The producer fills a buffer with `AHardwareBuffer_lock`, unlocks it, then publishes a
+frame; it never writes a buffer it has lent. The viewer imports a buffer when its first
+frame arrives, so the first acquire from the foreign queue family starts from an
+undefined layout, which keeps what the producer wrote. Around each draw the viewer
+acquires foreign queue ownership, samples the image, and releases ownership; the frame
+lease and the buffer are held until the GPU is idle. A buffer that is not what its
+`REGION` says is answered with `IMPORT_FAILED` (representation).
 
-| Offset | Size | Field |
-|---:|---:|---|
-| 8 | 8 | Session ID |
-| 16 | 8 | Generation |
-| 24 | 4 | Region ID |
-| 28 | 4 | Reserved, zero |
-
-The producer must not lock, write or publish the slot before the matching acknowledgement.
-The receiver rejects a frame sent before acknowledgement. The producer completes `AHardwareBuffer_unlock` before publishing a frame. The viewer acquires
-foreign queue ownership before GPU access, releases it afterwards, and retains the frame
-lease and buffer until the release submission's fence completes. GPU idleness alone does
-not perform an ownership release.
-
-A graceful detach uses extension local type 3 (`DRAIN`) and local type 4
-(`DRAINED`), each with `F_MUST` and length 24. Both carry the session ID at
-offset 8 and a nonzero drain serial at offset 16. The viewer first stops new
-frame requests and returns queued, unsubmitted leases. It waits for submitted
-GPU work to complete its foreign ownership release before sending `DRAIN`.
-
-The producer stops new publication, cancels wholly unsent frames, and retains
-partially sent frames as started leases. It continues to observe release words
-and producer write fences. It queues `DRAINED` behind earlier messages only
-after every started lease has been released and every producer write has
-completed. A repeated `DRAIN` with the same serial is idempotent. A different
-serial during drain is an error. The viewer closes only after the matching
-`DRAINED`. EOF, timeout or device loss is not a drain acknowledgement.
-
-On resize or disconnection, the producer retires the old pool. It must never recycle an
-old allocation into a new connection while a viewer may still use it. The viewer keeps
-old GPU-held buffers alive across disconnect and waits for them before starting a new
-hardware-buffer session. A failed or lost device must report an unavailable display.
-The producer must not use `IMPORT_FAILED` to reclaim a slot while GPU work may still
-reference it.
+There is no import-ready or drain message. A producer retires a closed connection's
+slots, and the operating system keeps a buffer's memory while the viewer holds its
+reference.
 
 ## What the counters measure
 
-The viewer's copy counters measure application-level copies from the
-published frame to the viewer. Driver-internal work during
-`AHardwareBuffer_lock` falls outside that measurement. With copy mode off, a
-real guest should show changing frames, GPU imports and zero CPU-copied pixel
-bytes. Two credits let the viewer retain one frame for zoom and pan while it
-receives a replacement.
+The viewer's copy counters measure application-level copies from the published frame to
+the viewer. Driver-internal work during `AHardwareBuffer_lock` falls outside that
+measurement. A real guest should show changing frames, GPU imports and zero CPU-copied
+pixel bytes.

@@ -6,9 +6,6 @@ edition = "2021"
 rust-version = "1.95"
 license = "BSD-3-Clause"
 
-[features]
-android-vulkan-diagnostic = []
-
 [build-dependencies]
 serde_json = "1"
 

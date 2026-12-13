@@ -15,7 +15,7 @@ mkdir -p "$stage"
 stage=$(CDPATH= cd -- "$stage" && pwd)
 cd "$repo"
 
-# The tests need the fake engine (machines "fake.1") and the diagnostic pattern entry points, not QEMU.
+# The tests need the fake engine (machines "fake.1"), not QEMU.
 export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$llvm/${triple}30-clang
 export CC_x86_64_linux_android=$llvm/${triple}30-clang
 export CXX_x86_64_linux_android=$llvm/${triple}30-clang++
@@ -23,7 +23,7 @@ export AR_x86_64_linux_android=$llvm/llvm-ar
 # libchdman-rs has no prebuilt for Android, so it builds from source.
 export LIBCHDMAN_FORCE_SOURCE=1
 cargo build --locked --target $triple -p origami-ffi --lib --no-default-features \
-    --features android-vulkan-diagnostic,android-hardware-buffer
+    --features fake,render
 lib=$target/$triple/debug/liborigami_ffi.so
 mkdir -p "$stage/jniLibs/x86_64"
 cp "$lib" "$stage/jniLibs/x86_64/"

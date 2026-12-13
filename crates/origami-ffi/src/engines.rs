@@ -14,26 +14,8 @@ pub(crate) struct Engines {
     pub list: Vec<Arc<dyn Engine>>,
     /// The install media server's program, when the build has one.
     pub instigator: Option<std::path::PathBuf>,
-    #[cfg(all(target_os = "android", feature = "qemu", not(feature = "fake")))]
-    pub android: AndroidEngines,
     #[cfg(feature = "fake")]
     pub fake: Arc<origami_engine::fake::FakeEngine>,
-}
-
-#[cfg(all(target_os = "android", feature = "qemu", not(feature = "fake")))]
-pub(crate) struct AndroidEngines {
-    qemu: Arc<origami_qemu::RunnerEngine>,
-    #[cfg(feature = "iris")]
-    iris: Arc<origami_iris::IrisEngine>,
-}
-
-#[cfg(all(target_os = "android", feature = "qemu", not(feature = "fake")))]
-impl AndroidEngines {
-    pub fn set_copy_mode(&self, enabled: bool) {
-        self.qemu.allow_android_copy(enabled);
-        #[cfg(feature = "iris")]
-        self.iris.allow_android_copy(enabled);
-    }
 }
 
 #[cfg(feature = "fake")]
@@ -194,41 +176,28 @@ fn assemble(
     if check_admission {
         qemu = qemu.checking_admission();
     }
-    #[cfg(all(feature = "render", not(target_os = "android")))]
-    if layout.installed.is_none() {
-        qemu.set_importer(Arc::new(lazy::LazyImporter::default()));
-    }
+    #[cfg(feature = "render")]
+    qemu.set_importer(Arc::new(lazy::LazyImporter::default()));
     let qemu = Arc::new(qemu);
     #[allow(unused_mut)]
     let mut list: Vec<Arc<dyn Engine>> = vec![qemu.clone()];
     #[cfg(feature = "iris")]
-    #[allow(unused_variables)]
-    let iris = {
+    {
         // Only QEMU's drives take a cache choice.
         let options = origami_engine::RunnerOptions {
             drive_cache: Default::default(),
             ..options
         };
         let iris = Arc::new(origami_iris::IrisEngine::with_options(runner, options));
-        #[cfg(all(feature = "render", not(target_os = "android")))]
-        iris.attach_display(layout.installed.is_none().then(|| {
+        #[cfg(feature = "render")]
+        iris.attach_display(Some(
             Arc::new(lazy::LazyImporter::default()) as Arc<dyn origami_display::Importer>
-        }));
-        #[cfg(any(not(feature = "render"), target_os = "android"))]
+        ));
+        #[cfg(not(feature = "render"))]
         iris.attach_display(None);
-        list.push(iris.clone());
-        iris
-    };
-    Ok(Engines {
-        list,
-        instigator,
-        #[cfg(target_os = "android")]
-        android: AndroidEngines {
-            qemu,
-            #[cfg(feature = "iris")]
-            iris,
-        },
-    })
+        list.push(iris);
+    }
+    Ok(Engines { list, instigator })
 }
 
 /// The adapter's name for the About egg, when the GPU can be opened.
@@ -300,12 +269,7 @@ pub(crate) mod gpu {
 
 /// Imports into [`gpu::shared`], opened at the first machine start. With no
 /// GPU that imports, pictures take the copying path.
-#[cfg(all(
-    feature = "qemu",
-    feature = "render",
-    not(feature = "fake"),
-    not(target_os = "android")
-))]
+#[cfg(all(feature = "qemu", feature = "render", not(feature = "fake")))]
 mod lazy {
     use super::gpu::current;
     use origami_display::v4::regions::GpuSlot;

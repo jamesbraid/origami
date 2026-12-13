@@ -20,8 +20,6 @@ macro_rules! mirror {
     };
 }
 
-#[cfg(target_os = "android")]
-mod android_hardware;
 mod control;
 #[cfg(feature = "render")]
 mod cube;

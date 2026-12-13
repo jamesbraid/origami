@@ -203,13 +203,6 @@ impl origami_machine {
     }
 }
 
-#[cfg(all(target_os = "android", feature = "android-hardware-buffer"))]
-impl origami_machine {
-    pub(crate) fn core_machine(&self) -> Machine {
-        self.machine.clone()
-    }
-}
-
 impl Drop for origami_machine {
     fn drop(&mut self) {
         let wake = self.wake.get_mut().unwrap_or_else(|e| e.into_inner());
@@ -1328,7 +1321,7 @@ pub(crate) mod present {
         XlibDisplayHandle, XlibWindowHandle,
     };
     use origami_render::{
-        cursor_texture, Compose, Composition, CursorDraw, Drawn, Gpu, HeadTexture, Host,
+        cursor_texture, Compose, Composition, CursorDraw, Drawn, Gpu, Handoff, HeadTexture, Host,
         HostSurface, ScaleMode, View,
     };
     use std::ptr::NonNull;
@@ -1870,43 +1863,52 @@ pub(crate) mod present {
             let mut rows = None;
             let picture = self.viewport;
             let mode = self.mode;
-            let drawn = self
-                .view
-                .draw_pass(
-                    gpu,
-                    true,
-                    |enc| {
-                        if let Some(frame) = &pending {
-                            rows = Some(texture.encode_imported(gpu, compose, enc, frame));
-                        }
-                        if let Some(r) = &reflect {
-                            r.encode(gpu, enc, &texture.texture);
-                        }
-                    },
-                    |blit, enc, target, area| {
-                        if let Some((scale, x, y)) = picture {
-                            let (mode, layout) = origami_render::viewport_layout(
-                                (texture.width, texture.height),
-                                scale,
-                                x,
-                                y,
-                            );
-                            blit.encode_layout(
-                                gpu,
-                                enc,
-                                target,
-                                (layout.width, layout.height),
-                                texture,
-                                mode,
-                                draw.as_ref(),
-                                layout,
-                            );
-                        } else {
-                            blit.encode(gpu, enc, target, area, texture, mode, draw.as_ref());
-                        }
-                    },
-                )
-                .map_err(|e| Fail(Status::Internal, e))?;
+            // A hardware buffer changes hands around the draw; wgpu takes no raw commands in its
+            // own encoder, so the barriers are submitted before and after the view's submit.
+            let mut handoff = pending
+                .as_ref()
+                .and_then(|f| Handoff::new(&gpu.device, &*f.memory));
+            if let Some(h) = &mut handoff {
+                h.before(&gpu.queue);
+            }
+            let drawn = self.view.draw_pass(
+                gpu,
+                true,
+                |enc| {
+                    if let Some(frame) = &pending {
+                        rows = Some(texture.encode_imported(gpu, compose, enc, frame));
+                    }
+                    if let Some(r) = &reflect {
+                        r.encode(gpu, enc, &texture.texture);
+                    }
+                },
+                |blit, enc, target, area| {
+                    if let Some((scale, x, y)) = picture {
+                        let (mode, layout) = origami_render::viewport_layout(
+                            (texture.width, texture.height),
+                            scale,
+                            x,
+                            y,
+                        );
+                        blit.encode_layout(
+                            gpu,
+                            enc,
+                            target,
+                            (layout.width, layout.height),
+                            texture,
+                            mode,
+                            draw.as_ref(),
+                            layout,
+                        );
+                    } else {
+                        blit.encode(gpu, enc, target, area, texture, mode, draw.as_ref());
+                    }
+                },
+            );
+            if let Some(h) = &mut handoff {
+                h.after(&gpu.queue);
+            }
+            let drawn = drawn.map_err(|e| Fail(Status::Internal, e))?;
             if let Some(r) = &reflect {
                 r.done();
             }

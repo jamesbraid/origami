@@ -52,7 +52,7 @@ class PredictiveGuestGestureTest {
         override fun before() {
             ApplicationProvider.getApplicationContext<Context>()
                 .getSharedPreferences(PreferenceKeys.FILE, Context.MODE_PRIVATE).edit()
-                .clear().putBoolean(PreferenceKeys.POWER_NOTE_SEEN, true).putBoolean(PreferenceKeys.COPY_MODE, true).commit()
+                .clear().putBoolean(PreferenceKeys.POWER_NOTE_SEEN, true).commit()
         }
     }
     @get:Rule(order = 1) val service = ServiceTestRule()

@@ -26,18 +26,6 @@ pub fn origami_behaviour_evaluate(request: String) -> String {
 }
 
 #[cfg(target_os = "android")]
-#[uniffi::export]
-impl OrigamiCore {
-    /// Permit the copy renderer for subsequent starts after the user enables it.
-    pub fn set_android_copy_mode(&self, enabled: bool) {
-        #[cfg(all(target_os = "android", feature = "qemu", not(feature = "fake")))]
-        self.android.set_copy_mode(enabled);
-        #[cfg(any(feature = "fake", not(feature = "qemu")))]
-        let _ = enabled;
-    }
-}
-
-#[cfg(target_os = "android")]
 #[derive(uniffi::Record)]
 pub struct OrigamiDisplayCounters {
     pub frames: u64,
