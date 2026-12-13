@@ -80,8 +80,10 @@ struct Held {
     by_region: HashMap<u32, HardwareBuffer>,
     /// Why the side socket failed, once it has.
     failed: Option<String>,
-    /// Regions that are gone: a buffer that arrives for one is dropped.
+    /// Regions gone before their buffer arrived: it is dropped when it does.
     gone: HashSet<u32>,
+    /// Regions whose buffer has arrived, so a later discard leaves no `gone` entry.
+    arrived: HashSet<u32>,
     closed: bool,
 }
 
@@ -134,11 +136,17 @@ impl BufferTable {
         let mut side = &sock;
         loop {
             let mut header = [0u8; 8];
-            match side.read_exact(&mut header) {
-                Ok(()) => {}
-                // The producer ended the socket between buffers, or this end was closed.
-                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return,
-                Err(e) => return self.fail(format!("side socket: {e}")),
+            let mut got = 0;
+            while got < header.len() {
+                match side.read(&mut header[got..]) {
+                    Ok(0) if got == 0 => {
+                        return self.fail("side socket: ended before the buffer arrived".into())
+                    }
+                    Ok(0) => return self.fail("side socket: a header cut short".into()),
+                    Ok(n) => got += n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => return self.fail(format!("side socket: {e}")),
+                }
             }
             let magic = u32::from_le_bytes(header[..4].try_into().unwrap());
             let region = u32::from_le_bytes(header[4..].try_into().unwrap());
@@ -154,9 +162,10 @@ impl BufferTable {
 
     fn deliver(&self, region: u32, buffer: HardwareBuffer) {
         let mut g = self.held.lock().unwrap();
-        if g.gone.contains(&region) || g.closed {
+        if g.closed || g.gone.remove(&region) {
             return;
         }
+        g.arrived.insert(region);
         g.by_region.insert(region, buffer);
         self.arrived.notify_all();
     }
@@ -170,7 +179,12 @@ impl BufferTable {
     /// The region is gone: drop its buffer, and any that arrives later.
     pub fn discard(&self, region: u32) {
         let mut g = self.held.lock().unwrap();
-        g.gone.insert(region);
+        if g.closed {
+            return;
+        }
+        if !g.arrived.remove(&region) {
+            g.gone.insert(region);
+        }
         let buffer = g.by_region.remove(&region);
         drop(g);
         drop(buffer);
@@ -188,6 +202,8 @@ impl BufferTable {
         }
         let mut g = self.held.lock().unwrap();
         g.closed = true;
+        g.gone.clear();
+        g.arrived.clear();
         let buffers: Vec<_> = g.by_region.drain().collect();
         drop(g);
         self.arrived.notify_all();
@@ -220,5 +236,69 @@ impl BufferTable {
 impl Drop for BufferTable {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::sys::UnixStream;
+    use crate::transport::send_all;
+    use std::io::Write;
+    use std::os::fd::{AsRawFd, OwnedFd};
+
+    fn table() -> (Arc<BufferTable>, UnixStream) {
+        let (mine, theirs) = UnixStream::pair().unwrap();
+        let t = BufferTable::new();
+        t.start(OwnedFd::from(theirs)).unwrap();
+        (t, mine)
+    }
+
+    fn header(region: u32) -> [u8; 8] {
+        let mut h = [0u8; 8];
+        h[..4].copy_from_slice(&AHB_MAGIC.to_le_bytes());
+        h[4..].copy_from_slice(&region.to_le_bytes());
+        h
+    }
+
+    fn send_buffer(side: &UnixStream, region: u32) {
+        send_all(side, &header(region), None).unwrap();
+        let null = std::fs::File::open("/dev/null").unwrap();
+        send_all(side, &[0], Some(null.as_raw_fd())).unwrap();
+    }
+
+    #[test]
+    fn a_side_socket_that_ends_fails_the_wait_at_once() {
+        let (t, side) = table();
+        drop(side);
+        let began = Instant::now();
+        let err = t.take(1, Duration::from_secs(5)).err().unwrap();
+        assert!(began.elapsed() < Duration::from_secs(2), "{err}");
+        assert!(err.contains("ended"), "{err}");
+    }
+
+    #[test]
+    fn a_header_cut_short_is_a_failure_not_a_clean_end() {
+        let (t, mut side) = table();
+        side.write_all(&header(1)[..3]).unwrap();
+        drop(side);
+        let err = t.take(1, Duration::from_secs(5)).err().unwrap();
+        assert!(err.contains("cut short"), "{err}");
+    }
+
+    #[test]
+    fn a_buffer_taken_before_its_region_is_gone_leaves_nothing_behind() {
+        let (t, side) = table();
+        send_buffer(&side, 7);
+        t.take(7, Duration::from_secs(5)).unwrap();
+        t.discard(7);
+        assert!(t.held.lock().unwrap().gone.is_empty());
+        // Gone before the buffer: the late buffer is dropped and the mark with it.
+        t.discard(8);
+        send_buffer(&side, 8);
+        send_buffer(&side, 9);
+        t.take(9, Duration::from_secs(5)).unwrap();
+        let g = t.held.lock().unwrap();
+        assert!(g.gone.is_empty() && !g.by_region.contains_key(&8));
     }
 }
