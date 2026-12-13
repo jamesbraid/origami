@@ -386,6 +386,21 @@ fn check_no_test_hooks(image: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// A message only the libghostty-vt engine's code carries. The release library is stripped, so
+/// the engine's own symbols are gone; without the `ghostty` feature the console runs the vt100
+/// engine meant for debugging.
+const GHOSTTY_MARKER: &[u8] = b"ghostty_terminal_new";
+
+fn check_ghostty(image: &[u8]) -> Result<()> {
+    if !image
+        .windows(GHOSTTY_MARKER.len())
+        .any(|window| window == GHOSTTY_MARKER)
+    {
+        return Err("liborigami_ffi.so was built without the `ghostty` feature".into());
+    }
+    Ok(())
+}
+
 /// What `aapt2` reports of an APK's manifest, after the checks every
 /// release APK must pass.
 #[derive(Debug, PartialEq)]
@@ -984,7 +999,7 @@ pub fn dist(
                 "--lib",
                 "--no-default-features",
                 "--features",
-                "qemu,iris,render,android-hardware-buffer",
+                "qemu,iris,render,android-hardware-buffer,ghostty",
             ]
             .as_slice(),
             "liborigami_ffi.so",
@@ -999,6 +1014,7 @@ pub fn dist(
     let jni = fs::read(libs.join("liborigami_ffi.so"))?;
     check_jni(&jni)?;
     check_no_test_hooks(&jni)?;
+    check_ghostty(&jni)?;
     let sysroot = llvm.join(format!("sysroot/usr/lib/{TRIPLE}/{MIN_API}"));
     for entry in fs::read_dir(&libs)? {
         let path = entry?.path();
@@ -1537,6 +1553,15 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
         image.extend(TEST_HOOK_SYMBOL);
         let error = check_no_test_hooks(&image).unwrap_err().to_string();
         assert!(error.contains("android-test-hooks"), "{error}");
+    }
+
+    #[test]
+    fn a_jni_library_without_the_ghostty_engine_is_refused() {
+        let mut image = elf(PAGE, None);
+        let error = check_ghostty(&image).unwrap_err().to_string();
+        assert!(error.contains("`ghostty` feature"), "{error}");
+        image.extend(GHOSTTY_MARKER);
+        check_ghostty(&image).unwrap();
     }
 
     #[test]

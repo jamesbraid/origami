@@ -348,7 +348,7 @@ instrumented tests, on Forgejo and on GitHub:
 
 ```sh
 cargo xtask ndk-cargo build --locked -p origami-ffi --lib --no-default-features \
-  --features qemu,iris,render,android-hardware-buffer
+  --features qemu,iris,render,android-hardware-buffer,ghostty
 cargo xtask bindings kotlin --out "$STAGED/kotlin" \
   --library target/aarch64-linux-android/debug/liborigami_ffi.so
 cd apps/android

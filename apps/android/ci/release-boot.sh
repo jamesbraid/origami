@@ -118,7 +118,7 @@ work=$out/stage
 rm -rf "$work"
 # Built with the test hooks, which leave the bindings alone, for the broken-display test below.
 (cd "$repo" && cargo xtask ndk-cargo build --locked -p origami-ffi --lib --no-default-features \
-  --features qemu,iris,render,android-hardware-buffer,android-test-hooks)
+  --features qemu,iris,render,android-hardware-buffer,ghostty,android-test-hooks)
 (cd "$repo" && cargo xtask bindings kotlin --out "$work/kotlin" \
   --library "${CARGO_TARGET_DIR:-$repo/target}"/aarch64-linux-android/debug/liborigami_ffi.so)
 (cd "$repo"/apps/android && ./gradlew --no-daemon -Pkotlin.compiler.execution.strategy=in-process \
