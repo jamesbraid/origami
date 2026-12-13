@@ -98,6 +98,9 @@ internal class PresentedPictureUpdates(
     }
 }
 
+/** The core refuses a picture place that is not finite or is negative with InvalidArgument (-2). */
+internal fun pictureRejected(status: Int): Boolean = status == -2
+
 class FrameSurface(
     context: Context,
     private val machine: Long,
@@ -136,7 +139,7 @@ class FrameSurface(
         val update = pendingPicture ?: return@Runnable
         if (!isCurrentSurface(update.generation) || viewHandle == 0L) return@Runnable
         val status = NativeDisplay.setPicture(viewHandle, update.scale, update.x, update.y)
-        if (status == -5) rejectPicture(update.generation, update.revision)
+        if (pictureRejected(status)) rejectPicture(update.generation, update.revision)
         else if (status < 0) reportError(status, update.generation) else {
             submittedPicture = update
             draw(update.generation)
@@ -301,7 +304,7 @@ class FrameSurface(
                 if (status >= 0 && reset != null) {
                     val update = PictureUpdate(current, resetRevision, reset.scale, reset.left, reset.top, dimensions)
                     val pictureStatus = NativeDisplay.setPicture(viewHandle, update.scale, update.x, update.y)
-                    if (pictureStatus == -5) rejectPicture(current, update.revision)
+                    if (pictureRejected(pictureStatus)) rejectPicture(current, update.revision)
                     else if (pictureStatus < 0) reportError(pictureStatus, current) else submittedPicture = update
                 }
             }
@@ -370,13 +373,6 @@ class FrameSurface(
                 if (isCurrentSurface(current)) presentedUpdates.presented(current, submittedPicture)
             }
             2 -> if (retries-- > 0) {
-                handler?.removeCallbacks(retry)
-                handler?.postDelayed(retry, 16)
-            }
-            -5 -> {
-                val rejected = submittedPicture
-                submittedPicture = presentedUpdates.lastPicture(current)
-                if (rejected != null) rejectPicture(current, rejected.revision)
                 handler?.removeCallbacks(retry)
                 handler?.postDelayed(retry, 16)
             }
