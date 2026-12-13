@@ -453,9 +453,10 @@ mod tests {
 
     fn read_back(gpu: &Gpu, t: &wgpu::Texture) -> Vec<u8> {
         let (w, h) = (t.width(), t.height());
+        let padded = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: u64::from(w * 4 * h),
+            size: u64::from(padded * h),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -466,7 +467,7 @@ mod tests {
                 buffer: &buf,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(w * 4),
+                    bytes_per_row: Some(padded),
                     rows_per_image: None,
                 },
             },
@@ -479,7 +480,12 @@ mod tests {
         gpu.queue.submit([enc.finish()]);
         buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
-        buf.slice(..).get_mapped_range().expect("mapped").to_vec()
+        let mapped = buf.slice(..).get_mapped_range().expect("mapped");
+        mapped
+            .chunks(padded as usize)
+            .flat_map(|row| &row[..(w * 4) as usize])
+            .copied()
+            .collect()
     }
 
     #[test]
