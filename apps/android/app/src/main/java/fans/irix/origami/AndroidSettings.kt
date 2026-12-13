@@ -57,8 +57,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import uniffi.origami_ffi.OrigamiAlertKind
 import uniffi.origami_ffi.OrigamiBootConsole
 import uniffi.origami_ffi.OrigamiChange
+import uniffi.origami_ffi.OrigamiDriveRow
 import uniffi.origami_ffi.OrigamiEmptyKind
 import uniffi.origami_ffi.OrigamiMachineSettings
 import uniffi.origami_ffi.OrigamiNetworkChoice
@@ -134,6 +136,7 @@ internal fun AndroidMachineSettings(
     localNetworkAvailable: Boolean = true,
     onShareFolder: ((String) -> Unit)? = null,
     memoryAdmissions: List<OrigamiAndroidMemoryAdmission> = emptyList(),
+    driveRows: List<OrigamiDriveRow> = emptyList(),
     canPowerOff: Boolean = locked,
     initialPane: Int? = null,
 ) {
@@ -203,7 +206,9 @@ internal fun AndroidMachineSettings(
             MachineSettingsPane.DRIVES -> {
                 if (settings.drives.isEmpty()) SettingValue(origamiSettingsLabel(OrigamiSettingsLabel.NO_DRIVES_ATTACHED))
                 settings.drives.forEach { drive ->
-                    SettingValue(drive.name, drive.image.substringAfterLast('/').ifBlank { null },
+                    val row = driveRows.firstOrNull { it.name == drive.name }
+                    SettingValue(
+                        row?.title ?: drive.name, row?.caption ?: drive.image.substringAfterLast('/').ifBlank { null },
                         icon = if (drive.kind == "cdrom") R.drawable.ic_album else R.drawable.ic_hard_drive)
                     SettingActions {
                         if (drive.kind == "cdrom") {
@@ -322,22 +327,15 @@ internal fun AndroidMachineSettings(
         }
     }
     detach?.takeIf { access.hardware }?.let { drive ->
-        AlertDialog(
-            onDismissRequest = { detach = null },
-            title = { Text(origamiSettingsLabel(OrigamiSettingsLabel.DETACH_DRIVE)) },
-            text = { Text(drive) },
-            confirmButton = {
-                TextButton(onClick = {
-                    detach = null
-                    if (onDetachCd != null && settings.drives.any { it.name == drive && it.kind == "cdrom" }) {
-                        onDetachCd(drive)
-                    } else {
-                        onChange(OrigamiChange.DetachDrive(drive))
-                    }
-                }) { Text(settingText(OrigamiUiString.DETACH)) }
-            },
-            dismissButton = { TextButton(onClick = { detach = null }) { Text(settingText(OrigamiUiString.CANCEL)) } },
-        )
+        val title = driveRows.firstOrNull { it.name == drive }?.title ?: drive
+        CoreAlertDialog(OrigamiAlertKind.DetachDrive(title), onDismiss = { detach = null }, onConfirm = {
+            detach = null
+            if (onDetachCd != null && settings.drives.any { it.name == drive && it.kind == "cdrom" }) {
+                onDetachCd(drive)
+            } else {
+                onChange(OrigamiChange.DetachDrive(drive))
+            }
+        })
     }
 }
 

@@ -18,9 +18,10 @@ import uniffi.origami_ffi.origamiAlertText
 import uniffi.origami_ffi.origamiFreeLeft
 import uniffi.origami_ffi.origamiSettingsLabel
 
+/** The core's words for one confirmation, as the desktops show them. */
 @Composable
-internal fun ForceQuitDialog(name: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
-    val alert = origamiAlert(OrigamiAlertKind.ForceQuit(name), OrigamiPlatform.ANDROID)
+internal fun CoreAlertDialog(kind: OrigamiAlertKind, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    val alert = origamiAlert(kind, OrigamiPlatform.ANDROID)
     val confirm = alert.buttons.first { it.role == OrigamiButtonRole.DESTRUCTIVE }
     val cancel = alert.buttons.first { it.role == OrigamiButtonRole.CANCEL }
     AlertDialog(
@@ -37,6 +38,10 @@ internal fun ForceQuitDialog(name: String, onDismiss: () -> Unit, onConfirm: () 
 }
 
 @Composable
+internal fun ForceQuitDialog(name: String, onDismiss: () -> Unit, onConfirm: () -> Unit) =
+    CoreAlertDialog(OrigamiAlertKind.ForceQuit(name), onDismiss, onConfirm)
+
+@Composable
 internal fun StorageWarningBanner(freeBytes: ULong, onManageStorage: () -> Unit, modifier: Modifier = Modifier) {
     OrigamiBanner(
         origamiFreeLeft(origamiSizeLabel(freeBytes)), R.drawable.ic_storage, modifier,
@@ -46,16 +51,5 @@ internal fun StorageWarningBanner(freeBytes: ULong, onManageStorage: () -> Unit,
 }
 
 @Composable
-internal fun RemoveMachineDialog(plan: OrigamiRemoved, onDismiss: () -> Unit, onConfirm: () -> Unit) {
-    val alert = origamiAlert(OrigamiAlertKind.Remove(plan.name, plan.diskLeft), OrigamiPlatform.ANDROID)
-    val confirm = alert.buttons.first { it.role == OrigamiButtonRole.DESTRUCTIVE }
-    val cancel = alert.buttons.first { it.role == OrigamiButtonRole.CANCEL }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(alert.title) }, text = { Text(alert.body) },
-        confirmButton = { TextButton(onClick = onConfirm) {
-            Text(confirm.label, color = MaterialTheme.colorScheme.error)
-        } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(cancel.label) } },
-    )
-}
+internal fun RemoveMachineDialog(plan: OrigamiRemoved, onDismiss: () -> Unit, onConfirm: () -> Unit) =
+    CoreAlertDialog(OrigamiAlertKind.Remove(plan.name, plan.diskLeft), onDismiss, onConfirm)

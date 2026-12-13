@@ -139,6 +139,8 @@ import uniffi.origami_ffi.OrigamiOsview
 import uniffi.origami_ffi.OrigamiNetworkMode
 import uniffi.origami_ffi.OrigamiOffering
 import uniffi.origami_ffi.OrigamiOperationState
+import uniffi.origami_ffi.OrigamiAlertKind
+import uniffi.origami_ffi.OrigamiDriveRow
 import uniffi.origami_ffi.OrigamiAlertText
 import uniffi.origami_ffi.OrigamiAndroidError
 import uniffi.origami_ffi.OrigamiGuestLabel
@@ -164,6 +166,7 @@ private data class SettingsPage(
     val settings: OrigamiMachineSettings,
     val bootConsole: OrigamiBootConsole?,
     val memoryOptions: List<OrigamiAndroidMemoryAdmission>,
+    val driveRows: List<OrigamiDriveRow>,
 )
 
 private val cleanedMediaStages = AtomicBoolean(false)
@@ -476,6 +479,7 @@ class MainActivity : ComponentActivity() {
     private var windowFocused by mutableStateOf(false)
     private val guestFullscreenKeys = GuestFullscreenKeys()
     private var powerKey by mutableStateOf<String?>(null)
+    private var resetKey by mutableStateOf<String?>(null)
     private var forceConfirmation by mutableStateOf<Pair<String, StopFailure>?>(null)
     private var liveForcePendingKey by mutableStateOf<String?>(null)
     private var liveForceConfirmation by mutableStateOf<Pair<String, LiveForceQuitConfirmation>?>(null)
@@ -1686,17 +1690,26 @@ class MainActivity : ComponentActivity() {
         }) { core ->
             core.setAndroidMemoryInfo(androidHostMemory(this))
             val machines = core.listMachines()
+            var rowsFailure: Exception? = null
             val page = core.openMachine(key).use { machine ->
                 val view = machine.view()
                 val settings = machine.settings()
+                val rows = try {
+                    machine.driveRows()
+                } catch (failure: Exception) {
+                    rowsFailure = failure
+                    android.util.Log.w("Origami", "Could not read the drive titles", failure)
+                    emptyList()
+                }
                 SettingsPage(key, view.name, settingsModelLabel(machines, key, view.product), settings,
                     runCatching { machine.bootConsole() }.getOrNull(),
-                    core.androidMemoryOptions(settings.nodes, settings.memoryAllowedMib))
+                    core.androidMemoryOptions(settings.nodes, settings.memoryAllowedMib), rows)
             }
             runOnUiThread {
                 if (!isDestroyed && settingsKey == key) {
                     settingsPage = page
                     settingsBusy = false
+                    rowsFailure?.let { error = failureText(it, OrigamiAndroidError.COULD_NOT_LOAD_MACHINE_SETTINGS) }
                 }
             }
         }
@@ -1767,9 +1780,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sendSessionAction(key: String, action: String) {
-        if (action == SessionService.ACTION_STOP) {
-            powerKey = key
-            return
+        when (action) {
+            SessionService.ACTION_STOP -> { powerKey = key; return }
+            SessionService.ACTION_RESET -> { resetKey = key; return }
         }
         dispatchSessionAction(key, action)
     }
@@ -1783,7 +1796,7 @@ class MainActivity : ComponentActivity() {
             if (isDestroyed || local !== session || screen !== active || liveForcePendingKey != key) return@liveForceQuitConfirmation
             liveForcePendingKey = null
             if (confirmation != null && navigation.selectedKey == key && screen === active &&
-                powerKey == null && forceConfirmation == null && error == null && !setup && settingsKey == null) {
+                powerKey == null && resetKey == null && forceConfirmation == null && error == null && !setup && settingsKey == null) {
                 liveForceConfirmation = key to confirmation
             }
         }
@@ -2306,7 +2319,7 @@ class MainActivity : ComponentActivity() {
                         { dispatchSessionAction(active.key, SessionService.ACTION_PAUSE) }
                     } else null,
                     onReset = if (commandEnabled("machine.reset", machineView.state)) {
-                        { dispatchSessionAction(active.key, SessionService.ACTION_RESET) }
+                        { sendSessionAction(active.key, SessionService.ACTION_RESET) }
                     } else null,
                     onForceQuit = if (commandEnabled("machine.force-quit", machineView.state)) {
                         { requestLiveForceQuit(active.key) }
@@ -2513,6 +2526,7 @@ class MainActivity : ComponentActivity() {
                             localNetworkAvailable = localNetworkGranted,
                             onAllowLocalNetwork = ::allowLocalNetwork,
                             memoryAdmissions = page.memoryOptions,
+                            driveRows = page.driveRows,
                         )
                     }
                 }
@@ -2612,15 +2626,17 @@ class MainActivity : ComponentActivity() {
         }
         powerKey?.let { key ->
             val name = machines.firstOrNull { it.key == key }?.name.orEmpty()
-            AlertDialog(onDismissRequest = { powerKey = null },
-                title = { Text(origamiAlertText(OrigamiAlertText.POWER_OFF_THIS_MACHINE)) },
-                text = { Text(name) },
-                confirmButton = {
-                    TextButton(onClick = { powerKey = null; dispatchSessionAction(key, SessionService.ACTION_STOP) }) {
-                        Text(origamiUiString(OrigamiUiString.POWER_OFF), color = MaterialTheme.colorScheme.error)
-                    }
-                },
-                dismissButton = { TextButton(onClick = { powerKey = null }) { Text(origamiUiString(OrigamiUiString.CANCEL)) } })
+            CoreAlertDialog(OrigamiAlertKind.PowerOff(name), onDismiss = { powerKey = null }, onConfirm = {
+                powerKey = null
+                dispatchSessionAction(key, SessionService.ACTION_STOP)
+            })
+        }
+        resetKey?.let { key ->
+            val name = machines.firstOrNull { it.key == key }?.name.orEmpty()
+            CoreAlertDialog(OrigamiAlertKind.Reset(name), onDismiss = { resetKey = null }, onConfirm = {
+                resetKey = null
+                dispatchSessionAction(key, SessionService.ACTION_RESET)
+            })
         }
         forceConfirmation?.let { (key, failure) ->
             val name = machines.firstOrNull { it.key == key }?.name ?: key
@@ -3267,7 +3283,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun appShortcutBlocked(): Boolean = !hasWindowFocus() || setup || preferencesOpen || aboutOpen ||
-        settingsKey != null || error != null || powerKey != null || forceConfirmation != null ||
+        settingsKey != null || error != null || powerKey != null || resetKey != null || forceConfirmation != null ||
         liveForcePendingKey != null || liveForceConfirmation != null ||
         askNotifications != null || powerNote != null || localNetworkExplanation || externalDestinationOpen ||
         transferVisible || diskChoiceRequest != null || archiveNameDialog || discardSetup || removeConfirmation != null || pendingMetered != null ||
@@ -3353,7 +3369,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val active = hasWindowFocus() && powerKey == null && forceConfirmation == null && error == null && screen != null
+        val active = hasWindowFocus() && powerKey == null && resetKey == null && forceConfirmation == null && error == null && screen != null
         if (guestFullscreenKeys.handle(event, active) { fullScreen = !fullScreen }) return true
         val physical = event.flags and KeyEvent.FLAG_SOFT_KEYBOARD == 0 && event.deviceId >= 0
         val key = event.deviceId to event.keyCode
