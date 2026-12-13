@@ -204,6 +204,7 @@ settings: MachineSettings {
         device: "",
         mac_note: "Made from this machine's ID, 1.",
         warnings: [],
+        host_dns: false,
     },
     forwards: [],
     shares: [],
@@ -277,6 +278,7 @@ settings under None "" None: Ok(
             device: "",
             mac_note: "Made from this machine's ID, 1.",
             warnings: [],
+            host_dns: false,
         },
         [
             ShareSetting {
@@ -317,6 +319,7 @@ settings under User "" None: Ok(
             device: "",
             mac_note: "Made from this machine's ID, 1.",
             warnings: [],
+            host_dns: false,
         },
         [
             ShareSetting {
@@ -362,6 +365,7 @@ settings under Private "" None: Ok(
             device: "",
             mac_note: "Made from this machine's ID, 1.",
             warnings: [],
+            host_dns: false,
         },
         [
             ShareSetting {
@@ -399,6 +403,7 @@ settings under Tap "" None: Ok(
             device: "",
             mac_note: "Made from this machine's ID, 1.",
             warnings: [],
+            host_dns: false,
         },
         [
             ShareSetting {
@@ -444,6 +449,7 @@ settings under Tap "tap0" None: Ok(
             warnings: [
                 "Origami can only check machines in this library. A computer on your network that uses the same Ethernet address will clash with this machine.",
             ],
+            host_dns: false,
         },
         [
             ShareSetting {
@@ -486,6 +492,7 @@ settings under Tap "tap0" Some("192.168.1.20/24"): Ok(
             warnings: [
                 "Origami can only check machines in this library. A computer on your network that uses the same Ethernet address will clash with this machine.",
             ],
+            host_dns: false,
         },
         [
             ShareSetting {
@@ -531,6 +538,7 @@ settings under Vmnet "" None: Ok(
             warnings: [
                 "Origami can only check machines in this library. A computer on your network that uses the same Ethernet address will clash with this machine.",
             ],
+            host_dns: false,
         },
         [
             ShareSetting {
@@ -571,6 +579,7 @@ settings under Vmnet "/var/run/socket_vmnet" None: Ok(
             warnings: [
                 "Origami can only check machines in this library. A computer on your network that uses the same Ethernet address will clash with this machine.",
             ],
+            host_dns: false,
         },
         [
             ShareSetting {

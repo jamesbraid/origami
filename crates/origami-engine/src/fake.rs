@@ -188,6 +188,7 @@ impl Engine for FakeEngine {
                 display: DisplayKind::InProcess,
                 max_heads: 2,
                 gpu_regions: false,
+                host_dns: false,
                 controls: vec![
                     Control::Reset,
                     Control::PowerButton,

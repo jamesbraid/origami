@@ -115,6 +115,7 @@ impl Engine for IrisEngine {
                 display: DisplayKind::Socket,
                 max_heads: 1,
                 gpu_regions: false,
+                host_dns: true,
                 // iris models neither a power button nor an NMI.
                 controls: vec![Control::Reset, Control::Pause, Control::Resume],
                 disk_formats: vec![formats(DriveKind::Disk), formats(DriveKind::Cdrom)],

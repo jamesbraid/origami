@@ -1053,7 +1053,10 @@ impl Machine {
         let loaded = crate::open(self.inner.engine.as_ref(), self.inner.dir.path())
             .map_err(CoreError::machine)?;
         let mut settings = settings::read(&loaded).map_err(CoreError::machine)?;
-        let engine = self.inner.engine.info().id;
+        let info = self.inner.engine.info();
+        let engine = info.id;
+        settings.network.host_dns =
+            settings.network.mode == crate::NetworkMode::User && info.capabilities.host_dns;
         settings.memory_choices = settings
             .memory_allowed_mib
             .iter()

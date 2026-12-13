@@ -209,6 +209,9 @@ pub struct OrigamiNetworkSetting {
     pub mac_note: String,
     /// Findings for a bridged machine.
     pub warnings: Vec<String>,
+    /// The machine's engine needs the app to answer its DNS in this mode.
+    #[uniffi(default = false)]
+    pub host_dns: bool,
 }
 
 impl From<f::NetworkSetting> for OrigamiNetworkSetting {
@@ -223,6 +226,7 @@ impl From<f::NetworkSetting> for OrigamiNetworkSetting {
             device: n.device,
             mac_note: n.mac_note,
             warnings: n.warnings,
+            host_dns: n.host_dns,
         }
     }
 }

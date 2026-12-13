@@ -22,6 +22,8 @@ pub struct NetworkSetting {
     pub mac_note: String,
     /// Findings for a bridged machine, which shares its network with other computers.
     pub warnings: Vec<String>,
+    /// The machine's engine needs the host to answer its DNS in this mode.
+    pub host_dns: bool,
 }
 
 impl NetworkSetting {
@@ -75,6 +77,7 @@ impl NetworkSetting {
             },
             mac,
             warnings,
+            host_dns: false,
         })
     }
 }

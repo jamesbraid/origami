@@ -8,6 +8,8 @@ pub struct Capabilities {
     pub max_heads: u32,
     /// Whether scanout memory can be imported into the viewer's GPU.
     pub gpu_regions: bool,
+    /// Whether a machine on user-mode networking needs the host to answer its DNS.
+    pub host_dns: bool,
     /// The controls a session accepts.
     pub controls: Vec<Control>,
     pub disk_formats: Vec<DriveFormats>,

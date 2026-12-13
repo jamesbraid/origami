@@ -120,6 +120,7 @@ impl Engine for QemuEngine {
                 display: DisplayKind::Socket,
                 max_heads: MAX_HEADS,
                 gpu_regions: true,
+                host_dns: false,
                 controls: vec![
                     Control::Reset,
                     Control::PowerButton,
