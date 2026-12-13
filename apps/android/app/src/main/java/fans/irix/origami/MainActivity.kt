@@ -120,7 +120,7 @@ import uniffi.origami_ffi.OrigamiSurface
 import uniffi.origami_ffi.OrigamiPlatform
 import uniffi.origami_ffi.OrigamiCachedDisk
 import uniffi.origami_ffi.OrigamiCdChange
-import uniffi.origami_ffi.OrigamiMemoryAdmission
+import uniffi.origami_ffi.OrigamiStartProblem
 import uniffi.origami_ffi.OrigamiComponent
 import uniffi.origami_ffi.OrigamiCommand
 import uniffi.origami_ffi.origamiCommandEnabled
@@ -135,9 +135,9 @@ import uniffi.origami_ffi.OrigamiMachine
 import uniffi.origami_ffi.OrigamiMachineState
 import uniffi.origami_ffi.OrigamiShownState
 import uniffi.origami_ffi.OrigamiMachineView
-import uniffi.origami_ffi.OrigamiMemoryChoice
 import uniffi.origami_ffi.OrigamiOsview
 import uniffi.origami_ffi.OrigamiNetworkMode
+import uniffi.origami_ffi.OrigamiMemoryChoice
 import uniffi.origami_ffi.OrigamiOffering
 import uniffi.origami_ffi.OrigamiOperationState
 import uniffi.origami_ffi.OrigamiAlertKind
@@ -414,11 +414,10 @@ class MainActivity : ComponentActivity() {
         if (key != null && uri != null) importCd(key, uri, drive)
     }
     private var machines: List<OrigamiMachineSummary> by mutableStateOf(emptyList())
-    private var machineAdmissions by mutableStateOf<Map<String, OrigamiMemoryAdmission>>(emptyMap())
+    private var startProblems by mutableStateOf<Map<String, OrigamiStartProblem>>(emptyMap())
     private var mutedKeys by mutableStateOf<Set<String>>(emptySet())
     private var pendingStartKeys by mutableStateOf<Set<String>>(emptySet())
     private var sessionOwnedKeys by mutableStateOf<Set<String>>(emptySet())
-    private var networkModeKeys by mutableStateOf<Set<String>>(emptySet())
     private var commands: List<OrigamiCommand> by mutableStateOf(emptyList())
     private var selectedMachineView by mutableStateOf<OrigamiMachineView?>(null)
     private var libraryLoading by mutableStateOf(true)
@@ -584,13 +583,12 @@ class MainActivity : ComponentActivity() {
             diagnostics = null
             diagnosticsFailure = origamiAndroidError(OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SERVICE)
             pendingNetworkStart = null
-            machineAdmissions = emptyMap()
+            startProblems = emptyMap()
             mutedKeys = emptySet()
             pendingStartKeys = emptySet()
             sessionOwnedKeys = emptySet()
             nameValidationGeneration++
             nameValidationPending = false
-            networkModeKeys = emptySet()
             libraryLoading = false
             libraryError = null
             libraryFailureMessage = origamiAndroidError(OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SERVICE)
@@ -624,7 +622,7 @@ class MainActivity : ComponentActivity() {
             core.setAndroidMemoryInfo(androidHostMemory(this))
             val list = core.listMachines()
             val idle = list.filter { it.state == OrigamiMachineState.NOT_RUNNING || it.state == OrigamiMachineState.EXITED }
-            val admissions = idle.mapNotNull { row -> row.memoryAdmission?.let { row.key to it } }.toMap()
+            val problems = idle.mapNotNull { row -> row.startProblem?.let { row.key to it } }.toMap()
             val availableCommands = core.commands()
             val details = list.firstOrNull { it.key == selectedKey }?.let { row ->
                 runCatching {
@@ -651,8 +649,7 @@ class MainActivity : ComponentActivity() {
                     mutedKeys = list.filter { local.mutedFor(it.key) }.map { it.key }.toSet()
                     pendingStartKeys = list.filter { local.startCancellation(it.key) != null }.map { it.key }.toSet()
                     sessionOwnedKeys = list.filter { local.owns(it.key) }.map { it.key }.toSet()
-                    machineAdmissions = admissions
-                    networkModeKeys = idle.filter { it.networkMode != null }.map { it.key }.toSet()
+                    startProblems = problems
                     libraryError = null
                     libraryFailureMessage = null
                     commands = availableCommands
@@ -1779,10 +1776,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun canStartMachine(key: String): Boolean {
-        val row = machines.firstOrNull { it.key == key } ?: return false
-        val memoryAllowed = if (row.state == OrigamiMachineState.NOT_RUNNING || row.state == OrigamiMachineState.EXITED)
-            machineAdmissions[key]?.allowed != false else true
-        return key !in sessionOwnedKeys && session?.owns(key) != true && networkSettings.canStart(key) && memoryAllowed && cdBusyKey != key && cdTransferKey != key &&
+        if (machines.none { it.key == key }) return false
+        val allowed = startProblems[key] == null
+        return key !in sessionOwnedKeys && session?.owns(key) != true && networkSettings.canStart(key) && allowed && cdBusyKey != key && cdTransferKey != key &&
             diskRepairKey != key && diskAddKey != key && firmwareRepairKey != key && firmwarePickerKey != key
     }
 
@@ -1790,7 +1786,7 @@ class MainActivity : ComponentActivity() {
         if (session == null) return
         val row = machines.firstOrNull { it.key == key } ?: return
         if ((row.state == OrigamiMachineState.NOT_RUNNING || row.state == OrigamiMachineState.EXITED) &&
-            (machineAdmissions[key]?.allowed == false || key !in networkModeKeys)) return
+            startProblems[key] != null) return
         if (cdBusyKey == key || cdTransferKey == key || diskRepairKey == key || diskAddKey == key ||
             firmwareRepairKey == key || firmwarePickerKey == key) return
         if (navigation.selectedKey != key) selectMachine(key)
@@ -3005,7 +3001,6 @@ class MainActivity : ComponentActivity() {
                             interruption = interruption.forMachine(selected?.key, selected?.state),
                             network = networkSettings.forMachine(selected?.key), onNetwork = ::saveNetwork,
                             networkModes = origamiHostNetworkModes(),
-                            knownNetworkKeys = networkModeKeys,
                             onNetworkRetry = ::loadNetwork, navigation = navigation, onNew = ::openSetup,
                             onStart = ::requestStartFromLibrary, onScreen = { requestSurface(it, OrigamiSurface.SCREEN) },
                             onSerial = { requestSurface(it, OrigamiSurface.CONSOLE) },
@@ -3037,7 +3032,7 @@ class MainActivity : ComponentActivity() {
                                 else setOf(OrigamiActionKind.OPEN_SETTINGS),
                             onUpgradeMachine = if (upgradeKey == null) ::upgradeMachine else null,
                             onReconnectMachine = ::requestStartFromLibrary,
-                            machineMemoryAdmissions = machineAdmissions,
+                            startProblems = startProblems,
                             startCommand = commands.firstOrNull { it.id == "machine.start" },
                             storageWarningFreeBytes = lowStorageFree,
                             onManageStorage = ::openStoragePreferences,

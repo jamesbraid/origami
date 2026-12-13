@@ -95,7 +95,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import uniffi.origami_ffi.OrigamiActionKind
-import uniffi.origami_ffi.OrigamiMemoryAdmission
+import uniffi.origami_ffi.OrigamiStartProblem
 import uniffi.origami_ffi.OrigamiCard
 import uniffi.origami_ffi.OrigamiCardAction
 import uniffi.origami_ffi.OrigamiCommand
@@ -206,7 +206,6 @@ internal fun MachineLibrary(
     onNetwork: (String, OrigamiNetworkMode) -> Unit = { _, _ -> },
     onNetworkRetry: (String) -> Unit = {},
     networkModes: List<OrigamiNetworkChoice> = emptyList(),
-    knownNetworkKeys: Set<String>? = null,
     navigation: LibraryNavigation = remember { LibraryNavigation() },
     onNew: () -> Unit = {},
     onStart: (String) -> Unit = {},
@@ -238,7 +237,7 @@ internal fun MachineLibrary(
     onUpgradeMachine: ((String) -> Unit)? = null,
     onReconnectMachine: ((String) -> Unit)? = null,
     storageWarningFreeBytes: ULong? = null,
-    machineMemoryAdmissions: Map<String, OrigamiMemoryAdmission>? = null,
+    startProblems: Map<String, OrigamiStartProblem>? = null,
     onManageStorage: (() -> Unit)? = null,
     onNotifications: (() -> Unit)? = null,
 ) {
@@ -267,8 +266,7 @@ internal fun MachineLibrary(
                     onStart = onStart,
                     startBlockedKey = startBlockedKey,
                     pendingStartKeys = pendingStartKeys,
-                    machineMemoryAdmissions = machineMemoryAdmissions,
-                    knownNetworkKeys = knownNetworkKeys,
+                    startProblems = startProblems,
                     networkModes = networkModes,
                     storageWarningFreeBytes = storageWarningFreeBytes,
                     onManageStorage = onManageStorage,
@@ -309,7 +307,7 @@ internal fun MachineLibrary(
                             supportedFailureFixes = supportedFailureFixes,
                             onUpgradeMachine = onUpgradeMachine,
                             onReconnectMachine = onReconnectMachine,
-                            machineMemoryAdmissions = machineMemoryAdmissions,
+                            startProblems = startProblems,
                             deleteEnabledKeys = deleteEnabledKeys,
                             onDeleteMachine = onDeleteMachine,
                             onExportMachine = onExportMachine,
@@ -388,8 +386,7 @@ private fun LibraryList(
     startCommand: OrigamiCommand?, onStart: (String) -> Unit,
     startBlockedKey: String?,
     pendingStartKeys: Set<String>,
-    machineMemoryAdmissions: Map<String, OrigamiMemoryAdmission>?,
-    knownNetworkKeys: Set<String>?,
+    startProblems: Map<String, OrigamiStartProblem>?,
     networkModes: List<OrigamiNetworkChoice>,
     storageWarningFreeBytes: ULong?, onManageStorage: (() -> Unit)?,
     onNotifications: (() -> Unit)?,
@@ -473,14 +470,7 @@ private fun LibraryList(
                         contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp)) {
                         items(machines, key = { it.key }) { machine ->
                             val row = origamiRow(machine, false)
-                            val admission = machineMemoryAdmissions?.get(machine.key)
-                            val admissionProblem = when {
-                                admission?.allowed == false -> admission.problem ?: origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE)
-                                else -> null
-                            }
-                            val networkCheckUnavailable = knownNetworkKeys != null && machine.key !in knownNetworkKeys
-                            val rowStartProblem = admissionProblem
-                                ?: if (networkCheckUnavailable) origamiAndroidError(OrigamiAndroidError.COULD_NOT_LOAD_NETWORK_SETTINGS) else null
+                            val rowStartProblem = startProblems?.get(machine.key)?.message
                             val rowStartAvailable = expanded && startCommand != null &&
                                 origamiCommandEnabled(startCommand.enabledWhen, machine.state) &&
                                 row.state != OrigamiShownState.NEEDS_UPGRADE &&
@@ -537,8 +527,7 @@ private fun LibraryList(
                                         TooltipIconButton(
                                             painterResource(R.drawable.ic_play_arrow), label,
                                             onClick = { onStart(machine.key) },
-                                            enabled = admission?.allowed != false &&
-                                                !networkCheckUnavailable && startBlockedKey != machine.key &&
+                                            enabled = rowStartProblem == null && startBlockedKey != machine.key &&
                                                 machine.key !in pendingStartKeys,
                                             modifier = Modifier.testTag("row-start-${machine.key}"),
                                         )
@@ -615,7 +604,7 @@ private fun MachineDetail(
     machineView: OrigamiMachineView?, onFailureFix: (String, OrigamiActionKind) -> Unit,
     supportedFailureFixes: Set<OrigamiActionKind>,
     onUpgradeMachine: ((String) -> Unit)?, onReconnectMachine: ((String) -> Unit)?,
-    machineMemoryAdmissions: Map<String, OrigamiMemoryAdmission>?,
+    startProblems: Map<String, OrigamiStartProblem>?,
     deleteEnabledKeys: Set<String>, onDeleteMachine: ((String) -> Unit)?,
     onExportMachine: ((String) -> Unit)?,
 ) {
@@ -643,16 +632,10 @@ private fun MachineDetail(
             }
         } else null
     }
-    val memoryAdmission = machineMemoryAdmissions?.get(machine.key)
-    val memoryProblem = when {
-        memoryAdmission?.allowed == false -> memoryAdmission.problem ?: origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE)
-        else -> null
-    }
-    val startProblem = memoryProblem
-    val memoryBlocksStart = memoryAdmission?.allowed == false
+    val startProblem = startProblems?.get(machine.key)?.message
     val startEnabled = (machine.state == OrigamiMachineState.NOT_RUNNING || machine.state == OrigamiMachineState.EXITED) &&
         network?.pending == false && network.mode != null && startBlockedKey != machine.key &&
-        machine.key !in pendingStartKeys && !memoryBlocksStart
+        machine.key !in pendingStartKeys && startProblem == null
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val paneLabel = origamiLibraryLabel(OrigamiLibraryLabel.MACHINE_DETAILS)
     Scaffold(

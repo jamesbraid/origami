@@ -70,7 +70,9 @@ Running | Paused | Stopping | Exited`, exit code and last error, `heads`,
 `console`, `operation`, and once exited `exit_reason`: `GuestPoweredOff |
 HostStopped | Crashed | RunnerError`, and `exit_detail`), `start()`, `stop(Clean | Force)` (a clean stop cannot
 be cancelled and can take minutes), `control(Reset | PowerButton | Nmi | Pause |
-Resume)`, `change_media(drive, image?)`, `screendump(head, path)`,
+Resume)`, `change_media(drive, image?)` (returns the copy as an operation on a host
+that copies media in), `cd_change()` (what may be done with the CD drive, or why not),
+`start_problem()`, `screendump(head, path)`,
 `settings()` (the machine file: processor, CPUs and memory with the values the
 offering allows, graphics pipes, drives, network (mode, device, subnet, Ethernet address), port forwards,
 shares and serial lines), `apply_change(OrigamiChange)` (`SetProcessor | SetMemory | SetNetwork

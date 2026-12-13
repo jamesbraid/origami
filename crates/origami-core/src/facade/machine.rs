@@ -607,7 +607,8 @@ impl Machine {
         ) {
             return problem(StartProblemKind::Running, &view.reason);
         }
-        if view.operation.is_some() {
+        let editing = self.inner.run.lock().unwrap().phase == Phase::Editing;
+        if view.operation.is_some() || editing {
             return problem(
                 StartProblemKind::OperationInFlight,
                 "Wait for the machine to finish what it is doing.",

@@ -4,7 +4,7 @@
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod archive_import;
 
-use super::android_machines::{self, AndroidHostMemory, AndroidMemoryAdmission};
+use super::android_machines::{self, AndroidHostMemory};
 use super::commands::{self, Command};
 use super::disks::DiskImageCheck;
 use super::error::{CoreError, CoreResult, ErrorKind};
@@ -284,9 +284,9 @@ pub struct MachineSummary {
     /// What the system disk holds, such as `IRIX 6.5.30`, once read. A first
     /// listing starts the read and a library event follows it.
     pub system_disk: Option<String>,
-    /// Whether this host can run the machine's memory now; none where the host
-    /// does not hold machines to a memory budget, or the machine is not idle.
-    pub memory_admission: Option<AndroidMemoryAdmission>,
+    /// Why an idle machine cannot start, where the host holds machines to rules;
+    /// none when it can.
+    pub start_problem: Option<super::StartProblem>,
     /// The machine's network mode, none where its file cannot be read.
     pub network_mode: Option<crate::NetworkMode>,
 }
@@ -629,7 +629,7 @@ impl Core {
                         .parse()
                         .unwrap_or(0);
                     let system_disk = self.system_disk_label(&path, &file, state);
-                    let memory_admission = self.listed_admission(&key, state);
+                    let start_problem = self.listed_start_problem(&key, state);
                     MachineSummary {
                         runs_irix: origami_machine::install::runs_irix(
                             &file.machine.model,
@@ -655,7 +655,7 @@ impl Core {
                         problem: None,
                         needs_upgrade: legacy,
                         network_mode: crate::NetworkMode::parse(&file.network.mode),
-                        memory_admission,
+                        start_problem,
                     }
                 }
                 Err(error) => {
@@ -676,7 +676,7 @@ impl Core {
                         needs_upgrade: error.kind == ErrorKind::NeedsUpgrade,
                         system_disk: None,
                         problem: Some(error.message),
-                        memory_admission: None,
+                        start_problem: None,
                         network_mode: None,
                     }
                 }
@@ -686,17 +686,14 @@ impl Core {
         Ok(out)
     }
 
-    /// The host's memory answer for an idle machine, where the host holds machines to one.
-    fn listed_admission(&self, key: &str, state: MachineState) -> Option<AndroidMemoryAdmission> {
+    /// Why an idle machine cannot start, where the host holds machines to rules.
+    fn listed_start_problem(&self, key: &str, state: MachineState) -> Option<super::StartProblem> {
+        let profile = &self.inner.config.profile;
         let idle = matches!(state, MachineState::NotRunning | MachineState::Exited);
-        if !idle || !self.inner.config.profile.memory_admission {
+        if !idle || !(profile.memory_admission || profile.startable_modes.is_some()) {
             return None;
         }
-        let machine = self.open_machine(key).ok()?;
-        self.inner
-            .android_memory
-            .enforces(&machine.engine().info().id)
-            .then(|| machine.android_memory_admission())
+        self.open_machine(key).ok()?.start_problem()
     }
 
     /// The label of the system disk if it is known. Otherwise a read of it

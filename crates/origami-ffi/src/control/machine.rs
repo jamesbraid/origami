@@ -1042,30 +1042,12 @@ impl OrigamiMachine {
     }
 }
 
-#[cfg(target_os = "android")]
-#[uniffi::export]
-impl OrigamiMachine {
-    pub fn android_memory_admission(&self) -> OrigamiAndroidMemoryAdmission {
-        self.0.android_memory_admission().into()
-    }
-}
-
 #[uniffi::export]
 impl OrigamiMachine {
     /// Why the machine cannot be started now, or none. Reads the machine's
     /// file: off the UI thread.
     pub fn start_problem(&self) -> Option<crate::OrigamiStartProblem> {
-        self.0.start_problem().map(|p| crate::OrigamiStartProblem {
-            kind: match p.kind {
-                f::StartProblemKind::Running => crate::OrigamiStartProblemKind::Running,
-                f::StartProblemKind::OperationInFlight => {
-                    crate::OrigamiStartProblemKind::OperationInFlight
-                }
-                f::StartProblemKind::Memory => crate::OrigamiStartProblemKind::Memory,
-                f::StartProblemKind::NetworkMode => crate::OrigamiStartProblemKind::NetworkMode,
-            },
-            message: p.message,
-        })
+        self.0.start_problem().map(Into::into)
     }
 
     /// The network modes this host offers for the machine, in picker order.

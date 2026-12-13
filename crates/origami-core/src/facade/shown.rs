@@ -407,7 +407,7 @@ mod tests {
             problem: None,
             needs_upgrade: false,
             system_disk: Some("IRIX 6.5.30".into()),
-            memory_admission: None,
+            start_problem: None,
             network_mode: None,
         }
     }

@@ -1815,6 +1815,26 @@ fn what_a_host_does_comes_from_its_profile_alone() {
 }
 
 #[test]
+fn a_start_is_not_offered_while_a_settings_edit_or_a_run_is_in_the_way() {
+    let f = fixture();
+    let key = f.create("start-gate", "fake.1");
+    let machine = f.core.open_machine(&key).unwrap();
+    assert_eq!(machine.start_problem(), None);
+    machine.inner.run.lock().unwrap().phase = super::machine::Phase::Editing;
+    assert_eq!(
+        machine.start_problem().map(|p| p.kind),
+        Some(StartProblemKind::OperationInFlight)
+    );
+    assert_eq!(machine.start().err().unwrap().kind, ErrorKind::Busy);
+    machine.inner.run.lock().unwrap().phase = super::machine::Phase::Idle;
+    let running = f.core.start_machine(&key).unwrap();
+    assert_eq!(
+        running.start_problem().map(|p| p.kind),
+        Some(StartProblemKind::Running)
+    );
+}
+
+#[test]
 fn the_cd_drive_says_what_may_change_and_why_not() {
     let f = fixture();
     let key = f.create("cd-state", "fake.1");

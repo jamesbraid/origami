@@ -54,7 +54,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import uniffi.origami_ffi.OrigamiErrorFix
 import uniffi.origami_ffi.OrigamiErrorInfo
 import uniffi.origami_ffi.OrigamiErrorKind
-import uniffi.origami_ffi.OrigamiMemoryAdmission
+import uniffi.origami_ffi.OrigamiStartProblem
+import uniffi.origami_ffi.OrigamiStartProblemKind
 import uniffi.origami_ffi.OrigamiCommand
 import uniffi.origami_ffi.OrigamiEnabledWhen
 import uniffi.origami_ffi.OrigamiMachineState
@@ -347,18 +348,15 @@ class LibraryDesignTest {
         }
     }
 
-    @Test fun coreMachineMemoryAdmissionDisablesOnlyBlockedStartAcrossLayoutsAndThemes() {
+    @Test fun coreStartProblemDisablesOnlyBlockedStartAcrossLayoutsAndThemes() {
         val blocked = machine
         val available = machine.copy(key = "octane", name = "Octane2", product = "octane", productLabel = "Octane2")
         val reason = origamiNotEnoughMemory(blocked.name)
         val expandedState = mutableStateOf(false)
         val darkState = mutableStateOf(false)
         val selected = LibraryNavigation().apply { select(blocked.key) }
-        val allAdmissions = mapOf(
-            blocked.key to OrigamiMemoryAdmission(128u, false, 512uL, 428uL, reason),
-            available.key to OrigamiMemoryAdmission(64u, true, 512uL, 364uL, null),
-        )
-        val admissions = mutableStateOf(allAdmissions)
+        val allProblems = mapOf(blocked.key to OrigamiStartProblem(OrigamiStartProblemKind.MEMORY, reason))
+        val problems = mutableStateOf(allProblems)
         val started = mutableListOf<String>()
         compose.setContent {
             MaterialTheme(colorScheme = if (darkState.value) darkColorScheme() else lightColorScheme()) {
@@ -369,7 +367,7 @@ class LibraryDesignTest {
                             expanded = expandedState.value,
                             navigation = selected,
                             network = NetworkSetting(selected.selectedKey ?: "", OrigamiNetworkMode.NONE, false, null),
-                            machineMemoryAdmissions = admissions.value,
+                            startProblems = problems.value,
                             onStart = { started += it },
                         )
                     }
@@ -382,7 +380,7 @@ class LibraryDesignTest {
                     expandedState.value = expanded
                     darkState.value = dark
                     selected.select(blocked.key)
-                    admissions.value = allAdmissions
+                    problems.value = allProblems
                     started.clear()
                 }
                 compose.onNodeWithText(reason).performScrollTo().assertIsDisplayed()
@@ -395,29 +393,22 @@ class LibraryDesignTest {
                     .performScrollTo().assertIsEnabled().performClick()
                 compose.runOnIdle { assertEquals(listOf(available.key), started) }
 
-                compose.runOnIdle {
-                    admissions.value = admissions.value - available.key
-                    selected.select(available.key)
-                }
-                // The core gives no answer where the host holds the machine to no memory budget, as for the fake engine.
+                compose.runOnIdle { selected.select(available.key) }
+                // The core names no problem for a machine it can start, which is every machine on a host with no rules.
                 compose.onNodeWithText(origamiUiString(uniffi.origami_ffi.OrigamiUiString.START))
                     .performScrollTo().assertIsEnabled()
             }
         }
     }
 
-    @Test fun expandedRowStartUsesCoreCommandAndPerMachineMemoryAdmission() {
+    @Test fun expandedRowStartUsesCoreCommandAndPerMachineStartProblem() {
         val blocked = machine
         val available = machine.copy(key = "other", name = "Other Indy")
         val queuedOne = machine.copy(key = "queued-one", name = "Queued One")
         val queuedTwo = machine.copy(key = "queued-two", name = "Queued Two")
         val reason = origamiNotEnoughMemory(blocked.name)
-        val admissions = mapOf(
-            blocked.key to OrigamiMemoryAdmission(128u, false, 512uL, 428uL, reason),
-            available.key to OrigamiMemoryAdmission(64u, true, 512uL, 364uL, null),
-            queuedOne.key to OrigamiMemoryAdmission(64u, true, 512uL, 364uL, null),
-            queuedTwo.key to OrigamiMemoryAdmission(64u, true, 512uL, 364uL, null),
-        )
+        val problems = mutableStateOf(mapOf(blocked.key to OrigamiStartProblem(OrigamiStartProblemKind.MEMORY, reason)))
+        val noNetworkMode = origamiLibraryLabel(OrigamiLibraryLabel.CHOOSE_A_NETWORK_MODE)
         val startCommand = OrigamiCommand(
             "machine.start",
             origamiUiString(uniffi.origami_ffi.OrigamiUiString.START),
@@ -426,7 +417,6 @@ class LibraryDesignTest {
             emptyList(),
         )
         val dark = mutableStateOf(false)
-        val knownNetworkKeys = mutableStateOf(setOf(blocked.key, available.key, queuedOne.key, queuedTwo.key))
         val pendingStarts = setOf(queuedOne.key, queuedTwo.key)
         val navigation = LibraryNavigation().apply { select(blocked.key) }
         val started = mutableListOf<String>()
@@ -436,9 +426,8 @@ class LibraryDesignTest {
                     listOf(blocked, available, queuedOne, queuedTwo),
                     expanded = true,
                     startCommand = startCommand,
-                    machineMemoryAdmissions = admissions,
+                    startProblems = problems.value,
                     networkModes = origamiHostNetworkModes(),
-                    knownNetworkKeys = knownNetworkKeys.value,
                     pendingStartKeys = pendingStarts,
                     navigation = navigation,
                     onStart = { started += it },
@@ -448,7 +437,7 @@ class LibraryDesignTest {
         for (isDark in listOf(false, true)) {
             compose.runOnIdle {
                 dark.value = isDark
-                knownNetworkKeys.value = setOf(blocked.key, available.key, queuedOne.key, queuedTwo.key)
+                problems.value = mapOf(blocked.key to OrigamiStartProblem(OrigamiStartProblemKind.MEMORY, reason))
             }
             compose.onNode(hasText(reason) and hasAnyAncestor(hasTestTag("machine-list"))).assertIsDisplayed()
             compose.onNodeWithTag("row-start-${blocked.key}").assertIsNotEnabled()
@@ -464,8 +453,10 @@ class LibraryDesignTest {
             compose.runOnIdle { navigation.select(available.key) }
             compose.onNodeWithTag("machine-start-${available.key}").performScrollTo().assertIsEnabled()
 
-            compose.runOnIdle { knownNetworkKeys.value = setOf(blocked.key) }
-            compose.onNode(hasText(origamiAndroidError(OrigamiAndroidError.COULD_NOT_LOAD_NETWORK_SETTINGS)) and
+            compose.runOnIdle {
+                problems.value = problems.value + (available.key to OrigamiStartProblem(OrigamiStartProblemKind.NETWORK_MODE, noNetworkMode))
+            }
+            compose.onNode(hasText(noNetworkMode) and
                 hasAnyDescendant(hasTestTag("row-start-${available.key}"))).assertIsDisplayed()
             compose.onNodeWithTag("row-start-${available.key}").assertIsNotEnabled()
         }

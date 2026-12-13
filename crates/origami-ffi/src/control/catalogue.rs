@@ -63,29 +63,6 @@ pub struct OrigamiAndroidHostMemory {
     pub low_memory: bool,
 }
 
-#[cfg(target_os = "android")]
-#[derive(Clone, Debug, uniffi::Record)]
-pub struct OrigamiAndroidMemoryAdmission {
-    pub memory_per_node_mib: u32,
-    pub allowed: bool,
-    pub budget_bytes: u64,
-    pub required_bytes: u64,
-    pub problem: Option<String>,
-}
-
-#[cfg(target_os = "android")]
-impl From<f::AndroidMemoryAdmission> for OrigamiAndroidMemoryAdmission {
-    fn from(value: f::AndroidMemoryAdmission) -> Self {
-        Self {
-            memory_per_node_mib: value.memory_per_node_mib,
-            allowed: value.allowed,
-            budget_bytes: value.budget_bytes,
-            required_bytes: value.required_bytes,
-            problem: value.problem,
-        }
-    }
-}
-
 impl From<f::OfferingSummary> for OrigamiOffering {
     fn from(o: f::OfferingSummary) -> Self {
         Self {
@@ -191,35 +168,13 @@ pub struct OrigamiMachineSummary {
     /// What the system disk holds, such as `IRIX 6.5.30`, once read; a first
     /// listing starts the read and a library event follows.
     pub system_disk: Option<String>,
-    /// Whether this host can run the machine's memory now; none where the host
-    /// holds machines to no budget, or the machine is not idle.
+    /// Why the machine cannot be started now, where the host holds machines to
+    /// rules; none when it can, or the machine is not idle.
     #[uniffi(default = None)]
-    pub memory_admission: Option<OrigamiMemoryAdmission>,
+    pub start_problem: Option<OrigamiStartProblem>,
     /// The machine's network mode, none where its file cannot be read.
     #[uniffi(default = None)]
     pub network_mode: Option<OrigamiNetworkMode>,
-}
-
-/// The host's answer for one memory size.
-#[derive(Clone, Debug, uniffi::Record)]
-pub struct OrigamiMemoryAdmission {
-    pub memory_per_node_mib: u32,
-    pub allowed: bool,
-    pub budget_bytes: u64,
-    pub required_bytes: u64,
-    pub problem: Option<String>,
-}
-
-impl From<f::AndroidMemoryAdmission> for OrigamiMemoryAdmission {
-    fn from(a: f::AndroidMemoryAdmission) -> Self {
-        Self {
-            memory_per_node_mib: a.memory_per_node_mib,
-            allowed: a.allowed,
-            budget_bytes: a.budget_bytes,
-            required_bytes: a.required_bytes,
-            problem: a.problem,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -235,6 +190,22 @@ pub enum OrigamiStartProblemKind {
 pub struct OrigamiStartProblem {
     pub kind: OrigamiStartProblemKind,
     pub message: String,
+}
+
+impl From<f::StartProblem> for OrigamiStartProblem {
+    fn from(p: f::StartProblem) -> Self {
+        Self {
+            kind: match p.kind {
+                f::StartProblemKind::Running => OrigamiStartProblemKind::Running,
+                f::StartProblemKind::OperationInFlight => {
+                    OrigamiStartProblemKind::OperationInFlight
+                }
+                f::StartProblemKind::Memory => OrigamiStartProblemKind::Memory,
+                f::StartProblemKind::NetworkMode => OrigamiStartProblemKind::NetworkMode,
+            },
+            message: p.message,
+        }
+    }
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -481,7 +452,7 @@ impl OrigamiCore {
                 problem: m.problem,
                 needs_upgrade: m.needs_upgrade,
                 system_disk: m.system_disk,
-                memory_admission: m.memory_admission.map(Into::into),
+                start_problem: m.start_problem.map(Into::into),
                 network_mode: m.network_mode.map(Into::into),
             })
             .collect())

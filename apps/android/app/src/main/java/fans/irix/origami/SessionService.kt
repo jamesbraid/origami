@@ -26,6 +26,7 @@ import android.os.PowerManager
 import android.util.Log
 import java.io.Closeable
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executor
@@ -64,7 +65,6 @@ import uniffi.origami_ffi.origamiDeviceIsHot
 import uniffi.origami_ffi.origamiLibraryLabel
 import uniffi.origami_ffi.origamiMachinesRunning
 import uniffi.origami_ffi.origamiPausedToCool
-import uniffi.origami_ffi.OrigamiNetworkMode
 
 internal class AudioFocusState {
     @Volatile private var generation = 0L
@@ -129,13 +129,10 @@ internal class SharedSessionDns(private val openDns: () -> Closeable) {
 internal class SessionNetwork(private val openDns: () -> Closeable) : Closeable {
     private var dns: Closeable? = null
 
-    fun <T> start(mode: OrigamiNetworkMode, engine: String, launch: () -> T): T {
+    /** [hostDns]: the machine's settings say its engine needs this app to answer its DNS. */
+    fun <T> start(hostDns: Boolean, launch: () -> T): T {
         check(dns == null) { "The session already owns a DNS endpoint" }
-        when (mode) {
-            OrigamiNetworkMode.NONE, OrigamiNetworkMode.PRIVATE -> Unit
-            OrigamiNetworkMode.USER -> if (engine == "iris") dns = openDns()
-            else -> throw IllegalArgumentException("Android machines require offline, private or user networking")
-        }
+        if (hostDns) dns = openDns()
         try {
             return launch()
         } catch (failure: Exception) {
@@ -789,9 +786,10 @@ class SessionService : Service() {
                     record.name = view.name
                     onMain(record, ::refreshNotifications)
                     core.setAndroidMemoryInfo(androidHostMemory(this))
+                    machine.startProblem()?.let { throw IOException(it.message) }
                     record.interruptionCountBeforeStart = runCatching { machine.interruption()?.count ?: 0uL }
                         .onFailure(::logActionFailure).getOrNull()
-                    record.network.start(machine.settings().network.mode, view.engine) {
+                    record.network.start(machine.settings().network.hostDns) {
                         if (record.cancelStart) null else machine.start()
                     }
                 }

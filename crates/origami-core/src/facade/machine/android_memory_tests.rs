@@ -794,9 +794,7 @@ fn a_machine_says_why_it_cannot_start_under_each_rule() {
     assert!(listed
         .iter()
         .all(|m| m.network_mode == Some(crate::NetworkMode::None)));
-    assert!(listed
-        .iter()
-        .all(|m| m.memory_admission.as_ref().is_some_and(|a| a.allowed)));
+    assert!(listed.iter().all(|m| m.start_problem.is_none()));
 
     core.set_android_memory_info(AndroidHostMemory {
         total_bytes: 400 * 1024 * 1024,
@@ -809,8 +807,8 @@ fn a_machine_says_why_it_cannot_start_under_each_rule() {
     );
     let listed = core.list_machines().unwrap();
     assert_eq!(
-        listed[0].memory_admission.as_ref().map(|a| a.allowed),
-        Some(false)
+        listed[0].start_problem.as_ref().map(|p| p.kind),
+        Some(StartProblemKind::Memory)
     );
     core.set_android_memory_info(host_memory());
 

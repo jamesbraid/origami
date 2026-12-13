@@ -9,10 +9,10 @@ crates/origami-credits/src/lib.rs 1
 crates/origami-credits/src/tests.rs 4
 crates/origami-display-producer/src/lib.rs 3
 crates/origami-display-wire/src/hardware.rs 2
-crates/origami-ffi/src/control/catalogue.rs 5
+crates/origami-ffi/src/control/catalogue.rs 3
 crates/origami-ffi/src/control/core.rs 1
 crates/origami-ffi/src/control/display.rs 2
-crates/origami-ffi/src/control/machine.rs 3
+crates/origami-ffi/src/control/machine.rs 2
 crates/origami-ffi/src/control/words.rs 41
 crates/origami-ffi/src/frame.rs 1
 crates/origami-ffi/src/keys.rs 3
