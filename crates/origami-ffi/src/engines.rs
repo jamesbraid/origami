@@ -255,15 +255,39 @@ pub(crate) mod gpu {
         current().1
     }
 
-    /// A new device, unless another view already replaced the one numbered `seen`.
+    /// A new device, unless another view already replaced the one numbered
+    /// `seen`. A failed open leaves the current device in place for the next try.
     pub(crate) fn rebuild(seen: u64) -> Result<Gpu, String> {
         let mut g = slot();
-        let (generation, current) = g.get_or_insert_with(|| (0, open()));
+        replace(g.get_or_insert_with(|| (0, open())), seen, open)
+    }
+
+    fn replace<T: Clone>(
+        (generation, current): &mut (u64, Result<T, String>),
+        seen: u64,
+        open: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
         if *generation == seen {
+            *current = Ok(open()?);
             *generation += 1;
-            *current = open();
         }
         current.clone()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::replace;
+
+        #[test]
+        fn a_failed_open_keeps_the_device_and_its_number_for_the_next_try() {
+            let mut slot = (3, Ok(1u32));
+            assert!(replace(&mut slot, 3, || Err("no adapter".into())).is_err());
+            assert_eq!(slot, (3, Ok(1)));
+            assert_eq!(replace(&mut slot, 3, || Ok(2)), Ok(2));
+            assert_eq!(slot, (4, Ok(2)));
+            // Another view already replaced it: nothing is opened again.
+            assert_eq!(replace(&mut slot, 3, || Ok(9)), Ok(2));
+        }
     }
 }
 
