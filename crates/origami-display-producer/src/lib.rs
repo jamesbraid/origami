@@ -8,6 +8,8 @@ mod android_protocol;
 mod control;
 mod engine;
 mod flow;
+#[cfg(any(target_os = "android", test))]
+mod handle;
 mod input;
 mod lines;
 mod plat;

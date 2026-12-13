@@ -1,5 +1,6 @@
 use crate::android_protocol::{self, Message};
 use crate::engine::{Engine, PixelStorage, Slot, Tag};
+use crate::handle::AhbBuffer;
 use crate::lines::Lines;
 use crate::plat::Grant;
 use origami_display_wire::sys::UnixStream;
@@ -8,7 +9,7 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
-use std::ptr::{self, NonNull};
+use std::ptr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -50,19 +51,14 @@ extern "C" {
 }
 
 pub(crate) struct Buffer {
-    ptr: NonNull<c_void>,
+    ahb: AhbBuffer,
     desc: Desc,
     pub(crate) ready: bool,
 }
 
-// The producer mutex serializes access; the native handle has no thread affinity.
-unsafe impl Send for Buffer {}
-
-impl Drop for Buffer {
-    fn drop(&mut self) {
-        // SAFETY: we own one allocation reference.
-        unsafe { AHardwareBuffer_release(self.ptr.as_ptr()) }
-    }
+unsafe fn release_buffer(buffer: *mut c_void) {
+    // SAFETY: the caller owns one reference to `buffer`.
+    unsafe { AHardwareBuffer_release(buffer) }
 }
 
 fn ndk(result: libc::c_int) -> io::Result<()> {
@@ -95,12 +91,12 @@ impl Buffer {
         let mut ptr = ptr::null_mut();
         // SAFETY: the C descriptor and out pointer have the NDK layout.
         ndk(unsafe { AHardwareBuffer_allocate(&desc, &mut ptr) })?;
-        let ptr = NonNull::new(ptr)
-            .ok_or_else(|| io::Error::other("Android buffer allocation returned null"))?;
-        // SAFETY: ptr is live and desc is writable for the descriptor.
-        unsafe { AHardwareBuffer_describe(ptr.as_ptr(), &mut desc) };
+        // SAFETY: the allocation call gave us one reference to a live buffer.
+        let ahb = unsafe { AhbBuffer::from_raw_with(ptr, release_buffer) }?;
+        // SAFETY: the buffer is live and desc is writable for the descriptor.
+        unsafe { AHardwareBuffer_describe(ahb.as_ptr(), &mut desc) };
         let buffer = Self {
-            ptr,
+            ahb,
             desc,
             ready: false,
         };
@@ -158,7 +154,7 @@ impl Buffer {
         // SAFETY: the acknowledged slot has no outstanding GPU read or CPU lock.
         ndk(unsafe {
             AHardwareBuffer_lock(
-                self.ptr.as_ptr(),
+                self.ahb.as_ptr(),
                 CPU_WRITE_OFTEN,
                 -1,
                 ptr::null(),
@@ -191,7 +187,7 @@ impl Buffer {
             }
         }
         // SAFETY: this lock is held; a null fence out-pointer waits for completion.
-        ndk(unsafe { AHardwareBuffer_unlock(self.ptr.as_ptr(), ptr::null_mut()) })?;
+        ndk(unsafe { AHardwareBuffer_unlock(self.ahb.as_ptr(), ptr::null_mut()) })?;
         if address.is_null() {
             return Err(io::Error::other(
                 "Android buffer lock returned no CPU address",
@@ -264,7 +260,7 @@ impl Transport {
         (&self.side).write_all(&header)?;
         // SAFETY: the native buffer and the connected stream are live.
         ndk(unsafe {
-            AHardwareBuffer_sendHandleToUnixSocket(buffer.ptr.as_ptr(), self.side.as_raw_fd())
+            AHardwareBuffer_sendHandleToUnixSocket(buffer.ahb.as_ptr(), self.side.as_raw_fd())
         })
     }
 

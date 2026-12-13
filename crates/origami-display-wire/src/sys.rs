@@ -259,11 +259,12 @@ mod imp {
     /// from the moment it is read.
     pub fn take_passed(_passed: &mut VecDeque<Passed>, msg: &[u8]) -> Result<Passed, &'static str> {
         let tail: [u8; 8] = msg[msg.len() - 8..].try_into().unwrap();
-        match u64::from_le_bytes(tail) {
-            0 => Err("HANDLE message with no handle value"),
-            // SAFETY: the producer duplicated this handle into our process for us to own.
-            v => Ok(unsafe { Passed::from_raw_handle(v as usize as RawHandle) }),
+        let value = u64::from_le_bytes(tail);
+        if !win32_handle_valid(value) {
+            return Err("HANDLE message with no handle value");
         }
+        // SAFETY: the producer duplicated this handle into our process for us to own.
+        Ok(unsafe { Passed::from_raw_handle(value as usize as RawHandle) })
     }
 
     pub fn send(sock: RawSock, data: &[u8], _passed: Option<RawPassed>) -> io::Result<usize> {
@@ -299,4 +300,22 @@ mod imp {
     }
 }
 
+/// Whether a Windows handle value names a handle: neither null nor `INVALID_HANDLE_VALUE`.
+pub fn win32_handle_valid(value: u64) -> bool {
+    value != 0 && value != u64::MAX && value != u64::from(u32::MAX)
+}
+
 pub use imp::*;
+
+#[cfg(test)]
+mod handle_tests {
+    use super::win32_handle_valid;
+
+    #[test]
+    fn a_windows_handle_is_neither_null_nor_the_invalid_value() {
+        assert!(!win32_handle_valid(0));
+        assert!(!win32_handle_valid(u64::MAX));
+        assert!(!win32_handle_valid(u64::from(u32::MAX)));
+        assert!(win32_handle_valid(0x1a4));
+    }
+}
