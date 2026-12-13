@@ -112,6 +112,61 @@ impl From<f::OfferingSummary> for OrigamiOffering {
     }
 }
 
+/// What the person has chosen in New machine so far.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OrigamiNewMachineForm {
+    pub offering_id: Option<String>,
+    pub engine: Option<String>,
+    pub name: String,
+    pub memory_mib: Option<u32>,
+    pub disk: crate::OrigamiDiskChoice,
+    pub ready_chosen: bool,
+    pub image_chosen: bool,
+    pub firmware_chosen: bool,
+    pub ready_available: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum OrigamiFormField {
+    Offering,
+    Name,
+    Memory,
+    Disk,
+    Firmware,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum OrigamiFormProblemKind {
+    Missing,
+    Invalid,
+    NameTaken,
+    NotOffered,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OrigamiFormProblem {
+    pub field: OrigamiFormField,
+    pub kind: OrigamiFormProblemKind,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OrigamiDiskChoiceState {
+    pub choice: crate::OrigamiDiskChoice,
+    pub title: String,
+    pub caption: String,
+    pub recommended: bool,
+    pub offered: bool,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OrigamiNewMachineCheck {
+    pub problems: Vec<OrigamiFormProblem>,
+    pub disks: Vec<OrigamiDiskChoiceState>,
+    pub can_create: bool,
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct OrigamiSummaryCard {
     pub title: String,
@@ -381,6 +436,56 @@ impl OrigamiCore {
 
     pub fn machine_name_problem(&self, name: String) -> Option<String> {
         self.core.machine_name_problem(&name)
+    }
+
+    /// Check the New machine form against the host's rules: which fields have
+    /// problems and whether Create may be pressed. Off the UI thread.
+    pub fn check_new_machine(&self, form: OrigamiNewMachineForm) -> Res<OrigamiNewMachineCheck> {
+        let check = self.core.check_new_machine(&f::NewMachineForm {
+            offering: form.offering_id.zip(form.engine),
+            name: form.name,
+            memory_mib: form.memory_mib,
+            disk: form.disk.into(),
+            ready_chosen: form.ready_chosen,
+            image_chosen: form.image_chosen,
+            firmware_chosen: form.firmware_chosen,
+            ready_available: form.ready_available,
+        })?;
+        Ok(OrigamiNewMachineCheck {
+            problems: check
+                .problems
+                .into_iter()
+                .map(|p| OrigamiFormProblem {
+                    field: match p.field {
+                        f::FormField::Offering => OrigamiFormField::Offering,
+                        f::FormField::Name => OrigamiFormField::Name,
+                        f::FormField::Memory => OrigamiFormField::Memory,
+                        f::FormField::Disk => OrigamiFormField::Disk,
+                        f::FormField::Firmware => OrigamiFormField::Firmware,
+                    },
+                    kind: match p.kind {
+                        f::FormProblemKind::Missing => OrigamiFormProblemKind::Missing,
+                        f::FormProblemKind::Invalid => OrigamiFormProblemKind::Invalid,
+                        f::FormProblemKind::NameTaken => OrigamiFormProblemKind::NameTaken,
+                        f::FormProblemKind::NotOffered => OrigamiFormProblemKind::NotOffered,
+                    },
+                    message: p.message,
+                })
+                .collect(),
+            disks: check
+                .disks
+                .into_iter()
+                .map(|d| OrigamiDiskChoiceState {
+                    choice: d.option.choice.into(),
+                    title: d.option.title,
+                    caption: d.option.caption,
+                    recommended: d.option.recommended,
+                    offered: d.offered,
+                    reason: d.reason,
+                })
+                .collect(),
+            can_create: check.can_create,
+        })
     }
 
     /// The machines in the library. Reads the disk: off the UI thread.

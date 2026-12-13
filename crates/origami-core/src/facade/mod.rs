@@ -26,6 +26,7 @@ mod labels;
 mod lease;
 mod machine;
 mod network;
+mod new_machine;
 mod operation;
 mod osview;
 mod ready;
@@ -89,6 +90,9 @@ pub use machine::{
 pub use network::{
     bridged_setup, bridged_setup_for, host_network_modes, host_network_modes_for, BridgedSetup,
     IdentityField, IdentityPreview, NetworkChoice, NetworkSetting,
+};
+pub use new_machine::{
+    DiskChoiceState, FormField, FormProblem, FormProblemKind, NewMachineCheck, NewMachineForm,
 };
 pub use operation::{InstallFailure, Operation, OperationState};
 pub use osview::{Osview, OsviewBar, OsviewKey, OsviewSegment, CAPTION as OSVIEW_CAPTION};

@@ -835,3 +835,76 @@ fn a_machine_lists_the_network_modes_its_host_offers_and_starts() {
     assert_eq!(modes, [M::User, M::Private, M::Vmnet, M::None]);
     assert!(rows(&machine).iter().all(|r| r.2));
 }
+
+#[test]
+fn the_new_machine_form_is_checked_by_the_core() {
+    use super::super::{DiskChoice, FormField as F, FormProblemKind as K, NewMachineForm};
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::new(
+        android_config(root.path()),
+        vec![Arc::new(QemuTestEngine::iris())],
+        None,
+    )
+    .unwrap();
+    core.set_android_memory_info(host_memory());
+    std::fs::create_dir(root.path().join("taken")).unwrap();
+    std::fs::write(root.path().join("taken/machine.toml"), "").unwrap();
+    let good = NewMachineForm {
+        offering: Some(("indy.1".into(), "iris".into())),
+        name: "indy".into(),
+        memory_mib: Some(64),
+        disk: DiskChoice::NoDisk,
+        ready_chosen: false,
+        image_chosen: false,
+        firmware_chosen: true,
+        ready_available: false,
+    };
+    let fields = |form: &NewMachineForm| {
+        core.check_new_machine(form)
+            .unwrap()
+            .problems
+            .into_iter()
+            .map(|p| (p.field, p.kind))
+            .collect::<Vec<_>>()
+    };
+    assert!(core.check_new_machine(&good).unwrap().can_create);
+    let with = |f: &dyn Fn(&mut NewMachineForm)| {
+        let mut form = good.clone();
+        f(&mut form);
+        form
+    };
+    assert_eq!(
+        fields(&with(&|f| f.name = "taken".into())),
+        [(F::Name, K::NameTaken)]
+    );
+    assert_eq!(
+        fields(&with(&|f| f.name = "a/b".into())),
+        [(F::Name, K::Invalid)]
+    );
+    assert_eq!(
+        fields(&with(&|f| f.offering = None)),
+        [(F::Offering, K::Missing)]
+    );
+    assert_eq!(
+        fields(&with(&|f| f.memory_mib = Some(128))),
+        [(F::Memory, K::NotOffered)]
+    );
+    assert_eq!(
+        fields(&with(&|f| f.firmware_chosen = false)),
+        [(F::Firmware, K::Missing)]
+    );
+    assert_eq!(
+        fields(&with(&|f| f.disk = DiskChoice::Image)),
+        [(F::Disk, K::Missing)]
+    );
+    assert_eq!(
+        fields(&with(&|f| f.disk = DiskChoice::Install)),
+        [(F::Disk, K::NotOffered)]
+    );
+    let disks = core.check_new_machine(&good).unwrap().disks;
+    let install = disks
+        .iter()
+        .find(|d| d.option.choice == DiskChoice::Install)
+        .unwrap();
+    assert!(!install.offered && install.reason.is_some());
+}
