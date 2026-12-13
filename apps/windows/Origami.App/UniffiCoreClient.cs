@@ -394,7 +394,8 @@ public sealed class UniffiCoreClient : ICoreClient
             if (listed is { NeedsUpgrade: true }) return new MachineStatus(MachineState.NeedsUpgrade, "", null);
             return new MachineStatus(listed is null ? MachineState.Stopped : Settle(key, listed.State), "No information about this machine yet.", null);
         }
-        return new MachineStatus(Settle(key, v.State), v.Reason, v.LastError, v.Note);
+        return new MachineStatus(Settle(key, v.State), v.Reason, v.LastError, v.Note,
+            v.Problem == OrigamiRunProblem.DiskWriteNoSpace ? v.LastError : null);
     }
 
     /// <summary>Runs a core operation to its end. With <paramref name="ignoreEnded"/>, a machine that is already not running is not an error.</summary>

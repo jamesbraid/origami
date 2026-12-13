@@ -556,6 +556,7 @@ fn handle(app: &Rc<App>, msg: Msg) {
                     window::rebuild_hero(&m);
                     window::refresh(app);
                     window::tell_if_stopped(app, &m);
+                    window::tell_if_disk_full(app, &m);
                 }
             }
         },

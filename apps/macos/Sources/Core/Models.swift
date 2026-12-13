@@ -59,6 +59,8 @@ final class MachineModel: ObservableObject, Identifiable {
     @Published private(set) var failure: String?
     /// Why the last start failed, in the core's words, until the next start.
     @Published private(set) var startError: OrigamiErrorInfo?
+    /// The core's words for a machine paused because its disk is full, until it runs again.
+    @Published private(set) var diskFull: String?
     @Published var installing = false { didSet { if oldValue != installing { console().report() } } }
     @Published private(set) var stage: OrigamiStage?
     @Published var consolePanel: Bool { didSet { AppModel.defaults.set(consolePanel, forKey: "consolePanel:\(record.key)") } }
@@ -180,6 +182,8 @@ final class MachineModel: ObservableObject, Identifiable {
             picture = (Int(head.width), Int(head.height))
         }
         if let e = view.startError, startError != e { startError = e }
+        let full = view.problem == .diskWriteNoSpace ? view.lastError : nil
+        if diskFull != full { diskFull = full }
         let up = view.state == .running || view.state == .paused
         if emulatorUp != up { emulatorUp = up }
         // What the stage shows means nothing while the emulator is down.
@@ -643,10 +647,12 @@ final class AppModel: ObservableObject {
             models = next
             // A change in any machine redraws what shows the app's state: menus, toolbar.
             forwards = models.map { m in m.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() } }
-            stateWatchers = models.map { m in
-                m.$state.removeDuplicates().dropFirst().sink { [weak self, weak m] now in
+            stateWatchers = models.flatMap { m -> [AnyCancellable] in
+                let stopped = m.$state.removeDuplicates().dropFirst().sink { [weak self, weak m] now in
                     if now == .stoppedUnexpectedly, let m { self?.stoppedOutOfSight(m) }
                 }
+                let full = m.$diskFull.removeDuplicates().compactMap { $0 }.sink { [weak self] text in self?.announce(text) }
+                return [stopped, full]
             }
         }
         syncWorkspace()

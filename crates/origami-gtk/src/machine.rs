@@ -144,6 +144,8 @@ pub struct MachineUi {
     pub cpu: crate::cpu_panel::Panel,
     /// The unexpected stop the app has already said so about.
     pub crash_told: Cell<bool>,
+    /// The full disk the app has already said so about, until the machine runs again.
+    pub disk_full_told: Cell<bool>,
     /// The state the hero card was last built for.
     pub hero_state: Cell<Option<ShownState>>,
 
@@ -370,6 +372,7 @@ impl MachineUi {
             veil,
             cpu,
             crash_told: Cell::new(false),
+            disk_full_told: Cell::new(false),
             hero_state: Cell::new(None),
             scanout: RefCell::new(None),
             last: RefCell::new(None),

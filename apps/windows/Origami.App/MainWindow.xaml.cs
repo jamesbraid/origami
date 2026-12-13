@@ -1818,6 +1818,7 @@ public sealed partial class MainWindow : Window
         UpdateCommands(st.State, key, info);
         BuildCards(info);
         StageText.Text = st.Note ?? "";
+        NoteDiskFull(key, st);
 
         if (_prefsOpen) { Display.Hide(); PlaceConsoles(null, null); RefreshStatusBar(); return; }
         if (elsewhere is not null)
@@ -2147,6 +2148,15 @@ public sealed partial class MainWindow : Window
         AnnouncedForTest = text;
         Peers.FrameworkElementAutomationPeer.CreatePeerForElement(HeaderName).RaiseNotificationEvent(
             Peers.AutomationNotificationKind.ActionCompleted, polite ? Peers.AutomationNotificationProcessing.MostRecent : Peers.AutomationNotificationProcessing.ImportantMostRecent, text, id);
+    }
+
+    readonly HashSet<string> _diskFullTold = new();
+
+    /// <summary>A machine paused for want of disk space says so once, in the core's words, until it runs again.</summary>
+    void NoteDiskFull(string key, MachineStatus st)
+    {
+        if (st.DiskFull is not { Length: > 0 } text) { _diskFullTold.Remove(key); return; }
+        if (_diskFullTold.Add(key)) Say(text, severity: InfoBarSeverity.Warning);
     }
 
     readonly Dictionary<string, ShownState> _lastShown = new();

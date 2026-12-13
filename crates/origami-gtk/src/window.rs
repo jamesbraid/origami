@@ -16,8 +16,8 @@ use origami_core::facade::{
     classify_drop, details_with_versions, drop_caption, empty_state, in_own_window,
     library_line_for, machine_card, row_in_own_window, show_in_label, showing, state_label,
     status_bar, toast as core_toast, ActionKind, AlertKind, ButtonRole, CoreError, DropKind,
-    EmptyKind, ErrorKind, Platform, ShownState, StopKind, Surface, ToastKind, Tone, UiString,
-    WindowId, WorkspaceRow,
+    EmptyKind, ErrorKind, Platform, RunProblem, ShownState, StopKind, Surface, ToastKind, Tone,
+    UiString, WindowId, WorkspaceRow,
 };
 use origami_core::Change;
 use origami_engine::Control;
@@ -1267,6 +1267,19 @@ pub fn add_page(app: &Rc<App>, m: &Rc<MachineUi>) {
         w.pages.add_named(&m.root, Some(m.machine.key()));
     }
     rebuild_hero(m);
+}
+
+/// A machine paused for want of disk space says so once, in the core's words, wherever it is shown.
+pub fn tell_if_disk_full(app: &Rc<App>, m: &Rc<MachineUi>) {
+    let view = m.machine.view();
+    match (view.problem, view.last_error) {
+        (Some(RunProblem::DiskWriteNoSpace), Some(text)) => {
+            if !m.disk_full_told.replace(true) {
+                toast(app, &text);
+            }
+        }
+        _ => m.disk_full_told.set(false),
+    }
 }
 
 /// A machine nobody is looking at ended by itself: say so once, with a way to it.
