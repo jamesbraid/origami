@@ -1,8 +1,8 @@
 //! Sampling, sets, leases and the delivery rule.
 
 use crate::engine::*;
+use crate::kinds::Reference;
 use crate::lines::Lines;
-use crate::storage;
 use origami_display_wire::wire::{self, Damage, Frame};
 use std::sync::atomic::{fence, Ordering};
 
@@ -218,29 +218,8 @@ impl Engine {
         if size > self.cfg.max_head_bytes {
             return None;
         }
-        #[cfg(not(target_os = "android"))]
-        let _ = set_id;
-        #[cfg(target_os = "android")]
-        if let Some(vi) = self.heads[h as usize]
-            .sets
-            .iter()
-            .find(|set| set.id == set_id)
-            .and_then(|set| set.exclusive)
-            .and_then(|id| self.viewer_index(id))
-            .filter(|&vi| self.viewers[vi].android.is_some())
-        {
-            return self.new_android_slot(vi, h, set_id);
-        }
-        let pixels = PixelStorage::Shm(storage::create(size, writable).ok()?);
-        let region = self.alloc_region();
-        let hd = &self.heads[h as usize];
-        Some(Slot {
-            region,
-            pixels,
-            stale: Lines::full(hd.h),
-            lent: 0,
-            retired: false,
-        })
+        let kind = self.kind_for_set(h, set_id);
+        (kind.make)(self, h, set_id, size, writable)
     }
 
     pub(crate) fn set_ix(&self, h: u32, id: u32) -> Option<usize> {
@@ -1283,22 +1262,13 @@ impl Engine {
     fn fill_slot(&mut self, h: u32, si: usize, ix: usize) -> std::io::Result<()> {
         let Engine { heads, stats, .. } = self;
         let hd = &mut heads[h as usize];
-        let stride = hd.stride as usize;
+        let reference = Reference {
+            pixels: &hd.reference,
+            stride: hd.stride as usize,
+            fourcc: hd.spec.fourcc,
+        };
         let slot = &mut hd.sets[si].slots[ix];
-        match &mut slot.pixels {
-            PixelStorage::Shm(shm) => {
-                for (y0, count) in slot.stale.runs() {
-                    let (off, len) = (y0 as usize * stride, count as usize * stride);
-                    shm.map.copy_in(off, &hd.reference[off..off + len]);
-                    stats.bytes_copied += len as u64;
-                }
-            }
-            #[cfg(target_os = "android")]
-            PixelStorage::Android(buffer) => {
-                stats.bytes_copied +=
-                    buffer.write(&hd.reference, stride, &slot.stale, hd.spec.fourcc)?;
-            }
-        }
+        stats.bytes_copied += (slot.pixels.kind().fill)(&mut slot.pixels, &slot.stale, &reference)?;
         stats.lines_copied += slot.stale.count() as u64;
         stats.fills += 1;
         slot.stale.clear();

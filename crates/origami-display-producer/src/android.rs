@@ -1,5 +1,5 @@
 use crate::android_protocol::{self, Message};
-use crate::engine::{Engine, PixelStorage, Slot, Tag};
+use crate::engine::{Engine, PixelStorage, Set, Slot, Tag};
 use crate::handle::AhbBuffer;
 use crate::lines::Lines;
 use crate::plat::Grant;
@@ -277,6 +277,46 @@ impl Transport {
             self.retired.pop_front();
         }
         self.retired.push_back((generation, region));
+    }
+}
+
+/// The viewer that owns `set` and speaks the Android protocol, if any.
+pub(crate) fn owner(e: &Engine, head: u32, set: u32) -> Option<usize> {
+    e.heads[head as usize]
+        .sets
+        .iter()
+        .find(|s| s.id == set)
+        .and_then(|s| s.exclusive)
+        .and_then(|id| e.viewer_index(id))
+        .filter(|&vi| e.viewers[vi].android.is_some())
+}
+
+pub(crate) fn make(
+    e: &mut Engine,
+    head: u32,
+    set: u32,
+    _size: u64,
+    _writable: bool,
+) -> Option<Slot> {
+    let vi = owner(e, head, set)?;
+    e.new_android_slot(vi, head, set)
+}
+
+pub(crate) fn fill(
+    pixels: &mut PixelStorage,
+    stale: &Lines,
+    reference: &crate::kinds::Reference,
+) -> io::Result<u64> {
+    let PixelStorage::Android(buffer) = pixels else {
+        return Err(io::Error::other("not a hardware-buffer slot"));
+    };
+    buffer.write(reference.pixels, reference.stride, stale, reference.fourcc)
+}
+
+pub(crate) fn carry(e: &mut Engine, vi: usize, set: &Set, ix: usize) {
+    let slot = &set.slots[ix];
+    if let PixelStorage::Android(buffer) = &slot.pixels {
+        e.announce_android_slot(vi, u64::from(set.id), slot, buffer);
     }
 }
 

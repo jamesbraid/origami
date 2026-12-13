@@ -1021,26 +1021,7 @@ impl Engine {
         if self.viewers[vi].announced.contains(&s.region) {
             return;
         }
-        #[cfg(not(target_os = "android"))]
-        let PixelStorage::Shm(shm) = &s.pixels;
-        #[cfg(target_os = "android")]
-        let shm = match &s.pixels {
-            PixelStorage::Shm(shm) => shm,
-            PixelStorage::Android(buffer) => {
-                return self.announce_android_slot(vi, u64::from(set.id), s, buffer);
-            }
-        };
-        let access = wire::ACCESS_READ | if set.writable { wire::ACCESS_WRITE } else { 0 };
-        let r = wire::Region {
-            id: s.region,
-            kind: wire::KIND_SLOT,
-            storage: wire::STORAGE_SHM,
-            access,
-            size: shm.size,
-            payload: vec![],
-        };
-        self.viewers[vi].announced.insert(s.region);
-        self.queue(vi, r.encode(), Some(shm.grant()), Tag::Region(s.region));
+        (s.pixels.kind().carry)(self, vi, set, slot_ix);
     }
 
     /// Remove viewer `vi` (already marked gone): release its input, retire

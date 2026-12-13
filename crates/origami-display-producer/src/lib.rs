@@ -11,6 +11,7 @@ mod flow;
 #[cfg(any(target_os = "android", test))]
 mod handle;
 mod input;
+mod kinds;
 mod lines;
 mod plat;
 pub mod reference;
