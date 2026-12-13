@@ -1808,7 +1808,7 @@ class MainActivity : ComponentActivity() {
         if (session == null) return
         val row = machines.firstOrNull { it.key == key } ?: return
         if ((row.state == OrigamiMachineState.NOT_RUNNING || row.state == OrigamiMachineState.EXITED) &&
-            (machineAdmissions[key]?.allowed != true || key !in networkModeKeys || (!PRIVATE_NETWORK_ENABLED && key in privateNetworkKeys))) return
+            (machineAdmissions[key]?.allowed != true || key !in networkModeKeys)) return
         if (cdBusyKey == key || cdTransferKey == key || diskRepairKey == key || diskAddKey == key ||
             firmwareRepairKey == key || firmwarePickerKey == key) return
         if (navigation.selectedKey != key) selectMachine(key)

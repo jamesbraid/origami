@@ -218,12 +218,8 @@ internal fun MediaSetup(
     val selectedMemory = currentMemoryPerNodeMib ?: selected?.memoryDefaultMib
     val memoryAllowed = offeringAdmissions == null || selectedMemory != null &&
         selectedAdmissions.firstOrNull { it.memoryPerNodeMib == selectedMemory }?.allowed == true
-    val needsProm = when (selectedDiskChoice) {
-        OrigamiDiskChoice.READY -> selected?.let { origamiRequiresLocalProm(it.engine) } == true
-        OrigamiDiskChoice.IMAGE -> selected?.let { origamiRequiresLocalProm(it.engine) } == true
-        OrigamiDiskChoice.NO_DISK -> selected?.let { origamiRequiresLocalProm(it.engine) } == true
-        OrigamiDiskChoice.INSTALL -> false
-    }
+    val needsProm = selectedDiskChoice != OrigamiDiskChoice.INSTALL &&
+        selected?.let { origamiRequiresLocalProm(it.engine) } == true
     val diskReady = when (selectedDiskChoice) {
         OrigamiDiskChoice.READY -> ready?.loading == false && ready.selected != null
         OrigamiDiskChoice.IMAGE -> (disk != null || !externalDiskName.isNullOrBlank()) && diskProblem == null
