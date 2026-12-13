@@ -1350,7 +1350,8 @@ pub(crate) mod present {
         losses: origami_display::Losses,
         /// Why this view stopped rebuilding its device: shown on every draw.
         broken: Option<String>,
-        view: View,
+        /// None only while the view is rebuilt, or for good once it has given up.
+        view: Option<View>,
         compose: Compose,
         texture: Option<HeadTexture>,
         pixels: Vec<u8>,
@@ -1380,10 +1381,9 @@ pub(crate) mod present {
     }
 
     impl Inner {
-        /// The GPU lost its device or could not draw a lent picture: open a
-        /// new device and surface, and tell the display client to measure
-        /// again and reconnect. The machine runs on. Past the limit the cause
-        /// stays on the view instead.
+        /// The GPU lost its device or could not draw a lent picture: open a new
+        /// device and surface and have the display client reconnect. Past the
+        /// limit the cause stays on the view.
         fn gpu_trouble(&mut self, why: &str) {
             if self.broken.is_some() {
                 return;
@@ -1401,6 +1401,8 @@ pub(crate) mod present {
         fn rebuild(&mut self) -> Result<(), String> {
             let gpu = crate::engines::gpu::rebuild(self.gpu_generation)?;
             let (generation, _) = crate::engines::gpu::current();
+            // A window takes one swapchain at a time: free the old one first.
+            self.view = None;
             // SAFETY: the host's handles stay valid until detach, as at attach.
             let view = unsafe {
                 View::attach_to(&gpu, self.host, self.size.0, self.size.1, self.scale, false)
@@ -1408,11 +1410,29 @@ pub(crate) mod present {
             self.compose = Compose::new(&gpu);
             self.gpu = gpu;
             self.gpu_generation = generation;
-            self.view = view;
+            self.view = Some(view);
             // What was drawn lived on the lost device: the next frame redraws it.
             self.texture = None;
             self.cursor_tex = None;
+            // A cube's reflection is made on the old device and cannot be drawn into here.
+            *self
+                .machine
+                .reflection
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
             Ok(())
+        }
+
+        fn view(&self) -> Result<&View, Fail> {
+            self.view.as_ref().ok_or_else(|| {
+                Fail(
+                    Status::NoGpu,
+                    format!(
+                        "the view has no surface: {}",
+                        self.broken.as_deref().unwrap_or("it was not rebuilt")
+                    ),
+                )
+            })
         }
 
         fn give_up(&mut self, why: String) {
@@ -1571,7 +1591,7 @@ pub(crate) mod present {
                 host,
                 losses: origami_display::Losses::default(),
                 broken: None,
-                view,
+                view: Some(view),
                 texture: None,
                 pixels: Vec::new(),
                 cursor_tex: None,
@@ -1624,8 +1644,9 @@ pub(crate) mod present {
         ) -> Result<(), Fail> {
             self.size = size.unwrap_or(self.size);
             self.scale = scale.unwrap_or(self.scale);
-            self.view
-                .resize(&self.gpu, self.size.0, self.size.1, self.scale);
+            if let Some(view) = &mut self.view {
+                view.resize(&self.gpu, self.size.0, self.size.1, self.scale);
+            }
             Ok(())
         }
 
@@ -1654,7 +1675,9 @@ pub(crate) mod present {
                 Some((scale, x, y)) => {
                     origami_render::viewport_layout((texture.width, texture.height), scale, x, y).1
                 }
-                None => self.view.layout((texture.width, texture.height), self.mode),
+                None => self
+                    .view()?
+                    .layout((texture.width, texture.height), self.mode),
             };
             Ok(origami_view_layout {
                 size,
@@ -1676,7 +1699,9 @@ pub(crate) mod present {
         }
 
         pub(super) fn set_visible(&mut self, visible: bool) -> Result<(), Fail> {
-            self.view.set_visible(visible);
+            if let Some(view) = &mut self.view {
+                view.set_visible(visible);
+            }
             self.machine.machine.set_visible(visible)?;
             Ok(())
         }
@@ -1722,10 +1747,10 @@ pub(crate) mod present {
             origami_view_counters {
                 size,
                 reserved: 0,
-                presents: self.view.presents,
+                presents: self.view.as_ref().map_or(0, |v| v.presents),
                 take_ns: self.take_ns,
-                draw_ns: self.view.draw_ns,
-                present_ns: self.view.present_ns,
+                draw_ns: self.view.as_ref().map_or(0, |v| v.draw_ns),
+                present_ns: self.view.as_ref().map_or(0, |v| v.present_ns),
             }
         }
 
@@ -1736,9 +1761,9 @@ pub(crate) mod present {
                 return fail(Status::NotFound, "no picture has been drawn yet");
             };
             let draw = cursor_draw(&self.cursor, &self.cursor_tex);
-            let (w, h) = self.view.size();
-            let pixels = self
-                .view
+            let view = self.view()?;
+            let (w, h) = view.size();
+            let pixels = view
                 .readback(&self.gpu, texture, self.mode, draw.as_ref())
                 .map_err(|e| Fail(Status::Internal, e))?;
             Ok((w, h, pixels))
@@ -1775,7 +1800,7 @@ pub(crate) mod present {
             let start = std::time::Instant::now();
             // Changes pile up in the display while hidden; the first present
             // after showing takes them.
-            if !self.view.visible() {
+            if !self.view.as_ref().is_some_and(View::visible) {
                 return Ok(ORIGAMI_DRAWN_SKIPPED);
             }
             // Before the take: an error here must not drop a frame whose
@@ -1832,7 +1857,10 @@ pub(crate) mod present {
             if let Some(h) = &mut handoff {
                 h.before(&gpu.queue);
             }
-            let drawn = self.view.draw_pass(
+            let Some(view) = self.view.as_mut() else {
+                return fail(Status::NoGpu, "the view has no surface");
+            };
+            let drawn = view.draw_pass(
                 gpu,
                 true,
                 |enc| {
@@ -1895,9 +1923,9 @@ pub(crate) mod present {
             // An occluded window is drawn offscreen at its real size, which is what a runner's window gets.
             #[cfg(feature = "fake")]
             if matches!(drawn, Drawn::Presented | Drawn::Occluded) {
-                if let Some(t) = &self.texture {
-                    let l = self.view.layout((t.width, t.height), self.mode);
-                    let (w, h) = self.view.size();
+                if let (Some(t), Some(view)) = (&self.texture, &self.view) {
+                    let l = view.layout((t.width, t.height), self.mode);
+                    let (w, h) = view.size();
                     self.last = Some(origami_view_last_draw {
                         size: 0,
                         reserved: 0,
@@ -1907,7 +1935,7 @@ pub(crate) mod present {
                         y: l.y.round() as i32,
                         width: l.width.round() as u32,
                         height: l.height.round() as u32,
-                        presents: self.view.presents,
+                        presents: view.presents,
                     });
                 }
             }
