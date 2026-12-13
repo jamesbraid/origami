@@ -427,7 +427,6 @@ class LibraryDesignTest {
             emptyList(),
         )
         val dark = mutableStateOf(false)
-        val privateKeys = mutableStateOf(emptySet<String>())
         val knownNetworkKeys = mutableStateOf(setOf(blocked.key, available.key, queuedOne.key, queuedTwo.key))
         val pendingStarts = setOf(queuedOne.key, queuedTwo.key)
         val navigation = LibraryNavigation().apply { select(blocked.key) }
@@ -440,7 +439,6 @@ class LibraryDesignTest {
                     startCommand = startCommand,
                     machineMemoryAdmissions = admissions,
                     networkModes = origamiHostNetworkModes(),
-                    privateNetworkKeys = privateKeys.value,
                     knownNetworkKeys = knownNetworkKeys.value,
                     pendingStartKeys = pendingStarts,
                     navigation = navigation,
@@ -451,7 +449,6 @@ class LibraryDesignTest {
         for (isDark in listOf(false, true)) {
             compose.runOnIdle {
                 dark.value = isDark
-                privateKeys.value = emptySet()
                 knownNetworkKeys.value = setOf(blocked.key, available.key, queuedOne.key, queuedTwo.key)
             }
             compose.onNode(hasText(reason) and hasAnyAncestor(hasTestTag("machine-list"))).assertIsDisplayed()
@@ -468,18 +465,7 @@ class LibraryDesignTest {
             compose.runOnIdle { navigation.select(available.key) }
             compose.onNodeWithTag("machine-start-${available.key}").performScrollTo().assertIsEnabled()
 
-            compose.runOnIdle { privateKeys.value = setOf(available.key) }
-            val privateChoice = origamiHostNetworkModes().first {
-                it.mode == uniffi.origami_ffi.OrigamiNetworkMode.PRIVATE
-            }
-            compose.onNode(hasText(privateChoice.detail) and
-                hasAnyDescendant(hasTestTag("row-start-${available.key}"))).assertIsDisplayed()
-            compose.onNodeWithTag("row-start-${available.key}").assertIsNotEnabled()
-
-            compose.runOnIdle {
-                privateKeys.value = emptySet()
-                knownNetworkKeys.value = setOf(blocked.key)
-            }
+            compose.runOnIdle { knownNetworkKeys.value = setOf(blocked.key) }
             compose.onNode(hasText(origamiAndroidError(OrigamiAndroidError.COULD_NOT_LOAD_NETWORK_SETTINGS)) and
                 hasAnyDescendant(hasTestTag("row-start-${available.key}"))).assertIsDisplayed()
             compose.onNodeWithTag("row-start-${available.key}").assertIsNotEnabled()

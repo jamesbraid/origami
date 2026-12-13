@@ -184,11 +184,7 @@ internal class NetworkSettings {
     }
 
     fun forMachine(key: String?): NetworkSetting? = value?.takeIf { it.key == key }
-    fun canStart(key: String, privateNetworkEnabled: Boolean = false): Boolean =
-        forMachine(key)?.let {
-            !it.pending && it.mode != null &&
-                (it.mode != OrigamiNetworkMode.PRIVATE || privateNetworkEnabled)
-        } == true
+    fun canStart(key: String): Boolean = forMachine(key)?.let { !it.pending && it.mode != null } == true
 
     fun clear() {
         request = null
@@ -210,8 +206,6 @@ internal fun MachineLibrary(
     onNetwork: (String, OrigamiNetworkMode) -> Unit = { _, _ -> },
     onNetworkRetry: (String) -> Unit = {},
     networkModes: List<OrigamiNetworkChoice> = emptyList(),
-    privateNetworkEnabled: Boolean = false,
-    privateNetworkKeys: Set<String> = emptySet(),
     knownNetworkKeys: Set<String>? = null,
     navigation: LibraryNavigation = remember { LibraryNavigation() },
     onNew: () -> Unit = {},
@@ -274,8 +268,6 @@ internal fun MachineLibrary(
                     startBlockedKey = startBlockedKey,
                     pendingStartKeys = pendingStartKeys,
                     machineMemoryAdmissions = machineMemoryAdmissions,
-                    privateNetworkKeys = privateNetworkKeys,
-                    privateNetworkEnabled = privateNetworkEnabled,
                     knownNetworkKeys = knownNetworkKeys,
                     networkModes = networkModes,
                     storageWarningFreeBytes = storageWarningFreeBytes,
@@ -300,7 +292,6 @@ internal fun MachineLibrary(
                             onNetwork = onNetwork,
                             onNetworkRetry = onNetworkRetry,
                             networkModes = networkModes,
-                            privateNetworkEnabled = privateNetworkEnabled,
                             onBack = navigation::showLibrary,
                             onStart = onStart,
                             onScreen = onScreen,
@@ -398,7 +389,6 @@ private fun LibraryList(
     startBlockedKey: String?,
     pendingStartKeys: Set<String>,
     machineMemoryAdmissions: Map<String, OrigamiAndroidMemoryAdmission>?,
-    privateNetworkKeys: Set<String>, privateNetworkEnabled: Boolean,
     knownNetworkKeys: Set<String>?,
     networkModes: List<OrigamiNetworkChoice>,
     storageWarningFreeBytes: ULong?, onManageStorage: (() -> Unit)?,
@@ -490,14 +480,9 @@ private fun LibraryList(
                                 admissionUnavailable -> origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE)
                                 else -> null
                             }
-                            val privateNetworkProblem = networkModes.firstOrNull {
-                                it.mode == OrigamiNetworkMode.PRIVATE
-                            }?.detail?.takeIf {
-                                machine.key in privateNetworkKeys && !privateNetworkEnabled
-                            }
                             val networkCheckUnavailable = knownNetworkKeys != null && machine.key !in knownNetworkKeys
                             val rowStartProblem = admissionProblem
-                                ?: if (networkCheckUnavailable) origamiAndroidError(OrigamiAndroidError.COULD_NOT_LOAD_NETWORK_SETTINGS) else privateNetworkProblem
+                                ?: if (networkCheckUnavailable) origamiAndroidError(OrigamiAndroidError.COULD_NOT_LOAD_NETWORK_SETTINGS) else null
                             val rowStartAvailable = expanded && startCommand != null &&
                                 origamiCommandEnabled(startCommand.enabledWhen, machine.state) &&
                                 row.state != OrigamiShownState.NEEDS_UPGRADE &&
@@ -556,8 +541,7 @@ private fun LibraryList(
                                             onClick = { onStart(machine.key) },
                                             enabled = admission?.allowed != false && !admissionUnavailable &&
                                                 !networkCheckUnavailable && startBlockedKey != machine.key &&
-                                                machine.key !in pendingStartKeys &&
-                                                (machine.key !in privateNetworkKeys || privateNetworkEnabled),
+                                                machine.key !in pendingStartKeys,
                                             modifier = Modifier.testTag("row-start-${machine.key}"),
                                         )
                                     }) else null,
@@ -624,7 +608,7 @@ internal fun OrigamiTone.statusTone(): OrigamiStatusTone = when (this) {
 private fun MachineDetail(
     machine: OrigamiMachineSummary, expanded: Boolean, displayKeys: Set<String>, interruption: InterruptionWarning.Notice?,
     network: NetworkSetting?, onNetwork: (String, OrigamiNetworkMode) -> Unit, onNetworkRetry: (String) -> Unit,
-    networkModes: List<OrigamiNetworkChoice>, privateNetworkEnabled: Boolean,
+    networkModes: List<OrigamiNetworkChoice>,
     onBack: () -> Unit, onStart: (String) -> Unit, onScreen: (String) -> Unit, onSerial: (String) -> Unit,
     onDiagnostics: (String) -> Unit, onSettings: (String) -> Unit, startBlockedKey: String?,
     pendingStartKeys: Set<String>,
@@ -668,17 +652,11 @@ private fun MachineDetail(
         memoryCheckUnavailable -> origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE)
         else -> null
     }
-    val privateNetworkProblem = networkModes.firstOrNull {
-        it.mode == OrigamiNetworkMode.PRIVATE
-    }?.detail?.takeIf {
-        network?.mode == OrigamiNetworkMode.PRIVATE && !privateNetworkEnabled
-    }
-    val startProblem = memoryProblem ?: privateNetworkProblem
+    val startProblem = memoryProblem
     val memoryBlocksStart = memoryAdmission?.allowed == false || memoryCheckUnavailable
     val startEnabled = (machine.state == OrigamiMachineState.NOT_RUNNING || machine.state == OrigamiMachineState.EXITED) &&
         network?.pending == false && network.mode != null && startBlockedKey != machine.key &&
-        machine.key !in pendingStartKeys && !memoryBlocksStart &&
-        (network.mode != OrigamiNetworkMode.PRIVATE || privateNetworkEnabled)
+        machine.key !in pendingStartKeys && !memoryBlocksStart
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val paneLabel = origamiLibraryLabel(OrigamiLibraryLabel.MACHINE_DETAILS)
     Scaffold(
@@ -769,7 +747,7 @@ private fun MachineDetail(
                     }
                     if (machine.cards.isNotEmpty()) SummaryCards(machine, expanded)
                     if (canConfigure) {
-                        NetworkChoices(machine.key, network, networkModes, privateNetworkEnabled, onNetwork, onNetworkRetry)
+                        NetworkChoices(machine.key, network, networkModes, onNetwork, onNetworkRetry)
                         removableMedia(machine)
                     }
                 }
@@ -854,7 +832,7 @@ private fun SummaryCards(machine: OrigamiMachineSummary, expanded: Boolean) {
 
 @Composable
 private fun NetworkChoices(
-    key: String, network: NetworkSetting?, networkModes: List<OrigamiNetworkChoice>, privateNetworkEnabled: Boolean,
+    key: String, network: NetworkSetting?, networkModes: List<OrigamiNetworkChoice>,
     onNetwork: (String, OrigamiNetworkMode) -> Unit, onNetworkRetry: (String) -> Unit,
 ) {
     Column {
@@ -865,11 +843,7 @@ private fun NetworkChoices(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
             networkModes.forEach { choice ->
                 val selected = network?.mode == choice.mode
-                val enabled = !pending && when (choice.mode) {
-                    OrigamiNetworkMode.USER -> network?.outboundAvailable == true
-                    OrigamiNetworkMode.PRIVATE -> privateNetworkEnabled
-                    else -> true
-                }
+                val enabled = !pending && (choice.mode != OrigamiNetworkMode.USER || network?.outboundAvailable == true)
                 OrigamiListItem(
                     modifier = Modifier.selectable(selected = selected, enabled = enabled,
                         role = Role.RadioButton, onClick = { onNetwork(key, choice.mode) }),

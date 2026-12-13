@@ -170,7 +170,6 @@ private data class SettingsPage(
 )
 
 private val cleanedMediaStages = AtomicBoolean(false)
-private const val PRIVATE_NETWORK_ENABLED = true
 
 private class ScreenSession(
     val key: String,
@@ -417,7 +416,6 @@ class MainActivity : ComponentActivity() {
     }
     private var machines: List<OrigamiMachineSummary> by mutableStateOf(emptyList())
     private var machineAdmissions by mutableStateOf<Map<String, OrigamiAndroidMemoryAdmission>>(emptyMap())
-    private var privateNetworkKeys by mutableStateOf<Set<String>>(emptySet())
     private var mutedKeys by mutableStateOf<Set<String>>(emptySet())
     private var pendingStartKeys by mutableStateOf<Set<String>>(emptySet())
     private var sessionOwnedKeys by mutableStateOf<Set<String>>(emptySet())
@@ -588,7 +586,6 @@ class MainActivity : ComponentActivity() {
             diagnosticsFailure = origamiAndroidError(OrigamiAndroidError.COULD_NOT_OPEN_THE_MACHINE_SERVICE)
             pendingNetworkStart = null
             machineAdmissions = emptyMap()
-            privateNetworkKeys = emptySet()
             mutedKeys = emptySet()
             pendingStartKeys = emptySet()
             sessionOwnedKeys = emptySet()
@@ -634,8 +631,6 @@ class MainActivity : ComponentActivity() {
                     } }.getOrNull()
                 }
             val admissions = machineDetails.associate { it.first to it.second }
-            val privateKeys = machineDetails.filter { it.third == OrigamiNetworkMode.PRIVATE }
-                .map { it.first }.toSet()
             val availableCommands = core.commands()
             val details = list.firstOrNull { it.key == selectedKey }?.let { row ->
                 runCatching {
@@ -663,7 +658,6 @@ class MainActivity : ComponentActivity() {
                     pendingStartKeys = list.filter { local.startCancellation(it.key) != null }.map { it.key }.toSet()
                     sessionOwnedKeys = list.filter { local.copyModeFor(it.key) != null }.map { it.key }.toSet()
                     machineAdmissions = admissions
-                    privateNetworkKeys = privateKeys
                     networkModeKeys = machineDetails.map { it.first }.toSet()
                     libraryError = null
                     libraryFailureMessage = null
@@ -1316,7 +1310,7 @@ class MainActivity : ComponentActivity() {
                     if (pendingNetworkStart == key && navigation.selectedKey == key &&
                         networkSettings.forMachine(key)?.pending == false) {
                         pendingNetworkStart = null
-                        if (networkSettings.canStart(key, PRIVATE_NETWORK_ENABLED)) requestStart(key)
+                        if (networkSettings.canStart(key)) requestStart(key)
                     }
                 }
             }
@@ -1813,7 +1807,7 @@ class MainActivity : ComponentActivity() {
         val row = machines.firstOrNull { it.key == key } ?: return false
         val memoryAllowed = if (row.state == OrigamiMachineState.NOT_RUNNING || row.state == OrigamiMachineState.EXITED)
             machineAdmissions[key]?.allowed == true else true
-        return key !in sessionOwnedKeys && session?.copyModeFor(key) == null && networkSettings.canStart(key, PRIVATE_NETWORK_ENABLED) && memoryAllowed && cdBusyKey != key && cdTransferKey != key &&
+        return key !in sessionOwnedKeys && session?.copyModeFor(key) == null && networkSettings.canStart(key) && memoryAllowed && cdBusyKey != key && cdTransferKey != key &&
             diskRepairKey != key && diskAddKey != key && firmwareRepairKey != key && firmwarePickerKey != key
     }
 
@@ -1825,7 +1819,7 @@ class MainActivity : ComponentActivity() {
         if (cdBusyKey == key || cdTransferKey == key || diskRepairKey == key || diskAddKey == key ||
             firmwareRepairKey == key || firmwarePickerKey == key) return
         if (navigation.selectedKey != key) selectMachine(key)
-        if (networkSettings.canStart(key, PRIVATE_NETWORK_ENABLED)) requestStart(key)
+        if (networkSettings.canStart(key)) requestStart(key)
         else {
             pendingNetworkStart = key
             loadNetwork(key)
@@ -3044,8 +3038,6 @@ class MainActivity : ComponentActivity() {
                             interruption = interruption.forMachine(selected?.key, selected?.state),
                             network = networkSettings.forMachine(selected?.key), onNetwork = ::saveNetwork,
                             networkModes = origamiHostNetworkModes(),
-                            privateNetworkEnabled = PRIVATE_NETWORK_ENABLED,
-                            privateNetworkKeys = privateNetworkKeys,
                             knownNetworkKeys = networkModeKeys,
                             onNetworkRetry = ::loadNetwork, navigation = navigation, onNew = ::openSetup,
                             onStart = ::requestStartFromLibrary, onScreen = { requestSurface(it, OrigamiSurface.SCREEN) },

@@ -74,12 +74,11 @@ class NetworkSettingsTest {
         assertEquals(NetworkProblem.OutboundUnavailable, state.forMachine("one")?.error)
     }
 
-    @Test fun persistedPrivateModeWaitsForBackendEnablement() {
+    @Test fun persistedPrivateModeCanStart() {
         val state = NetworkSettings()
         val request = state.load("one")
         state.complete(request, OrigamiNetworkMode.PRIVATE)
-        assertFalse(state.canStart("one"))
-        assertTrue(state.canStart("one", privateNetworkEnabled = true))
+        assertTrue(state.canStart("one"))
     }
 
     @Test fun unsupportedPersistedModesRequireAnExplicitChoice() {

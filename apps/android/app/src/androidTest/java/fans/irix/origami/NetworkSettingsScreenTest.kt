@@ -54,13 +54,12 @@ class NetworkSettingsScreenTest {
         compose.onNodeWithText(label(OrigamiNetworkMode.USER)).assertIsNotEnabled()
     }
 
-    @Test fun privateModeUsesCoreChoiceAndStaysDisabledUntilBackendIsEnabled() {
+    @Test fun privateModeUsesCoreChoiceAndStarts() {
         val machine = OrigamiMachineSummary(
             "test", "Test machine", "indy", "Indy", null, null, emptyList(),
             true, true, 1u, 128u, OrigamiMachineState.NOT_RUNNING, null, false, null,
         )
         val privateChoice = origamiHostNetworkModes().first { it.mode == OrigamiNetworkMode.PRIVATE }
-        val enabled = mutableStateOf(false)
         val savedMode = mutableStateOf(OrigamiNetworkMode.NONE)
         var chosen: Pair<String, OrigamiNetworkMode>? = null
         compose.setContent {
@@ -69,18 +68,14 @@ class NetworkSettingsScreenTest {
                 expanded = false,
                 network = NetworkSetting(machine.key, savedMode.value, false, null),
                 networkModes = listOf(privateChoice),
-                privateNetworkEnabled = enabled.value,
                 onNetwork = { key, mode -> chosen = key to mode },
             )
         }
 
         compose.onNodeWithText(machine.name).performClick()
-        compose.onNodeWithText(privateChoice.label).assertIsDisplayed().assertIsNotEnabled()
+        compose.onNodeWithText(privateChoice.label).assertIsDisplayed().assertIsEnabled()
         compose.onNodeWithText(privateChoice.detail).assertIsDisplayed()
-        compose.onNodeWithText(origamiUiString(OrigamiUiString.START)).assertIsEnabled()
         compose.runOnIdle { savedMode.value = OrigamiNetworkMode.PRIVATE }
-        compose.onNodeWithText(origamiUiString(OrigamiUiString.START)).assertIsNotEnabled()
-        compose.runOnIdle { enabled.value = true }
         compose.onNodeWithText(origamiUiString(OrigamiUiString.START)).assertIsEnabled()
         compose.onNodeWithText(privateChoice.label).performClick()
         compose.runOnIdle { assertEquals(machine.key to OrigamiNetworkMode.PRIVATE, chosen) }
