@@ -4,6 +4,10 @@ name: render-windows
 on:
   workflow_dispatch:
 
+concurrency:
+  group: render-windows-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     if: github.server_url != 'https://github.com'

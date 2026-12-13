@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: display-windows-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     if: github.server_url != 'https://github.com'
@@ -101,7 +105,8 @@ jobs:
 
   qemu-build:
     if: github.server_url != 'https://github.com' && inputs.qemu_ref != ''
-    runs-on: ${{ vars.CI_RUNNER }}
+    # Cross-compiling QEMU invokes the Docker daemon via scripts/ci/runner-setup.
+    runs-on: ${{ vars.CI_DOCKER_RUNNER || 'docker' }}
     timeout-minutes: 90
     env:
       CI_STEP: /tmp/ci-current-step

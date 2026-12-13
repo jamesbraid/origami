@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: package-windows-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   native:
     if: github.server_url != 'https://github.com'

@@ -8,6 +8,10 @@ on:
         description: QEMU release tag
         default: sgi-origami-11.1.90-2
 
+concurrency:
+  group: app-windows-qemu-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   native:
     if: github.server_url != 'https://github.com'
