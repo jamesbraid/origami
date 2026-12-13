@@ -260,15 +260,13 @@ impl RunnerEngine {
                 self.inner.runtime(),
                 &self.options.with_admission(admission.clone()),
             )
-            .map_err(|e| e.to_string())
         };
         match start(gpu) {
-            Ok(pid) => Ok(pid),
-            Err(e) if gpu.is_some() && e.contains("display-shm-gpu") => {
+            Err(e) if gpu.is_some() && e.to_string().contains("display-shm-gpu") => {
                 eprintln!("origami: this QEMU cannot export GPU memory; copying instead");
-                Ok(start(None)?)
+                start(None)
             }
-            Err(e) => Err(e.into()),
+            other => other,
         }
     }
 
@@ -1902,6 +1900,28 @@ mod tests {
         });
         on.poll_run_problem();
         asked.join().unwrap();
+    }
+
+    #[test]
+    fn starting_a_machine_that_is_running_keeps_the_busy_kind() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let _runner = machine_control::lock_for_edit(dir.path(), "run").unwrap();
+        let record = machine_control::Record {
+            pid: std::process::id(),
+            ..Default::default()
+        };
+        machine_control::write(dir.path(), &record).unwrap();
+        let engine = RunnerEngine::new(
+            Runtime::with_paths(root.path(), root.path(), None),
+            "x".into(),
+        );
+        let error = engine.start_runner(dir.path(), None).unwrap_err();
+        assert_eq!(
+            origami_machine::error::Kinded::kind_of(&*error),
+            Some(origami_machine::error::Kind::Busy),
+            "{error}"
+        );
     }
 
     #[test]
