@@ -189,7 +189,8 @@ platform; it waits for the GPU, so keep it off the frame path.
 
 Input goes to QEMU on the display socket as typed events.
 `OrigamiMachine` `control` (reset, power, NMI, pause, resume) and `screendump`
-use QMP; `change_media` is not available on a runner machine.
+use QMP; `change_media` on a running machine goes to the engine, through the
+runner for a machine it hosts.
 
 ## Bindings tests
 

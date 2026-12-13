@@ -1770,6 +1770,35 @@ fn the_cd_is_swapped_and_ejected_on_a_stopped_machine() {
 }
 
 #[test]
+fn the_cd_is_swapped_and_ejected_on_a_running_machine_through_its_session() {
+    let f = fixture();
+    let key = f.create("live", "fake.1");
+    let machine = f.core.open_machine(&key).unwrap();
+    let (a, b) = (f.root.path().join("a.iso"), f.root.path().join("b.iso"));
+    std::fs::write(&a, [1u8; 512]).unwrap();
+    std::fs::write(&b, [2u8; 512]).unwrap();
+    machine
+        .apply_change(&Change::AttachDrive(crate::DriveRequest {
+            file: a,
+            kind: crate::DriveKind::Cdrom,
+            target: 4,
+            overlay: false,
+        }))
+        .unwrap();
+    let machine = f.core.start_machine(&key).unwrap();
+    let session = f.session(&key);
+    machine.change_media("cdrom4", Some(&b)).unwrap();
+    machine.change_media("cdrom4", None).unwrap();
+    assert_eq!(
+        session.media_changes(),
+        [
+            ("cdrom4".to_string(), Some(b)),
+            ("cdrom4".to_string(), None)
+        ]
+    );
+}
+
+#[test]
 fn a_disk_is_named_by_its_operating_system_and_read_again_when_it_changes() {
     let f = fixture();
     let image = f.root.path().join("irix.img");
