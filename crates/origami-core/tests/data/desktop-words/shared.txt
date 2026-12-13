@@ -1,0 +1,1384 @@
+
+== text
+AboutOrigami: "About Origami"
+Acknowledgements: "Acknowledgements"
+ActualSize: "Actual size"
+Add: "Add"
+AddADiskImage: "Add a disk image…"
+AddAPackage: "Add a package"
+AddAPackage2: "Add a package…"
+AddAPortForward: "Add a port forward…"
+Address: "Address"
+AddressForSharedFolders: "Address for shared folders"
+Advanced: "Advanced"
+Artwork: "Artwork"
+Back: "Back"
+Bridged: "Bridged"
+BuiltOn: "Built on"
+Cancel: "Cancel"
+CancelInstall: "Cancel install"
+CancelQuit: "Cancel quit"
+CancelStart: "Cancel start"
+CaptureMouse: "Capture mouse"
+CaptureOnClick: "Capture on click"
+ChangeCd: "Change CD"
+CheckAgain: "Check again"
+CheckNow: "Check now"
+CheckThoroughlyAlsoReadsThe: "Check thoroughly (also reads the downloaded discs)"
+Choose: "Choose…"
+ChooseAnImage: "Choose an image…"
+ChooseFile: "Choose file…"
+ChooseFolder: "Choose folder…"
+ChooseTheFolderThatHoldsYourMachines: "Choose the folder that holds your machines"
+Close: "Close"
+CommandLine: "Command line"
+Console: "Console"
+ConsoleInNewWindow: "Console in new window"
+ConsoleSerialLine: "Console serial line"
+Continue: "Continue"
+Copied: "Copied"
+Copy: "Copy"
+CopyReport: "Copy report"
+CopyVersionInformation: "Copy version information"
+Cores: "cores"
+Cpu: "CPU"
+CpuLoad: "CPU load"
+CpuUse: "CPU use"
+Create: "Create"
+Custom: "Custom"
+Delete: "Delete"
+Detach: "Detach"
+Diagnostics: "Diagnostics"
+Disk: "Disk"
+DiskSize: "Disk size"
+DiskSizeGb: "Disk size (GB)"
+Done: "Done"
+Download: "Download"
+DownloadThem: "Download them"
+DownloadedDisks: "Downloaded disks"
+DrawOnTheHostGpu: "Draw on the host GPU"
+Drives: "Drives"
+Eject: "Eject"
+EmulatedCpusOnly: "emulated CPUs only"
+Engine: "Engine"
+EraseThisDiskAndInstall: "Erase this disk and install onto it"
+EthernetAddress: "Ethernet address"
+Fit: "Fit"
+Folder: "Folder"
+FollowMyMouse: "Follow my mouse"
+ForceQuitInstead: "Force quit instead"
+FromTheMachineId: "From the machine ID"
+FullScreen: "Full screen"
+Gb: "GB"
+General: "General"
+Graphics: "Graphics"
+GuestPort: "Guest port"
+HostPort: "Host port"
+HowShouldChangesBeKept: "How should changes be kept?"
+HowToSetThisUp: "How to set this up"
+IFixedItAtInst: "I fixed it at Inst>"
+Input: "Input"
+InsertACdImage: "Insert a CD image…"
+Install: "Install"
+InstallIrix: "Install IRIX"
+InstallIrixAfterCreating: "Install IRIX after creating"
+InternetThroughThisComputer: "Internet through this computer."
+InternetThroughThisDevice: "Internet through this device."
+KeepRunning: "Keep running"
+KeyboardShortcuts: "Keyboard shortcuts"
+LessThanATenthOfACore: "less than 0.1 cores"
+Licences: "Licences"
+Logs: "Logs"
+Machine: "Machine"
+MachineFolder: "Machine folder"
+MachineId: "Machine ID"
+MachineIdRange: "Machine ID (1 to 2999)"
+Machines: "Machines"
+MemoryPerNode: "Memory per node"
+Mode: "Mode"
+Model: "Model"
+More: "More"
+Name: "Name"
+NameInIrix: "Name in IRIX"
+NeedsAnInternetConnection: "Needs an internet connection until the install ends."
+NeedsUpgrade: "Needs upgrade"
+Network: "Network"
+NewMachine: "New machine"
+NewMachineFromThisDisk: "New machine from this disk"
+NoDownloadedDisks: "No downloaded disks"
+Nodes: "Nodes"
+Ok: "OK"
+OpenInNewWindow: "Open in new window"
+OpenTheMainMenu: "Open the main menu"
+Origami: "Origami"
+PackagesToInstallOnePerLine: "Packages to install, one per line"
+Pause: "Pause"
+Photographs: "Photographs"
+Pointer: "Pointer"
+PortForwards: "Port forwards"
+PowerOff: "Power off"
+PowerOffToChangeHardwareSettings: "Power off to change hardware settings."
+PoweringOff: "Powering off"
+Preferences: "Preferences"
+Processor: "Processor"
+ProcessorAndMemory: "Processor & memory"
+ProcessorsPerNode: "Processors per node"
+QuitAndLeaveRunning: "Quit and leave running"
+Reading: "Reading…"
+Recommended: "Recommended"
+Remove: "Remove"
+Reset: "Reset"
+Resets: "Resets"
+Restart: "Restart"
+Resume: "Resume"
+RunTheseAsRootIn: "Run these as root in IRIX once it is up with nfs.sw.nfs installed. Files you write land on this computer as you."
+Screen: "Screen"
+Screenshot: "Screenshot"
+SearchComponentsAndLicences: "Search components and licences"
+Seen: "Seen"
+SelectAMachineFirst: "Select a machine first."
+SetTheAddressInNetwork: "Set the address in Network"
+Settings: "Settings"
+ShareAFolder: "Share a folder…"
+SharedFolders: "Shared folders"
+ShowConsole: "Show console"
+ShowDetails: "Show details"
+ShowLogs: "Show logs"
+ShowMachine: "Show machine"
+ShowOrHideTheEmulated: "Show or hide the emulated CPU load"
+ShowOrHideTheLibrary: "Show or hide the library"
+ShowScreen: "Show screen"
+ShowingTheConsole: "Showing the console"
+ShowingTheScreen: "Showing the screen"
+SourceAFileOrAn: "Source: a file or an HTTPS address"
+Start: "Start"
+StartAgain: "Start again"
+StartOver: "Start over"
+Started: "Started"
+StartingUpTheSystem: "Starting up the system…"
+StartupFirmware: "Startup & firmware"
+StartupMessagesOn: "Startup messages on"
+StopSharing: "Stop sharing"
+Storage: "Storage"
+Thanks: "Thanks"
+TheConsoleUsesThisLine: "The console uses this line. On a machine with graphics, the PROM may print on the screen instead."
+TheMachinePausedBecauseTheresNo: "The machine paused because there's no space left to write to its disk."
+TheMachineStopped: "The machine stopped."
+ThisComputer: "This computer"
+ThisMachineHasNoCdDrive: "This machine has no CD drive."
+ThisMachineHasNoScreen: "This machine has no screen."
+ThisMachineIsRunningHardware: "This machine is running. Hardware settings are locked until it is powered off."
+TwoTimes: "2×"
+TypeIt: "Type it"
+TypeLabel: "Type"
+Upgrade: "Upgrade"
+UseDiscsIAlreadyHave: "Use discs I already have"
+UseThisAddressInstead: "Use this address instead"
+Versions: "Versions"
+WatchFor: "Watch for"
+WhereShouldTheDiscsComeFrom: "Where should the discs come from?"
+WhereShouldTheDiskLive: "Where should the disk live?"
+
+== machine states
+Stopped label: StateLabel {
+    word: "Stopped",
+    tone: None,
+}
+Stopped library line: LibraryLine {
+    text: "Fuel",
+    tone: None,
+}
+Stopped row description: "fuel, Fuel, Stopped, IRIX 6.5.30"
+Stopped showing: "Showing fuel, stopped"
+Starting label: StateLabel {
+    word: "Starting",
+    tone: Caution,
+}
+Starting library line: LibraryLine {
+    text: "Starting",
+    tone: Caution,
+}
+Starting row description: "fuel, Fuel, Starting, IRIX 6.5.30"
+Starting showing: "Showing fuel, starting"
+Running label: StateLabel {
+    word: "Running",
+    tone: Success,
+}
+Running library line: LibraryLine {
+    text: "Running",
+    tone: Success,
+}
+Running row description: "fuel, Fuel, Running, IRIX 6.5.30"
+Running showing: "Showing fuel, running"
+Paused label: StateLabel {
+    word: "Paused",
+    tone: Caution,
+}
+Paused library line: LibraryLine {
+    text: "Paused",
+    tone: Caution,
+}
+Paused row description: "fuel, Fuel, Paused, IRIX 6.5.30"
+Paused showing: "Showing fuel, paused"
+Saving label: StateLabel {
+    word: "Saving",
+    tone: Caution,
+}
+Saving library line: LibraryLine {
+    text: "Saving",
+    tone: Caution,
+}
+Saving row description: "fuel, Fuel, Saving, IRIX 6.5.30"
+Saving showing: "Showing fuel, saving"
+LeftRunning label: StateLabel {
+    word: "Left running",
+    tone: Caution,
+}
+LeftRunning library line: LibraryLine {
+    text: "Left running",
+    tone: Caution,
+}
+LeftRunning row description: "fuel, Fuel, Left running, IRIX 6.5.30"
+LeftRunning showing: "Showing fuel, left running"
+Installing label: StateLabel {
+    word: "Installing",
+    tone: Caution,
+}
+Installing library line: LibraryLine {
+    text: "Installing",
+    tone: Caution,
+}
+Installing row description: "fuel, Fuel, Installing, IRIX 6.5.30"
+Installing showing: "Showing fuel, installing"
+NoPicture label: StateLabel {
+    word: "No picture",
+    tone: Critical,
+}
+NoPicture library line: LibraryLine {
+    text: "No picture",
+    tone: Critical,
+}
+NoPicture row description: "fuel, Fuel, No picture, IRIX 6.5.30"
+NoPicture showing: "Showing fuel, no picture"
+Exited label: StateLabel {
+    word: "Stopped unexpectedly",
+    tone: Critical,
+}
+Exited library line: LibraryLine {
+    text: "Stopped unexpectedly",
+    tone: Critical,
+}
+Exited row description: "fuel, Fuel, Stopped unexpectedly, IRIX 6.5.30"
+Exited showing: "Showing fuel, stopped unexpectedly"
+NeedsUpgrade label: StateLabel {
+    word: "Needs upgrade",
+    tone: Caution,
+}
+NeedsUpgrade library line: LibraryLine {
+    text: "Needs upgrade",
+    tone: Caution,
+}
+NeedsUpgrade row description: "fuel, Fuel, Needs upgrade, IRIX 6.5.30"
+NeedsUpgrade showing: "Showing fuel, needs upgrade"
+CantOpen label: StateLabel {
+    word: "Can't open",
+    tone: Critical,
+}
+CantOpen library line: LibraryLine {
+    text: "Can't open",
+    tone: Critical,
+}
+CantOpen row description: "fuel, Fuel, Can't open, IRIX 6.5.30"
+CantOpen showing: "Showing fuel, can't open"
+row in own window: "fuel, Stopped, in its own window"
+own window page: OwnWindowPage {
+    title: "fuel is open in its own window",
+    show: "Show window",
+    bring_back: "Bring back",
+}
+pointer status follows=false captured=false: "Click to capture"
+pointer status follows=false captured=true: "Captured"
+pointer status follows=true captured=false: "Follows mouse"
+pointer status follows=true captured=true: "Follows mouse"
+
+== labels
+engine qemu: "QEMU (Origami)"
+engine iris: "Iris"
+engine other: "other"
+memory 64: "64 MB"
+memory 256: "256 MB"
+memory 1024: "1 GB"
+memory 2048: "2 GB"
+memory 1536: "1536 MB"
+cards one node: [
+    SummaryCard {
+        title: "Memory",
+        value: "256 MB",
+    },
+    SummaryCard {
+        title: "Model",
+        value: "Fuel",
+    },
+]
+cards many nodes: [
+    SummaryCard {
+        title: "Memory",
+        value: "4 GB",
+    },
+    SummaryCard {
+        title: "Nodes",
+        value: "4",
+    },
+    SummaryCard {
+        title: "Model",
+        value: "Origin 350",
+    },
+    SummaryCard {
+        title: "System",
+        value: "IRIX 6.5.30",
+    },
+]
+diagnostics group: DiagnosticsGroup {
+    title: "octane2",
+    text: "Machine:         octane2\nModel:           Octane2\nEngine:          QEMU (sgi-origami 11.1.90-6)\nStatus:          Running\nDetails:         The machine is running.\nLast error:      none\nDisplay 0:       1280 x 1024, picture yes, frame 47\nConsole:         connected, 143 bytes\nFrame updates:   48 received, 47 shown\nStarted:         2026-12-05 21:03:22 UTC, 3 minutes ago\nResets:          3\nCPU use:         1.1 cores\nMachine folder:  ~/Origami/octane2\nLogs:            runner.log 41 MB, serial.log 3 KB\n",
+    folded: Some(
+        DiagnosticsFold {
+            title: "Command line",
+            text: "~/qemu -drive file=~/Origami/octane2/d.img",
+        },
+    ),
+}
+diagnostics rows:
+Machine:         octane2
+Model:           Octane2
+Engine:          QEMU (sgi-origami 11.1.90-6)
+Status:          Running
+Details:         The machine is running.
+Last error:      none
+Display 0:       1280 x 1024, picture yes, frame 47
+Console:         connected, 143 bytes
+Frame updates:   48 received, 47 shown
+Started:         2026-12-05 21:03:22 UTC, 3 minutes ago
+Resets:          3
+CPU use:         1.1 cores
+Machine folder:  ~/Origami/octane2
+Logs:            runner.log 41 MB, serial.log 3 KB
+
+--
+diagnostics copy:
+Versions
+Origami 0.8.0
+QEMU (sgi-origami 11.1.90-5)
+
+This computer
+Architecture:   arm64
+
+octane2
+Machine:         octane2
+Model:           Octane2
+Engine:          QEMU (sgi-origami 11.1.90-6)
+Status:          Running
+Details:         The machine is running.
+Last error:      none
+Display 0:       1280 x 1024, picture yes, frame 47
+Console:         connected, 143 bytes
+Frame updates:   48 received, 47 shown
+Started:         2026-12-05 21:03:22 UTC, 3 minutes ago
+Resets:          3
+CPU use:         1.1 cores
+Machine folder:  ~/Origami/octane2
+Logs:            runner.log 41 MB, serial.log 3 KB
+Command line: ~/qemu -drive file=~/Origami/octane2/d.img
+
+--
+diagnostics reading: [
+    DiagnosticsGroup {
+        title: "Versions",
+        text: "Reading…\n",
+        folded: None,
+    },
+    DiagnosticsGroup {
+        title: "This computer",
+        text: "Reading…\n",
+        folded: None,
+    },
+]
+component lines: "Origami 0.8.0\nQEMU (sgi-origami 11.1.90-5)\n"
+details with versions: "It broke.\n\nOrigami 0.8.0\nQEMU (sgi-origami 11.1.90-5)\n"
+osview: Osview {
+    bars: [
+        OsviewBar {
+            title: "CPU 0 host time",
+            legend: [
+                OsviewKey {
+                    label: "user",
+                    rgb: 255,
+                },
+                OsviewKey {
+                    label: "sys",
+                    rgb: 16711680,
+                },
+                OsviewKey {
+                    label: "spare",
+                    rgb: 65280,
+                },
+            ],
+            segments: [
+                OsviewSegment {
+                    fraction: 0.3,
+                    rgb: 255,
+                },
+                OsviewSegment {
+                    fraction: 0.1,
+                    rgb: 16711680,
+                },
+                OsviewSegment {
+                    fraction: 0.59999996,
+                    rgb: 65280,
+                },
+            ],
+        },
+        OsviewBar {
+            title: "CPU 1 host time",
+            legend: [
+                OsviewKey {
+                    label: "user",
+                    rgb: 255,
+                },
+                OsviewKey {
+                    label: "sys",
+                    rgb: 16711680,
+                },
+                OsviewKey {
+                    label: "spare",
+                    rgb: 65280,
+                },
+            ],
+            segments: [
+                OsviewSegment {
+                    fraction: 0.6,
+                    rgb: 255,
+                },
+                OsviewSegment {
+                    fraction: 0.05,
+                    rgb: 16711680,
+                },
+                OsviewSegment {
+                    fraction: 0.34999996,
+                    rgb: 65280,
+                },
+            ],
+        },
+    ],
+    ticks: 10,
+    background: 12566463,
+    bar_background: 0,
+    caption: "Emulated CPU load, measured on the host, not the guest",
+    note: None,
+}
+osview unavailable: Osview {
+    bars: [],
+    ticks: 10,
+    background: 12566463,
+    bar_background: 0,
+    caption: "Emulated CPU load, measured on the host, not the guest",
+    note: Some(
+        "The load cannot be read.",
+    ),
+}
+osview caption: "Emulated CPU load, measured on the host, not the guest"
+
+== empty states
+NoMachines: EmptyState {
+    title: "No machines yet",
+    sentence: "Create one to start using Origami.",
+    button: Some(
+        "New machine",
+    ),
+}
+NoneSelected: EmptyState {
+    title: "Choose a machine",
+    sentence: "Pick one in the library.",
+    button: None,
+}
+NoSharedFolders: EmptyState {
+    title: "No shared folders",
+    sentence: "Share a folder to use it from IRIX.",
+    button: Some(
+        "Share a folder…",
+    ),
+}
+NoDownloadedDisks: EmptyState {
+    title: "No downloaded disks",
+    sentence: "Ready-made disks you download appear here.",
+    button: None,
+}
+
+== formatted words
+machine id caption: "Sets the machine's serial number, host ID and Ethernet address. 7 is the next free ID."
+power off: "Powering off fuel…"
+force quit: "Force quitting fuel…"
+version line: "Version 0.8.0"
+install footer: "Install files ready: IRIX 6.5.30, 5 discs"
+waiting for: "Waiting for Option?"
+guide header: "Install IRIX, step 3 of 22"
+
+== disks
+disk options ready=true: [
+    DiskOption {
+        choice: Ready,
+        title: "Ready-made IRIX disk",
+        caption: "IRIX installed and ready to start.",
+        recommended: true,
+    },
+    DiskOption {
+        choice: Install,
+        title: "Install IRIX from discs",
+        caption: "Start with an empty disk and run the install assistant.",
+        recommended: false,
+    },
+    DiskOption {
+        choice: Image,
+        title: "Use a disk image I already have",
+        caption: "A .chd, .qcow2, .img or .raw file.",
+        recommended: false,
+    },
+    DiskOption {
+        choice: NoDisk,
+        title: "No disk",
+        caption: "Add one later in Settings.",
+        recommended: false,
+    },
+]
+disk options ready=false: [
+    DiskOption {
+        choice: Install,
+        title: "Install IRIX from discs",
+        caption: "Start with an empty disk and run the install assistant.",
+        recommended: false,
+    },
+    DiskOption {
+        choice: Image,
+        title: "Use a disk image I already have",
+        caption: "A .chd, .qcow2, .img or .raw file.",
+        recommended: false,
+    },
+    DiskOption {
+        choice: NoDisk,
+        title: "No disk",
+        caption: "Add one later in Settings.",
+        recommended: false,
+    },
+]
+disk labels: DiskLabels {
+    choices: [
+        "No disk",
+        "Empty disk",
+        "Your own image",
+    ],
+    place: [
+        "Copy it into the machine's folder (recommended)",
+        "Use it where it is",
+    ],
+    keep: [
+        "Keep changes apart",
+        "Save into the image",
+    ],
+    same_kind: "Use a disk made for the same kind of machine.",
+    ready: "Ready-made disk",
+    release: "IRIX release",
+    default_gb: 4,
+}
+size 0: "0 MB"
+size 999999: "0 MB"
+size 4000000: "4 MB"
+size 3300000000: "3.3 GB"
+drop CdImage: Some(
+    "Change CD",
+)
+drop DiskImage: Some(
+    "New machine from this disk",
+)
+drop Other: None
+verdict fits copy=true: ImageVerdict {
+    note: Some(
+        "IRIX writes to this disk. The copy keeps your original safe.",
+    ),
+    warning: false,
+    ready: true,
+}
+verdict fits copy=false: ImageVerdict {
+    note: Some(
+        "IRIX will write into this file. Keep a copy of the original.",
+    ),
+    warning: true,
+    ready: true,
+}
+verdict too big copy=true: ImageVerdict {
+    note: Some(
+        "A copy needs 0 MB and 0 MB is free. Use the disk where it is.",
+    ),
+    warning: true,
+    ready: false,
+}
+verdict too big copy=false: ImageVerdict {
+    note: Some(
+        "IRIX will write into this file. Keep a copy of the original.",
+    ),
+    warning: true,
+    ready: true,
+}
+verdict used copy=true: ImageVerdict {
+    note: Some(
+        "fuel already uses this file. Two machines writing to one disk will corrupt it.",
+    ),
+    warning: true,
+    ready: true,
+}
+verdict used copy=false: ImageVerdict {
+    note: Some(
+        "fuel already uses this file. Two machines writing to one disk will corrupt it.",
+    ),
+    warning: true,
+    ready: true,
+}
+verdict refused copy=true: ImageVerdict {
+    note: Some(
+        "Not a disk image.",
+    ),
+    warning: true,
+    ready: false,
+}
+verdict refused copy=false: ImageVerdict {
+    note: Some(
+        "Not a disk image.",
+    ),
+    warning: true,
+    ready: false,
+}
+
+== settings and typing
+startup Screen: "Screen"
+startup Serial: "Console"
+share name bad: CoreError {
+    kind: Invalid,
+    message: "Use letters, digits, hyphens and underscores.",
+    detail: Some(
+        "share name must use letters, digits, hyphens, underscores or dots, and not start with a dot",
+    ),
+    fix: None,
+}
+share name good: true
+suggest share: "My-Files"
+suggest share empty: "share"
+typed ok: None
+typed bad: Some(
+    "Text contains characters that cannot be typed on the guest keyboard.",
+)
+typed long: Some(
+    "Text is too long to type at once.",
+)
+
+== install assistant
+releases: [
+    InstallRelease {
+        release: "6.5.30",
+        label: "IRIX 6.5.30",
+        profiles: [
+            InstallProfile {
+                name: "standard",
+                label: "Standard",
+                detail: "All 10 discs",
+            },
+            InstallProfile {
+                name: "minimal",
+                label: "Minimal",
+                detail: "6 discs: overlay, foundation and NFS only",
+            },
+        ],
+        software: true,
+    },
+    InstallRelease {
+        release: "6.5.22",
+        label: "IRIX 6.5.22",
+        profiles: [
+            InstallProfile {
+                name: "standard",
+                label: "Standard",
+                detail: "All 10 discs",
+            },
+        ],
+        software: true,
+    },
+]
+guided steps: [
+    StepTitle {
+        step: Release,
+        title: "Release",
+        number: 1,
+        state: Current,
+    },
+    StepTitle {
+        step: Media,
+        title: "Discs",
+        number: 2,
+        state: Later,
+    },
+    StepTitle {
+        step: Software,
+        title: "Software",
+        number: 3,
+        state: Later,
+    },
+    StepTitle {
+        step: Disk,
+        title: "Disk",
+        number: 4,
+        state: Later,
+    },
+    StepTitle {
+        step: Check,
+        title: "Check",
+        number: 5,
+        state: Later,
+    },
+    StepTitle {
+        step: Prepare,
+        title: "Prepare the disk",
+        number: 6,
+        state: Later,
+    },
+    StepTitle {
+        step: Installer,
+        title: "Start the installer",
+        number: 7,
+        state: Later,
+    },
+    StepTitle {
+        step: Packages,
+        title: "Install packages",
+        number: 8,
+        state: Later,
+    },
+    StepTitle {
+        step: Finish,
+        title: "Finish",
+        number: 9,
+        state: Later,
+    },
+]
+guided: "Check Continue reason: None"
+guided: "Check Continue reason: Some(\"Check the install files to continue.\")"
+guided: "Check Continue reason: Some(\"Checking the install files…\")"
+guided: "Check check status: None"
+guided: "Check check status: Some(\"Checking the install media…\")"
+guided: "Check check status: Some(\"Every disc checked out.\")"
+guided: "Check hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+guided: "Check hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+guided: "Check hint: The Console is read-only while Origami types."
+guided: "Check hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+guided: "Check hint: The install finished and IRIX shut down."
+guided: "Check hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+guided: "Check hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+guided: "Check hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+guided: "Check hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+guided: "Check questions: None / None"
+guided: "Check questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+guided: "Check title: Check"
+guided: "Disk Continue reason: None"
+guided: "Disk Continue reason: Some(\"Reading the machine's disks…\")"
+guided: "Disk Continue reason: Some(\"Tick the box to erase this disk.\")"
+guided: "Disk check status: None"
+guided: "Disk check status: Some(\"Checking the install media…\")"
+guided: "Disk check status: Some(\"Every disc checked out.\")"
+guided: "Disk hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+guided: "Disk hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+guided: "Disk hint: The Console is read-only while Origami types."
+guided: "Disk hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+guided: "Disk hint: The install finished and IRIX shut down."
+guided: "Disk hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+guided: "Disk hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+guided: "Disk hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+guided: "Disk hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+guided: "Disk questions: None / None"
+guided: "Disk questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+guided: "Disk title: Disk"
+guided: "Finish Finish reason: None"
+guided: "Finish Finish reason: Some(\"Power off the machine to finish.\")"
+guided: "Finish check status: None"
+guided: "Finish check status: Some(\"Checking the install media…\")"
+guided: "Finish check status: Some(\"Every disc checked out.\")"
+guided: "Finish hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+guided: "Finish hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+guided: "Finish hint: The Console is read-only while Origami types."
+guided: "Finish hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+guided: "Finish hint: The install finished and IRIX shut down."
+guided: "Finish hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+guided: "Finish hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+guided: "Finish hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+guided: "Finish hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+guided: "Finish questions: None / None"
+guided: "Finish questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+guided: "Finish questions: Some(CloseQuestion { heading: \"Stop the machine?\", text: \"IRIX may still be running. Stopping it now may leave the disk in need of repair. Shut IRIX down first with halt -p.\", buttons: [(\"Stop machine\", StopMachine), (\"Leave running\", LeaveRunning), (\"Back\", Stay)], default: 2 }) / None"
+guided: "Finish title: Finish"
+guided: "Installer Continue reason: None"
+guided: "Installer check status: None"
+guided: "Installer check status: Some(\"Checking the install media…\")"
+guided: "Installer check status: Some(\"Every disc checked out.\")"
+guided: "Installer hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+guided: "Installer hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+guided: "Installer hint: The Console is read-only while Origami types."
+guided: "Installer hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+guided: "Installer hint: The install finished and IRIX shut down."
+guided: "Installer hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+guided: "Installer hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+guided: "Installer hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+guided: "Installer hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+guided: "Installer questions: None / None"
+guided: "Installer questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+guided: "Installer questions: Some(CloseQuestion { heading: \"Stop the machine?\", text: \"The install is partway through. Stopping the machine ends it, and the disk will have to be erased and installed again.\", buttons: [(\"Stop machine\", StopMachine), (\"Leave running\", LeaveRunning), (\"Back\", Stay)], default: 2 }) / None"
+guided: "Installer title: Start the installer"
+guided: "Media Continue reason: None"
+guided: "Media Continue reason: Some(\"Choose a folder that has every disc.\")"
+guided: "Media check status: None"
+guided: "Media check status: Some(\"Checking the install media…\")"
+guided: "Media check status: Some(\"Every disc checked out.\")"
+guided: "Media hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+guided: "Media hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+guided: "Media hint: The Console is read-only while Origami types."
+guided: "Media hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+guided: "Media hint: The install finished and IRIX shut down."
+guided: "Media hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+guided: "Media hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+guided: "Media hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+guided: "Media hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+guided: "Media questions: None / None"
+guided: "Media questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+guided: "Media title: Discs"
+guided: "Packages Continue reason: None"
+guided: "Packages check status: None"
+guided: "Packages check status: Some(\"Checking the install media…\")"
+guided: "Packages check status: Some(\"Every disc checked out.\")"
+guided: "Packages hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+guided: "Packages hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+guided: "Packages hint: The Console is read-only while Origami types."
+guided: "Packages hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+guided: "Packages hint: The install finished and IRIX shut down."
+guided: "Packages hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+guided: "Packages hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+guided: "Packages hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+guided: "Packages hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+guided: "Packages questions: None / None"
+guided: "Packages questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+guided: "Packages questions: Some(CloseQuestion { heading: \"Stop the machine?\", text: \"An automated install is typing. Closing cancels it, and stopping the machine ends the install: the disk will have to be erased and installed again.\", buttons: [(\"Stop machine\", StopMachine), (\"Leave running\", LeaveRunning), (\"Back\", Stay)], default: 2 }) / None"
+guided: "Packages questions: Some(CloseQuestion { heading: \"Stop the machine?\", text: \"The install is partway through. Stopping the machine ends it, and the disk will have to be erased and installed again.\", buttons: [(\"Stop machine\", StopMachine), (\"Leave running\", LeaveRunning), (\"Back\", Stay)], default: 2 }) / None"
+guided: "Packages title: Install packages"
+guided: "Prepare Continue reason: None"
+guided: "Prepare check status: None"
+guided: "Prepare check status: Some(\"Checking the install media…\")"
+guided: "Prepare check status: Some(\"Every disc checked out.\")"
+guided: "Prepare hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+guided: "Prepare hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+guided: "Prepare hint: The Console is read-only while Origami types."
+guided: "Prepare hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+guided: "Prepare hint: The install finished and IRIX shut down."
+guided: "Prepare hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+guided: "Prepare hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+guided: "Prepare hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+guided: "Prepare hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+guided: "Prepare questions: None / None"
+guided: "Prepare questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+guided: "Prepare questions: Some(CloseQuestion { heading: \"Stop the machine?\", text: \"The install is partway through. Stopping the machine ends it, and the disk will have to be erased and installed again.\", buttons: [(\"Stop machine\", StopMachine), (\"Leave running\", LeaveRunning), (\"Back\", Stay)], default: 2 }) / None"
+guided: "Prepare title: Prepare the disk"
+guided: "Release Continue reason: None"
+guided: "Release check status: None"
+guided: "Release check status: Some(\"Checking the install media…\")"
+guided: "Release check status: Some(\"Every disc checked out.\")"
+guided: "Release hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+guided: "Release hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+guided: "Release hint: The Console is read-only while Origami types."
+guided: "Release hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+guided: "Release hint: The install finished and IRIX shut down."
+guided: "Release hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+guided: "Release hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+guided: "Release hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+guided: "Release hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+guided: "Release questions: None / None"
+guided: "Release questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+guided: "Release title: Release"
+guided: "Software Continue reason: None"
+guided: "Software check status: None"
+guided: "Software check status: Some(\"Checking the install media…\")"
+guided: "Software check status: Some(\"Every disc checked out.\")"
+guided: "Software hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+guided: "Software hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+guided: "Software hint: The Console is read-only while Origami types."
+guided: "Software hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+guided: "Software hint: The install finished and IRIX shut down."
+guided: "Software hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+guided: "Software hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+guided: "Software hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+guided: "Software hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+guided: "Software questions: None / None"
+guided: "Software questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+guided: "Software title: Software"
+serial steps: [
+    StepTitle {
+        step: Release,
+        title: "Release",
+        number: 1,
+        state: Current,
+    },
+    StepTitle {
+        step: Media,
+        title: "Discs",
+        number: 2,
+        state: Later,
+    },
+    StepTitle {
+        step: Software,
+        title: "Software",
+        number: 3,
+        state: Later,
+    },
+    StepTitle {
+        step: Method,
+        title: "Method",
+        number: 4,
+        state: Later,
+    },
+    StepTitle {
+        step: Disk,
+        title: "Disk",
+        number: 5,
+        state: Later,
+    },
+    StepTitle {
+        step: Check,
+        title: "Check",
+        number: 6,
+        state: Later,
+    },
+    StepTitle {
+        step: Prepare,
+        title: "Prepare the disk",
+        number: 7,
+        state: Later,
+    },
+    StepTitle {
+        step: Installer,
+        title: "Start the installer",
+        number: 8,
+        state: Later,
+    },
+    StepTitle {
+        step: Packages,
+        title: "Install packages",
+        number: 9,
+        state: Later,
+    },
+    StepTitle {
+        step: Finish,
+        title: "Finish",
+        number: 10,
+        state: Later,
+    },
+]
+serial: "Check Continue reason: None"
+serial: "Check Continue reason: Some(\"Check the install files to continue.\")"
+serial: "Check Continue reason: Some(\"Checking the install files…\")"
+serial: "Check check status: None"
+serial: "Check check status: Some(\"Checking the install media…\")"
+serial: "Check check status: Some(\"Every disc checked out.\")"
+serial: "Check hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+serial: "Check hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+serial: "Check hint: The Console is read-only while Origami types."
+serial: "Check hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+serial: "Check hint: The install finished and IRIX shut down."
+serial: "Check hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+serial: "Check hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+serial: "Check hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+serial: "Check hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+serial: "Check questions: None / None"
+serial: "Check questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+serial: "Check title: Check"
+serial: "Disk Continue reason: None"
+serial: "Disk Continue reason: Some(\"Reading the machine's disks…\")"
+serial: "Disk Continue reason: Some(\"Tick the box to erase this disk.\")"
+serial: "Disk check status: None"
+serial: "Disk check status: Some(\"Checking the install media…\")"
+serial: "Disk check status: Some(\"Every disc checked out.\")"
+serial: "Disk hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+serial: "Disk hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+serial: "Disk hint: The Console is read-only while Origami types."
+serial: "Disk hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+serial: "Disk hint: The install finished and IRIX shut down."
+serial: "Disk hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+serial: "Disk hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+serial: "Disk hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+serial: "Disk hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+serial: "Disk questions: None / None"
+serial: "Disk questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+serial: "Disk title: Disk"
+serial: "Finish Finish reason: None"
+serial: "Finish Finish reason: Some(\"Power off the machine to finish.\")"
+serial: "Finish check status: None"
+serial: "Finish check status: Some(\"Checking the install media…\")"
+serial: "Finish check status: Some(\"Every disc checked out.\")"
+serial: "Finish hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+serial: "Finish hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+serial: "Finish hint: The Console is read-only while Origami types."
+serial: "Finish hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+serial: "Finish hint: The install finished and IRIX shut down."
+serial: "Finish hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+serial: "Finish hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+serial: "Finish hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+serial: "Finish hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+serial: "Finish questions: None / None"
+serial: "Finish questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+serial: "Finish questions: Some(CloseQuestion { heading: \"Stop the machine?\", text: \"IRIX may still be running. Stopping it now may leave the disk in need of repair. Shut IRIX down first with halt -p.\", buttons: [(\"Stop machine\", StopMachine), (\"Leave running\", LeaveRunning), (\"Back\", Stay)], default: 2 }) / None"
+serial: "Finish title: Finish"
+serial: "Installer Continue reason: None"
+serial: "Installer check status: None"
+serial: "Installer check status: Some(\"Checking the install media…\")"
+serial: "Installer check status: Some(\"Every disc checked out.\")"
+serial: "Installer hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+serial: "Installer hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+serial: "Installer hint: The Console is read-only while Origami types."
+serial: "Installer hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+serial: "Installer hint: The install finished and IRIX shut down."
+serial: "Installer hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+serial: "Installer hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+serial: "Installer hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+serial: "Installer hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+serial: "Installer questions: None / None"
+serial: "Installer questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+serial: "Installer questions: Some(CloseQuestion { heading: \"Stop the machine?\", text: \"The install is partway through. Stopping the machine ends it, and the disk will have to be erased and installed again.\", buttons: [(\"Stop machine\", StopMachine), (\"Leave running\", LeaveRunning), (\"Back\", Stay)], default: 2 }) / None"
+serial: "Installer title: Start the installer"
+serial: "Media Continue reason: None"
+serial: "Media Continue reason: Some(\"Choose a folder that has every disc.\")"
+serial: "Media check status: None"
+serial: "Media check status: Some(\"Checking the install media…\")"
+serial: "Media check status: Some(\"Every disc checked out.\")"
+serial: "Media hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+serial: "Media hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+serial: "Media hint: The Console is read-only while Origami types."
+serial: "Media hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+serial: "Media hint: The install finished and IRIX shut down."
+serial: "Media hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+serial: "Media hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+serial: "Media hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+serial: "Media hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+serial: "Media questions: None / None"
+serial: "Media questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+serial: "Media title: Discs"
+serial: "Method Continue reason: None"
+serial: "Method check status: None"
+serial: "Method check status: Some(\"Checking the install media…\")"
+serial: "Method check status: Some(\"Every disc checked out.\")"
+serial: "Method hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+serial: "Method hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+serial: "Method hint: The Console is read-only while Origami types."
+serial: "Method hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+serial: "Method hint: The install finished and IRIX shut down."
+serial: "Method hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+serial: "Method hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+serial: "Method hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+serial: "Method hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+serial: "Method questions: None / None"
+serial: "Method questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+serial: "Method title: Method"
+serial: "Packages Continue reason: None"
+serial: "Packages Continue reason: Some(\"Origami is typing the packages.\")"
+serial: "Packages Continue reason: Some(\"Power off the machine first.\")"
+serial: "Packages Continue reason: Some(\"Press Install and wait for it to finish.\")"
+serial: "Packages check status: None"
+serial: "Packages check status: Some(\"Checking the install media…\")"
+serial: "Packages check status: Some(\"Every disc checked out.\")"
+serial: "Packages hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+serial: "Packages hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+serial: "Packages hint: The Console is read-only while Origami types."
+serial: "Packages hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+serial: "Packages hint: The install finished and IRIX shut down."
+serial: "Packages hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+serial: "Packages hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+serial: "Packages hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+serial: "Packages hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+serial: "Packages questions: None / None"
+serial: "Packages questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+serial: "Packages questions: Some(CloseQuestion { heading: \"Stop the machine?\", text: \"An automated install is typing. Closing cancels it, and stopping the machine ends the install: the disk will have to be erased and installed again.\", buttons: [(\"Stop machine\", StopMachine), (\"Leave running\", LeaveRunning), (\"Back\", Stay)], default: 2 }) / None"
+serial: "Packages questions: Some(CloseQuestion { heading: \"Stop the machine?\", text: \"The install is partway through. Stopping the machine ends it, and the disk will have to be erased and installed again.\", buttons: [(\"Stop machine\", StopMachine), (\"Leave running\", LeaveRunning), (\"Back\", Stay)], default: 2 }) / None"
+serial: "Packages title: Install packages"
+serial: "Prepare Continue reason: None"
+serial: "Prepare check status: None"
+serial: "Prepare check status: Some(\"Checking the install media…\")"
+serial: "Prepare check status: Some(\"Every disc checked out.\")"
+serial: "Prepare hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+serial: "Prepare hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+serial: "Prepare hint: The Console is read-only while Origami types."
+serial: "Prepare hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+serial: "Prepare hint: The install finished and IRIX shut down."
+serial: "Prepare hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+serial: "Prepare hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+serial: "Prepare hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+serial: "Prepare hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+serial: "Prepare questions: None / None"
+serial: "Prepare questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+serial: "Prepare questions: Some(CloseQuestion { heading: \"Stop the machine?\", text: \"The install is partway through. Stopping the machine ends it, and the disk will have to be erased and installed again.\", buttons: [(\"Stop machine\", StopMachine), (\"Leave running\", LeaveRunning), (\"Back\", Stay)], default: 2 }) / None"
+serial: "Prepare title: Prepare the disk"
+serial: "Release Continue reason: None"
+serial: "Release check status: None"
+serial: "Release check status: Some(\"Checking the install media…\")"
+serial: "Release check status: Some(\"Every disc checked out.\")"
+serial: "Release hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+serial: "Release hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+serial: "Release hint: The Console is read-only while Origami types."
+serial: "Release hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+serial: "Release hint: The install finished and IRIX shut down."
+serial: "Release hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+serial: "Release hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+serial: "Release hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+serial: "Release hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+serial: "Release questions: None / None"
+serial: "Release questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+serial: "Release title: Release"
+serial: "Software Continue reason: None"
+serial: "Software check status: None"
+serial: "Software check status: Some(\"Checking the install media…\")"
+serial: "Software check status: Some(\"Every disc checked out.\")"
+serial: "Software hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+serial: "Software hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+serial: "Software hint: The Console is read-only while Origami types."
+serial: "Software hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+serial: "Software hint: The install finished and IRIX shut down."
+serial: "Software hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+serial: "Software hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+serial: "Software hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+serial: "Software hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+serial: "Software questions: None / None"
+serial: "Software questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+serial: "Software title: Software"
+resumed steps: [
+    StepTitle {
+        step: Release,
+        title: "Release",
+        number: 1,
+        state: Done,
+    },
+    StepTitle {
+        step: Media,
+        title: "Discs",
+        number: 2,
+        state: Done,
+    },
+    StepTitle {
+        step: Software,
+        title: "Software",
+        number: 3,
+        state: Done,
+    },
+    StepTitle {
+        step: Disk,
+        title: "Disk",
+        number: 4,
+        state: Current,
+    },
+    StepTitle {
+        step: Check,
+        title: "Check",
+        number: 5,
+        state: Later,
+    },
+    StepTitle {
+        step: Prepare,
+        title: "Prepare the disk",
+        number: 6,
+        state: Later,
+    },
+    StepTitle {
+        step: Installer,
+        title: "Start the installer",
+        number: 7,
+        state: Later,
+    },
+    StepTitle {
+        step: Packages,
+        title: "Install packages",
+        number: 8,
+        state: Later,
+    },
+    StepTitle {
+        step: Finish,
+        title: "Finish",
+        number: 9,
+        state: Later,
+    },
+]
+resumed: "Check Continue reason: None"
+resumed: "Check Continue reason: Some(\"Check the install files to continue.\")"
+resumed: "Check Continue reason: Some(\"Checking the install files…\")"
+resumed: "Check check status: None"
+resumed: "Check check status: Some(\"Checking the install media…\")"
+resumed: "Check check status: Some(\"Every disc checked out.\")"
+resumed: "Check hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+resumed: "Check hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+resumed: "Check hint: The Console is read-only while Origami types."
+resumed: "Check hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+resumed: "Check hint: The install finished and IRIX shut down."
+resumed: "Check hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+resumed: "Check hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+resumed: "Check hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+resumed: "Check hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+resumed: "Check questions: None / None"
+resumed: "Check questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+resumed: "Check title: Check"
+resumed: "Disk Continue reason: None"
+resumed: "Disk Continue reason: Some(\"Reading the machine's disks…\")"
+resumed: "Disk Continue reason: Some(\"Tick the box to erase this disk.\")"
+resumed: "Disk check status: None"
+resumed: "Disk check status: Some(\"Checking the install media…\")"
+resumed: "Disk check status: Some(\"Every disc checked out.\")"
+resumed: "Disk hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+resumed: "Disk hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+resumed: "Disk hint: The Console is read-only while Origami types."
+resumed: "Disk hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+resumed: "Disk hint: The install finished and IRIX shut down."
+resumed: "Disk hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+resumed: "Disk hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+resumed: "Disk hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+resumed: "Disk hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+resumed: "Disk questions: None / None"
+resumed: "Disk questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+resumed: "Disk title: Disk"
+resumed: "Finish Finish reason: None"
+resumed: "Finish Finish reason: Some(\"Power off the machine to finish.\")"
+resumed: "Finish check status: None"
+resumed: "Finish check status: Some(\"Checking the install media…\")"
+resumed: "Finish check status: Some(\"Every disc checked out.\")"
+resumed: "Finish hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+resumed: "Finish hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+resumed: "Finish hint: The Console is read-only while Origami types."
+resumed: "Finish hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+resumed: "Finish hint: The install finished and IRIX shut down."
+resumed: "Finish hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+resumed: "Finish hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+resumed: "Finish hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+resumed: "Finish hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+resumed: "Finish questions: None / None"
+resumed: "Finish questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+resumed: "Finish questions: Some(CloseQuestion { heading: \"Stop the machine?\", text: \"IRIX may still be running. Stopping it now may leave the disk in need of repair. Shut IRIX down first with halt -p.\", buttons: [(\"Stop machine\", StopMachine), (\"Leave running\", LeaveRunning), (\"Back\", Stay)], default: 2 }) / None"
+resumed: "Finish title: Finish"
+resumed: "Installer Continue reason: None"
+resumed: "Installer check status: None"
+resumed: "Installer check status: Some(\"Checking the install media…\")"
+resumed: "Installer check status: Some(\"Every disc checked out.\")"
+resumed: "Installer hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+resumed: "Installer hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+resumed: "Installer hint: The Console is read-only while Origami types."
+resumed: "Installer hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+resumed: "Installer hint: The install finished and IRIX shut down."
+resumed: "Installer hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+resumed: "Installer hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+resumed: "Installer hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+resumed: "Installer hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+resumed: "Installer questions: None / None"
+resumed: "Installer questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+resumed: "Installer questions: Some(CloseQuestion { heading: \"Stop the machine?\", text: \"The install is partway through. Stopping the machine ends it, and the disk will have to be erased and installed again.\", buttons: [(\"Stop machine\", StopMachine), (\"Leave running\", LeaveRunning), (\"Back\", Stay)], default: 2 }) / None"
+resumed: "Installer title: Start the installer"
+resumed: "Packages Continue reason: None"
+resumed: "Packages Continue reason: Some(\"Origami is typing the packages.\")"
+resumed: "Packages Continue reason: Some(\"Power off the machine first.\")"
+resumed: "Packages Continue reason: Some(\"Press Install and wait for it to finish.\")"
+resumed: "Packages check status: None"
+resumed: "Packages check status: Some(\"Checking the install media…\")"
+resumed: "Packages check status: Some(\"Every disc checked out.\")"
+resumed: "Packages hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+resumed: "Packages hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+resumed: "Packages hint: The Console is read-only while Origami types."
+resumed: "Packages hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+resumed: "Packages hint: The install finished and IRIX shut down."
+resumed: "Packages hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+resumed: "Packages hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+resumed: "Packages hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+resumed: "Packages hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+resumed: "Packages questions: None / None"
+resumed: "Packages questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+resumed: "Packages questions: Some(CloseQuestion { heading: \"Stop the machine?\", text: \"An automated install is typing. Closing cancels it, and stopping the machine ends the install: the disk will have to be erased and installed again.\", buttons: [(\"Stop machine\", StopMachine), (\"Leave running\", LeaveRunning), (\"Back\", Stay)], default: 2 }) / None"
+resumed: "Packages questions: Some(CloseQuestion { heading: \"Stop the machine?\", text: \"The install is partway through. Stopping the machine ends it, and the disk will have to be erased and installed again.\", buttons: [(\"Stop machine\", StopMachine), (\"Leave running\", LeaveRunning), (\"Back\", Stay)], default: 2 }) / None"
+resumed: "Packages title: Install packages"
+resumed: "Prepare Continue reason: None"
+resumed: "Prepare check status: None"
+resumed: "Prepare check status: Some(\"Checking the install media…\")"
+resumed: "Prepare check status: Some(\"Every disc checked out.\")"
+resumed: "Prepare hint: At Inst>, press Install. Origami types the package commands, restarts the machine, logs in and shuts IRIX down."
+resumed: "Prepare hint: Origami lost the console, or the machine stopped, while the packages were going in. Open the Console to see where the install is. When the guest is back at Inst> and the packages are in, press I fixed it at Inst>."
+resumed: "Prepare hint: The Console is read-only while Origami types."
+resumed: "Prepare hint: The guest is not at Inst>. Get it there in the Console, then press Install."
+resumed: "Prepare hint: The install finished and IRIX shut down."
+resumed: "Prepare hint: The install stopped with the guest at Inst>. Open the Console and fix it there, then press I fixed it at Inst>."
+resumed: "Prepare hint: The install was cancelled and the guest keeps running. Finish it in the Console, then press I fixed it at Inst>."
+resumed: "Prepare hint: The packages are installed, but IRIX did not power off. Open the Console and type halt -p, and wait for the machine to stop."
+resumed: "Prepare hint: The packages are installed, but Origami could not log in. Open the Console and log in as root, type halt -p, and wait for the machine to stop."
+resumed: "Prepare questions: None / None"
+resumed: "Prepare questions: None / Some(CloseQuestion { heading: \"Set the network back?\", text: \"The machine is still on the private installation network. Set the network back to what it was before the install?\", buttons: [(\"Set the network back\", SetBack), (\"Leave\", Leave)], default: 0 })"
+resumed: "Prepare questions: Some(CloseQuestion { heading: \"Stop the machine?\", text: \"The install is partway through. Stopping the machine ends it, and the disk will have to be erased and installed again.\", buttons: [(\"Stop machine\", StopMachine), (\"Leave running\", LeaveRunning), (\"Back\", Stay)], default: 2 }) / None"
+resumed: "Prepare title: Prepare the disk"
+texts::CHECKING: "Checking the install media…"
+texts::FINISHED: "IRIX is installed. Start the machine to use it."
+texts::QUIT_HEADING: "An IRIX install is running."
+texts::QUIT_TEXT: "Quitting stops the install server and the machine, and cancels an automated install. The install will have to start again."
+texts::WINDOW_TEXT: "Closing this window stops the install server and the machine, and cancels an automated install. The install will have to start again."
+texts::KEEP: "Keep installing"
+texts::STOP_AND_CLOSE: "Stop and close"
+texts::STOP_AND_QUIT: "Stop and quit"
+texts::CHECK_INTRO: "Origami will switch this machine to the private installation network until the install is done. Then it checks every disc."
+texts::MEDIA_DOWNLOAD: "Fetched while the install runs, so the internet must stay connected until the install finishes."
+texts::MEDIA_FOLDER: "A folder of disc images I already have"
+media folder empty: MediaFolder {
+    found: 0,
+    total: 10,
+    missing: [
+        "6.5.30/overlays1.image",
+        "6.5.30/overlays2.image",
+        "6.5.30/overlays3.image",
+        "6.5-base/foundation1.image",
+        "6.5-base/foundation2.image",
+        "6.5-base/nfs.image",
+        "6.5-base/devlibs.image",
+        "6.5-base/devfoundation.image",
+        "6.5.30/applications.image",
+        "6.5.30/complementary.image",
+    ],
+    verdict: "That folder has no 6.5.30 or 6.5-base folder.",
+    complete: false,
+}
+media folder partial: MediaFolder {
+    found: 1,
+    total: 10,
+    missing: [
+        "6.5.30/overlays2.image",
+        "6.5.30/overlays3.image",
+        "6.5-base/foundation1.image",
+        "6.5-base/foundation2.image",
+        "6.5-base/nfs.image",
+        "6.5-base/devlibs.image",
+        "6.5-base/devfoundation.image",
+        "6.5.30/applications.image",
+        "6.5.30/complementary.image",
+    ],
+    verdict: "Found 1 of 10 discs. Missing: 6.5.30/overlays2.image, 6.5.30/overlays3.image, 6.5-base/foundation1.image, 6.5-base/foundation2.image, 6.5-base/nfs.image, 6.5-base/devlibs.image, 6.5-base/devfoundation.image, 6.5.30/applications.image, 6.5.30/complementary.image.",
+    complete: false,
+}
+media folder complete: MediaFolder {
+    found: 10,
+    total: 10,
+    missing: [],
+    verdict: "Found all 10 discs.",
+    complete: true,
+}
+media folder unknown release: CoreError {
+    kind: Invalid,
+    message: "unknown IRIX release: 0.0",
+    detail: None,
+    fix: None,
+}

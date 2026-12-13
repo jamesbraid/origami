@@ -1,0 +1,868 @@
+
+== commands
+machine.new: (
+    "New machine",
+    "Make a new machine",
+    Always,
+    [
+        "⌘N",
+    ],
+    "Make a new machine (⌘N)",
+)
+machine.start: (
+    "Start",
+    "Start the machine",
+    MachineStopped,
+    [
+        "⌘R",
+    ],
+    "Start the machine (⌘R)",
+)
+machine.stop: (
+    "Power off",
+    "Power off the machine",
+    MachineLive,
+    [
+        "⌥⌘P",
+    ],
+    "Power off the machine (⌥⌘P)",
+)
+machine.cancel-start: (
+    "Cancel start",
+    "Stop starting the machine",
+    MachineStarting,
+    [],
+    "Stop starting the machine",
+)
+machine.force-quit: (
+    "Force quit",
+    "End the machine at once",
+    MachineLive,
+    [],
+    "End the machine at once",
+)
+machine.reset: (
+    "Reset",
+    "Restart the machine as if its reset button was pressed",
+    MachineRunning,
+    [],
+    "Restart the machine as if its reset button was pressed",
+)
+machine.eject-cd: (
+    "Eject CD",
+    "Eject the CD",
+    MachineSelected,
+    [
+        "⌘E",
+    ],
+    "Eject the CD (⌘E)",
+)
+view.console: (
+    "Show Console",
+    "Switch this machine between the screen and the console",
+    MachineLive,
+    [
+        "⌥⌘C",
+    ],
+    "Switch this machine between the screen and the console (⌥⌘C)",
+)
+view.console-panel: (
+    "Show Console Panel",
+    "Show the console below the screen",
+    MachineLive,
+    [],
+    "Show the console below the screen",
+)
+window.console: (
+    "Console in New Window",
+    "Open the console in a window of its own",
+    MachineLive,
+    [],
+    "Open the console in a window of its own",
+)
+window.diagnostics: (
+    "Diagnostics",
+    "Show the versions, this computer and how the machine is doing",
+    Always,
+    [
+        "⌥⌘L",
+    ],
+    "Show the versions, this computer and how the machine is doing (⌥⌘L)",
+)
+machine.settings: (
+    "Settings",
+    "Change this machine's settings",
+    MachineSelected,
+    [
+        "⌘I",
+    ],
+    "Change this machine's settings (⌘I)",
+)
+machine.install-irix: (
+    "Install IRIX…",
+    "Install IRIX from discs",
+    MachineStopped,
+    [],
+    "Install IRIX from discs",
+)
+machine.pause: (
+    "Pause",
+    "Pause the machine",
+    MachineRunning,
+    [
+        "⌘P",
+    ],
+    "Pause the machine (⌘P)",
+)
+machine.resume: (
+    "Resume",
+    "Resume the machine",
+    MachinePaused,
+    [
+        "⌘P",
+    ],
+    "Resume the machine (⌘P)",
+)
+machine.release-keys: (
+    "Release keys",
+    "Let go of every key the machine thinks is held",
+    MachineLive,
+    [
+        "⇧⌘K",
+    ],
+    "Let go of every key the machine thinks is held (⇧⌘K)",
+)
+machine.capture-mouse: (
+    "Capture mouse",
+    "Send the mouse to the machine",
+    MachineRunning,
+    [],
+    "Send the mouse to the machine",
+)
+machine.screenshot: (
+    "Screenshot",
+    "Save a picture of the screen",
+    MachineRunning,
+    [
+        "⇧⌘3",
+    ],
+    "Save a picture of the screen (⇧⌘3)",
+)
+machine.remove: (
+    "Move to Trash…",
+    "Move this machine to the Trash",
+    MachineStopped,
+    [
+        "⌘⌫",
+    ],
+    "Move this machine to the Trash (⌘⌫)",
+)
+window.library: (
+    "Library",
+    "Show or hide the library",
+    Always,
+    [
+        "⇧⌘L",
+    ],
+    "Show or hide the library (⇧⌘L)",
+)
+window.next-machine: (
+    "Show next running machine",
+    "Show the next running machine",
+    Always,
+    [
+        "⌃Tab",
+    ],
+    "Show the next running machine (⌃Tab)",
+)
+window.previous-machine: (
+    "Show previous running machine",
+    "Show the previous running machine",
+    Always,
+    [
+        "⌃⇧Tab",
+    ],
+    "Show the previous running machine (⌃⇧Tab)",
+)
+window.show-machine: (
+    "Show machine 1 to 9",
+    "Show the machine in that place in the library",
+    Always,
+    [
+        "⌘1 to 9",
+    ],
+    "Show the machine in that place in the library (⌘1 to 9)",
+)
+window.open-in-new-window: (
+    "Open in new window",
+    "Show the machine in a window of its own",
+    MachineSelected,
+    [],
+    "Show the machine in a window of its own",
+)
+view.cpu-load: (
+    "CPU load",
+    "Show or hide the emulated CPU load",
+    MachineLive,
+    [],
+    "Show or hide the emulated CPU load",
+)
+view.shortcuts: (
+    "Keyboard shortcuts",
+    "Show the keyboard shortcuts",
+    Always,
+    [],
+    "Show the keyboard shortcuts",
+)
+app.quit: (
+    "Quit",
+    "Quit Origami",
+    Always,
+    [
+        "⌘Q",
+    ],
+    "Quit Origami (⌘Q)",
+)
+
+== shortcut groups
+Mouse: [
+    ShortcutItem {
+        label: "Release the mouse",
+        keys: "⌃⌥",
+    },
+]
+Machine: [
+    ShortcutItem {
+        label: "Start",
+        keys: "⌘R",
+    },
+    ShortcutItem {
+        label: "Power off",
+        keys: "⌥⌘P",
+    },
+    ShortcutItem {
+        label: "Pause",
+        keys: "⌘P",
+    },
+    ShortcutItem {
+        label: "Eject CD",
+        keys: "⌘E",
+    },
+    ShortcutItem {
+        label: "Screenshot",
+        keys: "⇧⌘3",
+    },
+    ShortcutItem {
+        label: "Settings",
+        keys: "⌘I",
+    },
+    ShortcutItem {
+        label: "Move to Trash",
+        keys: "⌘⌫",
+    },
+]
+View: [
+    ShortcutItem {
+        label: "Show Console",
+        keys: "⌥⌘C",
+    },
+]
+Window: [
+    ShortcutItem {
+        label: "Library",
+        keys: "⇧⌘L",
+    },
+    ShortcutItem {
+        label: "Show next running machine",
+        keys: "⌃Tab",
+    },
+    ShortcutItem {
+        label: "Show previous running machine",
+        keys: "⌃⇧Tab",
+    },
+    ShortcutItem {
+        label: "Show machine 1 to 9",
+        keys: "⌘1 to 9",
+    },
+    ShortcutItem {
+        label: "New machine",
+        keys: "⌘N",
+    },
+    ShortcutItem {
+        label: "Quit",
+        keys: "⌘Q",
+    },
+]
+Console: [
+    ShortcutItem {
+        label: "Copy",
+        keys: "⌘C",
+    },
+    ShortcutItem {
+        label: "Paste",
+        keys: "⌘V",
+    },
+    ShortcutItem {
+        label: "Scroll back",
+        keys: "Shift+Page Up",
+    },
+]
+
+== alerts
+QuitRunning { names: ["fuel"] }: Alert {
+    title: "Quit Origami while fuel is running?",
+    body: "fuel can keep running without Origami, and you can reconnect later.",
+    buttons: [
+        AlertButton {
+            label: "Keep running",
+            role: Safe,
+        },
+        AlertButton {
+            label: "Power off",
+            role: Destructive,
+        },
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+    ],
+}
+QuitRunning { names: ["fuel", "indy"] }: Alert {
+    title: "Quit Origami while 2 machines are running?",
+    body: "They can keep running without Origami, and you can reconnect later.",
+    buttons: [
+        AlertButton {
+            label: "Keep running",
+            role: Safe,
+        },
+        AlertButton {
+            label: "Power off all",
+            role: Destructive,
+        },
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+    ],
+}
+PowerOff { name: "fuel" }: Alert {
+    title: "Power off fuel?",
+    body: "This is like pulling the power cord, so shut down IRIX first if it is running.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Power off",
+            role: Destructive,
+        },
+    ],
+}
+Reset { name: "fuel" }: Alert {
+    title: "Reset fuel?",
+    body: "fuel restarts as if its reset button was pressed.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Reset",
+            role: Destructive,
+        },
+    ],
+}
+ForceQuit { name: "fuel" }: Alert {
+    title: "Force quit fuel?",
+    body: "Changes not yet saved to its disk may be lost.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Force quit",
+            role: Destructive,
+        },
+    ],
+}
+CloseWindow { name: "fuel" }: Alert {
+    title: "Close fuel's window?",
+    body: "fuel can keep running without a window.",
+    buttons: [
+        AlertButton {
+            label: "Keep running",
+            role: Safe,
+        },
+        AlertButton {
+            label: "Power off",
+            role: Destructive,
+        },
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+    ],
+}
+PowerOffFailed { names: ["fuel"] }: Alert {
+    title: "fuel did not power off",
+    body: "A clean stop can take a while when a disk is saving its changes. Force quit ends the machine at once, and changes not yet saved to its disk may be lost.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Force quit",
+            role: Destructive,
+        },
+    ],
+}
+PowerOffFailed { names: ["fuel", "indy"] }: Alert {
+    title: "2 machines did not power off",
+    body: "A clean stop can take a while when a disk is saving its changes. Force quit ends the machine at once, and changes not yet saved to its disk may be lost.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Force quit",
+            role: Destructive,
+        },
+    ],
+}
+DetachDrive { name: "Disk 2" }: Alert {
+    title: "Detach Disk 2?",
+    body: "The machine stops using this drive. Its disk image is not deleted.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Detach",
+            role: Destructive,
+        },
+    ],
+}
+RemoveDownload { name: "fuel" }: Alert {
+    title: "Remove fuel?",
+    body: "The download is deleted from this computer. Machines made from it keep their own copies, and Origami downloads it again if you ask for it.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Remove",
+            role: Destructive,
+        },
+    ],
+}
+Remove { name: "fuel", disk_left: [] }: Alert {
+    title: "Move fuel to the Trash?",
+    body: "Its disks, firmware settings and everything in its folder go with it. You can put it back from the Trash.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Move to Trash",
+            role: Destructive,
+        },
+    ],
+}
+Remove { name: "fuel", disk_left: ["/d/a.chd"] }: Alert {
+    title: "Move fuel to the Trash?",
+    body: "Its disks, firmware settings and everything in its folder go with it. You can put it back from the Trash. Its disk image stays where it is: /d/a.chd.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Move to Trash",
+            role: Destructive,
+        },
+    ],
+}
+Remove { name: "fuel", disk_left: ["/d/a.chd", "/d/b.chd"] }: Alert {
+    title: "Move fuel to the Trash?",
+    body: "Its disks, firmware settings and everything in its folder go with it. You can put it back from the Trash. Its disk images stay where they are: /d/a.chd, /d/b.chd.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Move to Trash",
+            role: Destructive,
+        },
+    ],
+}
+
+== toasts
+Upgraded { name: "fuel" }: Toast {
+    text: "fuel upgraded",
+    action: None,
+}
+Removed { name: "fuel" }: Toast {
+    text: "fuel moved to the Trash",
+    action: None,
+}
+ScreenshotSaved: Toast {
+    text: "Screenshot saved",
+    action: Some(
+        "Show in Finder",
+    ),
+}
+DiscEjected: Toast {
+    text: "Disc ejected",
+    action: None,
+}
+PictureSize { name: "Fit" }: Toast {
+    text: "Picture size: Fit",
+    action: None,
+}
+ScreenReady: Toast {
+    text: "The screen is ready",
+    action: Some(
+        "Show Screen",
+    ),
+}
+StoppedUnexpectedly { name: "fuel" }: Toast {
+    text: "fuel stopped unexpectedly",
+    action: Some(
+        "Show",
+    ),
+}
+
+== platform words
+trash name: "Trash"
+show in: "Show in Finder"
+file manager: "Finder"
+show console: "Show Console"
+show screen: "Show Screen"
+console in new window: "Console in New Window"
+console panel shown=false: "Show Console Panel"
+console panel shown=true: "Hide Console Panel"
+capture hint: "Mouse captured. Press ⌃⌥ to release."
+display keys: "⌥⌘P"
+network modes: [
+    NetworkChoice {
+        mode: User,
+        label: "Shared (NAT)",
+        detail: "Internet through this computer.",
+    },
+    NetworkChoice {
+        mode: Private,
+        label: "Private",
+        detail: "Only Origami's own machines.",
+    },
+    NetworkChoice {
+        mode: Vmnet,
+        label: "Bridged",
+        detail: "Its own address on your network.",
+    },
+    NetworkChoice {
+        mode: None,
+        label: "Off",
+        detail: "No network.",
+    },
+]
+bridged setup: BridgedSetup {
+    field: "Network connection",
+    field_note: "The socket_vmnet socket. The usual one is /opt/homebrew/var/run/socket_vmnet.",
+    example: "/opt/homebrew/var/run/socket_vmnet",
+    share_example: "192.168.1.20/24",
+    share_note: "A free address on your network, then a slash and its size.",
+    steps: "Install and start socket_vmnet, once:\nbrew install socket_vmnet && sudo brew services start socket_vmnet\nThe default socket gives a shared network. A socket such as socket_vmnet.bridged.en0 joins your network.",
+    commands: Some(
+        "brew install socket_vmnet && sudo brew services start socket_vmnet",
+    ),
+}
+
+== cards
+Stopped card: None
+Stopped card error fix=None: Some(
+    Card {
+        title: "fuel couldn't start",
+        body: "The machine has no firmware.",
+        actions: [
+            CardAction {
+                kind: TryAgain,
+                label: "Try again",
+            },
+        ],
+        details: Some(
+            "the engine's own words",
+        ),
+    },
+)
+Stopped card error fix=OpenSettings: Some(
+    Card {
+        title: "fuel couldn't start",
+        body: "The machine has no firmware.",
+        actions: [
+            CardAction {
+                kind: OpenSettings,
+                label: "Open settings",
+            },
+            CardAction {
+                kind: TryAgain,
+                label: "Try again",
+            },
+        ],
+        details: Some(
+            "the engine's own words",
+        ),
+    },
+)
+Stopped card error fix=ChooseFirmware: Some(
+    Card {
+        title: "fuel couldn't start",
+        body: "The machine has no firmware.",
+        actions: [
+            CardAction {
+                kind: ChooseFirmware,
+                label: "Choose firmware files…",
+            },
+            CardAction {
+                kind: TryAgain,
+                label: "Try again",
+            },
+        ],
+        details: Some(
+            "the engine's own words",
+        ),
+    },
+)
+Stopped card error fix=ChooseDisk: Some(
+    Card {
+        title: "fuel couldn't start",
+        body: "The machine has no firmware.",
+        actions: [
+            CardAction {
+                kind: ChooseDisk,
+                label: "Choose a disk…",
+            },
+            CardAction {
+                kind: TryAgain,
+                label: "Try again",
+            },
+        ],
+        details: Some(
+            "the engine's own words",
+        ),
+    },
+)
+Starting card: None
+Running card: None
+Paused card: Some(
+    Card {
+        title: "",
+        body: "",
+        actions: [
+            CardAction {
+                kind: Resume,
+                label: "Resume",
+            },
+        ],
+        details: None,
+    },
+)
+Saving card: Some(
+    Card {
+        title: "Saving the disk",
+        body: "Writing this machine's changes to its disk.",
+        actions: [],
+        details: None,
+    },
+)
+LeftRunning card: Some(
+    Card {
+        title: "Running without Origami",
+        body: "fuel kept running after Origami quit.",
+        actions: [
+            CardAction {
+                kind: Reconnect,
+                label: "Reconnect",
+            },
+            CardAction {
+                kind: PowerOff,
+                label: "Power off",
+            },
+        ],
+        details: None,
+    },
+)
+Installing card: None
+NoPicture card: Some(
+    Card {
+        title: "No picture yet",
+        body: "The machine is running, but nothing has appeared on its screen.",
+        actions: [
+            CardAction {
+                kind: OpenConsole,
+                label: "Show Console",
+            },
+            CardAction {
+                kind: PowerOff,
+                label: "Power off",
+            },
+        ],
+        details: None,
+    },
+)
+Exited card: None
+Exited card error fix=None: Some(
+    Card {
+        title: "fuel couldn't start",
+        body: "The machine has no firmware.",
+        actions: [
+            CardAction {
+                kind: TryAgain,
+                label: "Try again",
+            },
+        ],
+        details: Some(
+            "the engine's own words",
+        ),
+    },
+)
+Exited card error fix=OpenSettings: Some(
+    Card {
+        title: "fuel couldn't start",
+        body: "The machine has no firmware.",
+        actions: [
+            CardAction {
+                kind: OpenSettings,
+                label: "Open settings",
+            },
+            CardAction {
+                kind: TryAgain,
+                label: "Try again",
+            },
+        ],
+        details: Some(
+            "the engine's own words",
+        ),
+    },
+)
+Exited card error fix=ChooseFirmware: Some(
+    Card {
+        title: "fuel couldn't start",
+        body: "The machine has no firmware.",
+        actions: [
+            CardAction {
+                kind: ChooseFirmware,
+                label: "Choose firmware files…",
+            },
+            CardAction {
+                kind: TryAgain,
+                label: "Try again",
+            },
+        ],
+        details: Some(
+            "the engine's own words",
+        ),
+    },
+)
+Exited card error fix=ChooseDisk: Some(
+    Card {
+        title: "fuel couldn't start",
+        body: "The machine has no firmware.",
+        actions: [
+            CardAction {
+                kind: ChooseDisk,
+                label: "Choose a disk…",
+            },
+            CardAction {
+                kind: TryAgain,
+                label: "Try again",
+            },
+        ],
+        details: Some(
+            "the engine's own words",
+        ),
+    },
+)
+NeedsUpgrade card: Some(
+    Card {
+        title: "Made by an older Origami",
+        body: "Upgrade this machine once to use it. Its disks, firmware settings, network and Ethernet address stay the same.",
+        actions: [
+            CardAction {
+                kind: Upgrade,
+                label: "Upgrade",
+            },
+            CardAction {
+                kind: ShowInFolder,
+                label: "Show in Finder",
+            },
+        ],
+        details: None,
+    },
+)
+CantOpen card: Some(
+    Card {
+        title: "fuel can't be opened",
+        body: "Origami couldn't read this machine's settings.",
+        actions: [
+            CardAction {
+                kind: ShowInFolder,
+                label: "Show in Finder",
+            },
+        ],
+        details: None,
+    },
+)
+CantOpen card with error: Some(
+    Card {
+        title: "fuel can't be opened",
+        body: "Origami couldn't read this machine's settings.",
+        actions: [
+            CardAction {
+                kind: ShowInFolder,
+                label: "Show in Finder",
+            },
+        ],
+        details: Some(
+            "bad toml",
+        ),
+    },
+)
+
+== status bar
+running follows=false captured=false: Some(
+    StatusBar {
+        picture: Some(
+            "1280 × 1024",
+        ),
+        pointer: None,
+    },
+)
+running follows=true captured=false: Some(
+    StatusBar {
+        picture: Some(
+            "1280 × 1024",
+        ),
+        pointer: Some(
+            "Follows mouse",
+        ),
+    },
+)
+running follows=false captured=true: Some(
+    StatusBar {
+        picture: Some(
+            "1280 × 1024",
+        ),
+        pointer: Some(
+            "Captured, press ⌃⌥ to release",
+        ),
+    },
+)
+stopped: None

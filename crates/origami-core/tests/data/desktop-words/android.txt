@@ -1,0 +1,1140 @@
+
+== text
+AndroidError AnImportIsAlreadyInProgress: "An import is already in progress."
+AndroidError AudioFocusWasDenied: "Audio focus was denied."
+AndroidError AudioOutputControlFailed: "Audio output control failed."
+AndroidError ConsoleInputIsFullTryAgain: "Console input is full. Try again."
+AndroidError ConsoleInputStoppedSomeTextWas: "Console input stopped. Some text was not sent."
+AndroidError ChooseARawCdImage: "Choose a raw CD image."
+AndroidError CouldNotChangeTheCd: "Could not change the CD."
+AndroidError CouldNotCreateTheMachine: "Could not create the machine."
+AndroidError CouldNotFindTheCdDrive: "Could not find the CD drive."
+AndroidError CouldNotLoadCdSettings: "Could not load CD settings."
+AndroidError CouldNotLoadDiagnostics: "Could not load diagnostics."
+AndroidError CouldNotLoadMachineSettings: "Could not load machine settings."
+AndroidError CouldNotLoadNetworkSettings: "Could not load network settings."
+AndroidError CouldNotLoadTheMachineLibrary: "Could not load the machine library."
+AndroidError CouldNotOpenTheMachineScreen: "Could not open the machine screen."
+AndroidError CouldNotOpenTheMachineService: "Could not open the machine service."
+AndroidError CouldNotOpenTheSelectedFile: "Could not open the selected file."
+AndroidError CouldNotOpenTheSerialConsole: "Could not open the serial console."
+AndroidError CouldNotPrepareTheMachine: "Could not prepare the machine."
+AndroidError CouldNotPrepareTheMediaImport: "Could not prepare the media import."
+AndroidError CouldNotReadTheSelectedFile: "Could not read the selected file."
+AndroidError CouldNotReadTheSelectedFolder: "Could not read the selected folder."
+AndroidError CouldNotSaveMachineSettings: "Could not save machine settings."
+AndroidError CouldNotSaveNetworkSettings: "Could not save network settings."
+AndroidError CouldNotSaveTheScreenshot: "Could not save the screenshot."
+AndroidError CouldNotSendInputToTheMachine: "Could not send input to the machine."
+AndroidError CouldNotTransferTheMachine: "Could not transfer the machine."
+AndroidError CouldNotUseThatFolderName: "Could not use that folder name."
+AndroidError CouldNotWriteToTheSelectedDestination: "Could not write to the selected destination."
+AndroidError FinishOrDiscardTheCopiedFile: "Finish or discard the copied file before opening another."
+AndroidError FinishTheCurrentTransferFirst: "Finish the current transfer first."
+AndroidError NeedsMoreMemoryThanThisDeviceHas: "Needs more memory than this device has"
+AndroidError NoSupportedMachinesAreAvailable: "No supported machines are available."
+AndroidError NotEnoughFreeSpace: "Not enough free space."
+AndroidError OpenOneFileAtATime: "Open one file at a time."
+AndroidError OrigamiCouldntCheckTheMemoryAvailable: "Origami couldn't check the memory available on this device. Try again."
+AndroidError OrigamiDoesntHavePermissionToRead: "Origami doesn't have permission to read this file. Open it again from Files."
+AndroidError OutboundNetworkingIsUnavailableForThisMachine: "Outbound networking is unavailable for this machine."
+AndroidError PowerOffTheMachineToChange: "Power off the machine to change its CD."
+AndroidError TextIsTooLongSendSmallerParts: "Text is too long. Send smaller parts."
+AndroidError TheCdIsAlreadyAttached: "The CD is already attached."
+AndroidError TheCopiedFileIsNoLonger: "The copied file is no longer available. Open it again."
+AndroidError TheExportStoppedButTheIncomplete: "The export stopped, but the incomplete folder could not be removed."
+AndroidError TheFileEndedEarly: "The file ended early."
+AndroidError TheFileIsLongerThanReported: "The file is longer than reported."
+AndroidError TheHardwareDisplayIsUnavailable: "The hardware display is unavailable."
+AndroidError TheMachinesSettingsChangedWhileOrigami: "The machine's settings changed while Origami was preparing to start it. Try Start again."
+AndroidError TheScreenshotWasSavedButNo: "The screenshot was saved, but no app could open it."
+AndroidError TheSelectedArchiveIsInvalid: "The selected archive is invalid."
+AndroidError TheSelectedFileIsTooLarge: "The selected file is too large."
+AndroidError TheTemporaryTransferFilesCouldNot: "The temporary transfer files could not be removed."
+AndroidError ThisMachineIsntSupportedOnAndroid: "This machine isn't supported on Android."
+AndroidError ThisPictureSizeIsNotSupported: "This picture size is not supported on this device. Try Fit."
+AndroidError WaitForTheCurrentCdChange: "Wait for the current CD change to finish."
+LibraryLabel ChooseANetworkMode: "Choose a network mode."
+LibraryLabel Export: "Export…"
+LibraryLabel ImportAMachine: "Import a machine…"
+LibraryLabel LoadingMachines: "Loading machines…"
+LibraryLabel LoadingNetworkSettings: "Loading network settings…"
+LibraryLabel MachineDetails: "Machine details"
+LibraryLabel MoreOptions: "More options"
+LibraryLabel NotFound: "Not found"
+LibraryLabel RunningMachines: "Running machines"
+LibraryLabel Show: "Show"
+GuestLabel ConnectingToTheScreen: "Connecting to the screen…"
+GuestLabel DecreaseTextSize: "Decrease text size"
+GuestLabel DirectTouch: "Direct touch"
+GuestLabel ExitFullScreen: "Exit full screen"
+GuestLabel HideKeyboard: "Hide keyboard"
+GuestLabel IncreaseTextSize: "Increase text size"
+GuestLabel Left: "Left"
+GuestLabel LeftMouseButton: "Left mouse button"
+GuestLabel Middle: "Middle"
+GuestLabel MiddleMouseButton: "Middle mouse button"
+GuestLabel MoveSelectionEnd: "Move selection end"
+GuestLabel MoveSelectionStart: "Move selection start"
+GuestLabel Mute: "Mute"
+GuestLabel ResizeConsolePanel: "Resize console panel"
+GuestLabel Retry: "Retry"
+GuestLabel Right: "Right"
+GuestLabel RightMouseButton: "Right mouse button"
+GuestLabel ScreenReady: "Screen ready"
+GuestLabel ShowKeyboard: "Show keyboard"
+GuestLabel TextToType: "Text to type"
+GuestLabel Trackpad: "Trackpad"
+GuestLabel TypeText: "Type text"
+GuestLabel Unmute: "Unmute"
+SettingsLabel Allow: "Allow"
+SettingsLabel CopyDisplayMode: "Copy display mode"
+SettingsLabel Default: "Default"
+SettingsLabel DetachDrive: "Detach drive?"
+SettingsLabel ExtraKeysWithAHardwareKeyboard: "Extra keys with a hardware keyboard"
+SettingsLabel FreeOnThisDevice: "Free on this device"
+SettingsLabel InTheBackground: "In the background"
+SettingsLabel LocalNetworkAccessIsOffIrix: "Local network access is off. IRIX can reach the internet but not other devices on your network."
+SettingsLabel ManageStorage: "Manage storage"
+SettingsLabel NoDrivesAttached: "No drives attached"
+SettingsLabel NoGraphicsConfigured: "No graphics configured"
+SettingsLabel Notifications: "Notifications"
+SettingsLabel OpenOrigamiInFilesToAdd: "Open Origami in Files to add or copy files into shared folders. Shared folders can't be renamed or deleted in Files."
+SettingsLabel Touch: "Touch"
+SettingsLabel TurnOn: "Turn on"
+SettingsLabel UseCpuCopiesForNewSessions: "Use CPU copies for new sessions."
+SettingsLabel UsedByDownloads: "Used by downloads"
+SettingsLabel UsedByMachines: "Used by machines"
+TransferLabel AddingDisk: "Adding disk"
+TransferLabel Cancelling: "Cancelling…"
+TransferLabel Cd: "CD"
+TransferLabel ChangeDisk: "Change disk…"
+TransferLabel ChangeRom: "Change ROM…"
+TransferLabel CheckingDownloadedDisks: "Checking downloaded disks"
+TransferLabel ChooseAnOrigamiMachineFolderDisk: "Choose an Origami machine folder, disk image, CD image or firmware file."
+TransferLabel ChooseDisk: "Choose disk…"
+TransferLabel ChooseRom: "Choose ROM…"
+TransferLabel ClearInterruptedCdImport: "Clear interrupted CD import"
+TransferLabel CreatingMachine: "Creating machine"
+TransferLabel DiskSelected: "Disk selected"
+TransferLabel ExportingMachine: "Exporting machine"
+TransferLabel FileCopied: "File copied"
+TransferLabel Finishing: "Finishing"
+TransferLabel Firmware: "Firmware"
+TransferLabel ImportingCd: "Importing CD"
+TransferLabel ImportingMachine: "Importing machine"
+TransferLabel InsertAsCd: "Insert as CD"
+TransferLabel RepairingDisk: "Repairing disk"
+TransferLabel RepairingFirmware: "Repairing firmware"
+TransferLabel RomSelected: "ROM selected"
+TransferLabel SelectedFile: "Selected file"
+TransferLabel TheOriginalFilesStayUnchanged: "The original files stay unchanged."
+DiagnosticsLabel AndroidApi: "Android API"
+DiagnosticsLabel AndroidBuild: "Android build"
+DiagnosticsLabel AppVersion: "App version"
+DiagnosticsLabel CpuCopiedPixelBytes: "CPU-copied pixel bytes"
+DiagnosticsLabel CpuPixelsCopied: "CPU pixels copied"
+DiagnosticsLabel Device: "Device"
+DiagnosticsLabel DeviceAbis: "Device ABIs"
+DiagnosticsLabel DisplayCounters: "Display counters"
+DiagnosticsLabel DisplayLines: "Display lines"
+DiagnosticsLabel DisplayPath: "Display path"
+DiagnosticsLabel Frames: "Frames"
+DiagnosticsLabel GpuImportRequested: "GPU import requested"
+DiagnosticsLabel GpuImportRequestedAndCpuPixelsCopied: "GPU import requested and CPU pixels copied"
+DiagnosticsLabel Guest: "Guest"
+DiagnosticsLabel GuestState: "Guest state"
+DiagnosticsLabel ImportedLines: "Imported lines"
+DiagnosticsLabel InstalledApkSha256: "Installed APK SHA-256"
+DiagnosticsLabel KernelArchitecture: "Kernel architecture"
+DiagnosticsLabel PageSize: "Page size"
+DiagnosticsLabel ProcessBitness: "Process bitness"
+DiagnosticsLabel Unavailable: "Unavailable"
+AlertText AndroidShowsANotificationWhileA: "Android shows a notification while a machine runs. It's how you can pause or power off a machine from anywhere."
+AlertText DiscardThisMachine: "Discard this machine?"
+AlertText DownloadRequiredFilesOverMobileData: "Download required files over mobile data?"
+AlertText IrixCanUseTheInternetWithout: "IRIX can use the internet without this. Allow it to reach file servers and other computers on your Wi-Fi."
+AlertText IrixKeepsTheEmulatedProcessorsBusy: "IRIX keeps the emulated processors busy even when it looks idle. Your device may get warm and its battery will drain faster while a machine runs."
+AlertText LetMachinesReachYourLocalNetwork: "Let machines reach your local network?"
+AlertText MachinesUseALotOfPower: "Machines use a lot of power"
+AlertText ManageSharedFoldersInOrigami: "Manage shared folders in Origami."
+AlertText NotNow: "Not now"
+AlertText NotificationsAreOffForOrigami: "Notifications are off for Origami."
+AlertText PowerOffThisMachine: "Power off this machine?"
+AlertText SavedToPicturesOrigami: "Saved to Pictures/Origami"
+AlertText ShowRunningMachinesInNotifications: "Show running machines in notifications?"
+AlertText ShowsEachMachineWhileItRuns: "Shows each machine while it runs."
+AlertText StorageAlmostFull: "Storage almost full"
+AlertText TurnThePhoneSidewaysForA: "Turn the phone sideways for a bigger picture."
+KeyName Esc: (
+    "Esc",
+    "Escape",
+)
+KeyName Tab: (
+    "Tab",
+    "Tab",
+)
+KeyName Enter: (
+    "Enter",
+    "Enter",
+)
+KeyName Control: (
+    "Ctrl",
+    "Control",
+)
+KeyName Alt: (
+    "Alt",
+    "Alt",
+)
+KeyName Shift: (
+    "Shift",
+    "Shift",
+)
+KeyName Home: (
+    "Home",
+    "Home",
+)
+KeyName End: (
+    "End",
+    "End",
+)
+KeyName PageUp: (
+    "PgUp",
+    "Page up",
+)
+KeyName PageDown: (
+    "PgDn",
+    "Page down",
+)
+KeyName Insert: (
+    "Ins",
+    "Insert",
+)
+KeyName Delete: (
+    "Del",
+    "Delete",
+)
+KeyName ArrowLeft: (
+    "←",
+    "Left arrow",
+)
+KeyName ArrowUp: (
+    "↑",
+    "Up arrow",
+)
+KeyName ArrowDown: (
+    "↓",
+    "Down arrow",
+)
+KeyName ArrowRight: (
+    "→",
+    "Right arrow",
+)
+KeyName CtrlC: (
+    "Ctrl-C",
+    "Ctrl-C",
+)
+KeyName MoreKeys: (
+    "Fn",
+    "More keys",
+)
+
+== formatted words
+android closed: "Android closed Origami while fuel was running. Changes not yet saved to its disk may be lost."
+battery low: "Battery low. fuel is still running."
+close other apps: "Close other apps or give fuel less memory."
+device is hot: "The device is hot, so fuel is running slower."
+exported: "Exported fuel"
+free left: "120 MB left. Machines may fail to save their disks."
+key locked: "Caps Lock, locked"
+key on: "Caps Lock, on"
+machine ready: "fuel is ready. Choose what to do next."
+machines running: "3 machines running"
+not enough memory: "This device doesn't have enough free memory for fuel. Power off another machine or choose less memory in Settings."
+paused to cool: "Paused fuel to let the device cool down."
+screen name: "fuel screen"
+screen stopped: "The screen stopped. The machine ended."
+screenshot file: "fuel 2026-12-12 at 10.30.00.png"
+stopped by android: "fuel was stopped by Android"
+mib: "512 MiB"
+model with memory: "Fuel, 512 MiB"
+port forward: "TCP 8080 → 80"
+title with colon: "Memory:"
+title and value: "Memory: 512 MB"
+function key: "F5"
+
+== platform words
+android as a platform:
+
+== commands
+machine.new: (
+    "New machine",
+    "Make a new machine",
+    Always,
+    [
+        "Ctrl+N",
+    ],
+    "Make a new machine (Ctrl+N)",
+)
+machine.start: (
+    "Start",
+    "Start the machine",
+    MachineStopped,
+    [
+        "Ctrl+Shift+R",
+    ],
+    "Start the machine (Ctrl+Shift+R)",
+)
+machine.stop: (
+    "Power off",
+    "Power off the machine",
+    MachineLive,
+    [
+        "Ctrl+Shift+P",
+    ],
+    "Power off the machine (Ctrl+Shift+P)",
+)
+machine.cancel-start: (
+    "Cancel start",
+    "Stop starting the machine",
+    MachineStarting,
+    [],
+    "Stop starting the machine",
+)
+machine.force-quit: (
+    "Force quit",
+    "End the machine at once",
+    MachineLive,
+    [],
+    "End the machine at once",
+)
+machine.reset: (
+    "Reset",
+    "Restart the machine as if its reset button was pressed",
+    MachineRunning,
+    [],
+    "Restart the machine as if its reset button was pressed",
+)
+machine.eject-cd: (
+    "Eject CD",
+    "Eject the CD",
+    MachineSelected,
+    [
+        "Ctrl+Shift+E",
+    ],
+    "Eject the CD (Ctrl+Shift+E)",
+)
+view.console: (
+    "Show console",
+    "Switch this machine between the screen and the console",
+    MachineLive,
+    [
+        "Ctrl+Shift+O",
+    ],
+    "Switch this machine between the screen and the console (Ctrl+Shift+O)",
+)
+view.console-panel: (
+    "Show console panel",
+    "Show the console below the screen",
+    MachineLive,
+    [],
+    "Show the console below the screen",
+)
+window.console: (
+    "Console in new window",
+    "Open the console in a window of its own",
+    MachineLive,
+    [],
+    "Open the console in a window of its own",
+)
+window.diagnostics: (
+    "Diagnostics",
+    "Show the versions, this computer and how the machine is doing",
+    Always,
+    [
+        "Ctrl+Shift+L",
+    ],
+    "Show the versions, this computer and how the machine is doing (Ctrl+Shift+L)",
+)
+machine.settings: (
+    "Settings",
+    "Change this machine's settings",
+    MachineSelected,
+    [
+        "Ctrl+Shift+I",
+    ],
+    "Change this machine's settings (Ctrl+Shift+I)",
+)
+machine.install-irix: (
+    "Install IRIX…",
+    "Install IRIX from discs",
+    MachineStopped,
+    [],
+    "Install IRIX from discs",
+)
+machine.pause: (
+    "Pause",
+    "Pause the machine",
+    MachineRunning,
+    [
+        "Ctrl+P",
+    ],
+    "Pause the machine (Ctrl+P)",
+)
+machine.resume: (
+    "Resume",
+    "Resume the machine",
+    MachinePaused,
+    [
+        "Ctrl+P",
+    ],
+    "Resume the machine (Ctrl+P)",
+)
+machine.release-keys: (
+    "Release keys",
+    "Let go of every key the machine thinks is held",
+    MachineLive,
+    [
+        "Ctrl+Shift+K",
+    ],
+    "Let go of every key the machine thinks is held (Ctrl+Shift+K)",
+)
+machine.capture-mouse: (
+    "Capture mouse",
+    "Send the mouse to the machine",
+    MachineRunning,
+    [],
+    "Send the mouse to the machine",
+)
+machine.screenshot: (
+    "Screenshot",
+    "Save a picture of the screen",
+    MachineRunning,
+    [],
+    "Save a picture of the screen",
+)
+machine.remove: (
+    "Delete…",
+    "Delete this machine",
+    MachineStopped,
+    [
+        "Delete",
+    ],
+    "Delete this machine (Delete)",
+)
+window.library: (
+    "Library",
+    "Show or hide the library",
+    Always,
+    [
+        "F9",
+    ],
+    "Show or hide the library (F9)",
+)
+window.next-machine: (
+    "Show next running machine",
+    "Show the next running machine",
+    Always,
+    [
+        "Ctrl+Tab",
+    ],
+    "Show the next running machine (Ctrl+Tab)",
+)
+window.previous-machine: (
+    "Show previous running machine",
+    "Show the previous running machine",
+    Always,
+    [
+        "Ctrl+Shift+Tab",
+    ],
+    "Show the previous running machine (Ctrl+Shift+Tab)",
+)
+window.show-machine: (
+    "Show machine 1 to 9",
+    "Show the machine in that place in the library",
+    Always,
+    [
+        "Ctrl+Shift+1 to 9",
+    ],
+    "Show the machine in that place in the library (Ctrl+Shift+1 to 9)",
+)
+window.open-in-new-window: (
+    "Open in new window",
+    "Show the machine in a window of its own",
+    MachineSelected,
+    [],
+    "Show the machine in a window of its own",
+)
+view.cpu-load: (
+    "CPU load",
+    "Show or hide the emulated CPU load",
+    MachineLive,
+    [],
+    "Show or hide the emulated CPU load",
+)
+view.shortcuts: (
+    "Keyboard shortcuts",
+    "Show the keyboard shortcuts",
+    Always,
+    [
+        "Ctrl+?",
+    ],
+    "Show the keyboard shortcuts (Ctrl+?)",
+)
+app.quit: (
+    "Quit",
+    "Quit Origami",
+    Always,
+    [],
+    "Quit Origami",
+)
+
+== shortcut groups
+Mouse: [
+    ShortcutItem {
+        label: "Release the mouse",
+        keys: "Ctrl+Alt",
+    },
+]
+Machine: [
+    ShortcutItem {
+        label: "Start",
+        keys: "Ctrl+Shift+R",
+    },
+    ShortcutItem {
+        label: "Power off",
+        keys: "Ctrl+Shift+P",
+    },
+    ShortcutItem {
+        label: "Pause",
+        keys: "Ctrl+P",
+    },
+    ShortcutItem {
+        label: "Eject CD",
+        keys: "Ctrl+Shift+E",
+    },
+    ShortcutItem {
+        label: "Settings",
+        keys: "Ctrl+Shift+I",
+    },
+    ShortcutItem {
+        label: "Delete",
+        keys: "Delete",
+    },
+]
+View: [
+    ShortcutItem {
+        label: "Show console",
+        keys: "Ctrl+Shift+O",
+    },
+    ShortcutItem {
+        label: "Keyboard shortcuts",
+        keys: "Ctrl+?",
+    },
+]
+Window: [
+    ShortcutItem {
+        label: "Library",
+        keys: "F9",
+    },
+    ShortcutItem {
+        label: "Show next running machine",
+        keys: "Ctrl+Tab",
+    },
+    ShortcutItem {
+        label: "Show previous running machine",
+        keys: "Ctrl+Shift+Tab",
+    },
+    ShortcutItem {
+        label: "Show machine 1",
+        keys: "Ctrl+Shift+1",
+    },
+    ShortcutItem {
+        label: "Show machine 2",
+        keys: "Ctrl+Shift+2",
+    },
+    ShortcutItem {
+        label: "Show machine 3",
+        keys: "Ctrl+Shift+3",
+    },
+    ShortcutItem {
+        label: "Show machine 4",
+        keys: "Ctrl+Shift+4",
+    },
+    ShortcutItem {
+        label: "Show machine 5",
+        keys: "Ctrl+Shift+5",
+    },
+    ShortcutItem {
+        label: "Show machine 6",
+        keys: "Ctrl+Shift+6",
+    },
+    ShortcutItem {
+        label: "Show machine 7",
+        keys: "Ctrl+Shift+7",
+    },
+    ShortcutItem {
+        label: "Show machine 8",
+        keys: "Ctrl+Shift+8",
+    },
+    ShortcutItem {
+        label: "Show machine 9",
+        keys: "Ctrl+Shift+9",
+    },
+    ShortcutItem {
+        label: "New machine",
+        keys: "Ctrl+N",
+    },
+]
+Console: [
+    ShortcutItem {
+        label: "Copy",
+        keys: "Ctrl+Shift+C",
+    },
+    ShortcutItem {
+        label: "Paste",
+        keys: "Ctrl+Shift+V",
+    },
+    ShortcutItem {
+        label: "Scroll back",
+        keys: "Shift+Page Up",
+    },
+]
+
+== alerts
+QuitRunning { names: ["fuel"] }: Alert {
+    title: "Quit Origami while fuel is running?",
+    body: "fuel can keep running without Origami, and you can reconnect later.",
+    buttons: [
+        AlertButton {
+            label: "Keep running",
+            role: Safe,
+        },
+        AlertButton {
+            label: "Power off",
+            role: Destructive,
+        },
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+    ],
+}
+QuitRunning { names: ["fuel", "indy"] }: Alert {
+    title: "Quit Origami while 2 machines are running?",
+    body: "They can keep running without Origami, and you can reconnect later.",
+    buttons: [
+        AlertButton {
+            label: "Keep running",
+            role: Safe,
+        },
+        AlertButton {
+            label: "Power off all",
+            role: Destructive,
+        },
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+    ],
+}
+PowerOff { name: "fuel" }: Alert {
+    title: "Power off fuel?",
+    body: "This is like pulling the power cord, so shut down IRIX first if it is running.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Power off",
+            role: Destructive,
+        },
+    ],
+}
+Reset { name: "fuel" }: Alert {
+    title: "Reset fuel?",
+    body: "fuel restarts as if its reset button was pressed.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Reset",
+            role: Destructive,
+        },
+    ],
+}
+ForceQuit { name: "fuel" }: Alert {
+    title: "Force quit fuel?",
+    body: "Changes not yet saved to its disk may be lost.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Force quit",
+            role: Destructive,
+        },
+    ],
+}
+CloseWindow { name: "fuel" }: Alert {
+    title: "Close fuel's window?",
+    body: "fuel can keep running without a window.",
+    buttons: [
+        AlertButton {
+            label: "Keep running",
+            role: Safe,
+        },
+        AlertButton {
+            label: "Power off",
+            role: Destructive,
+        },
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+    ],
+}
+PowerOffFailed { names: ["fuel"] }: Alert {
+    title: "fuel did not power off",
+    body: "A clean stop can take a while when a disk is saving its changes. Force quit ends the machine at once, and changes not yet saved to its disk may be lost.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Force quit",
+            role: Destructive,
+        },
+    ],
+}
+PowerOffFailed { names: ["fuel", "indy"] }: Alert {
+    title: "2 machines did not power off",
+    body: "A clean stop can take a while when a disk is saving its changes. Force quit ends the machine at once, and changes not yet saved to its disk may be lost.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Force quit",
+            role: Destructive,
+        },
+    ],
+}
+DetachDrive { name: "Disk 2" }: Alert {
+    title: "Detach Disk 2?",
+    body: "The machine stops using this drive. Its disk image is not deleted.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Detach",
+            role: Destructive,
+        },
+    ],
+}
+RemoveDownload { name: "fuel" }: Alert {
+    title: "Remove fuel?",
+    body: "The download is deleted from this computer. Machines made from it keep their own copies, and Origami downloads it again if you ask for it.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Remove",
+            role: Destructive,
+        },
+    ],
+}
+Remove { name: "fuel", disk_left: [] }: Alert {
+    title: "Delete fuel?",
+    body: "Its disks, firmware settings and everything in its folder are deleted. This can't be undone.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Delete",
+            role: Destructive,
+        },
+    ],
+}
+Remove { name: "fuel", disk_left: ["/d/a.chd"] }: Alert {
+    title: "Delete fuel?",
+    body: "Its disks, firmware settings and everything in its folder are deleted. This can't be undone. Its disk image stays where it is: /d/a.chd.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Delete",
+            role: Destructive,
+        },
+    ],
+}
+Remove { name: "fuel", disk_left: ["/d/a.chd", "/d/b.chd"] }: Alert {
+    title: "Delete fuel?",
+    body: "Its disks, firmware settings and everything in its folder are deleted. This can't be undone. Its disk images stay where they are: /d/a.chd, /d/b.chd.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Delete",
+            role: Destructive,
+        },
+    ],
+}
+
+== toasts
+Upgraded { name: "fuel" }: Toast {
+    text: "fuel upgraded",
+    action: None,
+}
+Removed { name: "fuel" }: Toast {
+    text: "fuel deleted",
+    action: None,
+}
+ScreenshotSaved: Toast {
+    text: "Screenshot saved",
+    action: Some(
+        "Show",
+    ),
+}
+DiscEjected: Toast {
+    text: "Disc ejected",
+    action: None,
+}
+PictureSize { name: "Fit" }: Toast {
+    text: "Picture size: Fit",
+    action: None,
+}
+ScreenReady: Toast {
+    text: "The screen is ready",
+    action: Some(
+        "Show screen",
+    ),
+}
+StoppedUnexpectedly { name: "fuel" }: Toast {
+    text: "fuel stopped unexpectedly",
+    action: Some(
+        "Show",
+    ),
+}
+
+== platform words
+trash name: "Trash"
+show in: "Show"
+file manager: "Files"
+show console: "Show console"
+show screen: "Show screen"
+console in new window: "Console in new window"
+console panel shown=false: "Show console panel"
+console panel shown=true: "Hide console panel"
+capture hint: "Mouse captured. Press Ctrl+Alt to release."
+display keys: "Alt+Cmd+P"
+network modes: [
+    NetworkChoice {
+        mode: User,
+        label: "Shared (NAT)",
+        detail: "Internet through this device.",
+    },
+    NetworkChoice {
+        mode: Private,
+        label: "Private",
+        detail: "Only Origami's own machines.",
+    },
+    NetworkChoice {
+        mode: None,
+        label: "Off",
+        detail: "No network.",
+    },
+]
+bridged setup: BridgedSetup {
+    field: "Network adapter",
+    field_note: "A tap device joined to your bridge.",
+    example: "tap0",
+    share_example: "192.168.1.20/24",
+    share_note: "A free address on your network, then a slash and its size.",
+    steps: "Make a tap device you own and join it to a bridge that holds your Ethernet interface. Once, as root:\nsudo ip tuntap add dev tap0 mode tap user $USER\nsudo ip link set tap0 master br0 up\nEach running machine needs its own tap device.",
+    commands: Some(
+        "sudo ip tuntap add dev tap0 mode tap user $USER\nsudo ip link set tap0 master br0 up",
+    ),
+}
+
+== cards
+Stopped card: None
+Stopped card error fix=None: Some(
+    Card {
+        title: "fuel couldn't start",
+        body: "The machine has no firmware.",
+        actions: [
+            CardAction {
+                kind: TryAgain,
+                label: "Try again",
+            },
+        ],
+        details: Some(
+            "the engine's own words",
+        ),
+    },
+)
+Stopped card error fix=OpenSettings: Some(
+    Card {
+        title: "fuel couldn't start",
+        body: "The machine has no firmware.",
+        actions: [
+            CardAction {
+                kind: OpenSettings,
+                label: "Open settings",
+            },
+            CardAction {
+                kind: TryAgain,
+                label: "Try again",
+            },
+        ],
+        details: Some(
+            "the engine's own words",
+        ),
+    },
+)
+Stopped card error fix=ChooseFirmware: Some(
+    Card {
+        title: "fuel couldn't start",
+        body: "The machine has no firmware.",
+        actions: [
+            CardAction {
+                kind: ChooseFirmware,
+                label: "Choose firmware files…",
+            },
+            CardAction {
+                kind: TryAgain,
+                label: "Try again",
+            },
+        ],
+        details: Some(
+            "the engine's own words",
+        ),
+    },
+)
+Stopped card error fix=ChooseDisk: Some(
+    Card {
+        title: "fuel couldn't start",
+        body: "The machine has no firmware.",
+        actions: [
+            CardAction {
+                kind: ChooseDisk,
+                label: "Choose a disk…",
+            },
+            CardAction {
+                kind: TryAgain,
+                label: "Try again",
+            },
+        ],
+        details: Some(
+            "the engine's own words",
+        ),
+    },
+)
+Starting card: None
+Running card: None
+Paused card: Some(
+    Card {
+        title: "",
+        body: "",
+        actions: [
+            CardAction {
+                kind: Resume,
+                label: "Resume",
+            },
+        ],
+        details: None,
+    },
+)
+Saving card: Some(
+    Card {
+        title: "Saving the disk",
+        body: "Writing this machine's changes to its disk.",
+        actions: [],
+        details: None,
+    },
+)
+LeftRunning card: Some(
+    Card {
+        title: "Running without Origami",
+        body: "fuel kept running after Origami quit.",
+        actions: [
+            CardAction {
+                kind: Reconnect,
+                label: "Reconnect",
+            },
+        ],
+        details: None,
+    },
+)
+Installing card: None
+NoPicture card: Some(
+    Card {
+        title: "No picture yet",
+        body: "The machine is running, but nothing has appeared on its screen.",
+        actions: [
+            CardAction {
+                kind: OpenConsole,
+                label: "Show console",
+            },
+            CardAction {
+                kind: PowerOff,
+                label: "Power off",
+            },
+        ],
+        details: None,
+    },
+)
+Exited card: None
+Exited card error fix=None: Some(
+    Card {
+        title: "fuel couldn't start",
+        body: "The machine has no firmware.",
+        actions: [
+            CardAction {
+                kind: TryAgain,
+                label: "Try again",
+            },
+        ],
+        details: Some(
+            "the engine's own words",
+        ),
+    },
+)
+Exited card error fix=OpenSettings: Some(
+    Card {
+        title: "fuel couldn't start",
+        body: "The machine has no firmware.",
+        actions: [
+            CardAction {
+                kind: OpenSettings,
+                label: "Open settings",
+            },
+            CardAction {
+                kind: TryAgain,
+                label: "Try again",
+            },
+        ],
+        details: Some(
+            "the engine's own words",
+        ),
+    },
+)
+Exited card error fix=ChooseFirmware: Some(
+    Card {
+        title: "fuel couldn't start",
+        body: "The machine has no firmware.",
+        actions: [
+            CardAction {
+                kind: ChooseFirmware,
+                label: "Choose firmware files…",
+            },
+            CardAction {
+                kind: TryAgain,
+                label: "Try again",
+            },
+        ],
+        details: Some(
+            "the engine's own words",
+        ),
+    },
+)
+Exited card error fix=ChooseDisk: Some(
+    Card {
+        title: "fuel couldn't start",
+        body: "The machine has no firmware.",
+        actions: [
+            CardAction {
+                kind: ChooseDisk,
+                label: "Choose a disk…",
+            },
+            CardAction {
+                kind: TryAgain,
+                label: "Try again",
+            },
+        ],
+        details: Some(
+            "the engine's own words",
+        ),
+    },
+)
+NeedsUpgrade card: Some(
+    Card {
+        title: "Made by an older Origami",
+        body: "Upgrade this machine once to use it. Its disks, firmware settings, network and Ethernet address stay the same.",
+        actions: [
+            CardAction {
+                kind: Upgrade,
+                label: "Upgrade",
+            },
+        ],
+        details: None,
+    },
+)
+CantOpen card: Some(
+    Card {
+        title: "fuel can't be opened",
+        body: "Origami couldn't read this machine's settings.",
+        actions: [],
+        details: None,
+    },
+)
+CantOpen card with error: Some(
+    Card {
+        title: "fuel can't be opened",
+        body: "Origami couldn't read this machine's settings.",
+        actions: [],
+        details: Some(
+            "bad toml",
+        ),
+    },
+)
+
+== status bar
+running follows=false captured=false: Some(
+    StatusBar {
+        picture: Some(
+            "1280 × 1024",
+        ),
+        pointer: None,
+    },
+)
+running follows=true captured=false: Some(
+    StatusBar {
+        picture: Some(
+            "1280 × 1024",
+        ),
+        pointer: Some(
+            "Follows mouse",
+        ),
+    },
+)
+running follows=false captured=true: Some(
+    StatusBar {
+        picture: Some(
+            "1280 × 1024",
+        ),
+        pointer: Some(
+            "Captured, press Ctrl+Alt to release",
+        ),
+    },
+)
+stopped: None
+
+--

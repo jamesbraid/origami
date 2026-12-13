@@ -132,7 +132,7 @@ pub fn version_text(parts: &[Component]) -> String {
     text(parts, &crate::hinv::system_line())
 }
 
-fn text(parts: &[Component], system: &str) -> String {
+pub(super) fn text(parts: &[Component], system: &str) -> String {
     let mut out = String::new();
     for part in parts {
         match &part.version {

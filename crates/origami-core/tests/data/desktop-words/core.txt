@@ -1,0 +1,700 @@
+
+== making a machine
+create title: "Create machine"
+create progress: ""
+name problem "indy": Some(
+    "A machine named indy already exists. Choose another name.",
+)
+name problem "a/b": Some(
+    "Use a name without slashes.",
+)
+name problem "": Some(
+    "Give the machine a name.",
+)
+create again: Some(
+    CoreError {
+        kind: Invalid,
+        message: "A machine named indy already exists. Choose another name.",
+        detail: Some(
+            "<library>/indy",
+        ),
+        fix: None,
+    },
+)
+create without firmware: Ok(
+    Failed(
+        CoreError {
+            kind: Invalid,
+            message: "supply --prom FILE",
+            detail: None,
+            fix: None,
+        },
+    ),
+)
+identity preview "" None: Some(
+    IdentityPreview {
+        emu_id: 2,
+        mac: "08:00:69:e1:00:20",
+        from_id: true,
+        problem: None,
+        problem_field: None,
+    },
+)
+identity preview "abc" None: Some(
+    IdentityPreview {
+        emu_id: 0,
+        mac: "",
+        from_id: false,
+        problem: Some(
+            "Choose a number from 1 to 2999.",
+        ),
+        problem_field: Some(
+            Id,
+        ),
+    },
+)
+identity preview "99999" None: Some(
+    IdentityPreview {
+        emu_id: 99999,
+        mac: "",
+        from_id: false,
+        problem: Some(
+            "Choose a number from 1 to 2999.",
+        ),
+        problem_field: Some(
+            Id,
+        ),
+    },
+)
+identity preview "1" None: Some(
+    IdentityPreview {
+        emu_id: 1,
+        mac: "08:00:69:e1:00:10",
+        from_id: true,
+        problem: Some(
+            "indy already uses ID 1. Choose another.",
+        ),
+        problem_field: Some(
+            Id,
+        ),
+    },
+)
+identity preview "" Some("nonsense"): Some(
+    IdentityPreview {
+        emu_id: 2,
+        mac: "nonsense",
+        from_id: true,
+        problem: Some(
+            "Write the address as six pairs of hex digits, such as 08:00:69:e1:00:30.",
+        ),
+        problem_field: Some(
+            Address,
+        ),
+    },
+)
+
+== the library
+summary line: LibraryLine {
+    text: "fake",
+    tone: None,
+}
+summary row: Row {
+    state: Stopped,
+    label: StateLabel {
+        word: "Stopped",
+        tone: None,
+    },
+    line: LibraryLine {
+        text: "fake",
+        tone: None,
+    },
+    description: "indy, fake, Stopped",
+}
+summary description: "indy, fake, Stopped"
+summary installing: LibraryLine {
+    text: "fake",
+    tone: None,
+}
+
+== a stopped machine
+view: "state=NotRunning reason=\"The machine is not running.\" note=None exit=None/None/None last_error=None problem=None"
+stage macos: StageView {
+    surface: Console,
+    has_screen: false,
+    screen_ready: false,
+    toggle: "Show Screen",
+    tooltip: "This machine has no screen.",
+}
+stage windows: StageView {
+    surface: Console,
+    has_screen: false,
+    screen_ready: false,
+    toggle: "Show screen",
+    tooltip: "This machine has no screen.",
+}
+stage linux: StageView {
+    surface: Console,
+    has_screen: false,
+    screen_ready: false,
+    toggle: "Show screen",
+    tooltip: "This machine has no screen.",
+}
+stage android: StageView {
+    surface: Console,
+    has_screen: false,
+    screen_ready: false,
+    toggle: "Show screen",
+    tooltip: "This machine has no screen.",
+}
+diagnostics stopped: DiagnosticsGroup {
+    title: "indy",
+    text: "Machine:         indy\nModel:           fake\nEngine:          fake\nStatus:          Stopped\nDetails:         The machine is not running.\nLast error:      none\nDisplay:         none\nConsole:         not connected (the machine has not started), 0 bytes\nFrame updates:   0 received, 0 shown\nMachine folder:  <library>/indy\nLogs:            none yet\n",
+    folded: None,
+}
+
+== settings
+settings: MachineSettings {
+    nodes: 1,
+    processor: "fake-cpu",
+    processor_part: "FAKE1",
+    cpus_per_node: 1,
+    cpus_per_node_allowed: [
+        1,
+    ],
+    memory_per_node_mib: 128,
+    memory_allowed_mib: [
+        64,
+        128,
+        256,
+    ],
+    pipes: [],
+    drives: [],
+    disk_target: Some(
+        1,
+    ),
+    cd_target: Some(
+        4,
+    ),
+    network: NetworkSetting {
+        mode: User,
+        endpoint: None,
+        interface: None,
+        share_address: None,
+        subnet: "10.98.0.0/24",
+        mac: Some(
+            "08:00:69:e1:00:10",
+        ),
+        device: "",
+        mac_note: "Made from this machine's ID, 1.",
+        warnings: [],
+    },
+    forwards: [],
+    shares: [],
+    console_port: "ttyS0",
+    console_ports: [
+        ConsolePortSetting {
+            name: "ttyS0",
+            label: "ttyS0 (default)",
+            is_default: true,
+        },
+        ConsolePortSetting {
+            name: "ttyS1",
+            label: "ttyS1",
+            is_default: false,
+        },
+    ],
+    host_gpu: None,
+}
+drive rows: []
+add share: Ok(
+    [
+        Line {
+            kind: Result,
+            text: "share added: irix",
+        },
+        Line {
+            kind: Detail,
+            text: "mkdir -p /mnt/irix",
+        },
+        Line {
+            kind: Detail,
+            text: "mount 10.98.0.4:/irix /mnt/irix",
+        },
+    ],
+)
+add share twice: Some(
+    CoreError {
+        kind: Invalid,
+        message: "share irix exists; remove it first: origami share <library>/indy irix --remove",
+        detail: None,
+        fix: None,
+    },
+)
+add share badly named: Some(
+    CoreError {
+        kind: Invalid,
+        message: "share name must use letters, digits, hyphens, underscores or dots, and not start with a dot",
+        detail: None,
+        fix: None,
+    },
+)
+network None "" None: Ok(
+    [
+        Line {
+            kind: Result,
+            text: "network: none",
+        },
+    ],
+)
+settings under None "" None: Ok(
+    (
+        NetworkSetting {
+            mode: None,
+            endpoint: None,
+            interface: None,
+            share_address: None,
+            subnet: "10.98.0.0/24",
+            mac: Some(
+                "08:00:69:e1:00:10",
+            ),
+            device: "",
+            mac_note: "Made from this machine's ID, 1.",
+            warnings: [],
+        },
+        [
+            ShareSetting {
+                name: "irix",
+                host_dir: "<library>/shared",
+                mount_lines: [],
+                mount_problem: Some(
+                    "Turn the network on to use shared folders.",
+                ),
+                needs_address: false,
+            },
+        ],
+    ),
+)
+network User "" None: Ok(
+    [
+        Line {
+            kind: Result,
+            text: "network: user",
+        },
+        Line {
+            kind: Detail,
+            text: "subnet: 10.98.0.0/24",
+        },
+    ],
+)
+settings under User "" None: Ok(
+    (
+        NetworkSetting {
+            mode: User,
+            endpoint: None,
+            interface: None,
+            share_address: None,
+            subnet: "10.98.0.0/24",
+            mac: Some(
+                "08:00:69:e1:00:10",
+            ),
+            device: "",
+            mac_note: "Made from this machine's ID, 1.",
+            warnings: [],
+        },
+        [
+            ShareSetting {
+                name: "irix",
+                host_dir: "<library>/shared",
+                mount_lines: [
+                    "mkdir -p /mnt/irix",
+                    "mount 10.98.0.4:/irix /mnt/irix",
+                ],
+                mount_problem: None,
+                needs_address: false,
+            },
+        ],
+    ),
+)
+network Private "" None: Ok(
+    [
+        Line {
+            kind: Result,
+            text: "network: private",
+        },
+        Line {
+            kind: Detail,
+            text: "subnet: 10.98.0.0/24",
+        },
+        Line {
+            kind: Advice,
+            text: "A guest that ran on the old network keeps its address until, as root in IRIX, you run rm /var/adm/proclaim.lease_info* /etc/resolv.conf and restart it.",
+        },
+    ],
+)
+settings under Private "" None: Ok(
+    (
+        NetworkSetting {
+            mode: Private,
+            endpoint: None,
+            interface: None,
+            share_address: None,
+            subnet: "10.98.0.0/24",
+            mac: Some(
+                "08:00:69:e1:00:10",
+            ),
+            device: "",
+            mac_note: "Made from this machine's ID, 1.",
+            warnings: [],
+        },
+        [
+            ShareSetting {
+                name: "irix",
+                host_dir: "<library>/shared",
+                mount_lines: [
+                    "mkdir -p /mnt/irix",
+                    "mount 10.98.0.2:/irix /mnt/irix",
+                ],
+                mount_problem: None,
+                needs_address: false,
+            },
+        ],
+    ),
+)
+network Tap "" None: Err(
+    CoreError {
+        kind: Invalid,
+        message: "Enter the network adapter to use Bridged.",
+        detail: None,
+        fix: None,
+    },
+)
+settings under Tap "" None: Ok(
+    (
+        NetworkSetting {
+            mode: Private,
+            endpoint: None,
+            interface: None,
+            share_address: None,
+            subnet: "10.98.0.0/24",
+            mac: Some(
+                "08:00:69:e1:00:10",
+            ),
+            device: "",
+            mac_note: "Made from this machine's ID, 1.",
+            warnings: [],
+        },
+        [
+            ShareSetting {
+                name: "irix",
+                host_dir: "<library>/shared",
+                mount_lines: [
+                    "mkdir -p /mnt/irix",
+                    "mount 10.98.0.2:/irix /mnt/irix",
+                ],
+                mount_problem: None,
+                needs_address: false,
+            },
+        ],
+    ),
+)
+network Tap "tap0" None: Ok(
+    [
+        Line {
+            kind: Result,
+            text: "network: tap",
+        },
+        Line {
+            kind: Advice,
+            text: "A guest that ran on the old network keeps its address until, as root in IRIX, you run rm /var/adm/proclaim.lease_info* /etc/resolv.conf and restart it.",
+        },
+    ],
+)
+settings under Tap "tap0" None: Ok(
+    (
+        NetworkSetting {
+            mode: Tap,
+            endpoint: None,
+            interface: Some(
+                "tap0",
+            ),
+            share_address: None,
+            subnet: "10.98.0.0/24",
+            mac: Some(
+                "08:00:69:e1:00:10",
+            ),
+            device: "tap0",
+            mac_note: "Made from this machine's ID, 1.",
+            warnings: [
+                "Origami can only check machines in this library. A computer on your network that uses the same Ethernet address will clash with this machine.",
+            ],
+        },
+        [
+            ShareSetting {
+                name: "irix",
+                host_dir: "<library>/shared",
+                mount_lines: [],
+                mount_problem: Some(
+                    "Set an address for shared folders in Network.",
+                ),
+                needs_address: true,
+            },
+        ],
+    ),
+)
+network Tap "tap0" Some("192.168.1.20/24"): Ok(
+    [
+        Line {
+            kind: Result,
+            text: "network: tap",
+        },
+    ],
+)
+settings under Tap "tap0" Some("192.168.1.20/24"): Ok(
+    (
+        NetworkSetting {
+            mode: Tap,
+            endpoint: None,
+            interface: Some(
+                "tap0",
+            ),
+            share_address: Some(
+                "192.168.1.20/24",
+            ),
+            subnet: "10.98.0.0/24",
+            mac: Some(
+                "08:00:69:e1:00:10",
+            ),
+            device: "tap0",
+            mac_note: "Made from this machine's ID, 1.",
+            warnings: [
+                "Origami can only check machines in this library. A computer on your network that uses the same Ethernet address will clash with this machine.",
+            ],
+        },
+        [
+            ShareSetting {
+                name: "irix",
+                host_dir: "<library>/shared",
+                mount_lines: [
+                    "mkdir -p /mnt/irix",
+                    "mount 192.168.1.20:/irix /mnt/irix",
+                ],
+                mount_problem: None,
+                needs_address: false,
+            },
+        ],
+    ),
+)
+network Vmnet "" None: Ok(
+    [
+        Line {
+            kind: Result,
+            text: "network: vmnet",
+        },
+        Line {
+            kind: Advice,
+            text: "A guest that ran on the old network keeps its address until, as root in IRIX, you run rm /var/adm/proclaim.lease_info* /etc/resolv.conf and restart it.",
+        },
+    ],
+)
+settings under Vmnet "" None: Ok(
+    (
+        NetworkSetting {
+            mode: Vmnet,
+            endpoint: Some(
+                "tap0",
+            ),
+            interface: None,
+            share_address: None,
+            subnet: "10.98.0.0/24",
+            mac: Some(
+                "08:00:69:e1:00:10",
+            ),
+            device: "tap0",
+            mac_note: "Made from this machine's ID, 1.",
+            warnings: [
+                "Origami can only check machines in this library. A computer on your network that uses the same Ethernet address will clash with this machine.",
+            ],
+        },
+        [
+            ShareSetting {
+                name: "irix",
+                host_dir: "<library>/shared",
+                mount_lines: [],
+                mount_problem: Some(
+                    "Set an address for shared folders in Network.",
+                ),
+                needs_address: true,
+            },
+        ],
+    ),
+)
+network Vmnet "/var/run/socket_vmnet" None: Ok(
+    [
+        Line {
+            kind: Result,
+            text: "network: vmnet",
+        },
+    ],
+)
+settings under Vmnet "/var/run/socket_vmnet" None: Ok(
+    (
+        NetworkSetting {
+            mode: Vmnet,
+            endpoint: Some(
+                "/var/run/socket_vmnet",
+            ),
+            interface: None,
+            share_address: None,
+            subnet: "10.98.0.0/24",
+            mac: Some(
+                "08:00:69:e1:00:10",
+            ),
+            device: "/var/run/socket_vmnet",
+            mac_note: "Made from this machine's ID, 1.",
+            warnings: [
+                "Origami can only check machines in this library. A computer on your network that uses the same Ethernet address will clash with this machine.",
+            ],
+        },
+        [
+            ShareSetting {
+                name: "irix",
+                host_dir: "<library>/shared",
+                mount_lines: [],
+                mount_problem: Some(
+                    "Set an address for shared folders in Network.",
+                ),
+                needs_address: true,
+            },
+        ],
+    ),
+)
+add share under Bridged: Err(
+    CoreError {
+        kind: Invalid,
+        message: "shares on a vmnet network need an address on it: origami network-set DIR --mode vmnet --share-address ADDRESS/PREFIX",
+        detail: None,
+        fix: None,
+    },
+)
+add share under Off: Err(
+    CoreError {
+        kind: Invalid,
+        message: "shares need user networking: origami network-set DIR --mode user",
+        detail: None,
+        fix: None,
+    },
+)
+bad forward: Some(
+    CoreError {
+        kind: Invalid,
+        message: "unknown forward: none",
+        detail: None,
+        fix: None,
+    },
+)
+bad memory: Some(
+    CoreError {
+        kind: Invalid,
+        message: "3 MiB per node is not offered",
+        detail: None,
+        fix: None,
+    },
+)
+
+== install assistant on a machine
+install releases: Ok(
+    [
+        InstallRelease {
+            release: "6.5.30",
+            label: "IRIX 6.5.30",
+            profiles: [
+                InstallProfile {
+                    name: "standard",
+                    label: "Standard",
+                    detail: "All 10 discs",
+                },
+                InstallProfile {
+                    name: "minimal",
+                    label: "Minimal",
+                    detail: "6 discs: overlay, foundation and NFS only",
+                },
+            ],
+            software: true,
+        },
+        InstallRelease {
+            release: "6.5.22",
+            label: "IRIX 6.5.22",
+            profiles: [
+                InstallProfile {
+                    name: "standard",
+                    label: "Standard",
+                    detail: "All 10 discs",
+                },
+            ],
+            software: true,
+        },
+    ],
+)
+addon choices: Ok(
+    [
+        InstallAddonChoice {
+            name: "mipspro",
+            label: "MIPSpro 7.4.4 compiler",
+            note: None,
+            checked: false,
+            locked: false,
+        },
+    ],
+)
+install plan: Ok(
+    None,
+)
+install guide: Err(
+    CoreError {
+        kind: NotFound,
+        message: "cannot read <library>/indy/install/media.toml: No such file or directory (os error 2). Configure installation first with origami install-init <library>/indy --mac MAC --profile standard",
+        detail: None,
+        fix: None,
+    },
+)
+install restore pending: Ok(
+    false,
+)
+
+== a running machine
+running: "state=Running reason=\"The machine is running.\" note=None exit=None/None/None last_error=None problem=None"
+start title: Some(
+    CoreError {
+        kind: Busy,
+        message: "the machine is already running",
+        detail: None,
+        fix: None,
+    },
+)
+paused: "state=Paused reason=\"The machine is paused.\" note=None exit=None/None/None last_error=None problem=None"
+disk full: "state=Paused reason=\"The machine is paused.\" note=None exit=None/None/None last_error=Some(\"The machine paused because there's no space left to write to its disk.\") problem=Some(DiskWriteNoSpace)"
+settings while running: None
+edit while running: Some(
+    CoreError {
+        kind: Busy,
+        message: "stop the machine before changing its settings",
+        detail: None,
+        fix: None,
+    },
+)
+stop title: "Stop"
+stop progress: ""
+stopped clean: "state=Exited reason=\"The machine was stopped.\" note=None exit=Some(0)/Some(HostStopped)/None last_error=None problem=None"
+
+== how machines end
+guest shut down: "state=Exited reason=\"The machine has shut down.\" note=None exit=Some(0)/Some(GuestPoweredOff)/None last_error=None problem=None"
+guest shut down card: None
+crash: "state=Exited reason=\"The machine exited: bus error\" note=Some(\"The machine exited: bus error\") exit=Some(3)/Some(Crashed)/Some(\"bus error\") last_error=Some(\"bus error\") problem=None"
+crash card: None
+crash without a word: "state=Exited reason=\"The machine exited: \" note=Some(\"The machine exited: \") exit=Some(3)/Some(Crashed)/Some(\"\") last_error=Some(\"\") problem=None"
+crash without a word card: None
+signal: "state=Exited reason=\"The machine ended: signal 9.\" note=Some(\"The machine ended: signal 9.\") exit=None/Some(Crashed)/Some(\"signal 9\") last_error=None problem=None"
+signal card: None
+vanished: "state=Exited reason=\"The machine was ended.\" note=None exit=None/Some(RunnerError)/None last_error=None problem=None"
+vanished card: None
+force quit: "state=Exited reason=\"The machine was stopped.\" note=None exit=None/Some(HostStopped)/Some(\"signal 9\") last_error=None problem=None"

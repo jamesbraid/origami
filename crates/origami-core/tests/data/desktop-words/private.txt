@@ -1,0 +1,236 @@
+
+== install server status
+Ready: Update {
+    line: Some(
+        "The install server is ready.",
+    ),
+    fraction: None,
+}
+Bootp { result: "answered" }: Update {
+    line: Some(
+        "The machine found the install server.",
+    ),
+    fraction: None,
+}
+Bootp { result: "ignored" }: Update {
+    line: None,
+    fraction: None,
+}
+Tftp { file: "6.5.30/dist/sa", phase: "start", size: Some(1000), bytes_sent: None, result: None }: Update {
+    line: Some(
+        "Loading the installer, 0%",
+    ),
+    fraction: Some(
+        Some(
+            0.0,
+        ),
+    ),
+}
+Tftp { file: "6.5.30/dist/sa", phase: "progress", size: Some(1000), bytes_sent: Some(420), result: None }: Update {
+    line: Some(
+        "Loading the installer, 42%",
+    ),
+    fraction: Some(
+        Some(
+            0.42,
+        ),
+    ),
+}
+Tftp { file: "6.5.30/dist/sa", phase: "end", size: Some(1000), bytes_sent: Some(640), result: Some("client_stopped") }: Update {
+    line: Some(
+        "Loaded the installer.",
+    ),
+    fraction: Some(
+        None,
+    ),
+}
+Tftp { file: "6.5.30/dist/sa", phase: "end", size: None, bytes_sent: None, result: Some("aborted") }: Update {
+    line: Some(
+        "The machine could not load the installer.",
+    ),
+    fraction: Some(
+        None,
+    ),
+}
+Tftp { file: "6.5.30/stand/fx.64", phase: "start", size: None, bytes_sent: None, result: None }: Update {
+    line: Some(
+        "Loading the disk tool",
+    ),
+    fraction: None,
+}
+Tftp { file: "6.5.30/stand/fx.64", phase: "end", size: None, bytes_sent: None, result: Some("ok") }: Update {
+    line: Some(
+        "Loaded the disk tool.",
+    ),
+    fraction: Some(
+        None,
+    ),
+}
+Tftp { file: "6.5.30/dist/unix.IP22", phase: "end", size: None, bytes_sent: None, result: Some("notfound") }: Update {
+    line: None,
+    fraction: None,
+}
+Inst { phase: "session_start", result: None }: Update {
+    line: Some(
+        "The installer is talking to the server.",
+    ),
+    fraction: None,
+}
+Inst { phase: "go_returned", result: None }: Update {
+    line: Some(
+        "The installer is back at its prompt.",
+    ),
+    fraction: None,
+}
+Inst { phase: "session_end", result: Some("error") }: Update {
+    line: Some(
+        "The installer's connection to the server failed.",
+    ),
+    fraction: None,
+}
+Stopped { error: Some("cannot listen: address in use") }: Update {
+    line: None,
+    fraction: None,
+}
+server error: Some(
+    "cannot listen: address in use",
+)
+
+== errors made plain
+start Some("disk"): CoreError {
+    kind: Invalid,
+    message: "fuel's disk can't be found.",
+    detail: Some(
+        "cannot read the image",
+    ),
+    fix: ChooseDisk,
+}
+start Some("cdrom"): CoreError {
+    kind: Invalid,
+    message: "fuel's CD drive points at a file that can't be found.",
+    detail: Some(
+        "cannot read the image",
+    ),
+    fix: OpenSettings,
+}
+start Some("tape"): CoreError {
+    kind: Invalid,
+    message: "fuel's tape drive points at a file that can't be found.",
+    detail: Some(
+        "cannot read the image",
+    ),
+    fix: OpenSettings,
+}
+start None: CoreError {
+    kind: Invalid,
+    message: "cannot read the image",
+    detail: None,
+    fix: None,
+}
+start graphics: CoreError {
+    kind: Invalid,
+    message: "fuel's graphics board isn't set up correctly.",
+    detail: Some(
+        "the graphics board needs a pipe",
+    ),
+    fix: OpenSettings,
+}
+start passes others: CoreError {
+    kind: Invalid,
+    message: "something else",
+    detail: None,
+    fix: None,
+}
+serve: CoreError {
+    kind: Io,
+    message: "The install server stopped.",
+    detail: Some(
+        "cannot listen",
+    ),
+    fix: None,
+}
+upgrade without firmware: CoreError {
+    kind: Invalid,
+    message: "old can't be upgraded: it has no firmware files.",
+    detail: Some(
+        "failed; supply --prom FILE",
+    ),
+    fix: ChooseFirmware,
+}
+upgrade other: CoreError {
+    kind: Invalid,
+    message: "disk full",
+    detail: None,
+    fix: None,
+}
+
+== names and ids
+name "fuel" windows=false: None
+name "" windows=false: Some(
+    "Give the machine a name.",
+)
+name "  " windows=false: Some(
+    "Give the machine a name.",
+)
+name "a/b" windows=false: Some(
+    "Use a name without slashes.",
+)
+name "a\\b" windows=false: Some(
+    "Use a name without slashes.",
+)
+name "." windows=false: Some(
+    "Choose a name other than one or two dots.",
+)
+name ".." windows=false: Some(
+    "Choose a name other than one or two dots.",
+)
+name ".origami-create-1" windows=false: Some(
+    "Choose a name that does not start with .origami-create-.",
+)
+name "a:b" windows=false: None
+name "a " windows=false: None
+name "a." windows=false: None
+name "a*" windows=false: None
+name "fuel" windows=true: None
+name "" windows=true: Some(
+    "Give the machine a name.",
+)
+name "  " windows=true: Some(
+    "Give the machine a name.",
+)
+name "a/b" windows=true: Some(
+    "Use a name without slashes.",
+)
+name "a\\b" windows=true: Some(
+    "Use a name without slashes.",
+)
+name "." windows=true: Some(
+    "Choose a name other than one or two dots.",
+)
+name ".." windows=true: Some(
+    "Choose a name other than one or two dots.",
+)
+name ".origami-create-1" windows=true: Some(
+    "Choose a name that does not start with .origami-create-.",
+)
+name "a:b" windows=true: Some(
+    "Use a name without < > : \" | ? * that does not end in a space or a dot.",
+)
+name "a " windows=true: Some(
+    "Use a name without < > : \" | ? * that does not end in a space or a dot.",
+)
+name "a." windows=true: Some(
+    "Use a name without < > : \" | ? * that does not end in a space or a dot.",
+)
+name "a*" windows=true: Some(
+    "Use a name without < > : \" | ? * that does not end in a space or a dot.",
+)
+not an id: "Choose a number from 1 to 2999."
+
+== versions
+version text:
+Origami 0.8.0
+QEMU not found
+Linux 6.1, x86_64
+
+--
