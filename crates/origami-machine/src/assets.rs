@@ -1,3 +1,4 @@
+use crate::error::{Kind, Kinded};
 use crate::Result;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -164,10 +165,15 @@ pub fn acquire_in(kind: &str, root: &Path) -> Result<PathBuf> {
         temp.persist(&path).map_err(|e| e.error)?;
         Ok(path)
     };
-    fetch().map_err(|e| {
-        format!("cannot acquire PROM {name}: {e}; working offline needs a verified cached copy")
-            .into()
-    })
+    fetch().map_err(|e| cannot_acquire(name, &e))
+}
+
+fn cannot_acquire(name: &str, why: &dyn std::fmt::Display) -> crate::Error {
+    Kinded::new(
+        Kind::MissingFirmware,
+        format!("cannot acquire PROM {name}: {why}; working offline needs a verified cached copy"),
+    )
+    .into()
 }
 
 #[cfg(test)]
@@ -185,6 +191,15 @@ mod tests {
             PathBuf::from("/home/me/.cache/origami")
         );
         assert!(cache_dir_in(None, None).is_err());
+    }
+
+    #[test]
+    fn a_prom_that_cannot_be_had_is_missing_firmware_by_kind() {
+        let offline = cannot_acquire("p.bin", &"no route");
+        assert_eq!(
+            Kinded::kind_of(offline.as_ref()),
+            Some(Kind::MissingFirmware)
+        );
     }
 
     #[test]

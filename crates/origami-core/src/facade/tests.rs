@@ -4201,3 +4201,152 @@ fn android_cd_failed_attach_preserves_source_and_cleans_slot() {
     assert_eq!(std::fs::read(&source).unwrap(), [2u8; 2048]);
     assert!(!Path::new(&key).join("drives/.android-cd-99").exists());
 }
+
+/// The fake engine, refusing where a test says, in the words it says.
+struct Refusing {
+    inner: FakeEngine,
+    firmware: std::sync::Mutex<Option<String>>,
+    plan: std::sync::Mutex<Option<String>>,
+}
+
+impl Refusing {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: FakeEngine::new(),
+            firmware: Default::default(),
+            plan: Default::default(),
+        })
+    }
+}
+
+fn no_firmware(words: &str) -> origami_engine::Result<()> {
+    Err(
+        origami_machine::error::Kinded::new(origami_machine::error::Kind::MissingFirmware, words)
+            .into(),
+    )
+}
+
+impl origami_engine::Engine for Refusing {
+    fn info(&self) -> origami_engine::EngineInfo {
+        self.inner.info()
+    }
+    fn catalogue(&self) -> origami_engine::Result<Arc<origami_engine::Catalogue>> {
+        self.inner.catalogue()
+    }
+    fn firmware(
+        &self,
+        o: &origami_machine::Offering,
+        boot: Option<&Path>,
+        io: Option<&Path>,
+    ) -> origami_engine::Result<origami_machine::stores::FirmwareSet> {
+        if let Some(words) = &*self.firmware.lock().unwrap() {
+            no_firmware(words)?;
+        }
+        self.inner.firmware(o, boot, io)
+    }
+    fn validate(
+        &self,
+        m: &origami_machine::model::Machine,
+        dir: &origami_machine::dir::MachineDir,
+    ) -> origami_engine::Report {
+        self.inner.validate(m, dir)
+    }
+    fn prepare_stores(
+        &self,
+        o: &origami_machine::Offering,
+        proms: &origami_machine::stores::FirmwareSet,
+        state: &Path,
+    ) -> origami_engine::Result<()> {
+        self.inner.prepare_stores(o, proms, state)
+    }
+    fn create_disk(&self, stem: &Path, size_mib: u64) -> origami_engine::Result<PathBuf> {
+        self.inner.create_disk(stem, size_mib)
+    }
+    fn plan(
+        &self,
+        m: &origami_machine::model::Machine,
+        dir: &origami_machine::dir::MachineDir,
+        w: &origami_engine::Wiring,
+    ) -> origami_engine::Result<origami_engine::LaunchPlan> {
+        if let Some(words) = &*self.plan.lock().unwrap() {
+            no_firmware(words)?;
+        }
+        self.inner.plan(m, dir, w)
+    }
+    fn launch(
+        &self,
+        plan: origami_engine::LaunchPlan,
+        wake: origami_engine::Wake,
+    ) -> origami_engine::Result<Arc<dyn origami_engine::Session>> {
+        self.inner.launch(plan, wake)
+    }
+}
+
+#[test]
+fn the_kind_the_library_sets_decides_the_error_not_its_words() {
+    use origami_machine::error::{Kind, Kinded};
+    let boxed = |kind, words: &str| -> origami_machine::Error { Kinded::new(kind, words).into() };
+    let firmware = CoreError::machine(boxed(Kind::MissingFirmware, "nothing like the old words"));
+    assert_eq!(firmware.fix, ErrorFix::ChooseFirmware);
+    assert_eq!(
+        CoreError::engine(boxed(Kind::MissingFirmware, "none of them")).fix,
+        ErrorFix::ChooseFirmware
+    );
+    for (kind, want) in [
+        (Kind::Busy, ErrorKind::Busy),
+        (Kind::NotFound, ErrorKind::NotFound),
+        (Kind::NeedsUpgrade, ErrorKind::NeedsUpgrade),
+    ] {
+        assert_eq!(CoreError::machine(boxed(kind, "reworded")).kind, want);
+        assert_eq!(CoreError::engine(boxed(kind, "reworded")).kind, want);
+    }
+    let upgrade = plain_upgrade("old", firmware);
+    assert_eq!(
+        upgrade.message,
+        "old can't be upgraded: it has no firmware files."
+    );
+    assert_eq!(upgrade.fix, ErrorFix::ChooseFirmware);
+}
+
+#[test]
+fn a_machine_that_lacks_firmware_asks_for_it_whatever_the_engine_says() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Refusing::new();
+    let core = Core::new(Config::new(root.path()), vec![engine.clone()], None).unwrap();
+    let request = |name: &str| CreateRequest {
+        name: name.into(),
+        offering: "fake.1".into(),
+        ..Default::default()
+    };
+    for words in ["no boot PROM was given", "the firmware is gone"] {
+        *engine.firmware.lock().unwrap() = Some(words.into());
+        let created = core.create_machine(request("fresh")).unwrap();
+        let OperationState::Failed(error) = created.wait(Some(WAIT)) else {
+            panic!("a create with no firmware succeeded");
+        };
+        assert_eq!(error.fix, ErrorFix::ChooseFirmware, "{words}");
+    }
+    *engine.firmware.lock().unwrap() = None;
+    let prom = root.path().join("prom.bin");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    let made = core
+        .create_machine(CreateRequest {
+            boot_prom: Some(prom),
+            ..request("made")
+        })
+        .unwrap();
+    assert_eq!(made.wait(Some(WAIT)), OperationState::Succeeded);
+    let machine = core.open_machine(&made.result_machine().unwrap()).unwrap();
+    for words in ["the PROM went missing", "no firmware to start with"] {
+        *engine.plan.lock().unwrap() = Some(words.into());
+        let started: CoreResult<()> = machine.start().and_then(|op| match op.wait(Some(WAIT)) {
+            OperationState::Failed(error) => Err(error),
+            other => panic!("a start with no firmware gave {other:?}"),
+        });
+        assert_eq!(
+            started.unwrap_err().fix,
+            ErrorFix::ChooseFirmware,
+            "{words}"
+        );
+    }
+}

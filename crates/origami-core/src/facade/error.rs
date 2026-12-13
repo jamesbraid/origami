@@ -61,15 +61,20 @@ impl CoreError {
         self
     }
 
-    /// An error from the engine boundary, whose errors are plain text.
+    /// An error from the engine boundary, whose errors are plain text unless
+    /// the engine set a kind.
     pub fn engine(error: Box<dyn std::error::Error + Send + Sync>) -> Self {
-        Self::new(ErrorKind::Engine, error.to_string())
+        Self::from_kind(&*error, ErrorKind::Engine)
+            .unwrap_or_else(|| Self::new(ErrorKind::Engine, error.to_string()))
     }
 
     /// An error from the machine library, whose errors are plain text too.
-    /// The kinds are recovered from the library's own wording here, in one
-    /// place, until the library sets them at the source.
+    /// The kind the library set wins; otherwise the kinds are recovered from
+    /// its own wording here, in one place, until it sets them at every source.
     pub fn machine(error: Box<dyn std::error::Error + Send + Sync>) -> Self {
+        if let Some(kinded) = Self::from_kind(&*error, ErrorKind::Invalid) {
+            return kinded;
+        }
         let message = error.to_string();
         let kind = if message.starts_with("stop the machine before") {
             ErrorKind::Busy
@@ -85,6 +90,19 @@ impl CoreError {
             ErrorKind::Invalid
         };
         Self::new(kind, message)
+    }
+
+    /// The error `error` says it is, if the library set its kind. Missing
+    /// firmware keeps `other` as its kind and asks for firmware files.
+    fn from_kind(error: &(dyn std::error::Error + 'static), other: ErrorKind) -> Option<Self> {
+        use origami_machine::error::{Kind, Kinded};
+        let (kind, fix) = match Kinded::kind_of(error)? {
+            Kind::MissingFirmware => (other, ErrorFix::ChooseFirmware),
+            Kind::Busy => (ErrorKind::Busy, ErrorFix::None),
+            Kind::NotFound => (ErrorKind::NotFound, ErrorFix::None),
+            Kind::NeedsUpgrade => (ErrorKind::NeedsUpgrade, ErrorFix::None),
+        };
+        Some(Self::new(kind, error.to_string()).with_fix(fix))
     }
 }
 
@@ -126,8 +144,8 @@ pub(crate) fn plain_serve(error: &str) -> CoreError {
 
 /// An upgrade that needs firmware files the person has not given.
 pub(crate) fn plain_upgrade(name: &str, error: CoreError) -> CoreError {
-    // The engine says "; supply --prom FILE" when a firmware image is neither given nor found.
-    if !error.message.contains("; supply --") {
+    // An engine that sets no kind says "; supply --prom FILE" when no firmware is given or found.
+    if error.fix != ErrorFix::ChooseFirmware && !error.message.contains("; supply --") {
         return error;
     }
     let detail = error

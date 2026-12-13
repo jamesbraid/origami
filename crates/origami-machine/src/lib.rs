@@ -11,6 +11,7 @@ pub mod console;
 pub mod control;
 pub mod dir;
 pub mod emu_id;
+pub mod error;
 pub mod graphics;
 pub mod install;
 pub mod listing;
@@ -33,6 +34,8 @@ pub mod supervisor;
 /// errors convert with `?` and `.into()`, and `downcast_ref` still finds the
 /// source.
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
+
+use error::{Kind, Kinded};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -738,9 +741,12 @@ pub fn write_machine(dir: &Path, file: &MachineFile) -> Result<()> {
 pub fn read_machine(dir: &Path) -> Result<MachineFile> {
     let path = dir.join("machine.toml");
     let text = fs::read_to_string(&path).map_err(|error| {
-        format!(
-            "cannot read {}: {error}. Use a machine directory created with origami create",
-            path.display()
+        Kinded::new(
+            Kind::NotFound,
+            format!(
+                "cannot read {}: {error}. Use a machine directory created with origami create",
+                path.display()
+            ),
         )
     })?;
     if let Some(found) = migrate::format(&text).filter(|f| *f > i64::from(MACHINE_FORMAT)) {
@@ -757,10 +763,13 @@ pub fn read_machine(dir: &Path) -> Result<MachineFile> {
         _ => None,
     };
     if let Some(release) = release {
-        return Err(format!(
-            "{} is from Origami {release}; upgrade it once with origami upgrade {}",
-            path.display(),
-            dir.display()
+        return Err(Kinded::new(
+            Kind::NeedsUpgrade,
+            format!(
+                "{} is from Origami {release}; upgrade it once with origami upgrade {}",
+                path.display(),
+                dir.display()
+            ),
         )
         .into());
     }
@@ -770,11 +779,14 @@ pub fn read_machine(dir: &Path) -> Result<MachineFile> {
         .ok()
         .and_then(|table| table.get("machine")?.get("board").cloned());
     if stored_board.is_some() {
-        return Err(format!(
-            "{} stores a node board, which the machine list no longer takes apart from the \
-             topology; upgrade it once with origami upgrade {}",
-            path.display(),
-            dir.display()
+        return Err(Kinded::new(
+            Kind::NeedsUpgrade,
+            format!(
+                "{} stores a node board, which the machine list no longer takes apart from the \
+                 topology; upgrade it once with origami upgrade {}",
+                path.display(),
+                dir.display()
+            ),
         )
         .into());
     }
@@ -1749,5 +1761,20 @@ mod tests {
         assert!(
             ensure_machine_mac(&machines, &machine, &mut file, Some("08:00:69:01:02:03")).is_err()
         );
+    }
+    fn kind_of(error: &Error) -> Option<error::Kind> {
+        error::Kinded::kind_of(error.as_ref())
+    }
+
+    #[test]
+    fn a_missing_or_old_machine_file_says_what_it_is_by_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = read_machine(dir.path()).unwrap_err();
+        assert_eq!(kind_of(&missing), Some(error::Kind::NotFound));
+        for text in ["format = 1\n", "format = 5\n[machine]\nboard = \"x\"\n"] {
+            std::fs::write(dir.path().join("machine.toml"), text).unwrap();
+            let old = read_machine(dir.path()).unwrap_err();
+            assert_eq!(kind_of(&old), Some(error::Kind::NeedsUpgrade), "{text}");
+        }
     }
 }
