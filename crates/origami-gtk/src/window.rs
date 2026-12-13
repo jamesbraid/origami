@@ -727,9 +727,7 @@ fn change_cd(app: &Rc<App>, m: &Rc<MachineUi>, image: PathBuf) {
                         .map(|d| d.name)
                 });
             match drive {
-                Some(name) => machine
-                    .change_media(&name, Some(&file))
-                    .map(|()| Some(name)),
+                Some(name) => machine.change_media(&name, Some(&file)).map(|_| Some(name)),
                 None => {
                     let target = machine.settings()?.cd_target;
                     let request = origami_core::DriveRequest {

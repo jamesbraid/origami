@@ -53,7 +53,7 @@ final class SettingsModel: ObservableObject {
     /// Swap or eject the CD in `drive`. Unlike the other edits it works while the machine runs.
     func changeMedia(_ drive: String, to url: URL?) {
         guard !working else { return }
-        run { m in try m.changeMedia(drive: drive, image: url?.path); return (try m.settings(), []) }
+        run { m in _ = try m.changeMedia(drive: drive, image: url?.path); return (try m.settings(), []) }
     }
 
     /// Add the chosen image as a disk at `target`; a copy shows progress and can be cancelled.

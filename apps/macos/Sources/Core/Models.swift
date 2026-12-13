@@ -1069,7 +1069,7 @@ final class AppModel: ObservableObject {
             do {
                 let machine = try host.core.openMachine(key: key)
                 guard let drive = try machine.settings().drives.first(where: { $0.kind == "cdrom" }) else { return }
-                try machine.changeMedia(drive: drive.name, image: url.path)
+                _ = try machine.changeMedia(drive: drive.name, image: url.path)
             } catch {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self.announce(Self.sentence(of: error)) } }
             }

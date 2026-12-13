@@ -401,7 +401,6 @@ mirror!(
     ChooseAnOrigamiMachineFolderDisk,
     ChooseDisk,
     ChooseRom,
-    ClearInterruptedCdImport,
     CreatingMachine,
     DiskSelected,
     ExportingMachine,

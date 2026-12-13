@@ -13,7 +13,6 @@ crates/origami-ffi/src/control/catalogue.rs 6
 crates/origami-ffi/src/control/core.rs 2
 crates/origami-ffi/src/control/display.rs 2
 crates/origami-ffi/src/control/machine.rs 3
-crates/origami-ffi/src/control/media.rs 1
 crates/origami-ffi/src/control/words.rs 41
 crates/origami-ffi/src/frame.rs 1
 crates/origami-ffi/src/keys.rs 3

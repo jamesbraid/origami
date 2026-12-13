@@ -19,7 +19,7 @@ internal class MediaCancelledException : IOException()
 /** What went wrong with a media import, named so the screen can say it in the core's words. */
 internal enum class MediaProblem {
     IMPORT_IN_PROGRESS, NO_SPACE, TOO_LARGE, LONGER_THAN_REPORTED, ENDED_EARLY, CANNOT_READ, CANNOT_OPEN,
-    CANNOT_PREPARE, NOT_A_RAW_CD;
+    CANNOT_PREPARE;
 
     fun text(): String = origamiAndroidError(
         when (this) {
@@ -31,7 +31,6 @@ internal enum class MediaProblem {
             CANNOT_READ -> OrigamiAndroidError.COULD_NOT_READ_THE_SELECTED_FILE
             CANNOT_OPEN -> OrigamiAndroidError.COULD_NOT_OPEN_THE_SELECTED_FILE
             CANNOT_PREPARE -> OrigamiAndroidError.COULD_NOT_PREPARE_THE_MEDIA_IMPORT
-            NOT_A_RAW_CD -> OrigamiAndroidError.CHOOSE_A_RAW_CD_IMAGE
         },
     )
 }

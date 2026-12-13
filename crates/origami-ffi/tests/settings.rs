@@ -169,8 +169,17 @@ fn disks_are_imported_swapped_and_named() {
             overlay: false,
         })
         .unwrap();
-    machine.change_media("cdrom4".into(), None).unwrap();
+    let cd = machine.cd_change().unwrap();
+    assert_eq!(cd.drive.as_deref(), Some("cdrom4"));
+    assert!(cd.can_insert && cd.can_eject && cd.problem.is_none());
+    // A desktop host uses the file in place, so there is no copy to wait for.
+    assert!(machine
+        .change_media("cdrom4".into(), None)
+        .unwrap()
+        .is_none());
     assert_eq!(machine.settings().unwrap().drives.len(), 1);
+    let none = machine.cd_change().unwrap();
+    assert_eq!((none.drive, none.target), (None, Some(4)));
 }
 
 #[test]

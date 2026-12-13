@@ -389,7 +389,6 @@ ui_strings! {
     ChooseAnOrigamiMachineFolderDisk => "Choose an Origami machine folder, disk image, CD image or firmware file.",
     ChooseDisk => "Choose disk…",
     ChooseRom => "Choose ROM…",
-    ClearInterruptedCdImport => "Clear interrupted CD import",
     CreatingMachine => "Creating machine",
     DiskSelected => "Disk selected",
     ExportingMachine => "Exporting machine",

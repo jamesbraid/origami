@@ -75,6 +75,15 @@ fn fixture_private() -> Fixture {
     })
 }
 
+fn cd_request(file: &Path, target: u32) -> crate::DriveRequest {
+    crate::DriveRequest {
+        file: file.into(),
+        kind: crate::DriveKind::Cdrom,
+        target,
+        overlay: false,
+    }
+}
+
 fn fixture() -> Fixture {
     fixture_with(None, 1 << 20)
 }
@@ -700,7 +709,7 @@ fn controls_and_media_reach_the_engine_and_a_missing_drive_is_refused() {
     machine.control(Control::Resume).unwrap();
     assert_eq!(session.controls(), [Control::Pause, Control::Resume]);
     assert_eq!(
-        machine.change_media("cdrom0", None).unwrap_err().kind,
+        machine.change_media("cdrom0", None).err().unwrap().kind,
         ErrorKind::Engine
     );
     let shot = f.root.path().join("shot.ppm");
@@ -1772,7 +1781,7 @@ fn the_cd_is_swapped_and_ejected_on_a_stopped_machine() {
     machine.change_media("cdrom4", None).unwrap();
     assert!(machine.settings().unwrap().drives.is_empty());
     assert_eq!(
-        machine.change_media("cdrom4", None).unwrap_err().kind,
+        machine.change_media("cdrom4", None).err().unwrap().kind,
         ErrorKind::NotFound
     );
 }
@@ -1805,6 +1814,37 @@ fn what_a_host_does_comes_from_its_profile_alone() {
     assert_eq!(desktop.stage_timing.no_picture_after, None);
 }
 
+#[test]
+fn the_cd_drive_says_what_may_change_and_why_not() {
+    let f = fixture();
+    let key = f.create("cd-state", "fake.1");
+    let machine = f.core.open_machine(&key).unwrap();
+    let state = |m: &Machine| m.cd_change().unwrap();
+    let empty = state(&machine);
+    assert_eq!((empty.drive, empty.target), (None, Some(4)));
+    assert!(empty.can_insert && !empty.can_eject && empty.problem.is_none());
+
+    machine.inner.run.lock().unwrap().phase = super::machine::Phase::Editing;
+    let busy = state(&machine);
+    assert!(!busy.can_insert && !busy.can_eject);
+    assert_eq!(busy.problem.unwrap().kind, CdProblemKind::Busy);
+    machine.inner.run.lock().unwrap().phase = super::machine::Phase::Idle;
+
+    let image = f.root.path().join("a.iso");
+    std::fs::write(&image, [1u8; 512]).unwrap();
+    machine
+        .apply_change(&Change::AttachDrive(cd_request(&image, 4)))
+        .unwrap();
+    let held = state(&machine);
+    assert_eq!(held.drive.as_deref(), Some("cdrom4"));
+    assert!(held.can_insert && held.can_eject && held.problem.is_none());
+    machine.change_media("cdrom4", None).unwrap();
+
+    let running = f.core.start_machine(&key).unwrap();
+    let live = state(&running);
+    assert!(!live.can_insert && !live.can_eject);
+    assert_eq!(live.problem.unwrap().kind, CdProblemKind::PowerOff);
+}
 
 #[test]
 fn the_cd_is_swapped_and_ejected_on_a_running_machine_through_its_session() {
@@ -4157,27 +4197,27 @@ fn private_chd_copy_publishes_a_verified_managed_receipt() {
 }
 
 #[test]
-fn android_cd_attach_detach_can_repeat_without_leaving_copies() {
-    let f = fixture();
+fn a_copied_cd_attach_and_eject_can_repeat_without_leaving_copies() {
+    let f = fixture_private();
     let key = f.create("cd-private", "fake.1");
     let machine = f.core.open_machine(&key).unwrap();
     let image = f.root.path().join("source.iso");
     std::fs::write(&image, [1u8; 2048]).unwrap();
     for _ in 0..2 {
-        let operation = machine.import_android_cd(&image, 4).unwrap();
+        let operation = machine.import_drive(cd_request(&image, 4), true).unwrap();
         assert_eq!(operation.wait(Some(WAIT)), OperationState::Succeeded);
         assert_eq!(machine.settings().unwrap().drives.len(), 1);
-        machine.detach_android_cd("cdrom4").unwrap();
+        machine.change_media("cdrom4", None).unwrap();
         assert!(machine.settings().unwrap().drives.is_empty());
     }
     assert_eq!(std::fs::read(&image).unwrap(), [1u8; 2048]);
     machine.start().unwrap().wait(Some(WAIT));
     assert_eq!(
-        machine.import_android_cd(&image, 4).err().unwrap().kind,
-        ErrorKind::Busy
-    );
-    assert_eq!(
-        machine.detach_android_cd("cdrom4").unwrap_err().kind,
+        machine
+            .import_drive(cd_request(&image, 4), true)
+            .err()
+            .unwrap()
+            .kind,
         ErrorKind::Busy
     );
     assert!(std::fs::read_dir(Path::new(&key).join("drives"))
@@ -4191,15 +4231,15 @@ fn android_cd_attach_detach_can_repeat_without_leaving_copies() {
 
 #[cfg(unix)]
 #[test]
-fn android_cd_detach_preserves_shared_and_symlinked_files() {
-    let f = fixture();
+fn ejecting_a_copied_cd_preserves_shared_and_symlinked_files() {
+    let f = fixture_private();
     let key = f.create("shared-cd", "fake.1");
     let machine = f.core.open_machine(&key).unwrap();
     let source = f.root.path().join("source.iso");
     std::fs::write(&source, [7u8; 2048]).unwrap();
     assert_eq!(
         machine
-            .import_android_cd(&source, 4)
+            .import_drive(cd_request(&source, 4), true)
             .unwrap()
             .wait(Some(WAIT)),
         OperationState::Succeeded
@@ -4216,10 +4256,10 @@ fn android_cd_detach_preserves_shared_and_symlinked_files() {
             overlay: false,
         }))
         .unwrap();
-    machine.detach_android_cd("cdrom4").unwrap();
+    machine.change_media("cdrom4", None).unwrap();
     assert!(image.is_file());
     assert_eq!(std::fs::read(&image).unwrap(), [7u8; 2048]);
-    machine.detach_android_cd("cdrom2").unwrap();
+    machine.change_media("cdrom2", None).unwrap();
     assert!(!image.exists());
     let external = f.root.path().join("external");
     std::fs::create_dir(&external).unwrap();
@@ -4233,50 +4273,84 @@ fn android_cd_detach_preserves_shared_and_symlinked_files() {
 }
 
 #[test]
-fn interrupted_android_cd_slot_can_be_discarded_safely() {
-    let f = fixture();
+fn an_interrupted_cd_import_is_cleared_by_the_next_one() {
+    let f = fixture_private();
     let key = f.create("stale-cd", "fake.1");
     let machine = f.core.open_machine(&key).unwrap();
-    let root = Path::new(&key).join("drives");
-    let folder = root.join(".android-cd-4");
+    let folder = Path::new(&key).join("drives/.android-cd-4");
+    let source = f.root.path().join("source.iso");
+    std::fs::write(&source, [1u8; 2048]).unwrap();
+    let import = || {
+        machine
+            .import_drive(cd_request(&source, 4), true)
+            .unwrap()
+            .wait(Some(WAIT))
+    };
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(folder.join("owner"), b"origami-android-cd-v1\n").unwrap();
     std::fs::create_dir(folder.join("drives")).unwrap();
     std::fs::write(folder.join("drives/cd.iso"), b"partial").unwrap();
     std::fs::write(folder.join("unexpected"), b"keep").unwrap();
-    assert!(machine.android_cd_slot_pending(4).unwrap());
-    assert!(machine.discard_android_cd_slot(4).is_err());
+    assert!(matches!(import(), OperationState::Failed(_)));
     assert_eq!(std::fs::read(folder.join("unexpected")).unwrap(), b"keep");
     std::fs::remove_file(folder.join("unexpected")).unwrap();
-    machine.discard_android_cd_slot(4).unwrap();
-    assert!(!folder.exists());
+    assert_eq!(import(), OperationState::Succeeded);
+    assert!(!folder.join("drives/cd.iso").exists());
+    machine.change_media("cdrom4", None).unwrap();
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(folder.join("owner"), b"origami-").unwrap();
-    assert!(machine.android_cd_slot_pending(4).unwrap());
-    machine.discard_android_cd_slot(4).unwrap();
-    assert!(!folder.exists());
-    let source = f.root.path().join("source.iso");
-    std::fs::write(&source, [1u8; 2048]).unwrap();
-    assert_eq!(
-        machine
-            .import_android_cd(&source, 4)
-            .unwrap()
-            .wait(Some(WAIT)),
-        OperationState::Succeeded
-    );
-    assert!(!machine.android_cd_slot_pending(4).unwrap());
-    assert!(machine.discard_android_cd_slot(4).is_err());
+    assert_eq!(import(), OperationState::Succeeded);
     assert!(source.exists());
 }
 
 #[test]
-fn android_cd_failed_attach_preserves_source_and_cleans_slot() {
-    let f = fixture();
+fn a_copied_cd_is_refused_when_the_machine_already_has_one() {
+    let f = fixture_private();
+    let machine = f.core.open_machine(&f.create("two-cds", "fake.1")).unwrap();
+    let source = f.root.path().join("source.iso");
+    std::fs::write(&source, [1u8; 2048]).unwrap();
+    let import = |target| {
+        machine
+            .import_drive(cd_request(&source, target), true)
+            .unwrap()
+            .wait(Some(WAIT))
+    };
+    assert_eq!(import(4), OperationState::Succeeded);
+    assert!(matches!(import(2), OperationState::Failed(_)));
+    assert_eq!(machine.settings().unwrap().drives.len(), 1);
+}
+
+#[test]
+fn a_copied_cd_must_be_a_raw_image_before_anything_is_copied() {
+    let f = fixture_private();
+    let machine = f.core.open_machine(&f.create("raw-cd", "fake.1")).unwrap();
+    let empty = f.root.path().join("empty.iso");
+    let qcow = f.root.path().join("disc.iso");
+    let wrong_name = f.root.path().join("disc.bin");
+    std::fs::write(&empty, []).unwrap();
+    std::fs::write(&qcow, b"QFI\xfb0000").unwrap();
+    std::fs::write(&wrong_name, [1u8; 2048]).unwrap();
+    for image in [&empty, &qcow, &wrong_name] {
+        let refused = machine
+            .import_drive(cd_request(image, 4), true)
+            .err()
+            .unwrap();
+        assert_eq!(refused.message, "Choose a raw CD image.");
+        assert_eq!(refused.kind, ErrorKind::Invalid);
+        let swap = machine.change_media("cdrom4", Some(image)).err().unwrap();
+        assert_eq!(swap.message, "Choose a raw CD image.");
+    }
+    assert!(!Path::new(&machine.name()).join("drives").exists());
+}
+
+#[test]
+fn a_failed_cd_import_preserves_the_source_and_cleans_the_slot() {
+    let f = fixture_private();
     let key = f.create("bad-cd", "fake.1");
     let machine = f.core.open_machine(&key).unwrap();
     let source = f.root.path().join("bad.iso");
     std::fs::write(&source, [2u8; 2048]).unwrap();
-    let op = machine.import_android_cd(&source, 99).unwrap();
+    let op = machine.import_drive(cd_request(&source, 99), true).unwrap();
     assert!(matches!(op.wait(Some(WAIT)), OperationState::Failed(_)));
     assert_eq!(std::fs::read(&source).unwrap(), [2u8; 2048]);
     assert!(!Path::new(&key).join("drives/.android-cd-99").exists());

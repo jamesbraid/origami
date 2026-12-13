@@ -5,7 +5,7 @@ use std::path::PathBuf;
 const OWNER: &[u8] = b"origami-android-live-cd-v1\n";
 const CD_OWNER: &[u8] = b"origami-android-cd-v1\n";
 
-fn valid_source(source: &Path) -> CoreResult<()> {
+pub(super) fn valid_source(source: &Path) -> CoreResult<()> {
     let ext = source
         .extension()
         .and_then(|e| e.to_str())
@@ -15,12 +15,18 @@ fn valid_source(source: &Path) -> CoreResult<()> {
         || !source.is_file()
         || std::fs::metadata(source)?.len() == 0
     {
-        return Err(CoreError::new(ErrorKind::Invalid, "Choose a raw CD image."));
+        return Err(CoreError::new(
+            ErrorKind::Invalid,
+            AndroidError::ChooseARawCdImage.text(),
+        ));
     }
     let mut header = [0; 8];
     let count = std::fs::File::open(source)?.read(&mut header)?;
     if (count >= 4 && &header[..4] == b"QFI\xfb") || (count >= 8 && &header == b"MComprHD") {
-        return Err(CoreError::new(ErrorKind::Invalid, "Choose a raw CD image."));
+        return Err(CoreError::new(
+            ErrorKind::Invalid,
+            AndroidError::ChooseARawCdImage.text(),
+        ));
     }
     Ok(())
 }
@@ -420,7 +426,133 @@ pub(super) fn legacy_live(
 }
 
 impl Machine {
-    pub fn replace_android_cd(&self, source: &Path, drive: &str) -> CoreResult<Operation> {
+    /// Put `image` in the CD drive `drive`, or eject with None. A host that copies
+    /// media in returns the copy as an operation; any other change is done on return.
+    pub fn change_media(&self, drive: &str, image: Option<&Path>) -> CoreResult<Option<Operation>> {
+        if !self.inner.shared.profile.media_copied_in {
+            return self.change_media_in_place(drive, image).map(|()| None);
+        }
+        match image {
+            Some(source) => self.replace_copied_cd(source, drive).map(Some),
+            None => self.eject_copied_cd(drive).map(|()| None),
+        }
+    }
+
+    fn change_media_in_place(&self, drive: &str, image: Option<&Path>) -> CoreResult<()> {
+        let live = {
+            let run = self.inner.run.lock().unwrap();
+            self.inner.live(&run)
+        };
+        if live {
+            if self.inner.run.lock().unwrap().phase == Phase::Editing {
+                return Err(CoreError::new(ErrorKind::Busy, "The machine is busy."));
+            }
+            return legacy_live(&self.inner, drive, image);
+        }
+        let file =
+            origami_machine::read_machine(self.inner.dir.path()).map_err(CoreError::machine)?;
+        let found = file
+            .drive
+            .iter()
+            .find(|d| d.name == drive && d.kind == "cdrom");
+        let found = found.ok_or_else(|| {
+            CoreError::new(
+                ErrorKind::NotFound,
+                format!("there is no CD-ROM drive {drive}"),
+            )
+        })?;
+        let mut changes = vec![Change::DetachDrive(drive.into())];
+        if let Some(image) = image {
+            changes.push(Change::AttachDrive(crate::DriveRequest {
+                file: image.to_path_buf(),
+                kind: crate::DriveKind::Cdrom,
+                target: found.target,
+                overlay: false,
+            }));
+        }
+        self.edit(&changes).map(|_| ())
+    }
+
+    /// What may be done with the CD drive now, or why not. It may tidy what an
+    /// interrupted change left, so read it off the UI thread.
+    pub fn cd_change(&self) -> CoreResult<CdChange> {
+        let settings = self.settings()?;
+        let drive = settings
+            .drives
+            .iter()
+            .find(|d| d.kind == "cdrom")
+            .map(|d| d.name.clone());
+        let mut change = CdChange {
+            drive,
+            target: settings.cd_target,
+            can_insert: false,
+            can_eject: false,
+            problem: None,
+        };
+        let problem = |kind, message: &str| {
+            Some(CdProblem {
+                kind,
+                message: message.into(),
+            })
+        };
+        let (busy, live) = {
+            let run = self.inner.run.lock().unwrap();
+            (
+                run.phase == Phase::Editing || run.operation.is_some(),
+                self.inner.live(&run),
+            )
+        };
+        let wait = || {
+            problem(
+                CdProblemKind::Busy,
+                AndroidError::WaitForTheCurrentCdChange.text(),
+            )
+        };
+        if busy {
+            change.problem = wait();
+            return Ok(change);
+        }
+        let power_off = || {
+            problem(
+                CdProblemKind::PowerOff,
+                AndroidError::PowerOffTheMachineToChange.text(),
+            )
+        };
+        let Some(drive) = change.drive.as_deref() else {
+            if live {
+                change.problem = power_off();
+            } else if change.target.is_some() {
+                change.can_insert = true;
+            } else {
+                change.problem = problem(
+                    CdProblemKind::NoDrive,
+                    super::UiString::ThisMachineHasNoCdDrive.text(),
+                );
+            }
+            return Ok(change);
+        };
+        let blocked = if self.inner.shared.profile.media_copied_in {
+            match self.copied_cd_change_blocked(drive) {
+                Ok(blocked) => blocked,
+                Err(error) if error.kind == ErrorKind::Busy => {
+                    change.problem = wait();
+                    return Ok(change);
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            false
+        };
+        if blocked {
+            change.problem = power_off();
+        } else {
+            change.can_insert = true;
+            change.can_eject = true;
+        }
+        Ok(change)
+    }
+
+    fn replace_copied_cd(&self, source: &Path, drive: &str) -> CoreResult<Operation> {
         valid_source(source)?;
         let live = {
             let mut run = self.inner.run.lock().unwrap();
@@ -619,7 +751,7 @@ impl Machine {
         }))
     }
 
-    pub fn android_cd_change_blocked(&self, drive: &str) -> CoreResult<bool> {
+    fn copied_cd_change_blocked(&self, drive: &str) -> CoreResult<bool> {
         let dir = self.inner.dir.path();
         let target = drive_target(dir, drive)?;
         let root = dir.join("drives");
@@ -669,7 +801,7 @@ impl Machine {
         blocked(&folder)
     }
 
-    pub fn eject_android_cd(&self, drive: &str) -> CoreResult<()> {
+    fn eject_copied_cd(&self, drive: &str) -> CoreResult<()> {
         let live = {
             let mut run = self.inner.run.lock().unwrap();
             if run.phase != Phase::Idle {
@@ -682,7 +814,7 @@ impl Machine {
             live
         };
         if !live {
-            return self.detach_android_cd(drive);
+            return self.detach_copied_cd(drive);
         }
         let _editing = Editing(&self.inner.run);
         let dir = self.inner.dir.path();

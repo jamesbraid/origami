@@ -19,6 +19,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import uniffi.origami_ffi.OrigamiMachineState
+import uniffi.origami_ffi.OrigamiCdChange
 import uniffi.origami_ffi.OrigamiMachineSummary
 import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.origamiUiString
@@ -134,8 +135,8 @@ class LibraryScreenTest {
             MachineLibrary(listOf(machine, other), expanded = false,
                 network = NetworkSetting("other", OrigamiNetworkMode.NONE, false, null), startBlockedKey = blockedKey.value,
                 removableMedia = { selected ->
-                    RemovableMedia(null, stopped = true, busy = false, targetAvailable = true, slotPending = false,
-                        onChoose = { chosen = selected.key }, onDetach = {}, onDiscard = {})
+                    RemovableMedia(OrigamiCdChange(null, 4u, true, false, null), busy = false,
+                        onChoose = { chosen = selected.key }, onDetach = {})
                 })
         }
         compose.onNodeWithText("Other machine").performClick()

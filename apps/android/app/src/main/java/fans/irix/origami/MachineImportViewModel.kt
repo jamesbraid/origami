@@ -29,6 +29,7 @@ import uniffi.origami_ffi.OrigamiCreateRequest
 import uniffi.origami_ffi.OrigamiDriveKind
 import uniffi.origami_ffi.origamiImageVerdict
 import uniffi.origami_ffi.OrigamiIdentityRequest
+import uniffi.origami_ffi.OrigamiMachine
 import uniffi.origami_ffi.OrigamiOperation
 import uniffi.origami_ffi.OrigamiOperationState
 import uniffi.origami_ffi.OrigamiSystemDisk
@@ -644,7 +645,6 @@ internal class MachineImportViewModel private constructor(private val app: Appli
                         val stagedCd = stageDocument(app.contentResolver, input.uri, stage, "cd", cancellation) { fraction ->
                             knownDiskProgress = fraction * 0.5f
                         }
-                        checkRawCd(stagedCd)
                         cdFile = stagedCd
                         null
                     }
@@ -726,29 +726,15 @@ internal class MachineImportViewModel private constructor(private val app: Appli
                             when (input) {
                                 is MachineImportSource.DiskCheck -> core.checkCachedDisks(input.thorough)
                                 is MachineImportSource.ExternalCd -> core.openMachine(input.key).use { machine ->
-                                    if (input.drive != null) machine.replaceAndroidCd(input.file.absolutePath, input.drive)
-                                    else {
-                                        val settings = machine.settings()
-                                        if (settings.drives.any { it.kind == "cdrom" }) throw IOException(origamiAndroidError(OrigamiAndroidError.THE_CD_IS_ALREADY_ATTACHED))
-                                        val target = settings.cdTarget ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_FIND_THE_CD_DRIVE))
-                                        machine.importAndroidCd(input.file.absolutePath, target)
-                                    }
+                                    insertCd(machine, input.file, input.drive)
                                 }
                                 is MachineImportSource.DiskRepair -> core.openMachine(input.key).use { machine ->
                                     val stagedDisk = repairFile ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE))
                                     machine.repairMissingDisk(stagedDisk.absolutePath, input.drive)
                                 }
                                 is MachineImportSource.Cd -> core.openMachine(input.key).use { machine ->
-                                    val drive = input.drive
                                     val stagedCd = cdFile ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE))
-                                    if (drive != null) {
-                                        machine.replaceAndroidCd(stagedCd.absolutePath, drive)
-                                    } else {
-                                        val settings = machine.settings()
-                                        if (settings.drives.any { it.kind == "cdrom" }) throw IOException(origamiAndroidError(OrigamiAndroidError.THE_CD_IS_ALREADY_ATTACHED))
-                                        val target = settings.cdTarget ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_FIND_THE_CD_DRIVE))
-                                        machine.importAndroidCd(stagedCd.absolutePath, target)
-                                    }
+                                    insertCd(machine, stagedCd, input.drive)
                                 }
                                 is MachineImportSource.Archive -> core.importSnapshot(stage.absolutePath, name)
                                 is MachineImportSource.Export -> core.openMachine(input.key).use {
@@ -856,4 +842,16 @@ internal class MachineImportViewModel private constructor(private val app: Appli
             }
         }
     }
+}
+
+/** Copies [file] into the machine's CD [drive], or into a new CD drive when it has none; the core says if it cannot. */
+private fun insertCd(machine: OrigamiMachine, file: File, drive: String?): OrigamiOperation {
+    if (drive != null) {
+        return machine.changeMedia(drive, file.absolutePath)
+            ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE))
+    }
+    val change = machine.cdChange()
+    val target = change.target
+        ?: throw IOException(change.problem?.message ?: origamiAndroidError(OrigamiAndroidError.COULD_NOT_FIND_THE_CD_DRIVE))
+    return machine.importDrive(file.absolutePath, OrigamiDriveKind.CDROM, target, false, true)
 }

@@ -54,8 +54,8 @@ import uniffi.origami_ffi.OrigamiMachineSummary
 import uniffi.origami_ffi.OrigamiOffering
 import uniffi.origami_ffi.OrigamiIdentityField
 import uniffi.origami_ffi.OrigamiIdentityPreview
-import uniffi.origami_ffi.OrigamiAndroidMemoryAdmission
-import uniffi.origami_ffi.OrigamiAndroidOffering
+import uniffi.origami_ffi.OrigamiMemoryChoice
+import uniffi.origami_ffi.OrigamiCdChange
 import uniffi.origami_ffi.OrigamiSummaryCard
 import uniffi.origami_ffi.OrigamiMachineSettings
 import uniffi.origami_ffi.OrigamiNetworkSetting
@@ -169,9 +169,8 @@ class ScreenCaptureTest {
                                 storageUsage = AndroidStorageUsage(100uL, 200uL, 300uL),
                                 onCheckNow = {})
                             "cd-empty", "cd-inserted", "cd-busy" -> RemovableMedia(
-                                cdName = if (state == "cd-inserted") "install.iso" else null,
-                                stopped = true, busy = state == "cd-busy", targetAvailable = true,
-                                slotPending = false, onChoose = {}, onDetach = {}, onDiscard = {})
+                                OrigamiCdChange(if (state == "cd-inserted") "install.iso" else null, 4u, true, state == "cd-inserted", null),
+                                busy = state == "cd-busy", onChoose = {}, onDetach = {})
                             else -> MediaSetup(
                                 if (state == "setup-loading" || state == "setup-catalogue-error") emptyList() else listOf(offering),
                                 if (state == "setup-loading" || state == "setup-catalogue-error") null else offering,

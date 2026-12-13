@@ -1122,6 +1122,7 @@ fn media(
         let r = gtk::gio::spawn_blocking(move || {
             machine
                 .change_media(&name, image.as_deref())
+                .map(|_| ())
                 .map_err(|e| e.to_string())
         })
         .await;

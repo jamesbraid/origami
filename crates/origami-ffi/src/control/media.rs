@@ -31,6 +31,32 @@ pub enum OrigamiDriveKind {
     Tape,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum OrigamiCdProblemKind {
+    Busy,
+    PowerOff,
+    NoDrive,
+}
+
+/// Why the CD drive cannot be changed now, in the core's words.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OrigamiCdProblem {
+    pub kind: OrigamiCdProblemKind,
+    pub message: String,
+}
+
+/// What may be done with a machine's CD drive.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OrigamiCdChange {
+    /// The CD drive's name, when the machine has one.
+    pub drive: Option<String>,
+    /// Where a CD drive could be added, when it has none.
+    pub target: Option<u32>,
+    pub can_insert: bool,
+    pub can_eject: bool,
+    pub problem: Option<OrigamiCdProblem>,
+}
+
 /// What `check_disk_image` says about a file.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct OrigamiDiskImageCheck {
@@ -163,44 +189,6 @@ impl OrigamiCore {
     }
 }
 
-#[cfg(target_os = "android")]
-#[uniffi::export]
-impl OrigamiMachine {
-    pub fn replace_android_cd(&self, source: String, drive: String) -> Res<Arc<OrigamiOperation>> {
-        Ok(Arc::new(OrigamiOperation(self.0.replace_android_cd(
-            std::path::Path::new(&source),
-            &drive,
-        )?)))
-    }
-
-    pub fn android_cd_change_blocked(&self, drive: String) -> Res<bool> {
-        Ok(self.0.android_cd_change_blocked(&drive)?)
-    }
-
-    pub fn eject_android_cd(&self, drive: String) -> Res<()> {
-        Ok(self.0.eject_android_cd(&drive)?)
-    }
-
-    pub fn import_android_cd(&self, path: String, target: u32) -> Res<Arc<OrigamiOperation>> {
-        Ok(Arc::new(OrigamiOperation(
-            self.0
-                .import_android_cd(std::path::Path::new(&path), target)?,
-        )))
-    }
-
-    pub fn android_cd_slot_pending(&self, target: u32) -> Res<bool> {
-        Ok(self.0.android_cd_slot_pending(target)?)
-    }
-
-    pub fn discard_android_cd_slot(&self, target: u32) -> Res<()> {
-        Ok(self.0.discard_android_cd_slot(target)?)
-    }
-
-    pub fn detach_android_cd(&self, drive: String) -> Res<()> {
-        Ok(self.0.detach_android_cd(&drive)?)
-    }
-}
-
 #[uniffi::export]
 impl OrigamiMachine {
     pub fn missing_disk_for_repair(&self) -> Res<Option<String>> {
@@ -215,11 +203,37 @@ impl OrigamiMachine {
     }
 
     /// Put `image` in a removable drive, or eject with None. A running machine
-    /// changes at once; a stopped one's file changes.
-    pub fn change_media(&self, drive: String, image: Option<String>) -> Res<()> {
+    /// changes at once; a stopped one's file changes. A host that copies media in
+    /// returns the copy, which reports `fraction` and can be cancelled.
+    pub fn change_media(
+        &self,
+        drive: String,
+        image: Option<String>,
+    ) -> Res<Option<Arc<OrigamiOperation>>> {
         Ok(self
             .0
-            .change_media(&drive, image.as_deref().map(std::path::Path::new))?)
+            .change_media(&drive, image.as_deref().map(std::path::Path::new))?
+            .map(|operation| Arc::new(OrigamiOperation(operation))))
+    }
+
+    /// What may be done with the CD drive now, or why not. A host that copies media
+    /// in also tidies what an interrupted change left: off the UI thread.
+    pub fn cd_change(&self) -> Res<OrigamiCdChange> {
+        let change = self.0.cd_change()?;
+        Ok(OrigamiCdChange {
+            drive: change.drive,
+            target: change.target,
+            can_insert: change.can_insert,
+            can_eject: change.can_eject,
+            problem: change.problem.map(|p| OrigamiCdProblem {
+                kind: match p.kind {
+                    f::CdProblemKind::Busy => OrigamiCdProblemKind::Busy,
+                    f::CdProblemKind::PowerOff => OrigamiCdProblemKind::PowerOff,
+                    f::CdProblemKind::NoDrive => OrigamiCdProblemKind::NoDrive,
+                },
+                message: p.message,
+            }),
+        })
     }
 
     /// Add a disk image to the stopped machine, using the file or copying it

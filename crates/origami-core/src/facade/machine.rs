@@ -122,6 +122,36 @@ pub struct StartProblem {
     pub message: String,
 }
 
+/// Why the CD drive cannot be changed now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CdProblemKind {
+    /// A long call, or an earlier CD change, is still running.
+    Busy,
+    /// Only a stopped machine can take this change.
+    PowerOff,
+    /// The machine has no CD drive and room for none.
+    NoDrive,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CdProblem {
+    pub kind: CdProblemKind,
+    pub message: String,
+}
+
+/// What a shell may do with a machine's CD drive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CdChange {
+    /// The CD drive's name, when the machine has one.
+    pub drive: Option<String>,
+    /// Where a CD drive could be added, when it has none.
+    pub target: Option<u32>,
+    /// A CD can be inserted or swapped.
+    pub can_insert: bool,
+    pub can_eject: bool,
+    pub problem: Option<CdProblem>,
+}
+
 /// The reasons that only repeat the state pill; see [`MachineView::note`].
 const STARTING: &str = "The machine is starting.";
 const STOPPING: &str = "The machine is stopping.";
@@ -830,62 +860,9 @@ impl Machine {
             .map_err(CoreError::engine)
     }
 
-    /// Put `image` in the CD drive `drive`, or eject with None. A running
-    /// machine changes at once; a stopped one's file changes.
-    pub fn change_media(&self, drive: &str, image: Option<&Path>) -> CoreResult<()> {
-        let live = {
-            let run = self.inner.run.lock().unwrap();
-            self.inner.live(&run)
-        };
-        if live {
-            if self.inner.run.lock().unwrap().phase == Phase::Editing {
-                return Err(CoreError::new(ErrorKind::Busy, "The machine is busy."));
-            }
-            return media::legacy_live(&self.inner, drive, image);
-        }
-        let file =
-            origami_machine::read_machine(self.inner.dir.path()).map_err(CoreError::machine)?;
-        let found = file
-            .drive
-            .iter()
-            .find(|d| d.name == drive && d.kind == "cdrom");
-        let found = found.ok_or_else(|| {
-            CoreError::new(
-                ErrorKind::NotFound,
-                format!("there is no CD-ROM drive {drive}"),
-            )
-        })?;
-        let mut changes = vec![Change::DetachDrive(drive.into())];
-        if let Some(image) = image {
-            changes.push(Change::AttachDrive(crate::DriveRequest {
-                file: image.to_path_buf(),
-                kind: crate::DriveKind::Cdrom,
-                target: found.target,
-                overlay: false,
-            }));
-        }
-        self.edit(&changes).map(|_| ())
-    }
-
     /// Copy a raw CD into private storage and attach it to a stopped machine.
-    pub fn import_android_cd(&self, source: &Path, target: u32) -> CoreResult<Operation> {
-        use std::io::Read;
-        let ext = source
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if !matches!(ext.as_str(), "iso" | "img" | "raw")
-            || !source.is_file()
-            || std::fs::metadata(source)?.len() == 0
-        {
-            return Err(CoreError::new(ErrorKind::Invalid, "Choose a raw CD image."));
-        }
-        let mut header = [0u8; 8];
-        let count = std::fs::File::open(source)?.read(&mut header)?;
-        if (count >= 4 && &header[..4] == b"QFI\xfb") || (count >= 8 && &header == b"MComprHD") {
-            return Err(CoreError::new(ErrorKind::Invalid, "Choose a raw CD image."));
-        }
+    fn import_copied_cd(&self, source: &Path, target: u32) -> CoreResult<Operation> {
+        media::valid_source(source)?;
         self.inner.claim_edit()?;
         let machine = self.inner.clone();
         let source = source.to_path_buf();
@@ -898,6 +875,11 @@ impl Machine {
                     return Err(CoreError::new(ErrorKind::Invalid, "The machine's drives directory is invalid."));
                 }
                 let _slot_lock = lock_android_cd(&root, target)?;
+                let file = origami_machine::read_machine(machine.dir.path()).map_err(CoreError::machine)?;
+                if file.drive.iter().any(|d| d.kind == "cdrom") {
+                    return Err(CoreError::new(ErrorKind::Invalid, super::AndroidError::TheCdIsAlreadyAttached.text()));
+                }
+                discard_leftover_cd(machine.dir.path(), &root, target)?;
                 let folder = root.join(format!(".android-cd-{target}"));
                 std::fs::create_dir(&folder).map_err(|error| {
                     if error.kind() == std::io::ErrorKind::AlreadyExists {
@@ -927,153 +909,8 @@ impl Machine {
         }))
     }
 
-    /// Whether a private CD slot remains without a configured drive.
-    pub fn android_cd_slot_pending(&self, target: u32) -> CoreResult<bool> {
-        let dir = self.inner.dir.path();
-        let root = dir.join("drives");
-        if !std::fs::symlink_metadata(&root)?.is_dir() {
-            return Ok(false);
-        }
-        let Ok(_slot_lock) = lock_android_cd(&root, target) else {
-            return Ok(false);
-        };
-        let folder = root.join(format!(".android-cd-{target}"));
-        if !std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir()) {
-            return Ok(false);
-        }
-        let entries: Vec<_> = std::fs::read_dir(&folder)?.collect::<std::io::Result<_>>()?;
-        let marker = folder.join("owner");
-        let bytes = std::fs::symlink_metadata(&marker)
-            .ok()
-            .filter(|m| m.is_file())
-            .and_then(|_| std::fs::read(&marker).ok());
-        let marked = bytes.as_deref() == Some(b"origami-android-cd-v1\n");
-        let interrupted_marker = entries.len() == 1
-            && entries[0].file_name() == "owner"
-            && bytes
-                .as_deref()
-                .is_some_and(|bytes| b"origami-android-cd-v1\n".starts_with(bytes));
-        if !marked && !entries.is_empty() && !interrupted_marker {
-            return Ok(false);
-        }
-        let real = folder.canonicalize()?;
-        let file = origami_machine::read_machine(dir).map_err(CoreError::machine)?;
-        Ok(!file.drive.iter().any(|drive| {
-            origami_machine::resolve(dir, &drive.image)
-                .canonicalize()
-                .is_ok_and(|path| path.starts_with(&real))
-        }))
-    }
-
-    /// Discard an interrupted private CD import when no drive references it.
-    pub fn discard_android_cd_slot(&self, target: u32) -> CoreResult<()> {
-        self.inner.claim_edit()?;
-        let _editing = Editing(&self.inner.run);
-        let dir = self.inner.dir.path();
-        let _lock = origami_machine::control::lock_for_edit(dir, "discarding a CD import")
-            .map_err(CoreError::machine)?;
-        let root = dir.join("drives");
-        if !std::fs::symlink_metadata(&root)?.is_dir() {
-            return Err(CoreError::new(
-                ErrorKind::Invalid,
-                "The machine's drives directory is invalid.",
-            ));
-        }
-        let _slot_lock = lock_android_cd(&root, target)?;
-        let folder = root.join(format!(".android-cd-{target}"));
-        let meta = std::fs::symlink_metadata(&folder)?;
-        if !meta.is_dir() {
-            return Err(CoreError::new(
-                ErrorKind::Invalid,
-                "The CD import folder is invalid.",
-            ));
-        }
-        let real = folder.canonicalize()?;
-        let file = origami_machine::read_machine(dir).map_err(CoreError::machine)?;
-        for drive in &file.drive {
-            let path = origami_machine::resolve(dir, &drive.image);
-            if path
-                .canonicalize()
-                .is_ok_and(|path| path.starts_with(&real))
-            {
-                return Err(CoreError::new(
-                    ErrorKind::Busy,
-                    "A drive still uses this CD import.",
-                ));
-            }
-        }
-        let marker = folder.join("owner");
-        let entries: Vec<_> = std::fs::read_dir(&folder)?.collect::<std::io::Result<_>>()?;
-        if entries.is_empty() {
-            std::fs::remove_dir(&folder)?;
-            return Ok(());
-        }
-        let marker_bytes = std::fs::symlink_metadata(&marker)
-            .ok()
-            .filter(|m| m.is_file())
-            .and_then(|_| std::fs::read(&marker).ok());
-        if entries.len() == 1
-            && entries[0].file_name() == "owner"
-            && marker_bytes
-                .as_deref()
-                .is_some_and(|bytes| b"origami-android-cd-v1\n".starts_with(bytes))
-        {
-            std::fs::remove_file(&marker)?;
-            std::fs::remove_dir(&folder)?;
-            return Ok(());
-        }
-        if marker_bytes.as_deref() != Some(b"origami-android-cd-v1\n") {
-            return Err(CoreError::new(
-                ErrorKind::Invalid,
-                "The CD import folder is not recognised.",
-            ));
-        }
-        if entries
-            .iter()
-            .any(|e| e.file_name() != "owner" && e.file_name() != "drives")
-        {
-            return Err(CoreError::new(
-                ErrorKind::Invalid,
-                "The CD import folder contains unexpected files.",
-            ));
-        }
-        let drives = folder.join("drives");
-        let image = match std::fs::symlink_metadata(&drives) {
-            Ok(meta) if meta.is_dir() => {
-                let entries: Vec<_> =
-                    std::fs::read_dir(&drives)?.collect::<std::io::Result<_>>()?;
-                if entries.len() > 1
-                    || entries
-                        .iter()
-                        .any(|e| !e.file_type().is_ok_and(|t| t.is_file()))
-                {
-                    return Err(CoreError::new(
-                        ErrorKind::Invalid,
-                        "The CD import folder contains unexpected files.",
-                    ));
-                }
-                entries.first().map(|e| e.path())
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            _ => {
-                return Err(CoreError::new(
-                    ErrorKind::Invalid,
-                    "The CD import folder is invalid.",
-                ))
-            }
-        };
-        remove_android_cd_folder(&folder, image.as_deref());
-        if folder.exists() {
-            return Err(CoreError::new(
-                ErrorKind::Io,
-                "Could not remove the CD import.",
-            ));
-        }
-        Ok(())
-    }
-
     /// Detach a stopped machine's CD and remove only an owned private copy.
-    pub fn detach_android_cd(&self, drive: &str) -> CoreResult<()> {
+    fn detach_copied_cd(&self, drive: &str) -> CoreResult<()> {
         self.inner.claim_edit()?;
         let _editing = Editing(&self.inner.run);
         let dir = self.inner.dir.path();
@@ -1141,8 +978,12 @@ impl Machine {
     }
 
     /// Copy or use the disk image in `request` as a new drive of the stopped
-    /// machine. A copy is cancellable and leaves no partial file.
+    /// machine. A copy is cancellable and leaves no partial file. A host that
+    /// copies media in always copies a CD, into a slot it can tell is its own.
     pub fn import_drive(&self, request: crate::DriveRequest, copy: bool) -> CoreResult<Operation> {
+        if self.inner.shared.profile.media_copied_in && request.kind == crate::DriveKind::Cdrom {
+            return self.import_copied_cd(&request.file, request.target);
+        }
         self.inner.claim_edit()?;
         let machine = self.inner.clone();
         Ok(self.spawn("Add disk", true, move |control| {
@@ -1644,6 +1485,106 @@ fn lock_android_cd(root: &Path, target: u32) -> CoreResult<origami_machine::cont
     file.try_lock()
         .map_err(|_| CoreError::new(ErrorKind::Busy, "A CD import is already using this slot."))?;
     Ok(origami_machine::control::HeldLock::new(file))
+}
+
+/// Clear what an interrupted private CD import left in `target`'s slot, when
+/// no drive uses it. The caller holds the slot's lock.
+fn discard_leftover_cd(dir: &Path, root: &Path, target: u32) -> CoreResult<()> {
+    let folder = root.join(format!(".android-cd-{target}"));
+    let meta = match std::fs::symlink_metadata(&folder) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let _lock = origami_machine::control::lock_for_edit(dir, "discarding a CD import")
+        .map_err(CoreError::machine)?;
+    if !meta.is_dir() {
+        return Err(CoreError::new(
+            ErrorKind::Invalid,
+            "The CD import folder is invalid.",
+        ));
+    }
+    let real = folder.canonicalize()?;
+    let file = origami_machine::read_machine(dir).map_err(CoreError::machine)?;
+    for drive in &file.drive {
+        let path = origami_machine::resolve(dir, &drive.image);
+        if path
+            .canonicalize()
+            .is_ok_and(|path| path.starts_with(&real))
+        {
+            return Err(CoreError::new(
+                ErrorKind::Busy,
+                "A drive still uses this CD import.",
+            ));
+        }
+    }
+    let marker = folder.join("owner");
+    let entries: Vec<_> = std::fs::read_dir(&folder)?.collect::<std::io::Result<_>>()?;
+    if entries.is_empty() {
+        std::fs::remove_dir(&folder)?;
+        return Ok(());
+    }
+    let marker_bytes = std::fs::symlink_metadata(&marker)
+        .ok()
+        .filter(|m| m.is_file())
+        .and_then(|_| std::fs::read(&marker).ok());
+    if entries.len() == 1
+        && entries[0].file_name() == "owner"
+        && marker_bytes
+            .as_deref()
+            .is_some_and(|bytes| b"origami-android-cd-v1\n".starts_with(bytes))
+    {
+        std::fs::remove_file(&marker)?;
+        std::fs::remove_dir(&folder)?;
+        return Ok(());
+    }
+    if marker_bytes.as_deref() != Some(b"origami-android-cd-v1\n") {
+        return Err(CoreError::new(
+            ErrorKind::Invalid,
+            "The CD import folder is not recognised.",
+        ));
+    }
+    if entries
+        .iter()
+        .any(|e| e.file_name() != "owner" && e.file_name() != "drives")
+    {
+        return Err(CoreError::new(
+            ErrorKind::Invalid,
+            "The CD import folder contains unexpected files.",
+        ));
+    }
+    let drives = folder.join("drives");
+    let image = match std::fs::symlink_metadata(&drives) {
+        Ok(meta) if meta.is_dir() => {
+            let entries: Vec<_> = std::fs::read_dir(&drives)?.collect::<std::io::Result<_>>()?;
+            if entries.len() > 1
+                || entries
+                    .iter()
+                    .any(|e| !e.file_type().is_ok_and(|t| t.is_file()))
+            {
+                return Err(CoreError::new(
+                    ErrorKind::Invalid,
+                    "The CD import folder contains unexpected files.",
+                ));
+            }
+            entries.first().map(|e| e.path())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        _ => {
+            return Err(CoreError::new(
+                ErrorKind::Invalid,
+                "The CD import folder is invalid.",
+            ))
+        }
+    };
+    remove_android_cd_folder(&folder, image.as_deref());
+    if folder.exists() {
+        return Err(CoreError::new(
+            ErrorKind::Io,
+            "Could not remove the CD import.",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn remove_android_cd_folder(folder: &Path, image: Option<&Path>) {

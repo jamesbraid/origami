@@ -119,6 +119,7 @@ import uniffi.origami_ffi.origamiCheckShareName
 import uniffi.origami_ffi.OrigamiSurface
 import uniffi.origami_ffi.OrigamiPlatform
 import uniffi.origami_ffi.OrigamiCachedDisk
+import uniffi.origami_ffi.OrigamiCdChange
 import uniffi.origami_ffi.OrigamiAndroidMemoryAdmission
 import uniffi.origami_ffi.OrigamiMemoryAdmission
 import uniffi.origami_ffi.OrigamiAndroidOffering
@@ -158,7 +159,10 @@ import uniffi.origami_ffi.origamiSettingsLabel
 import uniffi.origami_ffi.origamiTransferLabel
 import uniffi.origami_ffi.origamiRequiresLocalProm
 
-private data class CdDetails(val key: String, val name: String?, val target: UInt?, val slotPending: Boolean, val changeBlocked: Boolean)
+/** The machine's CD drive as the core says it can be changed. */
+private data class CdDetails(val key: String, val change: OrigamiCdChange) {
+    val name get() = change.drive
+}
 
 private data class SettingsPage(
     val key: String,
@@ -1336,13 +1340,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }) { core ->
-            val details = core.openMachine(key).use { machine ->
-                val settings = machine.settings()
-                val name = settings.drives.firstOrNull { it.kind == "cdrom" }?.name
-                val target = settings.cdTarget.takeIf { name == null }
-                CdDetails(key, name, target, target?.let(machine::androidCdSlotPending) == true,
-                    name?.let(machine::androidCdChangeBlocked) == true)
-            }
+            val details = core.openMachine(key).use { CdDetails(key, it.cdChange()) }
             runOnUiThread {
                 if (!isDestroyed && cdGeneration == generation && navigation.selectedKey == key) cdDetails = details
             }
@@ -1398,17 +1396,9 @@ class MainActivity : ComponentActivity() {
         val details = cdDetails?.takeIf { it.key == key }
         val busy = cdBusyKey != null || cdTransferKey != null || diskRepairKey != null || diskAddKey != null
         if (details != null) {
-            val stopped = machines.firstOrNull { it.key == key }?.state.let {
-                it == OrigamiMachineState.NOT_RUNNING || it == OrigamiMachineState.EXITED
-            }
-            RemovableMedia(details.name, stopped = stopped, busy = busy,
-                targetAvailable = details.target != null, slotPending = details.slotPending,
-                canReplaceCd = !details.changeBlocked, canLiveEject = !details.changeBlocked,
+            RemovableMedia(details.change, busy = busy,
                 onChoose = { chooseCdFor(key, details.name) },
-                onDetach = { name -> editCd(key) { it.ejectAndroidCd(name) } },
-                onDiscard = {
-                    details.target?.let { target -> editCd(key) { it.discardAndroidCdSlot(target) } }
-                })
+                onDetach = { name -> editCd(key) { it.changeMedia(name, null) } })
         }
         if (cdBusyKey == key && cdCancellation != null) {
             TextButton(onClick = { cdCancellation?.cancel() }) { Text(origamiUiString(OrigamiUiString.CANCEL)) }
@@ -2259,7 +2249,7 @@ class MainActivity : ComponentActivity() {
         val mouseMode = mouseOverride(active.key) ?: preferences.mouseMode
         val statusBar = active.machine.statusBar(mouseMode == AndroidMouseMode.FOLLOW && !pointerCaptured, pointerCaptured, OrigamiPlatform.ANDROID)
         val paused = machineView.shown == OrigamiShownState.PAUSED
-        val cd = cdDetails?.takeIf { it.key == active.key && it.name != null && !it.changeBlocked }
+        val cd = cdDetails?.takeIf { it.key == active.key && it.name != null && it.change.canInsert }
             ?.takeIf { cdBusyKey == null && cdTransferKey == null && !importing }
         val backMotion = predictivePaneBack(previewLibrary = !expanded || !fullScreen) { backFromGuest(expanded) }
         Column(Modifier.fillMaxSize().then(backMotion)) {
@@ -2328,7 +2318,7 @@ class MainActivity : ComponentActivity() {
                     onPanelToggle = if (commandEnabled("view.console-panel", machineView.state)) ({ toggleConsolePanel(active.key) }) else null,
                     onConsoleWindow = if (supportsConsoleWindow() && commandEnabled("window.console", machineView.state)) ({ openConsoleWindow(active.key) }) else null,
                     onChangeCd = cd?.name?.let { drive -> { chooseCdFor(active.key, drive) } },
-                    onEjectCd = cd?.name?.let { drive -> { editCd(active.key) { it.ejectAndroidCd(drive) } } },
+                    onEjectCd = cd?.name?.let { drive -> { editCd(active.key) { it.changeMedia(drive, null) } } },
                     onCaptureMouse = if (mousePresent && input != null && !pointerCaptured &&
                         commandEnabled("machine.capture-mouse", machineView.state)) ({
                         screenView?.requestFocus()
@@ -2490,11 +2480,11 @@ class MainActivity : ComponentActivity() {
                                 chooseAdditionalDisk.launch(arrayOf("*/*"))
                             } },
                             onInsertCd = { chooseCdFor(page.key) },
-                            onChangeCd = if (cdDetails?.key == page.key && cdDetails?.changeBlocked == false)
+                            onChangeCd = if (cdDetails?.key == page.key && cdDetails?.change?.canInsert == true)
                                 ({ drive -> chooseCdFor(page.key, drive) }) else null,
-                            onEjectCd = if (cdDetails?.key == page.key && cdDetails?.changeBlocked == false)
-                                ({ drive -> editCd(page.key) { it.ejectAndroidCd(drive) } }) else null,
-                            onDetachCd = { name -> editCd(page.key) { it.ejectAndroidCd(name) } },
+                            onEjectCd = if (cdDetails?.key == page.key && cdDetails?.change?.canEject == true)
+                                ({ drive -> editCd(page.key) { it.changeMedia(drive, null) } }) else null,
+                            onDetachCd = { name -> editCd(page.key) { it.changeMedia(name, null) } },
                             touchMode = touchOverride(page.key), onTouchMode = { setTouchOverride(page.key, it) },
                             mouseMode = mouseOverride(page.key), onMouseMode = { setMouseOverride(page.key, it) },
                             onShareFolder = { name -> addSharedFolder(page.key, name) },
@@ -2644,7 +2634,7 @@ class MainActivity : ComponentActivity() {
         }
         externalSelection?.takeIf { externalDestinationOpen }?.let { selection ->
             val selected = machines.firstOrNull { it.key == navigation.selectedKey && it.state == OrigamiMachineState.RUNNING }
-            val cd = cdDetails?.takeIf { it.key == selected?.key && !it.changeBlocked &&
+            val cd = cdDetails?.takeIf { it.key == selected?.key && it.change.canInsert &&
                 cdBusyKey == null && cdTransferKey == null && diskRepairKey == null && diskAddKey == null }
             AlertDialog(onDismissRequest = ::discardExternalSelection,
                 title = { Text(origamiTransferLabel(OrigamiTransferLabel.FILE_COPIED)) },
@@ -2662,7 +2652,8 @@ class MainActivity : ComponentActivity() {
                     }) { Text(origamiUiString(OrigamiUiString.NEW_MACHINE_FROM_THIS_DISK)) }
                     if (selected != null && cd != null) TextButton(onClick = {
                         val started = try {
-                            if (cd.name != null) machineImport.startExternalCdReplace(selected.key, cd.name, selection.id)
+                            val drive = cd.change.drive
+                            if (drive != null) machineImport.startExternalCdReplace(selected.key, drive, selection.id)
                             else machineImport.startExternalCdImport(selected.key, selection.id)
                         } catch (failure: Exception) {
                             error = failureText(failure, OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE)
@@ -3307,9 +3298,9 @@ class MainActivity : ComponentActivity() {
             "window.diagnostics" -> showDiagnostics(key)
             "machine.remove" -> if (key != null && !removeBusy && !importing) planRemoveMachine(key) else return false
             "machine.eject-cd" -> {
-                val cd = cdDetails?.takeIf { it.key == key && it.name != null && !it.changeBlocked } ?: return false
+                val cd = cdDetails?.takeIf { it.key == key && it.name != null && it.change.canEject } ?: return false
                 if (cdBusyKey != null || cdTransferKey != null || diskRepairKey != null || diskAddKey != null || importing) return false
-                editCd(cd.key) { it.ejectAndroidCd(requireNotNull(cd.name)) }
+                editCd(cd.key) { it.changeMedia(requireNotNull(cd.name), null) }
             }
             "machine.release-keys" -> {
                 if (key == null) return false
