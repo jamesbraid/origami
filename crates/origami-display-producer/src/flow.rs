@@ -23,7 +23,7 @@ impl Engine {
         wire::state::HEADER + h as usize * wire::state::HEAD_STRIDE
     }
 
-    fn seqlock_write(&self, seq_off: usize, write: impl FnOnce(&crate::storage::Shm)) {
+    pub(crate) fn seqlock_write(&self, seq_off: usize, write: impl FnOnce(&crate::storage::Shm)) {
         let m = &self.state.map;
         let s = m.load32(seq_off, Ordering::Relaxed);
         m.store32(seq_off, s.wrapping_add(1), Ordering::Relaxed);
@@ -83,14 +83,23 @@ impl Engine {
     }
 
     pub fn cursor_move(&mut self, h: u32, x: i32, y: i32, visible: bool) {
+        let closed = self.cfg.closed_loop;
         let Some(hd) = self.heads.get_mut(h as usize) else {
             return;
         };
+        if closed && hd.cursor.flags == visible as u32 && (hd.cursor.x, hd.cursor.y) == (x, y) {
+            return;
+        }
         hd.cursor.x = x;
         hd.cursor.y = y;
         hd.cursor.flags = visible as u32;
+        // The glyph's own position is the guest's cursor until the source says otherwise.
+        hd.fb = (hd.steerable as u32, x, y);
         self.publish_cursor(h);
         self.notify_cursor(h);
+        if closed && self.heads[h as usize].present {
+            self.steer_cursor_moved(h);
+        }
     }
 
     pub fn cursor_image(&mut self, h: u32, img: Option<wire::CursorImage>) {
@@ -307,6 +316,66 @@ impl Engine {
         self.heads[h as usize].sets[si].target = ((1 + sum) as usize).clamp(2, wire::MAX_SLOTS);
     }
 
+    /// Whether viewer `vi` gets head `h` as `XB30`: it can draw it, the head
+    /// carries 10 bits, and it was not refused for the connection.
+    pub(crate) fn viewer_wide(&self, vi: usize, h: u32) -> bool {
+        let v = &self.viewers[vi];
+        v.features & wire::feat::WIDE != 0
+            && self.heads[h as usize].wide
+            && v.heads.get(h as usize).is_some_and(|vh| !vh.wide_off)
+    }
+
+    /// The 10-bit picture exists while a viewer is on a wide set; the next
+    /// sample fills it.
+    pub(crate) fn wide_sync(&mut self, h: u32) {
+        let hu = h as usize;
+        let want = self.viewers.iter().any(|v| {
+            v.live
+                && v.heads
+                    .get(hu)
+                    .and_then(|vh| vh.set)
+                    .is_some_and(|sid| self.heads[hu].sets.iter().any(|s| s.id == sid && s.wide))
+        });
+        let hd = &mut self.heads[hu];
+        if want && hd.reference10.is_none() && hd.w > 0 && hd.h > 0 {
+            hd.reference10 = Some(vec![0; hd.stride as usize * hd.h as usize]);
+            hd.ref10_valid = false;
+            hd.marks.mark_all();
+        } else if !want {
+            hd.reference10 = None;
+            hd.ref10_valid = false;
+        }
+    }
+
+    /// The head's source carries 10 bits per channel, or 8 again. A viewer
+    /// whose depth changes gets a new set, and the depth change is a new mode.
+    pub fn set_wide(&mut self, h: u32, wide: bool) {
+        let hu = h as usize;
+        let Some(hd) = self.heads.get_mut(hu).filter(|x| x.present) else {
+            return;
+        };
+        if hd.wide == wide {
+            return;
+        }
+        hd.wide = wide;
+        for vi in 0..self.viewers.len() {
+            let Some(vh) = self.viewers[vi]
+                .heads
+                .get(hu)
+                .filter(|_| self.viewers[vi].live)
+            else {
+                continue;
+            };
+            let Some(si) = vh.set.and_then(|id| self.set_ix(h, id)) else {
+                continue;
+            };
+            let set = &self.heads[hu].sets[si];
+            if !set.kind.is_gpu() && self.viewer_wide(vi, h) != set.wide {
+                self.rehome(vi, h, false);
+            }
+        }
+    }
+
     /// Join `vi` to the right set for head `h` and tell it about the head.
     pub(crate) fn join_head(&mut self, vi: usize, h: u32) {
         let hu = h as usize;
@@ -352,6 +421,7 @@ impl Engine {
         let id = self.viewers[vi].id;
         let gpu = kind.is_gpu();
         let writable = !gpu && self.viewers[vi].features & wire::feat::RW_PIXELS != 0;
+        let wide = !gpu && self.viewer_wide(vi, h);
         let exclusive = exclusive || gpu;
         let found = self.heads[hu]
             .sets
@@ -360,6 +430,7 @@ impl Engine {
                 !s.dead
                     && s.kind.class == kind.class
                     && s.writable == writable
+                    && s.wide == wide
                     && s.exclusive.is_none()
                     && !exclusive
             })
@@ -378,6 +449,7 @@ impl Engine {
                     viewers: vec![],
                     target: 2,
                     dead: false,
+                    wide,
                 });
                 sid
             }
@@ -447,6 +519,7 @@ impl Engine {
         if grew {
             self.broadcast_head_except(h, set_id, vi);
         }
+        self.wide_sync(h);
     }
 
     fn broadcast_head_except(&mut self, h: u32, set_id: u32, skip: usize) {
@@ -465,18 +538,28 @@ impl Engine {
         let hd = &self.heads[hu];
         let (w, hh, stride, present, unsupported) =
             (hd.w, hd.h, hd.stride, hd.present, hd.spec.unsupported);
-        let (refresh, pm, label, src) = (
+        let (refresh, label, src) = (
             hd.spec.refresh_mhz,
-            hd.spec.pointer_mode,
             hd.spec.label.clone(),
             hd.spec.source_index,
         );
+        let pm = self.pointer_mode_for(vi, h);
+        let steerable = self.cfg.closed_loop
+            && hd.steerable
+            && self.viewers[vi].steers
+            && self.viewers[vi].steer_ver > 1;
+        let hd = &self.heads[hu];
         let set = self.viewers[vi].heads[hu]
             .set
             .and_then(|id| self.set_ix(h, id))
             .map(|si| &hd.sets[si]);
         let slots = set.map_or_else(Vec::new, hd_slots);
-        let fourcc = hd.spec.fourcc;
+        let wide = set.is_some_and(|s| s.wide);
+        let fourcc = if wide {
+            wire::FOURCC_XB30
+        } else {
+            hd.spec.fourcc
+        };
         // A buffer the allocator laid out has its own row stride.
         let (stride, fourcc) = match set.and_then(|s| s.slots.first()) {
             Some(Slot {
@@ -486,11 +569,16 @@ impl Engine {
             _ => (stride, fourcc),
         };
         let vh = &mut self.viewers[vi].heads[hu];
-        if vh.announced_mode != (w, hh) {
+        // A depth change is a new mode.
+        if vh.announced_mode != (w, hh) || vh.announced_wide != wide {
             vh.announced_mode = (w, hh);
+            vh.announced_wide = wide;
             vh.mode_serial = vh.mode_serial.wrapping_add(1);
         }
         let mut flags = 0;
+        if steerable {
+            flags |= wire::HEAD_STEERABLE;
+        }
         if present {
             flags |= wire::HEAD_PRESENT;
         }
@@ -531,6 +619,7 @@ impl Engine {
             self.heads[h as usize].sets[si].viewers.retain(|&v| v != id);
         }
         self.recompute_target(h, set_id);
+        self.wide_sync(h);
     }
 
     /// Remove unlent slots a smaller target no longer needs; free dead sets.
@@ -781,7 +870,7 @@ impl Engine {
                     .is_some_and(|q| q.bound.is_none())
                 && self.free_credit(vi, h);
             if unbound_flag && !self.sampling_in_progress(h) {
-                self.schedule_sample(h);
+                self.marks_sample(h);
             }
         }
         if r.kinds & wire::REQ_CURSOR != 0 {
@@ -894,24 +983,46 @@ impl Engine {
         let mut changed = Lines::new(hd.h);
         let (w, stride) = (hd.w as usize, hd.stride as usize);
         let mut row = vec![0u32; w];
+        let mut row10 = vec![0u32; w];
+        let wide = hd.reference10.is_some();
+        let mut wide_used = false;
         for y in taken.iter() {
+            let at = y as usize * stride;
+            if wide && host.resolve_line10(h, y, &mut row10) {
+                wide_used = true;
+                for (d, s) in row.iter_mut().zip(&row10) {
+                    *d = row8_from_10(*s);
+                }
+                stats.lines_produced += 1;
+                let dst10 = &mut hd.reference10.as_mut().unwrap()[at..at + w * 4];
+                let (b8, b10) = (words_as_bytes(&row), words_as_bytes(&row10));
+                let dst = &mut hd.reference[at..at + w * 4];
+                if dst10 != b10 || dst != b8 {
+                    dst10.copy_from_slice(b10);
+                    dst.copy_from_slice(b8);
+                    changed.set(y);
+                    stats.lines_stored += 1;
+                }
+                continue;
+            }
             host.resolve_line(h, y, &mut row);
             stats.lines_produced += 1;
-            // SAFETY: a u32 slice viewed as bytes; the host is little endian (checked at start).
-            let bytes = unsafe { std::slice::from_raw_parts(row.as_ptr().cast::<u8>(), w * 4) };
-            let dst = &mut hd.reference[y as usize * stride..y as usize * stride + w * 4];
+            let bytes = words_as_bytes(&row);
+            let dst = &mut hd.reference[at..at + w * 4];
             if dst != bytes {
                 dst.copy_from_slice(bytes);
                 changed.set(y);
                 stats.lines_stored += 1;
             }
         }
+        hd.ref10_valid |= wide_used;
         self.complete_sample(h, id, start, changed);
     }
 
     /// Steps 4 and 5 of a sample: raise `N`, spread the damage, deliver.
     pub(crate) fn complete_sample(&mut self, h: u32, id: u64, sample_ns: u64, mut changed: Lines) {
         let hu = h as usize;
+        let guest = self.host.guest_ns().unwrap_or(0);
         let first = !self.heads[hu].mode_ready;
         if first {
             self.heads[hu].mode_ready = true;
@@ -923,7 +1034,7 @@ impl Engine {
             hd.sample_ns = sample_ns;
             hd.input_seq = hd.sample_input_seq;
             hd.publish_ns = now_ns();
-            hd.guest_ns = 0;
+            hd.guest_ns = guest;
             for set in hd.sets.iter_mut().filter(|s| !s.dead) {
                 for sl in set.slots.iter_mut() {
                     sl.stale.union(&changed);
@@ -955,6 +1066,60 @@ impl Engine {
         self.evaluate(h);
     }
 
+    /// A sample the marks call for. A head whose source paces by retrace
+    /// waits for it while the machine runs; a viewer's `SAMPLE_NOW` does not.
+    fn marks_sample(&mut self, h: u32) {
+        let hd = &mut self.heads[h as usize];
+        if hd.waiting_retrace || hd.retrace_asked {
+            return;
+        }
+        if self.retrace_hooked.contains(&h) {
+            hd.retrace_asked = true;
+            self.host.retrace_query(h);
+            return;
+        }
+        self.schedule_sample(h);
+    }
+
+    /// Opt `head` in to waiting for its source's retrace: the host is asked
+    /// ([`Host::retrace_query`]) before a sample the marks call for.
+    pub fn set_retrace_hook(&mut self, head: u32, on: bool) {
+        if on {
+            self.retrace_hooked.insert(head);
+        } else {
+            self.retrace_hooked.remove(&head);
+        }
+    }
+
+    /// The host's answer to [`Host::retrace_query`]: a retrace will come
+    /// (the sample waits for [`retrace`](Self::retrace)), or sample now.
+    pub fn retrace_answer(&mut self, h: u32, armed: bool) {
+        let Some(hd) = self.heads.get_mut(h as usize) else {
+            return;
+        };
+        if !std::mem::take(&mut hd.retrace_asked) {
+            return;
+        }
+        if armed {
+            hd.waiting_retrace = true;
+        } else if hd.present && hd.marks.pending() && !self.sampling_in_progress(h) {
+            self.schedule_sample(h);
+        }
+    }
+
+    /// The source's retrace fired, or its timer stopped: the waiting sample goes.
+    pub fn retrace(&mut self, h: u32) {
+        let Some(hd) = self.heads.get_mut(h as usize) else {
+            return;
+        };
+        if !std::mem::take(&mut hd.waiting_retrace) {
+            return;
+        }
+        if hd.present && hd.marks.pending() && !self.sampling_in_progress(h) {
+            self.schedule_sample(h);
+        }
+    }
+
     /// Run samples the marks call for, if a viewer is waiting with credit.
     pub fn bottom_half(&mut self) {
         for h in 0..self.heads.len() as u32 {
@@ -983,7 +1148,7 @@ impl Engine {
             }
             if wanted {
                 self.stats.wakeups += 1;
-                self.schedule_sample(h);
+                self.marks_sample(h);
             }
         }
         for h in 0..self.heads.len() as u32 {
@@ -1063,7 +1228,46 @@ impl Engine {
             });
             return;
         }
-        self.push_apply(h, id, start, pixels, src_stride);
+        self.push_apply(h, id, start, pixels, src_stride, None);
+    }
+
+    /// [`push_complete_strided`](Self::push_complete_strided) for a head that
+    /// carries 10 bits: `pixels` are `XB30` words and the 8-bit picture is
+    /// their top bits.
+    pub fn push_complete_wide(
+        &mut self,
+        h: u32,
+        id: u64,
+        pixels: Option<&[u8]>,
+        src_stride: usize,
+    ) {
+        let Some(hd) = self.heads.get_mut(h as usize) else {
+            return;
+        };
+        let (w, rows, stride) = (hd.w as usize * 4, hd.h as usize, hd.stride as usize);
+        let start = hd.push_open.take().map_or_else(now_ns, |(_, s)| s);
+        let (Some(p), Some(r10)) = (
+            pixels.filter(|p| fits(p, src_stride, w, rows)),
+            hd.reference10.as_mut(),
+        ) else {
+            return self.push_apply(h, id, start, None, src_stride, None);
+        };
+        let mut extra = Lines::new(hd.h);
+        let mut pic8 = vec![0u8; stride * rows];
+        for y in 0..rows {
+            let src = &p[y * src_stride..y * src_stride + w];
+            let dst = &mut r10[y * stride..y * stride + w];
+            if dst != src {
+                dst.copy_from_slice(src);
+                extra.set(y as u32);
+            }
+            for (x, px) in src.chunks(4).enumerate() {
+                let v = row8_from_10(u32::from_le_bytes(px.try_into().unwrap()));
+                pic8[y * stride + x * 4..][..4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        hd.ref10_valid = true;
+        self.push_apply(h, id, start, Some(&pic8), stride, Some(extra));
     }
 
     pub(crate) fn push_apply(
@@ -1073,10 +1277,11 @@ impl Engine {
         start: u64,
         pixels: Option<&[u8]>,
         src_stride: usize,
+        extra: Option<Lines>,
     ) {
         let hu = h as usize;
         let hd = &mut self.heads[hu];
-        let mut changed = Lines::new(hd.h);
+        let mut changed = extra.unwrap_or_else(|| Lines::new(hd.h));
         let (stride, w) = (hd.stride as usize, hd.w as usize * 4);
         if let Some(p) = pixels.filter(|p| fits(p, src_stride, w, hd.h as usize)) {
             self.stats.samples += 1;
@@ -1119,12 +1324,53 @@ impl Engine {
             mode_gen: hd.mode_gen,
             width: hd.w,
             lines,
+            wide: hd.reference10.is_some(),
         })
     }
 
     /// Finish a sample begun by [`rows_begin`](Self::rows_begin): `rows` holds each
     /// marked line's pixels. A sample from before a mode change is dropped.
     pub fn rows_complete(&mut self, h: u32, sample: RowSample, rows: &[(u32, Vec<u32>)]) {
+        self.rows_apply(h, sample, rows, None);
+    }
+
+    /// [`rows_complete`](Self::rows_complete) for a head whose sample asked
+    /// for 10 bits ([`RowSample::wide`]): `rows` are `XB30` words, and the
+    /// 8-bit picture is their top bits.
+    pub fn rows_complete_wide(&mut self, h: u32, sample: RowSample, rows: &[(u32, Vec<u32>)]) {
+        let Some(hd) = self.heads.get_mut(h as usize) else {
+            return;
+        };
+        if hd.mode_gen != sample.mode_gen {
+            return;
+        }
+        let (w, stride, hh) = (hd.w as usize, hd.stride as usize, hd.h);
+        let mut extra = Lines::new(hd.h);
+        if let Some(r10) = hd.reference10.as_mut() {
+            for (y, px) in rows.iter().filter(|r| r.0 < hh) {
+                let new: Vec<u8> = px.iter().take(w).flat_map(|v| v.to_le_bytes()).collect();
+                let dst = &mut r10[*y as usize * stride..][..w * 4];
+                if dst != new.as_slice() {
+                    dst.copy_from_slice(&new);
+                    extra.set(*y);
+                }
+            }
+            hd.ref10_valid = true;
+        }
+        let rows8: Vec<(u32, Vec<u32>)> = rows
+            .iter()
+            .map(|(y, px)| (*y, px.iter().map(|&p| row8_from_10(p)).collect()))
+            .collect();
+        self.rows_apply(h, sample, &rows8, Some(extra));
+    }
+
+    fn rows_apply(
+        &mut self,
+        h: u32,
+        sample: RowSample,
+        rows: &[(u32, Vec<u32>)],
+        extra: Option<Lines>,
+    ) {
         let hu = h as usize;
         let Some(hd) = self.heads.get_mut(hu) else {
             return;
@@ -1149,7 +1395,7 @@ impl Engine {
             hd.held_pic = Some(pic);
             return;
         }
-        let mut changed = Lines::new(hd.h);
+        let mut changed = extra.unwrap_or_else(|| Lines::new(hd.h));
         self.stats.samples += 1;
         for (y, px) in rows.iter().filter(|r| line(r.0)) {
             let dst = &mut hd.reference[*y as usize * stride..][..w * 4];
@@ -1187,6 +1433,10 @@ impl Engine {
         hd.h = ht;
         hd.stride = align_up(w as u64 * 4, wire::STRIDE_ALIGN as u64) as u32;
         hd.reference = vec![0; hd.stride as usize * ht as usize];
+        hd.reference10 = None;
+        hd.ref10_valid = false;
+        hd.waiting_retrace = false;
+        hd.retrace_asked = false;
         hd.mode_gen += 1;
         hd.mode_ready = false;
         hd.held = None;
@@ -1231,6 +1481,7 @@ impl Engine {
                 self.unlend(h, set, region);
             }
             self.join_head(vi, h);
+            self.steer_head_changed(h);
         }
         self.gc_sets(h);
         self.evaluate(h);
@@ -1267,6 +1518,14 @@ impl Engine {
             return;
         }
         let Some(set_id) = vh.set else { return };
+        // A wide set waits for the sample that fills the 10-bit picture.
+        if self
+            .set_ix(h, set_id)
+            .is_some_and(|si| self.heads[hu].sets[si].wide)
+            && !self.heads[hu].ref10_valid
+        {
+            return;
+        }
         // The lease index: a wholly queued frame's, else the lowest free one.
         let replacing = vh
             .queued
@@ -1362,7 +1621,11 @@ impl Engine {
             publish_ns: now_ns(),
             guest_ns,
             lease: lease_ix as u16,
-            frame_flags: 0,
+            frame_flags: if self.heads[hu].cursor_embedded {
+                wire::FRAME_CURSOR_EMBEDDED
+            } else {
+                0
+            },
             input_seq,
             lease_seq,
             damage: dmg,
@@ -1428,10 +1691,18 @@ impl Engine {
             ..
         } = self;
         let hd = &mut heads[h as usize];
-        let reference = Reference {
-            pixels: &hd.reference,
-            stride: hd.stride as usize,
-            fourcc: hd.spec.fourcc,
+        let wide = hd.sets[si].wide;
+        let reference = match (&hd.reference10, wide) {
+            (Some(p), true) => Reference {
+                pixels: p,
+                stride: hd.stride as usize,
+                fourcc: wire::FOURCC_XB30,
+            },
+            _ => Reference {
+                pixels: &hd.reference,
+                stride: hd.stride as usize,
+                fourcc: hd.spec.fourcc,
+            },
         };
         let slot = &mut hd.sets[si].slots[ix];
         if slot.pixels.kind().is_gpu() && faults.fill() {
@@ -1537,6 +1808,16 @@ fn rows_at(p: &[u8], from: usize, to: usize, w: usize, h: usize) -> Vec<u8> {
     out
 }
 
+/// The 8-bit `XR24` word of an `XB30` word (red low): each channel's top 8 bits.
+pub(crate) fn row8_from_10(p: u32) -> u32 {
+    (((p >> 2) & 0xFF) << 16) | (((p >> 12) & 0xFF) << 8) | ((p >> 22) & 0xFF)
+}
+
+fn words_as_bytes(w: &[u32]) -> &[u8] {
+    // SAFETY: a u32 slice viewed as bytes; the host is little endian (checked at start).
+    unsafe { std::slice::from_raw_parts(w.as_ptr().cast::<u8>(), std::mem::size_of_val(w)) }
+}
+
 pub(crate) fn dummy_set() -> Set {
     Set {
         id: 0,
@@ -1547,5 +1828,6 @@ pub(crate) fn dummy_set() -> Set {
         viewers: vec![],
         target: 0,
         dead: true,
+        wide: false,
     }
 }

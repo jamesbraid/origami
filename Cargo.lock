@@ -4982,6 +4982,7 @@ name = "origami-display-producer-ctest"
 version = "0.0.0"
 dependencies = [
  "cc",
+ "display-conformance",
  "origami-display",
  "origami-display-producer",
  "origami-engine",

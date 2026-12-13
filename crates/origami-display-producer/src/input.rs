@@ -6,6 +6,23 @@ use origami_display_wire::wire::{self, ToProducer};
 
 const MAX_REPORT: u32 = 256;
 const REL_LIMIT: i64 = 32_767;
+/// Motion forwarded per axis, and wheel notches, per window of guest time.
+const MOTION_WINDOW_NS: u64 = 10_000_000;
+const MOTION_BUDGET: i64 = 4096;
+const WHEEL_BUDGET: u32 = 64;
+
+/// What the guest has been sent in the current window. Only a host with a
+/// guest clock has limits: without one there is no time to measure them on.
+#[derive(Default)]
+pub(crate) struct Limits {
+    window_ns: u64,
+    rel_used: [i64; 2],
+    wheel_used: u32,
+}
+
+fn is_wheel(button: u32) -> bool {
+    matches!(button, 3 | 4 | 7 | 8)
+}
 
 impl Engine {
     pub(crate) fn on_input(&mut self, vi: usize, msg: ToProducer) {
@@ -30,36 +47,24 @@ impl Engine {
                 if !self.valid_head(head) || !(1..=0x2ff).contains(&code) || down > 1 {
                     return;
                 }
-                self.flush_rel(vi);
-                let v = &mut self.viewers[vi];
-                if down == 1 {
-                    v.held_keys.insert((head, code));
-                } else {
-                    v.held_keys.remove(&(head, code));
+                if !self.steer_defer(head, true, code, down) {
+                    self.key_apply(vi, head, code, down);
                 }
-                self.inject(vi, InputEvent::Key { head, code, down });
-                self.counted(vi);
             }
             M::Button { head, button, down } => {
                 if !self.valid_head(head) || button > 8 || down > 1 {
                     return;
                 }
-                self.flush_rel(vi);
-                self.end_report(vi);
-                let v = &mut self.viewers[vi];
-                if down == 1 {
-                    v.held_buttons.insert((head, button));
-                } else {
-                    v.held_buttons.remove(&(head, button));
+                if !self.steer_defer(head, false, button, down) {
+                    self.button_apply(vi, head, button, down);
                 }
-                self.inject(vi, InputEvent::Button { head, button, down });
-                self.viewers[vi].report_events = 1;
-                self.end_report(vi);
             }
             M::Rel { head, dx, dy } => {
                 if !self.valid_head(head) {
                     return;
                 }
+                // Motion that follows a steered move is the user's: the move ends.
+                self.steer_cancel(false);
                 let v = &mut self.viewers[vi];
                 match &mut v.pending_rel {
                     Some((h, x, y)) if *h == head => {
@@ -80,10 +85,21 @@ impl Engine {
                 if hd.w == 0 || hd.spec.pointer_mode == wire::POINTER_RELATIVE {
                     return;
                 }
-                let (x, y) = (x.clamp(0, hd.w as i32 - 1), y.clamp(0, hd.h as i32 - 1));
-                self.flush_rel(vi);
-                self.inject(vi, InputEvent::Abs { head, x, y });
-                self.counted(vi);
+                if self.cfg.closed_loop {
+                    match self.pointer_mode_for(vi, head) {
+                        wire::POINTER_ABSOLUTE => {
+                            self.steer_cancel(false);
+                            self.abs_apply(vi, head, x, y);
+                        }
+                        wire::POINTER_STEERED => {
+                            self.flush_rel(vi);
+                            self.steer_abs(vi, head, x, y);
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
+                self.abs_apply(vi, head, x, y);
             }
             M::Sync { flags, serial } => {
                 self.flush_rel(vi);
@@ -93,6 +109,142 @@ impl Engine {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn key_apply(&mut self, vi: usize, head: u32, code: u32, down: u32) {
+        self.flush_rel(vi);
+        let v = &mut self.viewers[vi];
+        if down == 1 {
+            v.held_keys.insert((head, code));
+        } else {
+            v.held_keys.remove(&(head, code));
+        }
+        self.inject(vi, InputEvent::Key { head, code, down });
+        self.counted(vi);
+    }
+
+    fn button_apply(&mut self, vi: usize, head: u32, button: u32, down: u32) {
+        self.flush_rel(vi);
+        // Each button change is a report of its own.
+        self.end_report(vi);
+        if is_wheel(button) && self.limits_on() {
+            self.limits_refill();
+            let bit = 1u32 << button;
+            let v = &mut self.viewers[vi];
+            if down == 1 && self.limits.wheel_used >= WHEEL_BUDGET {
+                v.wheel_dropped |= bit;
+                return;
+            }
+            // A press that was dropped takes its release with it.
+            if down == 0 && v.wheel_dropped & bit != 0 {
+                v.wheel_dropped &= !bit;
+                return;
+            }
+            if down == 1 {
+                v.wheel_dropped &= !bit;
+                self.limits.wheel_used += 1;
+            }
+        }
+        let v = &mut self.viewers[vi];
+        if down == 1 {
+            v.held_buttons.insert((head, button));
+        } else {
+            v.held_buttons.remove(&(head, button));
+        }
+        self.inject(vi, InputEvent::Button { head, button, down });
+        self.viewers[vi].report_events = 1;
+        self.end_report(vi);
+    }
+
+    fn abs_apply(&mut self, vi: usize, head: u32, x: i32, y: i32) {
+        let hd = &self.heads[head as usize];
+        let (x, y) = (x.clamp(0, hd.w as i32 - 1), y.clamp(0, hd.h as i32 - 1));
+        self.flush_rel(vi);
+        self.inject(vi, InputEvent::Abs { head, x, y });
+        self.counted(vi);
+    }
+
+    /// A key or button the steering queue held back, now let go.
+    pub(crate) fn apply_deferred(&mut self, vi: usize, head: u32, key: bool, code: u32, down: u32) {
+        if !self.valid_head(head) {
+            return;
+        }
+        if key {
+            self.key_apply(vi, head, code, down);
+        } else {
+            self.button_apply(vi, head, code, down);
+        }
+    }
+
+    fn limits_on(&mut self) -> bool {
+        self.host.guest_ns().is_some()
+    }
+
+    fn limits_refill(&mut self) {
+        let Some(now) = self.host.guest_ns() else {
+            return;
+        };
+        let l = &mut self.limits;
+        if now.wrapping_sub(l.window_ns) >= MOTION_WINDOW_NS || now < l.window_ns {
+            *l = Limits {
+                window_ns: now,
+                ..Default::default()
+            };
+        }
+    }
+
+    /// What of a relative move the window still has room for.
+    pub(crate) fn limit_rel(&mut self, dx: i32, dy: i32) -> (i32, i32) {
+        if !self.limits_on() {
+            return (dx, dy);
+        }
+        self.limits_refill();
+        let mut out = [dx, dy];
+        for (axis, v) in out.iter_mut().enumerate() {
+            let room = (MOTION_BUDGET - self.limits.rel_used[axis]).max(0);
+            let take = i64::from(v.unsigned_abs()).min(room);
+            self.limits.rel_used[axis] += take;
+            *v = if *v < 0 { -(take as i32) } else { take as i32 };
+        }
+        (out[0], out[1])
+    }
+
+    /// A steering packet: relative motion the loop chose, echoed as kind 6.
+    pub(crate) fn inject_steer(&mut self, head: u32, dx: i32, dy: i32) {
+        let (dx, dy) = self.limit_rel(dx, dy);
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        self.host.inject(&InputEvent::Rel { head, dx, dy });
+        self.echo_event(InputEcho {
+            head,
+            kind: echo::STEERING,
+            a: dx,
+            b: dy,
+            ..Default::default()
+        });
+    }
+
+    /// The end of a steering packet's report.
+    pub(crate) fn inject_sync(&mut self) {
+        self.host.inject(&InputEvent::ReportEnd);
+        self.echo_event(InputEcho {
+            kind: echo::REPORT_END,
+            ..Default::default()
+        });
+    }
+
+    /// The keyboard LEDs the guest shows, sent to every viewer.
+    pub fn set_leds(&mut self, leds: u32) {
+        if std::mem::replace(&mut self.leds, leds) == leds {
+            return;
+        }
+        for vj in 0..self.viewers.len() {
+            if self.viewers[vj].live {
+                let owner = self.owner == Some(self.viewers[vj].id);
+                self.plain(vj, wire::input_state(owner as u32, leds));
+            }
         }
     }
 
@@ -113,7 +265,18 @@ impl Engine {
                 x.clamp(-REL_LIMIT, REL_LIMIT) as i32,
                 y.clamp(-REL_LIMIT, REL_LIMIT) as i32,
             );
-            self.inject(vi, InputEvent::Rel { head, dx, dy });
+            let (lx, ly) = self.limit_rel(dx, dy);
+            if (lx, ly) == (0, 0) && (dx, dy) != (0, 0) {
+                return;
+            }
+            self.inject(
+                vi,
+                InputEvent::Rel {
+                    head,
+                    dx: lx,
+                    dy: ly,
+                },
+            );
             self.counted(vi);
         }
     }
@@ -127,11 +290,7 @@ impl Engine {
     /// Hand one event to the host and echo it to test viewers.
     fn inject(&mut self, _from: usize, ev: InputEvent) {
         self.host.inject(&ev);
-        self.echo_seq += 1;
-        let mut e = InputEcho {
-            seq: self.echo_seq,
-            ..Default::default()
-        };
+        let mut e = InputEcho::default();
         match ev {
             InputEvent::Key { head, code, down } => {
                 (e.head, e.kind, e.code, e.a) = (head, echo::KEY, code, down as i32)
@@ -145,6 +304,13 @@ impl Engine {
             InputEvent::Abs { head, x, y } => (e.head, e.kind, e.a, e.b) = (head, echo::ABS, x, y),
             InputEvent::ReportEnd => e.kind = echo::REPORT_END,
         }
+        self.echo_event(e);
+    }
+
+    /// Number an input echo and send it to test viewers.
+    fn echo_event(&mut self, mut e: InputEcho) {
+        self.echo_seq += 1;
+        e.seq = self.echo_seq;
         for vj in 0..self.viewers.len() {
             if let Some(ix) = self.viewers[vj]
                 .test_index
@@ -157,6 +323,10 @@ impl Engine {
 
     /// End the viewer's reports and release everything it holds down.
     pub(crate) fn release_input(&mut self, vi: usize) {
+        self.viewers[vi].wheel_dropped = 0;
+        if self.owner == Some(self.viewers[vi].id) {
+            self.steer_cancel(true);
+        }
         self.flush_rel(vi);
         let keys: Vec<(u32, u32)> = std::mem::take(&mut self.viewers[vi].held_keys)
             .into_iter()
@@ -214,7 +384,7 @@ impl Engine {
         .flatten()
         {
             let owner = self.owner == Some(self.viewers[vj].id);
-            self.plain(vj, wire::input_state(owner as u32, 0));
+            self.plain(vj, wire::input_state(owner as u32, self.leds));
         }
     }
 }

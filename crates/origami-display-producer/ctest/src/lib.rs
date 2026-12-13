@@ -27,6 +27,7 @@ mod tests {
         fn odpt_sizeof(which: c_int) -> usize;
         fn odpt_run(path: *const c_char, stage: *const i32, out: *mut u32) -> c_int;
         fn odpt_bad_configs(path: *const c_char) -> c_int;
+        fn odpt_conformance_host(path: *const c_char, stop: *const i32) -> c_int;
     }
 
     fn socket(name: &str) -> (PathBuf, CString) {
@@ -156,6 +157,45 @@ mod tests {
         assert!(frames >= 2, "frames sent: {frames}");
         assert_eq!(warnings, 0);
         assert_eq!(syncs, 1, "one report, one end");
+    }
+
+    /// The suite QEMU's device runs against, against a C host built the way
+    /// QEMU's glue is: its test head is driven by the stimulus callback. The
+    /// GPU rows need board images, which the C interface does not have yet.
+    #[test]
+    fn a_c_host_passes_the_conformance_suite() {
+        use display_conformance::client::Target;
+        use display_conformance::{checks::CHECKS, run, Outcome};
+
+        let (path, c_path) = socket("conformance");
+        let stop = Arc::new(AtomicI32::new(0));
+        let host = {
+            let (c_path, stop) = (c_path.clone(), stop.clone());
+            std::thread::spawn(move || unsafe {
+                odpt_conformance_host(c_path.as_ptr(), stop.as_ptr())
+            })
+        };
+        let t = Instant::now();
+        while UnixStream::connect(&path).is_err() {
+            assert!(t.elapsed() < Duration::from_secs(10), "no socket");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let target = Target { path: path.clone() };
+        let mut failed = vec![];
+        for (name, _) in CHECKS.iter().filter(|(n, _)| !n.starts_with("gpu/")) {
+            let report = run(&target, name, false, |_, _, _| {}).unwrap();
+            for (n, outcome, _) in report.results {
+                match outcome {
+                    Outcome::Pass => {}
+                    Outcome::Fail(e) => failed.push(format!("FAIL {n}: {e}")),
+                    Outcome::Skip(e) => failed.push(format!("SKIP {n}: {e}")),
+                }
+            }
+        }
+        stop.store(1, Ordering::SeqCst);
+        assert_eq!(host.join().unwrap(), 0);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
     #[test]

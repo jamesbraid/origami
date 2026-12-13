@@ -16,3 +16,4 @@ cc = "1"
 [dev-dependencies]
 origami-display = { path = "../../origami-display" }
 origami-engine = { path = "../../origami-engine" }
+display-conformance = { path = "../../display-conformance" }

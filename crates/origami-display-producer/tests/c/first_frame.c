@@ -104,7 +104,7 @@ int odpt_run(const char *path, const volatile int *stage, uint32_t out[9])
     cfg.size = offsetof(OdpConfig, listen_fd) + sizeof cfg.listen_fd;
     cfg.path = path;
     cfg.listen_fd = -1;
-    OdpHostOps ops = { sizeof ops, on_log, on_input, NULL };
+    OdpHostOps ops = { .size = sizeof ops, .log = on_log, .input = on_input };
     OdpProducer *p = odp_new(&cfg, &ops, &h, &err);
     if (!p) {
         fprintf(stderr, "odp_new: %s\n", err ? err : "(no reason)");
@@ -113,7 +113,7 @@ int odpt_run(const char *path, const volatile int *stage, uint32_t out[9])
     }
 
     OdpHeadSpec spec = { sizeof spec, W, H, 60000, 0, 0, 0, "fake" };
-    OdpHeadOps hops = { sizeof hops, on_sample };
+    OdpHeadOps hops = { .size = sizeof hops, .sample = on_sample };
     h.head = odp_head_add(p, &spec, &hops, &h);
     if (!h.head) {
         odp_free(p);

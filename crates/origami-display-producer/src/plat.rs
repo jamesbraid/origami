@@ -117,11 +117,9 @@ mod imp {
     pub fn create_section(size: u64) -> io::Result<Passed> {
         use std::sync::atomic::{AtomicU32, Ordering};
         static N: AtomicU32 = AtomicU32::new(0);
-        // macOS limits shm names to 31 bytes.
-        let name = std::ffi::CString::new(format!(
-            "/od.{:x}.{:x}",
+        let name = std::ffi::CString::new(super::shm_name(
             std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
+            N.fetch_add(1, Ordering::Relaxed),
         ))
         .unwrap();
         // SAFETY: shm_open with a NUL-terminated name.
@@ -608,3 +606,37 @@ mod imp {
 }
 
 pub use imp::*;
+
+static SHM_PREFIX: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Name shared memory with `prefix` where the OS has named objects (macOS);
+/// a memfd host has no names and ignores it.
+pub fn set_shm_prefix(prefix: Option<String>) {
+    *SHM_PREFIX.lock().unwrap_or_else(|e| e.into_inner()) = prefix;
+}
+
+/// A shared-memory object's name: the prefix (default `/dshm-`), the process
+/// and a serial.
+#[cfg_attr(any(target_os = "linux", target_os = "android"), allow(dead_code))]
+pub(crate) fn shm_name(pid: u32, serial: u32) -> String {
+    let guard = SHM_PREFIX.lock().unwrap_or_else(|e| e.into_inner());
+    let prefix = guard
+        .as_deref()
+        .filter(|p| !p.is_empty())
+        .unwrap_or("/dshm-");
+    format!("{prefix}{pid}-{serial}")
+}
+
+/// Why a name prefix cannot name shared memory: POSIX wants a leading slash
+/// and macOS caps a name at 31 bytes, which the process and serial take 12 of.
+pub(crate) fn check_shm_prefix(prefix: &str) -> Result<(), String> {
+    if !prefix.starts_with('/') || prefix[1..].contains('/') {
+        return Err(format!(
+            "shm-prefix {prefix:?} must be one slash then a name"
+        ));
+    }
+    if prefix.len() > 19 {
+        return Err(format!("shm-prefix {prefix:?} is over 19 bytes"));
+    }
+    Ok(())
+}

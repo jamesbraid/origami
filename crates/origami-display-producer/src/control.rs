@@ -14,12 +14,12 @@ impl Engine {
             },
             testext::STATS_REQUEST => {
                 let s = self.stats_snapshot(vi);
-                self.plain(vi, s.encode(ix));
+                self.reply(vi, s.encode(ix));
             }
             testext::CONTROL => match Control::decode(msg) {
                 Ok(c) => {
                     let result = self.control(vi, &c);
-                    self.plain(vi, testext::control_done(ix, c.op, result));
+                    self.reply(vi, testext::control_done(ix, c.op, result));
                 }
                 Err(e) => self.fail(vi, wire::err::PROTOCOL, e.0),
             },
@@ -27,7 +27,35 @@ impl Engine {
         }
     }
 
+    /// A test answer. A host that takes the stimuli runs them after this
+    /// dispatch's input, so the answer waits until it has: "the producer
+    /// acted on everything sent so far" stays true.
+    fn reply(&mut self, vi: usize, bytes: Vec<u8>) {
+        if self.cfg.host_stimulus {
+            self.after_host.push((self.viewers[vi].id, bytes));
+        } else {
+            self.plain(vi, bytes);
+        }
+    }
+
+    /// The host has run the stimuli it was given: send the answers that waited.
+    /// Returns whether there were any.
+    pub fn release_after_host(&mut self) -> bool {
+        let held = std::mem::take(&mut self.after_host);
+        let any = !held.is_empty();
+        for (id, bytes) in held {
+            if let Some(vi) = self.viewer_index(id) {
+                self.plain(vi, bytes);
+            }
+        }
+        any
+    }
+
     fn stimulus(&mut self, s: &Stimulus) {
+        if self.cfg.host_stimulus {
+            // The host owns the test heads and every kind of picture.
+            return self.host.stimulus(s);
+        }
         let h = s.head;
         let valid = self.heads.get(h as usize).is_some_and(|x| x.present);
         match s.kind {
@@ -59,6 +87,21 @@ impl Engine {
                     self.host.stimulus(s);
                     self.set_mode(h, w, ht);
                 }
+            }
+            kind::WIDE if valid => self.set_wide(h, s.arg != 0),
+            kind::GPU_ADAPTER => {
+                let mut a = GpuAdapter {
+                    render_major: 226,
+                    render_minor: 128,
+                    ..Default::default()
+                };
+                if s.arg == 0 {
+                    for i in 0..16 {
+                        a.device_uuid[i] = 0x10 + i as u8;
+                        a.driver_uuid[i] = 0xa0 + i as u8;
+                    }
+                }
+                self.set_gpu_adapter(&a);
             }
             kind::GPU_WAIT if valid => {
                 let state = if s.arg != 0 {
@@ -111,7 +154,7 @@ impl Engine {
                     } else if gen == self.heads[hu].mode_gen {
                         let pic = self.heads[hu].held_pic.take();
                         let stride = self.heads[hu].stride as usize;
-                        self.push_apply(c.head, id, start, pic.as_deref(), stride);
+                        self.push_apply(c.head, id, start, pic.as_deref(), stride, None);
                     } else {
                         self.heads[hu].done_ctr = self.heads[hu].done_ctr.max(id);
                         self.evaluate(c.head);

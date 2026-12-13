@@ -177,7 +177,13 @@ pub(crate) fn poll_set(e: &Engine, listener: &UnixListener, wake: &Waker) -> Pol
         ids.push(v.serial());
     }
     // A temporary cause is watched for, so the wait ends in time to notice it clear.
-    let timeout_ms = if e.has_temporary() { 250 } else { -1 };
+    let timeout_ms = if e.has_guest_timers() {
+        10
+    } else if e.has_temporary() {
+        250
+    } else {
+        -1
+    };
     (socks, ids, timeout_ms)
 }
 
@@ -227,6 +233,7 @@ pub(crate) fn step(e: &mut Engine, listener: &UnixListener, ready: Option<&Ready
     }
     e.bottom_half();
     e.tick();
+    e.tick_guest();
     loop {
         for vi in 0..e.viewers.len() {
             e.flush(vi);

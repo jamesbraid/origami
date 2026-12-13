@@ -21,9 +21,10 @@ mod path;
 mod plat;
 pub mod reference;
 mod server;
+mod steer;
 mod storage;
 
-pub use engine::{now_ns, Config, Engine, HeadSpec, Host, InputEvent, LogLevel};
+pub use engine::{now_ns, Config, Engine, GpuAdapter, HeadSpec, Host, InputEvent, LogLevel};
 pub use lines::{Lines, Marks, Waker};
 pub use path::{GpuFault, GpuFaultKind, GpuState};
 pub use server::{Handle, Producer};

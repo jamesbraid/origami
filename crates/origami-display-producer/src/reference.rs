@@ -81,6 +81,14 @@ impl Pictures {
             testext::pattern_line(s.pat, s.seed, s.step, s.h, y, &mut row[..s.w as usize]);
         }
     }
+
+    fn line10(&self, head: u32, y: u32, row: &mut [u32]) -> bool {
+        let Some(s) = self.srcs.get(&head) else {
+            return false;
+        };
+        testext::pattern_line10(s.pat, s.seed, s.step, s.h, y, &mut row[..s.w as usize]);
+        true
+    }
 }
 
 /// Pull style: the producer asks for the lines the stimulus marked.
@@ -124,6 +132,9 @@ impl Host for PullHost {
     }
     fn resolve_line(&mut self, head: u32, y: u32, row: &mut [u32]) {
         self.pics.line(head, y, row);
+    }
+    fn resolve_line10(&mut self, head: u32, y: u32, row: &mut [u32]) -> bool {
+        self.pics.line10(head, y, row)
     }
     fn stimulus(&mut self, s: &Stimulus) {
         self.pics.apply(s);
@@ -211,6 +222,7 @@ fn compose_loop(sh: Arc<PushShared>) {
             let Some((id, _)) = handle.with(|e| e.push_begin(h)) else {
                 continue;
             };
+            let wide = handle.with(|e| e.wants_wide(h));
             // Composition reads the source after the producer cleared its marks.
             let pic = {
                 let p = sh.pics.lock().unwrap();
@@ -219,16 +231,24 @@ fn compose_loop(sh: Arc<PushShared>) {
                     let mut buf = vec![0u8; stride * s.h as usize];
                     let mut row = vec![0u32; s.w as usize];
                     for y in 0..s.h {
-                        p.line(h, y, &mut row);
+                        if wide {
+                            p.line10(h, y, &mut row);
+                        } else {
+                            p.line(h, y, &mut row);
+                        }
                         for (x, px) in row.iter().enumerate() {
                             buf[y as usize * stride + x * 4..][..4]
                                 .copy_from_slice(&px.to_le_bytes());
                         }
                     }
-                    buf
+                    (buf, stride)
                 })
             };
-            handle.with(|e| e.push_complete(h, id, pic.as_deref()));
+            handle.with(|e| match (&pic, wide) {
+                (Some((buf, stride)), true) => e.push_complete_wide(h, id, Some(buf), *stride),
+                (Some((buf, _)), false) => e.push_complete(h, id, Some(buf)),
+                (None, _) => e.push_complete(h, id, None),
+            });
         }
     }
 }
@@ -279,6 +299,7 @@ pub fn start(
         width: w,
         height: h,
         pull: !push,
+        pointer_mode: origami_display_wire::wire::POINTER_STEERED,
         ..Default::default()
     };
     start_with(listener, heads, spec, push)
@@ -294,6 +315,9 @@ pub fn start_with(
     let (w, h) = (spec.width, spec.height);
     let cfg = Config {
         test: true,
+        // Steered like QEMU's test head: the test cursor stands for the guest's.
+        steering: true,
+        closed_loop: true,
         test_head: spec.clone(),
         ..Default::default()
     };

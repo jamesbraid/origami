@@ -1,18 +1,19 @@
 //! The C interface (`include/origami_display_producer.h`). Host callbacks run in
 //! `odp_dispatch` on the host's thread, with no lock held.
 
-use crate::engine::{Config, Engine, HeadSpec, Host, InputEvent, LogLevel, RowSample};
+use crate::engine::{Config, Engine, GpuAdapter, HeadSpec, Host, InputEvent, LogLevel, RowSample};
 use crate::lines::{Marks, Waker, MAX_LINES};
 use crate::path::{GpuFault, GpuFaultKind};
 use crate::plat;
 use crate::server::{bind_private, poll_set, step, Ready};
 use origami_display_wire::sys::{Passed, UnixListener};
+use origami_display_wire::testext::Stimulus;
 use origami_display_wire::wire;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
@@ -32,8 +33,10 @@ pub const ODP_INPUT_ABS: u32 = 4;
 pub const ODP_INPUT_SYNC: u32 = 5;
 
 pub const ODP_HEAD_UNSUPPORTED: u32 = 1;
-/// Accepted by `odp_head_set_mode` and ignored: no wide pictures yet.
+/// The head carries 10 bits per channel: see `odp_head_set_wide`.
 pub const ODP_MODE_WIDE: u32 = 2;
+/// `odp_head_add`: a number no earlier head had, not a removed head's.
+pub const ODP_HEAD_FRESH: u32 = 4;
 
 /// Largest cursor side published; a bigger image is dropped.
 const CURSOR_SIDE_MAX: u32 = 256;
@@ -113,6 +116,8 @@ pub struct OdpConfig {
     pub fault: u32,
     /// GPU frames sent before the fault starts: zero fails at a start point.
     pub fault_after: u32,
+    /// Name prefix of shared memory where the OS names it (macOS); NULL: `/dshm-`.
+    pub shm_prefix: *const c_char,
 }
 
 pub const ODP_FAULT_NONE: u32 = 0;
@@ -136,7 +141,11 @@ pub struct OdpInputEvent {
 type LogFn = Option<unsafe extern "C" fn(*mut c_void, u32, *const c_char)>;
 type InputFn = Option<unsafe extern "C" fn(*mut c_void, u32, *const OdpInputEvent)>;
 type TraceFn = Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32)>;
+type GuestNsFn = Option<unsafe extern "C" fn(*mut c_void) -> u64>;
+type StimulusFn = Option<unsafe extern "C" fn(*mut c_void, u32, u32, u64, u32, u32)>;
+type DelayMarkFn = Option<unsafe extern "C" fn(*mut c_void, u32, u32)>;
 type SampleFn = Option<unsafe extern "C" fn(*mut c_void)>;
+type RetraceFn = Option<unsafe extern "C" fn(*mut c_void) -> bool>;
 type ResolveRow = Option<unsafe extern "C" fn(*mut c_void, u32, *mut u32)>;
 
 #[repr(C)]
@@ -147,6 +156,15 @@ pub struct OdpHostOps {
     pub input: InputFn,
     /// A path was chosen: viewer, head, kind, reason.
     pub trace: TraceFn,
+    /// Guest time in nanoseconds. Input limits, steering and `FRAME.guest_ns`
+    /// run on it; without it they run on the host's clock or not at all.
+    pub guest_ns: GuestNsFn,
+    /// A `qemu.test` stimulus (head, kind, seed, step, arg). With it the host
+    /// owns the test heads and every picture a stimulus asks for.
+    pub stimulus: StimulusFn,
+    /// The next mark of the head comes from another thread, this many
+    /// microseconds after its bits (`qemu.test` control 4).
+    pub delay_next_mark: DelayMarkFn,
 }
 
 #[repr(C)]
@@ -154,6 +172,21 @@ pub struct OdpHostOps {
 pub struct OdpHeadOps {
     pub size: u32,
     pub sample: SampleFn,
+    /// Whether a retrace will come to pace the next sample the marks call for.
+    pub retrace_armed: RetraceFn,
+}
+
+/// The adapter the board's GPU images live on.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct OdpAdapter {
+    pub size: u32,
+    pub device_uuid: [u8; 16],
+    pub driver_uuid: [u8; 16],
+    pub render_major: u32,
+    pub render_minor: u32,
+    /// Windows: the adapter's LUID.
+    pub luid: u64,
 }
 
 #[repr(C)]
@@ -214,10 +247,19 @@ enum HostCall {
     Input(InputEvent),
     Log(u32, String),
     Trace(u32, u32, u32, u32),
+    Stimulus(Stimulus),
+    DelayMark(u32, u32),
+    Retrace(u32),
+}
+
+/// Guest time, read from the host's callback outside the engine's lock.
+struct Clock {
+    has: bool,
+    ns: AtomicU64,
 }
 
 /// The engine's host: it only queues; `odp_dispatch` makes the calls.
-struct QueueHost(Arc<Mutex<Vec<HostCall>>>);
+struct QueueHost(Arc<Mutex<Vec<HostCall>>>, Arc<Clock>);
 
 impl Host for QueueHost {
     fn request_frame(&mut self, head: u32) {
@@ -236,6 +278,18 @@ impl Host for QueueHost {
     fn path_trace(&mut self, viewer: u32, head: u32, kind: u32, reason: u32) {
         lock(&self.0).push(HostCall::Trace(viewer, head, kind, reason));
     }
+    fn stimulus(&mut self, s: &Stimulus) {
+        lock(&self.0).push(HostCall::Stimulus(*s));
+    }
+    fn delay_next_mark(&mut self, head: u32, micros: u32) {
+        lock(&self.0).push(HostCall::DelayMark(head, micros));
+    }
+    fn retrace_query(&mut self, head: u32) {
+        lock(&self.0).push(HostCall::Retrace(head));
+    }
+    fn guest_ns(&mut self) -> Option<u64> {
+        self.1.has.then(|| self.1.ns.load(Ordering::Relaxed))
+    }
 }
 
 struct HostCtx {
@@ -251,6 +305,7 @@ unsafe impl Sync for HostCtx {}
 #[derive(Clone, Copy)]
 struct HeadCb {
     sample: SampleFn,
+    retrace_armed: RetraceFn,
     opaque: *mut c_void,
 }
 
@@ -265,6 +320,7 @@ struct Core {
     /// Wakes the socket thread to rebuild what it waits on.
     io_wake: Arc<Waker>,
     calls: Arc<Mutex<Vec<HostCall>>>,
+    clock: Arc<Clock>,
     heads: Mutex<HashMap<u32, HeadCb>>,
     host: HostCtx,
     /// What the socket thread found, until `odp_dispatch` takes it.
@@ -276,6 +332,16 @@ struct Core {
 }
 
 impl Core {
+    /// Read the host's guest clock, for the engine to use under its lock.
+    fn refresh_clock(&self) {
+        if let Some(f) = self.host.ops.guest_ns {
+            // SAFETY: the host supplied the callback for this purpose.
+            self.clock
+                .ns
+                .store(unsafe { f(self.host.opaque) }, Ordering::Relaxed);
+        }
+    }
+
     fn log(&self, level: u32, text: &str) {
         if let (Some(f), Ok(c)) = (self.host.ops.log, CString::new(text)) {
             // SAFETY: the host supplied the callback for this purpose.
@@ -430,12 +496,8 @@ fn build(
     // SAFETY: the caller's contract for `odp_new`.
     let c = unsafe { read_prefixed(cfg, std::mem::offset_of!(OdpConfig, listen_fd) + 4)? };
     let host_ops = if ops.is_null() {
-        OdpHostOps {
-            size: 0,
-            log: None,
-            input: None,
-            trace: None,
-        }
+        // SAFETY: every field is a size or an optional function pointer.
+        unsafe { std::mem::zeroed() }
     } else {
         // SAFETY: as above.
         unsafe { read_prefixed(ops, std::mem::size_of::<u32>())? }
@@ -443,6 +505,9 @@ fn build(
     let mut config = Config {
         test: c.test != 0,
         steering: c.steering != 0,
+        // Mode 2 is QEMU's producer: the closed loop on the guest's cursor.
+        closed_loop: c.steering >= 2,
+        host_stimulus: c.test != 0 && host_ops.stimulus.is_some(),
         fault: GpuFault {
             kind: match c.fault {
                 ODP_FAULT_ALLOCATE => GpuFaultKind::Allocate,
@@ -455,6 +520,12 @@ fn build(
         },
         ..Default::default()
     };
+    if !c.shm_prefix.is_null() {
+        // SAFETY: a NUL-terminated string.
+        let prefix = unsafe { CStr::from_ptr(c.shm_prefix) }.to_string_lossy();
+        plat::check_shm_prefix(&prefix)?;
+        config.shm_prefix = Some(prefix.into_owned());
+    }
     if c.max_viewers != 0 {
         config.max_viewers = c.max_viewers;
     }
@@ -500,14 +571,23 @@ fn build(
     let wake = Waker::new().map_err(|e| e.to_string())?;
     let io_wake = Waker::new().map_err(|e| e.to_string())?;
     let calls = Arc::new(Mutex::new(vec![]));
-    let engine = Engine::new(config, Box::new(QueueHost(calls.clone())), wake.clone())
-        .map_err(|e| format!("cannot start the producer: {e}"))?;
+    let clock = Arc::new(Clock {
+        has: host_ops.guest_ns.is_some(),
+        ns: AtomicU64::new(0),
+    });
+    let engine = Engine::new(
+        config,
+        Box::new(QueueHost(calls.clone(), clock.clone())),
+        wake.clone(),
+    )
+    .map_err(|e| format!("cannot start the producer: {e}"))?;
     let core = Arc::new(Core {
         engine: Mutex::new(engine),
         listener: Mutex::new(listener),
         wake,
         io_wake,
         calls,
+        clock,
         heads: Mutex::new(HashMap::new()),
         host: HostCtx {
             ops: host_ops,
@@ -582,6 +662,7 @@ fn run_calls(core: &Core) {
                     if let Some(HeadCb {
                         sample: Some(f),
                         opaque,
+                        ..
                     }) = cb
                     {
                         // SAFETY: the host's callback, on the host's thread.
@@ -589,6 +670,34 @@ fn run_calls(core: &Core) {
                     }
                 }
                 HostCall::Log(level, text) => core.log(level, &text),
+                HostCall::Stimulus(s) => {
+                    if let Some(f) = core.host.ops.stimulus {
+                        // SAFETY: the host's callback, on the host's thread.
+                        unsafe { f(core.host.opaque, s.head, s.kind, s.seed, s.step, s.arg) };
+                    }
+                }
+                HostCall::DelayMark(head, micros) => {
+                    if let Some(f) = core.host.ops.delay_next_mark {
+                        // SAFETY: the host's callback, on the host's thread.
+                        unsafe { f(core.host.opaque, head, micros) };
+                    }
+                }
+                HostCall::Retrace(h) => {
+                    let cb = lock(&core.heads).get(&h).copied();
+                    let armed = match cb {
+                        Some(HeadCb {
+                            retrace_armed: Some(f),
+                            opaque,
+                            ..
+                        }) => {
+                            // SAFETY: the host's callback, on the host's thread.
+                            unsafe { f(opaque) }
+                        }
+                        _ => false,
+                    };
+                    lock(&core.engine).retrace_answer(h, armed);
+                    core.wake.wake();
+                }
                 HostCall::Trace(viewer, head, kind, reason) => {
                     if let Some(f) = core.host.ops.trace {
                         // SAFETY: the host's callback, on the host's thread.
@@ -729,6 +838,7 @@ pub unsafe extern "C" fn odp_dispatch(p: *mut OdpProducer) {
     }
     guard(core, (), || {
         core.wake.drain();
+        core.refresh_clock();
         let ready = lock(&core.ready).take();
         let (changed, pending) = {
             let mut e = lock(&core.engine);
@@ -746,7 +856,22 @@ pub unsafe extern "C" fn odp_dispatch(p: *mut OdpProducer) {
         if changed || pending || ready.is_some() {
             core.io_wake.wake();
         }
-        run_calls(core);
+        loop {
+            run_calls(core);
+            // Answers a test viewer waited on, now the host has run its stimuli.
+            let more = {
+                let mut e = lock(&core.engine);
+                let more = e.release_after_host();
+                if more {
+                    step(&mut e, &lock(&core.listener), None);
+                }
+                more
+            };
+            if !more {
+                break;
+            }
+            core.io_wake.wake();
+        }
     });
 }
 
@@ -769,8 +894,8 @@ pub unsafe extern "C" fn odp_head_add(
                 return std::ptr::null_mut();
             }
         };
-        let sample = match read_prefixed(ops, std::mem::size_of::<OdpHeadOps>()) {
-            Ok(o) if o.sample.is_some() => o.sample,
+        let (sample, retrace_armed) = match read_prefixed(ops, std::mem::size_of::<u32>()) {
+            Ok(o) if o.sample.is_some() => (o.sample, o.retrace_armed),
             _ => {
                 core.log(
                     ODP_LOG_WARN,
@@ -788,6 +913,7 @@ pub unsafe extern "C" fn odp_head_add(
         } else {
             CStr::from_ptr(spec.label).to_string_lossy().into_owned()
         };
+        let fresh_number = spec.flags & ODP_HEAD_FRESH;
         let spec = HeadSpec {
             width: spec.width,
             height: spec.height,
@@ -805,7 +931,7 @@ pub unsafe extern "C" fn odp_head_add(
         };
         let added = {
             let mut e = lock(&core.engine);
-            e.add_head(spec)
+            e.place_head(spec, fresh_number == 0)
                 .map(|i| (i, e.heads[i as usize].marks.clone()))
         };
         let (index, marks) = match added {
@@ -819,9 +945,11 @@ pub unsafe extern "C" fn odp_head_add(
             index,
             HeadCb {
                 sample,
+                retrace_armed,
                 opaque: head,
             },
         );
+        lock(&core.engine).set_retrace_hook(index, retrace_armed.is_some());
         core.wake.wake();
         Box::into_raw(Box::new(OdpHead {
             core: core.clone(),
@@ -870,6 +998,8 @@ pub unsafe extern "C" fn odp_head_set_mode(
             if let Some(hd) = e.heads.get_mut(h.head as usize) {
                 hd.spec.refresh_mhz = refresh_mhz;
                 hd.spec.unsupported = unsupported;
+                // The depth is part of the mode: viewers get it with the new one.
+                hd.wide = flags & ODP_MODE_WIDE != 0;
             }
             if unsupported {
                 e.set_mode(h.head, 0, 0);
@@ -897,17 +1027,41 @@ pub unsafe extern "C" fn odp_head_mark(h: *mut OdpHead, first: u32, count: u32) 
     h.marks.raise();
 }
 
-fn finish_sample(h: &OdpHead, sample: RowSample, resolve: ResolveRow, opaque: *mut c_void) {
+fn resolve_rows(
+    sample: &RowSample,
+    f: unsafe extern "C" fn(*mut c_void, u32, *mut u32),
+    opaque: *mut c_void,
+) -> Vec<(u32, Vec<u32>)> {
     let mut rows = vec![];
-    if let Some(f) = resolve {
-        for y in sample.lines().iter() {
-            let mut px = vec![0u32; sample.width() as usize];
-            // SAFETY: the host's callback fills `width` words.
-            unsafe { f(opaque, y, px.as_mut_ptr()) };
-            rows.push((y, px));
-        }
+    for y in sample.lines().iter() {
+        let mut px = vec![0u32; sample.width() as usize];
+        // SAFETY: the host's callback fills `width` words.
+        unsafe { f(opaque, y, px.as_mut_ptr()) };
+        rows.push((y, px));
     }
-    lock(&h.core.engine).rows_complete(h.head, sample, &rows);
+    rows
+}
+
+fn finish_sample(
+    h: &OdpHead,
+    sample: RowSample,
+    resolve: ResolveRow,
+    resolve10: ResolveRow,
+    opaque: *mut c_void,
+) {
+    // A wide head's one resolve is in 10 bits; the 8-bit picture is its top
+    // bits. Sampled with 8-bit calls only, its wide viewers get no frames.
+    match (sample.wide(), resolve10, resolve) {
+        (true, Some(f10), _) => {
+            let rows = resolve_rows(&sample, f10, opaque);
+            lock(&h.core.engine).rows_complete_wide(h.head, sample, &rows);
+        }
+        (_, _, Some(f)) => {
+            let rows = resolve_rows(&sample, f, opaque);
+            lock(&h.core.engine).rows_complete(h.head, sample, &rows);
+        }
+        _ => lock(&h.core.engine).rows_complete(h.head, sample, &[]),
+    }
     h.core.wake.wake();
 }
 
@@ -915,7 +1069,9 @@ fn begin_sample(h: &OdpHead) -> Option<RowSample> {
     lock(&h.core.engine).rows_begin(h.head)
 }
 
-/// Resolve the marked lines through `resolve` and publish them; `resolve10` is NULL.
+/// Resolve the marked lines through `resolve` and publish them. `resolve10`
+/// is for a head that carries 10 bits (`odp_head_set_wide`): it fills `XB30`
+/// words, and the 8-bit picture is their top bits, so `resolve` is not called.
 ///
 /// # Safety
 /// `h` is a live head; `resolve` is NULL or fills `width` words at `dst`.
@@ -923,13 +1079,14 @@ fn begin_sample(h: &OdpHead) -> Option<RowSample> {
 pub unsafe extern "C" fn odp_sample(
     h: *mut OdpHead,
     resolve: ResolveRow,
-    _resolve10: ResolveRow,
+    resolve10: ResolveRow,
     opaque: *mut c_void,
 ) {
     let h = &*h;
     guard(&h.core, (), || {
+        h.core.refresh_clock();
         if let Some(sample) = begin_sample(h) {
-            finish_sample(h, sample, resolve, opaque);
+            finish_sample(h, sample, resolve, resolve10, opaque);
         }
     });
 }
@@ -955,14 +1112,15 @@ pub unsafe extern "C" fn odp_sample_defer(h: *mut OdpHead) {
 pub unsafe extern "C" fn odp_sample_resume(
     h: *mut OdpHead,
     resolve: ResolveRow,
-    _resolve10: ResolveRow,
+    resolve10: ResolveRow,
     opaque: *mut c_void,
 ) {
     let h = &*h;
     guard(&h.core, (), || {
+        h.core.refresh_clock();
         let begun = lock(&h.deferred).take();
         if let Some(sample) = begun.or_else(|| begin_sample(h)) {
-            finish_sample(h, sample, resolve, opaque);
+            finish_sample(h, sample, resolve, resolve10, opaque);
         }
     });
 }
@@ -1015,6 +1173,7 @@ pub unsafe extern "C" fn odp_head_cursor_define(
 pub unsafe extern "C" fn odp_head_cursor_move(h: *mut OdpHead, x: i32, y: i32, on: bool) {
     let h = &*h;
     guard(&h.core, (), || {
+        h.core.refresh_clock();
         lock(&h.core.engine).cursor_move(h.head, x, y, on);
         h.core.wake.wake();
     });
@@ -1028,7 +1187,125 @@ pub unsafe extern "C" fn odp_head_cursor_move(h: *mut OdpHead, x: i32, y: i32, o
 pub unsafe extern "C" fn odp_head_guest_cursor(h: *mut OdpHead, kind: u32, x: i32, y: i32) {
     let h = &*h;
     guard(&h.core, (), || {
-        lock(&h.core.engine).steer(h.head, kind, x, y);
+        h.core.refresh_clock();
+        lock(&h.core.engine).guest_cursor(h.head, kind, x, y);
+        h.core.wake.wake();
+    });
+}
+
+/// The head's number as viewers know it (`HEAD.head`, a stimulus's `head`):
+/// a removed head's number goes to the next head added.
+///
+/// # Safety
+/// `h` is a live head.
+#[no_mangle]
+pub unsafe extern "C" fn odp_head_index(h: *const OdpHead) -> u32 {
+    (*h).head
+}
+
+/// Set the lines' bits without telling the producer, so a mark can reach it
+/// in two steps from another thread (`qemu.test` control 4): this, then
+/// `odp_head_mark(h, 0, 0)`. Any thread.
+///
+/// # Safety
+/// `h` is a live head.
+#[no_mangle]
+pub unsafe extern "C" fn odp_head_mark_bits(h: *mut OdpHead, first: u32, count: u32) {
+    let h = &*h;
+    if h.core.dead.load(Ordering::SeqCst) {
+        return;
+    }
+    for y in first..first.saturating_add(count).min(MAX_LINES) {
+        h.marks.set_bit(y);
+    }
+}
+
+/// The source's retrace fired, or its timer stopped: a sample that waited for
+/// it (`OdpHeadOps.retrace_armed`) goes.
+///
+/// # Safety
+/// `h` is a live head.
+#[no_mangle]
+pub unsafe extern "C" fn odp_head_retrace(h: *mut OdpHead) {
+    let h = &*h;
+    guard(&h.core, (), || {
+        lock(&h.core.engine).retrace(h.head);
+        h.core.wake.wake();
+    });
+}
+
+/// The head's source carries 10 bits per channel (or 8 again). A viewer that
+/// can draw `XB30` gets a new set, and the change of depth is a new mode.
+///
+/// # Safety
+/// `h` is a live head.
+#[no_mangle]
+pub unsafe extern "C" fn odp_head_set_wide(h: *mut OdpHead, wide: bool) {
+    let h = &*h;
+    guard(&h.core, (), || {
+        lock(&h.core.engine).set_wide(h.head, wide);
+        h.core.wake.wake();
+    });
+}
+
+/// The source draws its cursor into the pixels it resolves.
+///
+/// # Safety
+/// `h` is a live head.
+#[no_mangle]
+pub unsafe extern "C" fn odp_head_set_cursor_embedded(h: *mut OdpHead, embedded: bool) {
+    let h = &*h;
+    guard(&h.core, (), || {
+        lock(&h.core.engine).set_cursor_embedded(h.head, embedded);
+    });
+}
+
+/// The source reports where the guest drew its cursor
+/// (`odp_head_guest_cursor`), so a viewer's absolute position can be steered to.
+///
+/// # Safety
+/// `h` is a live head.
+#[no_mangle]
+pub unsafe extern "C" fn odp_head_set_steerable(h: *mut OdpHead, steerable: bool) {
+    let h = &*h;
+    guard(&h.core, (), || {
+        lock(&h.core.engine).set_steerable(h.head, steerable);
+        h.core.wake.wake();
+    });
+}
+
+/// The keyboard LEDs the guest shows (bit 0 scroll lock, 1 num lock, 2 caps
+/// lock, as the guest's input layer has them), sent to every viewer.
+///
+/// # Safety
+/// `p` is a live producer.
+#[no_mangle]
+pub unsafe extern "C" fn odp_set_leds(p: *mut OdpProducer, leds: u32) {
+    let core = &(*p).core;
+    guard(core, (), || {
+        lock(&core.engine).set_leds(leds);
+        core.wake.wake();
+    });
+}
+
+/// The adapter the board's GPU images live on; an all-zero device UUID is ignored.
+///
+/// # Safety
+/// `p` is a live producer; `a` is NULL or a struct of the size it declares.
+#[no_mangle]
+pub unsafe extern "C" fn odp_set_gpu_adapter(p: *mut OdpProducer, a: *const OdpAdapter) {
+    let core = &(*p).core;
+    guard(core, (), || {
+        let Ok(a) = read_prefixed(a, std::mem::offset_of!(OdpAdapter, render_minor) + 4) else {
+            return;
+        };
+        lock(&core.engine).set_gpu_adapter(&GpuAdapter {
+            device_uuid: a.device_uuid,
+            driver_uuid: a.driver_uuid,
+            render_major: a.render_major,
+            render_minor: a.render_minor,
+            luid: a.luid,
+        });
     });
 }
 
@@ -1119,6 +1396,7 @@ mod tests {
             test: 0,
             fault: 0,
             fault_after: 0,
+            shm_prefix: std::ptr::null(),
         }
     }
 
@@ -1254,6 +1532,9 @@ mod tests {
                 log: None,
                 input: Some(note_input),
                 trace: None,
+                guest_ns: None,
+                stimulus: None,
+                delay_next_mark: None,
             };
             let p = producer(&dir, Some(&ops));
             let spec = OdpHeadSpec {
@@ -1269,6 +1550,7 @@ mod tests {
             let hops = OdpHeadOps {
                 size: std::mem::size_of::<OdpHeadOps>() as u32,
                 sample: Some(ignore_sample),
+                retrace_armed: None,
             };
             let head = odp_head_add(p, &spec, &hops, std::ptr::null_mut());
             assert!(!head.is_null());
@@ -1361,6 +1643,7 @@ mod tests {
         OdpHeadOps {
             size: std::mem::size_of::<OdpHeadOps>() as u32,
             sample: Some(ignore_sample),
+            retrace_armed: None,
         }
     }
 
@@ -1394,6 +1677,9 @@ mod tests {
                 log: Some(log_probe),
                 input: None,
                 trace: None,
+                guest_ns: None,
+                stimulus: None,
+                delay_next_mark: None,
             };
             let path = CString::new(dir.sock().to_str().unwrap()).unwrap();
             let cfg = OdpConfig {

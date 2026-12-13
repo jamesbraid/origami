@@ -17,9 +17,8 @@
  * closes its viewers with ERROR INTERNAL, logs through OdpHostOps.log, and
  * ignores every further call; the host keeps running.
  *
- * Not built yet: board-GPU kinds (images, compose, adapters), wide pictures,
- * LEDs, pointer-steering state and the guest-time callback. They arrive as
- * new fields at the end of a struct or as new functions.
+ * Not built yet: board-GPU kinds (images, compose). They arrive as new
+ * fields at the end of a struct or as new functions.
  */
 #ifndef ORIGAMI_DISPLAY_PRODUCER_H
 #define ORIGAMI_DISPLAY_PRODUCER_H
@@ -70,10 +69,15 @@ typedef struct OdpConfig {
     uint64_t max_retained_bytes;
     const uint32_t *allow_uids;  /* users besides this one that may connect */
     uint32_t n_allow_uids;
-    uint32_t steering;           /* 0 off, 1 or 2 on (a viewer opts in) */
+    uint32_t steering;           /* 0 off; 1 publishes the guest's cursor for a viewer that
+                                  * follows it; 2 also closes the loop, steering a viewer's
+                                  * absolute position by relative motion (needs
+                                  * odp_head_set_steerable and odp_head_guest_cursor) */
     uint32_t test;               /* offer the qemu.test extension */
     uint32_t fault;              /* ODP_FAULT_*: make a GPU kind fail, for tests */
     uint32_t fault_after;        /* GPU frames sent before it starts; 0: at a start point */
+    const char *shm_prefix;      /* where the OS names shared memory (macOS): "/" and a name
+                                  * of up to 18 bytes; NULL: "/dshm-". Ignored with memfd. */
 } OdpConfig;
 
 enum {
@@ -111,6 +115,22 @@ typedef struct OdpHostOps {
     /* A head's path was chosen at a start point. kind is 1 for shared memory
      * or a GPU kind; reason is the contract's reason code, 0 for none. */
     void (*trace)(void *opaque, uint32_t viewer, uint32_t head, uint32_t kind, uint32_t reason);
+    /* Guest time in nanoseconds. Input limits (4096 counts of motion and 64
+     * wheel notches per 10 ms), the steering loop's timers and FRAME.guest_ns
+     * run on it; without it there are no limits and the loop uses the host's
+     * clock. Called from odp_dispatch and the odp_ calls that sample or move
+     * the cursor. */
+    uint64_t (*guest_ns)(void *opaque);
+    /* A qemu.test stimulus, only with OdpConfig.test. With it the host owns the
+     * test heads and every picture, cursor and mode a stimulus asks for, and
+     * calls odp_ for them; without it a stimulus does nothing. Runs in
+     * odp_dispatch, before the answers to the test viewer's later STATS and
+     * CONTROL are sent. */
+    void (*stimulus)(void *opaque, uint32_t head, uint32_t kind, uint64_t seed,
+                     uint32_t step, uint32_t arg);
+    /* qemu.test control 4: make the head's next mark come from another thread,
+     * with micros between its odp_head_mark_bits and its odp_head_mark(h, 0, 0). */
+    void (*delay_next_mark)(void *opaque, uint32_t head, uint32_t micros);
 } OdpHostOps;
 
 /* A producer on the socket in cfg. NULL on failure, with the reason in *err
@@ -130,7 +150,9 @@ void odp_dispatch(OdpProducer *p);
 /* Heads and modes. */
 enum {
     ODP_HEAD_UNSUPPORTED = 1, /* the head exists but has no mode the viewer can show */
-    ODP_MODE_WIDE = 2,        /* accepted and ignored: no wide pictures yet */
+    ODP_MODE_WIDE = 2,        /* odp_head_set_mode: the head carries 10 bits per channel */
+    ODP_HEAD_FRESH = 4,       /* odp_head_add: a number no earlier head had; without it
+                               * a removed head's number is reused */
 };
 
 typedef struct OdpHeadSpec {
@@ -148,6 +170,10 @@ typedef struct OdpHeadOps {
     /* A viewer wants a picture: begin a sample. Call odp_sample from here or
      * later (odp_sample_defer first, if the source reads back). Required. */
     void (*sample)(void *head);
+    /* Whether a retrace will come to pace the next sample the marks call for
+     * (false while the machine is stopped). If so the sample waits for
+     * odp_head_retrace; a viewer's SAMPLE_NOW does not wait. NULL: never. */
+    bool (*retrace_armed)(void *head);
 } OdpHeadOps;
 
 /* NULL on failure (the reason goes to OdpHostOps.log): no room for another
@@ -155,6 +181,9 @@ typedef struct OdpHeadOps {
  * head's slot is reused. head is passed back to the ops. */
 OdpHead *odp_head_add(OdpProducer *p, const OdpHeadSpec *spec, const OdpHeadOps *ops, void *head);
 void odp_head_remove(OdpHead *h);
+/* The head's number as viewers know it (HEAD.head, the head of an input event
+ * or a stimulus). A removed head's number goes to the next head added. */
+uint32_t odp_head_index(const OdpHead *h);
 /* A new mode is a start point: viewers get it, then a first frame. A side
  * above 16384 is refused and the mode stays. */
 void odp_head_set_mode(OdpHead *h, uint32_t width, uint32_t height, uint32_t refresh_mhz,
@@ -162,10 +191,23 @@ void odp_head_set_mode(OdpHead *h, uint32_t width, uint32_t height, uint32_t ref
 
 /* Samples. Rows are 0xXXRRGGBB words, width of them per row. */
 typedef void (*OdpResolveRow)(void *opaque, uint32_t y, uint32_t *dst);
-/* Any thread: lines first .. first + count - 1 changed. */
+/* Any thread: lines first .. first + count - 1 changed. With count 0 only
+ * the producer is told that marks are waiting. */
 void odp_head_mark(OdpHead *h, uint32_t first, uint32_t count);
-/* Call resolve for each marked line and publish the result. resolve10 is for
- * wide pictures: pass NULL. A NULL resolve publishes no change. */
+/* Any thread: the bits of odp_head_mark without telling the producer, so a mark
+ * can arrive in two steps (odp_head_mark(h, 0, 0) is the second). */
+void odp_head_mark_bits(OdpHead *h, uint32_t first, uint32_t count);
+/* The source's retrace fired, or its timer stopped: a sample that waited for it goes. */
+void odp_head_retrace(OdpHead *h);
+/* The head's source carries 10 bits per channel (or 8 again), as ODP_MODE_WIDE
+ * says with a mode. A viewer that can draw XB30 gets it, and the change of
+ * depth is a new mode for that viewer. */
+void odp_head_set_wide(OdpHead *h, bool wide);
+/* Call resolve for each marked line and publish the result. resolve10 is for a
+ * head that carries 10 bits: it fills x2b10g10r10 words (red low), and the
+ * 8-bit picture is their top 8 bits, so resolve is not called then. Called with
+ * resolve only, a wide head's wide viewers get no frames. A NULL resolve
+ * publishes no change. */
 void odp_sample(OdpHead *h, OdpResolveRow resolve, OdpResolveRow resolve10, void *opaque);
 void odp_sample_defer(OdpHead *h);
 void odp_sample_resume(OdpHead *h, OdpResolveRow resolve, OdpResolveRow resolve10, void *opaque);
@@ -177,6 +219,24 @@ void odp_head_cursor_move(OdpHead *h, int32_t x, int32_t y, bool on);
 /* Where the guest drew its cursor, for pointer steering: kind 1 hot spot,
  * 2 the glyph's corner, 0 none. */
 void odp_head_guest_cursor(OdpHead *h, uint32_t kind, int32_t x, int32_t y);
+/* The source reports odp_head_guest_cursor, so a viewer's absolute position can
+ * be steered to (steering 2); a viewer on steering version 2 is told. */
+void odp_head_set_steerable(OdpHead *h, bool steerable);
+/* The source draws its cursor into the pixels it resolves: FRAMEs say so. */
+void odp_head_set_cursor_embedded(OdpHead *h, bool embedded);
+/* The keyboard LEDs the guest shows, sent to every viewer. */
+void odp_set_leds(OdpProducer *p, uint32_t leds);
+
+/* The adapter the board's GPU images live on; an all-zero device UUID is ignored. */
+typedef struct OdpAdapter {
+    uint32_t size;
+    uint8_t device_uuid[16];
+    uint8_t driver_uuid[16];
+    uint32_t render_major;
+    uint32_t render_minor;
+    uint64_t luid;               /* Windows: the adapter's LUID */
+} OdpAdapter;
+void odp_set_gpu_adapter(OdpProducer *p, const OdpAdapter *a);
 
 /* Counters for the device's read-only properties. Set out->size to
  * sizeof(OdpCounters); a field out->size ends inside, and any past it, are

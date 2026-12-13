@@ -78,6 +78,19 @@ pub trait Host: Send {
     fn log(&mut self, _level: LogLevel, _text: &str) {}
     /// A path was chosen for `head` of `viewer`: its kind and reason code.
     fn path_trace(&mut self, _viewer: u32, _head: u32, _kind: u32, _reason: u32) {}
+    /// Guest time in nanoseconds, or `None` for a host with no guest clock.
+    /// Input limits, the closed steering loop and `FRAME.guest_ns` run on it.
+    fn guest_ns(&mut self) -> Option<u64> {
+        None
+    }
+    /// A sample of `head` that the marks call for may have to wait for the
+    /// source's retrace: ask the host, which answers with
+    /// [`Engine::retrace_answer`]. Only for a head with [`Engine::set_retrace_hook`].
+    fn retrace_query(&mut self, _head: u32) {}
+    /// Pull style, wide heads: line `y` as `XB30` words. False: the host has none.
+    fn resolve_line10(&mut self, _head: u32, _y: u32, _row: &mut [u32]) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +118,14 @@ pub struct Config {
     pub path_settle: Duration,
     /// The least time between two `PATH_AVAILABLE` of one head.
     pub path_available_every: Duration,
+    /// Every stimulus goes to the host, which owns the test heads (QEMU's glue).
+    pub host_stimulus: bool,
+    /// Steer as QEMU's producer does: a pointer mode chosen per viewer, steering
+    /// version 2, the closed loop on `ABS`, and the steering block following
+    /// the cursor. Needs a host with a guest clock.
+    pub closed_loop: bool,
+    /// The name prefix of shared memory on hosts without memfd (macOS).
+    pub shm_prefix: Option<String>,
 }
 
 impl Default for Config {
@@ -124,6 +145,9 @@ impl Default for Config {
             fault: GpuFault::default(),
             path_settle: Duration::from_secs(2),
             path_available_every: Duration::from_secs(10),
+            host_stimulus: false,
+            closed_loop: false,
+            shm_prefix: None,
         }
     }
 }
@@ -169,6 +193,8 @@ pub(crate) struct Set {
     pub viewers: Vec<u32>,
     pub target: usize,
     pub dead: bool,
+    /// Slots carry `XB30`: the head's 10-bit picture.
+    pub wide: bool,
 }
 
 #[derive(Default)]
@@ -218,6 +244,21 @@ pub(crate) struct HeadData {
     pub skipped: u32,
     /// The head's GPU source, for kinds the board's GPU fills.
     pub gpu: GpuState,
+    /// The source carries 10 bits per channel.
+    pub wide: bool,
+    /// The 10-bit picture, at `stride`; it exists while a viewer is on a wide set.
+    pub reference10: Option<Vec<u8>>,
+    /// A sample has filled `reference10` since it was made.
+    pub ref10_valid: bool,
+    /// The source says where the guest's cursor is, so `ABS` can steer.
+    pub steerable: bool,
+    /// The source draws its cursor into the pixels it resolves.
+    pub cursor_embedded: bool,
+    /// A sample waits for the source's retrace, or the host is being asked.
+    pub waiting_retrace: bool,
+    pub retrace_asked: bool,
+    /// What the steering block holds: kind, x, y.
+    pub fb: (u32, i32, i32),
 }
 
 /// A sample a host is resolving line by line: see `Engine::rows_begin`.
@@ -227,6 +268,7 @@ pub struct RowSample {
     pub(crate) mode_gen: u32,
     pub(crate) width: u32,
     pub(crate) lines: Lines,
+    pub(crate) wide: bool,
 }
 
 impl RowSample {
@@ -237,6 +279,12 @@ impl RowSample {
 
     pub fn width(&self) -> u32 {
         self.width
+    }
+
+    /// The head's 10-bit picture is wanted: resolve with
+    /// [`Engine::rows_complete_wide`].
+    pub fn wide(&self) -> bool {
+        self.wide
     }
 }
 
@@ -266,6 +314,7 @@ pub(crate) struct VHead {
     pub set: Option<u32>,
     pub mode_serial: u32,
     pub announced_mode: (u32, u32),
+    pub announced_wide: bool,
     pub leases: [Option<Lease>; 16],
     pub next_lease_seq: u64,
     pub last_lent: u64,
@@ -279,6 +328,8 @@ pub(crate) struct VHead {
     pub failed: Vec<u32>,
     pub credit: u32,
     pub path: crate::path::PathState,
+    /// The viewer could not draw `XB30` here: 8 bits for the connection.
+    pub wide_off: bool,
 }
 
 impl VHead {
@@ -287,6 +338,7 @@ impl VHead {
             set: None,
             mode_serial: 0,
             announced_mode: (0, 0),
+            announced_wide: false,
             leases: Default::default(),
             next_lease_seq: 1,
             last_lent: 0,
@@ -300,6 +352,7 @@ impl VHead {
             failed: vec![],
             credit: 1,
             path: Default::default(),
+            wide_off: false,
         }
     }
 }
@@ -349,8 +402,12 @@ pub(crate) struct Viewer {
     pub gpu: Option<crate::path::GpuNeg>,
     /// Hardware buffers' handles travel here, once a kind needs it.
     pub side: Option<UnixStream>,
-    /// The viewer accepted `qemu.pointer-steering`.
+    /// The viewer accepted `qemu.pointer-steering`, at this version and index.
     pub steers: bool,
+    pub steer_ver: u32,
+    pub steer_idx: u8,
+    /// Wheel buttons whose press the limit dropped, for their releases.
+    pub wheel_dropped: u32,
     pub hold_writes: bool,
     pub max_queued: u32,
     pub dev_lost_used: bool,
@@ -402,6 +459,27 @@ pub struct Engine {
     pub(crate) faults: crate::path::Faults,
     /// Windows: ended connections, kept so a returning viewer learns its orphans.
     pub(crate) departed: VecDeque<Departed>,
+    /// The keyboard LEDs the guest shows, sent with `INPUT_STATE`.
+    pub(crate) leds: u32,
+    /// The GPU the board's images live on, once the host says.
+    pub(crate) gpu_adapter: Option<GpuAdapter>,
+    pub(crate) steer: crate::steer::Steer,
+    pub(crate) limits: crate::input::Limits,
+    /// Test answers held until the host has run the stimuli before them.
+    pub(crate) after_host: Vec<(u32, Vec<u8>)>,
+    /// Samples that wait for [`Engine::retrace`] hold their head's number here.
+    pub(crate) retrace_hooked: HashSet<u32>,
+}
+
+/// The adapter the board's GPU images live on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuAdapter {
+    pub device_uuid: [u8; 16],
+    pub driver_uuid: [u8; 16],
+    pub render_major: u32,
+    pub render_minor: u32,
+    /// Windows: the adapter's LUID.
+    pub luid: u64,
 }
 
 /// What a finished connection leaves behind for orphan recovery.
@@ -425,6 +503,9 @@ pub(crate) fn align_up(v: u64, a: u64) -> u64 {
 impl Engine {
     pub fn new(cfg: Config, host: Box<dyn Host>, waker: Arc<Waker>) -> io::Result<Engine> {
         let cfg_fault = cfg.fault;
+        if cfg.shm_prefix.is_some() {
+            plat::set_shm_prefix(cfg.shm_prefix.clone());
+        }
         let cap = cfg.head_capacity.min(wire::FEEDBACK_HEADS as u32);
         let steer_offset = wire::state::HEADER + cap as usize * wire::state::HEAD_STRIDE;
         let steer_bytes = if cfg.steering {
@@ -467,6 +548,12 @@ impl Engine {
             next_conn: 1,
             faults: crate::path::Faults::new(cfg_fault),
             departed: VecDeque::new(),
+            leds: 0,
+            gpu_adapter: None,
+            steer: Default::default(),
+            limits: Default::default(),
+            after_host: vec![],
+            retrace_hooked: HashSet::new(),
         })
         .map(|mut e| {
             e.state_region = e.alloc_region();
@@ -483,6 +570,33 @@ impl Engine {
     /// Whether a live viewer follows the guest's cursor through the steering block.
     pub fn steered(&self) -> bool {
         self.viewers.iter().any(|v| v.live && v.steers)
+    }
+
+    /// The adapter the board's GPU images live on. An all-zero device UUID is
+    /// ignored: a failed query must not become an adapter a viewer matches.
+    pub fn set_gpu_adapter(&mut self, a: &GpuAdapter) {
+        if a.device_uuid != [0; 16] {
+            self.gpu_adapter = Some(*a);
+        }
+    }
+
+    pub fn gpu_adapter(&self) -> Option<&GpuAdapter> {
+        self.gpu_adapter.as_ref()
+    }
+
+    /// The source draws its cursor into the pixels it resolves: `FRAME`s say so.
+    pub fn set_cursor_embedded(&mut self, head: u32, embedded: bool) {
+        if let Some(hd) = self.heads.get_mut(head as usize) {
+            hd.cursor_embedded = embedded;
+        }
+    }
+
+    /// Whether a viewer is on a wide set of `head`, so its next composition
+    /// should be 10 bits per channel.
+    pub fn wants_wide(&self, head: u32) -> bool {
+        self.heads
+            .get(head as usize)
+            .is_some_and(|h| h.reference10.is_some())
     }
 
     pub fn head_count(&self) -> usize {
@@ -586,6 +700,14 @@ impl Engine {
             cursor: Cursor::default(),
             skipped: 0,
             gpu: GpuState::None,
+            wide: false,
+            reference10: None,
+            ref10_valid: false,
+            steerable: spec.pointer_mode == wire::POINTER_STEERED,
+            cursor_embedded: false,
+            waiting_retrace: false,
+            retrace_asked: false,
+            fb: (0, 0, 0),
             spec,
         };
         if hd.spec.unsupported {
@@ -764,6 +886,9 @@ impl Engine {
             gpu: None,
             side: None,
             steers: false,
+            steer_ver: 0,
+            steer_idx: 0,
+            wheel_dropped: 0,
             hold_writes: false,
             max_queued: 0,
             dev_lost_used: false,
@@ -932,7 +1057,8 @@ impl Engine {
             & (wire::feat::INPUT
                 | wire::feat::RW_PIXELS
                 | wire::feat::LEDS
-                | wire::feat::CURSOR_OVERLAY);
+                | wire::feat::CURSOR_OVERLAY
+                | wire::feat::WIDE);
         let mut accepts = vec![];
         let offer = hello.offers.iter().find(|o| o.name == testext::NAME);
         if let Some(o) = offer {
@@ -951,18 +1077,32 @@ impl Engine {
                 self.viewers[vi].test_index = Some(1);
             }
         }
+        // Version 2 adds `HEAD_STEERABLE` and `STEER_DONE`; only the closed loop speaks it.
+        let steer_max: u16 = if self.cfg.closed_loop { 2 } else { 1 };
         let steer = hello
             .offers
             .iter()
-            .any(|o| o.name == wire::STEERING_EXT && o.version_min <= 1 && 1 <= o.version_max);
-        if self.cfg.steering && steer {
+            .find(|o| {
+                o.name == wire::STEERING_EXT
+                    && o.version_max >= 1
+                    && o.version_min <= steer_max.min(o.version_max)
+            })
+            .map(|o| steer_max.min(o.version_max));
+        if let (true, Some(ver)) = (self.cfg.steering, steer) {
+            let index = accepts.len() as u8 + 1;
             self.viewers[vi].steers = true;
+            self.viewers[vi].steer_ver = ver as u32;
+            self.viewers[vi].steer_idx = index;
             let mut payload = (self.steer_offset as u32).to_le_bytes().to_vec();
             payload.extend((wire::STEER_BLOCK_BYTES as u32).to_le_bytes());
+            if ver > 1 {
+                payload.extend(self.steer_heads().to_le_bytes());
+                payload.extend(0u32.to_le_bytes());
+            }
             accepts.push(wire::Accept {
                 name: wire::STEERING_EXT.into(),
-                version: 1,
-                index: accepts.len() as u8 + 1,
+                version: ver,
+                index,
                 payload,
             });
         }
@@ -1038,7 +1178,10 @@ impl Engine {
         if features & wire::feat::INPUT != 0 && self.owner.is_none() {
             self.owner = Some(id);
         }
-        self.plain(vi, wire::input_state((self.owner == Some(id)) as u32, 0));
+        self.plain(
+            vi,
+            wire::input_state((self.owner == Some(id)) as u32, self.leds),
+        );
         self.plain(vi, wire::ready());
     }
 
