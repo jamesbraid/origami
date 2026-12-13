@@ -1802,7 +1802,7 @@ class MainActivity : ComponentActivity() {
     private fun canStartMachine(key: String): Boolean {
         val row = machines.firstOrNull { it.key == key } ?: return false
         val memoryAllowed = if (row.state == OrigamiMachineState.NOT_RUNNING || row.state == OrigamiMachineState.EXITED)
-            machineAdmissions[key]?.allowed == true else true
+            machineAdmissions[key]?.allowed != false else true
         return key !in sessionOwnedKeys && session?.copyModeFor(key) == null && networkSettings.canStart(key) && memoryAllowed && cdBusyKey != key && cdTransferKey != key &&
             diskRepairKey != key && diskAddKey != key && firmwareRepairKey != key && firmwarePickerKey != key
     }
@@ -1811,7 +1811,7 @@ class MainActivity : ComponentActivity() {
         if (session == null) return
         val row = machines.firstOrNull { it.key == key } ?: return
         if ((row.state == OrigamiMachineState.NOT_RUNNING || row.state == OrigamiMachineState.EXITED) &&
-            (machineAdmissions[key]?.allowed != true || key !in networkModeKeys)) return
+            (machineAdmissions[key]?.allowed == false || key !in networkModeKeys)) return
         if (cdBusyKey == key || cdTransferKey == key || diskRepairKey == key || diskAddKey == key ||
             firmwareRepairKey == key || firmwarePickerKey == key) return
         if (navigation.selectedKey != key) selectMachine(key)

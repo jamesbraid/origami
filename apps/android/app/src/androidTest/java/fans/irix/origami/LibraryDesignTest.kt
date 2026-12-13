@@ -399,10 +399,9 @@ class LibraryDesignTest {
                     admissions.value = admissions.value - available.key
                     selected.select(available.key)
                 }
-                compose.onNodeWithText(origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE))
-                    .performScrollTo().assertIsDisplayed()
+                // The core gives no answer where the host holds the machine to no memory budget, as for the fake engine.
                 compose.onNodeWithText(origamiUiString(uniffi.origami_ffi.OrigamiUiString.START))
-                    .performScrollTo().assertIsNotEnabled()
+                    .performScrollTo().assertIsEnabled()
             }
         }
     }

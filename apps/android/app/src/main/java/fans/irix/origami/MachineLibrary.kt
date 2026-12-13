@@ -474,10 +474,8 @@ private fun LibraryList(
                         items(machines, key = { it.key }) { machine ->
                             val row = origamiRow(machine, false)
                             val admission = machineMemoryAdmissions?.get(machine.key)
-                            val admissionUnavailable = machineMemoryAdmissions != null && admission == null
                             val admissionProblem = when {
                                 admission?.allowed == false -> admission.problem ?: origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE)
-                                admissionUnavailable -> origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE)
                                 else -> null
                             }
                             val networkCheckUnavailable = knownNetworkKeys != null && machine.key !in knownNetworkKeys
@@ -539,7 +537,7 @@ private fun LibraryList(
                                         TooltipIconButton(
                                             painterResource(R.drawable.ic_play_arrow), label,
                                             onClick = { onStart(machine.key) },
-                                            enabled = admission?.allowed != false && !admissionUnavailable &&
+                                            enabled = admission?.allowed != false &&
                                                 !networkCheckUnavailable && startBlockedKey != machine.key &&
                                                 machine.key !in pendingStartKeys,
                                             modifier = Modifier.testTag("row-start-${machine.key}"),
@@ -646,14 +644,12 @@ private fun MachineDetail(
         } else null
     }
     val memoryAdmission = machineMemoryAdmissions?.get(machine.key)
-    val memoryCheckUnavailable = machineMemoryAdmissions != null && memoryAdmission == null
     val memoryProblem = when {
         memoryAdmission?.allowed == false -> memoryAdmission.problem ?: origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE)
-        memoryCheckUnavailable -> origamiAndroidError(OrigamiAndroidError.ORIGAMI_COULDNT_CHECK_THE_MEMORY_AVAILABLE)
         else -> null
     }
     val startProblem = memoryProblem
-    val memoryBlocksStart = memoryAdmission?.allowed == false || memoryCheckUnavailable
+    val memoryBlocksStart = memoryAdmission?.allowed == false
     val startEnabled = (machine.state == OrigamiMachineState.NOT_RUNNING || machine.state == OrigamiMachineState.EXITED) &&
         network?.pending == false && network.mode != null && startBlockedKey != machine.key &&
         machine.key !in pendingStartKeys && !memoryBlocksStart
