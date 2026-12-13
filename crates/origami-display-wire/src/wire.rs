@@ -516,9 +516,13 @@ pub struct Region {
 }
 
 impl Region {
-    /// POSIX handles ride the socket; Android buffer handles use a side channel.
+    /// POSIX handles ride the socket; Android buffer handles use a side channel and
+    /// IOSurface ports a Mach message.
     pub fn encode(&self) -> Vec<u8> {
-        let flags = if self.storage == STORAGE_ANDROID_HARDWARE_BUFFER {
+        let flags = if matches!(
+            self.storage,
+            STORAGE_ANDROID_HARDWARE_BUFFER | STORAGE_IOSURFACE
+        ) {
             F_MUST
         } else {
             F_MUST | F_HANDLE
@@ -725,6 +729,16 @@ pub struct Win32Region {
 }
 
 impl Win32Region {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut o = Out::new(0, 0);
+        o.u32(self.fourcc).u32(self.flags).u64(self.adapter_luid);
+        o.u32(self.fence_region)
+            .u32(self.stride)
+            .u32(self.width)
+            .u32(self.height);
+        o.0[8..].to_vec()
+    }
+
     pub fn decode(p: &[u8]) -> R<Win32Region> {
         if p.len() != 32 {
             return Err(WireError("win32 REGION payload is not 32 bytes"));

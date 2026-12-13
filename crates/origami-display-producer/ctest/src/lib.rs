@@ -30,6 +30,8 @@ mod tests {
         fn odpt_prefixes(path: *const c_char) -> c_int;
         fn odpt_extras(path: *const c_char, stage: *const i32, live: *mut u32) -> c_int;
         fn odpt_conformance_host(path: *const c_char, stop: *const i32) -> c_int;
+        #[cfg(target_os = "linux")]
+        fn odpt_board(path: *const c_char, stage: *const i32, out: *mut u32) -> c_int;
     }
 
     fn socket(name: &str) -> (PathBuf, CString) {
@@ -84,6 +86,8 @@ mod tests {
         assert_eq!(size(5), std::mem::size_of::<OdpCounters>());
         assert_eq!(size(6), std::mem::size_of::<OdpHandle>());
         assert_eq!(size(7), std::mem::offset_of!(OdpConfig, listen_fd));
+        assert_eq!(size(8), std::mem::size_of::<OdpImage>());
+        assert_eq!(size(9), std::mem::size_of::<OdpAdapter>());
     }
 
     #[test]
@@ -308,5 +312,111 @@ mod tests {
         let (path, c_path) = socket("bad");
         assert_eq!(unsafe { odpt_bad_configs(c_path.as_ptr()) }, 0);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// A board host that makes memfd "dma-bufs" and composes `odpt_pixel` into them: a viewer
+    /// that matches its adapter is lent them, reads the composed picture through the handle, and
+    /// sees the one marked line change.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_c_board_host_lends_images_composed_through_the_c_interface() {
+        use origami_display::v4::gpu_buffers::{self as gb, KindOffer};
+        use origami_display::v4::regions::{Expect, Mapping};
+        use origami_display::v4::session::{Backing, Event, HelloParams, Session};
+        use origami_display::v4::wire::{self, Offer};
+
+        let (path, c_path) = socket("board");
+        let stage = Arc::new(AtomicI32::new(0));
+        let host = {
+            let (c_path, stage) = (c_path.clone(), stage.clone());
+            std::thread::spawn(move || {
+                let mut out = [0u32; 3];
+                let rc = unsafe { odpt_board(c_path.as_ptr(), stage.as_ptr(), out.as_mut_ptr()) };
+                (rc, out)
+            })
+        };
+        let t = Instant::now();
+        let stream = loop {
+            match UnixStream::connect(&path) {
+                Ok(s) => break s,
+                Err(_) => {
+                    assert!(t.elapsed() < Duration::from_secs(10), "no socket");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        };
+        let mut offer = KindOffer::new(gb::KIND_DMABUF, &[wire::FOURCC_XR24]);
+        offer.modifier = vec![0];
+        for i in 0..16 {
+            offer.adapter[i] = 0x10 + i as u8;
+            offer.adapter[16 + i] = 0xa0 + i as u8;
+        }
+        let params = HelloParams {
+            storage: vec![wire::STORAGE_DMABUF, wire::STORAGE_SHM],
+            offers: vec![Offer {
+                name: gb::NAME.into(),
+                version_min: 1,
+                version_max: 1,
+                payload: gb::encode_offer(&[offer]),
+            }],
+            ..HelloParams::default()
+        };
+        let mut session = Session::connect(stream, &params).unwrap();
+        session.request(0, true).unwrap();
+        let picture = |session: &mut Session| -> Vec<u32> {
+            let t = Instant::now();
+            loop {
+                let ev = session.recv(Some(Duration::from_millis(100))).unwrap();
+                if let Some(Event::Frame(f)) = ev {
+                    let Backing::Gpu(slot) = &f.backing else {
+                        panic!("a frame on shared memory, not a dma-buf");
+                    };
+                    let fd = slot.handle.as_ref().unwrap().try_clone().unwrap();
+                    let len = u64::from(f.stride) * u64::from(f.height);
+                    let map = Mapping::map(fd, len, false, Expect::Nothing).unwrap();
+                    let mut words = vec![0u32; (W * H) as usize];
+                    for y in 0..H {
+                        let mut row = [0u8; (W * 4) as usize];
+                        map.copy_out((y * f.stride) as usize, &mut row);
+                        for x in 0..W {
+                            let o = (x * 4) as usize;
+                            words[(y * W + x) as usize] =
+                                u32::from_le_bytes(row[o..o + 4].try_into().unwrap()) & 0xFF_FFFF;
+                        }
+                    }
+                    f.release();
+                    return words;
+                }
+                assert!(t.elapsed() < Duration::from_secs(10), "no frame");
+            }
+        };
+        let first = picture(&mut session);
+        for y in 0..H {
+            for x in 0..W {
+                assert_eq!(
+                    first[(y * W + x) as usize],
+                    unsafe { odpt_pixel(0, x, y) } & 0xFF_FFFF,
+                    "first picture, pixel {x},{y}"
+                );
+            }
+        }
+        stage.store(1, Ordering::SeqCst);
+        session.request(0, false).unwrap();
+        let second = picture(&mut session);
+        for x in 0..W {
+            assert_eq!(
+                second[(3 * W + x) as usize],
+                unsafe { odpt_pixel(1, x, 3) } & 0xFF_FFFF,
+                "marked line, pixel {x}"
+            );
+        }
+        stage.store(2, Ordering::SeqCst);
+        let (rc, [made, freed, composed]) = host.join().unwrap();
+        drop(session);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        assert_eq!(rc, 0, "the host did not reach step 2");
+        assert!(made >= 2, "images made: {made}");
+        assert!(composed >= 2, "composes: {composed}");
+        let _ = freed;
     }
 }

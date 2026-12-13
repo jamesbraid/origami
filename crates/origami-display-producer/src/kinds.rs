@@ -11,8 +11,7 @@ use origami_display_wire::wire;
 /// Where a kind's pixels come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Source {
-    /// The board's GPU draws them. No such kind is registered yet.
-    #[allow(dead_code)]
+    /// The board's GPU draws them into images the host makes.
     BoardGpu,
     /// The producer copies them from the head's reference frame.
     CpuFrame,
@@ -49,6 +48,9 @@ pub(crate) struct Kind {
     pub available: fn(&Config) -> Result<(), String>,
     /// Match what the viewer described against what the kind makes.
     pub check: fn(&KindOffer) -> Result<(), Failure>,
+    /// Once per connection, at the accept: whether this viewer's adapter fits, and what the kind
+    /// needs to travel (the adapter id, or the Mach service).
+    pub negotiate: fn(&mut Engine, vi: usize, &KindOffer) -> Result<Vec<u8>, Failure>,
     /// Once per connection, before its first slot: whatever carries handles.
     pub prepare: fn(&mut Engine, vi: usize) -> Result<(), Failure>,
     /// A slot for the head's set.
@@ -76,6 +78,7 @@ pub(crate) static SHARED_MEMORY: Kind = Kind {
     source: Source::CpuFrame,
     available: |_| Ok(()),
     check: |_| Ok(()),
+    negotiate: |_, _, _| Ok(vec![]),
     prepare: |_, _| Ok(()),
     make: shm_make,
     fill: shm_fill,
@@ -87,6 +90,7 @@ pub(crate) static HARDWARE_BUFFER: Kind = Kind {
     source: Source::CpuFrame,
     available: crate::ahb::available,
     check: crate::ahb::check,
+    negotiate: |_, _, _| Ok(vec![]),
     prepare: crate::ahb::prepare,
     make: crate::ahb::make,
     fill: crate::ahb::fill,
@@ -97,22 +101,10 @@ pub(crate) static HARDWARE_BUFFER: Kind = Kind {
 pub(crate) static KINDS: &[&Kind] = &[
     &SHARED_MEMORY,
     &HARDWARE_BUFFER,
-    #[cfg(test)]
-    &BOARD_TEST_KIND,
+    &crate::gpu_kinds::DMABUF,
+    &crate::gpu_kinds::D3D12,
+    &crate::gpu_kinds::IOSURFACE,
 ];
-
-/// A kind the board's GPU would fill, on shared memory, for policy tests.
-#[cfg(test)]
-pub(crate) static BOARD_TEST_KIND: Kind = Kind {
-    class: wire::STORAGE_DMABUF,
-    source: Source::BoardGpu,
-    available: |_| Ok(()),
-    check: |_| Ok(()),
-    prepare: |_, _| Ok(()),
-    make: shm_make,
-    fill: shm_fill,
-    carry: shm_carry,
-};
 
 pub(crate) fn find(class: u32) -> Option<&'static Kind> {
     KINDS.iter().copied().find(|k| k.class == class)
@@ -174,6 +166,7 @@ impl PixelStorage {
         match self {
             Self::Shm(_) => &SHARED_MEMORY,
             Self::Ahb(_) => &HARDWARE_BUFFER,
+            Self::Board(image) => image.kind,
         }
     }
 }
@@ -211,7 +204,14 @@ mod tests {
         classes.dedup();
         assert_eq!(classes.len(), KINDS.len());
         assert!(find(wire::STORAGE_ANDROID_HARDWARE_BUFFER).is_some());
-        assert!(find(wire::STORAGE_IOSURFACE).is_none());
+        for class in [
+            wire::STORAGE_DMABUF,
+            wire::STORAGE_WIN32,
+            wire::STORAGE_IOSURFACE,
+        ] {
+            assert_eq!(find(class).map(|k| k.source), Some(Source::BoardGpu));
+        }
+        assert!(find(3).is_none());
     }
 
     #[test]

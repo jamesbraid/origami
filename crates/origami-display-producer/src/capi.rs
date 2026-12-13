@@ -1,9 +1,10 @@
 //! The C interface (`include/origami_display_producer.h`). Host callbacks run in
 //! `odp_dispatch` on the host's thread, with no lock held.
 
+use crate::board::{Completer, GpuHandle, GpuImage};
 use crate::engine::{Config, Engine, GpuAdapter, HeadSpec, Host, InputEvent, LogLevel, RowSample};
 use crate::lines::{Marks, Waker, MAX_LINES};
-use crate::path::{GpuFault, GpuFaultKind};
+use crate::path::{GpuFault, GpuFaultKind, GpuState};
 use crate::plat;
 use crate::server::{bind_private, poll_set, step, Ready};
 use origami_display_wire::sys::{Passed, UnixListener};
@@ -14,7 +15,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 
 pub const ODP_HANDLE_NONE: u32 = 0;
@@ -22,6 +23,12 @@ pub const ODP_HANDLE_FD: u32 = 1;
 pub const ODP_HANDLE_WIN32: u32 = 2;
 pub const ODP_HANDLE_MACH: u32 = 3;
 pub const ODP_HANDLE_AHB: u32 = 4;
+
+/// `odp_head_set_gpu` states.
+pub const ODP_GPU_NONE: u32 = 0;
+pub const ODP_GPU_OPENING: u32 = 1;
+pub const ODP_GPU_READY: u32 = 2;
+pub const ODP_GPU_UNUSABLE: u32 = 3;
 
 pub const ODP_LOG_INFO: u32 = 0;
 pub const ODP_LOG_WARN: u32 = 1;
@@ -68,8 +75,6 @@ pub(crate) enum HandleError {
 
 /// Take ownership of `h` as the descriptor or handle this host passes to a viewer.
 /// A handle that is refused is left open for the caller to deal with.
-// The board-GPU image call is its first caller.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn take_handle(h: OdpHandle) -> Result<Passed, HandleError> {
     // SAFETY: each arm reads the union member the type tag names.
     unsafe {
@@ -147,6 +152,19 @@ type DelayMarkFn = Option<unsafe extern "C" fn(*mut c_void, u32, u32)>;
 type SampleFn = Option<unsafe extern "C" fn(*mut c_void)>;
 type RetraceFn = Option<unsafe extern "C" fn(*mut c_void) -> bool>;
 type ResolveRow = Option<unsafe extern "C" fn(*mut c_void, u32, *mut u32)>;
+type ImageNewFn = Option<
+    unsafe extern "C" fn(
+        *mut c_void,
+        u32,
+        u32,
+        u32,
+        u32,
+        *mut OdpImage,
+        *mut *const c_char,
+    ) -> bool,
+>;
+type ImageFreeFn = Option<unsafe extern "C" fn(*mut c_void, u32)>;
+type ComposeFn = Option<unsafe extern "C" fn(*mut c_void, u32, u64) -> bool>;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -174,6 +192,30 @@ pub struct OdpHeadOps {
     pub sample: SampleFn,
     /// Whether a retrace will come to pace the next sample the marks call for.
     pub retrace_armed: RetraceFn,
+    /// Board-GPU heads only: make, free and compose into the head's images.
+    pub image_new: ImageNewFn,
+    pub image_free: ImageFreeFn,
+    pub compose: ComposeFn,
+}
+
+/// What `image_new` fills in. The handles move to the library when it returns true.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct OdpImage {
+    pub size: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Bytes from one row to the next.
+    pub stride: u32,
+    pub fourcc: u32,
+    pub reserved: u32,
+    pub modifier: u64,
+    /// Windows: the adapter's LUID, high part first.
+    pub adapter_luid: u64,
+    /// The dma-buf, Windows buffer or Mach send right.
+    pub handle: OdpHandle,
+    /// Windows: the shared fence, or `ODP_HANDLE_NONE`.
+    pub fence: OdpHandle,
 }
 
 /// The adapter the board's GPU images live on.
@@ -247,6 +289,7 @@ enum HostCall {
     Input(InputEvent),
     Log(u32, String),
     Trace(u32, u32, u32, u32),
+    ImageFree(u32, u32),
     Stimulus(Stimulus),
     DelayMark(u32, u32),
     Retrace(u32),
@@ -259,7 +302,14 @@ struct Clock {
 }
 
 /// The engine's host: it only queues; `odp_dispatch` makes the calls.
-struct QueueHost(Arc<Mutex<Vec<HostCall>>>, Arc<Clock>);
+/// Making an image and starting a compose answer at once, so they call the head's callbacks where
+/// they are, on the host's thread.
+struct QueueHost(
+    Arc<Mutex<Vec<HostCall>>>,
+    Arc<Clock>,
+    Arc<Mutex<HashMap<u32, HeadCb>>>,
+    Arc<OnceLock<Completer>>,
+);
 
 impl Host for QueueHost {
     fn request_frame(&mut self, head: u32) {
@@ -290,6 +340,126 @@ impl Host for QueueHost {
     fn guest_ns(&mut self) -> Option<u64> {
         self.1.has.then(|| self.1.ns.load(Ordering::Relaxed))
     }
+    fn gpu_completer(&mut self, c: Completer) {
+        let _ = self.3.set(c);
+    }
+    fn gpu_image_new(
+        &mut self,
+        head: u32,
+        id: u32,
+        kind: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<GpuImage, String> {
+        let cb = lock(&self.2).get(&head).copied();
+        let Some(HeadCb {
+            image_new: Some(f),
+            opaque,
+            ..
+        }) = cb
+        else {
+            return Err("the head has no board GPU".into());
+        };
+        let mut out = OdpImage::zeroed();
+        let mut why: *const c_char = std::ptr::null();
+        // SAFETY: the host's callback, on the host's thread, given a struct and a string slot.
+        let made = unsafe { f(opaque, id, kind, width, height, &mut out, &mut why) };
+        if !made {
+            return Err(if why.is_null() {
+                "the board could not make the image".into()
+            } else {
+                // SAFETY: the host's NUL-terminated text, valid until this call returns.
+                unsafe { CStr::from_ptr(why) }
+                    .to_string_lossy()
+                    .into_owned()
+            });
+        }
+        take_image(kind, &out)
+    }
+    fn gpu_image_free(&mut self, head: u32, id: u32) {
+        lock(&self.0).push(HostCall::ImageFree(head, id));
+    }
+    fn gpu_compose(&mut self, head: u32, id: u32, token: u64) -> bool {
+        let cb = lock(&self.2).get(&head).copied();
+        match cb {
+            Some(HeadCb {
+                compose: Some(f),
+                opaque,
+                ..
+            }) => {
+                // SAFETY: the host's callback, on the host's thread.
+                unsafe { f(opaque, id, token) }
+            }
+            _ => false,
+        }
+    }
+}
+
+impl OdpImage {
+    fn zeroed() -> OdpImage {
+        let none = OdpHandle {
+            r#type: ODP_HANDLE_NONE,
+            reserved: 0,
+            u: OdpHandleValue {
+                ahb: std::ptr::null_mut(),
+            },
+        };
+        OdpImage {
+            size: std::mem::size_of::<OdpImage>() as u32,
+            width: 0,
+            height: 0,
+            stride: 0,
+            fourcc: 0,
+            reserved: 0,
+            modifier: 0,
+            adapter_luid: 0,
+            handle: none,
+            fence: none,
+        }
+    }
+}
+
+/// The image `f` filled in, with its handles taken. A refused image keeps nothing open: the host
+/// that returned true has given the handles up.
+fn take_image(kind: u32, o: &OdpImage) -> Result<GpuImage, String> {
+    let text = |what: &str, e: HandleError| match e {
+        HandleError::None => format!("{what}: no handle"),
+        HandleError::Invalid(why) => format!("{what}: {why}"),
+        HandleError::WrongKind => format!("{what}: a handle of another kind"),
+    };
+    let handle = match kind {
+        #[cfg(unix)]
+        wire::STORAGE_DMABUF => {
+            GpuHandle::DmaBuf(take_handle(o.handle).map_err(|e| text("dma-buf", e))?)
+        }
+        #[cfg(windows)]
+        wire::STORAGE_WIN32 => GpuHandle::Win32 {
+            buffer: take_handle(o.handle).map_err(|e| text("buffer", e))?,
+            fence: match o.fence.r#type {
+                ODP_HANDLE_NONE => None,
+                _ => Some(take_handle(o.fence).map_err(|e| text("fence", e))?),
+            },
+            luid: o.adapter_luid,
+        },
+        #[cfg(target_os = "macos")]
+        wire::STORAGE_IOSURFACE => {
+            if o.handle.r#type != ODP_HANDLE_MACH {
+                return Err("IOSurface: a handle of another kind".into());
+            }
+            // SAFETY: the type tag names the `mach_port` member.
+            let port = unsafe { o.handle.u.mach_port };
+            GpuHandle::Mach(crate::mach::MachPort::from_raw(port).map_err(|e| e.to_string())?)
+        }
+        _ => return Err("this kind is not lent on this host".into()),
+    };
+    Ok(GpuImage {
+        handle,
+        width: o.width,
+        height: o.height,
+        stride: o.stride,
+        fourcc: o.fourcc,
+        modifier: o.modifier,
+    })
 }
 
 struct HostCtx {
@@ -306,6 +476,9 @@ unsafe impl Sync for HostCtx {}
 struct HeadCb {
     sample: SampleFn,
     retrace_armed: RetraceFn,
+    image_new: ImageNewFn,
+    image_free: ImageFreeFn,
+    compose: ComposeFn,
     opaque: *mut c_void,
 }
 
@@ -321,7 +494,8 @@ struct Core {
     io_wake: Arc<Waker>,
     calls: Arc<Mutex<Vec<HostCall>>>,
     clock: Arc<Clock>,
-    heads: Mutex<HashMap<u32, HeadCb>>,
+    heads: Arc<Mutex<HashMap<u32, HeadCb>>>,
+    completer: Arc<OnceLock<Completer>>,
     host: HostCtx,
     /// What the socket thread found, until `odp_dispatch` takes it.
     ready: Mutex<Option<Ready>>,
@@ -575,12 +749,16 @@ fn build(
         has: host_ops.guest_ns.is_some(),
         ns: AtomicU64::new(0),
     });
-    let engine = Engine::new(
-        config,
-        Box::new(QueueHost(calls.clone(), clock.clone())),
-        wake.clone(),
-    )
-    .map_err(|e| format!("cannot start the producer: {e}"))?;
+    let heads = Arc::new(Mutex::new(HashMap::new()));
+    let completer = Arc::new(OnceLock::new());
+    let host = QueueHost(
+        calls.clone(),
+        clock.clone(),
+        heads.clone(),
+        completer.clone(),
+    );
+    let engine = Engine::new(config, Box::new(host), wake.clone())
+        .map_err(|e| format!("cannot start the producer: {e}"))?;
     let core = Arc::new(Core {
         engine: Mutex::new(engine),
         listener: Mutex::new(listener),
@@ -588,7 +766,8 @@ fn build(
         io_wake,
         calls,
         clock,
-        heads: Mutex::new(HashMap::new()),
+        heads,
+        completer,
         host: HostCtx {
             ops: host_ops,
             opaque,
@@ -680,6 +859,18 @@ fn run_calls(core: &Core) {
                     if let Some(f) = core.host.ops.delay_next_mark {
                         // SAFETY: the host's callback, on the host's thread.
                         unsafe { f(core.host.opaque, head, micros) };
+                    }
+                }
+                HostCall::ImageFree(head, id) => {
+                    let cb = lock(&core.heads).get(&head).copied();
+                    if let Some(HeadCb {
+                        image_free: Some(f),
+                        opaque,
+                        ..
+                    }) = cb
+                    {
+                        // SAFETY: the host's callback, on the host's thread.
+                        unsafe { f(opaque, id) };
                     }
                 }
                 HostCall::Retrace(h) => {
@@ -821,6 +1012,25 @@ pub unsafe extern "C" fn odp_wake_fd(p: *mut OdpProducer) -> i32 {
     }
 }
 
+/// Windows: an event handle that is signalled while `odp_dispatch` has work, for
+/// `qemu_add_wait_object`. It belongs to the producer. NULL elsewhere.
+///
+/// # Safety
+/// `p` is a live producer.
+#[no_mangle]
+pub unsafe extern "C" fn odp_wake_event(p: *mut OdpProducer) -> *mut c_void {
+    #[cfg(windows)]
+    {
+        let core = &(*p).core;
+        core.wake.0.event()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = p;
+        std::ptr::null_mut()
+    }
+}
+
 /// # Safety
 /// `p` is a live producer.
 #[no_mangle]
@@ -894,8 +1104,8 @@ pub unsafe extern "C" fn odp_head_add(
                 return std::ptr::null_mut();
             }
         };
-        let (sample, retrace_armed) = match read_prefixed(ops, std::mem::size_of::<u32>()) {
-            Ok(o) if o.sample.is_some() => (o.sample, o.retrace_armed),
+        let ops = match read_prefixed(ops, std::mem::size_of::<u32>()) {
+            Ok(o) if o.sample.is_some() => o,
             _ => {
                 core.log(
                     ODP_LOG_WARN,
@@ -944,12 +1154,15 @@ pub unsafe extern "C" fn odp_head_add(
         lock(&core.heads).insert(
             index,
             HeadCb {
-                sample,
-                retrace_armed,
+                sample: ops.sample,
+                retrace_armed: ops.retrace_armed,
+                image_new: ops.image_new,
+                image_free: ops.image_free,
+                compose: ops.compose,
                 opaque: head,
             },
         );
-        lock(&core.engine).set_retrace_hook(index, retrace_armed.is_some());
+        lock(&core.engine).set_retrace_hook(index, ops.retrace_armed.is_some());
         core.wake.wake();
         Box::into_raw(Box::new(OdpHead {
             core: core.clone(),
@@ -1009,6 +1222,52 @@ pub unsafe extern "C" fn odp_head_set_mode(
         }
         h.core.wake.wake();
     });
+}
+
+/// The board's GPU for the head: `ODP_GPU_*`. A viewer on a kind the board fills moves up
+/// when it becomes ready, and its connection ends when it becomes unusable.
+///
+/// # Safety
+/// `h` is a live head.
+#[no_mangle]
+pub unsafe extern "C" fn odp_head_set_gpu(h: *mut OdpHead, state: u32) {
+    let h = &*h;
+    guard(&h.core, (), || {
+        let state = match state {
+            ODP_GPU_OPENING => GpuState::Opening,
+            ODP_GPU_READY => GpuState::Ready,
+            ODP_GPU_UNUSABLE => GpuState::Unusable,
+            _ => GpuState::None,
+        };
+        lock(&h.core.engine).set_gpu_state(h.head, state);
+        h.core.wake.wake();
+    });
+}
+
+/// The board finished composing into the image the compose `token` names, or could not.
+/// Any thread; the image is the head's picture once the host's next `odp_dispatch` runs.
+///
+/// # Safety
+/// `p` is live; `why` is NULL or a NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn odp_compose_done(
+    p: *mut OdpProducer,
+    token: u64,
+    ok: bool,
+    why: *const c_char,
+) {
+    let core = &(*p).core;
+    if core.dead.load(Ordering::SeqCst) {
+        return;
+    }
+    let why = if why.is_null() {
+        String::new()
+    } else {
+        CStr::from_ptr(why).to_string_lossy().into_owned()
+    };
+    if let Some(c) = core.completer.get() {
+        c.done(token, ok, &why);
+    }
 }
 
 /// Mark `count` lines from `first` changed. Any thread.
@@ -1551,6 +1810,9 @@ mod tests {
                 size: std::mem::size_of::<OdpHeadOps>() as u32,
                 sample: Some(ignore_sample),
                 retrace_armed: None,
+                image_new: None,
+                image_free: None,
+                compose: None,
             };
             let head = odp_head_add(p, &spec, &hops, std::ptr::null_mut());
             assert!(!head.is_null());
@@ -1644,6 +1906,9 @@ mod tests {
             size: std::mem::size_of::<OdpHeadOps>() as u32,
             sample: Some(ignore_sample),
             retrace_armed: None,
+            image_new: None,
+            image_free: None,
+            compose: None,
         }
     }
 

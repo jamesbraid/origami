@@ -1,8 +1,10 @@
 //! The reference producer's hosts: test pictures driven by `qemu.test`
 //! stimuli, in the pull style and the push style.
 
+use crate::board::{Completer, GpuImage};
 use crate::engine::{Config, HeadSpec, Host, InputEvent};
 use crate::lines::Marks;
+use crate::reference_board::FakeBoard;
 use crate::server::{Handle, Producer};
 use origami_display_wire::testext::{self, kind, pattern, Stimulus};
 use std::collections::HashMap;
@@ -89,11 +91,20 @@ impl Pictures {
         testext::pattern_line10(s.pat, s.seed, s.step, s.h, y, &mut row[..s.w as usize]);
         true
     }
+
+    /// Line `y` into a row of any width: what the source has, then zeros.
+    fn line_into(&self, head: u32, y: u32, out: &mut [u32]) {
+        let n = self.srcs.get(&head).map_or(0, |s| s.w as usize);
+        let mut row = vec![0u32; n.max(out.len())];
+        self.line(head, y, &mut row);
+        out.copy_from_slice(&row[..out.len()]);
+    }
 }
 
 /// Pull style: the producer asks for the lines the stimulus marked.
 pub struct PullHost {
     pics: Pictures,
+    pub board: Arc<Mutex<FakeBoard>>,
     sizes: HashMap<u32, (u32, u32)>,
     pub events: Arc<Mutex<Vec<InputEvent>>>,
 }
@@ -102,6 +113,7 @@ impl PullHost {
     pub fn new() -> PullHost {
         PullHost {
             pics: Pictures::default(),
+            board: Arc::default(),
             sizes: HashMap::new(),
             events: Default::default(),
         }
@@ -147,6 +159,27 @@ impl Host for PullHost {
     fn inject(&mut self, ev: &InputEvent) {
         self.events.lock().unwrap().push(ev.clone());
     }
+    fn gpu_completer(&mut self, c: Completer) {
+        self.board.lock().unwrap().set_completer(c);
+    }
+    fn gpu_image_new(
+        &mut self,
+        _head: u32,
+        id: u32,
+        kind: u32,
+        w: u32,
+        h: u32,
+    ) -> Result<GpuImage, String> {
+        self.board.lock().unwrap().image_new(id, kind, w, h)
+    }
+    fn gpu_image_free(&mut self, _head: u32, id: u32) {
+        self.board.lock().unwrap().image_free(id);
+    }
+    fn gpu_compose(&mut self, head: u32, id: u32, token: u64) -> bool {
+        let pics = &self.pics;
+        let mut board = self.board.lock().unwrap();
+        board.compose(id, token, |y, row| pics.line_into(head, y, row))
+    }
 }
 
 struct PushShared {
@@ -161,6 +194,7 @@ struct PushShared {
 /// whole picture over, as iris's renderer does.
 pub struct PushHost {
     shared: Arc<PushShared>,
+    pub board: Arc<Mutex<FakeBoard>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -177,6 +211,7 @@ impl PushHost {
         let thread = std::thread::spawn(move || compose_loop(s2));
         PushHost {
             shared,
+            board: Arc::default(),
             thread: Some(thread),
         }
     }
@@ -283,6 +318,27 @@ impl Host for PushHost {
         if let Some(s) = self.shared.pics.lock().unwrap().srcs.get_mut(&head) {
             s.delay_us = micros;
         }
+    }
+    fn gpu_completer(&mut self, c: Completer) {
+        self.board.lock().unwrap().set_completer(c);
+    }
+    fn gpu_image_new(
+        &mut self,
+        _head: u32,
+        id: u32,
+        kind: u32,
+        w: u32,
+        h: u32,
+    ) -> Result<GpuImage, String> {
+        self.board.lock().unwrap().image_new(id, kind, w, h)
+    }
+    fn gpu_image_free(&mut self, _head: u32, id: u32) {
+        self.board.lock().unwrap().image_free(id);
+    }
+    fn gpu_compose(&mut self, head: u32, id: u32, token: u64) -> bool {
+        let pics = self.shared.pics.lock().unwrap();
+        let mut board = self.board.lock().unwrap();
+        board.compose(id, token, |y, row| pics.line_into(head, y, row))
     }
 }
 

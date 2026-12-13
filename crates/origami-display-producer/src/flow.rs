@@ -1,7 +1,7 @@
 //! Sampling, sets, leases and the delivery rule.
 
 use crate::engine::*;
-use crate::kinds::{self, Failure, Kind, Reference};
+use crate::kinds::{self, Failure, Kind, Reference, Source};
 use crate::lines::Lines;
 use origami_display_wire::gpu_buffers::reason;
 use origami_display_wire::wire::{self, Damage, Frame};
@@ -893,7 +893,10 @@ impl Engine {
 
     fn sampling_in_progress(&self, h: u32) -> bool {
         let hd = &self.heads[h as usize];
-        hd.held.is_some() || hd.push_open.is_some() || hd.reserved.is_some()
+        hd.held.is_some()
+            || hd.push_open.is_some()
+            || hd.reserved.is_some()
+            || self.board_composing(h)
     }
 
     /// Bind a `SAMPLE_NOW` once its viewer has credit to receive the result.
@@ -983,10 +986,15 @@ impl Engine {
         self.stats.samples += 1;
         self.heads[hu].sample_input_seq = self.echo_seq;
         let Engine {
-            host, heads, stats, ..
+            host,
+            heads,
+            stats,
+            board,
+            ..
         } = self;
         let hd = &mut heads[hu];
         let taken = hd.marks.take(hd.h);
+        board.note_marks(h, !taken.is_empty());
         let mut changed = Lines::new(hd.h);
         let (w, stride) = (hd.w as usize, hd.stride as usize);
         let mut row = vec![0u32; w];
@@ -1026,8 +1034,15 @@ impl Engine {
         self.complete_sample(h, id, start, changed);
     }
 
+    /// Steps 4 and 5 of a sample, after the board has composed the picture a board kind lends.
+    pub(crate) fn complete_sample(&mut self, h: u32, id: u64, sample_ns: u64, changed: Lines) {
+        if !self.board_defer(h, id, sample_ns, &changed) {
+            self.finish_sample(h, id, sample_ns, changed);
+        }
+    }
+
     /// Steps 4 and 5 of a sample: raise `N`, spread the damage, deliver.
-    pub(crate) fn complete_sample(&mut self, h: u32, id: u64, sample_ns: u64, mut changed: Lines) {
+    pub(crate) fn finish_sample(&mut self, h: u32, id: u64, sample_ns: u64, mut changed: Lines) {
         let hu = h as usize;
         let guest = self.host.guest_ns().unwrap_or(0);
         let first = !self.heads[hu].mode_ready;
@@ -1191,7 +1206,8 @@ impl Engine {
         hd.latest = Some((id, now));
         hd.sample_input_seq = self.echo_seq;
         // Changes marked before this point are in the picture the host composes next.
-        let _ = hd.marks.take(hd.h);
+        let taken = hd.marks.take(hd.h);
+        self.board.note_marks(h, !taken.is_empty());
         Some((id, now))
     }
 
@@ -1325,6 +1341,7 @@ impl Engine {
         hd.latest = Some((id, start));
         hd.sample_input_seq = self.echo_seq;
         let lines = hd.marks.take(hd.h);
+        self.board.note_marks(h, !lines.is_empty());
         Some(RowSample {
             id,
             start,
@@ -1580,7 +1597,8 @@ impl Engine {
             vh.last_lent = saved_prev;
             return;
         };
-        if !self.heads[hu].sets[si].slots[ix].stale.is_empty() {
+        let from_reference = self.heads[hu].sets[si].kind.source == Source::CpuFrame;
+        if from_reference && !self.heads[hu].sets[si].slots[ix].stale.is_empty() {
             if let Err(f) = self.fill_slot(h, si, ix) {
                 return if self.heads[hu].sets[si].kind.is_gpu() {
                     self.fail_gpu(vi, h, f)
@@ -1674,6 +1692,9 @@ impl Engine {
     }
 
     fn pick_slot(&mut self, h: u32, si: usize) -> Option<usize> {
+        if self.heads[h as usize].sets[si].kind.source == Source::BoardGpu {
+            return self.board_current_ix(h, si);
+        }
         let set = &self.heads[h as usize].sets[si];
         if let Some(p) = set
             .slots

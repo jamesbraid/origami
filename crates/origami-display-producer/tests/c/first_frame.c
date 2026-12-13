@@ -4,10 +4,13 @@
  * 1 once it has checked the first frame and sent a key press, 2 when it has
  * checked the second frame.
  */
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include "origami_display_producer.h"
 
+#include <fcntl.h>
 #include <poll.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -86,6 +89,8 @@ size_t odpt_sizeof(int which)
     case 5: return sizeof(OdpCounters);
     case 6: return sizeof(OdpHandle);
     case 7: return offsetof(OdpConfig, listen_fd);
+    case 8: return sizeof(OdpImage);
+    case 9: return sizeof(OdpAdapter);
     }
     return 0;
 }
@@ -197,3 +202,158 @@ int odpt_bad_configs(const char *path)
     odp_string_free(NULL);
     return 0;
 }
+
+#ifdef __linux__
+/* A board host: images are memfds sent as dma-bufs, composed from odpt_pixel. */
+enum { IMAGES = 8, STRIDE = 256 };
+
+struct board {
+    OdpProducer *p;
+    OdpHead *head;
+    uint32_t generation;
+    struct { uint32_t id; int fd; } image[IMAGES];
+    uint32_t made, freed, composed;
+};
+
+static bool on_image_new(void *opaque, uint32_t id, uint32_t kind, uint32_t w, uint32_t h,
+                         OdpImage *out, const char **why)
+{
+    struct board *b = opaque;
+    if (kind != 2 || w != W || h != H) {
+        *why = "this board makes 64 by 16 dma-bufs";
+        return false;
+    }
+    for (int i = 0; i < IMAGES; i++) {
+        if (!b->image[i].id) {
+            int fd = memfd_create("odpt-image", MFD_CLOEXEC);
+            if (fd < 0 || ftruncate(fd, STRIDE * H) != 0) {
+                *why = "no memory for the image";
+                return false;
+            }
+            b->image[i].id = id;
+            b->image[i].fd = fd;
+            b->made++;
+            out->width = w;
+            out->height = h;
+            out->stride = STRIDE;
+            out->fourcc = 0x34325258; /* XR24 */
+            out->handle.type = ODP_HANDLE_FD;
+            out->handle.u.fd = dup(fd);
+            return true;
+        }
+    }
+    *why = "too many images";
+    return false;
+}
+
+static void on_image_free(void *opaque, uint32_t id)
+{
+    struct board *b = opaque;
+    for (int i = 0; i < IMAGES; i++) {
+        if (b->image[i].id == id) {
+            close(b->image[i].fd);
+            b->image[i].id = 0;
+            b->freed++;
+        }
+    }
+}
+
+static bool on_compose(void *opaque, uint32_t id, uint64_t token)
+{
+    struct board *b = opaque;
+    for (int i = 0; i < IMAGES; i++) {
+        if (b->image[i].id != id) {
+            continue;
+        }
+        uint32_t *px = mmap(NULL, STRIDE * H, PROT_READ | PROT_WRITE, MAP_SHARED,
+                            b->image[i].fd, 0);
+        if (px == MAP_FAILED) {
+            return false;
+        }
+        for (uint32_t y = 0; y < H; y++) {
+            for (uint32_t x = 0; x < W; x++) {
+                px[y * (STRIDE / 4) + x] = odpt_pixel(y == CHANGED_ROW ? b->generation : 0, x, y);
+            }
+        }
+        munmap(px, STRIDE * H);
+        b->composed++;
+        odp_compose_done(b->p, token, true, NULL);
+        return true;
+    }
+    return false;
+}
+
+static void on_board_sample(void *opaque)
+{
+    struct board *b = opaque;
+    odp_sample(b->head, NULL, NULL, b);
+}
+
+/* out: images made, images freed, composes. Returns 0, or the step that failed. */
+int odpt_board(const char *path, const volatile int *stage, uint32_t out[3])
+{
+    struct board b;
+    memset(&b, 0, sizeof b);
+    OdpConfig cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.size = sizeof cfg;
+    cfg.path = path;
+    cfg.listen_fd = -1;
+    b.p = odp_new(&cfg, NULL, &b, NULL);
+    if (!b.p) {
+        return 1;
+    }
+    OdpAdapter adapter;
+    memset(&adapter, 0, sizeof adapter);
+    adapter.size = sizeof adapter;
+    for (int i = 0; i < 16; i++) {
+        adapter.device_uuid[i] = (uint8_t)(0x10 + i);
+        adapter.driver_uuid[i] = (uint8_t)(0xa0 + i);
+    }
+    odp_set_gpu_adapter(b.p, &adapter);
+    OdpHeadSpec spec = { sizeof spec, W, H, 60000, 0, 0, 0, "board" };
+    OdpHeadOps hops = { .size = sizeof hops,
+                        .sample = on_board_sample,
+                        .image_new = on_image_new,
+                        .image_free = on_image_free,
+                        .compose = on_compose };
+    b.head = odp_head_add(b.p, &spec, &hops, &b);
+    if (!b.head) {
+        odp_free(b.p);
+        return 2;
+    }
+    odp_head_set_gpu(b.head, ODP_GPU_READY);
+    odp_head_mark(b.head, 0, H);
+
+    int fd = odp_wake_fd(b.p);
+    int rc = 3;
+    bool marked = false;
+    int64_t end = now_ms() + 15000;
+    while (now_ms() < end) {
+        struct pollfd pfd = { fd, POLLIN, 0 };
+        poll(&pfd, 1, 10);
+        odp_dispatch(b.p);
+        if (*stage == 1 && !marked) {
+            b.generation = 1;
+            odp_head_mark(b.head, CHANGED_ROW, 1);
+            marked = true;
+        }
+        if (*stage == 2) {
+            rc = 0;
+            break;
+        }
+    }
+    out[0] = b.made;
+    out[2] = b.composed;
+    odp_head_remove(b.head);
+    odp_free(b.p);
+    /* the library frees nothing after the head goes: the host's own images are its to close */
+    for (int i = 0; i < IMAGES; i++) {
+        if (b.image[i].id) {
+            close(b.image[i].fd);
+        }
+    }
+    out[1] = b.freed;
+    return rc;
+}
+#endif /* __linux__ */

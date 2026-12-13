@@ -74,6 +74,27 @@ pub trait Host: Send {
     /// between the bit and the flag.
     fn delay_next_mark(&mut self, _head: u32, _micros: u32) {}
     fn inject(&mut self, _ev: &InputEvent) {}
+    /// The producer's handle for finishing composes from the host's own threads.
+    fn gpu_completer(&mut self, _c: crate::board::Completer) {}
+    /// Make image `id` of kind `kind` for `head`'s mode. Runs on the host's thread with the
+    /// producer's lock held: it must not call back in.
+    fn gpu_image_new(
+        &mut self,
+        _head: u32,
+        _id: u32,
+        _kind: u32,
+        _width: u32,
+        _height: u32,
+    ) -> Result<crate::board::GpuImage, String> {
+        Err("this host has no board GPU".into())
+    }
+    /// No viewer holds the image and no compose is using it: destroy it.
+    fn gpu_image_free(&mut self, _head: u32, _id: u32) {}
+    /// Start composing the head's picture into image `id`; the host ends it with
+    /// `Completer::done(token, ..)`. False: the board cannot compose now.
+    fn gpu_compose(&mut self, _head: u32, _id: u32, _token: u64) -> bool {
+        false
+    }
     /// One line for the host's log: a path choice or a failure.
     fn log(&mut self, _level: LogLevel, _text: &str) {}
     /// A path was chosen for `head` of `viewer`: its kind and reason code.
@@ -163,6 +184,7 @@ pub(crate) struct Slot {
 pub(crate) enum PixelStorage {
     Shm(Shm),
     Ahb(crate::ahb::Buffer),
+    Board(crate::board::Image),
 }
 
 impl PixelStorage {
@@ -170,6 +192,7 @@ impl PixelStorage {
         match self {
             Self::Shm(shm) => shm.size,
             Self::Ahb(buffer) => buffer.size(),
+            Self::Board(image) => image.size(),
         }
     }
 
@@ -179,6 +202,8 @@ impl PixelStorage {
         match self {
             Self::Shm(_) => true,
             Self::Ahb(_) => lent == 0,
+            // An image is lent again while its viewer holds it: it is only replaced by a compose.
+            Self::Board(_) => true,
         }
     }
 }
@@ -457,6 +482,7 @@ pub struct Engine {
     pub(crate) echo_seq: u32,
     pub(crate) next_conn: u64,
     pub(crate) faults: crate::path::Faults,
+    pub(crate) board: crate::board::Board,
     /// Windows: ended connections, kept so a returning viewer learns its orphans.
     pub(crate) departed: VecDeque<Departed>,
     /// The keyboard LEDs the guest shows, sent with `INPUT_STATE`.
@@ -547,6 +573,7 @@ impl Engine {
             echo_seq: 0,
             next_conn: 1,
             faults: crate::path::Faults::new(cfg_fault),
+            board: Default::default(),
             departed: VecDeque::new(),
             leds: 0,
             gpu_adapter: None,
@@ -557,6 +584,8 @@ impl Engine {
         })
         .map(|mut e| {
             e.state_region = e.alloc_region();
+            let completer = e.board.completer(&e.waker);
+            e.host.gpu_completer(completer);
             e
         })
     }
@@ -572,10 +601,10 @@ impl Engine {
         self.viewers.iter().any(|v| v.live && v.steers)
     }
 
-    /// The adapter the board's GPU images live on. An all-zero device UUID is
-    /// ignored: a failed query must not become an adapter a viewer matches.
+    /// The adapter the board's GPU images live on. An all-zero identity is ignored: a
+    /// failed query must not become an adapter a viewer matches.
     pub fn set_gpu_adapter(&mut self, a: &GpuAdapter) {
-        if a.device_uuid != [0; 16] {
+        if a.device_uuid != [0; 16] || a.luid != 0 {
             self.gpu_adapter = Some(*a);
         }
     }

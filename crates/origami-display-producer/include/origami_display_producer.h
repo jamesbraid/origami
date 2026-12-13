@@ -17,8 +17,6 @@
  * closes its viewers with ERROR INTERNAL, logs through OdpHostOps.log, and
  * ignores every further call; the host keeps running.
  *
- * Not built yet: board-GPU kinds (images, compose). They arrive as new
- * fields at the end of a struct or as new functions.
  */
 #ifndef ORIGAMI_DISPLAY_PRODUCER_H
 #define ORIGAMI_DISPLAY_PRODUCER_H
@@ -146,6 +144,9 @@ void odp_string_free(char *s);
  * odp_dispatch. odp_wake_fd is -1 elsewhere. */
 int odp_wake_fd(OdpProducer *p);
 void odp_dispatch(OdpProducer *p);
+/* Windows: wait on this HANDLE instead; it belongs to the producer and is signalled
+ * while odp_dispatch has work. NULL elsewhere. */
+void *odp_wake_event(OdpProducer *p);
 
 /* Heads and modes. */
 enum {
@@ -165,6 +166,23 @@ typedef struct OdpHeadSpec {
     const char *label;           /* NULL: "head" */
 } OdpHeadSpec;
 
+/* What image_new fills in for one image, whose handle (and Windows fence) move
+ * to the library when image_new returns true. handle is a dma-buf descriptor
+ * (kind 2, ODP_HANDLE_FD), a Windows shared buffer (kind 4, ODP_HANDLE_WIN32)
+ * or an IOSurface's Mach send right (kind 5, ODP_HANDLE_MACH). Pixels are XRGB8888
+ * (fourcc 0x34325258), stride bytes a row. */
+typedef struct OdpImage {
+    uint32_t size;
+    uint32_t width, height;
+    uint32_t stride;
+    uint32_t fourcc;
+    uint32_t reserved;
+    uint64_t modifier;           /* dma-buf: 0, linear */
+    uint64_t adapter_luid;       /* Windows: the adapter's LUID, high part first */
+    OdpHandle handle;
+    OdpHandle fence;             /* Windows: the shared fence, or ODP_HANDLE_NONE */
+} OdpImage;
+
 typedef struct OdpHeadOps {
     uint32_t size;
     /* A viewer wants a picture: begin a sample. Call odp_sample from here or
@@ -174,6 +192,21 @@ typedef struct OdpHeadOps {
      * (false while the machine is stopped). If so the sample waits for
      * odp_head_retrace; a viewer's SAMPLE_NOW does not wait. NULL: never. */
     bool (*retrace_armed)(void *head);
+    /* Board-GPU heads only; NULL for the rest. image_new and compose run on the
+     * host's thread inside odp_dispatch or another odp_ call, with the library's
+     * lock held: they must not call odp_* (odp_compose_done excepted). */
+    /* Make image id of kind (the storage class: 2 dma-buf, 4 D3D12, 5 IOSurface) for
+     * the head's mode. On false, *why may point at a string that stays valid until
+     * image_new returns, which the library copies. */
+    bool (*image_new)(void *head, uint32_t id, uint32_t kind, uint32_t width, uint32_t height,
+                      OdpImage *out, const char **why);
+    /* No viewer holds image id and no compose uses it: destroy it. Runs inside
+     * odp_dispatch with no library lock held. Not called once the head is removed:
+     * free the head's images then. */
+    void (*image_free)(void *head, uint32_t id);
+    /* Start composing the head's picture, overlays included, into image id, and
+     * call odp_compose_done(token) when it ends. False: the board cannot now. */
+    bool (*compose)(void *head, uint32_t id, uint64_t token);
 } OdpHeadOps;
 
 /* NULL on failure (the reason goes to OdpHostOps.log): no room for another
@@ -188,6 +221,16 @@ uint32_t odp_head_index(const OdpHead *h);
  * above 16384 is refused and the mode stays. */
 void odp_head_set_mode(OdpHead *h, uint32_t width, uint32_t height, uint32_t refresh_mhz,
                        uint32_t flags);
+
+/* The board's GPU for a head: whether its images can be made and composed. A
+ * head starts at NONE (no GPU source: viewers get shared memory). */
+enum {
+    ODP_GPU_NONE,
+    ODP_GPU_OPENING,   /* still opening: viewers get shared memory, then are told */
+    ODP_GPU_READY,
+    ODP_GPU_UNUSABLE,  /* a viewer on its images has its connection ended */
+};
+void odp_head_set_gpu(OdpHead *h, uint32_t state);
 
 /* Samples. Rows are 0xXXRRGGBB words, width of them per row. */
 typedef void (*OdpResolveRow)(void *opaque, uint32_t y, uint32_t *dst);
@@ -211,6 +254,12 @@ void odp_head_set_wide(OdpHead *h, bool wide);
 void odp_sample(OdpHead *h, OdpResolveRow resolve, OdpResolveRow resolve10, void *opaque);
 void odp_sample_defer(OdpHead *h);
 void odp_sample_resume(OdpHead *h, OdpResolveRow resolve, OdpResolveRow resolve10, void *opaque);
+/* Any thread: the compose the host's callback began under token ended, whole or
+ * not (why may be NULL). The image is the head's picture when the host next calls
+ * odp_dispatch; a false ends the viewer's connection with ERROR GPU_BUFFERS. A
+ * sample on a board head waits for it, so the board's marks must reach the
+ * library through odp_head_mark and odp_sample (resolve may be NULL). */
+void odp_compose_done(OdpProducer *p, uint64_t token, bool ok, const char *why);
 
 /* Cursor. A zero size or NULL argb hides the image; sides above 256 are dropped. */
 void odp_head_cursor_define(OdpHead *h, uint32_t width, uint32_t height, int32_t hot_x,
@@ -227,7 +276,9 @@ void odp_head_set_cursor_embedded(OdpHead *h, bool embedded);
 /* The keyboard LEDs the guest shows, sent to every viewer. */
 void odp_set_leds(OdpProducer *p, uint32_t leds);
 
-/* The adapter the board's GPU images live on; an all-zero device UUID is ignored. */
+/* The adapter the board's GPU images live on, for viewers to match against
+ * their own: a viewer on another adapter gets shared memory. An all-zero device
+ * UUID is ignored; until it is set images are lent to any viewer. */
 typedef struct OdpAdapter {
     uint32_t size;
     uint8_t device_uuid[16];

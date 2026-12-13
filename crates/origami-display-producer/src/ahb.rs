@@ -156,6 +156,7 @@ pub(crate) fn prepare(e: &mut Engine, vi: usize) -> Result<(), Failure> {
     let grant = Grant {
         handle: Arc::new(peer.into()),
         writable: false,
+        same_access: false,
     };
     e.queue(vi, side_socket(index), Some(grant), Tag::Plain);
     Ok(())

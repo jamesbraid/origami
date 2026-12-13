@@ -21,6 +21,7 @@ impl Shm {
         Grant {
             handle: self.fd.clone(),
             writable: self.viewer_writable,
+            same_access: false,
         }
     }
 }

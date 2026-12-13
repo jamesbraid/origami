@@ -4969,6 +4969,7 @@ name = "origami-display-producer"
 version = "0.0.0"
 dependencies = [
  "libc",
+ "mach2",
  "memmap2",
  "origami-display",
  "origami-display-wire",

@@ -10,6 +10,9 @@ pub struct Grant {
     pub handle: std::sync::Arc<Passed>,
     #[cfg_attr(unix, allow(dead_code))]
     pub writable: bool,
+    /// A GPU object's handle: the viewer's copy keeps the source's access instead of a section's.
+    #[cfg_attr(unix, allow(dead_code))]
+    pub same_access: bool,
 }
 
 #[cfg(unix)]
@@ -300,7 +303,8 @@ mod imp {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
     use std::sync::atomic::{AtomicBool, Ordering};
     use windows_sys::Win32::Foundation::{
-        DuplicateHandle, GetLastError, DUPLICATE_CLOSE_SOURCE, HANDLE, INVALID_HANDLE_VALUE,
+        DuplicateHandle, GetLastError, DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS, HANDLE,
+        INVALID_HANDLE_VALUE,
     };
     use windows_sys::Win32::Networking::WinSock as ws;
     use windows_sys::Win32::Security::{
@@ -311,8 +315,8 @@ mod imp {
         SECTION_QUERY,
     };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_DUP_HANDLE,
-        PROCESS_QUERY_LIMITED_INFORMATION,
+        CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, ResetEvent, SetEvent,
+        PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
     const READ_CONTROL: u32 = 0x2_0000;
@@ -420,9 +424,14 @@ mod imp {
             } else {
                 0
             };
+        let (access, options) = if grant.same_access {
+            (0, DUPLICATE_SAME_ACCESS)
+        } else {
+            (access, 0)
+        };
         let mut out: HANDLE = std::ptr::null_mut();
-        // SAFETY: duplicating our section into the peer with the access the
-        // contract names, not the source's full access.
+        // SAFETY: duplicating our handle into the peer with the access the
+        // contract names for a section, or the source's own for a GPU object.
         let ok = unsafe {
             DuplicateHandle(
                 GetCurrentProcess(),
@@ -431,7 +440,7 @@ mod imp {
                 &mut out,
                 access,
                 0,
-                0,
+                options,
             )
         };
         if ok == 0 {
@@ -538,6 +547,8 @@ mod imp {
         rx: UnixStream,
         tx: UnixStream,
         pending: AtomicBool,
+        /// Signalled while a wake-up is unread, for a host that waits on a handle.
+        event: OwnedHandle,
     }
 
     impl Wake {
@@ -545,16 +556,29 @@ mod imp {
             let (rx, tx) = UnixStream::pair()?;
             rx.set_nonblocking(true)?;
             tx.set_nonblocking(true)?;
+            // SAFETY: an anonymous manual-reset event, not signalled.
+            let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+            if event.is_null() {
+                return Err(io::Error::last_os_error());
+            }
             Ok(Wake {
                 rx,
                 tx,
                 pending: AtomicBool::new(false),
+                // SAFETY: a fresh event handle.
+                event: unsafe { OwnedHandle::from_raw_handle(event as RawHandle) },
             })
+        }
+        /// The event handle, owned by this `Wake`.
+        pub fn event(&self) -> *mut std::ffi::c_void {
+            self.event.as_raw_handle()
         }
         pub fn wake(&self) {
             use std::io::Write;
             if !self.pending.swap(true, Ordering::AcqRel) {
                 let _ = (&self.tx).write(&[1]);
+                // SAFETY: our own event handle.
+                unsafe { SetEvent(self.event.as_raw_handle() as HANDLE) };
             }
         }
         pub fn drain(&self) {
@@ -564,6 +588,12 @@ mod imp {
             // After the reads: a wake that lands before them has its byte read
             // here, and must not leave `pending` set with nothing to read.
             self.pending.store(false, Ordering::Release);
+            // A wake that landed since the reads left a byte: its event must survive the reset.
+            // SAFETY: our own event handle.
+            unsafe { ResetEvent(self.event.as_raw_handle() as HANDLE) };
+            if poll(&[(self.rx.sock(), false)], 0).is_ok_and(|r| r[0].0) {
+                unsafe { SetEvent(self.event.as_raw_handle() as HANDLE) };
+            }
         }
         pub fn sock(&self) -> origami_display_wire::sys::RawSock {
             self.rx.sock()

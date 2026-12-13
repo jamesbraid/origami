@@ -96,6 +96,8 @@ impl Faults {
 pub(crate) struct GpuNeg {
     pub index: u8,
     pub kinds: Vec<KindOffer>,
+    /// What the accept said of each offered kind: the failure, if it cannot be lent.
+    pub verdicts: Vec<(u32, Option<Failure>)>,
 }
 
 /// A temporary cause the producer will announce the end of.
@@ -172,14 +174,20 @@ impl Engine {
             return Ok(());
         }
         let kinds = gb::decode_offer(&offer.payload).map_err(|e| e.0)?;
-        let answers: Vec<KindAnswer> = kinds
-            .iter()
-            .map(|k| KindAnswer {
+        let mut answers = vec![];
+        let mut verdicts = vec![];
+        for k in &kinds {
+            let (carriage, fail) = match self.answer_kind(vi, k) {
+                Ok(c) => (c, None),
+                Err(f) => (vec![], Some(f)),
+            };
+            answers.push(KindAnswer {
                 kind: k.kind,
-                status: self.kind_status(k),
-                carriage: vec![],
-            })
-            .collect();
+                status: fail.as_ref().map_or(0, |f| f.reason),
+                carriage,
+            });
+            verdicts.push((k.kind, fail));
+        }
         let index = accepts.len() as u8 + 1;
         accepts.push(Accept {
             name: gb::NAME.into(),
@@ -187,19 +195,51 @@ impl Engine {
             index,
             payload: gb::encode_accept(&answers),
         });
-        self.viewers[vi].gpu = Some(GpuNeg { index, kinds });
+        // A viewer that registers its Mach port by the older name finds the service there.
+        let mach = answers
+            .iter()
+            .find(|a| a.kind == wire::STORAGE_IOSURFACE && a.status == 0 && !a.carriage.is_empty());
+        if let (Some(a), true) = (
+            mach,
+            hello.offers.iter().any(|o| o.name == wire::EXT_IOSURFACE),
+        ) {
+            accepts.push(Accept {
+                name: wire::EXT_IOSURFACE.into(),
+                version: 1,
+                index: accepts.len() as u8 + 1,
+                payload: a.carriage.clone(),
+            });
+        }
+        self.viewers[vi].gpu = Some(GpuNeg {
+            index,
+            kinds,
+            verdicts,
+        });
         Ok(())
     }
 
-    /// Whether this producer can lend an offered kind on this host: zero, or a reason.
-    fn kind_status(&self, offer: &KindOffer) -> u32 {
+    /// Whether this producer can lend an offered kind on this host: what the kind needs to
+    /// travel, or the failure.
+    fn answer_kind(&mut self, vi: usize, offer: &KindOffer) -> Result<Vec<u8>, Failure> {
         if offer.withheld != 0 {
-            return reason::WITHHELD;
+            return Err(Failure::new(
+                reason::WITHHELD,
+                gb::reason_name(offer.withheld),
+            ));
         }
-        match kinds::find(offer.kind) {
-            Some(k) if (k.available)(&self.cfg).is_ok() && (k.check)(offer).is_ok() => 0,
-            _ => reason::MISMATCH,
-        }
+        let Some(kind) = kinds::find(offer.kind) else {
+            return Err(Failure::new(
+                reason::MISMATCH,
+                format!(
+                    "kind: {} is not made by this producer",
+                    gb::kind_name(offer.kind)
+                ),
+            ));
+        };
+        (kind.available)(&self.cfg)
+            .map_err(|why| Failure::new(reason::MISMATCH, format!("{}: {why}", kind.name())))?;
+        (kind.check)(offer)?;
+        (kind.negotiate)(self, vi, offer)
     }
 
     /// The temporary or head-level cause that stops a kind being lent now.
@@ -258,6 +298,14 @@ impl Engine {
         (kind.available)(&self.cfg)
             .map_err(|why| Failure::new(reason::MISMATCH, format!("{}: {why}", kind.name())))?;
         (kind.check)(offer)?;
+        let verdict = self.viewers[vi]
+            .gpu
+            .as_ref()
+            .and_then(|g| g.verdicts.iter().find(|(k, _)| *k == kind.class))
+            .and_then(|(_, f)| f.clone());
+        if let Some(f) = verdict {
+            return Err(f);
+        }
         if let Some(b) = self.blocker(vi, head, kind) {
             return Err(b);
         }
@@ -549,6 +597,7 @@ impl Engine {
 
     /// Announce the end of a temporary cause once it has stayed clear.
     pub(crate) fn tick(&mut self) {
+        self.board_tick();
         let now = Instant::now();
         for vi in 0..self.viewers.len() {
             if !self.viewers[vi].live {
@@ -596,8 +645,10 @@ impl Engine {
 }
 
 #[cfg(test)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod tests {
     use super::*;
+    use crate::reference_board::FakeBoard;
     use crate::{Config, HeadSpec, Producer};
     use origami_display_wire::sys::{AsSock, UnixStream};
     use origami_display_wire::transport::Reader;
@@ -608,11 +659,31 @@ mod tests {
 
     type Logs = Arc<Mutex<Vec<(LogLevel, String)>>>;
 
-    struct Quiet(Logs);
+    struct Quiet(Logs, Arc<Mutex<FakeBoard>>);
 
     impl Host for Quiet {
         fn log(&mut self, level: LogLevel, text: &str) {
             self.0.lock().unwrap().push((level, text.to_string()));
+        }
+        fn gpu_completer(&mut self, c: crate::Completer) {
+            self.1.lock().unwrap().set_completer(c);
+        }
+        fn gpu_image_new(
+            &mut self,
+            _head: u32,
+            id: u32,
+            kind: u32,
+            w: u32,
+            h: u32,
+        ) -> Result<crate::GpuImage, String> {
+            self.1.lock().unwrap().image_new(id, kind, w, h)
+        }
+        fn gpu_image_free(&mut self, _head: u32, id: u32) {
+            self.1.lock().unwrap().image_free(id);
+        }
+        fn gpu_compose(&mut self, _head: u32, id: u32, token: u64) -> bool {
+            let mut b = self.1.lock().unwrap();
+            b.compose(id, token, |y, row| row.fill(0x40_00_00 | y))
         }
     }
 
@@ -620,6 +691,7 @@ mod tests {
     struct Rig {
         e: Engine,
         logs: Logs,
+        board: Arc<Mutex<FakeBoard>>,
     }
 
     struct Conn {
@@ -662,9 +734,10 @@ mod tests {
     impl Rig {
         fn new(cfg: Config) -> Rig {
             let logs = Logs::default();
+            let board = Arc::new(Mutex::new(FakeBoard::default()));
             let mut e = Engine::new(
                 cfg,
-                Box::new(Quiet(logs.clone())),
+                Box::new(Quiet(logs.clone(), board.clone())),
                 Producer::waker().unwrap(),
             )
             .unwrap();
@@ -675,7 +748,7 @@ mod tests {
                 ..HeadSpec::default()
             })
             .unwrap();
-            Rig { e, logs }
+            Rig { e, logs, board }
         }
 
         fn pump(&mut self, c: &mut Conn, vi: usize) {
@@ -920,6 +993,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_board_kind_waits_for_its_gpu_and_the_reason_says_why() {
         let mut rig = Rig::new(cfg());
         // No GPU source: no CPU-filled kind offered either.
@@ -942,6 +1016,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_board_kind_is_lent_when_ready_and_the_board_going_unusable_ends_the_connection() {
         let mut rig = Rig::new(cfg());
         rig.e.set_gpu_state(0, GpuState::Ready);
@@ -955,7 +1030,124 @@ mod tests {
         assert_eq!(rig.e.stats.gpu_buffer_failures, 1);
     }
 
+    fn ready_board(rig: &mut Rig) -> (Conn, usize) {
+        rig.e.set_gpu_state(0, GpuState::Ready);
+        let (c, vi) = rig.join(&[board()]);
+        assert_eq!(c.paths()[0].kind, gb::KIND_DMABUF);
+        (c, vi)
+    }
+
+    fn lent(c: &Conn) -> Vec<(u32, u32)> {
+        c.got
+            .iter()
+            .filter_map(|m| match m {
+                ToViewer::Frame(f) => Some((f.region, f.serial as u32)),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
+    #[cfg(target_os = "linux")]
+    fn a_board_picture_is_composed_into_an_image_and_lent_whole_once_the_board_finishes() {
+        let mut rig = Rig::new(cfg());
+        let (mut c, vi) = ready_board(&mut rig);
+        rig.board.lock().unwrap().hold = true;
+        request(&mut rig, &mut c, vi);
+        rig.e.tick();
+        rig.pump(&mut c, vi);
+        assert_eq!(rig.board.lock().unwrap().composed, 1);
+        assert!(
+            lent(&c).is_empty(),
+            "a frame went out before the compose ended"
+        );
+        rig.board.lock().unwrap().release(true, "");
+        rig.e.tick();
+        rig.pump(&mut c, vi);
+        let sent = lent(&c);
+        assert_eq!(sent.len(), 1);
+        let slot = c
+            .got
+            .iter()
+            .find_map(|m| match m {
+                ToViewer::Region(r) if r.id == sent[0].0 => Some(r.clone()),
+                _ => None,
+            })
+            .expect("the frame names an announced slot");
+        assert_eq!(slot.storage, wire::STORAGE_DMABUF);
+        let plane = wire::GpuRegion::decode(&slot.payload).unwrap();
+        assert_eq!((plane.width, plane.height, plane.modifier), (64, 8, 0));
+        assert_eq!(slot.size, u64::from(plane.stride) * 8);
+        let f = c.got.iter().find_map(|m| match m {
+            ToViewer::Frame(f) => Some(f.clone()),
+            _ => None,
+        });
+        assert_eq!(f.unwrap().damage, wire::Damage::Whole);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_compose_that_fails_ends_the_connection_with_reason_5_and_frees_the_image_once_idle() {
+        let mut rig = Rig::new(cfg());
+        let (mut c, vi) = ready_board(&mut rig);
+        rig.board.lock().unwrap().hold = true;
+        request(&mut rig, &mut c, vi);
+        rig.e.tick();
+        rig.board.lock().unwrap().release(false, "queue lost");
+        rig.e.tick();
+        rig.pump(&mut c, vi);
+        let e = c.error().expect("a failed compose ends the connection");
+        assert_eq!((e.code, e.reserved), (wire::err::GPU_BUFFERS, 5));
+        assert!(e.text.contains("queue lost"), "{}", e.text);
+        assert!(lent(&c).is_empty());
+        assert_eq!(rig.e.stats.gpu_buffer_failures, 1);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_viewer_whose_adapter_is_not_the_producers_gets_shared_memory_naming_the_field() {
+        let mut rig = Rig::new(cfg());
+        rig.e.set_gpu_state(0, GpuState::Ready);
+        let ours = crate::GpuAdapter {
+            device_uuid: [1; 16],
+            driver_uuid: [2; 16],
+            ..Default::default()
+        };
+        rig.e.set_gpu_adapter(&ours);
+        let mut theirs = board();
+        theirs.adapter = [9; 32];
+        let (c, _) = rig.join(&[theirs.clone()]);
+        let p = &c.paths()[0];
+        assert_eq!((p.kind, p.reason), (1, reason::MISMATCH));
+        assert!(p.text.starts_with("adapter"), "{}", p.text);
+        theirs.adapter = ours.uuids();
+        let (c, _) = rig.join(&[theirs]);
+        assert_eq!(c.paths()[0].kind, gb::KIND_DMABUF);
+        // The accept carries the producer's adapter id for the viewer to match.
+        let w = c.got.iter().find_map(|m| match m {
+            ToViewer::Welcome(w) => Some(w.clone()),
+            _ => None,
+        });
+        let a = w.unwrap().accepts.into_iter().find(|a| a.name == gb::NAME);
+        let answers = gb::decode_accept(&a.unwrap().payload).unwrap();
+        assert_eq!(answers[0].carriage, ours.uuids().to_vec());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_board_kind_this_host_cannot_make_is_a_mismatch_naming_it() {
+        let mut rig = Rig::new(cfg());
+        rig.e.set_gpu_state(0, GpuState::Ready);
+        let mut offer = board();
+        offer.kind = gb::KIND_D3D12;
+        let (c, _) = rig.join(&[offer]);
+        let p = &c.paths()[0];
+        assert_eq!((p.kind, p.reason), (1, reason::MISMATCH));
+        assert!(p.text.contains("D3D12"), "{}", p.text);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
     fn a_temporary_cause_is_announced_once_after_it_has_stayed_clear() {
         let mut rig = Rig::new(Config {
             path_settle: Duration::from_millis(30),
