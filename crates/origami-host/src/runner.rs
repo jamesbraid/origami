@@ -407,12 +407,18 @@ mod private_tests {
         let listener = std::os::unix::net::UnixListener::bind(&serial).unwrap();
         let runner_dir = dir.clone();
         let runner_socket = socket.clone();
+        let (seen, session_seen) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
             host_private(&runner_dir, "app", &runner_socket, |wake| {
                 let fake = origami_engine::fake::FakeEngine::new();
-                let plan = LaunchPlan::new("fake", runner_dir.clone(), serde_json::json!({}));
+                let plan = LaunchPlan::new(
+                    "fake",
+                    runner_dir.clone(),
+                    serde_json::json!({ "removable": ["cd"] }),
+                );
                 let session = fake.launch(plan, wake)?;
                 fake.sessions()[0].pause_for_problem(RunProblem::DiskWriteNoSpace);
+                seen.send(fake.sessions()[0].clone()).unwrap();
                 Ok(Hosted {
                     session,
                     engine: "fake",
@@ -427,7 +433,7 @@ mod private_tests {
                     display_protocol: 0,
                     engine_version: None,
                     command_line: Vec::new(),
-                    removable: vec![],
+                    removable: vec!["cd".into()],
                     connect_console: false,
                     keep: Box::new(()),
                 })
@@ -450,6 +456,25 @@ mod private_tests {
         client
             .call(&Request::SetAudioMuted { muted: true })
             .unwrap();
+        // A CD change reaches the running session through the runner.
+        let session = session_seen.recv().unwrap();
+        let iso = std::path::PathBuf::from("/a.iso");
+        client
+            .call(&Request::CdromLoad {
+                path: iso.display().to_string(),
+                drive: None,
+            })
+            .unwrap();
+        client.call(&Request::CdromEject { drive: None }).unwrap();
+        assert!(client
+            .call_data(&Request::CdromEject {
+                drive: Some("nope".into())
+            })
+            .is_err());
+        assert_eq!(
+            session.media_changes(),
+            [("cd".into(), Some(iso)), ("cd".into(), None)]
+        );
         let status = client.call_data(&Request::Status {}).unwrap();
         assert_eq!(status["state"], "paused");
         assert_eq!(
