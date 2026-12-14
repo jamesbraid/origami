@@ -1048,7 +1048,7 @@ mod tests {
         rig.e.heads[0].latest = Some((id, start.saturating_sub(10_000_000_000)));
         sample_now(&mut rig, &mut c, vi, 1);
         // The host defers the sample the request is bound to; the mode changes under it.
-        let stale = rig.e.rows_begin(0).unwrap();
+        let stale = rig.e.rows_begin_deferred(0).unwrap();
         let asked = rig.asked.lock().unwrap().frames;
         rig.e.set_mode(0, 32, 4);
         rig.e.heads[0].marks.mark_all();
@@ -1065,6 +1065,23 @@ mod tests {
         rig.pump(&mut c, vi);
         assert_eq!(last_head_width(&c), Some(32));
         assert_eq!(frames(&c), 2, "no frame of the new mode");
+    }
+
+    #[test]
+    fn marks_that_arrive_while_a_sample_is_deferred_are_taken_by_it() {
+        let mut rig = Rig::new(cfg());
+        let (mut c, vi) = rig.join(&[]);
+        request(&mut rig, &mut c, vi);
+        let marks = rig.e.heads[0].marks.clone();
+        marks.mark(1);
+        let mut s = rig.e.rows_begin_deferred(0).unwrap();
+        // The source is still reading back; it marks another line.
+        marks.mark(5);
+        rig.e.rows_take(0, &mut s);
+        assert_eq!(s.lines().iter().collect::<Vec<_>>(), vec![1, 5]);
+        let rows = rows_of(&s, 3);
+        rig.e.rows_complete(0, s, &rows);
+        assert!(!marks.pending(), "a second sample is owed for one change");
     }
 
     #[test]

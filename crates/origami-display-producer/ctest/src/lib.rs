@@ -29,7 +29,7 @@ mod tests {
         fn odpt_bad_configs(path: *const c_char) -> c_int;
         fn odpt_prefixes(path: *const c_char) -> c_int;
         fn odpt_extras(path: *const c_char, stage: *const i32, live: *mut u32) -> c_int;
-        fn odpt_mode_change(path: *const c_char, stage: *const i32) -> c_int;
+        fn odpt_mode_change(path: *const c_char, stage: *const i32, out: *mut u32) -> c_int;
         fn odpt_conformance_host(path: *const c_char, stop: *const i32) -> c_int;
         #[cfg(target_os = "linux")]
         fn odpt_board(path: *const c_char, stage: *const i32, out: *mut u32) -> c_int;
@@ -312,18 +312,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
-    /// A viewer's SAMPLE_NOW bound to a sample the host deferred survives a mode change. The
-    /// head is on a running machine: its marks wait for a retrace that never comes, so only a
+    /// A viewer's SAMPLE_NOW bound to a sample the host deferred survives a mode change, and a
+    /// line the source marks while it reads back is in that sample, not a second one. The head
+    /// is on a running machine: its marks wait for a retrace that never comes, so only a
     /// SAMPLE_NOW can get a sample.
     #[test]
-    fn a_deferred_sample_now_survives_a_mode_change() {
+    fn a_deferred_sample_now_survives_a_mode_change_and_takes_the_marks_made_meanwhile() {
         use origami_display::v4::session::{Event, HelloParams, Session};
 
         let (path, c_path) = socket("modes");
         let stage = Arc::new(AtomicI32::new(0));
         let host = {
             let (c_path, stage) = (c_path.clone(), stage.clone());
-            std::thread::spawn(move || unsafe { odpt_mode_change(c_path.as_ptr(), stage.as_ptr()) })
+            std::thread::spawn(move || {
+                let mut out = [0u32; 2];
+                let rc =
+                    unsafe { odpt_mode_change(c_path.as_ptr(), stage.as_ptr(), out.as_mut_ptr()) };
+                (rc, out)
+            })
         };
         let t = Instant::now();
         let stream = loop {
@@ -361,10 +367,21 @@ mod tests {
             Some((48, 12)),
             "the SAMPLE_NOW was lost with the old mode"
         );
+
+        std::thread::sleep(Duration::from_millis(100));
         stage.store(2, Ordering::SeqCst);
-        assert_eq!(host.join().unwrap(), 0, "the host did not finish");
+        std::thread::sleep(Duration::from_millis(100));
+        s.request(0, true).unwrap();
+        assert_eq!(frame(&mut s, 5), Some((48, 12)));
+        // The change was in the deferred sample: nothing is left for a second one.
+        s.request(0, false).unwrap();
+        assert_eq!(frame(&mut s, 1), None, "a second frame for one change");
+        stage.store(3, Ordering::SeqCst);
+        let (rc, [asked, sampled]) = host.join().unwrap();
         drop(s);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        assert_eq!(rc, 0, "the host did not finish");
+        assert_eq!((asked, sampled), (1, 1), "samples for one change");
     }
 
     /// A viewer on lent dma-bufs: the board's adapter, then what it is lent.

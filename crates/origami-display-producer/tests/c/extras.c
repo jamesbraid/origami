@@ -126,11 +126,13 @@ int odpt_extras(const char *path, const volatile int *stage, volatile uint32_t *
 /*
  * QEMU's sampling on a running machine: marks wait for a retrace that does not come, and a
  * source that reads back defers its samples. The viewer sets *stage: 1 to make the next
- * sample deferred, then the host changes the mode under it; 2 ends.
+ * sample deferred, then the host changes the mode under it; 2 to turn the retrace off and defer
+ * again, then the host marks a line while the sample is deferred. 3 ends. out: samples
+ * asked and sampled during stage 2.
  */
 struct moded {
     OdpHead *head;
-    uint32_t w, h;
+    uint32_t w, h, generation;
     bool armed, defer_next, deferred;
     uint32_t asked;
 };
@@ -139,7 +141,7 @@ static void mode_resolve(void *opaque, uint32_t y, uint32_t *dst)
 {
     struct moded *m = opaque;
     for (uint32_t x = 0; x < m->w; x++) {
-        dst[x] = (y << 8) | x;
+        dst[x] = (y << 8) | x | (y == 3 ? m->generation << 16 : 0);
     }
 }
 
@@ -161,7 +163,7 @@ static bool mode_armed(void *opaque)
     return ((struct moded *)opaque)->armed;
 }
 
-int odpt_mode_change(const char *path, const volatile int *stage)
+int odpt_mode_change(const char *path, const volatile int *stage, uint32_t out[2])
 {
     struct moded m = { .w = W, .h = H, .armed = true };
     OdpConfig cfg;
@@ -169,6 +171,8 @@ int odpt_mode_change(const char *path, const volatile int *stage)
                          .refresh_mhz = 60000, .label = "mode" };
     OdpHeadOps ops = { .size = sizeof ops, .sample = mode_on_sample,
                        .retrace_armed = mode_armed };
+    OdpCounters c0, c1;
+    uint32_t asked0 = 0;
     int phase = 0;
 
     memset(&cfg, 0, sizeof cfg);
@@ -184,7 +188,9 @@ int odpt_mode_change(const char *path, const volatile int *stage)
         odp_free(p);
         return 2;
     }
-    while (*stage < 2) {
+    memset(&c0, 0, sizeof c0);
+    c0.size = c1.size = sizeof c0;
+    while (*stage < 3) {
         struct pollfd pfd = { odp_wake_fd(p), POLLIN, 0 };
         poll(&pfd, 1, 10);
         odp_dispatch(p);
@@ -202,8 +208,26 @@ int odpt_mode_change(const char *path, const volatile int *stage)
             odp_sample_resume(m.head, mode_resolve, NULL, &m);
             phase = 2;
         }
+        if (*stage >= 2 && phase == 2) {
+            m.armed = false;
+            m.defer_next = true;
+            asked0 = m.asked;
+            odp_counters(p, &c0);
+            phase = 3;
+        }
+        if (m.deferred && phase == 3) {
+            /* The source marks a line while it reads back: the sample takes it. */
+            m.deferred = false;
+            m.generation++;
+            odp_head_mark(m.head, 3, 1);
+            odp_sample_resume(m.head, mode_resolve, NULL, &m);
+            phase = 4;
+        }
     }
+    odp_counters(p, &c1);
+    out[0] = m.asked - asked0;
+    out[1] = (uint32_t)(c1.samples - c0.samples);
     odp_head_remove(m.head);
     odp_free(p);
-    return phase == 2 ? 0 : 3;
+    return phase == 4 ? 0 : 3;
 }

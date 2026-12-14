@@ -1368,7 +1368,8 @@ pub unsafe extern "C" fn odp_sample(
     });
 }
 
-/// Begin a sample now and finish it with `odp_sample_resume`.
+/// Begin a sample now and finish it with `odp_sample_resume`, which takes the lines marked
+/// by then.
 ///
 /// # Safety
 /// `h` is a live head.
@@ -1378,7 +1379,7 @@ pub unsafe extern "C" fn odp_sample_defer(h: *mut OdpHead) {
     guard(&h.core, (), || {
         let mut slot = lock(&h.deferred);
         if slot.is_none() {
-            *slot = begin_sample(h);
+            *slot = lock(&h.core.engine).rows_begin_deferred(h.head);
         }
     });
 }
@@ -1396,6 +1397,17 @@ pub unsafe extern "C" fn odp_sample_resume(
     guard(&h.core, (), || {
         h.core.refresh_clock();
         let begun = lock(&h.deferred).take();
+        // A sample a mode change outdated has the wrong lines: sample the new mode instead.
+        let begun = begun.and_then(|mut s| {
+            let mut e = lock(&h.core.engine);
+            (!e.rows_stale(h.head, &s)).then(|| {
+                // With nothing to resolve with, the marks are left for the next sample.
+                if resolve.is_some() || resolve10.is_some() {
+                    e.rows_take(h.head, &mut s);
+                }
+                s
+            })
+        });
         if let Some(sample) = begun.or_else(|| begin_sample(h)) {
             finish_sample(h, sample, resolve, resolve10, opaque);
         }

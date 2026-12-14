@@ -254,6 +254,8 @@ void odp_head_set_wide(OdpHead *h, bool wide);
  * resolve only, a wide head's wide viewers get no frames. A NULL resolve
  * publishes no change. */
 void odp_sample(OdpHead *h, OdpResolveRow resolve, OdpResolveRow resolve10, void *opaque);
+/* Begin a sample now, for a source that reads back first; resume takes the lines marked
+ * until then. A mode change outdates it: resume samples the new mode instead. */
 void odp_sample_defer(OdpHead *h);
 void odp_sample_resume(OdpHead *h, OdpResolveRow resolve, OdpResolveRow resolve10, void *opaque);
 /* A compose's result: OK, the image is the picture; FAILED ends the viewer's connection

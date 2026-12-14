@@ -1330,6 +1330,16 @@ impl Engine {
     /// A host that resolves lines on request begins a sample of `h`: takes the
     /// marked lines and the sample's id. Finish it with [`rows_complete`](Self::rows_complete).
     pub fn rows_begin(&mut self, h: u32) -> Option<RowSample> {
+        self.begin_rows(h, true)
+    }
+
+    /// As [`rows_begin`](Self::rows_begin), for a source that reads back first: the marks are
+    /// taken at [`rows_take`](Self::rows_take), so those made meanwhile owe no second sample.
+    pub fn rows_begin_deferred(&mut self, h: u32) -> Option<RowSample> {
+        self.begin_rows(h, false)
+    }
+
+    fn begin_rows(&mut self, h: u32, take: bool) -> Option<RowSample> {
         let hu = h as usize;
         let hd = self.heads.get_mut(hu).filter(|x| x.present)?;
         let start = now_ns();
@@ -1340,7 +1350,11 @@ impl Engine {
         hd.push_open = Some((id, start));
         hd.latest = Some((id, start));
         hd.sample_input_seq = self.echo_seq;
-        let lines = hd.marks.take(hd.h);
+        let lines = if take {
+            hd.marks.take(hd.h)
+        } else {
+            Lines::new(hd.h)
+        };
         self.board.note_marks(h, !lines.is_empty());
         Some(RowSample {
             id,
@@ -1350,6 +1364,26 @@ impl Engine {
             lines,
             wide: hd.reference10.is_some(),
         })
+    }
+
+    /// Take the lines marked so far into a deferred sample, unless its mode is gone.
+    pub fn rows_take(&mut self, h: u32, s: &mut RowSample) {
+        let Some(hd) = self.heads.get_mut(h as usize) else {
+            return;
+        };
+        if hd.mode_gen != s.mode_gen {
+            return;
+        }
+        let taken = hd.marks.take(hd.h);
+        self.board.note_marks(h, !taken.is_empty());
+        s.lines.union(&taken);
+    }
+
+    /// Whether the head's mode changed since `s` began, so its rows no longer fit.
+    pub fn rows_stale(&self, h: u32, s: &RowSample) -> bool {
+        self.heads
+            .get(h as usize)
+            .is_none_or(|hd| hd.mode_gen != s.mode_gen)
     }
 
     /// Finish a sample begun by [`rows_begin`](Self::rows_begin): `rows` holds each
