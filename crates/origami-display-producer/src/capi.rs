@@ -379,7 +379,8 @@ impl Host for QueueHost {
                     .into_owned()
             });
         }
-        take_image(kind, &out)
+        // The host made the image, so a refusal still has it freed.
+        take_image(kind, &out).inspect_err(|_| self.gpu_image_free(head, id))
     }
     fn gpu_image_free(&mut self, head: u32, id: u32) {
         lock(&self.0).push(HostCall::ImageFree(head, id));
@@ -424,6 +425,11 @@ impl OdpImage {
     }
 }
 
+/// Close a handle the host gave up that the library will not keep.
+fn release(h: OdpHandle) {
+    drop(take_handle(h));
+}
+
 /// The image `f` filled in, with its handles taken. A refused image keeps nothing open: the host
 /// that returned true has given the handles up.
 fn take_image(kind: u32, o: &OdpImage) -> Result<GpuImage, String> {
@@ -435,11 +441,15 @@ fn take_image(kind: u32, o: &OdpImage) -> Result<GpuImage, String> {
     let handle = match kind {
         #[cfg(unix)]
         wire::STORAGE_DMABUF => {
+            release(o.fence);
             GpuHandle::DmaBuf(take_handle(o.handle).map_err(|e| text("dma-buf", e))?)
         }
         #[cfg(windows)]
         wire::STORAGE_WIN32 => GpuHandle::Win32 {
-            buffer: take_handle(o.handle).map_err(|e| text("buffer", e))?,
+            buffer: take_handle(o.handle).map_err(|e| {
+                release(o.fence);
+                text("buffer", e)
+            })?,
             fence: match o.fence.r#type {
                 ODP_HANDLE_NONE => None,
                 _ => Some(take_handle(o.fence).map_err(|e| text("fence", e))?),
@@ -448,14 +458,20 @@ fn take_image(kind: u32, o: &OdpImage) -> Result<GpuImage, String> {
         },
         #[cfg(target_os = "macos")]
         wire::STORAGE_IOSURFACE => {
+            release(o.fence);
             if o.handle.r#type != ODP_HANDLE_MACH {
+                release(o.handle);
                 return Err("IOSurface: a handle of another kind".into());
             }
             // SAFETY: the type tag names the `mach_port` member.
             let port = unsafe { o.handle.u.mach_port };
             GpuHandle::Mach(crate::mach::MachPort::from_raw(port).map_err(|e| e.to_string())?)
         }
-        _ => return Err("this kind is not lent on this host".into()),
+        _ => {
+            release(o.handle);
+            release(o.fence);
+            return Err("this kind is not lent on this host".into());
+        }
     };
     Ok(GpuImage {
         handle,
@@ -1739,6 +1755,89 @@ mod tests {
             libc::close(fds[0]);
             libc::close(fds[1]);
         }
+    }
+
+    /// A socket pair: `[0]` is the end handed over, `[1]` reads end of file once `[0]` is closed.
+    #[cfg(unix)]
+    fn pair() -> [i32; 2] {
+        let mut fds = [0; 2];
+        // SAFETY: socketpair fills two descriptors.
+        let made =
+            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) };
+        assert_eq!(made, 0);
+        fds
+    }
+
+    /// Whether the other end of `peer` was closed. Immune to descriptor numbers other tests reuse.
+    #[cfg(unix)]
+    fn peer_closed(peer: i32) -> bool {
+        let mut byte = 0u8;
+        // SAFETY: a one byte read into a local; MSG_DONTWAIT keeps an open peer from blocking.
+        let n = unsafe { libc::recv(peer, (&mut byte as *mut u8).cast(), 1, libc::MSG_DONTWAIT) };
+        n == 0
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_image_closes_the_handles_the_host_gave_up() {
+        let (a, b) = (pair(), pair());
+        let mut img = OdpImage::zeroed();
+        img.handle = handle(ODP_HANDLE_FD, a[0]);
+        img.fence = handle(ODP_HANDLE_FD, b[0]);
+        // A kind this host does not lend, and a dma-buf given with a negative descriptor.
+        assert!(take_image(99, &img).is_err());
+        assert!(peer_closed(a[1]) && peer_closed(b[1]));
+        let c = pair();
+        img.handle = handle(ODP_HANDLE_FD, -1);
+        img.fence = handle(ODP_HANDLE_FD, c[0]);
+        assert!(take_image(wire::STORAGE_DMABUF, &img).is_err());
+        assert!(peer_closed(c[1]));
+        // SAFETY: closing the ends this test kept.
+        unsafe {
+            for fd in [a[1], b[1], c[1]] {
+                libc::close(fd);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_image_taken_then_refused_is_freed_to_the_host() {
+        unsafe extern "C" fn image_new(
+            _: *mut c_void,
+            _: u32,
+            _: u32,
+            _: u32,
+            _: u32,
+            out: *mut OdpImage,
+            _: *mut *const c_char,
+        ) -> bool {
+            // SAFETY: the library gives a whole OdpImage.
+            unsafe { (*out).handle = handle(ODP_HANDLE_FD, -1) };
+            true
+        }
+        let calls = Arc::new(Mutex::new(vec![]));
+        let heads = Arc::new(Mutex::new(HashMap::new()));
+        lock(&heads).insert(
+            0,
+            HeadCb {
+                sample: None,
+                retrace_armed: None,
+                image_new: Some(image_new),
+                image_free: None,
+                compose: None,
+                opaque: std::ptr::null_mut(),
+            },
+        );
+        let clock = Arc::new(Clock {
+            has: false,
+            ns: AtomicU64::new(0),
+        });
+        let mut host = QueueHost(calls.clone(), clock, heads, Arc::new(OnceLock::new()));
+        assert!(host
+            .gpu_image_new(0, 7, wire::STORAGE_DMABUF, 4, 4)
+            .is_err());
+        assert!(matches!(lock(&calls)[..], [HostCall::ImageFree(0, 7)]));
     }
 
     #[cfg(unix)]

@@ -1429,4 +1429,43 @@ mod head_slot_tests {
         assert!(!hd.cursor_embedded && !hd.steerable && hd.fb == (0, 0, 0));
         assert!(hd.reference10.is_none() && !hd.ref10_valid);
     }
+
+    // The host's image has the wrong size: the producer refuses it and must still free it.
+    struct Bad(Arc<Mutex<(u32, u32)>>);
+    impl Host for Bad {
+        fn gpu_image_new(
+            &mut self,
+            _head: u32,
+            id: u32,
+            kind: u32,
+            w: u32,
+            h: u32,
+        ) -> Result<crate::GpuImage, String> {
+            let mut b = crate::reference_board::FakeBoard::default();
+            self.0.lock().unwrap().0 += 1;
+            b.image_new(id, kind, w + 1, h)
+        }
+        fn gpu_image_free(&mut self, _head: u32, _id: u32) {
+            self.0.lock().unwrap().1 += 1;
+        }
+    }
+
+    #[test]
+    fn refused_image_is_freed_to_host() {
+        let c = Arc::new(Mutex::new((0, 0)));
+        let mut e = Engine::new(
+            Config::default(),
+            Box::new(Bad(c.clone())),
+            Producer::waker().unwrap(),
+        )
+        .unwrap();
+        e.add_head(HeadSpec::default()).unwrap();
+        let k = crate::kinds::find(wire::STORAGE_DMABUF).unwrap();
+        let r = crate::board::make(k, &mut e, 0);
+        assert!(r.is_err());
+        e.board_tick();
+        let (made, freed) = *c.lock().unwrap();
+        assert_eq!(made, 1);
+        assert_eq!(freed, 1, "host was never told to free the refused image");
+    }
 }

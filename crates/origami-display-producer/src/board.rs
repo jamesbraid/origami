@@ -265,6 +265,11 @@ pub(crate) fn make(kind: &'static Kind, e: &mut Engine, head: u32) -> Result<Slo
         .host
         .gpu_image_new(head, id, kind.class, w, h)
         .map_err(|why| describe(&why))?;
+    // The host made the image: a refusal below still tells it to free it.
+    let refuse = |e: &Engine, why: &dyn std::fmt::Display| {
+        e.board.freed.lock().unwrap().push((head, id));
+        describe(why)
+    };
     let held = match (kind.class, img.handle) {
         #[cfg(unix)]
         (wire::STORAGE_DMABUF, GpuHandle::DmaBuf(fd)) => Held::Fd(Arc::new(fd)),
@@ -290,14 +295,17 @@ pub(crate) fn make(kind: &'static Kind, e: &mut Engine, head: u32) -> Result<Slo
         #[cfg(target_os = "macos")]
         (wire::STORAGE_IOSURFACE, GpuHandle::Mach(port)) => Held::Mach(port),
         #[allow(unreachable_patterns)]
-        _ => return Err(describe(&"the host gave a handle of another kind")),
+        _ => return Err(refuse(e, &"the host gave a handle of another kind")),
     };
     let fits = img.width == w && img.height == h && img.stride >= w * 4;
     if !fits || img.fourcc != wire::FOURCC_XR24 {
-        return Err(describe(&format!(
-            "the host's image is {}x{} stride {} format {:08x}",
-            img.width, img.height, img.stride, img.fourcc
-        )));
+        return Err(refuse(
+            e,
+            &format!(
+                "the host's image is {}x{} stride {} format {:08x}",
+                img.width, img.height, img.stride, img.fourcc
+            ),
+        ));
     }
     let image = Image {
         kind,
