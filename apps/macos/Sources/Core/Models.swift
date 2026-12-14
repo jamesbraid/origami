@@ -135,7 +135,8 @@ final class MachineModel: ObservableObject, Identifiable {
         if summary.needsUpgrade { set(.needsUpgrade); return }
         if state == .needsUpgrade { set(.stopped) }
         if session == nil {
-            if startProblem != summary.startProblem { startProblem = summary.startProblem }
+            let problem = Self.lasting(summary.startProblem)
+            if startProblem != problem { startProblem = problem }
             // The core lists a machine another process runs as left running.
             if summary.state == .leftRunning { set(.leftRunning) }
             else if state == .leftRunning {
@@ -144,6 +145,13 @@ final class MachineModel: ObservableObject, Identifiable {
                 set(.stoppedUnexpectedly)
             } else if state != .stoppedUnexpectedly { set(.stopped) }
         }
+    }
+
+    /// Only memory and network-mode problems gate Start from a refresh. Running and
+    /// in-flight describe the machine's state, which is stale once it stops.
+    nonisolated static func lasting(_ p: OrigamiStartProblem?) -> OrigamiStartProblem? {
+        guard let p, p.kind == .memory || p.kind == .networkMode else { return nil }
+        return p
     }
 
     private var refreshing = false
@@ -161,7 +169,7 @@ final class MachineModel: ObservableObject, Identifiable {
         let (follows, captured, epoch) = (pointerMode == .follow, self.captured, surfaceEpoch)
         DispatchQueue.global(qos: .utility).async {
             let view = machine.view()
-            let problem = machine.startProblem()
+            let problem = Self.lasting(machine.startProblem())
             let bar = machine.statusBar(follows: follows, captured: captured, platform: thisPlatform)
             let stage = machine.stage(platform: thisPlatform)
             DispatchQueue.main.async {

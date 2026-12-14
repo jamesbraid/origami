@@ -1781,6 +1781,10 @@ func runSelfTest(library: String, out: String) {
             check("upgraded-machine-starts", waitFor(60) { old.state == .running }, ["state": old.state.word, "failure": old.failure ?? "none"])
             old.stop()
             _ = waitFor(60) { old.state == .stopped }
+            check("start-follows-the-core-after-a-stop", waitFor(10) { old.canStart }, ["problem": old.startProblem?.message ?? "none"])
+            let running = OrigamiStartProblem(kind: .running, message: "running")
+            let memory = OrigamiStartProblem(kind: .memory, message: "memory")
+            check("a-running-answer-does-not-outlive-the-run", MachineModel.lasting(running) == nil && MachineModel.lasting(memory) == memory)
         } else { check("upgrade-state-has-the-core-word-and-no-start", false, ["error": "the older machine is not listed"]) }
     }
     // Disks, through the models the sheets and panes call: an empty disk, an image copied in and one used in place,
