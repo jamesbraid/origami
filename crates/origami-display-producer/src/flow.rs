@@ -856,18 +856,18 @@ impl Engine {
         }
         if r.kinds & wire::REQ_FRAME != 0 {
             let old = self.viewers[vi].heads[hu].request;
-            // The first frame of a connection or a mode comes from a sample that
-            // began after its start point, whether or not the viewer asked.
-            let sample_now =
-                r.flags & wire::REQ_SAMPLE_NOW != 0 || self.viewers[vi].heads[hu].reset_pending;
+            // The first frame of a connection or a mode comes from a sample that began after
+            // its start point: a request that finds one bound keeps it, a SAMPLE_NOW does not.
+            let explicit = r.flags & wire::REQ_SAMPLE_NOW != 0;
+            let first = self.viewers[vi].heads[hu].reset_pending;
             let (bound, pending) = match old {
-                Some(o) if !sample_now => (o.bound, o.sample_now_pending),
+                Some(o) if !explicit => (o.bound, o.sample_now_pending),
                 _ => (None, false),
             };
             self.viewers[vi].heads[hu].request = Some(Rq {
                 frame_seen: r.frame_seen,
                 bound,
-                sample_now_pending: pending || sample_now,
+                sample_now_pending: pending || explicit || (first && bound.is_none()),
             });
             self.refresh_leases(vi, h);
             self.bind_if_credit(vi, h);

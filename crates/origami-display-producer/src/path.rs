@@ -1036,6 +1036,39 @@ mod tests {
         );
     }
 
+    fn ask(rig: &mut Rig, c: &mut Conn, vi: usize) {
+        (&c.sock)
+            .write_all(
+                &wire::Request {
+                    head: 0,
+                    kinds: wire::REQ_FRAME,
+                    frame_seen: 0,
+                    cursor_seen: 0,
+                    flags: 0,
+                }
+                .encode(),
+            )
+            .unwrap();
+        rig.e.on_readable(vi);
+    }
+
+    #[test]
+    fn a_viewer_asking_again_before_its_first_frame_keeps_the_sample_it_waits_for() {
+        let mut rig = slow_rig();
+        let (mut c, vi) = rig.join(&[]);
+        ask(&mut rig, &mut c, vi);
+        let (id, _) = rig.e.push_begin(0).unwrap();
+        // A HEAD or a show makes the viewer ask again while the sample is composing.
+        ask(&mut rig, &mut c, vi);
+        rig.e.push_complete(0, id, Some(&[5; 256 * 8]));
+        rig.pump(&mut c, vi);
+        assert_eq!(
+            frames(&c),
+            1,
+            "the second request dropped the sample's binding"
+        );
+    }
+
     /// Rows for every line of `s`, each pixel `fill`.
     fn rows_of(s: &RowSample, fill: u32) -> Vec<(u32, Vec<u32>)> {
         s.lines()
@@ -1405,11 +1438,12 @@ mod tests {
         rig.e.tick();
         rig.pump(&mut c, vi);
         assert!(c.error().is_none());
-        // The viewer asked once, so both pictures reach it as one frame, the second sample's.
+        // The second request kept the first sample, so that picture is the one frame sent; the
+        // marks' picture waits for the next request.
         let sent = lent(&c);
         assert_eq!(
             sent.iter().map(|f| f.1).collect::<Vec<_>>(),
-            [2],
+            [1],
             "{sent:?}"
         );
     }
