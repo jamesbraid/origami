@@ -3139,6 +3139,50 @@ mod tests {
             .any(|p| p == ["-device", "display-shm,fd=7,android-ahb=on"]));
     }
 
+    /// Wait until `path` can be executed. A thread that forks while this one has the file open for
+    /// writing leaves the child holding it until it execs, and until then exec fails with ETXTBSY.
+    #[cfg(unix)]
+    fn wait_until_executable(path: &Path) {
+        for _ in 0..1000 {
+            match std::process::Command::new(path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
+                Err(e) => panic!("{}: {e}", path.display()),
+                Ok(mut child) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return;
+                }
+            }
+        }
+        panic!("{} stayed busy", path.display());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_script_still_open_for_writing_is_waited_for() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("script");
+        fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        let writer = OpenOptions::new().append(true).open(&path).unwrap();
+        let busy = std::process::Command::new(&path).spawn().unwrap_err();
+        assert_eq!(busy.raw_os_error(), Some(26), "{busy}");
+        let closer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(writer);
+        });
+        wait_until_executable(&path);
+        closer.join().unwrap();
+    }
+
     #[cfg(unix)]
     fn fake_qemu(dir: &Path, types: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -3155,6 +3199,7 @@ mod tests {
         )
         .unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        wait_until_executable(&path);
         path
     }
 
@@ -3168,6 +3213,7 @@ mod tests {
             r#"read line; case "$line" in *device-list-properties*) echo '{{"return":[{{"name":"{property}","type":"bool"}}]}}';; esac"#
         )
         .unwrap();
+        wait_until_executable(&qemu);
         qemu
     }
 
@@ -3253,6 +3299,7 @@ mod tests {
         let path = dir.path().join("qemu");
         fs::write(&path, "#!/bin/sh\nexec sleep 30\n").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        wait_until_executable(&path);
         let started = Instant::now();
         assert_eq!(shm_protocol(&path), ShmProtocol::V4);
         assert!(started.elapsed() < Duration::from_secs(10));
