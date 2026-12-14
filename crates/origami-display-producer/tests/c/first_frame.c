@@ -213,6 +213,7 @@ struct board {
     uint32_t generation;
     struct { uint32_t id; int fd; } image[IMAGES];
     uint32_t made, freed, composed;
+    bool refuse_next, fail_next;
 };
 
 static bool on_image_new(void *opaque, uint32_t id, uint32_t kind, uint32_t w, uint32_t h,
@@ -277,7 +278,13 @@ static bool on_compose(void *opaque, uint32_t id, uint64_t token)
         }
         munmap(px, STRIDE * H);
         b->composed++;
-        odp_compose_done(b->p, token, true, NULL);
+        if (b->refuse_next || b->fail_next) {
+            uint32_t result = b->refuse_next ? ODP_COMPOSE_REFUSED : ODP_COMPOSE_FAILED;
+            b->refuse_next = b->fail_next = false;
+            odp_compose_done(b->p, token, result, "the mode is changing");
+            return true;
+        }
+        odp_compose_done(b->p, token, ODP_COMPOSE_OK, NULL);
         return true;
     }
     return false;
@@ -400,4 +407,35 @@ int odpt_board_cpu(const char *path, const volatile int *stage, uint32_t out[3])
     return rc;
 }
 
+/*
+ * Compose results: at each *stage the board marks a line, and its next compose is refused (1),
+ * done (2) or failed (3); 4 ends. out[0]: composes.
+ */
+int odpt_board_refuse(const char *path, const volatile int *stage, uint32_t out[1])
+{
+    struct board b;
+    int rc = board_start(&b, path);
+    int seen = 0;
+    if (rc) {
+        return rc;
+    }
+    int fd = odp_wake_fd(b.p);
+    int64_t end = now_ms() + 20000;
+    while (now_ms() < end && *stage < 4) {
+        struct pollfd pfd = { fd, POLLIN, 0 };
+        poll(&pfd, 1, 10);
+        odp_dispatch(b.p);
+        if (*stage > seen) {
+            b.refuse_next = *stage == 1;
+            b.fail_next = *stage == 3;
+            b.generation = (uint32_t)*stage;
+            odp_head_mark(b.head, CHANGED_ROW, 1);
+        }
+        seen = *stage;
+    }
+    rc = *stage >= 4 ? 0 : 3;
+    out[0] = b.composed;
+    board_stop(&b);
+    return rc;
+}
 #endif /* __linux__ */

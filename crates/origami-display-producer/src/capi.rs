@@ -30,6 +30,11 @@ pub const ODP_GPU_OPENING: u32 = 1;
 pub const ODP_GPU_READY: u32 = 2;
 pub const ODP_GPU_UNUSABLE: u32 = 3;
 
+/// `odp_compose_done` results; 0 and 1 are `false` and `true`, as callers passed before.
+pub const ODP_COMPOSE_FAILED: u32 = 0;
+pub const ODP_COMPOSE_OK: u32 = 1;
+pub const ODP_COMPOSE_REFUSED: u32 = 2;
+
 pub const ODP_LOG_INFO: u32 = 0;
 pub const ODP_LOG_WARN: u32 = 1;
 
@@ -1244,8 +1249,8 @@ pub unsafe extern "C" fn odp_head_set_gpu(h: *mut OdpHead, state: u32) {
     });
 }
 
-/// The board finished composing into the image the compose `token` names, or could not.
-/// Any thread; the image is the head's picture once the host's next `odp_dispatch` runs.
+/// The board's compose `token` ended with an `ODP_COMPOSE_*` result; any other is a failure.
+/// Any thread; the host's next `odp_dispatch` acts on it.
 ///
 /// # Safety
 /// `p` is live; `why` is NULL or a NUL-terminated string.
@@ -1253,7 +1258,7 @@ pub unsafe extern "C" fn odp_head_set_gpu(h: *mut OdpHead, state: u32) {
 pub unsafe extern "C" fn odp_compose_done(
     p: *mut OdpProducer,
     token: u64,
-    ok: bool,
+    result: u32,
     why: *const c_char,
 ) {
     let core = &(*p).core;
@@ -1266,7 +1271,10 @@ pub unsafe extern "C" fn odp_compose_done(
         CStr::from_ptr(why).to_string_lossy().into_owned()
     };
     if let Some(c) = core.completer.get() {
-        c.done(token, ok, &why);
+        match result {
+            ODP_COMPOSE_REFUSED => c.refused(token, &why),
+            r => c.done(token, r == ODP_COMPOSE_OK, &why),
+        }
     }
 }
 

@@ -1193,6 +1193,46 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
+    fn a_refused_compose_is_no_error_and_the_next_sample_composes_again() {
+        let mut rig = Rig::new(cfg());
+        let (mut c, vi) = ready_board(&mut rig);
+        rig.board.lock().unwrap().hold = true;
+        request_with(&mut rig, &mut c, vi, 7);
+        rig.e.tick();
+        rig.board.lock().unwrap().release(true, "");
+        rig.e.tick();
+        rig.pump(&mut c, vi);
+        let first = lent(&c);
+        assert_eq!(first.len(), 1);
+        // The board refuses the next picture, as it does while its mode changes.
+        request_with(&mut rig, &mut c, vi, 9);
+        rig.e.tick();
+        assert_eq!(rig.board.lock().unwrap().composed, 2);
+        rig.board
+            .lock()
+            .unwrap()
+            .release_refused("the mode is changing");
+        rig.e.tick();
+        rig.pump(&mut c, vi);
+        assert!(c.error().is_none(), "a refusal ended the connection");
+        assert_eq!(rig.e.stats.gpu_buffer_failures, 0);
+        // The same picture again: nothing changed, yet the owed compose is made.
+        request_with(&mut rig, &mut c, vi, 9);
+        rig.e.tick();
+        assert_eq!(rig.board.lock().unwrap().composed, 3, "no retry");
+        rig.board.lock().unwrap().release(true, "");
+        rig.e.tick();
+        rig.pump(&mut c, vi);
+        assert!(c.error().is_none());
+        // The viewer still holds both leases, so the retried picture waits; the refused sample
+        // went out on the image the viewer already had.
+        let sent = lent(&c);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1].0, first[0].0, "the previous picture stands");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
     fn a_viewer_whose_adapter_is_not_the_producers_gets_shared_memory_naming_the_field() {
         let mut rig = Rig::new(cfg());
         rig.e.set_gpu_state(0, GpuState::Ready);

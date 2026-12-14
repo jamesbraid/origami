@@ -55,9 +55,18 @@ impl GpuAdapter {
     }
 }
 
+/// How a compose ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Done,
+    /// The board would not compose now: keep the previous picture, say nothing.
+    Refused,
+    Failed,
+}
+
 struct Done {
     token: u64,
-    ok: bool,
+    outcome: Outcome,
     why: String,
 }
 
@@ -70,9 +79,20 @@ pub struct Completer {
 
 impl Completer {
     pub fn done(&self, token: u64, ok: bool, why: &str) {
+        let outcome = if ok { Outcome::Done } else { Outcome::Failed };
+        self.finish(token, outcome, why);
+    }
+
+    /// The board would not compose now (a mode change under way). The head keeps its previous
+    /// picture, no viewer is told, and the next sample composes again.
+    pub fn refused(&self, token: u64, why: &str) {
+        self.finish(token, Outcome::Refused, why);
+    }
+
+    fn finish(&self, token: u64, outcome: Outcome, why: &str) {
         self.done.lock().unwrap().push(Done {
             token,
-            ok,
+            outcome,
             why: why.to_string(),
         });
         self.waker.wake();
@@ -365,8 +385,9 @@ impl Engine {
         true
     }
 
-    /// The host's compose `token` ended: the image is the picture, or the viewer's connection ends.
-    pub(crate) fn compose_done(&mut self, token: u64, ok: bool, why: &str) {
+    /// The host's compose `token` ended: the image is the picture, or the viewer's connection ends,
+    /// or the board refused and the previous picture stands.
+    fn compose_done(&mut self, token: u64, outcome: Outcome, why: &str) {
         let Some(h) = self
             .board
             .pending
@@ -389,7 +410,7 @@ impl Engine {
             let first = set.viewers.first().copied();
             owner = first.and_then(|v| self.viewer_index(v));
         }
-        if live && ok {
+        if live && outcome == Outcome::Done {
             if p.marked && p.changed.is_empty() {
                 // The board drew a change the CPU frame does not hold: the picture is new.
                 p.changed.set_all();
@@ -401,6 +422,10 @@ impl Engine {
                     self.viewers[vi].heads[hu].damage_all = true;
                 }
             }
+        } else if live && outcome == Outcome::Refused {
+            // Nothing says what the board drew, so the next sample composes whether or not
+            // anything is marked.
+            self.board.marked.insert(h);
         } else if live {
             if let Some(vi) = owner {
                 let text = if why.is_empty() {
@@ -426,7 +451,7 @@ impl Engine {
     pub(crate) fn board_tick(&mut self) {
         let done = std::mem::take(&mut *self.board.done.lock().unwrap());
         for d in done {
-            self.compose_done(d.token, d.ok, &d.why);
+            self.compose_done(d.token, d.outcome, &d.why);
         }
         let freed = std::mem::take(&mut *self.board.freed.lock().unwrap());
         for (head, id) in freed {

@@ -34,6 +34,8 @@ mod tests {
         fn odpt_board(path: *const c_char, stage: *const i32, out: *mut u32) -> c_int;
         #[cfg(target_os = "linux")]
         fn odpt_board_cpu(path: *const c_char, stage: *const i32, out: *mut u32) -> c_int;
+        #[cfg(target_os = "linux")]
+        fn odpt_board_refuse(path: *const c_char, stage: *const i32, out: *mut u32) -> c_int;
     }
 
     fn socket(name: &str) -> (PathBuf, CString) {
@@ -433,6 +435,69 @@ mod tests {
             [0, 1, 0],
             "wanted: lent only, with a shared-memory viewer, after it left"
         );
+    }
+
+    /// A board that refuses a compose (as during a mode change) costs no connection and no
+    /// picture; one that fails it ends the connection with reason 5.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_refused_compose_keeps_the_picture_and_a_failed_one_ends_the_connection() {
+        use origami_display::v4::session::SessionError;
+
+        let (path, c_path) = socket("refuse");
+        let stage = Arc::new(AtomicI32::new(0));
+        let host = {
+            let (c_path, stage) = (c_path.clone(), stage.clone());
+            std::thread::spawn(move || {
+                let mut out = [0u32; 1];
+                let rc =
+                    unsafe { odpt_board_refuse(c_path.as_ptr(), stage.as_ptr(), out.as_mut_ptr()) };
+                (rc, out)
+            })
+        };
+        let pause = || std::thread::sleep(Duration::from_millis(150));
+        let long = Duration::from_secs(5);
+        let mut s = connect(&path, &lent_params());
+        s.request(0, true).unwrap();
+        assert!(
+            lent_frame(&mut s, long).unwrap().is_some(),
+            "no first frame"
+        );
+
+        // Refused: no error, no new picture, and the viewer still waits.
+        stage.store(1, Ordering::SeqCst);
+        pause();
+        s.request(0, false).unwrap();
+        assert_eq!(
+            lent_frame(&mut s, Duration::from_millis(600)).unwrap(),
+            None
+        );
+        // The next sample composes again, and the picture is the new one.
+        stage.store(2, Ordering::SeqCst);
+        let (_, pixel) = lent_frame(&mut s, long)
+            .unwrap()
+            .expect("no picture after a refusal");
+        assert_eq!(pixel, unsafe { odpt_pixel(2, 0, 3) } & 0xFF_FFFF);
+        // Failed: the connection ends with reason 5.
+        stage.store(3, Ordering::SeqCst);
+        pause();
+        s.request(0, false).unwrap();
+        let end = Instant::now() + long;
+        let err = loop {
+            match s.recv(Some(Duration::from_millis(50))) {
+                Err(e) => break e,
+                Ok(_) => assert!(Instant::now() < end, "a failed compose ended nothing"),
+            }
+        };
+        assert!(
+            matches!(err, SessionError::GpuBuffers { reason: 5, .. }),
+            "{err}"
+        );
+        stage.store(4, Ordering::SeqCst);
+        let (rc, [composed]) = host.join().unwrap();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        assert_eq!(rc, 0, "the host did not finish");
+        assert!(composed >= 3, "composes: {composed}");
     }
 
     #[test]

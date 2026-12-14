@@ -206,7 +206,8 @@ typedef struct OdpHeadOps {
      * free the head's images then. */
     void (*image_free)(void *head, uint32_t id);
     /* Start composing the head's picture, overlays included, into image id, and
-     * call odp_compose_done(token) when it ends. False: the board cannot now. */
+     * call odp_compose_done(token, result) when it ends. False: it failed, ending the
+     * viewer's connection; to refuse for now, return true and answer ODP_COMPOSE_REFUSED. */
     bool (*compose)(void *head, uint32_t id, uint64_t token);
 } OdpHeadOps;
 
@@ -255,12 +256,19 @@ void odp_head_set_wide(OdpHead *h, bool wide);
 void odp_sample(OdpHead *h, OdpResolveRow resolve, OdpResolveRow resolve10, void *opaque);
 void odp_sample_defer(OdpHead *h);
 void odp_sample_resume(OdpHead *h, OdpResolveRow resolve, OdpResolveRow resolve10, void *opaque);
-/* Any thread: the compose the host's callback began under token ended, whole or
- * not (why may be NULL). The image is the head's picture when the host next calls
- * odp_dispatch; a false ends the viewer's connection with ERROR GPU_BUFFERS. A
- * sample on a board head waits for it, so the board's marks must reach the
- * library through odp_head_mark and odp_sample (resolve may be NULL). */
-void odp_compose_done(OdpProducer *p, uint64_t token, bool ok, const char *why);
+/* A compose's result: OK, the image is the picture; FAILED ends the viewer's connection
+ * with ERROR GPU_BUFFERS; REFUSED (a mode change under way) is no error: the previous
+ * picture stands and the next sample composes again. 0 and 1 are the old false and true. */
+enum {
+    ODP_COMPOSE_FAILED,
+    ODP_COMPOSE_OK,
+    ODP_COMPOSE_REFUSED,
+};
+/* Any thread: the compose begun under token ended (why may be NULL). The result takes
+ * effect at the host's next odp_dispatch. A sample on a board head waits for it, so the
+ * board's marks must reach the library through odp_head_mark and odp_sample (resolve may
+ * be NULL). */
+void odp_compose_done(OdpProducer *p, uint64_t token, uint32_t result, const char *why);
 /* Whether any viewer reads the head's CPU frame: false while the head has a GPU source
  * and every viewer is lent images, so the host may skip the CPU resolve. When it turns
  * true the frame may be stale: mark every line. */

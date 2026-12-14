@@ -163,7 +163,7 @@ static bool on_compose(void *opaque, uint32_t id, uint64_t token)
             resolve(t, y, (uint32_t *)(px + (size_t)y * t->image[i].stride));
         }
         munmap(px, len);
-        odp_compose_done(producer, token, true, NULL);
+        odp_compose_done(producer, token, ODP_COMPOSE_OK, NULL);
         return true;
     }
     return false;

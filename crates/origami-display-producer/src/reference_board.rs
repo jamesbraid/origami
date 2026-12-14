@@ -107,6 +107,15 @@ impl FakeBoard {
         }
     }
 
+    /// End the composes that were held as refused.
+    pub fn release_refused(&mut self, why: &str) {
+        if let Some(c) = &self.completer {
+            for token in self.held.drain(..) {
+                c.refused(token, why);
+            }
+        }
+    }
+
     /// End the composes that were held.
     pub fn release(&mut self, ok: bool, why: &str) {
         if let Some(c) = &self.completer {
