@@ -192,7 +192,12 @@ impl BufferTable {
 
     /// A region of this id is announced: its buffer is wanted again.
     pub fn expect(&self, region: u32) {
-        self.held.lock().unwrap().gone.remove(&region);
+        let mut g = self.held.lock().unwrap();
+        g.gone.remove(&region);
+        // A buffer still held is the new one; a taken one's mark must not hide a late discard.
+        if !g.by_region.contains_key(&region) {
+            g.arrived.remove(&region);
+        }
     }
 
     /// End the session's side socket and wake whoever waits for a buffer.
@@ -300,5 +305,20 @@ mod tests {
         t.take(9, Duration::from_secs(5)).unwrap();
         let g = t.held.lock().unwrap();
         assert!(g.gone.is_empty() && !g.by_region.contains_key(&8));
+    }
+
+    #[test]
+    fn an_id_announced_again_after_its_buffer_was_taken_drops_a_late_buffer() {
+        let (t, side) = table();
+        send_buffer(&side, 7);
+        t.take(7, Duration::from_secs(5)).unwrap();
+        // The id comes back without a discard, then goes before its new buffer arrives.
+        t.expect(7);
+        t.discard(7);
+        send_buffer(&side, 7);
+        send_buffer(&side, 9);
+        t.take(9, Duration::from_secs(5)).unwrap();
+        let g = t.held.lock().unwrap();
+        assert!(g.gone.is_empty() && !g.by_region.contains_key(&7));
     }
 }
