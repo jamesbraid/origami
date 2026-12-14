@@ -1,5 +1,7 @@
 use super::super::android_machines::AndroidHostMemory;
-use super::super::{Config, Core, CreateRequest, ErrorKind, HostProfile, OperationState};
+use super::super::{
+    AndroidError, Config, Core, CreateRequest, ErrorKind, HostProfile, OperationState,
+};
 use crate::Change;
 use origami_engine::fake::FakeEngine;
 use origami_engine::{
@@ -617,6 +619,57 @@ fn failed_watcher_handoff_reaps_exited_session_before_next_admission() {
         assert!(std::time::Instant::now() < deadline, "exit was not reaped");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn a_size_the_device_cannot_hold_is_blocked_in_the_core_words() {
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::new(
+        android_config(root.path()),
+        vec![Arc::new(QemuTestEngine::new())],
+        None,
+    )
+    .unwrap();
+    let choices = |core: &Core| {
+        let all = core.catalogue().unwrap();
+        all.iter()
+            .find(|o| o.id == "octane2.1")
+            .unwrap()
+            .memory_choices
+            .clone()
+    };
+    // No reading of the device's memory yet: nothing can be promised.
+    let unknown = choices(&core);
+    assert!(!unknown.is_empty());
+    for c in &unknown {
+        assert!(!c.allowed, "{} MiB", c.mib);
+        assert_eq!(
+            c.problem.as_deref(),
+            Some(AndroidError::OrigamiCouldntCheckTheMemoryAvailable.text())
+        );
+    }
+    core.set_android_memory_info(AndroidHostMemory {
+        total_bytes: 400 * 1024 * 1024,
+        available_bytes: 400 * 1024 * 1024,
+        low_memory: false,
+    });
+    let small = choices(&core);
+    let blocked: Vec<_> = small.iter().filter(|c| !c.allowed).collect();
+    assert!(!blocked.is_empty(), "{small:?}");
+    for c in blocked {
+        assert_eq!(
+            c.problem.as_deref(),
+            Some(AndroidError::NeedsMoreMemoryThanThisDeviceHas.text())
+        );
+    }
+    assert!(small
+        .iter()
+        .filter(|c| c.allowed)
+        .all(|c| c.problem.is_none()));
+    core.set_android_memory_info(host_memory());
+    let roomy = choices(&core);
+    let sixty_four = roomy.iter().find(|c| c.mib == 64).unwrap();
+    assert!(sixty_four.allowed && sixty_four.problem.is_none());
 }
 
 /// Whether the catalogue says the 64 MiB Octane2 fits beside what runs.
