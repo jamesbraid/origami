@@ -1302,20 +1302,19 @@ pub unsafe extern "C" fn odp_compose_done(
     why: *const c_char,
 ) {
     let core = &(*p).core;
-    if core.dead.load(Ordering::SeqCst) {
-        return;
-    }
-    let why = if why.is_null() {
-        String::new()
-    } else {
-        CStr::from_ptr(why).to_string_lossy().into_owned()
-    };
-    if let Some(c) = core.completer.get() {
-        match result {
-            ODP_COMPOSE_REFUSED => c.refused(token, &why),
-            r => c.done(token, r == ODP_COMPOSE_OK, &why),
+    guard(core, (), || {
+        let why = if why.is_null() {
+            String::new()
+        } else {
+            CStr::from_ptr(why).to_string_lossy().into_owned()
+        };
+        if let Some(c) = core.completer.get() {
+            match result {
+                ODP_COMPOSE_REFUSED => c.refused(token, &why),
+                r => c.done(token, r == ODP_COMPOSE_OK, &why),
+            }
         }
-    }
+    })
 }
 
 /// Whether any viewer of the head reads its CPU frame. Host thread.
@@ -1934,6 +1933,22 @@ mod tests {
             });
             odp_dispatch(p);
             assert_eq!(ran.load(Ordering::SeqCst), 0);
+            odp_free(p);
+        }
+    }
+
+    #[test]
+    fn a_panic_in_compose_done_poisons_the_producer_instead_of_unwinding_out() {
+        let dir = Dir::new("compose-panic");
+        unsafe {
+            let p = producer(&dir, None);
+            let core = (*p).core.clone();
+            core.completer
+                .get()
+                .expect("the engine hands out a completer")
+                .poison();
+            odp_compose_done(p, 1, ODP_COMPOSE_OK, std::ptr::null());
+            assert!(core.dead.load(Ordering::SeqCst));
             odp_free(p);
         }
     }

@@ -89,6 +89,17 @@ impl Completer {
         self.finish(token, Outcome::Refused, why);
     }
 
+    /// Poison the completion list, so the next `done` panics.
+    #[cfg(test)]
+    pub(crate) fn poison(&self) {
+        let done = self.done.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = done.lock().unwrap();
+            panic!("poison");
+        })
+        .join();
+    }
+
     fn finish(&self, token: u64, outcome: Outcome, why: &str) {
         self.done.lock().unwrap().push(Done {
             token,
