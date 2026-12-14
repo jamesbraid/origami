@@ -120,6 +120,10 @@ struct State {
     refused: std::collections::HashSet<u32>,
     /// The driver should connect again without waiting.
     reconnect_now: bool,
+    /// A session is saying HELLO and waiting for WELCOME.
+    greeting: bool,
+    /// The device was lost while greeting: the session that comes up offered the old one.
+    lost_greeting: bool,
 }
 
 pub struct Viewer {
@@ -434,18 +438,20 @@ impl Viewer {
     /// Close the session, if there is one, so a new one starts at once. `full`
     /// clears every withheld kind: the new connection offers all of them again.
     fn end_for_reconnect(&self, full: bool) {
-        let session = lock(&self.session).clone();
         {
             let mut st = lock(&self.state);
             if full {
                 st.withheld.clear();
-            }
-            if session.is_some() {
-                st.link.reconnects += 1;
-                st.reconnect_now = true;
+                // A session still greeting offered the old device: `run_session` ends it once up.
+                st.lost_greeting |= st.greeting;
             }
         }
+        let session = lock(&self.session).clone();
         if let Some(h) = session {
+            let mut st = lock(&self.state);
+            st.link.reconnects += 1;
+            st.reconnect_now = true;
+            drop(st);
             h.close();
         }
     }
@@ -503,13 +509,28 @@ impl Viewer {
         stream: UnixStream,
         wake: &dyn Fn(),
     ) -> std::result::Result<(), SessionError> {
+        lock(&self.state).greeting = true;
         let hello = self.hello_now();
-        let mut session = Session::connect(stream, &hello)?;
+        let connected = Session::connect(stream, &hello);
+        let mut session = match connected {
+            Ok(s) => s,
+            Err(e) => {
+                let mut st = lock(&self.state);
+                (st.greeting, st.lost_greeting) = (false, false);
+                return Err(e);
+            }
+        };
         let handle = session.handle();
         *lock(&self.state_view) = Some(session.state.clone());
         *lock(&self.session) = Some(handle.clone());
         {
             let mut st = lock(&self.state);
+            st.greeting = false;
+            if std::mem::take(&mut st.lost_greeting) {
+                st.link.reconnects += 1;
+                st.reconnect_now = true;
+                handle.close();
+            }
             st.link.connected = true;
             st.link.welcomed = true;
             st.link.connects += 1;

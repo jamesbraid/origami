@@ -403,6 +403,8 @@ pub struct Producer {
     pub path: PathBuf,
     pub notes: Receiver<Note>,
     pub stop: Arc<AtomicBool>,
+    /// While set, the next connection's `HELLO` is read but its `WELCOME` is not sent.
+    pub hold_welcome: Arc<AtomicBool>,
     pub thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -424,6 +426,8 @@ impl Producer {
         let stop = Arc::new(AtomicBool::new(false));
         let script: Script = Arc::new(script);
         let (stop2, tx2) = (stop.clone(), tx);
+        let hold_welcome = Arc::new(AtomicBool::new(false));
+        let hold = hold_welcome.clone();
         let thread = std::thread::spawn(move || {
             let mut idx = 0;
             while !stop2.load(Ordering::SeqCst) {
@@ -444,6 +448,9 @@ impl Producer {
                 };
                 conn.hello = h.clone();
                 tx2.send(Note::Hello(h, Instant::now())).unwrap();
+                while hold.load(Ordering::SeqCst) && !stop2.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
                 conn.welcome();
                 script(idx, &mut conn);
                 idx += 1;
@@ -453,6 +460,7 @@ impl Producer {
             path,
             notes,
             stop,
+            hold_welcome,
             thread: Some(thread),
         }
     }

@@ -397,6 +397,28 @@ fn a_lost_device_drops_the_picture_lent_from_it() {
 }
 
 #[test]
+fn a_device_lost_while_the_session_is_still_greeting_reconnects_once_it_is_up() {
+    // The first session is closed by the viewer as soon as it is up; the second is served.
+    let p = Producer::start(|i, c: &mut Conn| {
+        if i > 0 {
+            c.path(1, gpu_buffers::reason::NONE, 0, "");
+            c.shm_slot(3);
+            c.ready(3, 1);
+            c.drain();
+        }
+    });
+    p.hold_welcome.store(true, Ordering::SeqCst);
+    let a = attach(&p, None);
+    let _ = p.hello();
+    // The first connection has said HELLO and waits for WELCOME: it offered the lost device's kinds.
+    a.viewer().device_lost("device lost");
+    p.hold_welcome.store(false, Ordering::SeqCst);
+    let (second, _) = p.hello();
+    assert_eq!(&second.storage[..2], &[GPU, wire::STORAGE_SHM]);
+    drop(a);
+}
+
+#[test]
 fn a_legacy_hardware_buffer_error_withholds_only_the_hardware_buffer_kind() {
     let two = [GPU, gpu_buffers::KIND_AHB];
     let p = Producer::start(|i, c: &mut Conn| {
