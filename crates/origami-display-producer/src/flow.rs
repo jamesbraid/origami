@@ -17,6 +17,11 @@ impl Engine {
         }
     }
 
+    /// One refresh of `h`.
+    pub(crate) fn refresh_period(&self, h: u32) -> std::time::Duration {
+        std::time::Duration::from_nanos(self.quarter_ns(h) * 4)
+    }
+
     // --- state region ---
 
     fn head_base(h: u32) -> usize {
@@ -1156,6 +1161,7 @@ impl Engine {
 
     /// Run samples the marks call for, if a viewer is waiting with credit.
     pub fn bottom_half(&mut self) {
+        self.board_retry_due();
         for h in 0..self.heads.len() as u32 {
             let hu = h as usize;
             if !self.heads[hu].present

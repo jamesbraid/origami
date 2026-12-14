@@ -510,11 +510,11 @@ mod tests {
         );
     }
 
-    /// A board that refuses a compose (as during a mode change) costs no connection and no
-    /// picture; one that fails it ends the connection with reason 5.
+    /// A board that refuses a compose (as during a mode change) costs no connection and its
+    /// picture follows by itself; one that fails it ends the connection with reason 5.
     #[test]
     #[cfg(target_os = "linux")]
-    fn a_refused_compose_keeps_the_picture_and_a_failed_one_ends_the_connection() {
+    fn a_refused_compose_is_sampled_again_and_a_failed_one_ends_the_connection() {
         use origami_display::v4::session::SessionError;
 
         let (path, c_path) = socket("refuse");
@@ -537,19 +537,21 @@ mod tests {
             "no first frame"
         );
 
-        // Refused: no error, no new picture, and the viewer still waits.
+        // Refused: no error, and the producer samples again by itself, with no new request or
+        // draw, so the picture of that generation arrives.
         stage.store(1, Ordering::SeqCst);
         pause();
         s.request(0, false).unwrap();
-        assert_eq!(
-            lent_frame(&mut s, Duration::from_millis(600)).unwrap(),
-            None
-        );
-        // The next sample composes again, and the picture is the new one.
-        stage.store(2, Ordering::SeqCst);
         let (_, pixel) = lent_frame(&mut s, long)
             .unwrap()
             .expect("no picture after a refusal");
+        assert_eq!(pixel, unsafe { odpt_pixel(1, 0, 3) } & 0xFF_FFFF);
+        // A later change composes as usual.
+        stage.store(2, Ordering::SeqCst);
+        s.request(0, false).unwrap();
+        let (_, pixel) = lent_frame(&mut s, long)
+            .unwrap()
+            .expect("no picture after the next change");
         assert_eq!(pixel, unsafe { odpt_pixel(2, 0, 3) } & 0xFF_FFFF);
         // Failed: the connection ends with reason 5.
         stage.store(3, Ordering::SeqCst);

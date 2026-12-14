@@ -256,7 +256,7 @@ void odp_sample_defer(OdpHead *h);
 void odp_sample_resume(OdpHead *h, OdpResolveRow resolve, OdpResolveRow resolve10, void *opaque);
 /* A compose's result: OK, the image is the picture; FAILED ends the viewer's connection
  * with ERROR GPU_BUFFERS; REFUSED (a mode change under way) is no error: the previous
- * picture stands and the next sample composes again. 0 and 1 are the old false and true. */
+ * picture stands and a sample composes again one refresh period later, with no new request. 0 and 1 are the old false and true. */
 enum {
     ODP_COMPOSE_FAILED,
     ODP_COMPOSE_OK,

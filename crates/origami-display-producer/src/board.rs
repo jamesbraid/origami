@@ -9,6 +9,7 @@ use origami_display_wire::sys::Passed;
 use origami_display_wire::wire::{self, GpuRegion};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// What a host hands over for one image, by what the platform shares.
 pub enum GpuHandle {
@@ -84,7 +85,7 @@ impl Completer {
     }
 
     /// The board would not compose now (a mode change under way). The head keeps its previous
-    /// picture, no viewer is told, and the next sample composes again.
+    /// picture, no viewer is told, and a sample composes again a refresh period later.
     pub fn refused(&self, token: u64, why: &str) {
         self.finish(token, Outcome::Refused, why);
     }
@@ -231,6 +232,8 @@ pub(crate) struct Board {
     cur: HashMap<u32, u32>,
     freed: Arc<Mutex<Vec<(u32, u32)>>>,
     done: Arc<Mutex<Vec<Done>>>,
+    /// Heads whose last compose was refused: when to sample them again.
+    retry: HashMap<u32, Instant>,
     /// Windows: each slot's fence region, announced to a viewer before the slot.
     fences: HashMap<u32, u32>,
     #[cfg(target_os = "macos")]
@@ -477,8 +480,11 @@ impl Engine {
             }
         } else if live && outcome == Outcome::Refused {
             // Nothing says what the board drew, so the next sample composes whether or not
-            // anything is marked.
+            // anything is marked. It comes after a refresh period, not at once, so a board
+            // that keeps refusing is asked once a period.
             self.board.marked.insert(h);
+            let at = Instant::now() + self.refresh_period(h);
+            self.board.retry.insert(h, at);
         } else if live {
             if let Some(vi) = owner {
                 let text = if why.is_empty() {
@@ -504,6 +510,34 @@ impl Engine {
             self.complete_sample(h, q.sample, q.start, q.changed);
         }
         self.gc_sets(h);
+    }
+
+    /// Mark the heads whose refused compose has waited out its period, so a sample follows.
+    pub(crate) fn board_retry_due(&mut self) {
+        let now = Instant::now();
+        let due: Vec<u32> = self
+            .board
+            .retry
+            .iter()
+            .filter(|&(_, &at)| at <= now)
+            .map(|(&h, _)| h)
+            .collect();
+        for h in due {
+            self.board.retry.remove(&h);
+            if let Some(hd) = self.heads.get(h as usize).filter(|hd| hd.present) {
+                hd.marks.mark_all();
+            }
+        }
+    }
+
+    /// How long until the next refused compose is due for another sample.
+    pub(crate) fn board_retry_in(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.board
+            .retry
+            .values()
+            .map(|at| at.saturating_duration_since(now))
+            .min()
     }
 
     /// Per pass: composes that ended, images to free, and Mach registrations.

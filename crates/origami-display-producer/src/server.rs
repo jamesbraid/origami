@@ -182,6 +182,9 @@ pub(crate) fn poll_set(e: &Engine, listener: &UnixListener, wake: &Waker) -> Pol
     // A temporary cause is watched for, so the wait ends in time to notice it clear.
     let timeout_ms = if e.has_guest_timers() {
         GUEST_TIMER_POLL_MS
+    } else if let Some(d) = e.board_retry_in() {
+        // A refused compose is sampled again when its period is up.
+        d.as_millis().min(250) as i32 + 1
     } else if e.has_temporary() {
         250
     } else {

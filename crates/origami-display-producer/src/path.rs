@@ -1346,6 +1346,86 @@ mod tests {
         assert_eq!(sent[1].0, first[0].0, "the previous picture stands");
     }
 
+    /// Wait out a refresh period of a fast head, then run the socket thread's per-pass work.
+    fn pass_after_a_period(rig: &mut Rig) {
+        std::thread::sleep(Duration::from_millis(40));
+        rig.e.bottom_half();
+        rig.e.tick();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_refusal_samples_again_with_no_new_request_or_draw() {
+        let mut rig = Rig::new(cfg());
+        rig.e.heads[0].spec.refresh_mhz = 120_000;
+        let (mut c, vi) = ready_board(&mut rig);
+        rig.board.lock().unwrap().hold = true;
+        request_with(&mut rig, &mut c, vi, 7);
+        rig.e.tick();
+        rig.board.lock().unwrap().release(true, "");
+        rig.e.tick();
+        rig.pump(&mut c, vi);
+        assert_eq!(lent(&c).len(), 1);
+        // The board draws something the CPU frame does not show and refuses to compose it.
+        rig.e.heads[0].marks.mark(3);
+        request_with(&mut rig, &mut c, vi, 7);
+        rig.e.tick();
+        rig.board.lock().unwrap().release_refused("mode change");
+        rig.e.tick();
+        rig.pump(&mut c, vi);
+        assert_eq!(lent(&c).len(), 1, "a refusal lent a picture");
+        assert!(c.error().is_none());
+        let asked = rig.asked.lock().unwrap().frames;
+        // The board composes again: the viewer's standing request gets a picture.
+        rig.board.lock().unwrap().hold = false;
+        pass_after_a_period(&mut rig);
+        assert_eq!(rig.asked.lock().unwrap().frames, asked + 1, "no sample");
+        let (id, _) = rig.e.push_begin(0).unwrap();
+        rig.e.push_complete(0, id, Some(&[7; 256 * 8]));
+        rig.e.tick();
+        rig.pump(&mut c, vi);
+        assert!(c.error().is_none());
+        assert_eq!(lent(&c).len(), 2, "the retried picture was never lent");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_board_that_keeps_refusing_is_sampled_once_a_period_not_in_a_loop() {
+        let mut rig = Rig::new(cfg());
+        rig.e.heads[0].spec.refresh_mhz = 20_000; // 50 ms
+        let (mut c, vi) = ready_board(&mut rig);
+        rig.board.lock().unwrap().hold = true;
+        request_with(&mut rig, &mut c, vi, 7);
+        rig.e.tick();
+        rig.board.lock().unwrap().release_refused("mode change");
+        rig.e.tick();
+        let before = rig.asked.lock().unwrap().frames;
+        for _ in 0..50 {
+            rig.e.bottom_half();
+            rig.e.tick();
+        }
+        assert_eq!(rig.asked.lock().unwrap().frames, before, "retried at once");
+        assert!(rig
+            .e
+            .board_retry_in()
+            .is_some_and(|d| d <= Duration::from_millis(50)));
+        std::thread::sleep(Duration::from_millis(60));
+        rig.e.bottom_half();
+        assert_eq!(rig.asked.lock().unwrap().frames, before + 1);
+        // That retry is refused too: the next waits a period again.
+        let (id, _) = rig.e.push_begin(0).unwrap();
+        rig.e.push_complete(0, id, Some(&[7; 256 * 8]));
+        rig.e.tick();
+        rig.board.lock().unwrap().release_refused("mode change");
+        rig.e.tick();
+        for _ in 0..50 {
+            rig.e.bottom_half();
+            rig.e.tick();
+        }
+        assert_eq!(rig.asked.lock().unwrap().frames, before + 1, "a busy loop");
+        drop(c);
+    }
+
     #[test]
     #[cfg(target_os = "linux")]
     fn a_second_compose_before_the_first_ends_does_not_leak_the_first_image() {
