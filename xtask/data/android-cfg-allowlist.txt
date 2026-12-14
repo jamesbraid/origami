@@ -4,7 +4,6 @@ crates/origami-core/Cargo.toml 1
 crates/origami-core/src/facade/commands.rs 1
 crates/origami-core/src/facade/core.rs 2
 crates/origami-core/src/facade/machine.rs 4
-crates/origami-core/src/facade/versions.rs 2
 crates/origami-credits/src/lib.rs 1
 crates/origami-credits/src/tests.rs 4
 crates/origami-display-producer/src/lib.rs 3
@@ -16,7 +15,7 @@ crates/origami-ffi/src/control/machine.rs 2
 crates/origami-ffi/src/control/words.rs 41
 crates/origami-ffi/src/frame.rs 1
 crates/origami-ffi/src/keys.rs 3
-crates/origami-ffi/src/lib.rs 2
+crates/origami-ffi/src/lib.rs 3
 crates/origami-ffi/src/stderr_log.rs 2
 crates/origami-ffi/src/ux.rs 1
 crates/origami-ffi/src/window_hold.rs 3
