@@ -35,6 +35,12 @@ impl ViewScale {
         .find(|s| s.command() == id)
     }
 
+    /// Whether the command applies: the core's rule holds and the screen is shown alone, since
+    /// the window is sized from the screen.
+    pub fn enabled(core_when: bool, screen_alone: bool) -> bool {
+        core_when && screen_alone
+    }
+
     /// Device pixels per guest pixel this scale asks for; Fit asks for none.
     fn step(self, factor: f64) -> Option<f64> {
         match self {
@@ -190,6 +196,13 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_scale_commands_need_the_screen_shown_alone() {
+        assert!(ViewScale::enabled(true, true));
+        assert!(!ViewScale::enabled(true, false));
+        assert!(!ViewScale::enabled(false, true));
+    }
 
     const G: (u32, u32) = (1280, 1024);
 

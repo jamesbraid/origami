@@ -1771,13 +1771,16 @@ pub fn enabled(app: &App, w: &Win, id: &str) -> bool {
                 when.holds(core_state)
                     && m.as_ref().is_some_and(|m| m.stage_view.borrow().has_screen)
             }
+            id if ViewScale::from_command(id).is_some() => ViewScale::enabled(
+                when.holds(core_state),
+                m.as_ref().is_some_and(|m| m.screen_alone()),
+            ),
             _ => when.holds(core_state),
         };
     }
     match id {
         "machine.capture-mouse" => running,
         "machine.pointer-follow" | "machine.pointer-capture" => m.is_some(),
-        id if ViewScale::from_command(id).is_some() => m.is_some_and(|m| m.screen_alone()),
         "view.cpu-load" => m.is_some(),
         id if id.starts_with("window.show-machine-") => w.has_library,
         _ => true,

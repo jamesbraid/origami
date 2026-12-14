@@ -716,6 +716,7 @@ def console():
         laid = a.wait("the panel laid out", above, 15, 0.2)
         check("the console panel shows the screen above the console", panel is not None and laid is not None, [a.machine("octane2")["page"], a.machine("octane2")["screen_bounds"], stage()])
         check("the screen and console toggle is disabled while both show", not a.state()["enabled"]["view.console"], a.state()["enabled"]["view.console"])
+        check("the View scales are disabled while the panel hides the screen alone", not any(a.state()["enabled"][c] for c in ("view.fit", "view.actual-size", "view.scale-1x", "view.scale-2x")), a.state()["enabled"])
         shot("console-panel")
         a.req("invoke view.console-panel octane2")
         check("hiding the panel returns to the console", a.wait("console", lambda: a.machine("octane2")["page"] == "console", 10, 0.2) is not None, a.machine("octane2")["page"])
