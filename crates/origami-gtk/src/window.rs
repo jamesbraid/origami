@@ -1748,7 +1748,11 @@ pub fn enabled(app: &App, w: &Win, id: &str) -> bool {
         return match id {
             "machine.start" if m.is_none() => selected,
             "machine.remove" if m.is_none() => selected,
-            "machine.start" => when.holds(core_state) || st == Some(State::LeftRunning),
+            "machine.start" => {
+                m.as_ref()
+                    .is_some_and(|m| m.machine.start_problem().is_none())
+                    || st == Some(State::LeftRunning)
+            }
             "machine.settings" => selected,
             "window.open-in-new-window" => w.has_library && m.is_some(),
             "window.library" | "window.next-machine" | "window.previous-machine" => w.has_library,

@@ -469,7 +469,11 @@ pub fn start(app: &Rc<App>, m: &Rc<MachineUi>) {
     m.start_failed.set(false);
     *m.error.borrow_mut() = None;
     m.started_at.set(Some(std::time::Instant::now()));
-    match m.machine.start() {
+    let started = match m.machine.start_problem() {
+        Some(p) => Err(CoreError::new(ErrorKind::Busy, p.message)),
+        None => m.machine.start(),
+    };
+    match started {
         Ok(op) => *m.op.borrow_mut() = Some(op),
         Err(e) => {
             m.start_failed.set(true);
