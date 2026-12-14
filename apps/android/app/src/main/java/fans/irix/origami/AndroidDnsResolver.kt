@@ -49,7 +49,9 @@ private const val POLL_MILLIS = 25L
 private const val MSG_NOSIGNAL = 0x4000
 private val clients = Semaphore(MAX_CLIENTS)
 private val resolutions = Semaphore(MAX_CLIENTS)
-private val handlers = ThreadPoolExecutor(0, MAX_CLIENTS, 30, TimeUnit.SECONDS, SynchronousQueue()) { task ->
+// The client semaphore is the cap. A pool maximum would count threads that have returned their slot but
+// not yet gone idle, and reject a connection that has a slot.
+private val handlers = ThreadPoolExecutor(0, Int.MAX_VALUE, 30, TimeUnit.SECONDS, SynchronousQueue()) { task ->
     Thread(task, "dns-client").apply { isDaemon = true }
 }
 private val invocations = ThreadPoolExecutor(4, 4, 30, TimeUnit.SECONDS, ArrayBlockingQueue(32)) { task ->
