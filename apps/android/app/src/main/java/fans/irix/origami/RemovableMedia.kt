@@ -25,6 +25,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import java.io.IOException
 import uniffi.origami_ffi.OrigamiAndroidError
 import uniffi.origami_ffi.OrigamiCdChange
 import uniffi.origami_ffi.OrigamiUiString
@@ -42,6 +43,13 @@ internal fun removableActions(
 ): RemovableActions =
     if (busy) RemovableActions(false, false, busyWords())
     else RemovableActions(change.canInsert, change.canEject, change.problem?.message)
+
+/** The core says no CD can go in now: refuse in its words, before anything is copied. */
+internal fun requireCdInsertable(change: OrigamiCdChange) {
+    if (!change.canInsert) {
+        throw IOException(change.problem?.message ?: origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE))
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

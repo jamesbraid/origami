@@ -846,11 +846,12 @@ internal class MachineImportViewModel private constructor(private val app: Appli
 
 /** Copies [file] into the machine's CD [drive], or into a new CD drive when it has none; the core says if it cannot. */
 private fun insertCd(machine: OrigamiMachine, file: File, drive: String?): OrigamiOperation {
+    val change = machine.cdChange()
+    requireCdInsertable(change)
     if (drive != null) {
         return machine.changeMedia(drive, file.absolutePath)
             ?: throw IOException(origamiAndroidError(OrigamiAndroidError.COULD_NOT_TRANSFER_THE_MACHINE))
     }
-    val change = machine.cdChange()
     val target = change.target
         ?: throw IOException(change.problem?.message ?: origamiAndroidError(OrigamiAndroidError.COULD_NOT_FIND_THE_CD_DRIVE))
     return machine.importDrive(file.absolutePath, OrigamiDriveKind.CDROM, target, false, true)
