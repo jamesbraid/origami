@@ -104,8 +104,12 @@ enum CommandID: String, CaseIterable {
     static func commands(in menu: Menu) -> [CommandID] { allCases.filter { $0.info.menu == menu } }
 }
 
-/// The core's command table, read once the core is up.
+/// The core's command table. It starts as the one built into the library, so the menus
+/// have the core's words even when the core fails to open; a running core replaces it.
 enum CoreCommands {
-    static var byID: [String: OrigamiCommand] = [:]
-    static func load(_ core: OrigamiCore) { byID = Dictionary(core.commands().map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }) }
+    static var byID: [String: OrigamiCommand] = index(origamiCommandTable(platform: thisPlatform))
+    static func load(_ core: OrigamiCore) { byID = index(core.commands()) }
+    private static func index(_ commands: [OrigamiCommand]) -> [String: OrigamiCommand] {
+        Dictionary(commands.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+    }
 }

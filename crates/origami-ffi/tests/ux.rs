@@ -289,3 +289,20 @@ fn the_filled_in_words_come_through_with_no_placeholder() {
     assert!(origami_requires_local_prom("iris".into()));
     assert!(!origami_requires_local_prom("qemu".into()));
 }
+
+#[test]
+fn the_command_table_is_readable_without_a_core() {
+    let fit = |t: &[OrigamiCommand]| t.iter().find(|c| c.id == "view.fit").unwrap().title.clone();
+    assert_eq!(
+        fit(&origami_command_table(OrigamiPlatform::Macos)),
+        "Fit to window"
+    );
+    // The tests run on Linux, so the opened core words the table as the Linux one.
+    let lab = Lab::new(None);
+    let from_core: Vec<_> = lab.core.commands().into_iter().map(|c| c.title).collect();
+    let table: Vec<_> = origami_command_table(OrigamiPlatform::Linux)
+        .into_iter()
+        .map(|c| c.title)
+        .collect();
+    assert_eq!(table, from_core);
+}

@@ -398,6 +398,37 @@ pub fn origami_credits_json() -> String {
     origami_credits::credits_json()
 }
 
+pub(crate) fn command_record(c: f::Command) -> OrigamiCommand {
+    OrigamiCommand {
+        id: c.id,
+        title: c.title,
+        help: c.help,
+        enabled_when: c.enabled_when.into(),
+        shortcuts: c
+            .shortcuts
+            .into_iter()
+            .map(|s| OrigamiShortcut {
+                platform: match s.platform {
+                    f::Platform::Macos => OrigamiPlatform::Macos,
+                    f::Platform::Windows => OrigamiPlatform::Windows,
+                    f::Platform::Linux => OrigamiPlatform::Linux,
+                    f::Platform::Android => OrigamiPlatform::Android,
+                },
+                accelerator: s.accelerator,
+            })
+            .collect(),
+    }
+}
+
+/// The command table as `platform` words it, for a host whose core did not open.
+#[uniffi::export]
+pub fn origami_command_table(platform: OrigamiPlatform) -> Vec<OrigamiCommand> {
+    f::commands_for(platform.into())
+        .into_iter()
+        .map(command_record)
+        .collect()
+}
+
 /// The core. Make one per process.
 #[derive(uniffi::Object)]
 pub struct OrigamiCore {
@@ -603,25 +634,7 @@ impl OrigamiCore {
         self.core
             .commands()
             .into_iter()
-            .map(|c| OrigamiCommand {
-                id: c.id,
-                title: c.title,
-                help: c.help,
-                enabled_when: c.enabled_when.into(),
-                shortcuts: c
-                    .shortcuts
-                    .into_iter()
-                    .map(|s| OrigamiShortcut {
-                        platform: match s.platform {
-                            f::Platform::Macos => OrigamiPlatform::Macos,
-                            f::Platform::Windows => OrigamiPlatform::Windows,
-                            f::Platform::Linux => OrigamiPlatform::Linux,
-                            f::Platform::Android => OrigamiPlatform::Android,
-                        },
-                        accelerator: s.accelerator,
-                    })
-                    .collect(),
-            })
+            .map(command_record)
             .collect()
     }
 
