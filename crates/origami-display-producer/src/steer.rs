@@ -86,6 +86,8 @@ pub(crate) struct Steer {
     queue: Vec<Deferred>,
     queue_since: i64,
     queue_timer: Option<i64>,
+    /// A test has stopped the clock here, in ms.
+    clock: Option<i64>,
 }
 
 impl Engine {
@@ -128,6 +130,9 @@ impl Engine {
     }
 
     fn guest_ms(&mut self) -> i64 {
+        if let Some(t) = self.steer.clock {
+            return t;
+        }
         (self.host.guest_ns().unwrap_or_else(now_ns) / 1_000_000) as i64
     }
 
@@ -135,6 +140,25 @@ impl Engine {
     /// thread wakes the host often enough to notice it pass.
     pub(crate) fn has_guest_timers(&self) -> bool {
         self.steer.timer.is_some() || self.steer.queue_timer.is_some()
+    }
+
+    /// Test control: stop the steering clock where it is, or let it run again.
+    pub(crate) fn freeze_clock(&mut self, stop: bool) -> u32 {
+        if !self.cfg.closed_loop {
+            return 1;
+        }
+        self.steer.clock = stop.then(|| self.guest_ms());
+        0
+    }
+
+    /// Test control: move the stopped clock on by `ms` and run what is due.
+    pub(crate) fn step_clock(&mut self, ms: u32) -> u32 {
+        let Some(t) = self.steer.clock else {
+            return 1;
+        };
+        self.steer.clock = Some(t + i64::from(ms));
+        self.tick_guest();
+        0
     }
 
     /// Run the steering timers that guest time has passed.

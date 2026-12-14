@@ -2636,34 +2636,44 @@ fn steer_queue_deadline(c: &Ctx) -> R<()> {
     let mut ctl = V::connect(&c.t, &Opts::default().no_input())?;
     let mut v = steer_viewer(c, 1, 2)?;
     guest_cursor(&mut ctl, 0, 0)?;
-    v.send(&wire::abs(0, 90, 50))?;
-    expect_step(&mut v, 90, 50)?;
-    let t0 = Instant::now();
-    v.send(&wire::button(0, 0, 1))?;
-    v.sync()?;
     ensure!(
-        !echo_within(&mut v, ms(100))?,
-        "a click reached the guest during the move"
+        ctl.control(op::FREEZE_CLOCK, 0, 0, 1)? == 0,
+        "the steering clock cannot be stopped"
     );
-    // A queue that has waited 150 ms flushes while the move is still going (it ends at 250 ms).
-    let got = v
-        .item(WAIT, |i| match i {
-            Item::Echo(e) => Some(Ok(*e)),
-            Item::SteerDone { .. } => Some(Err(())),
-            _ => None,
-        })?
-        .ok_or("the queued click never reached the guest")?;
-    let e = got.map_err(|()| "the move ended before the queue flushed".to_string())?;
-    ensure!(
-        e.kind == echo::BUTTON && e.a == 1,
-        "flushed {e:?}, expected the click"
-    );
-    ensure!(
-        t0.elapsed() >= ms(100),
-        "the queue flushed after {:?}",
-        t0.elapsed()
-    );
-    Ok(())
+    let res = (|| -> R<()> {
+        v.send(&wire::abs(0, 90, 50))?;
+        expect_step(&mut v, 90, 50)?;
+        v.send(&wire::button(0, 0, 1))?;
+        v.sync()?;
+        // Real time does not count: only the stepped clock does.
+        ensure!(
+            !echo_within(&mut v, ms(200))?,
+            "a click reached the guest during the move"
+        );
+        ensure!(ctl.control(op::STEP_CLOCK, 0, 0, 149)? == 0, "step refused");
+        v.sync()?;
+        ensure!(
+            !echo_within(&mut v, ms(0))?,
+            "the queue flushed 149 ms after the click"
+        );
+        // A queue that has waited 150 ms flushes while the move is still going (it ends at 250 ms).
+        ensure!(ctl.control(op::STEP_CLOCK, 0, 0, 1)? == 0, "step refused");
+        let got = v
+            .item(WAIT, |i| match i {
+                Item::Echo(e) => Some(Ok(*e)),
+                Item::SteerDone { .. } => Some(Err(())),
+                _ => None,
+            })?
+            .ok_or("the queued click never reached the guest")?;
+        let e = got.map_err(|()| "the move ended before the queue flushed".to_string())?;
+        ensure!(
+            e.kind == echo::BUTTON && e.a == 1,
+            "flushed {e:?}, expected the click"
+        );
+        Ok(())
+    })();
+    let _ = ctl.control(op::FREEZE_CLOCK, 0, 0, 0);
+    res
 }
 
 fn steer_cancel_other(c: &Ctx) -> R<()> {

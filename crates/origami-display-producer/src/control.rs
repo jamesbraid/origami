@@ -203,6 +203,8 @@ impl Engine {
                 self.faults.set_carriage(c.arg != 0);
                 0
             }
+            op::FREEZE_CLOCK => self.freeze_clock(c.arg != 0),
+            op::STEP_CLOCK => self.step_clock(c.arg),
             op::HOLD_WRITES => match target {
                 Some(t) => {
                     self.viewers[t].hold_writes = true;

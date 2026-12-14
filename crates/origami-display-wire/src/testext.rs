@@ -77,6 +77,11 @@ pub mod op {
     pub const GPU_ALLOC_FAILS: u32 = 11;
     /// `arg` 1: a GPU kind's handle cannot be carried to the viewer; 0: it can.
     pub const GPU_CARRIAGE_FAILS: u32 = 12;
+    /// `arg` 1: the steering clock stops where it is; 0: it follows guest time again.
+    pub const FREEZE_CLOCK: u32 = 13;
+    /// Move the stopped steering clock on by `arg` ms and run the timers it passes.
+    /// Refused when the clock is not stopped.
+    pub const STEP_CLOCK: u32 = 14;
 }
 
 pub mod echo {
