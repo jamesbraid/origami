@@ -661,10 +661,7 @@ mod tests {
             rfu1: u64,
         }
 
-        /// The function `name` in `lib`, as the type `T` the NDK declares it with.
-        ///
-        /// # Safety
-        /// `T` is a function pointer type that matches the symbol.
+        /// The function `name` in `lib` as `T`, which must be a function pointer type matching it.
         unsafe fn sym<T: Copy>(lib: *mut c_void, name: &std::ffi::CStr) -> Option<T> {
             let p = libc::dlsym(lib, name.as_ptr());
             (!p.is_null()).then(|| std::mem::transmute_copy(&p))

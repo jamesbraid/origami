@@ -1359,10 +1359,8 @@ fn reader_thread(m: &Arc<Shown>) {
     }
 }
 
-/// The version 4 display thread: connect and serve sessions through the
-/// shared loop, and mark the machine gone once QMP goes quiet or its runner has
-/// exited. The runner holds the listening socket, so a connection waits for
-/// QEMU to accept it.
+/// The version 4 display thread: serve sessions through the shared loop, and mark the machine
+/// gone once QMP goes quiet or its runner has exited.
 fn reader_thread_v4(m: &Arc<Shown>, viewer: &Arc<Viewer>) {
     origami_display::v4::serve::serve(&m.socket, viewer, &RunnerHost(m));
 }

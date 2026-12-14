@@ -1,6 +1,5 @@
-//! The loop that keeps a viewer connected to a producer's display socket,
-//! shared by every engine that has one: connect, serve a session, decide from
-//! how it ended whether to go again.
+//! The loop that keeps a viewer connected to a producer's display socket, shared by every engine
+//! that has one.
 
 use super::session::SessionError;
 use super::sys::UnixStream;
@@ -18,9 +17,8 @@ pub trait Host {
     fn set_interrupt(&self, interrupt: Interrupt);
     /// A head has something new and the view is shown.
     fn wake(&self);
-    /// Whether the machine still exists, asked between attempts. `misses` is
-    /// how many connections in a row were refused. Say false only once the
-    /// machine is gone.
+    /// Whether the machine still exists, asked between attempts; `misses` counts refused
+    /// connections in a row. False only once it is gone.
     fn alive(&self, misses: u32) -> bool;
     /// The producer said it is quitting. True ends the display, as for a
     /// producer that broke the protocol; false goes on to ask `alive`.
@@ -36,9 +34,8 @@ pub trait Host {
 /// A session shorter than this that the viewer ended itself.
 const QUICK: Duration = Duration::from_secs(1);
 
-/// Serve the socket at `socket` until `host` stops or the machine is gone. A
-/// session that ends over a GPU path reconnects at once, with the kind that
-/// failed withheld from the next offer.
+/// Serve the socket at `socket` until `host` stops or the machine is gone; a session that ends
+/// over a GPU path reconnects at once.
 pub fn serve(socket: &Path, viewer: &Viewer, host: &impl Host) {
     let started = Instant::now();
     let (mut ever, mut misses, mut quick) = (false, 0u32, 0u32);

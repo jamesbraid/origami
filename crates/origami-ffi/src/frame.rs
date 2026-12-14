@@ -1381,9 +1381,8 @@ pub(crate) mod present {
     }
 
     impl Inner {
-        /// The GPU lost its device or could not draw a lent picture: open a new
-        /// device and surface and have the display client reconnect. Past the
-        /// limit the cause stays on the view.
+        /// The GPU lost its device or could not draw a lent picture: open a new device and
+        /// reconnect. Past the limit the cause stays on the view.
         fn gpu_trouble(&mut self, why: &str) {
             if self.broken.is_some() {
                 return;

@@ -300,9 +300,8 @@ pub struct GpuLoss {
     pub broken: Option<String>,
 }
 
-/// The GPU lost its device or could not draw a lent picture: open a new device
-/// and have the display client reconnect. Past three losses in a minute, or if
-/// no device opens, the cause stays on the view.
+/// The GPU lost its device or could not draw a lent picture: open a new one and reconnect. Past
+/// the limit, or if none opens, the cause stays on the view.
 fn gpu_trouble(app: &Rc<App>, m: &Rc<MachineUi>, why: &str) {
     let Some(live) = &app.dev else { return };
     m.last.borrow_mut().take();
