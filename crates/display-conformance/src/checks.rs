@@ -2154,19 +2154,32 @@ fn limits_overflow(c: &Ctx) -> R<()> {
     Ok(())
 }
 
+/// What a host queues for one viewer before it ends the connection with LIMIT.
+const QUEUE_LIMIT: usize = 4 << 20;
+
+/// Replies the held-writes row queues: half the limit, so a host that counts
+/// more than the payload per message does not reach it. The smallest reply
+/// gives the most messages to walk.
+fn held_replies(reply_len: usize) -> usize {
+    QUEUE_LIMIT / 2 / reply_len
+}
+
 /// Writes held while many messages queue: each queued answer is not found by walking the queue.
 fn limits_held_linear(c: &Ctx) -> R<()> {
-    const N: usize = 30_000;
-    let mut v = V::connect(&c.t, &Opts::default().no_input())?;
+    let n = held_replies(wire::input_ack(0).len());
+    let mut v = V::connect(&c.t, &Opts::default())?;
     let mut ctl = V::connect(&c.t, &Opts::default().no_input())?;
+    v.send(&wire::input_claim(true))?;
+    v.ack(1)?;
     let t0 = Instant::now();
     ensure!(
         ctl.control(op::HOLD_WRITES, 0, v.id, 0)? == 0,
         "hold refused"
     );
     let res = (|| -> R<()> {
-        for _ in 0..N {
-            v.send(&testext::stats_request(v.ix))?;
+        for chunk in (0..n as u32).collect::<Vec<_>>().chunks(4096) {
+            let burst: Vec<u8> = chunk.iter().flat_map(|&i| wire::sync(1, i + 2)).collect();
+            v.send(&burst)?;
         }
         v.s.socket().set_nonblocking(false).ok();
         ensure!(
@@ -2175,15 +2188,15 @@ fn limits_held_linear(c: &Ctx) -> R<()> {
         );
         let mut got = 0;
         let end = Instant::now() + Duration::from_secs(20);
-        while got < N {
+        while got < n {
             ensure!(
                 Instant::now() < end,
-                "{got} of {N} answers after 20 s: the held queue is walked each time"
+                "{got} of {n} answers after 20 s: the held queue is walked each time"
             );
-            if v.item(WAIT, |i| matches!(i, Item::Stats(_)).then_some(()))?
+            if v.item(WAIT, |i| matches!(i, Item::InputAck(_)).then_some(()))?
                 .is_none()
             {
-                return Err(format!("only {got} of {N} answers arrived"));
+                return Err(format!("only {got} of {n} answers arrived"));
             }
             got += 1;
         }
@@ -2193,7 +2206,7 @@ fn limits_held_linear(c: &Ctx) -> R<()> {
     res?;
     ensure!(
         t0.elapsed() < Duration::from_secs(20),
-        "{N} held answers took {:?}",
+        "{n} held answers took {:?}",
         t0.elapsed()
     );
     Ok(())
@@ -2712,4 +2725,15 @@ fn steer_cancel_other(c: &Ctx) -> R<()> {
     })();
     let _ = ctl.stim(0, kind::MODE, c.w as u64 | (c.h as u64) << 16, 0, 0);
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_held_replies_stay_well_inside_the_queue_limit() {
+        let len = wire::input_ack(0).len();
+        assert!(held_replies(len) * len <= QUEUE_LIMIT / 2);
+    }
 }
