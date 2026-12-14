@@ -666,6 +666,19 @@ fn a_size_the_device_cannot_hold_is_blocked_in_the_core_words() {
         .iter()
         .filter(|c| c.allowed)
         .all(|c| c.problem.is_none()));
+    // The system's own low-memory flag blocks every size however much is free.
+    core.set_android_memory_info(AndroidHostMemory {
+        total_bytes: 32 * 1024 * 1024 * 1024,
+        available_bytes: 32 * 1024 * 1024 * 1024,
+        low_memory: true,
+    });
+    for c in choices(&core) {
+        assert!(!c.allowed, "{} MiB", c.mib);
+        assert_eq!(
+            c.problem.as_deref(),
+            Some(AndroidError::NeedsMoreMemoryThanThisDeviceHas.text())
+        );
+    }
     core.set_android_memory_info(host_memory());
     let roomy = choices(&core);
     let sixty_four = roomy.iter().find(|c| c.mib == 64).unwrap();
