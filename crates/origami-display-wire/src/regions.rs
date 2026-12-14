@@ -393,9 +393,10 @@ impl PortTable {
         self.ports.lock().unwrap().gone.remove(&region);
     }
 
-    /// A port that is already there, or why not, without waiting; for tests.
-    #[cfg(all(test, target_os = "macos"))]
-    pub(crate) fn take_for_test(&self, region: u32) -> Result<u32, String> {
+    /// A port that is already there, or why not, without waiting; for the viewer's tests.
+    #[cfg(target_os = "macos")]
+    #[doc(hidden)]
+    pub fn take_for_test(&self, region: u32) -> Result<u32, String> {
         self.take(region, Duration::ZERO)
     }
 
