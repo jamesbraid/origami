@@ -1217,6 +1217,98 @@ fn a_start_racing_an_edit_launches_the_edited_file_or_is_refused() {
     }
 }
 
+/// Holds a start inside the engine until the returned sender fires; the
+/// receiver says when it is held.
+fn hold_start_in(f: &Fixture, launch: bool) -> (Sender<()>, std::sync::mpsc::Receiver<()>) {
+    let (entered, entered_rx) = channel();
+    let (release, release_rx) = channel::<()>();
+    let held = Arc::new(Mutex::new(Some((entered, release_rx))));
+    let hold = move || {
+        if let Some((entered, release)) = held.lock().unwrap().take() {
+            entered.send(()).unwrap();
+            release.recv().unwrap();
+        }
+    };
+    if launch {
+        f.engine.set_launch_hook(Arc::new(hold));
+    } else {
+        f.engine.set_validate_hook(Arc::new(move |_| {
+            hold();
+            None
+        }));
+    }
+    (release, entered_rx)
+}
+
+#[test]
+fn stopping_a_machine_that_is_starting_cancels_the_start_and_leaves_it_stopped() {
+    // Held before the engine launches, and held inside the launch itself.
+    for launch in [false, true] {
+        for how in [StopKind::Force, StopKind::Clean] {
+            let f = fixture();
+            let key = f.create("cancel", "fake.1");
+            let machine = f.core.open_machine(&key).unwrap();
+            let (release, entered) = hold_start_in(&f, launch);
+            let start = machine.start().unwrap();
+            entered.recv_timeout(WAIT).unwrap();
+            assert_eq!(machine.view().state, MachineState::Starting);
+            let stop = machine.stop(how).unwrap();
+            assert_eq!(stop.id(), start.id());
+            release.send(()).unwrap();
+            assert_eq!(stop.wait(Some(WAIT)), OperationState::Cancelled);
+            assert_eq!(machine.view().state, MachineState::NotRunning);
+            assert_eq!(machine.view().start_error, None);
+            assert!(f.engine.session_in(Path::new(&key)).is_none() != launch);
+            if launch {
+                let state = origami_engine::Session::status(&*f.session(&key)).state;
+                assert!(
+                    matches!(state, origami_engine::RunState::Exited { .. }),
+                    "{state:?}"
+                );
+            }
+            // The edit lock is free, and the machine starts again.
+            machine.apply_change(&Change::SetMemory(256)).unwrap();
+            machine.start().unwrap().wait(Some(WAIT));
+            assert_eq!(machine.view().state, MachineState::Running);
+        }
+    }
+}
+
+#[test]
+fn a_cancel_racing_a_start_that_completes_ends_stopped() {
+    let f = fixture();
+    let machine = f.core.open_machine(&f.create("race", "fake.1")).unwrap();
+    for round in 0..50 {
+        let start = machine.start().unwrap();
+        let how = if round % 2 == 0 {
+            StopKind::Force
+        } else {
+            StopKind::Clean
+        };
+        let stop = machine.stop(how).unwrap();
+        assert!(matches!(
+            stop.wait(Some(WAIT)),
+            OperationState::Cancelled | OperationState::Succeeded
+        ));
+        start.wait(Some(WAIT));
+        let state = machine.view().state;
+        assert!(
+            matches!(state, MachineState::NotRunning | MachineState::Exited),
+            "round {round}: {state:?}"
+        );
+    }
+}
+
+#[test]
+fn stopping_a_running_machine_still_stops_it_with_its_own_operation() {
+    let f = fixture();
+    let (machine, _) = f.started("running");
+    let stop = machine.stop(StopKind::Force).unwrap();
+    assert_eq!(stop.title(), "Force stop");
+    assert_eq!(stop.wait(Some(WAIT)), OperationState::Succeeded);
+    assert_eq!(machine.view().state, MachineState::Exited);
+}
+
 #[test]
 fn a_machine_that_exited_on_its_own_starts_again() {
     let f = fixture();

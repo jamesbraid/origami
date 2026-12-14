@@ -45,11 +45,15 @@ pub struct FakeEngine {
     sessions: Mutex<Vec<Arc<FakeSession>>>,
     validations: AtomicU32,
     validate_hook: Mutex<Option<ValidateHook>>,
+    launch_hook: Mutex<Option<LaunchHook>>,
 }
 
 /// Called with the number of each `validate` call; an error text fails it.
 /// It may block, to hold a caller inside the call.
 pub type ValidateHook = Arc<dyn Fn(u32) -> Option<String> + Send + Sync>;
+
+/// Called at the start of each `launch`. It may block, to hold a start inside the call.
+pub type LaunchHook = Arc<dyn Fn() + Send + Sync>;
 
 impl Default for FakeEngine {
     fn default() -> Self {
@@ -65,7 +69,13 @@ impl FakeEngine {
             sessions: Mutex::new(Vec::new()),
             validations: AtomicU32::new(0),
             validate_hook: Mutex::new(None),
+            launch_hook: Mutex::new(None),
         }
+    }
+
+    /// Run `hook` at the start of every later `launch`.
+    pub fn set_launch_hook(&self, hook: LaunchHook) {
+        *self.launch_hook.lock().unwrap() = Some(hook);
     }
 
     /// Run `hook` on every later `validate`, numbered from the count so far.
@@ -360,6 +370,10 @@ impl Engine for FakeEngine {
     }
 
     fn launch(&self, plan: LaunchPlan, wake: Wake) -> Result<Arc<dyn Session>> {
+        let hook = self.launch_hook.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
         if plan.engine() != ID {
             return Err(format!("a {} plan is not a fake plan", plan.engine()).into());
         }

@@ -308,6 +308,8 @@ pub(crate) struct Run {
     /// The session has a display that is not in this process.
     remote_display: bool,
     operation: Option<u64>,
+    /// The start in flight, so a stop can cancel it; set while `phase` is `Starting`.
+    start_op: Option<Operation>,
     /// This core's stop in flight or done since the last start; a failed stop
     /// takes it back.
     stop_requested: Option<StopKind>,
@@ -464,6 +466,7 @@ impl Machine {
                     frames: None,
                     remote_display: false,
                     operation: None,
+                    start_op: None,
                     stop_requested: None,
                     power_button: None,
                     exit_note: None,
@@ -743,35 +746,33 @@ impl Machine {
     }
 
     /// Start the guest. Returns at once; the state moves to `Starting`, then
-    /// `Running`, and an `Operation` event reports the end. Cancel before the
-    /// engine launches to abandon it.
+    /// `Running`, and an `Operation` event reports the end. `stop` while it
+    /// starts cancels it, and the operation ends cancelled.
     pub fn start(&self) -> CoreResult<Operation> {
         let inner = &self.inner;
-        {
-            let mut run = inner.run.lock().unwrap();
-            self.check_not_removed()?;
-            if run.phase != Phase::Idle || inner.live(&run) {
-                let message = if run.phase == Phase::Editing {
-                    "the machine's settings are being changed"
-                } else {
-                    "the machine is already running"
-                };
-                return Err(CoreError::new(ErrorKind::Busy, message));
-            }
-            run.phase = Phase::Starting;
-            run.start_requested_at = Some(Instant::now());
-            run.start_error = None;
-            run.stop_requested = None;
-            run.power_button = None;
-            run.exit_note = None;
+        let mut run = inner.run.lock().unwrap();
+        self.check_not_removed()?;
+        if run.phase != Phase::Idle || inner.live(&run) {
+            let message = if run.phase == Phase::Editing {
+                "the machine's settings are being changed"
+            } else {
+                "the machine is already running"
+            };
+            return Err(CoreError::new(ErrorKind::Busy, message));
         }
-        inner.shared.slot.raise(&[EventKind::State]);
+        run.phase = Phase::Starting;
+        run.start_requested_at = Some(Instant::now());
+        run.start_error = None;
+        run.stop_requested = None;
+        run.power_button = None;
+        run.exit_note = None;
         let machine = self.inner.clone();
-        Ok(self.spawn("Start", true, move |control| {
+        let operation = self.spawn_locked(&mut run, "Start", true, move |control| {
             let result = machine.launch(control);
             {
                 let mut run = machine.run.lock().unwrap();
                 run.phase = Phase::Idle;
+                run.start_op = None;
                 run.start_error = result
                     .as_ref()
                     .err()
@@ -780,17 +781,39 @@ impl Machine {
             }
             machine.finish_operation();
             result.map(|()| Some(machine.key.clone()))
-        }))
+        });
+        // Held across the spawn so the start cannot end before a stop can find it.
+        run.start_op = Some(operation.clone());
+        drop(run);
+        inner.shared.slot.raise(&[EventKind::State]);
+        Ok(operation)
     }
 
     /// Stop the guest. A clean stop cannot be cancelled and cannot be
     /// repeated while it runs; a forced one may follow it. A clean stop that
     /// outlasts `stop_patience` fails with `Busy` and leaves the machine up.
+    /// While a start has no session yet, either kind cancels it and returns
+    /// the start operation, which ends cancelled with the machine stopped.
     pub fn stop(&self, how: StopKind) -> CoreResult<Operation> {
         let inner = &self.inner;
         let session = {
             let mut run = inner.run.lock().unwrap();
-            let session = inner.live_session(&run)?;
+            let session = match inner.live_session(&run) {
+                Ok(session) => session,
+                Err(error) => {
+                    let starting = run
+                        .start_op
+                        .clone()
+                        .filter(|_| run.phase == Phase::Starting);
+                    return match starting {
+                        Some(start) => {
+                            start.cancel();
+                            Ok(start)
+                        }
+                        None => Err(error),
+                    };
+                }
+            };
             if run.phase == Phase::Editing && how == StopKind::Clean {
                 return Err(CoreError::new(ErrorKind::Busy, "The machine is busy."));
             }
@@ -1441,9 +1464,17 @@ impl Machine {
     where
         F: FnOnce(&OpControl) -> CoreResult<Option<String>> + Send + 'static,
     {
+        let mut run = self.inner.run.lock().unwrap();
+        self.spawn_locked(&mut run, title, cancellable, work)
+    }
+
+    fn spawn_locked<F>(&self, run: &mut Run, title: &str, cancellable: bool, work: F) -> Operation
+    where
+        F: FnOnce(&OpControl) -> CoreResult<Option<String>> + Send + 'static,
+    {
         let inner = &self.inner;
         let id = inner.shared.next_operation.fetch_add(1, Ordering::Relaxed);
-        inner.run.lock().unwrap().operation = Some(id);
+        run.operation = Some(id);
         operation::spawn(
             id,
             title,
@@ -2087,6 +2118,15 @@ impl MachineInner {
         let has_frames = frames.is_some();
         {
             let mut run = self.run.lock().unwrap();
+            // `stop` cancels under this lock: either it sees the cancel here or the session.
+            if control.is_cancelled() {
+                drop(run);
+                let _ = session.stop(Stop::Force);
+                return Err(CoreError::new(
+                    ErrorKind::Cancelled,
+                    "the start was cancelled",
+                ));
+            }
             run.session = Some(session);
             run.reservation = reservation;
             run.frames = frames;
