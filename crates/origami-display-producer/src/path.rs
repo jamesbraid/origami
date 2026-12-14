@@ -1681,6 +1681,21 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
+    fn a_producer_with_no_adapter_lends_only_to_a_viewer_with_none() {
+        let mut rig = Rig::new(cfg());
+        rig.e.set_gpu_state(0, GpuState::Ready);
+        let mut named = board();
+        named.adapter = [9; 32];
+        let (c, _) = rig.join(&[named]);
+        let p = &c.paths()[0];
+        assert_eq!((p.kind, p.reason), (1, reason::MISMATCH));
+        assert!(p.text.starts_with("adapter"), "{}", p.text);
+        let (c, _) = rig.join(&[board()]);
+        assert_eq!(c.paths()[0].kind, gb::KIND_DMABUF);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
     fn a_board_kind_this_host_cannot_make_is_a_mismatch_naming_it() {
         let mut rig = Rig::new(cfg());
         rig.e.set_gpu_state(0, GpuState::Ready);

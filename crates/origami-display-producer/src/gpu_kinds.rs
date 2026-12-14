@@ -40,6 +40,15 @@ fn adapter_mismatch(field: &str, theirs: &[u8], ours: &[u8]) -> Failure {
     )
 }
 
+/// A viewer names an adapter and the producer has not said its own, so they cannot be matched.
+fn adapter_unknown(field: &str, theirs: &[u8]) -> Failure {
+    let hex: String = theirs.iter().map(|x| format!("{x:02x}")).collect();
+    Failure::new(
+        reason::MISMATCH,
+        format!("adapter: the viewer's {field} {hex} cannot be matched, this producer has not named its adapter"),
+    )
+}
+
 /// The image of the slot, or the failure of a slot of another kind.
 fn image(set: &Set, ix: usize) -> Result<&Image, Failure> {
     match &set.slots[ix].pixels {
@@ -80,8 +89,9 @@ pub(crate) static DMABUF: Kind = Kind {
             &a.uuids(),
         )),
         Some(a) => Ok(a.uuids().to_vec()),
-        // Without an adapter the producer lends to anyone, as version 1 did.
-        None => Ok(vec![]),
+        // Neither side names an adapter: lend as version 1 did.
+        None if offer.adapter == [0; 32] => Ok(vec![]),
+        None => Err(adapter_unknown("device and driver UUIDs", &offer.adapter)),
     },
     prepare: |_, _| Ok(()),
     make: |e, head, _, _, _| board::make(&DMABUF, e, head),
@@ -147,7 +157,8 @@ pub(crate) static D3D12: Kind = Kind {
             &a.luid.to_le_bytes(),
         )),
         Some(a) => Ok(a.luid_id().to_vec()),
-        None => Ok(vec![]),
+        None if offer.adapter[..8] == [0; 8] => Ok(vec![]),
+        None => Err(adapter_unknown("LUID", &offer.adapter[..8])),
     },
     prepare: |_, _| Ok(()),
     make: |e, head, _, _, _| board::make(&D3D12, e, head),
