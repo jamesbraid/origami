@@ -24,6 +24,11 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// The runner options every desktop app starts engines with.
+fn runner_options() -> origami_engine::RunnerOptions {
+    origami_engine::RunnerOptions::desktop()
+}
+
 /// What the core's and engine's threads tell the main thread.
 pub enum Msg {
     /// A machine has a new picture.
@@ -106,7 +111,8 @@ pub fn run(mut cfg: Config) -> glib::ExitCode {
         let runner = RunnerEngine::locate_runner().map_err(|e| e.to_string())?;
         let runtime = origami_qemu::Runtime::locate().map_err(|e| e.to_string())?;
         let instigator = runtime.instigator().ok().map(std::path::Path::to_path_buf);
-        Ok((Arc::new(RunnerEngine::new(runtime, runner)), instigator))
+        let engine = RunnerEngine::with_options(runtime, runner, runner_options());
+        Ok((Arc::new(engine), instigator))
     })();
     let (engine, instigator) = match started {
         Ok(e) => e,
@@ -125,7 +131,7 @@ pub fn run(mut cfg: Config) -> glib::ExitCode {
     #[cfg(feature = "iris")]
     match RunnerEngine::locate_runner() {
         Ok(runner) => {
-            let iris = origami_iris::IrisEngine::new(runner);
+            let iris = origami_iris::IrisEngine::with_options(runner, runner_options());
             iris.attach_display(dev.as_ref().map(|d| {
                 Arc::new(vk::VkImporter { dev: d.clone() }) as Arc<dyn origami_display::Importer>
             }));
@@ -648,4 +654,17 @@ fn quit_machines(app: &Rc<App>) {
             ButtonRole::Cancel => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engines_start_runners_with_the_desktop_options() {
+        let options = runner_options();
+        assert!(options.disk_full_detection);
+        assert!(!options.start_muted);
+        assert_eq!(options, origami_engine::RunnerOptions::desktop());
+    }
 }
