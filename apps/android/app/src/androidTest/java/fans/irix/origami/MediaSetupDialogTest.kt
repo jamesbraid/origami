@@ -327,15 +327,14 @@ class MediaSetupDialogTest {
         }
     }
 
-    @Test fun readyDiskRequiresLoadedSelectionAndLocalModeRequiresFiles() {
+    @Test fun readyDiskRequiresLoadedSelectionAndLocalModeRequiresADisk() {
         val offering = OrigamiOffering("indy.1", "Indy", "iris", "indy", "indy", "Indy",
             true, true, 1u, 1u, 128u, listOf(128u))
         val ready = ReadyDiskSelection()
         val request = ready.load("iris:indy.1")
         var useReady by mutableStateOf(true)
-        var prom by mutableStateOf<Uri?>(null)
         compose.setContent {
-            MediaSetup(listOf(offering), offering, "Indy", prom, null, false, null,
+            MediaSetup(listOf(offering), offering, "Indy", null, null, false, null,
                 onSelect = {}, onName = {}, onProm = {}, onDisk = {}, onCreate = {}, onCancel = {},
                 ready = ready, useReady = useReady, onDiskMode = { useReady = it })
         }
@@ -344,9 +343,8 @@ class MediaSetupDialogTest {
             ready.complete(request, listOf(OrigamiReadyDisk("one", "6.5", 123uL, true, "IRIX 6.5, downloaded")))
         }
         compose.onNodeWithText("IRIX 6.5, downloaded").assertExists()
-        compose.onNodeWithText(origamiTransferLabel(OrigamiTransferLabel.CHOOSE_ROM)).assertExists()
-        compose.onNodeWithTag("setup-create").assertIsNotEnabled()
-        compose.runOnIdle { prom = Uri.parse("content://fixture/rom.bin") }
+        // The Indy's firmware is built in, so a loaded selection is all the form needs.
+        compose.onNodeWithText(origamiTransferLabel(OrigamiTransferLabel.CHOOSE_ROM)).assertDoesNotExist()
         compose.onNodeWithTag("setup-create").assertIsEnabled()
         val image = origamiDiskOptions(true).first { it.choice == OrigamiDiskChoice.IMAGE }
         compose.onNodeWithText(image.title).performClick()
@@ -382,7 +380,7 @@ class MediaSetupDialogTest {
         compose.onNodeWithText(origamiTransferLabel(OrigamiTransferLabel.CHOOSE_ROM)).assertDoesNotExist()
     }
 
-    @Test fun irisImageDiskStillRequiresLocalProm() {
+    @Test fun irisImageDiskUsesBuiltInFirmwareWithoutPromPicker() {
         val offering = OrigamiOffering("indy.1", "Indy", "iris", "indy", "indy", "Indy",
             true, true, 1u, 1u, 128u, listOf(128u))
         compose.setContent {
@@ -392,8 +390,8 @@ class MediaSetupDialogTest {
                 diskChoice = OrigamiDiskChoice.IMAGE,
             )
         }
-        compose.onNodeWithTag("setup-create").assertIsNotEnabled()
-        compose.onNodeWithText(origamiTransferLabel(OrigamiTransferLabel.CHOOSE_ROM)).assertIsDisplayed()
+        compose.onNodeWithTag("setup-create").assertIsEnabled()
+        compose.onNodeWithText(origamiTransferLabel(OrigamiTransferLabel.CHOOSE_ROM)).assertDoesNotExist()
     }
 
     @Test fun tabletDialogKeepsLibraryBehindAndUsesBoundedWidth() {
