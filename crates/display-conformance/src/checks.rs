@@ -99,6 +99,7 @@ pub const CHECKS: &[(&str, Check)] = &[
         sets_storage_needs_shm,
     ),
     ("heads/mode-and-heads", heads_mode),
+    ("heads/removal-frees-its-slots", heads_removal_frees),
     ("heads/disconnect-retires", heads_disconnect),
     ("heads/cancellation", heads_cancel),
     ("heads/cancellation-after-rehome", heads_cancel_rehome),
@@ -1466,6 +1467,42 @@ fn heads_mode(c: &Ctx) -> R<()> {
     a.sync()?;
     b.quiet(ms(300), "the head was removed")?;
     Ok(())
+}
+
+/// A removed head's slots go once the last lease on them is released.
+fn heads_removal_frees(c: &Ctx) -> R<()> {
+    let mut a = V::connect(&c.t, &Opts::default().no_input())?;
+    let hn = add_head(&mut a)?;
+    let res = (|| -> R<()> {
+        let mut v = V::connect(&c.t, &Opts::default().no_input())?;
+        let f = v.get(hn, false)?;
+        let before = v.stats()?.retained_bytes;
+        a.stim(hn, kind::HEAD, 0, 0, 0)?;
+        a.sync()?;
+        v.collect(ms(200))?;
+        ensure!(
+            v.head(hn)?.flags & wire::HEAD_PRESENT == 0,
+            "the head is still present"
+        );
+        let held = v.stats()?.retained_bytes;
+        ensure!(
+            held == before,
+            "retained {held} bytes with a lease held, {before} before the removal"
+        );
+        f.release_quiet();
+        // The release is noticed when the viewer next speaks.
+        v.stats()?;
+        let after = v.stats()?.retained_bytes;
+        ensure!(
+            after < before,
+            "retained {after} bytes after the release, {before} before"
+        );
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = a.stim(hn, kind::HEAD, 0, 0, 0);
+    }
+    res
 }
 
 fn heads_disconnect(c: &Ctx) -> R<()> {

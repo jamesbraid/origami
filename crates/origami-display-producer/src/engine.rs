@@ -997,7 +997,10 @@ impl Engine {
                 .reader
                 .next_with(|h, m, _| (h, ToProducer::decode(h, m)));
             match got {
-                Ok(None) => return true,
+                Ok(None) => {
+                    self.release_removed_heads(vi);
+                    return true;
+                }
                 Ok(Some((h, msg))) => match msg {
                     Ok(m) => self.process(vi, h, m, h.handle()),
                     Err(e) => self.fail(vi, wire::err::PROTOCOL, e.0),
@@ -1010,6 +1013,20 @@ impl Engine {
                     self.viewers[vi].gone = true;
                     return false;
                 }
+            }
+        }
+    }
+
+    /// A removed head takes no requests, so the leases a viewer held on its slots are read
+    /// whenever the viewer speaks: the slots go once the last one is released.
+    fn release_removed_heads(&mut self, vi: usize) {
+        for h in 0..self.heads.len() {
+            let held = self.viewers[vi]
+                .heads
+                .get(h)
+                .is_some_and(|vh| vh.leases.iter().any(Option::is_some));
+            if !self.heads[h].present && held {
+                self.refresh_leases(vi, h as u32);
             }
         }
     }
