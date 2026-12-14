@@ -7,6 +7,8 @@ import android.app.job.JobScheduler
 import android.app.Application
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -88,25 +90,37 @@ class ReadyDownloadJobInstrumentedTest {
         ActivityScenario.launch(MainActivity::class.java).use {
             val entered = CountDownLatch(1)
             val finished = CountDownLatch(1)
+            val mainHeld = CountDownLatch(1)
+            val release = CountDownLatch(1)
             lateinit var worker: Thread
-            synchronized(controller) {
-                assertTrue(controller.startReady("queued", "fake.1", "fake", "unused", null))
-                val job = requireNotNull(context.getSystemService(JobScheduler::class.java).getPendingJob(ReadyDownloadJob.ID))
-                val id = requireNotNull(job.extras.getString("run-id"))
-                worker = Thread {
-                    entered.countDown()
-                    controller.activate(id)
-                    finished.countDown()
-                }.apply { start() }
-                assertTrue(entered.await(5, TimeUnit.SECONDS))
-                assertFalse(finished.await(100, TimeUnit.MILLISECONDS))
-                controller.cancel(id)
+            // The visible activity consumes a Finished status on the main thread; hold that thread until we have read it.
+            Handler(Looper.getMainLooper()).post {
+                mainHeld.countDown()
+                release.await(30, TimeUnit.SECONDS)
             }
-            assertTrue(finished.await(5, TimeUnit.SECONDS))
-            worker.join()
-            val result = controller.status.value as MachineImportStatus.Finished
-            assertTrue(result.result is MachineImportResult.Cancelled)
-            assertTrue(controller.consume(result))
+            assertTrue(mainHeld.await(5, TimeUnit.SECONDS))
+            try {
+                synchronized(controller) {
+                    assertTrue(controller.startReady("queued", "fake.1", "fake", "unused", null))
+                    val job = requireNotNull(context.getSystemService(JobScheduler::class.java).getPendingJob(ReadyDownloadJob.ID))
+                    val id = requireNotNull(job.extras.getString("run-id"))
+                    worker = Thread {
+                        entered.countDown()
+                        controller.activate(id)
+                        finished.countDown()
+                    }.apply { start() }
+                    assertTrue(entered.await(5, TimeUnit.SECONDS))
+                    assertFalse(finished.await(100, TimeUnit.MILLISECONDS))
+                    controller.cancel(id)
+                }
+                assertTrue(finished.await(5, TimeUnit.SECONDS))
+                worker.join()
+                val result = controller.status.value as MachineImportStatus.Finished
+                assertTrue(result.result is MachineImportResult.Cancelled)
+                assertTrue(controller.consume(result))
+            } finally {
+                release.countDown()
+            }
         }
     }
 }
