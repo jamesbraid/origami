@@ -1,5 +1,5 @@
 //! The C interface (`include/origami_display_producer.h`). Host callbacks run in
-//! `odp_dispatch` on the host's thread, with no lock held.
+//! `odp_dispatch` on the host's thread; `image_new` and `compose` hold the engine lock.
 
 use crate::board::{Completer, GpuHandle, GpuImage};
 use crate::engine::{Config, Engine, GpuAdapter, HeadSpec, Host, InputEvent, LogLevel, RowSample};

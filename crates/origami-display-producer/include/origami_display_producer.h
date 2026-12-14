@@ -3,20 +3,15 @@
  * display protocol's producer, for a host that owns the guest's screens.
  * Hand-written; tests/c compiles a program against it and checks the sizes.
  *
- * Threads: every call is on the host's thread, the one that calls
- * odp_dispatch, except odp_head_mark, which any thread may call. The library
- * runs one thread of its own for the sockets, and never calls the host from
- * it: host callbacks run inside odp_dispatch, with no library lock held, so
- * a callback may call back in (a sample callback calls odp_sample).
+ * Threads: calls are on the host's thread, the one that calls odp_dispatch, except
+ * odp_head_mark, odp_head_mark_bits and odp_compose_done, which any thread may
+ * call. Callbacks run inside odp_dispatch; image_new and compose hold the lock.
  *
- * Structs: each starts with its size. A caller built against an older header
- * passes a shorter struct and gets zero (the default) for the newer fields.
- * Zero in a limit means the library's default.
+ * Structs start with their size; a shorter one from an older header gets zero
+ * (the default) for newer fields. Zero in a limit means the library's default.
  *
- * Failure: every entry point catches a Rust panic. After one the producer
- * closes its viewers with ERROR INTERNAL, logs through OdpHostOps.log, and
- * ignores every further call; the host keeps running.
- *
+ * A Rust panic is caught: the producer closes its viewers with ERROR INTERNAL,
+ * logs through OdpHostOps.log, and ignores further calls; the host keeps running.
  */
 #ifndef ORIGAMI_DISPLAY_PRODUCER_H
 #define ORIGAMI_DISPLAY_PRODUCER_H
@@ -161,7 +156,7 @@ typedef struct OdpHeadSpec {
     uint32_t size;
     uint32_t width, height;
     uint32_t refresh_mhz;
-    uint32_t pointer_mode;       /* 0 or 1 absolute, 2 relative, 3 steered */
+    uint32_t pointer_mode;       /* 0 or 1 absolute, 2 relative, 3 steered; fixed for the head's life */
     uint32_t source_index;
     uint32_t flags;              /* ODP_HEAD_* */
     const char *label;           /* NULL: "head" */
@@ -206,7 +201,8 @@ typedef struct OdpHeadOps {
      * free the head's images then. */
     void (*image_free)(void *head, uint32_t id);
     /* Start composing the head's picture, overlays included, into image id, and
-     * call odp_compose_done(token, result) when it ends. False: it failed, ending the
+     * call odp_compose_done(token, result) when it ends. No deadline: a lost answer
+     * freezes the head until its mode changes. False: it failed, ending the
      * viewer's connection; to refuse for now, return true and answer ODP_COMPOSE_REFUSED. */
     bool (*compose)(void *head, uint32_t id, uint64_t token);
 } OdpHeadOps;

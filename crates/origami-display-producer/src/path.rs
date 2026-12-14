@@ -1399,6 +1399,38 @@ mod tests {
         );
     }
 
+    /// The host owns a compose's end: with no answer, later samples stay parked, and only a
+    /// new mode frees the head.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_compose_that_is_never_answered_holds_the_head_until_its_mode_changes() {
+        let mut rig = Rig::new(cfg());
+        let (mut c, vi) = ready_board(&mut rig);
+        rig.board.lock().unwrap().hold = true;
+        request_with(&mut rig, &mut c, vi, 7);
+        rig.e.tick();
+        assert_eq!(rig.board.lock().unwrap().composed, 1);
+        for _ in 0..3 {
+            rig.e.heads[0].marks.mark(3);
+            request_with(&mut rig, &mut c, vi, 7);
+            rig.e.tick();
+        }
+        assert_eq!(
+            rig.board.lock().unwrap().composed,
+            1,
+            "a second compose began with the first unanswered"
+        );
+        rig.e.set_mode(0, 64, 16);
+        rig.pump(&mut c, vi);
+        request_with(&mut rig, &mut c, vi, 7);
+        rig.e.tick();
+        assert_eq!(
+            rig.board.lock().unwrap().composed,
+            2,
+            "the new mode composed nothing"
+        );
+    }
+
     #[test]
     #[cfg(target_os = "linux")]
     fn a_head_asked_again_while_it_composes_keeps_updating() {
