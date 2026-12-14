@@ -15,7 +15,7 @@ pub struct HostProfile {
     pub offline_by_default: bool,
     /// Hold machines to the host's memory and launch rules.
     pub memory_admission: bool,
-    /// Engines whose firmware the person supplies, such as Iris's PROM on Android.
+    /// Engines whose firmware the person supplies; none now that Iris embeds its PROMs.
     pub user_firmware_engines: &'static [&'static str],
     /// The Bridged mode this host runs (a tap device or socket_vmnet), if any.
     pub bridged_mode: Option<NetworkMode>,
@@ -59,7 +59,7 @@ impl HostProfile {
             offerings: Some(ANDROID_OFFERINGS),
             offline_by_default: true,
             memory_admission: true,
-            user_firmware_engines: &["iris"],
+            user_firmware_engines: &[],
             bridged_mode: None,
             startable_modes: Some(&[NetworkMode::None, NetworkMode::User, NetworkMode::Private]),
             media_copied_in: true,

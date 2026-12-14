@@ -505,10 +505,9 @@ device can spare. A model that does not fit stays in the list, dimmed, with the
 reason. For the disk, choose a ready-made IRIX disk, which the app downloads
 and checks (it asks first on mobile data), or a disk image from Files. A
 ready-made Octane2 disk brings its firmware, which the app downloads and checks.
-For an Indy, or a disk of your own, the app asks for the PROM file. Choose it in
-Files. Anything you pick is copied into the app first, with a
-progress bar you can cancel, and the original is never changed. Leave room for
-both copies. Settings can add a disk or change the CD later. **Import** and
+The Indy carries its own PROM, so the app does not ask for one. Anything you
+pick is copied into the app first, with a progress bar you can cancel, and the
+original is never changed. Leave room for both copies. Settings can add a disk or change the CD later. **Import** and
 **Export** in the library move a whole machine through Files.
 
 A running machine fills the screen, with a toolbar over the picture. Touch

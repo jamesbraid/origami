@@ -286,7 +286,7 @@ fn the_filled_in_words_come_through_with_no_placeholder() {
         "TCP 8080 → 80"
     );
     assert_eq!(origami_function_key(5), "F5");
-    assert!(origami_requires_local_prom("iris".into()));
+    assert!(!origami_requires_local_prom("iris".into()));
     assert!(!origami_requires_local_prom("qemu".into()));
 }
 

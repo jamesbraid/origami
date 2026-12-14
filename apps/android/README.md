@@ -27,11 +27,10 @@ user, and how to install it, is in [the app guide](../../docs/app.md#android).
 ## Try it with a disk
 
 Open **Machines → New machine**, choose Indy or Octane2, then pick a
-ready-made IRIX disk or a local image and supply the matching PROM when asked.
+ready-made IRIX disk or a local image. The Indy carries its own PROM.
 To use local files, copy them where the picker can see them:
 
 ```sh
-adb -s "$DEVICE_SERIAL" push "$ROM_FILE" /sdcard/Download/
 adb -s "$DEVICE_SERIAL" push "$DISK_FILE" /sdcard/Download/
 ```
 
@@ -39,7 +38,7 @@ If they are missing from the picker's **Downloads** view, open its location
 menu and choose internal storage's **Download** folder. Leave room for the
 source, a staging copy and the imported copy.
 
-Pairs that boot: an Indy on Iris needs the IP24 PROM 5.3 Rev B10 and an IRIX
-5.3 disk. An Octane2 on QEMU needs the IP30 PROM 4.17 and an IRIX 6.5.30 disk.
+Pairs that boot: an Indy on Iris needs an IRIX 5.3 disk. An Octane2 on QEMU
+needs the IP30 PROM 4.17 and an IRIX 6.5.30 disk.
 Check input upright and rotated. Diagnostics, **Copy
 report**, should then show imported lines and no CPU-copied pixel bytes.

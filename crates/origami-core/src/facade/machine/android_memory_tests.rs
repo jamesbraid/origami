@@ -783,7 +783,7 @@ fn an_offering_says_where_its_firmware_comes_from_and_which_memory_this_host_run
     .unwrap();
     core.set_android_memory_info(host_memory());
     let indy = core.catalogue().unwrap().remove(0);
-    assert_eq!(indy.firmware, FirmwareSource::UserSupplied);
+    assert_eq!(indy.firmware, FirmwareSource::Bundled);
     let choices: Vec<_> = indy
         .memory_choices
         .iter()
@@ -1013,10 +1013,19 @@ fn the_new_machine_form_is_checked_by_the_core() {
         fields(&with(&|f| f.memory_mib = Some(128))),
         [(F::Memory, K::NotOffered)]
     );
-    assert_eq!(
-        fields(&with(&|f| f.firmware_chosen = false)),
-        [(F::Firmware, K::Missing)]
-    );
+    assert_eq!(fields(&with(&|f| f.firmware_chosen = false)), []);
+    let mut config = android_config(root.path());
+    config.profile.user_firmware_engines = &["iris"];
+    let asking = Core::new(config, vec![Arc::new(QemuTestEngine::iris())], None).unwrap();
+    asking.set_android_memory_info(host_memory());
+    let missing = asking
+        .check_new_machine(&with(&|f| f.firmware_chosen = false))
+        .unwrap()
+        .problems
+        .into_iter()
+        .map(|p| (p.field, p.kind))
+        .collect::<Vec<_>>();
+    assert_eq!(missing, [(F::Firmware, K::Missing)]);
     assert_eq!(
         fields(&with(&|f| f.disk = DiskChoice::Image)),
         [(F::Disk, K::Missing)]

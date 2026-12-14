@@ -1,6 +1,6 @@
 use super::error::{CoreError, CoreResult, ErrorFix, ErrorKind};
 use super::not_enough_memory;
-use super::{AndroidError, OfferingSummary};
+use super::{AndroidError, HostProfile, OfferingSummary};
 use origami_machine::profiles::{AndroidOffering, ANDROID_OFFERINGS};
 
 #[cfg(test)]
@@ -30,10 +30,11 @@ pub fn is_supported(engine: &str, offering: &str) -> bool {
         .any(|approved| approved.engine == engine && approved.offering == offering)
 }
 
-/// Whether a machine of `engine` needs a PROM image the person supplies;
-/// QEMU finds its own firmware.
+/// Whether a machine of `engine` needs a PROM image the person supplies on Android.
 pub fn requires_local_prom(engine: &str) -> bool {
-    engine == "iris"
+    HostProfile::android()
+        .user_firmware_engines
+        .contains(&engine)
 }
 
 pub fn unsupported_problem() -> &'static str {
@@ -279,8 +280,8 @@ mod tests {
     }
 
     #[test]
-    fn only_iris_needs_a_prom_from_the_person() {
-        assert!(requires_local_prom("iris"));
+    fn no_engine_needs_a_prom_from_the_person_on_android() {
+        assert!(!requires_local_prom("iris"));
         assert!(!requires_local_prom("qemu"));
     }
 

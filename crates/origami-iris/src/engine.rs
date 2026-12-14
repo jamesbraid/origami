@@ -18,17 +18,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// What a start says when Iris has no PROM to run, which only a build
-/// without the embedded PROMs can lack.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-fn needs_a_prom() -> origami_machine::Error {
-    origami_machine::error::Kinded::new(
-        origami_machine::error::Kind::MissingFirmware,
-        "iris needs a PROM file on Android",
-    )
-    .into()
-}
-
 pub struct IrisEngine {
     /// The `origami` executable that hosts the machine: it is run as
     /// `_serve DIR`, and has iris linked in.
@@ -38,7 +27,6 @@ pub struct IrisEngine {
     next_id: AtomicU32,
     /// Holds the stand-in for the PROM image a create is handed: iris runs
     /// its own. Made when a create asks.
-    #[cfg(not(target_os = "android"))]
     embedded: Mutex<Option<tempfile::TempDir>>,
     /// Whether this process draws the display itself, and with what GPU
     /// import; otherwise the session hands out the runner's socket.
@@ -52,7 +40,6 @@ impl IrisEngine {
             options: RunnerOptions::default(),
             catalogue: OnceLock::new(),
             next_id: AtomicU32::new(1),
-            #[cfg(not(target_os = "android"))]
             embedded: Mutex::new(None),
             attach: Mutex::new(None),
         }
@@ -137,35 +124,22 @@ impl Engine for IrisEngine {
         boot_prom: Option<&Path>,
         io_prom: Option<&Path>,
     ) -> Result<FirmwareSet> {
-        #[cfg(target_os = "android")]
-        {
-            if io_prom.is_some() {
-                return Err("iris does not take an I/O PROM".into());
-            }
-            Ok(FirmwareSet {
-                boot_prom: boot_prom.ok_or_else(needs_a_prom)?.into(),
-                io_prom: None,
-            })
+        if boot_prom.is_some() || io_prom.is_some() {
+            return Err(
+                "iris machines run iris's built-in PROM; a PROM file is not supported".into(),
+            );
         }
-        #[cfg(not(target_os = "android"))]
-        {
-            if boot_prom.is_some() || io_prom.is_some() {
-                return Err(
-                    "iris machines run iris's built-in PROM; a PROM file is not supported".into(),
-                );
-            }
-            let mut held = self.embedded.lock().unwrap();
-            let dir = match &*held {
-                Some(dir) => dir.path().to_path_buf(),
-                None => held.insert(tempfile::tempdir()?).path().to_path_buf(),
-            };
-            let marker = dir.join("embedded-prom");
-            fs::write(&marker, b"")?;
-            Ok(FirmwareSet {
-                boot_prom: marker,
-                io_prom: None,
-            })
-        }
+        let mut held = self.embedded.lock().unwrap();
+        let dir = match &*held {
+            Some(dir) => dir.path().to_path_buf(),
+            None => held.insert(tempfile::tempdir()?).path().to_path_buf(),
+        };
+        let marker = dir.join("embedded-prom");
+        fs::write(&marker, b"")?;
+        Ok(FirmwareSet {
+            boot_prom: marker,
+            io_prom: None,
+        })
     }
 
     fn validate(&self, m: &Machine, dir: &MachineDir) -> Report {
@@ -203,22 +177,14 @@ impl Engine for IrisEngine {
             }
         }
         fs::create_dir(state)?;
-        #[cfg(target_os = "android")]
-        let prom_copy = fs::copy(&proms.boot_prom, state.join("iris-prom.bin")).map(|_| ());
-        #[cfg(not(target_os = "android"))]
-        let prom_copy: std::io::Result<()> = Ok(());
-        let result = prom_copy.map_err(Into::into).and_then(|()| {
-            o.storage.iter().try_for_each(|item| -> Result<()> {
-                let bytes = match (item.initial.as_str(), crate::nvram::Kind::of(&item.initial)) {
-                    ("zero", _) => vec![0u8; item.size as usize],
-                    (_, Some(kind)) => kind.blank(),
-                    (other, None) => {
-                        return Err(format!("iris cannot create a {other} store").into())
-                    }
-                };
-                fs::write(state.join(format!("{}.raw", item.name)), bytes)?;
-                Ok(())
-            })
+        let result = o.storage.iter().try_for_each(|item| -> Result<()> {
+            let bytes = match (item.initial.as_str(), crate::nvram::Kind::of(&item.initial)) {
+                ("zero", _) => vec![0u8; item.size as usize],
+                (_, Some(kind)) => kind.blank(),
+                (other, None) => return Err(format!("iris cannot create a {other} store").into()),
+            };
+            fs::write(state.join(format!("{}.raw", item.name)), bytes)?;
+            Ok(())
         });
         if let Err(error) = result {
             let _ = fs::remove_dir_all(state);
@@ -288,12 +254,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_missing_prom_is_missing_firmware_by_kind() {
-        let error = needs_a_prom();
-        assert_eq!(
-            origami_machine::error::Kinded::kind_of(error.as_ref()),
-            Some(origami_machine::error::Kind::MissingFirmware)
-        );
+    fn an_indy_needs_no_prom_file_on_any_host() {
+        let engine = IrisEngine::new("origami");
+        let offering = &engine.catalogue().unwrap().offerings[0];
+        let set = engine.firmware(offering, None, None).unwrap();
+        assert!(set.boot_prom.is_file() && set.io_prom.is_none());
+        assert!(engine
+            .firmware(offering, Some(Path::new("p")), None)
+            .is_err());
     }
 
     #[test]
