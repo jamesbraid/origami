@@ -69,8 +69,12 @@ mod tests {
 
     #[test]
     fn a_null_pointer_is_refused_and_released_never() {
-        let before = CALLS.load(Ordering::SeqCst);
-        assert!(unsafe { AhbBuffer::from_raw_with(std::ptr::null_mut(), note) }.is_err());
-        assert_eq!(CALLS.load(Ordering::SeqCst), before);
+        // Its own counter: the other test releases through `note` in parallel.
+        static NULL_CALLS: AtomicUsize = AtomicUsize::new(0);
+        unsafe fn count(_: *mut c_void) {
+            NULL_CALLS.fetch_add(1, Ordering::SeqCst);
+        }
+        assert!(unsafe { AhbBuffer::from_raw_with(std::ptr::null_mut(), count) }.is_err());
+        assert_eq!(NULL_CALLS.load(Ordering::SeqCst), 0);
     }
 }
