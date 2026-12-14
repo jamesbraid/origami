@@ -129,6 +129,36 @@ impl Engine {
         }
     }
 
+    /// The guest's pointer device changed kind. Every viewer is told in a new `HEAD`, which is not
+    /// a mode change, and a move that is no longer steered ends.
+    pub fn set_pointer_mode(&mut self, h: u32, mode: u32) {
+        let mode = if mode == 0 {
+            wire::POINTER_ABSOLUTE
+        } else {
+            mode
+        };
+        if !(wire::POINTER_ABSOLUTE..=wire::POINTER_STEERED).contains(&mode) {
+            return;
+        }
+        let Some(hd) = self.heads.get_mut(h as usize) else {
+            return;
+        };
+        if !hd.present || hd.spec.pointer_mode == mode {
+            return;
+        }
+        hd.spec.pointer_mode = mode;
+        hd.steerable |= mode == wire::POINTER_STEERED;
+        for vi in 0..self.viewers.len() {
+            if self.viewers[vi].live && self.viewers[vi].heads.len() > h as usize {
+                self.send_head(vi, h);
+            }
+        }
+        let owner = self.owner.and_then(|id| self.viewer_index(id));
+        if owner.is_some_and(|vi| self.pointer_mode_for(vi, h) != wire::POINTER_STEERED) {
+            self.steer_head_changed(h);
+        }
+    }
+
     fn guest_ms(&mut self) -> i64 {
         if let Some(t) = self.steer.clock {
             return t;

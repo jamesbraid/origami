@@ -28,6 +28,8 @@ pub mod kind {
     pub const GPU_ADAPTER: u32 = 9;
     /// `arg` 1: the head can lend GPU images; 0: it cannot.
     pub const LEND: u32 = 10;
+    /// `arg`: the head's pointer mode as the guest's device now has it (1, 2 or 3).
+    pub const POINTER_MODE: u32 = 11;
 }
 
 /// What a host offers beyond the base contract, as the accept's optional payload (a

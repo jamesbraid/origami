@@ -156,7 +156,7 @@ typedef struct OdpHeadSpec {
     uint32_t size;
     uint32_t width, height;
     uint32_t refresh_mhz;
-    uint32_t pointer_mode;       /* 0 or 1 absolute, 2 relative, 3 steered; fixed for the head's life */
+    uint32_t pointer_mode;       /* 0 or 1 absolute, 2 relative, 3 steered; odp_head_set_pointer_mode changes it */
     uint32_t source_index;
     uint32_t flags;              /* ODP_HEAD_* */
     const char *label;           /* NULL: "head" */
@@ -282,6 +282,9 @@ void odp_head_guest_cursor(OdpHead *h, uint32_t kind, int32_t x, int32_t y);
 /* The source reports odp_head_guest_cursor, so a viewer's absolute position can
  * be steered to (steering 2); a viewer on steering version 2 is told. */
 void odp_head_set_steerable(OdpHead *h, bool steerable);
+/* The guest's pointer device is now absolute (1), relative (2) or steered (3), as a tablet
+ * or vmmouse turning on does: viewers get a new HEAD, with no mode change. 0 means 1. */
+void odp_head_set_pointer_mode(OdpHead *h, uint32_t mode);
 /* The source draws its cursor into the pixels it resolves: FRAMEs say so. */
 void odp_head_set_cursor_embedded(OdpHead *h, bool embedded);
 /* The keyboard LEDs the guest shows, sent to every viewer. */

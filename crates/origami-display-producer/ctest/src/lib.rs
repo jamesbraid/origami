@@ -306,7 +306,18 @@ mod tests {
         }
         assert!(got, "the retrace let the sample go");
         assert_eq!(live.load(Ordering::SeqCst), asked + 1);
+        // The head was made relative; a guest device that turns absolute is told to the viewer.
+        assert_eq!(s.head(0).unwrap().pointer_mode, 2);
         stage.store(4, Ordering::SeqCst);
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut told = false;
+        while !told && Instant::now() < end {
+            if let Ok(Some(Event::Head(h))) = s.recv(Some(Duration::from_millis(50))) {
+                told = h.pointer_mode == 1;
+            }
+        }
+        assert!(told, "the viewer learned the head's pointer mode changed");
+        stage.store(5, Ordering::SeqCst);
         drop(s);
         assert_eq!(host.join().unwrap(), 0);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());

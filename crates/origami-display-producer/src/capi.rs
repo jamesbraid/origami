@@ -1602,6 +1602,19 @@ pub unsafe extern "C" fn odp_head_set_steerable(h: *mut OdpHead, steerable: bool
     });
 }
 
+/// The guest's pointer device is now absolute, relative or steered: viewers get a new `HEAD`.
+///
+/// # Safety
+/// `h` is a live head.
+#[no_mangle]
+pub unsafe extern "C" fn odp_head_set_pointer_mode(h: *mut OdpHead, mode: u32) {
+    let h = &*h;
+    guard(&h.core, (), || {
+        lock(&h.core.engine).set_pointer_mode(h.head, mode);
+        h.core.wake.wake();
+    });
+}
+
 /// The keyboard LEDs the guest shows (bit 0 scroll lock, 1 num lock, 2 caps
 /// lock, as the guest's input layer has them), sent to every viewer.
 ///

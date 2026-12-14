@@ -101,6 +101,7 @@ pub const CHECKS: &[(&str, Check)] = &[
     ("heads/mode-and-heads", heads_mode),
     ("heads/mode-too-large-is-ignored", heads_mode_too_large),
     ("heads/removal-frees-its-slots", heads_removal_frees),
+    ("heads/pointer-mode-follows-the-guest", heads_pointer_mode),
     ("heads/disconnect-retires", heads_disconnect),
     ("heads/cancellation", heads_cancel),
     ("heads/cancellation-after-rehome", heads_cancel_rehome),
@@ -2592,6 +2593,40 @@ fn steer_click_order(c: &Ctx) -> R<()> {
         expect_echo(&mut v, kind, code, a, 0)?;
     }
     Ok(())
+}
+
+/// A guest whose pointer device turns absolute or relative later reaches viewers in a new HEAD,
+/// which is not a mode change.
+fn heads_pointer_mode(c: &Ctx) -> R<()> {
+    let ctl = V::connect(&c.t, &Opts::default().no_input())?;
+    // A steering viewer is told the head's own mode, so restoring what it saw restores the head.
+    let mut v = V::connect(&c.t, &Opts::default().no_input().steer(1, 2))?;
+    let first = v.head(0)?;
+    let other = if first.pointer_mode == wire::POINTER_ABSOLUTE {
+        wire::POINTER_RELATIVE
+    } else {
+        wire::POINTER_ABSOLUTE
+    };
+    let res = (|| -> R<()> {
+        for mode in [other, first.pointer_mode] {
+            ctl.stim(0, kind::POINTER_MODE, 0, 0, mode)?;
+            let h = v
+                .item(WAIT, |i| match i {
+                    Item::Head(h) if h.pointer_mode == mode => Some(h.clone()),
+                    _ => None,
+                })?
+                .ok_or_else(|| format!("no HEAD with pointer mode {mode}"))?;
+            ensure!(
+                h.mode_serial == first.mode_serial,
+                "a pointer mode change raised mode_serial from {} to {}",
+                first.mode_serial,
+                h.mode_serial
+            );
+        }
+        Ok(())
+    })();
+    let _ = ctl.stim(0, kind::POINTER_MODE, 0, 0, first.pointer_mode);
+    res
 }
 
 fn steer_cancel_rel(c: &Ctx) -> R<()> {

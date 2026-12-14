@@ -73,7 +73,7 @@ int odpt_extras(const char *path, const volatile int *stage, volatile uint32_t *
     struct host h;
     OdpConfig cfg;
     OdpHeadSpec spec = { .size = sizeof spec, .width = W, .height = H,
-                         .refresh_mhz = 60000, .label = "extras" };
+                         .refresh_mhz = 60000, .pointer_mode = 2, .label = "extras" };
     OdpHeadOps ops = { .size = sizeof ops, .sample = on_sample,
                        .retrace_armed = on_retrace_armed };
     OdpAdapter adapter = { .size = sizeof adapter, .render_major = 226, .render_minor = 128 };
@@ -98,10 +98,14 @@ int odpt_extras(const char *path, const volatile int *stage, volatile uint32_t *
         return 2;
     }
     odp_head_set_cursor_embedded(h.head, true);
-    while (*stage < 4) {
+    while (*stage < 5) {
         struct pollfd pfd = { odp_wake_fd(p), POLLIN, 0 };
         poll(&pfd, 1, 10);
         odp_dispatch(p);
+        if (*stage >= 4 && seen < 4) {
+            odp_head_set_pointer_mode(h.head, 1);
+            seen = 4;
+        }
         if (*stage >= 1 && seen < 1) {
             odp_set_leds(p, 6);
             seen = 1;

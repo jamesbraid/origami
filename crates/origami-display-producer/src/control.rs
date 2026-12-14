@@ -52,6 +52,10 @@ impl Engine {
     }
 
     fn stimulus(&mut self, s: &Stimulus) {
+        // The pointer mode is the producer's, whoever owns the pictures.
+        if s.kind == kind::POINTER_MODE {
+            return self.set_pointer_mode(s.head, s.arg);
+        }
         if self.cfg.host_stimulus {
             // The host owns the test heads and every kind of picture.
             return self.host.stimulus(s);
