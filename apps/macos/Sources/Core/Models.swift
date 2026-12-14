@@ -998,7 +998,7 @@ final class AppModel: ObservableObject {
             if let m, confirmed(.reset(name: m.name)) { m.reset() }
         case .pause: m?.pause()
         case .resume: m?.resume()
-        case .cancelStart: m?.stop()
+        case .cancelStart: m?.stop(force: true)
         case .cpuLoad: showsCpu.toggle()
         case .screenshot:
             if let m {
