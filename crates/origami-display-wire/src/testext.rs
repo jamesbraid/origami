@@ -41,10 +41,14 @@ pub mod offers {
     pub const BOARD_GPU: u32 = 4;
     pub const ALL: u32 = WIDE | STEERING_LOOP | BOARD_GPU;
 
+    /// A payload shorter than four bytes is malformed and offers nothing.
     pub fn decode(payload: &[u8]) -> u32 {
+        if payload.is_empty() {
+            return ALL;
+        }
         payload
             .first_chunk::<4>()
-            .map_or(ALL, |b| u32::from_le_bytes(*b))
+            .map_or(0, |b| u32::from_le_bytes(*b))
     }
 }
 
@@ -380,6 +384,13 @@ mod tests {
         assert_eq!(w & 0x3FF, (0x12 << 2) | 3, "red low");
         assert_eq!(w >> 10 & 0x3FF, (0x34 << 2) | 3);
         assert_eq!(w >> 20 & 0x3FF, (0x56 << 2) | 3);
+    }
+
+    #[test]
+    fn only_an_empty_offer_payload_means_everything() {
+        assert_eq!(offers::decode(&[]), offers::ALL);
+        assert_eq!(offers::decode(&1u32.to_le_bytes()), offers::WIDE);
+        assert_eq!(offers::decode(&[7, 0, 0]), 0);
     }
 
     #[test]
