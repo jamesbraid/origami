@@ -27,7 +27,7 @@ fn surface_of(window: *mut c_void) -> origami_surface {
 
 // --- NativeDisplay -----------------------------------------------------------------------
 
-/// The view handle, or a negative status; no handle is negative.
+/// The view handle, or a status in `-4096..=-1` (see `view_handle`); a handle can be negative.
 #[no_mangle]
 unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_attachView(
     env: *mut c_void,
@@ -67,11 +67,7 @@ unsafe extern "system" fn Java_fans_irix_origami_NativeDisplay_attachView(
         ANativeWindow_release(window);
         status
     };
-    if status == ORIGAMI_OK {
-        view as i64
-    } else {
-        i64::from(status)
-    }
+    crate::view_handle::pack(status, view)
 }
 
 #[no_mangle]

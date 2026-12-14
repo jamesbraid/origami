@@ -25,7 +25,7 @@ object NativeDisplay {
     /** The view handle, or 0 when it did not attach; the native status is logged. */
     fun attach(machine: Long, head: Int, surface: Surface, width: Int, height: Int, scale: Double): Long {
         val view = attachView(machine, head, surface, width, height, scale)
-        if (view <= 0L) {
+        if (!ViewHandle.attached(view)) {
             Log.w("OrigamiDisplay", "the view did not attach: status $view")
             return 0L
         }

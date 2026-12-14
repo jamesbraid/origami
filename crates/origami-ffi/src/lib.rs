@@ -33,6 +33,8 @@ mod keys;
 mod stderr_log;
 mod terminal;
 mod ux;
+#[cfg(any(all(target_os = "android", feature = "render"), test))]
+mod view_handle;
 mod wake;
 mod window_hold;
 mod workspace;
