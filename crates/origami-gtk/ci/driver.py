@@ -1214,8 +1214,8 @@ def settings():
         shot("settings")
         key("Escape")
         a.req("invoke machine.start octane2")
-        a.wait("up", lambda: (a.machine("octane2") or {}).get("state") in ("Starting", "Running"), 30, 0.2)
-        time.sleep(3)
+        # Starting has no session yet, so Force quit then stops nothing.
+        a.wait("up", lambda: (a.machine("octane2") or {}).get("state") == "Running", 120, 0.5)
         r = a.req("change memory 256")
         check("a running machine refuses an edit", "error" in r and "512" in read(), r)
         a.req("invoke machine.force-quit octane2")
@@ -1226,7 +1226,7 @@ def settings():
             r.update(a.req("change memory 256"))
             return r.get("ok")
         a.wait("the edit", edited, 30, 1)
-        check("it takes the edit again once stopped", r.get("ok") and "256" in read(), r)
+        check("it takes the edit again once stopped", r.get("ok") and "256" in read(), [r, a.machine("octane2")])
     finally:
         a.stop()
 
