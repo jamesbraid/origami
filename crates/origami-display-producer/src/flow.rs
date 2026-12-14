@@ -195,7 +195,7 @@ impl Engine {
         }
     }
 
-    fn unlend(&mut self, h: u32, set: u32, region: u32) {
+    pub(crate) fn unlend(&mut self, h: u32, set: u32, region: u32) {
         if let Some(s) = self.heads[h as usize].sets.iter_mut().find(|s| s.id == set) {
             if let Some(sl) = s.slots.iter_mut().find(|sl| sl.region == region) {
                 sl.lent = sl.lent.saturating_sub(1);
@@ -935,6 +935,13 @@ impl Engine {
         if let Some(id) = hd.reserved {
             return id;
         }
+        // A compose still out lands the picture of the sample it began from: share it rather
+        // than start a second one. A first frame needs a sample that begins after the request.
+        if !fresh_only {
+            if let Some(id) = self.board_inflight(h) {
+                return id;
+            }
+        }
         match hd.latest {
             Some((id, start)) if !fresh_only && now.saturating_sub(start) <= q => id,
             _ => self.schedule_sample(h),
@@ -1503,6 +1510,7 @@ impl Engine {
         for s in &mut hd.sets {
             s.dead = true;
         }
+        self.board.drop_parked(h);
         // Bound samples complete; the new mode must be sampled before anyone is due.
         self.complete_bound_as_unchanged(h);
         // A SAMPLE_NOW outlives the mode: it is bound again below, to a sample of the new one.

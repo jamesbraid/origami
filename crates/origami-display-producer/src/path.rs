@@ -1300,6 +1300,149 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
+    fn a_second_compose_before_the_first_ends_does_not_leak_the_first_image() {
+        let mut rig = Rig::new(cfg());
+        let (mut c, vi) = ready_board(&mut rig);
+        rig.board.lock().unwrap().hold = true;
+        request_with(&mut rig, &mut c, vi, 7);
+        rig.e.tick(); // compose 1 held
+        rig.e.set_mode(0, 64, 8); // host repeats the mode
+        request_with(&mut rig, &mut c, vi, 9);
+        rig.e.tick(); // compose 2 starts
+        rig.board.lock().unwrap().release(true, "");
+        rig.e.tick();
+        rig.pump(&mut c, vi);
+        // Only the viewer's lease on the delivered picture may hold an image.
+        let held: Vec<_> = rig.e.heads[0]
+            .sets
+            .iter()
+            .flat_map(|s| s.slots.iter().map(|sl| (sl.region, sl.lent)))
+            .filter(|&(_, l)| l > 0)
+            .collect();
+        let sent = lent(&c);
+        assert_eq!(held, vec![(sent[0].0, 1)], "{held:?} after {sent:?}");
+    }
+
+    /// The viewer asks for the next frame, having seen frame `seen`.
+    fn request_seen(rig: &mut Rig, vi: usize, c: &Conn, seen: u64) {
+        (&c.sock)
+            .write_all(
+                &wire::Request {
+                    head: 0,
+                    kinds: wire::REQ_FRAME,
+                    frame_seen: seen,
+                    cursor_seen: 0,
+                    flags: 0,
+                }
+                .encode(),
+            )
+            .unwrap();
+        rig.e.on_readable(vi);
+    }
+
+    /// The viewer lets go of every picture but the newest it was lent, as it does once it has
+    /// drawn the newer one.
+    fn release_old_leases(rig: &mut Rig, vi: usize) {
+        let leases = &mut rig.e.viewers[vi].heads[0].leases;
+        let newest = leases.iter().flatten().map(|l| l.seq).max();
+        let old: Vec<_> = leases
+            .iter_mut()
+            .filter(|l| l.as_ref().is_some_and(|l| Some(l.seq) != newest))
+            .filter_map(|l| l.take())
+            .collect();
+        for l in old {
+            rig.e.unlend(0, l.set, l.region);
+        }
+    }
+
+    /// The host composes a picture filled with `fill`.
+    fn push_fill(rig: &mut Rig, fill: u8) {
+        let (id, _) = rig.e.push_begin(0).unwrap();
+        rig.e.push_complete(0, id, Some(&[fill; 256 * 8]));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn marks_made_during_a_compose_are_composed_after_it_not_dropped() {
+        let mut rig = Rig::new(cfg());
+        let (mut c, vi) = ready_board(&mut rig);
+        rig.board.lock().unwrap().hold = true;
+        request_with(&mut rig, &mut c, vi, 7);
+        rig.e.tick();
+        assert_eq!(rig.board.lock().unwrap().composed, 1);
+        // The board draws while that compose is out; the CPU frame is the same as before.
+        rig.e.heads[0].marks.mark(3);
+        request_with(&mut rig, &mut c, vi, 7);
+        rig.e.tick();
+        assert_eq!(
+            rig.board.lock().unwrap().composed,
+            1,
+            "a second compose began"
+        );
+        rig.board.lock().unwrap().release(true, "");
+        rig.e.tick();
+        assert_eq!(
+            rig.board.lock().unwrap().composed,
+            2,
+            "the marks were dropped"
+        );
+        rig.board.lock().unwrap().release(true, "");
+        rig.e.tick();
+        rig.pump(&mut c, vi);
+        assert!(c.error().is_none());
+        // The viewer asked once, so both pictures reach it as one frame, the second sample's.
+        let sent = lent(&c);
+        assert_eq!(
+            sent.iter().map(|f| f.1).collect::<Vec<_>>(),
+            [2],
+            "{sent:?}"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_head_asked_again_while_it_composes_keeps_updating() {
+        let mut rig = Rig::new(cfg());
+        let (mut c, vi) = ready_board(&mut rig);
+        rig.board.lock().unwrap().hold = true;
+        let (mut seen, mut asked) = (0, false);
+        for round in 0..16u8 {
+            if !asked {
+                request_seen(&mut rig, vi, &c, seen);
+                asked = true;
+            }
+            push_fill(&mut rig, round + 1);
+            rig.e.tick();
+            // A compose lands every other round, so one is nearly always out.
+            if round % 2 == 1 {
+                rig.board.lock().unwrap().release(true, "");
+                rig.e.tick();
+            }
+            rig.pump(&mut c, vi);
+            let latest = lent(&c).last().map_or(0, |f| u64::from(f.1));
+            if latest > seen {
+                (seen, asked) = (latest, false);
+                release_old_leases(&mut rig, vi);
+            }
+        }
+        rig.board.lock().unwrap().release(true, "");
+        rig.e.tick();
+        rig.pump(&mut c, vi);
+        assert!(c.error().is_none());
+        let frames = lent(&c).len();
+        assert!(frames >= 8, "the head froze after {frames} frames");
+        // With every compose landed, only the viewer's leases hold images.
+        let held: u32 = rig.e.heads[0]
+            .sets
+            .iter()
+            .flat_map(|s| s.slots.iter().map(|sl| sl.lent))
+            .sum();
+        let leases = rig.e.viewers[vi].heads[0].leases.iter().flatten().count();
+        assert_eq!(held as usize, leases, "images are stuck in use");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
     fn a_viewer_whose_adapter_is_not_the_producers_gets_shared_memory_naming_the_field() {
         let mut rig = Rig::new(cfg());
         rig.e.set_gpu_state(0, GpuState::Ready);

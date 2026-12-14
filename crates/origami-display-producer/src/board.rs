@@ -189,8 +189,10 @@ impl Drop for Image {
 }
 
 struct Pending {
-    token: u64,
+    head: u32,
     set: u32,
+    /// The head's mode when the compose began: a landing from an older mode is dropped.
+    mode_gen: u32,
     region: u32,
     sample: u64,
     start: u64,
@@ -199,10 +201,19 @@ struct Pending {
     marked: bool,
 }
 
+/// Samples that finished while a compose of their head was out: composed after it, as one.
+struct Parked {
+    sample: u64,
+    start: u64,
+    changed: Lines,
+}
+
 #[derive(Default)]
 pub(crate) struct Board {
     next_token: u64,
-    pending: HashMap<u32, Pending>,
+    /// Composes in flight by token: one per head, but a mode change leaves its old one to land.
+    pending: HashMap<u64, Pending>,
+    parked: HashMap<u32, Parked>,
     /// Heads whose last sample took marks: the board's picture changed whatever the CPU frame says.
     marked: std::collections::HashSet<u32>,
     /// Each set's current picture: the region of the image composed last.
@@ -223,14 +234,15 @@ impl Board {
         }
     }
 
+    /// The head's mode changed: samples parked for the old one are dropped.
+    pub(crate) fn drop_parked(&mut self, head: u32) {
+        self.parked.remove(&head);
+    }
+
     pub(crate) fn note_marks(&mut self, head: u32, any: bool) {
         if any {
             self.marked.insert(head);
         }
-    }
-
-    pub(crate) fn composing(&self, head: u32) -> bool {
-        self.pending.contains_key(&head)
     }
 
     #[cfg(windows)]
@@ -314,7 +326,22 @@ pub(crate) fn make(kind: &'static Kind, e: &mut Engine, head: u32) -> Result<Slo
 impl Engine {
     /// Whether a compose of `head`'s picture is in flight.
     pub(crate) fn board_composing(&self, head: u32) -> bool {
-        self.board.composing(head)
+        self.board_inflight(head).is_some()
+    }
+
+    /// The sample whose compose into a live set of `head` is out.
+    pub(crate) fn board_inflight(&self, head: u32) -> Option<u64> {
+        let sets = &self.heads[head as usize].sets;
+        self.board
+            .pending
+            .values()
+            .filter(|p| p.head == head)
+            .filter(|p| {
+                sets.iter()
+                    .any(|s| s.id == p.set && !s.dead && !s.viewers.is_empty())
+            })
+            .map(|p| p.sample)
+            .max()
     }
 
     /// The slot of set `si` holding its current picture.
@@ -337,10 +364,22 @@ impl Engine {
         };
         let set_id = self.heads[hu].sets[si].id;
         let cur = self.board_current_ix(h, si);
-        let marked = self.board.marked.remove(&h);
+        let marked = self.board.marked.contains(&h);
         if changed.is_empty() && !marked && self.heads[hu].mode_ready && cur.is_some() {
             return false;
         }
+        if self.board_composing(h) {
+            // The marks stay in `marked` for the compose that follows.
+            let at = self.board.parked.entry(h).or_insert_with(|| Parked {
+                sample: id,
+                start,
+                changed: Lines::new(changed.len()),
+            });
+            at.sample = at.sample.max(id);
+            at.changed.union(changed);
+            return true;
+        }
+        self.board.marked.remove(&h);
         let set = &self.heads[hu].sets[si];
         let cur_region = cur.map(|c| set.slots[c].region);
         let free = set
@@ -371,10 +410,11 @@ impl Engine {
             return false;
         }
         self.board.pending.insert(
-            h,
+            token,
             Pending {
-                token,
+                head: h,
                 set: set_id,
+                mode_gen: self.heads[hu].mode_gen,
                 region,
                 sample: id,
                 start,
@@ -388,16 +428,10 @@ impl Engine {
     /// The host's compose `token` ended: the image is the picture, or the viewer's connection ends,
     /// or the board refused and the previous picture stands.
     fn compose_done(&mut self, token: u64, outcome: Outcome, why: &str) {
-        let Some(h) = self
-            .board
-            .pending
-            .iter()
-            .find(|(_, p)| p.token == token)
-            .map(|(&h, _)| h)
-        else {
+        let Some(mut p) = self.board.pending.remove(&token) else {
             return;
         };
-        let mut p = self.board.pending.remove(&h).unwrap();
+        let h = p.head;
         let hu = h as usize;
         let mut owner = None;
         let mut live = false;
@@ -443,7 +477,13 @@ impl Engine {
             // The picture went to an image nobody will show: sample again.
             self.heads[hu].marks.mark_all();
         }
-        self.finish_sample(h, p.sample, p.start, p.changed);
+        // A mode change already completed this sample, and its lines fit the old mode.
+        if p.mode_gen == self.heads[hu].mode_gen {
+            self.finish_sample(h, p.sample, p.start, p.changed);
+        }
+        if let Some(q) = self.board.parked.remove(&h) {
+            self.complete_sample(h, q.sample, q.start, q.changed);
+        }
         self.gc_sets(h);
     }
 
