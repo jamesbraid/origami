@@ -943,7 +943,12 @@ impl Engine {
             }
         }
         match hd.latest {
-            Some((id, start)) if !fresh_only && now.saturating_sub(start) <= q => id,
+            // A change recorded after the sample began is not in it.
+            Some((id, start))
+                if !fresh_only && now.saturating_sub(start) <= q && !hd.marks.pending() =>
+            {
+                id
+            }
             _ => self.schedule_sample(h),
         }
     }

@@ -1021,6 +1021,21 @@ mod tests {
         assert_eq!(frames(&c), 2);
     }
 
+    #[test]
+    fn a_sample_now_does_not_share_a_sample_older_than_a_recorded_change() {
+        let mut rig = slow_rig();
+        let (mut c, vi) = rig.join(&[]);
+        request(&mut rig, &mut c, vi);
+        assert_eq!(frames(&c), 1);
+        // A change after the last sample began: that sample cannot answer a SAMPLE_NOW.
+        rig.e.heads[0].marks.mark_all();
+        sample_now(&mut rig, &mut c, vi, 1);
+        assert!(
+            rig.e.heads[0].reserved.is_some(),
+            "the request shared a sample that predates a recorded change"
+        );
+    }
+
     /// Rows for every line of `s`, each pixel `fill`.
     fn rows_of(s: &RowSample, fill: u32) -> Vec<(u32, Vec<u32>)> {
         s.lines()
