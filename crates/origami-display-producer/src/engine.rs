@@ -1319,3 +1319,33 @@ impl Engine {
         self.viewers.iter().position(|v| v.live && v.id == id)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Producer;
+
+    struct NoHost;
+    impl Host for NoHost {}
+
+    #[test]
+    fn the_gpu_adapter_is_kept_unless_its_device_uuid_is_zero() {
+        let mut e = Engine::new(
+            Config::default(),
+            Box::new(NoHost),
+            Producer::waker().unwrap(),
+        )
+        .unwrap();
+        e.set_gpu_adapter(&GpuAdapter::default());
+        assert_eq!(e.gpu_adapter(), None, "a failed UUID query is no adapter");
+        let a = GpuAdapter {
+            device_uuid: [7; 16],
+            render_major: 226,
+            render_minor: 128,
+            ..Default::default()
+        };
+        e.set_gpu_adapter(&a);
+        e.set_gpu_adapter(&GpuAdapter::default());
+        assert_eq!(e.gpu_adapter(), Some(&a));
+    }
+}

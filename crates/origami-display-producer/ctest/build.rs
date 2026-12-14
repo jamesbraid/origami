@@ -4,7 +4,11 @@ fn main() {
     if std::env::var("CARGO_CFG_UNIX").is_err() {
         return;
     }
-    let sources = ["../tests/c/first_frame.c", "../tests/c/conformance_host.c"];
+    let sources = [
+        "../tests/c/first_frame.c",
+        "../tests/c/conformance_host.c",
+        "../tests/c/extras.c",
+    ];
     cc::Build::new()
         .files(sources)
         .include("../include")

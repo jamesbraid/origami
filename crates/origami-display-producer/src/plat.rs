@@ -640,3 +640,26 @@ pub(crate) fn check_shm_prefix(prefix: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_memory_name_has_the_prefix_the_process_and_a_serial() {
+        set_shm_prefix(None);
+        assert_eq!(shm_name(7, 3), "/dshm-7-3");
+        set_shm_prefix(Some("/odp-".into()));
+        assert_eq!(shm_name(7, 3), "/odp-7-3");
+        set_shm_prefix(None);
+    }
+
+    #[test]
+    fn a_prefix_that_cannot_name_shared_memory_is_refused() {
+        assert!(check_shm_prefix("/dshm-").is_ok());
+        assert!(check_shm_prefix("/0123456789abcdefg").is_ok());
+        for bad in ["dshm-", "/a/b", "/0123456789abcdefghij", ""] {
+            assert!(check_shm_prefix(bad).is_err(), "{bad:?}");
+        }
+    }
+}

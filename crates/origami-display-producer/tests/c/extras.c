@@ -1,0 +1,124 @@
+/*
+ * The smaller calls of origami_display_producer.h: LEDs, a cursor drawn into
+ * the pixels, the GPU adapter, a shared-memory name prefix and a sample that
+ * waits for its source's retrace. The Rust test next to it is the viewer and
+ * sets *stage: 1 to change the LEDs, 2 to mark a line while a retrace is
+ * armed, 3 to deliver the retrace. live[0] counts the samples asked for.
+ */
+#define _POSIX_C_SOURCE 200809L
+#include "origami_display_producer.h"
+
+#include <poll.h>
+#include <string.h>
+
+enum { W = 32, H = 8 };
+
+struct host {
+    OdpHead *head;
+    bool armed;
+    bool changed;
+    volatile uint32_t *live;
+};
+
+static void resolve(void *opaque, uint32_t y, uint32_t *dst)
+{
+    struct host *h = opaque;
+    for (uint32_t x = 0; x < W; x++) {
+        dst[x] = (y << 8) | x | (y == 1 && h->changed ? 0x10000 : 0);
+    }
+}
+
+static void on_sample(void *opaque)
+{
+    struct host *h = opaque;
+    h->live[0]++;
+    odp_sample(h->head, resolve, NULL, h);
+}
+
+static bool on_retrace_armed(void *opaque)
+{
+    return ((struct host *)opaque)->armed;
+}
+
+/* 0 if a bad shm prefix is refused with a reason and a good one is taken. */
+int odpt_prefixes(const char *path)
+{
+    static const char *const bad[] = { "dshm", "/a/b", "/0123456789abcdefghij" };
+    char *err;
+    OdpConfig cfg;
+
+    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        memset(&cfg, 0, sizeof cfg);
+        cfg.size = sizeof cfg;
+        cfg.path = path;
+        cfg.listen_fd = -1;
+        cfg.shm_prefix = bad[i];
+        err = NULL;
+        if (odp_new(&cfg, NULL, NULL, &err) != NULL || err == NULL) {
+            return 1 + (int)i;
+        }
+        odp_string_free(err);
+    }
+    cfg.shm_prefix = "/odpt-";
+    OdpProducer *p = odp_new(&cfg, NULL, NULL, NULL);
+    if (!p) {
+        return 4;
+    }
+    odp_free(p);
+    return 0;
+}
+
+int odpt_extras(const char *path, const volatile int *stage, volatile uint32_t *live)
+{
+    struct host h;
+    OdpConfig cfg;
+    OdpHeadSpec spec = { .size = sizeof spec, .width = W, .height = H,
+                         .refresh_mhz = 60000, .label = "extras" };
+    OdpHeadOps ops = { .size = sizeof ops, .sample = on_sample,
+                       .retrace_armed = on_retrace_armed };
+    OdpAdapter adapter = { .size = sizeof adapter, .render_major = 226, .render_minor = 128 };
+    int seen = 0;
+
+    memset(&h, 0, sizeof h);
+    h.live = live;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.size = sizeof cfg;
+    cfg.path = path;
+    cfg.listen_fd = -1;
+    OdpProducer *p = odp_new(&cfg, NULL, NULL, NULL);
+    if (!p) {
+        return 1;
+    }
+    adapter.device_uuid[0] = 1;
+    odp_set_gpu_adapter(p, &adapter);
+    odp_set_leds(p, 5);
+    h.head = odp_head_add(p, &spec, &ops, &h);
+    if (!h.head) {
+        odp_free(p);
+        return 2;
+    }
+    odp_head_set_cursor_embedded(h.head, true);
+    while (*stage < 4) {
+        struct pollfd pfd = { odp_wake_fd(p), POLLIN, 0 };
+        poll(&pfd, 1, 10);
+        odp_dispatch(p);
+        if (*stage >= 1 && seen < 1) {
+            odp_set_leds(p, 6);
+            seen = 1;
+        }
+        if (*stage >= 2 && seen < 2) {
+            h.armed = true;
+            h.changed = true;
+            odp_head_mark(h.head, 1, 1);
+            seen = 2;
+        }
+        if (*stage >= 3 && seen < 3) {
+            h.armed = false;
+            odp_head_retrace(h.head);
+            seen = 3;
+        }
+    }
+    odp_head_remove(h.head);
+    odp_free(p);
+    return 0;
+}

@@ -27,6 +27,8 @@ mod tests {
         fn odpt_sizeof(which: c_int) -> usize;
         fn odpt_run(path: *const c_char, stage: *const i32, out: *mut u32) -> c_int;
         fn odpt_bad_configs(path: *const c_char) -> c_int;
+        fn odpt_prefixes(path: *const c_char) -> c_int;
+        fn odpt_extras(path: *const c_char, stage: *const i32, live: *mut u32) -> c_int;
         fn odpt_conformance_host(path: *const c_char, stop: *const i32) -> c_int;
     }
 
@@ -196,6 +198,109 @@ mod tests {
         assert_eq!(host.join().unwrap(), 0);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
         assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+
+    #[test]
+    fn a_shared_memory_prefix_is_checked_at_the_start() {
+        let (path, c_path) = socket("prefix");
+        assert_eq!(unsafe { odpt_prefixes(c_path.as_ptr()) }, 0);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// LEDs reach every viewer, a head says its cursor is in the pixels, and a
+    /// sample the marks call for waits for the retrace its host armed.
+    #[test]
+    fn leds_embedded_cursor_and_retrace_reach_a_viewer() {
+        use origami_display::v4::session::{Event, HelloParams, Session};
+        use origami_display::v4::wire::{feat, FRAME_CURSOR_EMBEDDED};
+        use std::sync::atomic::AtomicU32;
+
+        let (path, c_path) = socket("extras");
+        let stage = Arc::new(AtomicI32::new(0));
+        let live = Arc::new(AtomicU32::new(0));
+        let host = {
+            let (c_path, stage, live) = (c_path.clone(), stage.clone(), live.clone());
+            std::thread::spawn(move || unsafe {
+                odpt_extras(c_path.as_ptr(), stage.as_ptr(), live.as_ptr())
+            })
+        };
+        let t = Instant::now();
+        let stream = loop {
+            match UnixStream::connect(&path) {
+                Ok(s) => break s,
+                Err(_) => {
+                    assert!(t.elapsed() < Duration::from_secs(10), "no socket");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        };
+        let hello = HelloParams {
+            features: feat::INPUT,
+            ..Default::default()
+        };
+        let mut s = Session::connect(stream, &hello).unwrap();
+        let (mut leds, mut frames) = (vec![], 0);
+        let want_frame = |s: &mut Session, leds: &mut Vec<u32>, frames: &mut u32| {
+            s.request(0, false).unwrap();
+            let end = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < end {
+                match s.recv(Some(Duration::from_millis(50))).unwrap() {
+                    Some(Event::Frame(f)) => {
+                        assert!(
+                            f.frame.frame_flags & FRAME_CURSOR_EMBEDDED != 0,
+                            "the head draws its cursor into its pixels"
+                        );
+                        *frames += 1;
+                        f.release_quiet();
+                        return true;
+                    }
+                    Some(Event::InputState { leds: l, .. }) => leds.push(l),
+                    _ => {}
+                }
+            }
+            false
+        };
+        assert!(want_frame(&mut s, &mut leds, &mut frames), "no first frame");
+        stage.store(1, Ordering::SeqCst);
+        let end = Instant::now() + Duration::from_secs(5);
+        while !leds.contains(&6) && Instant::now() < end {
+            if let Ok(Some(Event::InputState { leds: l, .. })) =
+                s.recv(Some(Duration::from_millis(50)))
+            {
+                leds.push(l);
+            }
+        }
+        assert!(
+            leds.contains(&6),
+            "a change of LEDs reaches the viewer: {leds:?}"
+        );
+
+        // A frame is wanted, a line changes, and the retrace has not come.
+        let asked = live.load(Ordering::SeqCst);
+        s.request(0, false).unwrap();
+        stage.store(2, Ordering::SeqCst);
+        let end = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < end {
+            if let Ok(Some(Event::Frame(_))) = s.recv(Some(Duration::from_millis(50))) {
+                panic!("a frame before the retrace");
+            }
+        }
+        assert_eq!(live.load(Ordering::SeqCst), asked, "the sample waited");
+        stage.store(3, Ordering::SeqCst);
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut got = false;
+        while !got && Instant::now() < end {
+            if let Ok(Some(Event::Frame(f))) = s.recv(Some(Duration::from_millis(50))) {
+                f.release_quiet();
+                got = true;
+            }
+        }
+        assert!(got, "the retrace let the sample go");
+        assert_eq!(live.load(Ordering::SeqCst), asked + 1);
+        stage.store(4, Ordering::SeqCst);
+        drop(s);
+        assert_eq!(host.join().unwrap(), 0);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

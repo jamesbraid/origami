@@ -388,3 +388,210 @@ impl Engine {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Config, HeadSpec, Producer};
+    use origami_display_wire::sys::{AsSock, UnixStream};
+    use origami_display_wire::transport::Reader;
+    use origami_display_wire::wire::{Hello, ToViewer};
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    /// A host with a guest clock the test sets, recording what reaches the guest.
+    struct Guest {
+        ns: Arc<AtomicU64>,
+        events: Arc<Mutex<Vec<InputEvent>>>,
+    }
+
+    impl Host for Guest {
+        fn guest_ns(&mut self) -> Option<u64> {
+            Some(self.ns.load(Ordering::SeqCst))
+        }
+        fn inject(&mut self, ev: &InputEvent) {
+            self.events.lock().unwrap().push(ev.clone());
+        }
+    }
+
+    struct Rig {
+        e: Engine,
+        ns: Arc<AtomicU64>,
+        events: Arc<Mutex<Vec<InputEvent>>>,
+        viewer: UnixStream,
+        reader: Reader,
+    }
+
+    impl Rig {
+        fn new(features: u32) -> Rig {
+            let ns = Arc::new(AtomicU64::new(1_000_000_000));
+            let events: Arc<Mutex<Vec<InputEvent>>> = Arc::default();
+            let host = Guest {
+                ns: ns.clone(),
+                events: events.clone(),
+            };
+            let mut e = Engine::new(
+                Config::default(),
+                Box::new(host),
+                Producer::waker().unwrap(),
+            )
+            .unwrap();
+            e.add_head(HeadSpec {
+                width: 64,
+                height: 8,
+                pull: false,
+                ..HeadSpec::default()
+            })
+            .unwrap();
+            let (viewer, producer) = UnixStream::pair().unwrap();
+            e.accept(producer);
+            let hello = Hello {
+                major: wire::MAJOR,
+                minor: wire::MINOR,
+                features,
+                name: "unit".into(),
+                storage: [wire::STORAGE_SHM, 0, 0, 0, 0, 0, 0, 0],
+                credit: 1,
+                max_width: 4096,
+                max_height: 4096,
+                prev_viewer_id: 0,
+                max_slot_bytes: 0,
+                prev_handles_taken: 0,
+                prev_session_id: 0,
+                offers: vec![],
+            };
+            let mut r = Rig {
+                e,
+                ns,
+                events,
+                viewer,
+                reader: Reader::new(),
+            };
+            r.send(&hello.encode());
+            r
+        }
+
+        fn send(&mut self, m: &[u8]) {
+            (&self.viewer).write_all(m).unwrap();
+            self.e.on_readable(0);
+        }
+
+        fn injected(&self) -> Vec<InputEvent> {
+            self.events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| !matches!(e, InputEvent::ReportEnd))
+                .cloned()
+                .collect()
+        }
+
+        /// What the producer has sent so far, decoded.
+        fn received(&mut self) -> Vec<ToViewer> {
+            self.e.flush(0);
+            self.viewer.set_nonblocking(true).unwrap();
+            while self.reader.fill(self.viewer.sock()).is_ok_and(|n| n > 0) {}
+            let mut out = vec![];
+            while let Ok(Some((m, _))) = self
+                .reader
+                .next_with(|h, m, fd| (ToViewer::decode(h, m).unwrap(), fd))
+            {
+                out.push(m);
+            }
+            out
+        }
+    }
+
+    #[test]
+    fn motion_past_4096_counts_in_10_ms_of_guest_time_is_cut_and_comes_back_with_the_clock() {
+        let mut r = Rig::new(wire::feat::INPUT);
+        r.send(&wire::rel(0, 10_000, -10_000));
+        r.send(&wire::key(0, 30, 1));
+        r.send(&wire::rel(0, 5, 5));
+        r.send(&wire::key(0, 30, 0));
+        let rel: Vec<_> = r
+            .injected()
+            .into_iter()
+            .filter_map(|e| match e {
+                InputEvent::Rel { dx, dy, .. } => Some((dx, dy)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            rel,
+            vec![(4096, -4096)],
+            "the second move found the window spent"
+        );
+        r.ns.fetch_add(11_000_000, Ordering::SeqCst);
+        r.send(&wire::rel(0, 7, 0));
+        r.send(&wire::key(0, 31, 1));
+        assert!(r.injected().contains(&InputEvent::Rel {
+            head: 0,
+            dx: 7,
+            dy: 0
+        }));
+    }
+
+    #[test]
+    fn a_wheel_press_past_64_in_a_window_is_dropped_with_its_release() {
+        let mut r = Rig::new(wire::feat::INPUT);
+        for _ in 0..66 {
+            r.send(&wire::button(0, 3, 1));
+            r.send(&wire::button(0, 3, 0));
+        }
+        let presses = r
+            .injected()
+            .iter()
+            .filter(|e| matches!(e, InputEvent::Button { down: 1, .. }))
+            .count();
+        let releases = r
+            .injected()
+            .iter()
+            .filter(|e| matches!(e, InputEvent::Button { down: 0, .. }))
+            .count();
+        assert_eq!((presses, releases), (64, 64));
+    }
+
+    #[test]
+    fn a_host_without_a_guest_clock_has_no_limits() {
+        struct NoClock(Arc<Mutex<Vec<InputEvent>>>);
+        impl Host for NoClock {
+            fn inject(&mut self, ev: &InputEvent) {
+                self.0.lock().unwrap().push(ev.clone());
+            }
+        }
+        let events: Arc<Mutex<Vec<InputEvent>>> = Arc::default();
+        let mut e = Engine::new(
+            Config::default(),
+            Box::new(NoClock(events.clone())),
+            Producer::waker().unwrap(),
+        )
+        .unwrap();
+        e.add_head(HeadSpec::default()).unwrap();
+        assert_eq!(e.limit_rel(30_000, -30_000), (30_000, -30_000));
+        assert_eq!(e.limit_rel(30_000, -30_000), (30_000, -30_000));
+    }
+
+    #[test]
+    fn a_change_of_leds_goes_to_every_viewer_once() {
+        let mut r = Rig::new(wire::feat::INPUT | wire::feat::LEDS);
+        r.e.set_leds(5);
+        let leds: Vec<u32> = r
+            .received()
+            .into_iter()
+            .filter_map(|m| match m {
+                ToViewer::InputState { leds, .. } => Some(leds),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(leds, vec![0, 5], "the join, then the change");
+        r.e.set_leds(5);
+        assert!(
+            !r.received()
+                .iter()
+                .any(|m| matches!(m, ToViewer::InputState { .. })),
+            "an unchanged state is not sent again"
+        );
+    }
+}
