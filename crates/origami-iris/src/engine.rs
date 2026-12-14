@@ -297,6 +297,11 @@ mod tests {
     }
 
     #[test]
+    fn iris_asks_the_host_to_answer_its_dns() {
+        assert!(IrisEngine::new("origami").info().capabilities.host_dns);
+    }
+
+    #[test]
     fn the_version_is_the_commit_the_lock_pins() {
         let lock = include_str!("../../../Cargo.lock");
         let commit = pin().expect("the manifest pins iris at a commit");

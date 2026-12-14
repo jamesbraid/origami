@@ -252,36 +252,32 @@ fn android_atomic_qemu_disk_copy_can_resolve_firmware_without_a_local_prom() {
 
 #[test]
 fn only_a_user_mode_machine_of_an_engine_that_asks_for_dns_needs_the_host_to_answer_it() {
-    let root = tempfile::tempdir().unwrap();
-    let core = Core::new(
-        android_config(root.path()),
-        vec![Arc::new(QemuTestEngine::iris())],
-        None,
-    )
-    .unwrap();
-    core.set_android_memory_info(host_memory());
-    let prom = root.path().join("prom.bin");
-    std::fs::write(&prom, [0u8; 16]).unwrap();
-    let created = core
-        .create_machine(CreateRequest {
-            name: "dns".into(),
-            offering: "indy.1".into(),
-            engine: Some("iris".into()),
-            boot_prom: Some(prom),
-            ..Default::default()
-        })
-        .unwrap();
-    assert_eq!(created.wait(Some(WAIT)), OperationState::Succeeded);
-    let machine = core
-        .open_machine(&created.result_machine().unwrap())
-        .unwrap();
-    let wants_dns = |mode| {
+    let wants_dns = |engine: QemuTestEngine, id: &str, mode| {
+        let root = tempfile::tempdir().unwrap();
+        let core = Core::new(android_config(root.path()), vec![Arc::new(engine)], None).unwrap();
+        core.set_android_memory_info(host_memory());
+        let prom = root.path().join("prom.bin");
+        std::fs::write(&prom, [0u8; 16]).unwrap();
+        let created = core
+            .create_machine(CreateRequest {
+                name: "dns".into(),
+                offering: id.into(),
+                boot_prom: Some(prom),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(created.wait(Some(WAIT)), OperationState::Succeeded);
+        let machine = core
+            .open_machine(&created.result_machine().unwrap())
+            .unwrap();
         machine.set_network(mode, "", None, None).unwrap();
         machine.settings().unwrap().network.host_dns
     };
-    assert!(wants_dns(crate::NetworkMode::User));
-    assert!(!wants_dns(crate::NetworkMode::Private));
-    assert!(!wants_dns(crate::NetworkMode::None));
+    use crate::NetworkMode as N;
+    assert!(wants_dns(QemuTestEngine::iris(), "indy.1", N::User));
+    assert!(!wants_dns(QemuTestEngine::iris(), "indy.1", N::Private));
+    assert!(!wants_dns(QemuTestEngine::iris(), "indy.1", N::None));
+    assert!(!wants_dns(QemuTestEngine::new(), "octane2.1", N::User));
 }
 
 #[test]
