@@ -38,6 +38,7 @@ pub fn context(t: &Target) -> Result<Ctx, String> {
         t: t.clone(),
         w: h.width,
         h: h.height,
+        offers: v.offers,
     })
 }
 
@@ -52,13 +53,16 @@ pub fn run(
     let mut results = vec![];
     for (name, f) in CHECKS.iter().filter(|(n, _)| n.contains(filter)) {
         let t0 = Instant::now();
-        let r = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&ctx))) {
-            Ok(Ok(())) => Outcome::Pass,
-            Ok(Err(e)) => match e.strip_prefix("skip: ") {
-                Some(why) => Outcome::Skip(why.to_string()),
-                None => Outcome::Fail(e),
+        let r = match checks::requires(name).filter(|(bit, _)| ctx.offers & bit == 0) {
+            Some((_, why)) => Outcome::Skip(why.to_string()),
+            None => match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&ctx))) {
+                Ok(Ok(())) => Outcome::Pass,
+                Ok(Err(e)) => match e.strip_prefix("skip: ") {
+                    Some(why) => Outcome::Skip(why.to_string()),
+                    None => Outcome::Fail(e),
+                },
+                Err(_) => Outcome::Fail("panicked".into()),
             },
-            Err(_) => Outcome::Fail("panicked".into()),
         };
         progress(name, &r, t0.elapsed());
         results.push((*name, r, t0.elapsed()));

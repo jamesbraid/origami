@@ -30,6 +30,24 @@ pub mod kind {
     pub const LEND: u32 = 10;
 }
 
+/// What a host offers beyond the base contract, as the accept's optional payload (a
+/// `u32`). No payload means everything, as the pinned QEMU device sends.
+pub mod offers {
+    /// 10-bit pictures (`XB30`).
+    pub const WIDE: u32 = 1;
+    /// The closed pointer-steering loop: steering version 2.
+    pub const STEERING_LOOP: u32 = 2;
+    /// A board GPU the producer can compose into GPU images.
+    pub const BOARD_GPU: u32 = 4;
+    pub const ALL: u32 = WIDE | STEERING_LOOP | BOARD_GPU;
+
+    pub fn decode(payload: &[u8]) -> u32 {
+        payload
+            .first_chunk::<4>()
+            .map_or(ALL, |b| u32::from_le_bytes(*b))
+    }
+}
+
 pub mod pattern {
     pub const SOLID: u32 = 1;
     pub const BAR: u32 = 2;

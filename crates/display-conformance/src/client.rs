@@ -118,6 +118,8 @@ pub struct V {
     /// The index and version `qemu.pointer-steering` was accepted at, or 0.
     pub steer_ix: u8,
     pub steer_ver: u16,
+    /// The optional features the producer offers (`testext::offers`).
+    pub offers: u32,
     pub id: u32,
     pub log: Vec<Item>,
     pending: VecDeque<Got>,
@@ -158,12 +160,11 @@ impl V {
             ..Default::default()
         };
         let s = Session::connect(t.stream()?, &p).map_err(err)?;
-        let ix = s
-            .welcome
-            .accepts
-            .iter()
-            .find(|a| a.name == testext::NAME)
-            .map_or(0, |a| a.index);
+        let test = s.welcome.accepts.iter().find(|a| a.name == testext::NAME);
+        let ix = test.map_or(0, |a| a.index);
+        let offers = test.map_or(testext::offers::ALL, |a| {
+            testext::offers::decode(&a.payload)
+        });
         ensure!(!o.test || ix != 0, "the producer did not enable qemu.test");
         let id = s.welcome.viewer_id;
         let steer = s
@@ -177,6 +178,7 @@ impl V {
             ix,
             steer_ix,
             steer_ver,
+            offers,
             id,
             log: vec![],
             pending: VecDeque::new(),

@@ -108,6 +108,11 @@ pub trait Host: Send {
     /// source's retrace: ask the host, which answers with
     /// [`Engine::retrace_answer`]. Only for a head with [`Engine::set_retrace_hook`].
     fn retrace_query(&mut self, _head: u32) {}
+    /// What this host offers beyond 8-bit pictures and open-loop steering, as
+    /// `testext::offers` bits; the conformance suite skips rows for the rest.
+    fn offers(&mut self) -> u32 {
+        testext::offers::ALL
+    }
     /// Pull style, wide heads: line `y` as `XB30` words. False: the host has none.
     fn resolve_line10(&mut self, _head: u32, _y: u32, _row: &mut [u32]) -> bool {
         false
@@ -1097,11 +1102,15 @@ impl Engine {
                 && testext::VERSION <= o.version_max
             {
                 features |= wire::feat::TEST;
+                let mut offers = self.host.offers();
+                if !self.cfg.closed_loop {
+                    offers &= !testext::offers::STEERING_LOOP;
+                }
                 accepts.push(wire::Accept {
                     name: testext::NAME.into(),
                     version: testext::VERSION,
                     index: 1,
-                    payload: vec![],
+                    payload: offers.to_le_bytes().to_vec(),
                 });
                 self.viewers[vi].test_index = Some(1);
             }

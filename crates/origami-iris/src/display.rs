@@ -164,6 +164,12 @@ impl Host for IrisHost {
         }
     }
 
+    /// Boards present 8-bit pictures from software, and iris has no guest
+    /// clock for the steering loop: none of the optional features.
+    fn offers(&mut self) -> u32 {
+        0
+    }
+
     fn request_frame(&mut self, head: u32) {
         if let Some((link, board)) = self.boards.get(&head) {
             link.asked.store(true, Ordering::Release);

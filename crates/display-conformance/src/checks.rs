@@ -14,6 +14,24 @@ pub struct Ctx {
     pub t: Target,
     pub w: u32,
     pub h: u32,
+    /// What the producer says it offers (`testext::offers`); a row for a feature
+    /// it does not offer is skipped, never passed.
+    pub offers: u32,
+}
+
+/// The optional feature a row needs, and what its absence means.
+pub fn requires(name: &str) -> Option<(u32, &'static str)> {
+    use testext::offers::*;
+    match name {
+        "wide/depth-and-pixels" => Some((WIDE, "the host has no 10-bit pictures")),
+        n if n.starts_with("steer/") && n != "steer/offer-versions" => {
+            Some((STEERING_LOOP, "the host has no closed steering loop"))
+        }
+        "gpu/board-lends-the-composed-picture"
+        | "gpu/board-compose-failure-ends-the-connection"
+        | "gpu/board-adapter-is-matched" => Some((BOARD_GPU, "the host has no board GPU")),
+        _ => None,
+    }
 }
 
 pub type Check = fn(&Ctx) -> R<()>;
@@ -2051,16 +2069,15 @@ fn expect_done(v: &mut V, reason: u32, at: Option<(i32, i32)>) -> R<()> {
 }
 
 fn steer_versions(c: &Ctx) -> R<()> {
+    // Version 2 is the closed loop; a host without it speaks version 1.
+    let top: u16 = if c.offers & testext::offers::STEERING_LOOP != 0 {
+        2
+    } else {
+        1
+    };
     // Which version each offered range is accepted at, 0 for none.
-    for (min, max, want) in [
-        (1, 1, 1),
-        (1, 2, 2),
-        (2, 2, 2),
-        (1, 65535, 2),
-        (3, 4, 0),
-        (2, 1, 0),
-        (0, 2, 2),
-    ] {
+    for (min, max) in [(1, 1), (1, 2), (2, 2), (1, 65535), (3, 4), (2, 1), (0, 2)] {
+        let want = if min <= max.min(top) { max.min(top) } else { 0 };
         let v = V::connect(&c.t, &Opts::default().no_input().steer(min, max))?;
         ensure!(
             v.steer_ver == want,

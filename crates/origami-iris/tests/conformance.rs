@@ -98,6 +98,9 @@ impl Host for TestHost {
     fn attach(&mut self, head: u32, marks: Arc<Marks>) {
         self.inner.attach(head, marks);
     }
+    fn offers(&mut self) -> u32 {
+        self.inner.offers()
+    }
     fn request_frame(&mut self, head: u32) {
         self.inner.request_frame(head);
     }
@@ -183,6 +186,8 @@ fn start(path: &std::path::Path, w: u32, h: u32) -> (Producer, Arc<Mutex<Vec<Arc
         boards: boards.clone(),
     };
     let cfg = Config {
+        // As the runner's `publish::start`: open-loop steering.
+        steering: true,
         test: true,
         test_head: spec.clone(),
         ..Default::default()
@@ -214,11 +219,30 @@ fn the_iris_host_passes_the_conformance_suite() {
         .results
         .iter()
         .filter_map(|(n, r, _)| match r {
-            Outcome::Fail(why) | Outcome::Skip(why) => Some(format!("{n}: {why}")),
+            Outcome::Fail(why) => Some(format!("{n}: {why}")),
             _ => None,
         })
         .collect();
     assert!(failed.is_empty(), "{failed:#?}");
+    // Rows for features the host does not offer, and no others, are skipped.
+    assert_eq!(
+        report
+            .results
+            .iter()
+            .filter(|(_, r, _)| matches!(r, Outcome::Skip(_)))
+            .map(|(n, ..)| *n)
+            .collect::<Vec<_>>(),
+        [
+            "wide/depth-and-pixels",
+            "steer/closed-loop-and-block",
+            "steer/no-answer",
+            "steer/click-order",
+            "steer/cancelled-by-relative-motion",
+            "gpu/board-lends-the-composed-picture",
+            "gpu/board-compose-failure-ends-the-connection",
+            "gpu/board-adapter-is-matched",
+        ]
+    );
     assert!(
         report.results.len() >= 40,
         "{} checks ran",
