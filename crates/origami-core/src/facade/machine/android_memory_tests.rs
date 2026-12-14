@@ -739,6 +739,24 @@ fn the_android_profile_decides_offerings_offline_creation_and_removal_on_any_hos
 }
 
 #[test]
+fn the_fake_engine_on_an_android_profile_is_neither_filtered_nor_memory_gated() {
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::new(
+        android_config(root.path()),
+        vec![Arc::new(FakeEngine::new())],
+        None,
+    )
+    .unwrap();
+    let all = core.catalogue().unwrap();
+    let fake = all.iter().find(|o| o.id == "fake.1").unwrap();
+    assert!(!fake.memory_choices.is_empty());
+    assert!(fake
+        .memory_choices
+        .iter()
+        .all(|c| c.allowed && c.problem.is_none()));
+}
+
+#[test]
 fn the_desktop_profile_lists_every_offering_and_leaves_networking_on() {
     let root = tempfile::tempdir().unwrap();
     let mut config = Config::new(root.path());
