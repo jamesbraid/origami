@@ -29,6 +29,7 @@ mod tests {
         fn odpt_bad_configs(path: *const c_char) -> c_int;
         fn odpt_prefixes(path: *const c_char) -> c_int;
         fn odpt_extras(path: *const c_char, stage: *const i32, live: *mut u32) -> c_int;
+        fn odpt_mode_change(path: *const c_char, stage: *const i32) -> c_int;
         fn odpt_conformance_host(path: *const c_char, stop: *const i32) -> c_int;
         #[cfg(target_os = "linux")]
         fn odpt_board(path: *const c_char, stage: *const i32, out: *mut u32) -> c_int;
@@ -308,6 +309,61 @@ mod tests {
         stage.store(4, Ordering::SeqCst);
         drop(s);
         assert_eq!(host.join().unwrap(), 0);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// A viewer's SAMPLE_NOW bound to a sample the host deferred survives a mode change. The
+    /// head is on a running machine: its marks wait for a retrace that never comes, so only a
+    /// SAMPLE_NOW can get a sample.
+    #[test]
+    fn a_deferred_sample_now_survives_a_mode_change() {
+        use origami_display::v4::session::{Event, HelloParams, Session};
+
+        let (path, c_path) = socket("modes");
+        let stage = Arc::new(AtomicI32::new(0));
+        let host = {
+            let (c_path, stage) = (c_path.clone(), stage.clone());
+            std::thread::spawn(move || unsafe { odpt_mode_change(c_path.as_ptr(), stage.as_ptr()) })
+        };
+        let t = Instant::now();
+        let stream = loop {
+            match UnixStream::connect(&path) {
+                Ok(s) => break s,
+                Err(_) => {
+                    assert!(t.elapsed() < Duration::from_secs(10), "no socket");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        };
+        let mut s = Session::connect(stream, &HelloParams::default()).unwrap();
+        // The next frame's size, within `secs`, or none.
+        let frame = |s: &mut Session, secs: u64| -> Option<(u32, u32)> {
+            let end = Instant::now() + Duration::from_secs(secs);
+            while Instant::now() < end {
+                if let Some(Event::Frame(f)) = s.recv(Some(Duration::from_millis(50))).unwrap() {
+                    let size = (f.width, f.height);
+                    f.release_quiet();
+                    return Some(size);
+                }
+            }
+            None
+        };
+        s.request(0, true).unwrap();
+        assert_eq!(frame(&mut s, 5), Some((32, 8)), "no first frame");
+
+        // Old enough that the request is not given the last sample.
+        std::thread::sleep(Duration::from_millis(100));
+        stage.store(1, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(100));
+        s.request(0, true).unwrap();
+        assert_eq!(
+            frame(&mut s, 5),
+            Some((48, 12)),
+            "the SAMPLE_NOW was lost with the old mode"
+        );
+        stage.store(2, Ordering::SeqCst);
+        assert_eq!(host.join().unwrap(), 0, "the host did not finish");
+        drop(s);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

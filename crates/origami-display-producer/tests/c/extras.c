@@ -122,3 +122,88 @@ int odpt_extras(const char *path, const volatile int *stage, volatile uint32_t *
     odp_free(p);
     return 0;
 }
+
+/*
+ * QEMU's sampling on a running machine: marks wait for a retrace that does not come, and a
+ * source that reads back defers its samples. The viewer sets *stage: 1 to make the next
+ * sample deferred, then the host changes the mode under it; 2 ends.
+ */
+struct moded {
+    OdpHead *head;
+    uint32_t w, h;
+    bool armed, defer_next, deferred;
+    uint32_t asked;
+};
+
+static void mode_resolve(void *opaque, uint32_t y, uint32_t *dst)
+{
+    struct moded *m = opaque;
+    for (uint32_t x = 0; x < m->w; x++) {
+        dst[x] = (y << 8) | x;
+    }
+}
+
+static void mode_on_sample(void *opaque)
+{
+    struct moded *m = opaque;
+    m->asked++;
+    if (m->defer_next) {
+        m->defer_next = false;
+        m->deferred = true;
+        odp_sample_defer(m->head);
+        return;
+    }
+    odp_sample(m->head, mode_resolve, NULL, m);
+}
+
+static bool mode_armed(void *opaque)
+{
+    return ((struct moded *)opaque)->armed;
+}
+
+int odpt_mode_change(const char *path, const volatile int *stage)
+{
+    struct moded m = { .w = W, .h = H, .armed = true };
+    OdpConfig cfg;
+    OdpHeadSpec spec = { .size = sizeof spec, .width = W, .height = H,
+                         .refresh_mhz = 60000, .label = "mode" };
+    OdpHeadOps ops = { .size = sizeof ops, .sample = mode_on_sample,
+                       .retrace_armed = mode_armed };
+    int phase = 0;
+
+    memset(&cfg, 0, sizeof cfg);
+    cfg.size = sizeof cfg;
+    cfg.path = path;
+    cfg.listen_fd = -1;
+    OdpProducer *p = odp_new(&cfg, NULL, NULL, NULL);
+    if (!p) {
+        return 1;
+    }
+    m.head = odp_head_add(p, &spec, &ops, &m);
+    if (!m.head) {
+        odp_free(p);
+        return 2;
+    }
+    while (*stage < 2) {
+        struct pollfd pfd = { odp_wake_fd(p), POLLIN, 0 };
+        poll(&pfd, 1, 10);
+        odp_dispatch(p);
+        if (*stage >= 1 && phase == 0) {
+            m.defer_next = true;
+            phase = 1;
+        }
+        if (m.deferred && phase == 1) {
+            /* The mode changes while the viewer's request is bound to this sample. */
+            m.deferred = false;
+            m.w = 48;
+            m.h = 12;
+            odp_head_set_mode(m.head, m.w, m.h, 60000, 0);
+            odp_head_mark(m.head, 0, m.h);
+            odp_sample_resume(m.head, mode_resolve, NULL, &m);
+            phase = 2;
+        }
+    }
+    odp_head_remove(m.head);
+    odp_free(p);
+    return phase == 2 ? 0 : 3;
+}

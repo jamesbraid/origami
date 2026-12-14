@@ -219,8 +219,8 @@ void odp_head_remove(OdpHead *h);
 /* The head's number as viewers know it (HEAD.head, the head of an input event
  * or a stimulus). A removed head's number goes to the next head added. */
 uint32_t odp_head_index(const OdpHead *h);
-/* A new mode is a start point: viewers get it, then a first frame. A side
- * above 16384 is refused and the mode stays. */
+/* A new mode is a start point: viewers get it, then a first frame, which also serves a
+ * SAMPLE_NOW that waited on the old mode. A side above 16384 is refused and the mode stays. */
 void odp_head_set_mode(OdpHead *h, uint32_t width, uint32_t height, uint32_t refresh_mhz,
                        uint32_t flags);
 

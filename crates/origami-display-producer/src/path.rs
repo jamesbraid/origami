@@ -684,10 +684,11 @@ mod tests {
     use std::time::Duration;
 
     type Logs = Arc<Mutex<Vec<(LogLevel, String)>>>;
-    /// What the host was asked for: path traces as (head, kind, reason).
+    /// What the host was asked for: path traces as (head, kind, reason), samples begun.
     #[derive(Default)]
     struct Asked {
         traces: Vec<(u32, u32, u32)>,
+        frames: u32,
     }
 
     struct Quiet(Logs, Arc<Mutex<FakeBoard>>, Arc<Mutex<Asked>>);
@@ -698,6 +699,9 @@ mod tests {
         }
         fn path_trace(&mut self, _viewer: u32, head: u32, kind: u32, reason: u32) {
             self.2.lock().unwrap().traces.push((head, kind, reason));
+        }
+        fn request_frame(&mut self, _head: u32) {
+            self.2.lock().unwrap().frames += 1;
         }
         fn gpu_completer(&mut self, c: crate::Completer) {
             self.1.lock().unwrap().set_completer(c);
@@ -1015,6 +1019,52 @@ mod tests {
         rig.e.push_complete(0, id, Some(&[9; 256 * 8]));
         rig.pump(&mut c, vi);
         assert_eq!(frames(&c), 2);
+    }
+
+    /// Rows for every line of `s`, each pixel `fill`.
+    fn rows_of(s: &RowSample, fill: u32) -> Vec<(u32, Vec<u32>)> {
+        s.lines()
+            .iter()
+            .map(|y| (y, vec![fill; s.width() as usize]))
+            .collect()
+    }
+
+    fn last_head_width(c: &Conn) -> Option<u32> {
+        c.got.iter().rev().find_map(|m| match m {
+            ToViewer::Head(h) => Some(h.width),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_sample_now_bound_to_a_deferred_sample_is_served_by_a_sample_of_the_new_mode() {
+        let mut rig = slow_rig();
+        // The machine runs: a sample the marks call for waits for a retrace that never comes here.
+        rig.e.set_retrace_hook(0, true);
+        let (mut c, vi) = rig.join(&[]);
+        request(&mut rig, &mut c, vi);
+        assert_eq!(frames(&c), 1);
+        let (id, start) = rig.e.heads[0].latest.unwrap();
+        rig.e.heads[0].latest = Some((id, start.saturating_sub(10_000_000_000)));
+        sample_now(&mut rig, &mut c, vi, 1);
+        // The host defers the sample the request is bound to; the mode changes under it.
+        let stale = rig.e.rows_begin(0).unwrap();
+        let asked = rig.asked.lock().unwrap().frames;
+        rig.e.set_mode(0, 32, 4);
+        rig.e.heads[0].marks.mark_all();
+        rig.e.rows_complete(0, stale, &[]);
+        rig.e.bottom_half();
+        assert!(
+            rig.asked.lock().unwrap().frames > asked,
+            "the viewer's request was dropped with the old mode"
+        );
+        let fresh = rig.e.rows_begin(0).unwrap();
+        assert_eq!(fresh.width(), 32);
+        let rows = rows_of(&fresh, 9);
+        rig.e.rows_complete(0, fresh, &rows);
+        rig.pump(&mut c, vi);
+        assert_eq!(last_head_width(&c), Some(32));
+        assert_eq!(frames(&c), 2, "no frame of the new mode");
     }
 
     #[test]

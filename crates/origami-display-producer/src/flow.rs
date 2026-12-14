@@ -1471,6 +1471,15 @@ impl Engine {
         }
         // Bound samples complete; the new mode must be sampled before anyone is due.
         self.complete_bound_as_unchanged(h);
+        // A SAMPLE_NOW outlives the mode: it is bound again below, to a sample of the new one.
+        let mut rebind = vec![];
+        for (vi, v) in self.viewers.iter_mut().enumerate() {
+            let rq = v.heads.get_mut(hu).and_then(|vh| vh.request.as_mut());
+            if let Some(rq) = rq.filter(|q| q.bound.is_some() || q.sample_now_pending) {
+                (rq.bound, rq.sample_now_pending) = (None, true);
+                rebind.push(vi);
+            }
+        }
         for vi in 0..self.viewers.len() {
             if !self.viewers[vi].live || self.viewers[vi].heads.len() <= hu {
                 continue;
@@ -1508,6 +1517,11 @@ impl Engine {
             self.steer_head_changed(h);
         }
         self.gc_sets(h);
+        for vi in rebind.into_iter().filter(|_| ht > 0) {
+            if self.viewers[vi].heads[hu].set.is_some() {
+                self.bind_if_credit(vi, h);
+            }
+        }
         self.evaluate(h);
     }
 
