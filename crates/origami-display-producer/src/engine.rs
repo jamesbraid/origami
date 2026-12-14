@@ -685,8 +685,14 @@ impl Engine {
         };
         let hd = &mut self.heads[n as usize];
         hd.present = true;
+        hd.steerable = spec.pointer_mode == wire::POINTER_STEERED;
         hd.spec = spec;
         hd.marks = marks.clone();
+        // The old head's source traits do not carry over; the host sets the new head's.
+        hd.wide = false;
+        hd.cursor_embedded = false;
+        hd.fb = (0, 0, 0);
+        hd.gpu = GpuState::None;
         hd.latest = None;
         hd.hold_next = false;
         hd.held_pic = None;
@@ -1385,5 +1391,42 @@ mod tests {
         e.set_gpu_adapter(&a);
         e.set_gpu_adapter(&GpuAdapter::default());
         assert_eq!(e.gpu_adapter(), Some(&a));
+    }
+}
+
+#[cfg(test)]
+mod head_slot_tests {
+    use super::*;
+    use crate::Producer;
+    use std::sync::{Arc, Mutex};
+
+    struct NoHost;
+    impl Host for NoHost {}
+
+    #[test]
+    fn revive_resets_head_state() {
+        let mut e = Engine::new(
+            Config::default(),
+            Box::new(NoHost),
+            Producer::waker().unwrap(),
+        )
+        .unwrap();
+        let a = HeadSpec {
+            pointer_mode: wire::POINTER_STEERED,
+            ..HeadSpec::default()
+        };
+        e.add_head(a).unwrap();
+        e.set_wide(0, true);
+        e.set_cursor_embedded(0, true);
+        e.remove_head(0);
+        let b = HeadSpec {
+            pointer_mode: wire::POINTER_RELATIVE,
+            ..HeadSpec::default()
+        };
+        e.add_head(b).unwrap();
+        let hd = &e.heads[0];
+        assert!(!hd.wide, "wide survives a removed head");
+        assert!(!hd.cursor_embedded && !hd.steerable && hd.fb == (0, 0, 0));
+        assert!(hd.reference10.is_none() && !hd.ref10_valid);
     }
 }
