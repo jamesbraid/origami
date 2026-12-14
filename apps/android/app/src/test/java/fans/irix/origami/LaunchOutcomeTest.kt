@@ -4,6 +4,7 @@ import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import uniffi.origami_ffi.OrigamiErrorKind
 import uniffi.origami_ffi.OrigamiOperationState
 import uniffi.origami_ffi.OrigamiStartProblem
 import uniffi.origami_ffi.OrigamiStartProblemKind
@@ -19,7 +20,7 @@ class LaunchOutcomeTest {
     @Test fun aFailedOrCancelledStartEndsTheSessionAndASuccessfulOneKeepsIt() {
         assertEquals(LaunchOutcome.STARTED, launchOutcome(OrigamiOperationState.Succeeded))
         assertEquals(LaunchOutcome.ENDED, launchOutcome(OrigamiOperationState.Cancelled))
-        assertEquals(LaunchOutcome.ENDED, launchOutcome(OrigamiOperationState.Failed("no room")))
+        assertEquals(LaunchOutcome.ENDED, launchOutcome(OrigamiOperationState.Failed(OrigamiErrorKind.IO, "no room")))
         assertThrows(IllegalStateException::class.java) { launchOutcome(OrigamiOperationState.Running) }
     }
 }
