@@ -1,26 +1,49 @@
 # Changelog
 
-## 0.8.0 - 2026-12-11
+## 0.8.0 - 2026-12-DD
 
 - **Android.** Run an Indy or an Octane2 on a 64-bit ARM phone or tablet
   (Android 11 or later). Get it from the release page or Origami's F-Droid
   repository; see the
   [app guide](https://github.com/jamesbraid/origami/blob/main/docs/app.md#android).
+  It now runs on the same core and the same display path as the desktop apps.
+  The picture is drawn straight from the emulator's hardware buffers with no
+  copy, so the Copy display mode setting is gone. Reset, Power off and Detach
+  drive ask first, in the desktop's words. An Indy needs no PROM file: Iris
+  carries its own.
 - **Host GPU drawing.** IMPACT, VPro and InfiniteReality boards can draw on
-  your GPU: turn on Draw on the host GPU in the machine's settings.
+  your GPU: turn on Draw on the host GPU in the machine's settings. Opening a
+  video preview window no longer drops the picture back to a CPU copy.
+- **GPU loss.** If the app's GPU device is lost, or the GPU cannot use a
+  picture the emulator hands it, the app opens a new device or asks for
+  another kind of picture, and the machine keeps running. Both used to stop
+  the machine. After three losses in a minute the app stops rebuilding and
+  the screen shows the cause.
+- **Mute.** Mute and Unmute silence a running machine's sound on the host while
+  the guest keeps playing. They are in the Machine menu on macOS and Linux, in
+  the Power menu on Windows, and in the guest menu on Android, and work with
+  every audio backend on QEMU and Iris machines.
 - **Lower idle CPU.** Idle Origin, Onyx2, Octane, Fuel and Tezro machines
   park their idle processors, cutting host CPU by up to 92% under IRIX 6.5.30.
 - **One window.** The library sidebar replaces in-window tabs, and each
   machine has its own console.
-- **Better emulation** (QEMU sgi-origami 11.1.90-10). O2 OpenGL runs Quake
+- **Better emulation** (QEMU sgi-origami 11.1.90-11). O2 OpenGL runs Quake
   and PrBoom, faster. Smoke plays every frame, Flame records from the
   Octane's digital audio, and Inferno on the Onyx2 shows every frame. The
-  Onyx 350 has USB, and the Fuel offers a VPro V10.
+  Onyx 350 has USB, and the Fuel offers a VPro V10. Origin 3000 and 3800
+  machines with hundreds of processors no longer stall their boot on a global
+  lock and repeated router lookups.
 
 Also:
 - Indy and Indigo2 install IRIX 6.2 and 5.3, and no longer offer 6.5.30.
 - About copies component versions for bug reports; Diagnostics shows more.
+- View menu: Linux's Fit, 1× and 2× are now Fit to window, Scale 1× and
+  Scale 2×, and Windows's Scale 1x and Scale 2x use the × sign, as on macOS.
 - macOS: Fit to window moves to Cmd+Option+9; Cmd+1 to 9 pick library rows.
+- A machine that pauses because its disk is full says so in a notice, on
+  every desktop.
+- Iris machines can have shared folders on the desktops. The runner refused
+  them before.
 
 Fixed:
 - New Machine defaulted to the Fuel instead of the Octane2.
@@ -28,6 +51,14 @@ Fixed:
 - The Linux app could hang when stopping a machine that held the mouse.
 - Linux Actual Size was blurred at 1.5 and 1.75 scaling.
 - Octane SI: the Icon Catalog showed wrong colours after it moved.
+- Linux and macOS: Cancel start did nothing while a slow start was running, and
+  the machine came up anyway. It now cancels the start.
+- macOS and Windows: Start stayed enabled while the machine could not start, for
+  example during a settings edit, and the start failed with a bare "busy"
+  error. Start is now off, or the refusal gives the reason.
+- Octane SI with host GPU drawing: after a guest reset that followed a
+  resolution change, the picture kept the old size, and a viewer that joined
+  before the first frame could wait for a picture that never came.
 
 ## 0.7.1 - 2026-12-03
 
