@@ -559,6 +559,11 @@ public sealed class UniffiCoreClient : ICoreClient
     /// <summary>Asks the loop to list the library again now.</summary>
     public void Relist() { _relist = 1; Poke(); }
 
+    public string? StartProblem(string key)
+    {
+        try { return M(key).StartProblem()?.Message; } catch (CoreException) { return null; } // a machine that will not open fails its start with the core's own error
+    }
+
     public Task StartAsync(string key, CancellationToken ct = default) => Run(() => M(key).Start(), ct);
     public Task PowerOffAsync(string key, CancellationToken ct = default) => Run(() => M(key).Stop(OrigamiStopKind.Clean), ct, ignoreEnded: true);
     public Task ForceQuitAsync(string key, CancellationToken ct = default)

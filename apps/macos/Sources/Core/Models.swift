@@ -59,6 +59,8 @@ final class MachineModel: ObservableObject, Identifiable {
     @Published private(set) var failure: String?
     /// Why the last start failed, in the core's words, until the next start.
     @Published private(set) var startError: OrigamiErrorInfo?
+    /// Why the core would refuse a start now, as of the last listing or refresh; nil when it would not.
+    @Published private(set) var startProblem: OrigamiStartProblem?
     /// The core's words for a machine paused because its disk is full, until it runs again.
     @Published private(set) var diskFull: String?
     @Published var installing = false { didSet { if oldValue != installing { console().report() } } }
@@ -133,6 +135,7 @@ final class MachineModel: ObservableObject, Identifiable {
         if summary.needsUpgrade { set(.needsUpgrade); return }
         if state == .needsUpgrade { set(.stopped) }
         if session == nil {
+            if startProblem != summary.startProblem { startProblem = summary.startProblem }
             // The core lists a machine another process runs as left running.
             if summary.state == .leftRunning { set(.leftRunning) }
             else if state == .leftRunning {
@@ -158,6 +161,7 @@ final class MachineModel: ObservableObject, Identifiable {
         let (follows, captured, epoch) = (pointerMode == .follow, self.captured, surfaceEpoch)
         DispatchQueue.global(qos: .utility).async {
             let view = machine.view()
+            let problem = machine.startProblem()
             let bar = machine.statusBar(follows: follows, captured: captured, platform: thisPlatform)
             let stage = machine.stage(platform: thisPlatform)
             DispatchQueue.main.async {
@@ -166,6 +170,7 @@ final class MachineModel: ObservableObject, Identifiable {
                     // A stage read that began before the person's last choice is stale; the next refresh reads again.
                     self.apply(view, stage: epoch == self.surfaceEpoch ? stage : self.stage)
                     if self.statusBar != bar { self.statusBar = bar }
+                    if self.startProblem != problem { self.startProblem = problem }
                     if self.refreshAgain { self.refreshAgain = false; self.refresh() }
                 }
             }
@@ -294,7 +299,7 @@ final class MachineModel: ObservableObject, Identifiable {
 
     // MARK: power
 
-    var canStart: Bool { state == .stopped || state == .stoppedUnexpectedly || state == .leftRunning }
+    var canStart: Bool { (state == .stopped || state == .stoppedUnexpectedly || state == .leftRunning) && startProblem == nil }
     var canRemove: Bool { state == .stopped || state == .stoppedUnexpectedly || state == .needsUpgrade }
     var canStop: Bool { [.starting, .running, .noPicture, .leftRunning, .paused].contains(state) && busy == nil }
     var isRunning: Bool { [.starting, .running, .noPicture, .stopping, .leftRunning, .paused].contains(state) }
@@ -384,6 +389,10 @@ final class MachineModel: ObservableObject, Identifiable {
             // A machine left running is already up: attach, don't start it again.
             let now = s.machine.view().state
             if now == .running || now == .starting { return }
+            // The core's own refusal, in its words, if the list the button read was stale.
+            if let p = s.machine.startProblem() {
+                throw InfoError(info: OrigamiErrorInfo(kind: .busy, message: p.message, detail: nil, fix: OrigamiErrorFix.none))
+            }
             try Self.finish(try s.machine.start())
         }, done: done)
     }

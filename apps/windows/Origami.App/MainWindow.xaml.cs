@@ -939,6 +939,12 @@ public sealed partial class MainWindow : Window
         if (key != null) state = _core.Status(key).State;
         // The core gives Pause and Resume one shortcut and enables only one of them: pressing it toggles.
         if (id == "machine.pause" && state == MachineState.Paused) id = "machine.resume";
+        // A machine that is down but cannot start says why, in the core's words.
+        if (id == "machine.start" && key != null && _core.CommandEnabled(id, state) && _core.StartProblem(key) is { } why)
+        {
+            Say(why, severity: InfoBarSeverity.Error);
+            return;
+        }
         if (!CommandOn(id, state, key)) return;
         switch (id)
         {
@@ -1028,9 +1034,9 @@ public sealed partial class MainWindow : Window
 
     string NameOf(string key) => _core.Machines().FirstOrDefault(m => m.Key == key)?.Name ?? "";
 
-    /// <summary>The core's gate, and Install IRIX only on a machine that runs IRIX.</summary>
+    /// <summary>The core's gate, Start only when the core finds no problem with it, and Install IRIX only on a machine that runs IRIX.</summary>
     bool CommandOn(string id, MachineState? state, string? key) =>
-        _core.CommandEnabled(id, state) && (id != "machine.install-irix" || _core.Machines().FirstOrDefault(m => m.Key == key)?.RunsIrix == true);
+        _core.CommandEnabled(id, state) && (id != "machine.start" || key is null || _core.StartProblem(key) is null) && (id != "machine.install-irix" || _core.Machines().FirstOrDefault(m => m.Key == key)?.RunsIrix == true);
 
     async Task RunAsync(Func<Task> f)
     {
@@ -1932,7 +1938,7 @@ public sealed partial class MainWindow : Window
             card = new CardInfo("", "", Array.Empty<CardAction>(), st.LastError is { Length: > 0 } e ? e : st.Reason);
         FillCard(key, info.Name, card, _upgrading.Contains(key) || shown == ShownState.Saving);
         HeroStart.Visibility = shown is ShownState.Stopped or ShownState.Exited ? Visibility.Visible : Visibility.Collapsed;
-        HeroStart.IsEnabled = _core.CommandEnabled("machine.start", st.State);
+        HeroStart.IsEnabled = CommandOn("machine.start", st.State, key);
         Cards.Visibility = shown is ShownState.Stopped or ShownState.Exited or ShownState.LeftRunning ? Visibility.Visible : Visibility.Collapsed;
     }
 

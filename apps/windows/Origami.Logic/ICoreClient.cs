@@ -99,6 +99,8 @@ public interface ICoreClient : IDisposable
     void ConsoleKeyed(string key);
     void ScreenReadyShown(string key);
 
+    /// <summary>Why the core would refuse to start the machine now, in its words; null when it would not.</summary>
+    string? StartProblem(string key);
     Task StartAsync(string key, CancellationToken ct = default);
     /// <summary>Clean stop. Can take minutes while a disk folds.</summary>
     Task PowerOffAsync(string key, CancellationToken ct = default);
