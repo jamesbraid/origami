@@ -29,3 +29,6 @@ windows-sys = { version = "0.61", features = [
 [dev-dependencies]
 origami-display = { path = "../origami-display" }
 origami-engine = { path = "../origami-engine" }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+ash = "0.38"
