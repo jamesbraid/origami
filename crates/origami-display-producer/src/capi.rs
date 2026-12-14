@@ -1270,6 +1270,16 @@ pub unsafe extern "C" fn odp_compose_done(
     }
 }
 
+/// Whether any viewer of the head reads its CPU frame. Host thread.
+///
+/// # Safety
+/// `h` is a live head.
+#[no_mangle]
+pub unsafe extern "C" fn odp_head_cpu_wanted(h: *const OdpHead) -> bool {
+    let h = &*h;
+    guard(&h.core, true, || lock(&h.core.engine).cpu_wanted(h.head))
+}
+
 /// Mark `count` lines from `first` changed. Any thread.
 ///
 /// # Safety

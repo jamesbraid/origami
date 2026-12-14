@@ -289,18 +289,17 @@ static void on_board_sample(void *opaque)
     odp_sample(b->head, NULL, NULL, b);
 }
 
-/* out: images made, images freed, composes. Returns 0, or the step that failed. */
-int odpt_board(const char *path, const volatile int *stage, uint32_t out[3])
+/* A producer with a board head that is ready to lend. Returns 0, or the step that failed. */
+static int board_start(struct board *b, const char *path)
 {
-    struct board b;
-    memset(&b, 0, sizeof b);
     OdpConfig cfg;
+    memset(b, 0, sizeof *b);
     memset(&cfg, 0, sizeof cfg);
     cfg.size = sizeof cfg;
     cfg.path = path;
     cfg.listen_fd = -1;
-    b.p = odp_new(&cfg, NULL, &b, NULL);
-    if (!b.p) {
+    b->p = odp_new(&cfg, NULL, b, NULL);
+    if (!b->p) {
         return 1;
     }
     OdpAdapter adapter;
@@ -310,23 +309,45 @@ int odpt_board(const char *path, const volatile int *stage, uint32_t out[3])
         adapter.device_uuid[i] = (uint8_t)(0x10 + i);
         adapter.driver_uuid[i] = (uint8_t)(0xa0 + i);
     }
-    odp_set_gpu_adapter(b.p, &adapter);
+    odp_set_gpu_adapter(b->p, &adapter);
     OdpHeadSpec spec = { sizeof spec, W, H, 60000, 0, 0, 0, "board" };
     OdpHeadOps hops = { .size = sizeof hops,
                         .sample = on_board_sample,
                         .image_new = on_image_new,
                         .image_free = on_image_free,
                         .compose = on_compose };
-    b.head = odp_head_add(b.p, &spec, &hops, &b);
-    if (!b.head) {
-        odp_free(b.p);
+    b->head = odp_head_add(b->p, &spec, &hops, b);
+    if (!b->head) {
+        odp_free(b->p);
         return 2;
     }
-    odp_head_set_gpu(b.head, ODP_GPU_READY);
-    odp_head_mark(b.head, 0, H);
+    odp_head_set_gpu(b->head, ODP_GPU_READY);
+    odp_head_mark(b->head, 0, H);
+    return 0;
+}
 
+static void board_stop(struct board *b)
+{
+    odp_head_remove(b->head);
+    odp_free(b->p);
+    /* the library frees nothing after the head goes: the host's own images are its to close */
+    for (int i = 0; i < IMAGES; i++) {
+        if (b->image[i].id) {
+            close(b->image[i].fd);
+        }
+    }
+}
+
+/* out: images made, images freed, composes. Returns 0, or the step that failed. */
+int odpt_board(const char *path, const volatile int *stage, uint32_t out[3])
+{
+    struct board b;
+    int rc = board_start(&b, path);
+    if (rc) {
+        return rc;
+    }
     int fd = odp_wake_fd(b.p);
-    int rc = 3;
+    rc = 3;
     bool marked = false;
     int64_t end = now_ms() + 15000;
     while (now_ms() < end) {
@@ -345,15 +366,38 @@ int odpt_board(const char *path, const volatile int *stage, uint32_t out[3])
     }
     out[0] = b.made;
     out[2] = b.composed;
-    odp_head_remove(b.head);
-    odp_free(b.p);
-    /* the library frees nothing after the head goes: the host's own images are its to close */
-    for (int i = 0; i < IMAGES; i++) {
-        if (b.image[i].id) {
-            close(b.image[i].fd);
-        }
-    }
+    board_stop(&b);
     out[1] = b.freed;
     return rc;
 }
+
+/*
+ * Who reads the CPU frame: the viewer sets *stage to 1 once a viewer on lent images has its
+ * first frame, 2 once a shared-memory viewer has one, 3 once that one left, and 4 to end. Each
+ * of the first three records odp_head_cpu_wanted in out[0..2].
+ */
+int odpt_board_cpu(const char *path, const volatile int *stage, uint32_t out[3])
+{
+    struct board b;
+    int rc = board_start(&b, path);
+    int seen = 0;
+    if (rc) {
+        return rc;
+    }
+    int fd = odp_wake_fd(b.p);
+    int64_t end = now_ms() + 20000;
+    while (now_ms() < end && *stage < 4) {
+        struct pollfd pfd = { fd, POLLIN, 0 };
+        poll(&pfd, 1, 10);
+        odp_dispatch(b.p);
+        if (*stage > seen && *stage <= 3) {
+            out[*stage - 1] = odp_head_cpu_wanted(b.head);
+        }
+        seen = *stage;
+    }
+    rc = *stage >= 4 ? 0 : 3;
+    board_stop(&b);
+    return rc;
+}
+
 #endif /* __linux__ */

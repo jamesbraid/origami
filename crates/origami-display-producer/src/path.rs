@@ -377,17 +377,25 @@ impl Engine {
                 return self.fail(vi, wire::err::LIMIT, &text);
             }
         };
-        if let Some((class, f)) = why {
-            let temporary = reason::is_temporary(f.reason);
-            self.send_path(
-                vi,
-                head,
-                wire::STORAGE_SHM,
-                f.reason,
-                &f.text,
-                temporary,
-                Some(class),
-            );
+        match why {
+            Some((class, f)) => {
+                let temporary = reason::is_temporary(f.reason);
+                self.send_path(
+                    vi,
+                    head,
+                    wire::STORAGE_SHM,
+                    f.reason,
+                    &f.text,
+                    temporary,
+                    Some(class),
+                );
+            }
+            // No PATH to send, but the host still learns this viewer reads shared memory.
+            None => {
+                let id = self.viewers[vi].id;
+                self.host
+                    .path_trace(id, head, wire::STORAGE_SHM, reason::NONE);
+            }
         }
         self.commit_set(vi, head, set, grew);
     }
@@ -588,6 +596,24 @@ impl Engine {
         }
     }
 
+    /// Whether any viewer of `head` reads the CPU frame, so the host must keep it current. A head
+    /// with no GPU source always does: its console and screendump read it too.
+    pub fn cpu_wanted(&self, head: u32) -> bool {
+        let Some(hd) = self.heads.get(head as usize).filter(|h| h.present) else {
+            return false;
+        };
+        hd.gpu == GpuState::None
+            || self.viewers.iter().any(|v| {
+                v.live
+                    && !v.gone
+                    && v.heads
+                        .get(head as usize)
+                        .and_then(|vh| vh.set)
+                        .and_then(|id| self.set_ix(head, id))
+                        .is_some_and(|si| hd.sets[si].kind.source == Source::CpuFrame)
+            })
+    }
+
     /// Whether a viewer is waiting on a temporary cause: the socket thread then wakes to check it.
     pub(crate) fn has_temporary(&self) -> bool {
         self.viewers
@@ -658,12 +684,20 @@ mod tests {
     use std::time::Duration;
 
     type Logs = Arc<Mutex<Vec<(LogLevel, String)>>>;
+    /// What the host was asked for: path traces as (head, kind, reason).
+    #[derive(Default)]
+    struct Asked {
+        traces: Vec<(u32, u32, u32)>,
+    }
 
-    struct Quiet(Logs, Arc<Mutex<FakeBoard>>);
+    struct Quiet(Logs, Arc<Mutex<FakeBoard>>, Arc<Mutex<Asked>>);
 
     impl Host for Quiet {
         fn log(&mut self, level: LogLevel, text: &str) {
             self.0.lock().unwrap().push((level, text.to_string()));
+        }
+        fn path_trace(&mut self, _viewer: u32, head: u32, kind: u32, reason: u32) {
+            self.2.lock().unwrap().traces.push((head, kind, reason));
         }
         fn gpu_completer(&mut self, c: crate::Completer) {
             self.1.lock().unwrap().set_completer(c);
@@ -692,6 +726,7 @@ mod tests {
         e: Engine,
         logs: Logs,
         board: Arc<Mutex<FakeBoard>>,
+        asked: Arc<Mutex<Asked>>,
     }
 
     struct Conn {
@@ -735,9 +770,10 @@ mod tests {
         fn new(cfg: Config) -> Rig {
             let logs = Logs::default();
             let board = Arc::new(Mutex::new(FakeBoard::default()));
+            let asked = Arc::new(Mutex::new(Asked::default()));
             let mut e = Engine::new(
                 cfg,
-                Box::new(Quiet(logs.clone(), board.clone())),
+                Box::new(Quiet(logs.clone(), board.clone(), asked.clone())),
                 Producer::waker().unwrap(),
             )
             .unwrap();
@@ -748,7 +784,12 @@ mod tests {
                 ..HeadSpec::default()
             })
             .unwrap();
-            Rig { e, logs, board }
+            Rig {
+                e,
+                logs,
+                board,
+                asked,
+            }
         }
 
         fn pump(&mut self, c: &mut Conn, vi: usize) {
@@ -776,7 +817,22 @@ mod tests {
             self.join_limited(kinds, 4096, 4096)
         }
 
+        /// A viewer that does not know `qemu.gpu-buffers` at all.
+        fn join_plain(&mut self) -> (Conn, usize) {
+            self.join_as(&[], 4096, 4096, false)
+        }
+
         fn join_limited(&mut self, kinds: &[KindOffer], max_w: u32, max_h: u32) -> (Conn, usize) {
+            self.join_as(kinds, max_w, max_h, true)
+        }
+
+        fn join_as(
+            &mut self,
+            kinds: &[KindOffer],
+            max_w: u32,
+            max_h: u32,
+            offer: bool,
+        ) -> (Conn, usize) {
             let (viewer, producer) = UnixStream::pair().unwrap();
             self.e.accept(producer);
             let vi = self.e.viewers.len() - 1;
@@ -800,12 +856,16 @@ mod tests {
                 max_slot_bytes: 0,
                 prev_handles_taken: 0,
                 prev_session_id: 0,
-                offers: vec![wire::Offer {
-                    name: gb::NAME.into(),
-                    version_min: 1,
-                    version_max: 1,
-                    payload: gb::encode_offer(kinds),
-                }],
+                offers: if offer {
+                    vec![wire::Offer {
+                        name: gb::NAME.into(),
+                        version_min: 1,
+                        version_max: 1,
+                        payload: gb::encode_offer(kinds),
+                    }]
+                } else {
+                    vec![]
+                },
             };
             (&viewer).write_all(&hello.encode()).unwrap();
             self.e.on_readable(vi);
@@ -1101,6 +1161,34 @@ mod tests {
         assert!(e.text.contains("queue lost"), "{}", e.text);
         assert!(lent(&c).is_empty());
         assert_eq!(rig.e.stats.gpu_buffer_failures, 1);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_cpu_frame_is_wanted_only_while_a_viewer_reads_it() {
+        let mut rig = Rig::new(cfg());
+        // A head with no GPU source is read by its console, viewers or not.
+        assert!(rig.e.cpu_wanted(0));
+        rig.e.set_gpu_state(0, GpuState::Ready);
+        assert!(!rig.e.cpu_wanted(0), "no viewer at all");
+        let (c, vi) = ready_board(&mut rig);
+        assert!(!rig.e.cpu_wanted(0), "a viewer on lent images");
+        let (_shm, _) = rig.join(&[]);
+        assert!(rig.e.cpu_wanted(0), "a viewer on shared memory");
+        // It stops being wanted when that viewer goes.
+        rig.e.viewers[vi + 1].gone = true;
+        rig.e.drop_viewer(vi + 1);
+        assert!(!rig.e.cpu_wanted(0), "the shared-memory viewer left");
+        let (_ahb, _) = rig.join(&[ahb()]);
+        assert!(rig.e.cpu_wanted(0), "a viewer on hardware buffers");
+        drop(c);
+    }
+
+    #[test]
+    fn a_viewer_that_never_offered_gpu_buffers_is_traced_on_shared_memory() {
+        let mut rig = Rig::new(cfg());
+        let (_c, _) = rig.join_plain();
+        assert_eq!(rig.asked.lock().unwrap().traces, vec![(0, 1, 0)]);
     }
 
     #[test]

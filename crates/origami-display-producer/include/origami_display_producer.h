@@ -111,7 +111,8 @@ typedef struct OdpHostOps {
     void (*log)(void *opaque, uint32_t level, const char *text);
     void (*input)(void *opaque, uint32_t head, const OdpInputEvent *ev);
     /* A head's path was chosen at a start point. kind is 1 for shared memory
-     * or a GPU kind; reason is the contract's reason code, 0 for none. */
+     * or a GPU kind; reason is the contract's reason code, 0 for none. A viewer
+     * that never offered GPU buffers is traced too, as kind 1 with reason 0. */
     void (*trace)(void *opaque, uint32_t viewer, uint32_t head, uint32_t kind, uint32_t reason);
     /* Guest time in nanoseconds. Input limits (4096 counts of motion and 64
      * wheel notches per 10 ms), the steering loop's timers and FRAME.guest_ns
@@ -260,6 +261,10 @@ void odp_sample_resume(OdpHead *h, OdpResolveRow resolve, OdpResolveRow resolve1
  * sample on a board head waits for it, so the board's marks must reach the
  * library through odp_head_mark and odp_sample (resolve may be NULL). */
 void odp_compose_done(OdpProducer *p, uint64_t token, bool ok, const char *why);
+/* Whether any viewer reads the head's CPU frame: false while the head has a GPU source
+ * and every viewer is lent images, so the host may skip the CPU resolve. When it turns
+ * true the frame may be stale: mark every line. */
+bool odp_head_cpu_wanted(const OdpHead *h);
 
 /* Cursor. A zero size or NULL argb hides the image; sides above 256 are dropped. */
 void odp_head_cursor_define(OdpHead *h, uint32_t width, uint32_t height, int32_t hot_x,

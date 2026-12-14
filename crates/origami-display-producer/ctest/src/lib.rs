@@ -32,6 +32,8 @@ mod tests {
         fn odpt_conformance_host(path: *const c_char, stop: *const i32) -> c_int;
         #[cfg(target_os = "linux")]
         fn odpt_board(path: *const c_char, stage: *const i32, out: *mut u32) -> c_int;
+        #[cfg(target_os = "linux")]
+        fn odpt_board_cpu(path: *const c_char, stage: *const i32, out: *mut u32) -> c_int;
     }
 
     fn socket(name: &str) -> (PathBuf, CString) {
@@ -305,6 +307,132 @@ mod tests {
         drop(s);
         assert_eq!(host.join().unwrap(), 0);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// A viewer on lent dma-bufs: the board's adapter, then what it is lent.
+    #[cfg(target_os = "linux")]
+    fn lent_params() -> origami_display::v4::session::HelloParams {
+        use origami_display::v4::gpu_buffers::{self as gb, KindOffer};
+        use origami_display::v4::wire::{self, Offer};
+
+        let mut offer = KindOffer::new(gb::KIND_DMABUF, &[wire::FOURCC_XR24]);
+        offer.modifier = vec![0];
+        for i in 0..16 {
+            offer.adapter[i] = 0x10 + i as u8;
+            offer.adapter[16 + i] = 0xa0 + i as u8;
+        }
+        origami_display::v4::session::HelloParams {
+            storage: vec![wire::STORAGE_DMABUF, wire::STORAGE_SHM],
+            offers: vec![Offer {
+                name: gb::NAME.into(),
+                version_min: 1,
+                version_max: 1,
+                payload: gb::encode_offer(&[offer]),
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn connect(
+        path: &std::path::Path,
+        params: &origami_display::v4::session::HelloParams,
+    ) -> origami_display::v4::session::Session {
+        let t = Instant::now();
+        let stream = loop {
+            match UnixStream::connect(path) {
+                Ok(s) => break s,
+                Err(_) => {
+                    assert!(t.elapsed() < Duration::from_secs(10), "no socket");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        };
+        origami_display::v4::session::Session::connect(stream, params).unwrap()
+    }
+
+    /// The next lent frame's slot and its row 3, or none within `wait`.
+    #[cfg(target_os = "linux")]
+    fn lent_frame(
+        s: &mut origami_display::v4::session::Session,
+        wait: Duration,
+    ) -> Result<Option<(u32, u32)>, origami_display::v4::session::SessionError> {
+        use origami_display::v4::regions::{Expect, Mapping};
+        use origami_display::v4::session::{Backing, Event};
+
+        let end = Instant::now() + wait;
+        while Instant::now() < end {
+            if let Some(Event::Frame(f)) = s.recv(Some(Duration::from_millis(50)))? {
+                let Backing::Gpu(slot) = &f.backing else {
+                    panic!("a frame on shared memory, not a dma-buf");
+                };
+                let fd = slot.handle.as_ref().unwrap().try_clone().unwrap();
+                let len = u64::from(f.stride) * u64::from(f.height);
+                let map = Mapping::map(fd, len, false, Expect::Nothing).unwrap();
+                let mut px = [0u8; 4];
+                map.copy_out((3 * f.stride) as usize, &mut px);
+                let got = (f.frame.region, u32::from_le_bytes(px) & 0xFF_FFFF);
+                f.release();
+                return Ok(Some(got));
+            }
+        }
+        Ok(None)
+    }
+
+    /// A head is read on the CPU only while a shared-memory viewer is on it.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_board_host_asks_who_reads_the_cpu_frame() {
+        use origami_display::v4::session::{Event, HelloParams};
+
+        let (path, c_path) = socket("cpu");
+        let stage = Arc::new(AtomicI32::new(0));
+        let host = {
+            let (c_path, stage) = (c_path.clone(), stage.clone());
+            std::thread::spawn(move || {
+                let mut out = [9u32; 3];
+                let rc =
+                    unsafe { odpt_board_cpu(c_path.as_ptr(), stage.as_ptr(), out.as_mut_ptr()) };
+                (rc, out)
+            })
+        };
+        let pause = || std::thread::sleep(Duration::from_millis(150));
+        let long = Duration::from_secs(5);
+        let mut s = connect(&path, &lent_params());
+        s.request(0, true).unwrap();
+        assert!(
+            lent_frame(&mut s, long).unwrap().is_some(),
+            "no first frame"
+        );
+        stage.store(1, Ordering::SeqCst);
+        pause();
+        let mut shm = connect(&path, &HelloParams::default());
+        shm.request(0, true).unwrap();
+        let end = Instant::now() + long;
+        let mut got = false;
+        while !got && Instant::now() < end {
+            if let Some(Event::Frame(f)) = shm.recv(Some(Duration::from_millis(50))).unwrap() {
+                f.release_quiet();
+                got = true;
+            }
+        }
+        assert!(got, "the shared-memory viewer got no frame");
+        stage.store(2, Ordering::SeqCst);
+        pause();
+        drop(shm);
+        std::thread::sleep(Duration::from_millis(400));
+        stage.store(3, Ordering::SeqCst);
+        pause();
+        stage.store(4, Ordering::SeqCst);
+        let (rc, wanted) = host.join().unwrap();
+        drop(s);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        assert_eq!(rc, 0, "the host did not finish");
+        assert_eq!(
+            wanted,
+            [0, 1, 0],
+            "wanted: lent only, with a shared-memory viewer, after it left"
+        );
     }
 
     #[test]
