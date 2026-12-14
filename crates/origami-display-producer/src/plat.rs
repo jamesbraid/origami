@@ -646,7 +646,7 @@ pub fn set_shm_prefix(prefix: Option<String>) {
 }
 
 /// A shared-memory object's name: the prefix (default `/dshm-`), the process
-/// and a serial.
+/// and a serial, kept to 7 digits so a name stays under macOS's 31 bytes.
 #[cfg_attr(any(target_os = "linux", target_os = "android"), allow(dead_code))]
 pub(crate) fn shm_name(pid: u32, serial: u32) -> String {
     let guard = SHM_PREFIX.lock().unwrap_or_else(|e| e.into_inner());
@@ -654,19 +654,20 @@ pub(crate) fn shm_name(pid: u32, serial: u32) -> String {
         .as_deref()
         .filter(|p| !p.is_empty())
         .unwrap_or("/dshm-");
-    format!("{prefix}{pid}-{serial}")
+    format!("{prefix}{pid}-{}", serial % 10_000_000)
 }
 
 /// Why a name prefix cannot name shared memory: POSIX wants a leading slash
-/// and macOS caps a name at 31 bytes, which the process and serial take 12 of.
+/// and macOS caps a name at 31 bytes, of which a 5 digit process, a dash and a
+/// 7 digit serial take 13.
 pub(crate) fn check_shm_prefix(prefix: &str) -> Result<(), String> {
     if !prefix.starts_with('/') || prefix[1..].contains('/') {
         return Err(format!(
             "shm-prefix {prefix:?} must be one slash then a name"
         ));
     }
-    if prefix.len() > 19 {
-        return Err(format!("shm-prefix {prefix:?} is over 19 bytes"));
+    if prefix.len() > 18 {
+        return Err(format!("shm-prefix {prefix:?} is over 18 bytes"));
     }
     Ok(())
 }
@@ -688,8 +689,16 @@ mod tests {
     fn a_prefix_that_cannot_name_shared_memory_is_refused() {
         assert!(check_shm_prefix("/dshm-").is_ok());
         assert!(check_shm_prefix("/0123456789abcdefg").is_ok());
-        for bad in ["dshm-", "/a/b", "/0123456789abcdefghij", ""] {
+        for bad in ["dshm-", "/a/b", "/0123456789abcdefgh", ""] {
             assert!(check_shm_prefix(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_longest_prefix_with_a_five_digit_process_still_fits_macos() {
+        set_shm_prefix(Some("/0123456789abcdefg".into()));
+        let name = shm_name(99_999, u32::MAX);
+        set_shm_prefix(None);
+        assert!(name.len() <= 31, "{name}");
     }
 }
