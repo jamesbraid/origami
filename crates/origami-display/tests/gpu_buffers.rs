@@ -397,6 +397,37 @@ fn a_lost_device_drops_the_picture_lent_from_it() {
 }
 
 #[test]
+fn a_legacy_hardware_buffer_error_withholds_only_the_hardware_buffer_kind() {
+    let two = [GPU, gpu_buffers::KIND_AHB];
+    let p = Producer::start(|i, c: &mut Conn| {
+        if i == 0 {
+            // The head is on the dma-buf kind when an older producer reports an AHB failure.
+            c.path(GPU, 0, 0, "");
+            c.gpu_slot(3);
+            c.ready(3, 1);
+            c.first_request();
+            let mut e = wire::ErrorMsg::new(
+                wire::err::UNSUPPORTED,
+                &format!("{} fill failed", wire::AHB_ERROR_PREFIX),
+            );
+            e.reserved = 0;
+            c.send(e.encode(), None);
+        } else {
+            c.drain();
+        }
+    });
+    let a = attach_with(&p, Arc::new(Kinds(two.to_vec())));
+    let _ = p.hello();
+    let (second, _) = p.hello();
+    let withheld: Vec<_> = offered(&second)
+        .iter()
+        .map(|k| (k.kind, k.withheld != 0))
+        .collect();
+    assert_eq!(withheld, vec![(GPU, false), (gpu_buffers::KIND_AHB, true)]);
+    drop(a);
+}
+
+#[test]
 fn a_lost_device_with_no_session_leaves_nothing_to_reconnect() {
     let v = Viewer::new();
     v.device_lost("device lost");

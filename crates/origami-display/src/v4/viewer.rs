@@ -388,7 +388,11 @@ impl Viewer {
         );
         if !gpu_buffers::reason::is_temporary(reason) {
             // With no path to say which kind failed, none of the offer is safe.
-            let mut kinds: Vec<u32> = kind.into_iter().chain(on_gpu.iter().map(|p| p.1)).collect();
+            // A kind the failure names is the only one that failed; else any in use may have.
+            let mut kinds: Vec<u32> = match kind {
+                Some(k) => vec![k],
+                None => on_gpu.iter().map(|p| p.1).collect(),
+            };
             if kinds.is_empty() {
                 kinds.extend(importer_kinds.iter().map(|k| k.kind));
             }
