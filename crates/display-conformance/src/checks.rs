@@ -1951,6 +1951,22 @@ fn wide_pixels(c: &Ctx) -> R<()> {
             n.head(0)?.mode_serial == ms_n && n.head(0)?.fourcc == wire::FOURCC_XR24,
             "a viewer without WIDE saw the depth change"
         );
+        // A viewer that cannot draw XB30 says so and gets 8 bits for the connection.
+        let mut refuser = V::connect(&c.t, &Opts::default().no_input().wide())?;
+        let f = settle_depth(&mut refuser, wire::FOURCC_XB30, pattern::LINES, 3)?;
+        let region = *refuser
+            .head(0)?
+            .slot_region
+            .first()
+            .ok_or("a wide head lists no slots")?;
+        f.release_quiet();
+        refuser.send(&wire::import_failed(
+            region,
+            wire::import_reason::REPRESENTATION,
+        ))?;
+        ctl.pat(0, pattern::LINES, SEED, 5)?;
+        settle_depth(&mut refuser, wire::FOURCC_XR24, pattern::LINES, 5)?.release_quiet();
+        settle_depth(&mut w, wire::FOURCC_XB30, pattern::LINES, 5)?.release_quiet();
         ctl.stim(0, kind::WIDE, 0, 0, 0)?;
         ctl.pat(0, pattern::LINES, SEED, 4)?;
         ctl.sync()?;
@@ -2065,17 +2081,18 @@ fn steer_basic(c: &Ctx) -> R<()> {
     expect_step(&mut v, 100, 50)?;
     guest_cursor(&mut ctl, 110, 60)?;
     expect_done(&mut v, 1, Some((110, 60)))?;
-    let (_, kind_seen, x, y) = v
-        .s
-        .state
-        .steer(
-            v.s.welcome
-                .accepts
-                .iter()
-                .find(|a| a.name == wire::STEERING_EXT)
-                .map_or(0, |a| u32::from_le_bytes(a.payload[..4].try_into().unwrap()) as usize),
-        )
-        .ok_or("no steering block")?;
+    let (_, kind_seen, x, y) =
+        v.s.state
+            .steer(
+                v.s.welcome
+                    .accepts
+                    .iter()
+                    .find(|a| a.name == wire::STEERING_EXT)
+                    .map_or(0, |a| {
+                        u32::from_le_bytes(a.payload[..4].try_into().unwrap()) as usize
+                    }),
+            )
+            .ok_or("no steering block")?;
     ensure!(
         (kind_seen, x, y) == (1, 110, 60),
         "block holds kind {kind_seen} at ({x}, {y})"

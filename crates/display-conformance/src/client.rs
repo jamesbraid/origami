@@ -80,15 +80,29 @@ impl Opts {
 #[derive(Debug, Clone)]
 pub enum Item {
     Head(Head),
-    CursorNotify { head: u32, seq: u32 },
+    CursorNotify {
+        head: u32,
+        seq: u32,
+    },
     CursorImage(wire::CursorImage),
     InputAck(u32),
-    InputState { flags: u32, leds: u32 },
+    InputState {
+        flags: u32,
+        leds: u32,
+    },
     /// `STEER_DONE`: the move on `head` ended for `reason` with the guest cursor at (x, y).
-    SteerDone { head: u32, reason: u32, x: i32, y: i32 },
+    SteerDone {
+        head: u32,
+        reason: u32,
+        x: i32,
+        y: i32,
+    },
     RegionGone(u32),
     Echo(InputEcho),
-    ControlDone { op: u32, result: u32 },
+    ControlDone {
+        op: u32,
+        result: u32,
+    },
     Stats(Stats),
     Other,
 }
@@ -191,16 +205,18 @@ impl V {
             Event::Unknown { .. } => Got::Item(Item::Other),
             Event::Ext { ty, msg } if self.steer_ix != 0 && (ty >> 8) as u8 == self.steer_ix => {
                 let word = |at: usize| u32::from_le_bytes(msg[at..at + 4].try_into().unwrap());
-                Got::Item(if (ty & 0xFF) as u8 == wire::STEER_DONE && msg.len() >= 24 {
-                    Item::SteerDone {
-                        head: word(8),
-                        reason: word(12),
-                        x: word(16) as i32,
-                        y: word(20) as i32,
-                    }
-                } else {
-                    Item::Other
-                })
+                Got::Item(
+                    if (ty & 0xFF) as u8 == wire::STEER_DONE && msg.len() >= 24 {
+                        Item::SteerDone {
+                            head: word(8),
+                            reason: word(12),
+                            x: word(16) as i32,
+                            y: word(20) as i32,
+                        }
+                    } else {
+                        Item::Other
+                    },
+                )
             }
             Event::Ext { ty, msg } => {
                 let local = (ty & 0xFF) as u8;

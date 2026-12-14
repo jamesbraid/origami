@@ -347,6 +347,13 @@ impl Engine {
         }
     }
 
+    fn viewer_set_is_wide(&self, vi: usize, h: u32) -> bool {
+        self.viewers[vi].heads[h as usize]
+            .set
+            .and_then(|id| self.set_ix(h, id))
+            .is_some_and(|si| self.heads[h as usize].sets[si].wide)
+    }
+
     /// The head's source carries 10 bits per channel, or 8 again. A viewer
     /// whose depth changes gets a new set, and the depth change is a new mode.
     pub fn set_wide(&mut self, h: u32, wide: bool) {
@@ -1760,7 +1767,12 @@ impl Engine {
             6 if self.viewers[vi].features & wire::feat::RW_PIXELS != 0 => {
                 self.rehome(vi, h, false)
             }
-            7 => self.rehome(vi, h, false),
+            7 => {
+                // A wide set this viewer cannot draw: 8 bits for the connection.
+                let wide = self.viewer_set_is_wide(vi, h);
+                self.viewers[vi].heads[h as usize].wide_off |= wide;
+                self.rehome(vi, h, false)
+            }
             _ => self.fail(vi, wire::err::UNSUPPORTED, "no storage class left"),
         }
     }
@@ -1771,6 +1783,9 @@ impl Engine {
             return self.fail(vi, wire::err::PROTOCOL, "storage list lacks shm");
         }
         self.viewers[vi].storage = list;
+        for vh in &mut self.viewers[vi].heads {
+            vh.wide_off = false;
+        }
         let heads: Vec<u32> = if head == u32::MAX {
             (0..self.heads.len() as u32).collect()
         } else {
