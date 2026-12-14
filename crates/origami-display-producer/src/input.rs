@@ -159,7 +159,7 @@ impl Engine {
 
     fn abs_apply(&mut self, vi: usize, head: u32, x: i32, y: i32) {
         let hd = &self.heads[head as usize];
-        let (x, y) = (x.clamp(0, hd.w as i32 - 1), y.clamp(0, hd.h as i32 - 1));
+        let (x, y) = clamp_to_mode(hd.w, hd.h, x, y);
         self.flush_rel(vi);
         self.inject(vi, InputEvent::Abs { head, x, y });
         self.counted(vi);
@@ -389,6 +389,12 @@ impl Engine {
     }
 }
 
+/// `(x, y)` clamped into a `w` by `h` mode; a side of zero pins to 0 instead of panicking.
+pub(crate) fn clamp_to_mode(w: u32, h: u32, x: i32, y: i32) -> (i32, i32) {
+    let top = |side: u32| (side as i32 - 1).max(0);
+    (x.clamp(0, top(w)), y.clamp(0, top(h)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,6 +405,13 @@ mod tests {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_mode_with_a_zero_side_clamps_without_panicking() {
+        assert_eq!(clamp_to_mode(100, 0, 50, 7), (50, 0));
+        assert_eq!(clamp_to_mode(0, 100, 50, 7), (0, 7));
+        assert_eq!(clamp_to_mode(100, 50, -3, 99), (0, 49));
+    }
 
     /// A host with a guest clock the test sets, recording what reaches the guest.
     struct Guest {

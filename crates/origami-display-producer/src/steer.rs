@@ -464,7 +464,7 @@ impl Engine {
     /// The viewer `vi` wants the pointer at `(x, y)` on head `h`.
     pub(crate) fn steer_abs(&mut self, vi: usize, h: u32, x: i32, y: i32) {
         let hd = &self.heads[h as usize];
-        let (x, y) = (x.clamp(0, hd.w as i32 - 1), y.clamp(0, hd.h as i32 - 1));
+        let (x, y) = crate::input::clamp_to_mode(hd.w, hd.h, x, y);
         self.steer.viewer = self.viewers[vi].id;
         if self.steer.cursor_head.is_some_and(|c| c != h) {
             // Cursor on another head: no target to close on, move by delta.
