@@ -315,7 +315,6 @@ fn a_lost_live_cd_reply_retains_the_possible_medium_and_blocks_retries() {
     ));
     assert_eq!(session.media_changes().len(), 2);
     assert!(machine.change_media("cdrom4", None).is_err());
-    assert!(machine.change_media("cdrom4", None).is_err());
     std::fs::remove_file(Path::new(&key).join("drives/.android-live-cd-4/pending")).unwrap();
     assert!(blocked(&machine));
     assert!(machine.change_media("cdrom4", None).is_err());
@@ -356,4 +355,55 @@ fn a_cd_slot_lock_is_released_while_a_forked_child_holds_its_descriptor() {
     go.write_all(b"x").unwrap();
     assert!(child.join().unwrap().unwrap().success());
     again.unwrap();
+}
+
+#[test]
+fn the_cd_change_says_why_there_is_no_drive_and_why_to_wait() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Arc::new(FakeEngine::new());
+    let mut config = Config::new(root.path());
+    config.profile.media_copied_in = true;
+    let core = Core::new(config, vec![engine], None).unwrap();
+    let prom = root.path().join("prom.bin");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    let create = core
+        .create_machine(CreateRequest {
+            name: "plain".into(),
+            offering: "fake.1".into(),
+            boot_prom: Some(prom),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(create.wait(Some(WAIT)), OperationState::Succeeded);
+    let machine = core
+        .open_machine(&create.result_machine().unwrap())
+        .unwrap();
+    let kind = |m: &Machine| m.cd_change().unwrap().problem.map(|p| p.kind);
+    // With a free target a drive can be added.
+    let open = machine.cd_change().unwrap();
+    assert!(open.drive.is_none() && open.can_insert && !open.can_eject && open.problem.is_none());
+    // With every target taken by disks it cannot.
+    let disk = root.path().join("d.img");
+    std::fs::write(&disk, vec![0u8; 1 << 20]).unwrap();
+    for _ in 0..16 {
+        let Some(target) = machine.settings().unwrap().cd_target else {
+            break;
+        };
+        machine
+            .apply_change(&Change::AttachDrive(crate::DriveRequest {
+                file: disk.clone(),
+                kind: crate::DriveKind::Disk,
+                target,
+                overlay: false,
+            }))
+            .unwrap();
+    }
+    let full = machine.cd_change().unwrap();
+    assert!(full.target.is_none() && !full.can_insert);
+    assert_eq!(kind(&machine), Some(crate::facade::CdProblemKind::NoDrive));
+    // A change under way wins over every other answer.
+    machine.inner.run.lock().unwrap().phase = Phase::Editing;
+    assert_eq!(kind(&machine), Some(crate::facade::CdProblemKind::Busy));
+    let busy = machine.cd_change().unwrap();
+    assert!(!busy.can_insert && !busy.can_eject);
 }

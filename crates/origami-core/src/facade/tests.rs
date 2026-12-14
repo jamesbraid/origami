@@ -4352,11 +4352,13 @@ fn a_copied_cd_must_be_a_raw_image_before_anything_is_copied() {
     let machine = f.core.open_machine(&f.create("raw-cd", "fake.1")).unwrap();
     let empty = f.root.path().join("empty.iso");
     let qcow = f.root.path().join("disc.iso");
+    let chd = f.root.path().join("disc.img");
     let wrong_name = f.root.path().join("disc.bin");
     std::fs::write(&empty, []).unwrap();
     std::fs::write(&qcow, b"QFI\xfb0000").unwrap();
+    std::fs::write(&chd, b"MComprHD0000").unwrap();
     std::fs::write(&wrong_name, [1u8; 2048]).unwrap();
-    for image in [&empty, &qcow, &wrong_name] {
+    for image in [&empty, &qcow, &chd, &wrong_name] {
         let refused = machine
             .import_drive(cd_request(image, 4), true)
             .err()
