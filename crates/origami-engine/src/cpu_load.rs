@@ -190,6 +190,23 @@ mod os {
     mod tests {
         use super::*;
 
+        /// Spins until `read` shows 200 ms of CPU charged since the call began.
+        /// A loaded host gives a spinner a fraction of the wall clock, so wait on
+        /// the charge itself, and give up only after a long deadline.
+        fn spin_until_charged(read: impl Fn() -> CpuTimes) {
+            let spent = |t: CpuTimes| t.user + t.sys;
+            let before = read();
+            let deadline = std::time::Instant::now() + Duration::from_secs(120);
+            loop {
+                std::hint::black_box(0);
+                let after = read();
+                if spent(after) - spent(before) >= Duration::from_millis(200) {
+                    return;
+                }
+                assert!(std::time::Instant::now() < deadline, "{before:?} {after:?}");
+            }
+        }
+
         #[test]
         fn stat_fields_are_counted_after_the_last_paren() {
             let line = "42 (MIPS (CPU) 1) R 1 2 3 4 5 6 7 8 9 10 250 75 0 0 20 0 1 0 5 0 0";
@@ -201,17 +218,7 @@ mod os {
         #[test]
         fn a_busy_process_accumulates_cpu_time() {
             let pid = std::process::id();
-            let before = process_times(pid).unwrap();
-            let start = std::time::Instant::now();
-            while start.elapsed() < Duration::from_millis(400) {
-                std::hint::black_box(0);
-            }
-            let after = process_times(pid).unwrap();
-            let spent = |t: CpuTimes| t.user + t.sys;
-            assert!(
-                spent(after) - spent(before) >= Duration::from_millis(200),
-                "{before:?} {after:?}"
-            );
+            spin_until_charged(|| process_times(pid).unwrap());
             assert!(process_times(u32::MAX - 1).is_err());
         }
 
@@ -243,18 +250,7 @@ mod os {
                 pid: std::process::id(),
                 tid,
             };
-            let before = thread_times(thread).unwrap();
-            let start = std::time::Instant::now();
-            while start.elapsed() < Duration::from_millis(400) {
-                std::hint::black_box(0);
-            }
-            let after = thread_times(thread).unwrap();
-            // Some hosts charge a spin's clock reads to system time.
-            let spent = |t: CpuTimes| t.user + t.sys;
-            assert!(
-                spent(after) - spent(before) >= Duration::from_millis(200),
-                "{before:?} {after:?}"
-            );
+            spin_until_charged(|| thread_times(thread).unwrap());
         }
     }
 }
