@@ -99,6 +99,7 @@ pub const CHECKS: &[(&str, Check)] = &[
         sets_storage_needs_shm,
     ),
     ("heads/mode-and-heads", heads_mode),
+    ("heads/mode-too-large-is-ignored", heads_mode_too_large),
     ("heads/removal-frees-its-slots", heads_removal_frees),
     ("heads/disconnect-retires", heads_disconnect),
     ("heads/cancellation", heads_cancel),
@@ -1467,6 +1468,40 @@ fn heads_mode(c: &Ctx) -> R<()> {
     a.sync()?;
     b.quiet(ms(300), "the head was removed")?;
     Ok(())
+}
+
+/// A mode past what a head can be is nothing: no head that size is announced, and a valid
+/// mode still works afterwards.
+fn heads_mode_too_large(c: &Ctx) -> R<()> {
+    let mut v = V::connect(&c.t, &Opts::default().no_input())?;
+    let mut ctl = V::connect(&c.t, &Opts::default().no_input())?;
+    start_pat(&mut v, pattern::SOLID, 1)?.release_quiet();
+    let res = (|| -> R<()> {
+        for (w, h) in [(20_000u64, 8u64), (8, 20_000)] {
+            ctl.stim(0, kind::MODE, w | h << 16, 0, 0)?;
+            ctl.sync()?;
+            v.collect(ms(150))?;
+            let head = v.head(0)?;
+            ensure!(
+                head.width <= 16384 && head.height <= 16384,
+                "a {w}x{h} mode was announced as {}x{}",
+                head.width,
+                head.height
+            );
+        }
+        ctl.stim(0, kind::MODE, 64 | 32 << 16, 0, 0)?;
+        ctl.sync()?;
+        let f = v.get(0, false)?;
+        ensure!(
+            (f.width, f.height) == (64, 32),
+            "{}x{} after a valid mode",
+            f.width,
+            f.height
+        );
+        Ok(())
+    })();
+    let _ = ctl.stim(0, kind::MODE, c.w as u64 | (c.h as u64) << 16, 0, 0);
+    res
 }
 
 /// A removed head's slots go once the last lease on them is released.

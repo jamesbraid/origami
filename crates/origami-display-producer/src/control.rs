@@ -83,7 +83,7 @@ impl Engine {
             }
             kind::MODE if valid => {
                 let (w, ht) = ((s.seed & 0xFFFF) as u32, (s.seed >> 16 & 0xFFFF) as u32);
-                if ht <= crate::lines::MAX_LINES {
+                if w <= crate::lines::MAX_LINES && ht <= crate::lines::MAX_LINES {
                     self.host.stimulus(s);
                     self.set_mode(h, w, ht);
                 }
