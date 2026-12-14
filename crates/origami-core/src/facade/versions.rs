@@ -62,8 +62,9 @@ impl Core {
             (path, known.clone())
         });
         let parts = components(&self.inner.engines, instigator);
-        #[cfg(target_os = "android")]
-        let parts = android_components(parts);
+        if self.inner.config.profile.lists_install_server {
+            return with_install_server(parts);
+        }
         parts
     }
 
@@ -73,8 +74,7 @@ impl Core {
     }
 }
 
-#[cfg(any(target_os = "android", test))]
-fn android_components(mut parts: Vec<Component>) -> Vec<Component> {
+fn with_install_server(mut parts: Vec<Component>) -> Vec<Component> {
     if !parts.iter().any(|part| part.id == "instigator") {
         parts.push(Component {
             id: "instigator".into(),
@@ -195,8 +195,8 @@ mod tests {
     }
 
     #[test]
-    fn android_lists_unconfigured_instigator_without_a_fake_path() {
-        let parts = android_components(components(&[], None));
+    fn a_host_that_lists_the_install_server_names_it_without_a_fake_path() {
+        let parts = with_install_server(components(&[], None));
         let instigator = parts.iter().find(|part| part.id == "instigator").unwrap();
         assert_eq!(instigator.version, None);
         assert_eq!(instigator.path, None);

@@ -32,6 +32,8 @@ pub struct HostProfile {
     /// How long a blank screen waits before it counts as no picture; none means
     /// at once. A host that is slow to show a first frame waits.
     pub no_picture_after: Option<Duration>,
+    /// The version list names the install server even when none is set up.
+    pub lists_install_server: bool,
 }
 
 impl HostProfile {
@@ -48,6 +50,7 @@ impl HostProfile {
             guarded_removal: false,
             device_words: false,
             no_picture_after: None,
+            lists_install_server: false,
         }
     }
 
@@ -64,6 +67,7 @@ impl HostProfile {
             guarded_removal: true,
             device_words: true,
             no_picture_after: Some(Duration::from_secs(90)),
+            lists_install_server: true,
         }
     }
 

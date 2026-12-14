@@ -2,6 +2,7 @@
 //! a count or the platform. The apps lay them out and write nothing of their own.
 
 use super::commands::Platform;
+use super::host_profile::HostProfile;
 use super::shown::show_in_label;
 use super::ui_text::UiString;
 
@@ -136,7 +137,7 @@ pub fn alert(kind: &AlertKind, platform: Platform) -> Alert {
                 cancel(),
             ],
         ),
-        AlertKind::Remove { name, .. } if platform == Platform::Android => (
+        AlertKind::Remove { name, .. } if HostProfile::for_platform(platform).guarded_removal => (
             format!("Delete {name}?"),
             "Its disks, firmware settings and everything in its folder are deleted. This can't be undone.".into(),
             vec![cancel(), button("Delete", Destructive)],
@@ -213,7 +214,7 @@ pub struct Toast {
 pub fn toast(kind: &ToastKind, platform: Platform) -> Toast {
     let (text, action) = match kind {
         ToastKind::Upgraded { name } => (format!("{name} upgraded"), None),
-        ToastKind::Removed { name } if platform == Platform::Android => {
+        ToastKind::Removed { name } if HostProfile::for_platform(platform).guarded_removal => {
             (format!("{name} deleted"), None)
         }
         ToastKind::Removed { name } => (
