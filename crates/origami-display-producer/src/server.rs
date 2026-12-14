@@ -169,6 +169,9 @@ pub(crate) type PollSet = (
     i32,
 );
 
+/// How often the socket thread wakes the host while a steering timer is armed.
+pub(crate) const GUEST_TIMER_POLL_MS: i32 = 10;
+
 pub(crate) fn poll_set(e: &Engine, listener: &UnixListener, wake: &Waker) -> PollSet {
     let mut socks = vec![(listener.sock(), false), (wake.0.sock(), false)];
     let mut ids = vec![];
@@ -178,7 +181,7 @@ pub(crate) fn poll_set(e: &Engine, listener: &UnixListener, wake: &Waker) -> Pol
     }
     // A temporary cause is watched for, so the wait ends in time to notice it clear.
     let timeout_ms = if e.has_guest_timers() {
-        10
+        GUEST_TIMER_POLL_MS
     } else if e.has_temporary() {
         250
     } else {

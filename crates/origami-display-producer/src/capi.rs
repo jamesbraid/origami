@@ -6,7 +6,7 @@ use crate::engine::{Config, Engine, GpuAdapter, HeadSpec, Host, InputEvent, LogL
 use crate::lines::{Marks, Waker, MAX_LINES};
 use crate::path::{GpuFault, GpuFaultKind, GpuState};
 use crate::plat;
-use crate::server::{bind_private, poll_set, step, Ready};
+use crate::server::{bind_private, poll_set, step, Ready, GUEST_TIMER_POLL_MS};
 use origami_display_wire::sys::{Passed, UnixListener};
 use origami_display_wire::testext::Stimulus;
 use origami_display_wire::wire;
@@ -818,12 +818,36 @@ fn run_io(core: &Core, body: impl FnOnce(&Core)) {
 
 /// Wait for the sockets, then hand what is ready to the host's `odp_dispatch`
 /// and wait until it has taken it.
+/// Poll interval while a steering timer waits on a guest clock that has stopped (VM paused).
+const STALLED_POLL_MS: i32 = 100;
+
+/// `timeout_ms`, slowed when the guest clock read the same as at the last timer poll.
+fn pace_timer_poll(timeout_ms: i32, last_ns: &mut Option<u64>, guest_ns: Option<u64>) -> i32 {
+    if timeout_ms != GUEST_TIMER_POLL_MS {
+        *last_ns = None;
+        return timeout_ms;
+    }
+    let stalled = guest_ns.is_some() && *last_ns == guest_ns;
+    *last_ns = guest_ns;
+    if stalled {
+        STALLED_POLL_MS
+    } else {
+        timeout_ms
+    }
+}
+
 fn io_loop(core: &Core) {
+    let mut last_ns = None;
     while !core.stop.load(Ordering::SeqCst) {
         let (socks, ids, timeout_ms) = {
             let e = lock(&core.engine);
             poll_set(&e, &lock(&core.listener), &core.io_wake)
         };
+        let guest_ns = core
+            .clock
+            .has
+            .then(|| core.clock.ns.load(Ordering::Relaxed));
+        let timeout_ms = pace_timer_poll(timeout_ms, &mut last_ns, guest_ns);
         let Ok(ready) = plat::poll(&socks, timeout_ms) else {
             return;
         };
@@ -1755,6 +1779,19 @@ mod tests {
             libc::close(fds[0]);
             libc::close(fds[1]);
         }
+    }
+
+    #[test]
+    fn a_stopped_guest_clock_slows_the_timer_poll() {
+        let mut last = None;
+        assert_eq!(pace_timer_poll(10, &mut last, Some(5)), 10);
+        assert_eq!(pace_timer_poll(10, &mut last, Some(5)), STALLED_POLL_MS);
+        assert_eq!(pace_timer_poll(10, &mut last, Some(6)), 10);
+        // No guest clock, or another reason to wake: untouched.
+        assert_eq!(pace_timer_poll(10, &mut last, None), 10);
+        assert_eq!(pace_timer_poll(10, &mut last, None), 10);
+        assert_eq!(pace_timer_poll(250, &mut last, Some(6)), 250);
+        assert_eq!(pace_timer_poll(10, &mut last, Some(6)), 10);
     }
 
     /// A socket pair: `[0]` is the end handed over, `[1]` reads end of file once `[0]` is closed.
