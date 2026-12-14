@@ -26,7 +26,6 @@ import android.os.PowerManager
 import android.util.Log
 import java.io.Closeable
 import java.io.File
-import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executor
@@ -786,7 +785,7 @@ class SessionService : Service() {
                     record.name = view.name
                     onMain(record, ::refreshNotifications)
                     core.setAndroidMemoryInfo(androidHostMemory(this))
-                    machine.startProblem()?.let { throw IOException(it.message) }
+                    requireStartable(machine.startProblem())
                     record.interruptionCountBeforeStart = runCatching { machine.interruption()?.count ?: 0uL }
                         .onFailure(::logActionFailure).getOrNull()
                     record.network.start(machine.settings().network.hostDns) {
@@ -802,18 +801,13 @@ class SessionService : Service() {
                     launching.remove(record)
                     result.fold(
                         onSuccess = { state ->
-                            when (state) {
-                                OrigamiOperationState.Succeeded -> {
+                            if (state is OrigamiOperationState.Failed) Log.w("Origami", state.message)
+                            when (launchOutcome(state)) {
+                                LaunchOutcome.STARTED -> {
                                     record.started = true
                                     inspectState(record, onStart = true)
                                 }
-                                OrigamiOperationState.Cancelled -> finish(record)
-                                is OrigamiOperationState.Failed -> {
-                                    // The core keeps this as the machine's start error, which the library card shows.
-                                    Log.w("Origami", state.message)
-                                    finish(record)
-                                }
-                                OrigamiOperationState.Running -> error("A running operation cannot complete")
+                                LaunchOutcome.ENDED -> finish(record)
                             }
                         },
                         onFailure = { failure ->
