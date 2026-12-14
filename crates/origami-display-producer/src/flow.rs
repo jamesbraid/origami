@@ -432,21 +432,30 @@ impl Engine {
         let hu = h as usize;
         let id = self.viewers[vi].id;
         let gpu = kind.is_gpu();
-        let writable = !gpu && self.viewers[vi].features & wire::feat::RW_PIXELS != 0;
-        let wide = !gpu && self.viewer_wide(vi, h);
+        let mut writable = !gpu && self.viewers[vi].features & wire::feat::RW_PIXELS != 0;
+        let mut wide = !gpu && self.viewer_wide(vi, h);
         let exclusive = exclusive || gpu;
-        let found = self.heads[hu]
-            .sets
-            .iter()
-            .find(|s| {
-                !s.dead
-                    && s.kind.class == kind.class
-                    && s.writable == writable
-                    && s.wide == wide
-                    && s.exclusive.is_none()
-                    && !exclusive
-            })
-            .map(|s| s.id);
+        let find = |e: &Engine, writable: bool, wide: bool| {
+            e.heads[hu]
+                .sets
+                .iter()
+                .find(|s| {
+                    !s.dead
+                        && s.kind.class == kind.class
+                        && s.writable == writable
+                        && s.wide == wide
+                        && s.exclusive.is_none()
+                        && !exclusive
+                })
+                .map(|s| s.id)
+        };
+        let mut found = find(self, writable, wide);
+        let live = self.heads[hu].sets.iter().filter(|s| !s.dead).count();
+        if found.is_none() && !gpu && (writable || wide) && live >= self.cfg.max_sets_per_head {
+            // No room for a set of its own: the core read-only 8-bit one, not an error.
+            (writable, wide) = (false, false);
+            found = find(self, writable, wide);
+        }
         let set_id = match found {
             Some(s) => s,
             None => {

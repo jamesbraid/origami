@@ -731,6 +731,8 @@ mod tests {
         logs: Logs,
         board: Arc<Mutex<FakeBoard>>,
         asked: Arc<Mutex<Asked>>,
+        /// The core features the next viewers say in their `HELLO`.
+        features: u32,
     }
 
     struct Conn {
@@ -793,6 +795,7 @@ mod tests {
                 logs,
                 board,
                 asked,
+                features: 0,
             }
         }
 
@@ -850,7 +853,7 @@ mod tests {
             let hello = Hello {
                 major: wire::MAJOR,
                 minor: wire::MINOR,
-                features: 0,
+                features: self.features,
                 name: "unit".into(),
                 storage,
                 credit: 2,
@@ -1344,6 +1347,50 @@ mod tests {
         let sent = lent(&c);
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[1].0, first[0].0, "the previous picture stands");
+    }
+
+    /// The depth head 0 was last announced to this viewer in.
+    fn announced_fourcc(c: &Conn) -> u32 {
+        c.got
+            .iter()
+            .rev()
+            .find_map(|m| match m {
+                ToViewer::Head(h) if h.head == 0 => Some(h.fourcc),
+                _ => None,
+            })
+            .expect("a HEAD")
+    }
+
+    /// Four viewers need four sets on a wide head: a read-only 8-bit one, a writable one, a
+    /// wide writable one and a wide read-only one. The last gets 8 bits when the head keeps
+    /// only three sets, and 10 when it keeps four.
+    fn fourth_set_on_a_wide_head(max_sets_per_head: usize) -> u32 {
+        let mut rig = Rig::new(Config {
+            max_viewers: 8,
+            max_sets_per_head,
+            ..cfg()
+        });
+        let (_plain, _) = rig.join(&[]);
+        rig.features = wire::feat::RW_PIXELS;
+        let (_rw, _) = rig.join(&[]);
+        rig.e.set_wide(0, true);
+        rig.features = wire::feat::WIDE | wire::feat::RW_PIXELS;
+        let (wide_rw, _) = rig.join(&[]);
+        assert_eq!(announced_fourcc(&wide_rw), wire::FOURCC_XB30);
+        rig.features = wire::feat::WIDE;
+        let (wide, _) = rig.join(&[]);
+        assert!(wide.error().is_none(), "no room for a set is not an error");
+        announced_fourcc(&wide)
+    }
+
+    #[test]
+    fn a_wide_viewer_with_no_set_to_spare_gets_8_bits_not_an_error() {
+        assert_eq!(fourth_set_on_a_wide_head(3), wire::FOURCC_XR24);
+    }
+
+    #[test]
+    fn a_wide_viewer_with_a_set_to_spare_gets_10_bits() {
+        assert_eq!(fourth_set_on_a_wide_head(4), wire::FOURCC_XB30);
     }
 
     /// Wait out a refresh period of a fast head, then run the socket thread's per-pass work.
