@@ -13,7 +13,7 @@ use origami_display::v4::viewer::Viewer;
 use origami_display::v4::wire::{self, ToProducer};
 use origami_engine::{Frame, FrameSource};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -393,6 +393,44 @@ fn a_lost_device_drops_the_picture_lent_from_it() {
         !matches!(a.take_frame(0, &mut px), Some(Frame::Imported(_))),
         "a picture from the lost device was drawn"
     );
+    drop(a);
+}
+
+#[test]
+fn a_lent_frame_is_released_when_the_gpu_drops_it_not_when_its_session_ends() {
+    let words = Arc::new(Mutex::new(None));
+    let w2 = words.clone();
+    let p = Producer::start(move |i, c: &mut Conn| {
+        c.path(GPU, 0, 0, "");
+        c.gpu_slot(3);
+        c.ready(3, 1);
+        if i == 0 {
+            *w2.lock().unwrap() = c.feedback.clone();
+            c.first_request();
+            c.send(frame(3, 7, 1), None);
+        }
+        c.drain();
+    });
+    let a = attach(&p, None);
+    let mut px = Vec::new();
+    let mut lent = None;
+    until("the lent frame", || {
+        lent = match a.take_frame(0, &mut px) {
+            Some(Frame::Imported(u)) => Some(u),
+            _ => None,
+        };
+        lent.is_some()
+    });
+    let released = || {
+        let fb = words.lock().unwrap().clone().unwrap();
+        fb.load64(wire::feedback::HEADER, Ordering::Acquire)
+    };
+    a.viewer().close();
+    let _ = p.hello();
+    let _ = p.hello();
+    assert_eq!(released(), 0, "the lease ended with its session");
+    drop(lent);
+    assert_eq!(released(), 107, "the GPU's release was not stored");
     drop(a);
 }
 

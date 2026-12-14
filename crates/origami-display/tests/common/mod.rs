@@ -159,6 +159,8 @@ pub struct Conn {
     pub reader: Reader,
     pub tx: Sender<Note>,
     pub hello: Hello,
+    /// The viewer's release words, once `WELCOME` has handed over the region.
+    pub feedback: Option<Arc<Mapping>>,
 }
 
 pub fn region(id: u32, storage: u32, payload: Vec<u8>) -> Vec<u8> {
@@ -304,6 +306,8 @@ impl Conn {
         );
         let fb = memfd(65536);
         seal(&fb, false);
+        let fb_map = Mapping::map(fb.try_clone().unwrap(), 65536, true, Expect::Nothing).unwrap();
+        self.feedback = Some(Arc::new(fb_map));
         self.send(
             wire::Region {
                 id: 2,
@@ -442,6 +446,7 @@ impl Producer {
                     reader: Reader::for_producer(),
                     tx: tx2.clone(),
                     hello: dummy_hello(),
+                    feedback: None,
                 };
                 let Some(ToProducer::Hello(h)) = conn.next() else {
                     continue;
