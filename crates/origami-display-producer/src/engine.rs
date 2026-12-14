@@ -1373,6 +1373,57 @@ mod tests {
     impl Host for NoHost {}
 
     #[test]
+    fn a_taken_count_beyond_the_handles_sent_is_a_protocol_error_not_a_recovery() {
+        let mut e = Engine::new(
+            Config::default(),
+            Box::new(NoHost),
+            Producer::waker().unwrap(),
+        )
+        .unwrap();
+        let (_viewer, producer) = origami_display_wire::sys::UnixStream::pair().unwrap();
+        e.accept(producer);
+        let pid = e.viewers[0].peer.as_ref().map_or(0, |p| p.pid());
+        let session = e.session_id;
+        let hello = |taken| Hello {
+            major: wire::MAJOR,
+            minor: wire::MINOR,
+            features: 0,
+            name: "unit".into(),
+            storage: [1, 0, 0, 0, 0, 0, 0, 0],
+            credit: 1,
+            max_width: 4096,
+            max_height: 4096,
+            prev_viewer_id: 7,
+            max_slot_bytes: 0,
+            prev_handles_taken: taken,
+            prev_session_id: session,
+            offers: vec![],
+        };
+        let remember = |e: &mut Engine| {
+            e.departed.push_back(Departed {
+                id: 7,
+                pid,
+                at: std::time::Instant::now(),
+                acked: 2,
+                started_count: 5,
+                started: vec![(3, 100), (4, 200), (5, 300)],
+            });
+        };
+        remember(&mut e);
+        assert!(e.recover_orphans(0, &hello(1005)).is_err(), "above sent");
+        assert!(
+            e.recover_orphans(0, &hello(1)).is_err(),
+            "below acknowledged"
+        );
+        assert_eq!(
+            e.recover_orphans(0, &hello(3)),
+            Ok(vec![(4, 200), (5, 300)]),
+            "the untaken ones, once"
+        );
+        assert_eq!(e.recover_orphans(0, &hello(3)), Ok(vec![]));
+    }
+
+    #[test]
     fn the_gpu_adapter_is_kept_unless_its_device_uuid_is_zero() {
         let mut e = Engine::new(
             Config::default(),

@@ -23,13 +23,16 @@ pub struct Ctx {
 pub fn requires(name: &str) -> Option<(u32, &'static str)> {
     use testext::offers::*;
     match name {
-        "wide/depth-and-pixels" => Some((WIDE, "the host has no 10-bit pictures")),
+        n if n.starts_with("wide/") => Some((WIDE, "the host has no 10-bit pictures")),
         n if n.starts_with("steer/") && n != "steer/offer-versions" => {
             Some((STEERING_LOOP, "the host has no closed steering loop"))
         }
         "gpu/board-lends-the-composed-picture"
         | "gpu/board-compose-failure-ends-the-connection"
-        | "gpu/board-adapter-is-matched" => Some((BOARD_GPU, "the host has no board GPU")),
+        | "gpu/board-adapter-is-matched"
+        | "gpu/hardware-buffers-outlive-a-head-that-cannot-lend" => {
+            Some((BOARD_GPU, "the host has no board GPU"))
+        }
         _ => None,
     }
 }
@@ -48,11 +51,17 @@ pub const CHECKS: &[(&str, Check)] = &[
     ("framing/major-5", framing_major),
     ("framing/reserved-ignored", framing_reserved),
     ("framing/tail-overrun", framing_tail),
+    ("framing/version-3-hello-closed", framing_v3),
     ("handles/order-and-trailing-field", handles_order),
     ("handles/window-of-32", handles_window),
     ("handles/viewer-handle-refused", handles_viewer),
     #[cfg(windows)]
     ("handles/orphans-after-broken-connection", handles_orphans),
+    #[cfg(windows)]
+    (
+        "handles/orphans-count-beyond-sent",
+        handles_orphans_bad_count,
+    ),
     ("handles/bad-handles-seen", handles_bad_seen),
     ("regions/sizes-seals-mappings", regions_seals),
     ("lent/no-write-while-lent", lent_no_write),
@@ -77,6 +86,18 @@ pub const CHECKS: &[(&str, Check)] = &[
         sets_head_resets_nothing,
     ),
     ("sets/rehoming", sets_rehoming),
+    (
+        "sets/rehoming-serves-the-recorded-request",
+        sets_rehome_recorded,
+    ),
+    (
+        "sets/class-refused-with-no-other-ends-the-session",
+        sets_class_refused,
+    ),
+    (
+        "sets/set-storage-needs-shared-memory",
+        sets_storage_needs_shm,
+    ),
     ("heads/mode-and-heads", heads_mode),
     ("heads/disconnect-retires", heads_disconnect),
     ("heads/cancellation", heads_cancel),
@@ -88,16 +109,26 @@ pub const CHECKS: &[(&str, Check)] = &[
     ("counters/acked-and-replaced", counters_acked_replaced),
     ("input/reports", input_reports),
     ("input/ownership", input_owner),
+    ("input/reset-and-disconnect-release", input_release),
     ("limits/queue-overflow", limits_overflow),
+    ("limits/held-writes-queue-is-linear", limits_held_linear),
     ("limits/head-too-large", limits_too_large),
     ("limits/zero-means-unlimited", limits_zero_unlimited),
     ("security/silent-connection", security_silent),
     ("wide/depth-and-pixels", wide_pixels),
+    ("wide/line-cleared-before-the-first-sample", wide_black_line),
+    ("wide/unused-costs-nothing", wide_unused_counters),
     ("steer/offer-versions", steer_versions),
     ("steer/closed-loop-and-block", steer_basic),
     ("steer/no-answer", steer_no_answer),
     ("steer/click-order", steer_click_order),
+    ("steer/retarget-without-a-second-packet", steer_retarget),
+    ("steer/queue-flushes-at-its-deadline", steer_queue_deadline),
     ("steer/cancelled-by-relative-motion", steer_cancel_rel),
+    (
+        "steer/cancelled-by-owner-and-mode-change",
+        steer_cancel_other,
+    ),
     ("gpu/no-extension-no-path", crate::gpu::no_extension),
     #[cfg(unix)]
     ("gpu/join-lends-the-kind", crate::gpu::join_lends),
@@ -114,6 +145,11 @@ pub const CHECKS: &[(&str, Check)] = &[
         "gpu/mid-stream-failure-ends-the-connection",
         crate::gpu::mid_stream_failure,
     ),
+    #[cfg(unix)]
+    (
+        "gpu/hardware-buffer-is-filled-before-its-frame",
+        crate::gpu::buffer_holds_its_frame,
+    ),
     (
         "gpu/viewer-import-failed-with-text",
         crate::gpu::viewer_import_failed,
@@ -124,6 +160,11 @@ pub const CHECKS: &[(&str, Check)] = &[
     (
         "gpu/board-lends-the-composed-picture",
         crate::gpu::board_lends_the_composed_picture,
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "gpu/hardware-buffers-outlive-a-head-that-cannot-lend",
+        crate::gpu::hardware_buffers_outlive_a_head_that_cannot_lend,
     ),
     #[cfg(target_os = "linux")]
     (
@@ -355,6 +396,22 @@ fn framing_tail(c: &Ctx) -> R<()> {
     Ok(())
 }
 
+/// A version 3 `HELLO` has a zero length field: it is closed, never answered.
+fn framing_v3(c: &Ctx) -> R<()> {
+    let mut r = Raw::connect(&c.t)?;
+    let mut hello = vec![0u8; 48];
+    hello[0..2].copy_from_slice(&1u16.to_le_bytes());
+    hello[8..12].copy_from_slice(&3u32.to_le_bytes());
+    r.send(&hello)?;
+    r.read(WAIT)?;
+    ensure!(
+        r.count(|m| matches!(m, ToViewer::Welcome(_))) == 0,
+        "a version 3 HELLO was welcomed"
+    );
+    ensure!(r.closed, "a version 3 HELLO left the connection open");
+    Ok(())
+}
+
 // --- handles ---
 
 fn handles_order(c: &Ctx) -> R<()> {
@@ -530,6 +587,38 @@ fn handles_orphans(c: &Ctx) -> R<()> {
     for v in kept {
         origami_display::v4::sys::close_orphan(v);
     }
+    Ok(())
+}
+
+/// A `HELLO` naming more taken handles than the previous connection was sent is a
+/// protocol error, not a recovery.
+#[cfg(windows)]
+fn handles_orphans_bad_count(c: &Ctx) -> R<()> {
+    let a = raw_ready(c)?;
+    let (viewer_id, session_id) = a
+        .received
+        .iter()
+        .find_map(|(m, ..)| match m {
+            ToViewer::Welcome(w) => Some((w.viewer_id, w.session_id)),
+            _ => None,
+        })
+        .ok_or("no WELCOME")?;
+    let sent = a.reader.handles_parsed;
+    drop(a);
+    std::thread::sleep(ms(200));
+    let mut b = Raw::connect(&c.t)?;
+    let mut h = Raw::hello(1);
+    h.prev_viewer_id = viewer_id;
+    h.prev_session_id = session_id;
+    h.prev_handles_taken = sent + 1000;
+    b.send(&h.encode())?;
+    let e = b.error(WAIT)?;
+    ensure!(
+        e.code == wire::err::PROTOCOL,
+        "expected PROTOCOL for {} taken of {sent} sent, got code {}",
+        sent + 1000,
+        e.code
+    );
     Ok(())
 }
 
@@ -1252,6 +1341,80 @@ fn sets_rehoming(c: &Ctx) -> R<()> {
     Ok(())
 }
 
+/// The first slot region the producer lists for head 0 to a raw viewer.
+fn raw_slot(r: &Raw) -> R<u32> {
+    r.received
+        .iter()
+        .find_map(|(m, ..)| match m {
+            ToViewer::Head(h) if h.head == 0 => h.slot_region.first().copied(),
+            _ => None,
+        })
+        .ok_or_else(|| "no slot listed for head 0".to_string())
+}
+
+/// A request recorded on a still screen survives a re-home and is answered by it.
+fn sets_rehome_recorded(c: &Ctx) -> R<()> {
+    let mut v = V::connect(&c.t, &Opts::default())?;
+    let f = start_pat(&mut v, pattern::SOLID, 1)?;
+    let n = f.frame.serial;
+    f.release_quiet();
+    v.s.request(0, false).map_err(|e| e.to_string())?;
+    v.quiet(QUIET, "a still screen has nothing new")?;
+    v.send(&wire::import_failed(rehome_region(&v)?, 3))?;
+    v.item(WAIT, |i| matches!(i, Item::Head(_)).then_some(()))?
+        .ok_or("no HEAD after IMPORT_FAILED")?;
+    let g = v.frame_or_fail("the recorded request after the re-home")?;
+    ensure!(
+        g.frame.serial == n && g.frame.damage == Damage::Whole,
+        "serial {} damage {:?}, expected whole serial {n}",
+        g.frame.serial,
+        g.frame.damage
+    );
+    Ok(())
+}
+
+/// A storage class refused with no other class to move to ends the session.
+fn sets_class_refused(c: &Ctx) -> R<()> {
+    let mut r = raw_ready(c)?;
+    let region = raw_slot(&r)?;
+    r.send(&wire::import_failed(region, wire::import_reason::CLASS))?;
+    let e = r.error(WAIT)?;
+    ensure!(
+        e.code == wire::err::UNSUPPORTED,
+        "expected UNSUPPORTED, got code {}",
+        e.code
+    );
+    Ok(())
+}
+
+/// `SET_STORAGE` for every head re-homes; a list without shared memory is refused.
+fn sets_storage_needs_shm(c: &Ctx) -> R<()> {
+    let mut v = V::connect(&c.t, &Opts::default())?;
+    let f = start_pat(&mut v, pattern::SOLID, 1)?;
+    let n = f.frame.serial;
+    f.release_quiet();
+    v.send(&wire::set_storage(u32::MAX, [1, 0, 0, 0, 0, 0, 0, 0]))?;
+    v.item(WAIT, |i| matches!(i, Item::Head(_)).then_some(()))?
+        .ok_or("no HEAD after SET_STORAGE for every head")?;
+    v.s.request(0, false).map_err(|e| e.to_string())?;
+    let g = v.frame_or_fail("after SET_STORAGE for every head")?;
+    ensure!(
+        g.frame.serial == n && g.frame.damage == Damage::Whole,
+        "serial {} damage {:?}, expected whole serial {n}",
+        g.frame.serial,
+        g.frame.damage
+    );
+    let mut r = raw_ready(c)?;
+    r.send(&wire::set_storage(u32::MAX, [2, 0, 0, 0, 0, 0, 0, 0]))?;
+    let e = r.error(WAIT)?;
+    ensure!(
+        e.code == wire::err::PROTOCOL,
+        "a list without shared memory: expected PROTOCOL, got code {}",
+        e.code
+    );
+    Ok(())
+}
+
 // --- heads ---
 
 fn heads_mode(c: &Ctx) -> R<()> {
@@ -1272,8 +1435,8 @@ fn heads_mode(c: &Ctx) -> R<()> {
         );
         let h = v.head(0)?;
         ensure!(
-            h.mode_serial != ms0 && h.width == nw && h.height == nh,
-            "HEAD did not change: {h:?}"
+            h.mode_serial == ms0 + 1 && h.width == nw && h.height == nh,
+            "HEAD did not change by one mode: {h:?}, was serial {ms0}"
         );
         let f = v.frame_or_fail("the new mode's first frame")?;
         ensure!(
@@ -1428,6 +1591,21 @@ fn cursor_all(c: &Ctx) -> R<()> {
             }
         })?
         .ok_or("no CURSOR_NOTIFY after a move")?;
+    // A request naming a stale sequence is answered at once, and once.
+    v.s.request_cursor(0, cur.seq).map_err(|e| e.to_string())?;
+    let told = v
+        .item(WAIT, |i| match i {
+            Item::CursorNotify { seq, .. } => Some(*seq),
+            _ => None,
+        })?
+        .ok_or("no CURSOR_NOTIFY for a request naming a stale sequence")?;
+    ensure!(told == seq, "notified of {told}, the record is at {seq}");
+    ensure!(
+        v.item(QUIET, |i| matches!(i, Item::CursorNotify { .. })
+            .then_some(()))?
+            .is_none(),
+        "a stale-sequence request was answered twice"
+    );
     let rec = v.s.state.cursor(0).unwrap();
     ensure!(
         rec.seq == seq && rec.x == 16 && rec.y == 16 && rec.flags & 1 != 0,
@@ -1800,6 +1978,48 @@ fn input_owner(c: &Ctx) -> R<()> {
     Ok(())
 }
 
+/// `INPUT_RESET` and a disconnect release what the owner held, on the head it went to.
+fn input_release(c: &Ctx) -> R<()> {
+    let mut ctl = V::connect(&c.t, &Opts::default().no_input())?;
+    let hn = add_head(&mut ctl)?;
+    let res = (|| -> R<()> {
+        let mut a = V::connect(&c.t, &Opts::default())?;
+        a.send(&wire::input_claim(true))?;
+        a.ack(1)?;
+        a.send(&wire::key(hn, 30, 1))?;
+        a.ack(2)?;
+        a.echoes();
+        a.send(&wire::input_reset())?;
+        a.ack(3)?;
+        let e = a.echoes();
+        ensure!(
+            e.iter()
+                .any(|x| x.kind == echo::KEY && x.code == 30 && x.a == 0 && x.head == hn),
+            "INPUT_RESET did not release the key on head {hn}: {e:?}"
+        );
+        // A key held when the viewer goes is released too, as seen by the next owner.
+        let mut b = V::connect(&c.t, &Opts::default())?;
+        b.send(&wire::input_claim(true))?;
+        b.ack(1)?;
+        b.send(&wire::key(0, 44, 1))?;
+        b.ack(2)?;
+        // Keep the observer's log clear of earlier echoes.
+        let mut seen = V::connect(&c.t, &Opts::default())?;
+        seen.collect(ms(100))?;
+        seen.echoes();
+        b.s.socket().shutdown(std::net::Shutdown::Both).ok();
+        drop(b);
+        seen.item(WAIT, |i| {
+            matches!(i, Item::Echo(x) if x.kind == echo::KEY && x.code == 44 && x.a == 0)
+                .then_some(())
+        })?
+        .ok_or("a disconnect did not release the owner's held key")?;
+        Ok(())
+    })();
+    let _ = ctl.stim(hn, kind::HEAD, 0, 0, 0);
+    res
+}
+
 // --- limits and security ---
 
 fn limits_overflow(c: &Ctx) -> R<()> {
@@ -1858,6 +2078,51 @@ fn limits_overflow(c: &Ctx) -> R<()> {
         err.code == wire::err::LIMIT,
         "expected LIMIT, got code {}",
         err.code
+    );
+    Ok(())
+}
+
+/// Writes held while many messages queue: each queued answer is not found by walking the queue.
+fn limits_held_linear(c: &Ctx) -> R<()> {
+    const N: usize = 30_000;
+    let mut v = V::connect(&c.t, &Opts::default().no_input())?;
+    let mut ctl = V::connect(&c.t, &Opts::default().no_input())?;
+    let t0 = Instant::now();
+    ensure!(
+        ctl.control(op::HOLD_WRITES, 0, v.id, 0)? == 0,
+        "hold refused"
+    );
+    let res = (|| -> R<()> {
+        for _ in 0..N {
+            v.send(&testext::stats_request(v.ix))?;
+        }
+        v.s.socket().set_nonblocking(false).ok();
+        ensure!(
+            ctl.control(op::RESUME_WRITES, 0, v.id, 0)? == 0,
+            "resume refused"
+        );
+        let mut got = 0;
+        let end = Instant::now() + Duration::from_secs(20);
+        while got < N {
+            ensure!(
+                Instant::now() < end,
+                "{got} of {N} answers after 20 s: the held queue is walked each time"
+            );
+            if v.item(WAIT, |i| matches!(i, Item::Stats(_)).then_some(()))?
+                .is_none()
+            {
+                return Err(format!("only {got} of {N} answers arrived"));
+            }
+            got += 1;
+        }
+        Ok(())
+    })();
+    let _ = ctl.control(op::RESUME_WRITES, 0, v.id, 0);
+    res?;
+    ensure!(
+        t0.elapsed() < Duration::from_secs(20),
+        "{N} held answers took {:?}",
+        t0.elapsed()
     );
     Ok(())
 }
@@ -2013,6 +2278,72 @@ fn wide_pixels(c: &Ctx) -> R<()> {
     })();
     let _ = ctl.stim(0, kind::WIDE, 0, 0, 0);
     res
+}
+
+/// A line that clears before a wide viewer's first sample still reaches it, in both depths.
+fn wide_black_line(c: &Ctx) -> R<()> {
+    let mut n = V::connect(&c.t, &Opts::default().no_input())?;
+    let mut ctl = V::connect(&c.t, &Opts::default().no_input())?;
+    ctl.stim(0, kind::WIDE, 0, 0, 1)?;
+    let res = (|| -> R<()> {
+        ctl.pat(0, pattern::BAR, SEED, 0)?;
+        ctl.sync()?;
+        settle_depth(&mut n, wire::FOURCC_XR24, pattern::BAR, 0)?.release_quiet();
+        let mut w = V::connect(&c.t, &Opts::default().no_input().wide())?;
+        // The picture changes before anything samples it for the new viewer.
+        ctl.pat(0, pattern::BAR, SEED, 1)?;
+        ctl.sync()?;
+        settle_depth(&mut n, wire::FOURCC_XR24, pattern::BAR, 1)?.release_quiet();
+        settle_depth(&mut w, wire::FOURCC_XB30, pattern::BAR, 1)?.release_quiet();
+        Ok(())
+    })();
+    let _ = ctl.stim(0, kind::WIDE, 0, 0, 0);
+    res
+}
+
+/// With no wide viewer on a wide head the producer does what it does for an 8-bit one.
+fn wide_unused_counters(c: &Ctx) -> R<()> {
+    fn run(c: &Ctx, wide: bool) -> R<testext::Stats> {
+        let mut ctl = V::connect(&c.t, &Opts::default().no_input())?;
+        let mut v = V::connect(&c.t, &Opts::default().no_input())?;
+        if wide {
+            ctl.stim(0, kind::WIDE, 0, 0, 1)?;
+        }
+        let res = (|| -> R<testext::Stats> {
+            ctl.pat(0, pattern::LINES, SEED, 100)?;
+            ctl.sync()?;
+            settle(&mut v, pattern::LINES, 100)?.release_quiet();
+            std::thread::sleep(ms(150));
+            let s0 = ctl.stats()?;
+            for step in 0..6 {
+                ctl.pat(0, pattern::LINES, SEED, step)?;
+                ctl.sync()?;
+                settle(&mut v, pattern::LINES, step)?.release_quiet();
+            }
+            let s1 = ctl.stats()?;
+            Ok(testext::Stats {
+                publishes: s1.publishes - s0.publishes,
+                fills: s1.fills - s0.fills,
+                lines_produced: s1.lines_produced - s0.lines_produced,
+                lines_stored: s1.lines_stored - s0.lines_stored,
+                lines_copied: s1.lines_copied - s0.lines_copied,
+                bytes_copied: s1.bytes_copied - s0.bytes_copied,
+                ..Default::default()
+            })
+        })();
+        if wide {
+            let _ = ctl.stim(0, kind::WIDE, 0, 0, 0);
+            let _ = ctl.sync();
+        }
+        res
+    }
+    let plain = run(c, false)?;
+    let wide = run(c, true)?;
+    ensure!(
+        plain == wide,
+        "a wide head with no wide viewer cost {wide:?}, an 8-bit one {plain:?}"
+    );
+    Ok(())
 }
 
 // --- pointer steering ---
@@ -2193,4 +2524,110 @@ fn steer_cancel_rel(c: &Ctx) -> R<()> {
     expect_echo(&mut v, echo::REPORT_END, 0, 0, 0)?;
     expect_echo(&mut v, echo::REL, 0, 3, 4)?;
     expect_echo(&mut v, echo::REPORT_END, 0, 0, 0)
+}
+
+/// Whether the guest sees an echo within `d`.
+fn echo_within(v: &mut V, d: Duration) -> R<bool> {
+    // An earlier round trip may already have logged it.
+    if v.log.iter().any(|i| matches!(i, Item::Echo(_))) {
+        return Ok(true);
+    }
+    Ok(v.item(d, |i| matches!(i, Item::Echo(_)).then_some(()))?
+        .is_some())
+}
+
+fn steer_retarget(c: &Ctx) -> R<()> {
+    let mut ctl = V::connect(&c.t, &Opts::default().no_input())?;
+    let mut v = steer_viewer(c, 1, 2)?;
+    guest_cursor(&mut ctl, 0, 0)?;
+    v.send(&wire::abs(0, 40, 40))?;
+    expect_step(&mut v, 40, 40)?;
+    // New targets while the packet is out queue no second packet.
+    v.send(&wire::abs(0, 60, 20))?;
+    v.send(&wire::abs(0, 80, 30))?;
+    v.sync()?;
+    ensure!(
+        !echo_within(&mut v, ms(100))?,
+        "a second packet went out while the first was unanswered"
+    );
+    guest_cursor(&mut ctl, 40, 40)?;
+    // The next packet is sized toward the newest target.
+    let e = next_echo(&mut v, "the packet after the retarget")?;
+    ensure!(
+        e.kind == echo::STEERING && e.a > 0 && e.b < 0,
+        "next packet {e:?}, expected one toward (80, 30) from (40, 40)"
+    );
+    Ok(())
+}
+
+fn steer_queue_deadline(c: &Ctx) -> R<()> {
+    let mut ctl = V::connect(&c.t, &Opts::default().no_input())?;
+    let mut v = steer_viewer(c, 1, 2)?;
+    guest_cursor(&mut ctl, 0, 0)?;
+    v.send(&wire::abs(0, 90, 50))?;
+    expect_step(&mut v, 90, 50)?;
+    let t0 = Instant::now();
+    v.send(&wire::button(0, 0, 1))?;
+    v.sync()?;
+    ensure!(
+        !echo_within(&mut v, ms(100))?,
+        "a click reached the guest during the move"
+    );
+    // A queue that has waited 150 ms flushes while the move is still going (it ends at 250 ms).
+    let got = v
+        .item(WAIT, |i| match i {
+            Item::Echo(e) => Some(Ok(*e)),
+            Item::SteerDone { .. } => Some(Err(())),
+            _ => None,
+        })?
+        .ok_or("the queued click never reached the guest")?;
+    let e = got.map_err(|()| "the move ended before the queue flushed".to_string())?;
+    ensure!(
+        e.kind == echo::BUTTON && e.a == 1,
+        "flushed {e:?}, expected the click"
+    );
+    ensure!(
+        t0.elapsed() >= ms(100),
+        "the queue flushed after {:?}",
+        t0.elapsed()
+    );
+    Ok(())
+}
+
+fn steer_cancel_other(c: &Ctx) -> R<()> {
+    let mut ctl = V::connect(&c.t, &Opts::default().no_input())?;
+    let mut a = steer_viewer(c, 1, 2)?;
+    let mut b = V::connect(&c.t, &Opts::default().steer(1, 2))?;
+    guest_cursor(&mut ctl, 0, 0)?;
+    a.send(&wire::abs(0, 90, 50))?;
+    expect_step(&mut a, 90, 50)?;
+    expect_step(&mut b, 90, 50)?;
+    a.send(&wire::button(0, 0, 1))?;
+    a.sync()?;
+    // The new owner: the old one's move ends and its queue is dropped.
+    b.send(&wire::input_claim(true))?;
+    expect_done(&mut a, 4, None)?;
+    b.collect(ms(300))?;
+    b.echoes();
+    a.sync()?;
+    ensure!(
+        !echo_within(&mut b, ms(300))?,
+        "the old owner's queued click reached the guest after the owner change"
+    );
+    // A mode change ends the new owner's move too.
+    let res = (|| -> R<()> {
+        guest_cursor(&mut ctl, 5, 5)?;
+        b.send(&wire::abs(0, 60, 60))?;
+        expect_step(&mut b, 55, 55)?;
+        ctl.stim(
+            0,
+            kind::MODE,
+            (c.w as u64 + 8) | (c.h as u64 + 8) << 16,
+            0,
+            0,
+        )?;
+        expect_done(&mut b, 4, None)
+    })();
+    let _ = ctl.stim(0, kind::MODE, c.w as u64 | (c.h as u64) << 16, 0, 0);
+    res
 }

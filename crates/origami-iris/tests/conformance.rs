@@ -234,11 +234,17 @@ fn the_iris_host_passes_the_conformance_suite() {
             .collect::<Vec<_>>(),
         [
             "wide/depth-and-pixels",
+            "wide/line-cleared-before-the-first-sample",
+            "wide/unused-costs-nothing",
             "steer/closed-loop-and-block",
             "steer/no-answer",
             "steer/click-order",
+            "steer/retarget-without-a-second-packet",
+            "steer/queue-flushes-at-its-deadline",
             "steer/cancelled-by-relative-motion",
+            "steer/cancelled-by-owner-and-mode-change",
             "gpu/board-lends-the-composed-picture",
+            "gpu/hardware-buffers-outlive-a-head-that-cannot-lend",
             "gpu/board-compose-failure-ends-the-connection",
             "gpu/board-adapter-is-matched",
         ]

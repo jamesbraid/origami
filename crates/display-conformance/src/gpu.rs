@@ -632,6 +632,52 @@ pub fn mid_stream_failure(c: &Ctx) -> R<()> {
     Ok(())
 }
 
+/// A hardware buffer is filled from the CPU frame before its `FRAME` goes out; a host with
+/// fill workers that accepts `HOLD_AHB_WORKERS` sends nothing while they are held.
+#[cfg(unix)]
+pub fn buffer_holds_its_frame(c: &Ctx) -> R<()> {
+    let mut ctl = control(&c.t)?;
+    let mut g = G::connect(&c.t, &[ahb()])?;
+    ensure!(g.only_path()?.kind == gb::KIND_AHB, "no hardware buffers");
+    let bufs = g.buffers()?;
+    let held = ctl.control(op::HOLD_AHB_WORKERS, 0, 0, 0)? == 0;
+    let res = (|| -> R<()> {
+        for (n, step) in [3u32, 4].into_iter().enumerate() {
+            ctl.pat(0, pattern::SOLID, SEED, step)?;
+            ctl.sync()?;
+            g.request(true)?;
+            if held && n == 0 {
+                g.r.read(ms(300))?;
+                ensure!(
+                    g.frames().is_empty(),
+                    "a FRAME went out while the fill workers were held"
+                );
+                ensure!(
+                    ctl.control(op::RELEASE_AHB_WORKERS, 0, 0, 0)? == 0,
+                    "release refused"
+                );
+            }
+            g.wait_for("FRAME", |g| g.frames().len() > n)?;
+            let f = g.frames()[n].clone();
+            let (_, buf) = bufs
+                .iter()
+                .find(|(id, _)| *id == f.region)
+                .ok_or("no buffer for the FRAME's region")?;
+            let want =
+                origami_display::v4::testext::pattern_picture(pattern::SOLID, SEED, step, c.w, c.h);
+            ensure!(
+                buf.picture(c.w as usize, c.h as usize) == want,
+                "the buffer of FRAME {n} did not hold step {step} when the FRAME arrived"
+            );
+        }
+        Ok(())
+    })();
+    if held {
+        let _ = ctl.control(op::RELEASE_AHB_WORKERS, 0, 0, 0);
+    }
+    res
+}
+
 pub fn viewer_import_failed(c: &Ctx) -> R<()> {
     // A device lost once re-creates the set on the same kind.
     {
@@ -921,6 +967,45 @@ pub fn board_state_gives_the_reason(c: &Ctx) -> R<()> {
         g.available()
     );
     Ok(())
+}
+
+/// A hardware buffer draws from the CPU frame, so a head whose board cannot compose keeps it.
+#[cfg(target_os = "linux")]
+pub fn hardware_buffers_outlive_a_head_that_cannot_lend(c: &Ctx) -> R<()> {
+    let mut ctl = control(&c.t)?;
+    let mut g = G::connect(&c.t, &[ahb()])?;
+    ensure!(g.only_path()?.kind == gb::KIND_AHB, "no hardware buffers");
+    let paths = g.paths().len();
+    let bufs = g.buffers()?;
+    lend(&mut ctl, false)?;
+    let res = (|| -> R<()> {
+        g.r.read(ms(300))?;
+        ensure!(
+            g.r.count(|m| matches!(m, ToViewer::Error(_))) == 0 && !g.r.closed,
+            "the connection ended when the board stopped lending"
+        );
+        ensure!(
+            g.paths().len() == paths,
+            "a PATH followed the board's change"
+        );
+        ctl.pat(0, pattern::SOLID, SEED, 2)?;
+        ctl.sync()?;
+        g.request(true)?;
+        g.wait_for("FRAME", |g| !g.frames().is_empty())?;
+        let f = g.frames()[0].clone();
+        let (_, buf) = bufs
+            .iter()
+            .find(|(id, _)| *id == f.region)
+            .ok_or("no buffer for the FRAME's region")?;
+        let want = origami_display::v4::testext::pattern_picture(pattern::SOLID, SEED, 2, c.w, c.h);
+        ensure!(
+            buf.picture(c.w as usize, c.h as usize) == want,
+            "the hardware buffer does not hold step 2"
+        );
+        Ok(())
+    })();
+    let _ = lend(&mut ctl, true);
+    res
 }
 
 /// A compose that fails ends the connection with reason 5, and the images are not written again.
