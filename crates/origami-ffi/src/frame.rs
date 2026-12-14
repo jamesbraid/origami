@@ -1390,7 +1390,7 @@ pub(crate) mod present {
             }
             eprintln!("origami: display: the view's GPU failed ({why})");
             if !self.losses.note(std::time::Instant::now()) {
-                return self.give_up(format!("{why}; lost three times within a minute"));
+                return self.give_up(origami_display::Losses::gave_up(why));
             }
             match self.rebuild() {
                 Ok(()) => self.machine.machine.display_device_lost(why),

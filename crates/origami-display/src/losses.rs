@@ -17,6 +17,11 @@ impl Losses {
         self.0.push(now);
         self.0.len() < Self::LIMIT
     }
+
+    /// The cause to show once a loss reaches the limit.
+    pub fn gave_up(why: &str) -> String {
+        format!("{why}; lost three times within a minute")
+    }
 }
 
 #[cfg(test)]
@@ -30,6 +35,16 @@ mod tests {
         assert!(l.note(t0));
         assert!(l.note(t0 + Duration::from_secs(20)));
         assert!(!l.note(t0 + Duration::from_secs(40)));
+    }
+
+    #[test]
+    fn the_cause_names_the_limit_the_counter_uses() {
+        assert_eq!(Losses::LIMIT, 3);
+        assert_eq!(Losses::WINDOW, Duration::from_secs(60));
+        assert_eq!(
+            Losses::gave_up("gone"),
+            "gone; lost three times within a minute"
+        );
     }
 
     #[test]

@@ -316,7 +316,7 @@ fn gpu_trouble(app: &Rc<App>, m: &Rc<MachineUi>, why: &str) {
     eprintln!("origami-gtk: the view's GPU failed ({why})");
     if !stale {
         let why = if !loss.losses.note(Instant::now()) {
-            Some(format!("{why}; lost three times within a minute"))
+            Some(origami_display::Losses::gave_up(why))
         } else {
             match reopen(app) {
                 Ok(dev) => {
