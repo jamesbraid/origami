@@ -406,4 +406,17 @@ fn the_cd_change_says_why_there_is_no_drive_and_why_to_wait() {
     assert_eq!(kind(&machine), Some(crate::facade::CdProblemKind::Busy));
     let busy = machine.cd_change().unwrap();
     assert!(!busy.can_insert && !busy.can_eject);
+    assert_eq!(
+        busy.problem.unwrap().message,
+        AndroidError::WaitForTheCurrentCdChange.text()
+    );
+    // Some other long call: wait, but not "for the current CD change".
+    {
+        let mut run = machine.inner.run.lock().unwrap();
+        run.phase = Phase::Idle;
+        run.operation = Some(1);
+    }
+    let other = machine.cd_change().unwrap().problem.unwrap();
+    assert_eq!(other.kind, crate::facade::CdProblemKind::Busy);
+    assert_eq!(other.message, WAIT_FOR_THE_MACHINE);
 }

@@ -495,13 +495,17 @@ impl Machine {
                 message: message.into(),
             })
         };
-        let (busy, live) = {
+        let (editing, busy, live) = {
             let run = self.inner.run.lock().unwrap();
+            let editing = run.phase == Phase::Editing;
             (
-                run.phase == Phase::Editing || run.operation.is_some(),
+                editing,
+                editing || run.operation.is_some(),
                 self.inner.live(&run),
             )
         };
+        // Some other long call is running: the CD change itself is not what to wait for.
+        let elsewhere = || problem(CdProblemKind::Busy, super::WAIT_FOR_THE_MACHINE);
         let wait = || {
             problem(
                 CdProblemKind::Busy,
@@ -509,7 +513,7 @@ impl Machine {
             )
         };
         if busy {
-            change.problem = wait();
+            change.problem = if editing { wait() } else { elsewhere() };
             return Ok(change);
         }
         let power_off = || {

@@ -157,6 +157,7 @@ const STARTING: &str = "The machine is starting.";
 const STOPPING: &str = "The machine is stopping.";
 const NOT_RUNNING: &str = "The machine is not running.";
 const RUNNING: &str = "The machine is running.";
+const WAIT_FOR_THE_MACHINE: &str = "Wait for the machine to finish what it is doing.";
 const PAUSED: &str = "The machine is paused.";
 const SHUT_DOWN: &str = "The machine has shut down.";
 const STOPPED: &str = "The machine was stopped.";
@@ -609,10 +610,7 @@ impl Machine {
         }
         let editing = self.inner.run.lock().unwrap().phase == Phase::Editing;
         if view.operation.is_some() || editing {
-            return problem(
-                StartProblemKind::OperationInFlight,
-                "Wait for the machine to finish what it is doing.",
-            );
+            return problem(StartProblemKind::OperationInFlight, WAIT_FOR_THE_MACHINE);
         }
         let engine = self.inner.engine.info().id;
         if self.inner.shared.android_memory.enforces(&engine) {
