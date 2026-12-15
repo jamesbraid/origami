@@ -3133,7 +3133,8 @@ mod tests {
         panic!("{} stayed busy", path.display());
     }
 
-    #[cfg(unix)]
+    // Only Linux and Android refuse to exec a file that is open for writing.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn a_script_still_open_for_writing_is_waited_for() {
         use std::os::unix::fs::PermissionsExt;
