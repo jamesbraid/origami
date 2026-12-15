@@ -107,10 +107,7 @@ class ActivityScreenTest {
                 }
                 android.util.Log.i("OrigamiUiTest", "First mount after ${android.os.SystemClock.elapsedRealtime() - startTime} ms")
                 if (compose.onAllNodesWithTag("guest-surface", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) {
-                    compose.showScreenIfOffered()
-                    compose.waitUntil(10_000) {
-                        compose.onAllNodesWithTag("guest-surface", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
-                    }
+                    compose.showScreenUntilSurfaceMounts()
                 }
             } catch (failure: Throwable) {
                 compose.onRoot(useUnmergedTree = true).printToLog("OrigamiUiTest")
