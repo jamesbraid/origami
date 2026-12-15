@@ -253,6 +253,31 @@ impl Buffer {
     }
 }
 
+/// The eight header bytes, however the kernel splits them: BSD's `recv` with `MSG_WAITALL` returns a
+/// short count, with a stale `errno`, when a signal or the receive timeout cuts it off.
+#[cfg(unix)]
+fn side_header(fd: std::os::fd::RawFd) -> R<[u8; 8]> {
+    let mut header = [0u8; 8];
+    let mut got = 0;
+    let end = Instant::now() + Duration::from_secs(5);
+    while got < header.len() {
+        // SAFETY: the slice past `got` is writable for the length given.
+        let n = unsafe { libc::recv(fd, header[got..].as_mut_ptr().cast(), header.len() - got, 0) };
+        match n {
+            n if n > 0 => got += n as usize,
+            0 => return Err(format!("side socket header: closed after {got} of 8 bytes")),
+            _ => {
+                let e = std::io::Error::last_os_error();
+                ensure!(
+                    e.kind() == std::io::ErrorKind::Interrupted && Instant::now() < end,
+                    "side socket header: {e} after {got} of 8 bytes"
+                );
+            }
+        }
+    }
+    Ok(header)
+}
+
 /// Read one slot's header and descriptor from the side socket and map it.
 #[cfg(unix)]
 fn side_buffer(side: &Passed, region: &wire::Region) -> R<Buffer> {
@@ -272,14 +297,7 @@ fn side_buffer(side: &Passed, region: &wire::Region) -> R<Buffer> {
             std::mem::size_of::<libc::timeval>() as libc::socklen_t,
         );
     }
-    let mut header = [0u8; 8];
-    // SAFETY: `header` is writable for its length.
-    let n = unsafe { libc::recv(fd, header.as_mut_ptr().cast(), 8, libc::MSG_WAITALL) };
-    ensure!(
-        n == 8,
-        "side socket header: {}",
-        std::io::Error::last_os_error()
-    );
+    let header = side_header(fd)?;
     ensure!(
         header[..4] == wire::AHB_MAGIC.to_le_bytes(),
         "side socket header magic"
@@ -312,7 +330,11 @@ fn side_buffer(side: &Passed, region: &wire::Region) -> R<Buffer> {
     ensure!(
         got == 1,
         "side socket handle: {}",
-        std::io::Error::last_os_error()
+        if got < 0 {
+            std::io::Error::last_os_error().to_string()
+        } else {
+            format!("{got} bytes")
+        }
     );
     let descriptor = descriptor.ok_or("side socket message carried no handle")?;
     // SAFETY: the kernel gave us this descriptor.
