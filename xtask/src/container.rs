@@ -574,6 +574,8 @@ mod tests {
     }
 
     #[test]
+    // The container takes Linux paths, which Windows renders with backslashes.
+    #[cfg(unix)]
     fn raises_the_limits_and_keeps_one_cache_for_cargo_and_gradle() {
         let args = argv(true, "dist --app");
         let has = |pair: &[&str]| args.windows(pair.len()).any(|w| w == pair);
