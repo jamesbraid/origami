@@ -2568,31 +2568,41 @@ fn steer_click_order(c: &Ctx) -> R<()> {
     let mut ctl = V::connect(&c.t, &Opts::default().no_input())?;
     let mut v = steer_viewer(c, 1, 2)?;
     guest_cursor(&mut ctl, 0, 0)?;
-    v.send(&wire::abs(0, 90, 50))?;
-    expect_step(&mut v, 90, 50)?;
-    // A click waits for the move; a key behind it waits for the click.
-    v.send(&wire::button(0, 0, 1))?;
-    v.send(&wire::key(0, 30, 1))?;
-    v.send(&wire::button(0, 0, 0))?;
-    v.sync()?;
+    // A stopped clock keeps the queue's 150 ms deadline from passing in a stalled viewer.
     ensure!(
-        v.item(ms(100), |i| matches!(i, Item::Echo(_)).then_some(()))?
-            .is_none(),
-        "a click reached the guest during the move"
+        ctl.control(op::FREEZE_CLOCK, 0, 0, 1)? == 0,
+        "the steering clock cannot be stopped"
     );
-    guest_cursor(&mut ctl, 90, 50)?;
-    expect_done(&mut v, 1, Some((90, 50)))?;
-    for (kind, code, a) in [
-        (echo::BUTTON, 0, 1),
-        (echo::REPORT_END, 0, 0),
-        (echo::KEY, 30, 1),
-        (echo::REPORT_END, 0, 0),
-        (echo::BUTTON, 0, 0),
-        (echo::REPORT_END, 0, 0),
-    ] {
-        expect_echo(&mut v, kind, code, a, 0)?;
-    }
-    Ok(())
+    let res = (|| -> R<()> {
+        v.send(&wire::abs(0, 90, 50))?;
+        expect_step(&mut v, 90, 50)?;
+        // A click waits for the move; a key behind it waits for the click.
+        v.send(&wire::button(0, 0, 1))?;
+        v.send(&wire::key(0, 30, 1))?;
+        v.send(&wire::button(0, 0, 0))?;
+        v.sync()?;
+        ensure!(
+            !echo_within(&mut v, ms(100))?,
+            "a click reached the guest during the move"
+        );
+        guest_cursor(&mut ctl, 90, 50)?;
+        // The cursor is done once it has been still for the settle time.
+        ensure!(ctl.control(op::STEP_CLOCK, 0, 0, 40)? == 0, "step refused");
+        expect_done(&mut v, 1, Some((90, 50)))?;
+        for (kind, code, a) in [
+            (echo::BUTTON, 0, 1),
+            (echo::REPORT_END, 0, 0),
+            (echo::KEY, 30, 1),
+            (echo::REPORT_END, 0, 0),
+            (echo::BUTTON, 0, 0),
+            (echo::REPORT_END, 0, 0),
+        ] {
+            expect_echo(&mut v, kind, code, a, 0)?;
+        }
+        Ok(())
+    })();
+    let _ = ctl.control(op::FREEZE_CLOCK, 0, 0, 0);
+    res
 }
 
 /// A guest whose pointer device turns absolute or relative later reaches viewers in a new HEAD,
