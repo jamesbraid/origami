@@ -105,6 +105,19 @@ pub fn running(dir: &Path) -> Result<Option<Record>> {
     }
 }
 
+/// Send `quit` and wait for QEMU's reply: it drops a command still queued
+/// when its client hangs up, so a quit written and abandoned can be lost.
+pub(crate) fn send_quit(qmp: &mut Qmp) -> Result<()> {
+    match qmp.execute(&qmp::quit {}) {
+        Ok(_) => Ok(()),
+        // QEMU took the quit and is closing the connection as it exits.
+        Err(qapi::ExecuteError::Io(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Ask the machine to quit, then wait until its runner has exited.
 ///
 /// QEMU's quit is a clean exit, and that is when a CHD disk folds its
@@ -139,7 +152,7 @@ pub fn stop(dir: &Path) -> Result<()> {
         if locked && qmp.is_ok() && !same_run() {
             return Err("the machine was started again".into());
         }
-        qmp.and_then(|mut qmp| Ok(qmp.write_command(&qmp::quit {})?))
+        qmp.and_then(|mut qmp| send_quit(&mut qmp))
     };
     let mut asked = true;
     if let Err(error) = quit() {
@@ -422,7 +435,7 @@ pub fn connect_console(dir: &Path) -> Result<Console> {
 }
 
 #[cfg(all(test, unix))]
-mod private_qmp_tests {
+pub(crate) mod private_qmp_tests {
     use super::*;
     use std::io::Write;
     use std::os::unix::net::UnixListener;
@@ -603,6 +616,21 @@ mod private_qmp_tests {
     }
 
     #[test]
+    fn clean_stop_stays_connected_until_qemu_takes_the_quit() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = origami_machine::control::lock_for_edit(dir.path(), "test").unwrap();
+        let (server, quits) = quit_server_after(dir.path(), Duration::from_millis(150), || true);
+        let machine = dir.path().to_owned();
+        let worker = std::thread::spawn(move || stop(&machine));
+        let delivered = quits.recv_timeout(Duration::from_secs(2)).is_ok();
+        drop(lock);
+        let result = worker.join().unwrap();
+        server.join().unwrap();
+        assert!(delivered, "QEMU dropped a quit its client hung up on");
+        assert!(result.is_ok());
+    }
+
+    #[test]
     fn a_retried_quit_never_reaches_a_restarted_machine() {
         let dir = tempfile::tempdir().unwrap();
         let lock = origami_machine::control::lock_for_edit(dir.path(), "test").unwrap();
@@ -634,6 +662,16 @@ mod private_qmp_tests {
     /// each connection until `serve` says otherwise, then reports a quit.
     fn quit_server(
         dir: &Path,
+        serve: impl FnMut() -> bool + Send + 'static,
+    ) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Receiver<()>) {
+        quit_server_after(dir, Duration::ZERO, serve)
+    }
+
+    /// As `quit_server`, but QEMU's main loop takes `busy` to reach the quit,
+    /// and drops it if the client has hung up by then, as QEMU does.
+    pub(crate) fn quit_server_after(
+        dir: &Path,
+        busy: Duration,
         mut serve: impl FnMut() -> bool + Send + 'static,
     ) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Receiver<()>) {
         use std::io::{BufRead, BufReader};
@@ -691,6 +729,16 @@ mod private_qmp_tests {
                 }
                 let request: serde_json::Value = serde_json::from_str(&line).unwrap();
                 assert_eq!(request["execute"], "quit");
+                if !busy.is_zero() {
+                    std::thread::sleep(busy);
+                    stream
+                        .set_read_timeout(Some(Duration::from_millis(20)))
+                        .unwrap();
+                    if matches!(reader.read_line(&mut line), Ok(0)) {
+                        return;
+                    }
+                    writeln!(stream, r#"{{"return":{{}}}}"#).unwrap();
+                }
                 ready_tx.send(()).unwrap();
                 return;
             }
