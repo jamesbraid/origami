@@ -498,7 +498,7 @@ impl Engine for RunnerEngine {
     }
 
     fn launch(&self, plan: LaunchPlan, wake: Wake) -> Result<Arc<dyn Session>> {
-        let dir = plan.dir().canonicalize()?;
+        let dir = dunce::canonicalize(plan.dir())?;
         let heads = serde_json::from_value(plan.payload()["heads"].clone()).unwrap_or_default();
         let running = qemu_control::running(&dir).map_err(|e| e.to_string())?;
         #[cfg(unix)]

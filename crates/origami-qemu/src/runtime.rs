@@ -456,7 +456,7 @@ impl Runtime {
             .ok_or("cannot locate origami executable directory")?;
         // A package manager may launch us through a link (winget, Homebrew).
         let real = (!beside.join("..").join("libexec").join("origami").is_dir())
-            .then(|| exe.canonicalize().ok())
+            .then(|| dunce::canonicalize(exe).ok())
             .flatten();
         let beside = real.as_deref().and_then(Path::parent).unwrap_or(beside);
         let (dir, instigator) = match selected {

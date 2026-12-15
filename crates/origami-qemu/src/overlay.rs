@@ -113,7 +113,7 @@ impl QemuImg<'_> {
         let path = chain[0]["full-backing-filename"]
             .as_str()
             .ok_or("overlay has no backing filename")?;
-        Ok(PathBuf::from(path).canonicalize()?)
+        Ok(dunce::canonicalize(path)?)
     }
 }
 
@@ -189,7 +189,7 @@ pub(crate) fn rebind_imported(
         binary: tool,
         adopt_backingless: false,
     };
-    if qemu.backing(overlay)? != base.canonicalize()? {
+    if qemu.backing(overlay)? != dunce::canonicalize(base)? {
         return Err("rebased overlay does not use the copied CHD".into());
     }
     std::fs::File::open(overlay)?.sync_all()?;
@@ -549,7 +549,7 @@ mod tests {
         rebind_imported(tool, &overlay, &old, &base).unwrap();
         assert_eq!(
             qemu.backing(&overlay).unwrap(),
-            base.canonicalize().unwrap()
+            dunce::canonicalize(&base).unwrap()
         );
     }
 
@@ -624,8 +624,11 @@ mod tests {
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o700)).unwrap();
         let tool = FakeTool(Default::default());
-        tool.create(&base.canonicalize().unwrap(), &stage.join("disk.qcow2"))
-            .unwrap();
+        tool.create(
+            &dunce::canonicalize(&base).unwrap(),
+            &stage.join("disk.qcow2"),
+        )
+        .unwrap();
         std::fs::write(
             stage.join("base.json"),
             serde_json::to_vec(&BaseIdentity::read(&base).unwrap()).unwrap(),
@@ -760,10 +763,10 @@ mod native_overlay_tests {
         let qemu = std::env::var("ORIGAMI_TEST_QEMU_IMG").unwrap();
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("state")).unwrap();
-        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/synthetic.chd")
-            .canonicalize()
-            .unwrap();
+        let base = dunce::canonicalize(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/synthetic.chd"),
+        )
+        .unwrap();
         let other = root.path().join("other.chd");
         std::fs::copy(&base, &other).unwrap();
         let tool = QemuImg {
@@ -823,10 +826,10 @@ mod native_overlay_tests {
         let qemu = PathBuf::from(std::env::var_os("ORIGAMI_TEST_QEMU_IMG").unwrap());
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("state")).unwrap();
-        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/synthetic.chd")
-            .canonicalize()
-            .unwrap();
+        let base = dunce::canonicalize(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/synthetic.chd"),
+        )
+        .unwrap();
         let original = std::fs::read(&base).unwrap();
         let run = |args: &[&str], paths: &[&Path]| {
             let output = crate::runtime::packaged_command(&qemu)

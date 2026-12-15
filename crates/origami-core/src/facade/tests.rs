@@ -1846,6 +1846,16 @@ fn a_new_machine_gets_an_empty_disk_at_target_one() {
 }
 
 #[test]
+fn machine_keys_are_plain_paths_never_windows_verbatim_ones() {
+    let f = fixture();
+    let (key, _) = f.create_with("plain", SystemDisk::Empty { gb: 1 });
+    let listed = f.core.list_machines().unwrap();
+    for shown in std::iter::once(key).chain(listed.into_iter().map(|m| m.key)) {
+        assert!(!shown.starts_with(r"\\?\"), "{shown}");
+    }
+}
+
+#[test]
 fn an_image_is_used_in_place_or_copied_into_the_machines_folder() {
     let f = fixture();
     let image = f.root.path().join("irix.img");
@@ -1865,7 +1875,7 @@ fn an_image_is_used_in_place_or_copied_into_the_machines_folder() {
         .unwrap()
         .drives;
     // Windows temp paths can come back in their short 8.3 form, so compare files, not text.
-    let canon = |p: &str| std::fs::canonicalize(p).unwrap();
+    let canon = |p: &str| dunce::canonicalize(p).unwrap();
     assert_eq!(canon(&drives[0].image), canon(&image.to_string_lossy()));
     let (key, state) = f.create_with("copied", place(true));
     assert_eq!(state, OperationState::Succeeded);

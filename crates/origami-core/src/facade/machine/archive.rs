@@ -36,7 +36,7 @@ impl Machine {
 }
 
 fn snapshot(source: &Path, destination: &Path, control: &OpControl) -> CoreResult<()> {
-    let source = source.canonicalize()?;
+    let source = dunce::canonicalize(source)?;
     let destination = export_destination(&source, destination)?;
     let state = source.join("state");
     if !fs::symlink_metadata(&state)?.is_dir() {
@@ -160,7 +160,7 @@ fn export_destination(source: &Path, destination: &Path) -> CoreResult<PathBuf> 
     if let Some(reason) = name_problem(name, false) {
         return Err(CoreError::new(ErrorKind::Invalid, reason));
     }
-    let parent = destination.parent().ok_or_else(invalid)?.canonicalize()?;
+    let parent = dunce::canonicalize(destination.parent().ok_or_else(invalid)?)?;
     let metadata = fs::metadata(&parent)?;
     // SAFETY: geteuid takes no arguments.
     let owner = unsafe { libc::geteuid() };

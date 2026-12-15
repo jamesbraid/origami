@@ -191,11 +191,10 @@ fn inspect_candidate(folder: &Path, machine_dir: &Path) -> CoreResult<Option<Pat
         }
     };
     if let Some(image) = &image {
-        let path = image.canonicalize()?;
+        let path = dunce::canonicalize(image)?;
         let file = origami_machine::read_machine(machine_dir).map_err(CoreError::machine)?;
         if file.drive.iter().any(|d| {
-            origami_machine::resolve(machine_dir, &d.image)
-                .canonicalize()
+            dunce::canonicalize(origami_machine::resolve(machine_dir, &d.image))
                 .ok()
                 .as_ref()
                 == Some(&path)
@@ -705,8 +704,8 @@ impl Machine {
                                 )
                             })?;
                         let old = origami_machine::resolve(dir, &found.image);
-                        let path = copied.canonicalize()?;
-                        let base = dir.canonicalize()?;
+                        let path = dunce::canonicalize(&copied)?;
+                        let base = dunce::canonicalize(dir)?;
                         let relative = path.strip_prefix(base).map_err(|_| {
                             CoreError::new(
                                 ErrorKind::Invalid,

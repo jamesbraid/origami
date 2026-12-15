@@ -5179,6 +5179,7 @@ name = "origami-qemu"
 version = "0.0.0"
 dependencies = [
  "disk-detect",
+ "dunce",
  "libc",
  "origami-display",
  "origami-engine",

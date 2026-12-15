@@ -304,7 +304,7 @@ fn named_addon(name: &str, media_root: Option<&Path>) -> Result<InstallAddon> {
                 .source
                 .strip_prefix(BASE_URL)
                 .ok_or_else(|| format!("add-on {name} is not under {BASE_URL}"))?;
-            root.canonicalize()?.join(path).display().to_string()
+            dunce::canonicalize(root)?.join(path).display().to_string()
         }
         None => layer.source,
     };
@@ -369,7 +369,7 @@ pub fn init_profile(
     release: &str,
     profile: &str,
 ) -> Result<Initialised> {
-    let root = media_root.canonicalize()?;
+    let root = dunce::canonicalize(media_root)?;
     init_sources(machines, dir, mac, file, Some(&root), release, profile)
 }
 
@@ -512,7 +512,7 @@ pub fn add_addon(
     let source = if source.contains("://") {
         media_source(dir, source)?
     } else {
-        let source = Path::new(source).canonicalize()?;
+        let source = dunce::canonicalize(source)?;
         if !source.is_file() && !source.is_dir() {
             return Err(format!(
                 "add-on source is not a file or directory: {}",
@@ -1896,7 +1896,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             read_media(&dir).unwrap().addons[1].source,
-            source.canonicalize().unwrap().display().to_string()
+            dunce::canonicalize(&source).unwrap().display().to_string()
         );
 
         let before = fs::read(&manifest_path).unwrap();
@@ -1980,7 +1980,7 @@ mod tests {
             .as_deref()
             .unwrap()
             .starts_with("tcp:127.0.0.1:"));
-        let expected_root = media_root.canonicalize().unwrap();
+        let expected_root = dunce::canonicalize(&media_root).unwrap();
         assert_eq!(
             manifest.media["overlays1"],
             expected_root
@@ -2279,7 +2279,7 @@ mod tests {
         let root = dir.path();
         assert_eq!(
             named_addon("mipspro", Some(root)).unwrap().source,
-            root.canonicalize()
+            dunce::canonicalize(root)
                 .unwrap()
                 .join("mipspro/7.4.4/mipspro744update.tar.gz")
                 .display()

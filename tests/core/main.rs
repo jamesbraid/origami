@@ -99,7 +99,7 @@ fn a_failing_step_leaves_machine_toml_and_the_stores_untouched() {
     let mut spec = MachineSpec::new(&dir, "origin200-1");
     spec.firmware.boot_prom = Some(prom);
     create(&engine(), &spec).unwrap();
-    let dir = fs::canonicalize(&dir).unwrap();
+    let dir = dunce::canonicalize(&dir).unwrap();
     let image = root.join("atomic").join("extra.img");
     fs::write(&image, vec![0; 512]).unwrap();
     let attach = |target| {
@@ -145,7 +145,7 @@ fn a_machine_without_graphics_takes_the_serial_console_once_its_prom_has_run() {
     spec.firmware.boot_prom = Some(prom);
     spec.graphics.product = Some("none".into());
     create(&engine(), &spec).unwrap();
-    let dir = fs::canonicalize(&dir).unwrap();
+    let dir = dunce::canonicalize(&dir).unwrap();
 
     // The new NVRAM is blank, so the setting waits in machine.toml.
     let text = fs::read_to_string(dir.join("machine.toml")).unwrap();
@@ -193,7 +193,7 @@ fn origin200(name: &str) -> PathBuf {
     let mut spec = MachineSpec::new(&dir, "origin200-1");
     spec.firmware.boot_prom = Some(support::synthetic_prom(root));
     create(&engine(), &spec).unwrap();
-    fs::canonicalize(&dir).unwrap()
+    dunce::canonicalize(&dir).unwrap()
 }
 
 fn settings(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {

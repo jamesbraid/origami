@@ -112,7 +112,7 @@ fn fixture() -> Fixture {
 }
 
 fn canonical(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap()
+    dunce::canonicalize(path).unwrap()
 }
 
 /// Every file under `dir` with its bytes.

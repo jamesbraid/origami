@@ -993,11 +993,10 @@ impl Machine {
             let Ok(file) = origami_machine::read_machine(dir) else {
                 return;
             };
-            let canonical = image.canonicalize().ok();
+            let canonical = dunce::canonicalize(&image).ok();
             let shared = canonical.as_ref().is_some_and(|path| {
                 file.drive.iter().any(|other| {
-                    origami_machine::resolve(dir, &other.image)
-                        .canonicalize()
+                    dunce::canonicalize(origami_machine::resolve(dir, &other.image))
                         .ok()
                         .as_ref()
                         == Some(path)
@@ -1596,14 +1595,11 @@ fn discard_leftover_cd(dir: &Path, root: &Path, target: u32) -> CoreResult<()> {
             "The CD import folder is invalid.",
         ));
     }
-    let real = folder.canonicalize()?;
+    let real = dunce::canonicalize(&folder)?;
     let file = origami_machine::read_machine(dir).map_err(CoreError::machine)?;
     for drive in &file.drive {
         let path = origami_machine::resolve(dir, &drive.image);
-        if path
-            .canonicalize()
-            .is_ok_and(|path| path.starts_with(&real))
-        {
+        if dunce::canonicalize(&path).is_ok_and(|path| path.starts_with(&real)) {
             return Err(CoreError::new(
                 ErrorKind::Busy,
                 "A drive still uses this CD import.",

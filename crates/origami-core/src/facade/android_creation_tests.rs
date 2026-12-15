@@ -113,8 +113,8 @@ fn desktop_create_accepts_an_in_place_raw_image_without_a_recognized_extension()
         .unwrap();
     let disk = &machine.settings().unwrap().drives[0].image;
     assert_eq!(
-        std::fs::canonicalize(disk).unwrap(),
-        std::fs::canonicalize(image).unwrap()
+        dunce::canonicalize(disk).unwrap(),
+        dunce::canonicalize(image).unwrap()
     );
 }
 

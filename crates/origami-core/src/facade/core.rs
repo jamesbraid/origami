@@ -589,7 +589,7 @@ impl Core {
                 continue;
             }
             let name = entry_name(&path);
-            let key = path.canonicalize().unwrap_or_else(|_| path.clone());
+            let key = dunce::canonicalize(&path).unwrap_or_else(|_| path.clone());
             let state = self.inner.machines.lock().unwrap().get(&key).map_or(
                 MachineState::NotRunning,
                 |m| {
@@ -757,7 +757,7 @@ impl Core {
             .into_iter()
             .flatten()
             .filter_map(|e| Some(e.ok()?.path()))
-            .filter(|dir| mine.as_deref() != dir.canonicalize().ok().as_deref())
+            .filter(|dir| mine.as_deref() != dunce::canonicalize(dir).ok().as_deref())
             .find(|dir| {
                 origami_machine::read_machine(dir).is_ok_and(|file| {
                     file.drive.iter().any(|d| {
@@ -1033,7 +1033,7 @@ impl Core {
                 if let Err(error) = disk {
                     if error.kind == ErrorKind::Cancelled && !atomic {
                         control.kept(
-                            dir.canonicalize()
+                            dunce::canonicalize(&dir)
                                 .unwrap_or_else(|_| dir.clone())
                                 .to_string_lossy()
                                 .into_owned(),
@@ -1056,7 +1056,7 @@ impl Core {
                     dir
                 };
                 inner.slot.raise(&[EventKind::Library]);
-                let key = dir.canonicalize().unwrap_or(dir);
+                let key = dunce::canonicalize(&dir).unwrap_or(dir);
                 Ok(Some(key.to_string_lossy().into_owned()))
             }))
     }
@@ -1069,7 +1069,7 @@ impl Core {
         } else {
             self.inner.root().join(given)
         };
-        path.canonicalize()
+        dunce::canonicalize(&path)
             .map_err(|_| CoreError::new(ErrorKind::NotFound, format!("there is no machine {key}")))
     }
 
@@ -1133,7 +1133,7 @@ impl Core {
             .map(|e| e.path())
             .find(|p| {
                 p.join("machine.toml").is_file()
-                    && p.canonicalize().is_ok_and(|real| real == target)
+                    && dunce::canonicalize(p).is_ok_and(|real| real == target)
             })
             .ok_or_else(|| {
                 CoreError::new(ErrorKind::NotFound, format!("there is no machine {key}"))

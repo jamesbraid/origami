@@ -28,9 +28,9 @@ impl Core {
                         "Choose an app-owned archive staging directory.",
                     ));
                 }
-                let source = source.canonicalize()?;
+                let source = dunce::canonicalize(&source)?;
                 fs::create_dir_all(&root)?;
-                let root = root.canonicalize()?;
+                let root = dunce::canonicalize(&root)?;
                 if source.starts_with(&root) || root.starts_with(&source) {
                     return Err(CoreError::new(
                         ErrorKind::Invalid,

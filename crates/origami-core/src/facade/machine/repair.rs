@@ -190,11 +190,12 @@ fn discard_unreferenced(folder: &Path, dir: &Path) -> CoreResult<()> {
             "The disk repair folder is not recognised.",
         ));
     }
-    let canonical = folder.canonicalize()?;
+    let canonical = dunce::canonicalize(folder)?;
     let file = origami_machine::read_machine(dir).map_err(CoreError::machine)?;
     if file.drive.iter().any(|d| {
         let path = origami_machine::resolve(dir, &d.image);
-        path.starts_with(folder) || path.canonicalize().is_ok_and(|p| p.starts_with(&canonical))
+        path.starts_with(folder)
+            || dunce::canonicalize(&path).is_ok_and(|p| p.starts_with(&canonical))
     }) {
         return Err(CoreError::new(
             ErrorKind::Busy,
