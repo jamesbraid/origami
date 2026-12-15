@@ -712,10 +712,15 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(name: &str) -> Self {
+    /// A core that words everything for `platform`, whatever this host is.
+    fn new(name: &str, platform: Platform) -> Self {
         let root = scratch(name);
         let engine = Arc::new(FakeEngine::new());
-        let core = Core::new(Config::new(&root), vec![engine.clone()], None).unwrap();
+        let config = Config::for_host(
+            HostProfile::for_platform(platform),
+            &HostLayout::desktop(&root),
+        );
+        let core = Core::new(config, vec![engine.clone()], None).unwrap();
         Rig { root, engine, core }
     }
 
@@ -766,9 +771,36 @@ fn how_it_ended(w: &mut Words, what: &str, machine: &Machine) {
     );
 }
 
+/// Every network mode set and read back on a stopped machine, so what each one keeps
+/// and the Bridged words of the rig's platform are guarded.
+fn each_network(w: &mut Words, machine: &Machine) {
+    for (mode, device, address) in [
+        (NetworkMode::None, "", None),
+        (NetworkMode::User, "", None),
+        (NetworkMode::Private, "", None),
+        (NetworkMode::Tap, "", None),
+        (NetworkMode::Tap, "tap0", None),
+        (NetworkMode::Tap, "tap0", Some("192.168.1.20/24")),
+        (NetworkMode::Vmnet, "", None),
+        (NetworkMode::Vmnet, "/var/run/socket_vmnet", None),
+    ] {
+        let label = format!("{mode:?} {device:?} {address:?}");
+        w.item(
+            &format!("network {label}"),
+            machine
+                .set_network(mode, device, address, None)
+                .map(|r| r.lines),
+        );
+        w.item(
+            &format!("settings under {label}"),
+            machine.settings().map(|s| (s.network, s.shares)),
+        );
+    }
+}
+
 /// What a core over the fake engine says as machines are made, run, ended and edited.
 fn core_words() -> String {
-    let rig = Rig::new("core");
+    let rig = Rig::new("core", Platform::Linux);
     let mut w = Words::default();
     w.section("making a machine");
     let prom = rig.root.join("prom.bin");
@@ -867,28 +899,7 @@ fn core_words() -> String {
         "add share badly named",
         machine.apply_change(&share("two words")).err(),
     );
-    for (mode, device, address) in [
-        (NetworkMode::None, "", None),
-        (NetworkMode::User, "", None),
-        (NetworkMode::Private, "", None),
-        (NetworkMode::Tap, "", None),
-        (NetworkMode::Tap, "tap0", None),
-        (NetworkMode::Tap, "tap0", Some("192.168.1.20/24")),
-        (NetworkMode::Vmnet, "", None),
-        (NetworkMode::Vmnet, "/var/run/socket_vmnet", None),
-    ] {
-        let label = format!("{mode:?} {device:?} {address:?}");
-        w.item(
-            &format!("network {label}"),
-            machine
-                .set_network(mode, device, address, None)
-                .map(|r| r.lines),
-        );
-        w.item(
-            &format!("settings under {label}"),
-            machine.settings().map(|s| (s.network, s.shares)),
-        );
-    }
+    each_network(&mut w, &machine);
     w.item(
         "add share under Bridged",
         machine.apply_change(&share("other")).map(|r| r.lines),
@@ -984,6 +995,17 @@ fn core_words() -> String {
     text
 }
 
+/// The Bridged words and defaults of one desktop, which differ by platform.
+fn network_words(p: Platform) -> String {
+    let rig = Rig::new(&format!("network-{p:?}"), p);
+    let key = rig.create("fuel");
+    let machine = rig.core.open_machine(&key).unwrap();
+    let mut w = Words::default();
+    w.section("network");
+    each_network(&mut w, &machine);
+    w.into_text()
+}
+
 #[test]
 fn desktop_words_are_unchanged() {
     let mut files = vec![
@@ -993,6 +1015,7 @@ fn desktop_words_are_unchanged() {
     ];
     for (name, p) in DESKTOPS {
         files.push((format!("{name}.txt"), platform(p)));
+        files.push((format!("network-{name}.txt"), network_words(p)));
     }
     snapshot::check(files);
 }

@@ -87,6 +87,7 @@ impl NetworkSetting {
 /// defaults to the usual one. A change replaces the whole network, so only
 /// what the new mode uses is kept.
 pub(crate) fn change(
+    profile: &super::HostProfile,
     file: &MachineFile,
     mode: NetworkMode,
     device: &str,
@@ -96,7 +97,11 @@ pub(crate) fn change(
     let host = matches!(mode, NetworkMode::Tap | NetworkMode::Vmnet);
     let old = &file.network;
     let device = Some(device.trim()).filter(|d| !d.is_empty());
-    let setup = bridged_setup();
+    // Only the host's own socket_vmnet can be looked up; another platform shows the usual one.
+    let socket = (profile.platform == Platform::host())
+        .then(vmnet_endpoint)
+        .flatten();
+    let setup = bridged_setup_for(profile.platform, socket);
     let (mut endpoint, mut interface) = (None, None);
     match mode {
         NetworkMode::Private if old.mode == "private" => endpoint = old.endpoint.clone(),

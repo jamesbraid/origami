@@ -1,0 +1,256 @@
+
+== network
+network None "" None: Ok(
+    [
+        Line {
+            kind: Result,
+            text: "network: none",
+        },
+    ],
+)
+settings under None "" None: Ok(
+    (
+        NetworkSetting {
+            mode: None,
+            endpoint: None,
+            interface: None,
+            share_address: None,
+            subnet: "10.98.0.0/24",
+            mac: Some(
+                "08:00:69:e1:00:10",
+            ),
+            device: "",
+            mac_note: "Made from this machine's ID, 1.",
+            warnings: [],
+            host_dns: false,
+        },
+        [],
+    ),
+)
+network User "" None: Ok(
+    [
+        Line {
+            kind: Result,
+            text: "network: user",
+        },
+        Line {
+            kind: Detail,
+            text: "subnet: 10.98.0.0/24",
+        },
+    ],
+)
+settings under User "" None: Ok(
+    (
+        NetworkSetting {
+            mode: User,
+            endpoint: None,
+            interface: None,
+            share_address: None,
+            subnet: "10.98.0.0/24",
+            mac: Some(
+                "08:00:69:e1:00:10",
+            ),
+            device: "",
+            mac_note: "Made from this machine's ID, 1.",
+            warnings: [],
+            host_dns: false,
+        },
+        [],
+    ),
+)
+network Private "" None: Ok(
+    [
+        Line {
+            kind: Result,
+            text: "network: private",
+        },
+        Line {
+            kind: Detail,
+            text: "subnet: 10.98.0.0/24",
+        },
+        Line {
+            kind: Advice,
+            text: "A guest that ran on the old network keeps its address until, as root in IRIX, you run rm /var/adm/proclaim.lease_info* /etc/resolv.conf and restart it.",
+        },
+    ],
+)
+settings under Private "" None: Ok(
+    (
+        NetworkSetting {
+            mode: Private,
+            endpoint: None,
+            interface: None,
+            share_address: None,
+            subnet: "10.98.0.0/24",
+            mac: Some(
+                "08:00:69:e1:00:10",
+            ),
+            device: "",
+            mac_note: "Made from this machine's ID, 1.",
+            warnings: [],
+            host_dns: false,
+        },
+        [],
+    ),
+)
+network Tap "" None: Err(
+    CoreError {
+        kind: Invalid,
+        message: "Enter the network adapter to use Bridged.",
+        detail: None,
+        fix: None,
+    },
+)
+settings under Tap "" None: Ok(
+    (
+        NetworkSetting {
+            mode: Private,
+            endpoint: None,
+            interface: None,
+            share_address: None,
+            subnet: "10.98.0.0/24",
+            mac: Some(
+                "08:00:69:e1:00:10",
+            ),
+            device: "",
+            mac_note: "Made from this machine's ID, 1.",
+            warnings: [],
+            host_dns: false,
+        },
+        [],
+    ),
+)
+network Tap "tap0" None: Ok(
+    [
+        Line {
+            kind: Result,
+            text: "network: tap",
+        },
+        Line {
+            kind: Advice,
+            text: "A guest that ran on the old network keeps its address until, as root in IRIX, you run rm /var/adm/proclaim.lease_info* /etc/resolv.conf and restart it.",
+        },
+    ],
+)
+settings under Tap "tap0" None: Ok(
+    (
+        NetworkSetting {
+            mode: Tap,
+            endpoint: None,
+            interface: Some(
+                "tap0",
+            ),
+            share_address: None,
+            subnet: "10.98.0.0/24",
+            mac: Some(
+                "08:00:69:e1:00:10",
+            ),
+            device: "tap0",
+            mac_note: "Made from this machine's ID, 1.",
+            warnings: [
+                "Origami can only check machines in this library. A computer on your network that uses the same Ethernet address will clash with this machine.",
+            ],
+            host_dns: false,
+        },
+        [],
+    ),
+)
+network Tap "tap0" Some("192.168.1.20/24"): Ok(
+    [
+        Line {
+            kind: Result,
+            text: "network: tap",
+        },
+    ],
+)
+settings under Tap "tap0" Some("192.168.1.20/24"): Ok(
+    (
+        NetworkSetting {
+            mode: Tap,
+            endpoint: None,
+            interface: Some(
+                "tap0",
+            ),
+            share_address: Some(
+                "192.168.1.20/24",
+            ),
+            subnet: "10.98.0.0/24",
+            mac: Some(
+                "08:00:69:e1:00:10",
+            ),
+            device: "tap0",
+            mac_note: "Made from this machine's ID, 1.",
+            warnings: [
+                "Origami can only check machines in this library. A computer on your network that uses the same Ethernet address will clash with this machine.",
+            ],
+            host_dns: false,
+        },
+        [],
+    ),
+)
+network Vmnet "" None: Ok(
+    [
+        Line {
+            kind: Result,
+            text: "network: vmnet",
+        },
+        Line {
+            kind: Advice,
+            text: "A guest that ran on the old network keeps its address until, as root in IRIX, you run rm /var/adm/proclaim.lease_info* /etc/resolv.conf and restart it.",
+        },
+    ],
+)
+settings under Vmnet "" None: Ok(
+    (
+        NetworkSetting {
+            mode: Vmnet,
+            endpoint: Some(
+                "OpenVPN TAP-Windows6",
+            ),
+            interface: None,
+            share_address: None,
+            subnet: "10.98.0.0/24",
+            mac: Some(
+                "08:00:69:e1:00:10",
+            ),
+            device: "OpenVPN TAP-Windows6",
+            mac_note: "Made from this machine's ID, 1.",
+            warnings: [
+                "Origami can only check machines in this library. A computer on your network that uses the same Ethernet address will clash with this machine.",
+            ],
+            host_dns: false,
+        },
+        [],
+    ),
+)
+network Vmnet "/var/run/socket_vmnet" None: Ok(
+    [
+        Line {
+            kind: Result,
+            text: "network: vmnet",
+        },
+    ],
+)
+settings under Vmnet "/var/run/socket_vmnet" None: Ok(
+    (
+        NetworkSetting {
+            mode: Vmnet,
+            endpoint: Some(
+                "/var/run/socket_vmnet",
+            ),
+            interface: None,
+            share_address: None,
+            subnet: "10.98.0.0/24",
+            mac: Some(
+                "08:00:69:e1:00:10",
+            ),
+            device: "/var/run/socket_vmnet",
+            mac_note: "Made from this machine's ID, 1.",
+            warnings: [
+                "Origami can only check machines in this library. A computer on your network that uses the same Ethernet address will clash with this machine.",
+            ],
+            host_dns: false,
+        },
+        [],
+    ),
+)

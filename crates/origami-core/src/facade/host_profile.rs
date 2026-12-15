@@ -9,6 +9,8 @@ use std::time::Duration;
 
 #[derive(Clone, Copy, Debug)]
 pub struct HostProfile {
+    /// The platform whose words this host shows, such as how Bridged is set up.
+    pub platform: Platform,
     /// The offerings this host runs, or every one the engines list.
     pub offerings: Option<&'static [AndroidOffering]>,
     /// Start newly created machines with networking disabled.
@@ -39,6 +41,7 @@ pub struct HostProfile {
 impl HostProfile {
     pub const fn desktop() -> Self {
         Self {
+            platform: Platform::Linux,
             offerings: None,
             offline_by_default: false,
             memory_admission: false,
@@ -56,6 +59,7 @@ impl HostProfile {
 
     pub const fn android() -> Self {
         Self {
+            platform: Platform::Android,
             offerings: Some(ANDROID_OFFERINGS),
             offline_by_default: true,
             memory_admission: true,
@@ -76,10 +80,15 @@ impl HostProfile {
         match platform {
             Platform::Android => Self::android(),
             Platform::Macos => Self {
+                platform: Platform::Macos,
                 bridged_mode: Some(NetworkMode::Vmnet),
                 ..Self::desktop()
             },
-            Platform::Windows | Platform::Linux => Self::desktop(),
+            Platform::Windows => Self {
+                platform: Platform::Windows,
+                ..Self::desktop()
+            },
+            Platform::Linux => Self::desktop(),
         }
     }
 

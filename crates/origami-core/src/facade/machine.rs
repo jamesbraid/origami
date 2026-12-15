@@ -1145,8 +1145,15 @@ impl Machine {
     ) -> CoreResult<crate::Report> {
         let file =
             origami_machine::read_machine(self.inner.dir.path()).map_err(CoreError::machine)?;
-        let change = super::network::change(&file, mode, device, share_address, subnet)
-            .map_err(|text| CoreError::new(ErrorKind::Invalid, text))?;
+        let change = super::network::change(
+            &self.inner.shared.profile,
+            &file,
+            mode,
+            device,
+            share_address,
+            subnet,
+        )
+        .map_err(|text| CoreError::new(ErrorKind::Invalid, text))?;
         self.apply_change(&Change::SetNetwork(change))
     }
 
