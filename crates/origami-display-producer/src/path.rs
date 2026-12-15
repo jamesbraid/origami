@@ -904,6 +904,8 @@ mod tests {
         }
     }
 
+    /// The stand-in hardware buffer, carried on a Unix side socket: a test that
+    /// needs it to be lent is `cfg(unix)`.
     fn ahb() -> KindOffer {
         KindOffer::new(gb::KIND_AHB, &[FOURCC_AB24])
     }
@@ -937,6 +939,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_viewer_holding_its_first_gpu_buffer_is_sent_the_next_picture_in_another_slot() {
         let mut rig = Rig::new(cfg());
         let (mut c, vi) = rig.join(&[ahb()]);
@@ -1761,6 +1764,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_shared_memory_set_that_cannot_be_fitted_is_error_limit_with_the_size() {
         let mut rig = Rig::new(Config {
             max_head_bytes: 65_536,
@@ -1779,6 +1783,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn an_allocation_that_fails_mid_stream_ends_the_connection_with_reason_4() {
         let mut rig = Rig::new(Config {
             fault: GpuFault {
@@ -1805,6 +1810,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_handle_that_cannot_be_carried_mid_stream_ends_the_connection_with_reason_7() {
         let mut rig = Rig::new(Config {
             fault: GpuFault {
@@ -1841,6 +1847,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn each_path_and_each_failure_is_one_log_line_naming_the_viewer_and_head() {
         let mut rig = Rig::new(cfg());
         let (_c, _) = rig.join(&[ahb()]);
@@ -1862,6 +1869,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_temporary_reason_is_logged_once_a_minute_and_counted_every_time() {
         let mut rig = Rig::new(cfg());
         let (_a, _) = rig.join(&[ahb()]);
