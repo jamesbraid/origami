@@ -229,5 +229,8 @@ jobs:
         if: always()
         with:
           name: windows-selftest
-          path: apps/windows/selftest-out
+          # The seeded machines' disks are ~10 GB a run; their logs and the screenshots are what we read.
+          path: |
+            apps/windows/selftest-out
+            !apps/windows/selftest-out/library/*/drives/**
           if-no-files-found: warn
