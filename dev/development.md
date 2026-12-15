@@ -375,7 +375,7 @@ plain `adb install` also installs for every other user and work profile on the d
 and the scripts here all pass `--user current`. The `instrumented` job of `app-android.yml` does this on
 a phone emulator on Forgejo's `podman-kvm` runner, the only one with
 `/dev/kvm`. It runs only when dispatched. The tests that boot a guest (`privateQemu`, `privateIris`,
-`realRuntime`, `privateGuestDisplay`, `nbdOctane`, `overlayProbe`, `realDns`,
+`realRuntime`, `privateGuestDisplay`, `overlayProbe`, `realDns`,
 `nativeDns`) need QEMU, Iris and a disk, and stay skipped there. The debug
 build packages `x86_64` libraries. None of this is a
 guest boot: before a release, boot an IRIX disk on Indy and Octane2 and check
