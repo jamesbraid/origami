@@ -635,7 +635,7 @@ fn inherited(fd: i32) -> Result<Option<UnixListener>, String> {
     Ok(Some(unsafe { UnixListener::from_raw_fd(fd) }))
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn listening(fd: i32) -> bool {
     let mut on: libc::c_int = 0;
     let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
@@ -650,6 +650,53 @@ fn listening(fd: i32) -> bool {
         )
     };
     r == 0 && on != 0
+}
+
+/// macOS refuses `getsockopt(SO_ACCEPTCONN)` with ENOPROTOOPT, so ask libproc for
+/// the socket's option flags instead.
+#[cfg(target_os = "macos")]
+fn listening(fd: i32) -> bool {
+    /// The start of `struct socket_fdinfo`, which `proc_pidfdinfo` fills whole: a
+    /// `proc_fileinfo`, then a `socket_info` led by a `vinfo_stat`.
+    #[allow(dead_code)] // only the options are read; the rest holds the layout
+    #[repr(C)]
+    struct SocketFdInfo {
+        file: [u8; 24],
+        stat: [u8; 136],
+        so: u64,
+        pcb: u64,
+        ty: i32,
+        protocol: i32,
+        family: i32,
+        options: i16,
+        /// Room for the rest of the struct, which the call also writes.
+        rest: [u8; 4096],
+    }
+    const PROC_PIDFDSOCKETINFO: libc::c_int = 3;
+    extern "C" {
+        fn proc_pidfdinfo(
+            pid: libc::c_int,
+            fd: libc::c_int,
+            flavor: libc::c_int,
+            buffer: *mut libc::c_void,
+            buffersize: libc::c_int,
+        ) -> libc::c_int;
+    }
+    // SAFETY: all fields are plain integers and bytes, for which zero is valid.
+    let mut info: SocketFdInfo = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` is writable for the size given.
+    let got = unsafe {
+        proc_pidfdinfo(
+            libc::getpid(),
+            fd,
+            PROC_PIDFDSOCKETINFO,
+            (&mut info as *mut SocketFdInfo).cast(),
+            std::mem::size_of::<SocketFdInfo>() as libc::c_int,
+        )
+    };
+    // A short or zero count is a failure, such as a descriptor that is not a socket.
+    got > std::mem::offset_of!(SocketFdInfo, options) as libc::c_int
+        && info.options & libc::SO_ACCEPTCONN as i16 != 0
 }
 
 #[cfg(not(unix))]
@@ -2188,6 +2235,18 @@ mod tests {
             libc::close(fds[0]);
             libc::close(fds[1]);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_listening_socket_counts_as_listening() {
+        use std::os::fd::AsRawFd;
+        let dir = Dir::new("listening");
+        let l = std::os::unix::net::UnixListener::bind(dir.sock()).unwrap();
+        assert!(listening(l.as_raw_fd()));
+        let (a, _b) = UnixStream::pair().unwrap();
+        assert!(!listening(a.as_raw_fd()));
+        assert!(!listening(-1));
     }
 
     #[cfg(unix)]
