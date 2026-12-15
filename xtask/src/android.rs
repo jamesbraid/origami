@@ -1803,16 +1803,58 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
         assert!(contents_error(&files, &qemu).contains("arm64-v8a"));
     }
 
+    /// Write an executable script from a child, so no fork by another test thread can inherit
+    /// a write descriptor and make running it fail with "Text file busy".
+    #[cfg(unix)]
+    fn executable(path: &Path, body: &str) {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut writer = Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        write!(writer.stdin.take().unwrap(), "#!/bin/sh\n{body}").unwrap();
+        assert!(writer.wait().unwrap().success());
+    }
+
     /// An `apksigner` that prints the certificates listed in `<apk>.certs`.
     #[cfg(unix)]
     fn fake_tools(dir: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let tools = dir.join("tools");
         fs::create_dir_all(&tools).unwrap();
-        let apksigner = tools.join("apksigner");
-        fs::write(&apksigner, "#!/bin/sh\ncat \"$3.certs\"\n").unwrap();
-        fs::set_permissions(&apksigner, fs::Permissions::from_mode(0o755)).unwrap();
+        executable(&tools.join("apksigner"), "cat \"$3.certs\"\n");
         tools
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_script_runs_while_other_threads_fork() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Stop<'a>(&'a AtomicBool);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let dir = scratch("busy");
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while !stop.load(Ordering::Relaxed) {
+                        Command::new("true").status().unwrap();
+                    }
+                });
+            }
+            let _stop = Stop(&stop);
+            for i in 0..200 {
+                let tool = dir.join(format!("tool{i}"));
+                executable(&tool, "exit 0\n");
+                assert!(Command::new(&tool).status().unwrap().success());
+            }
+        });
     }
 
     #[cfg(unix)]

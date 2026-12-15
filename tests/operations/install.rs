@@ -396,18 +396,15 @@ fn gone(pid: u32) -> bool {
 /// An Instigator that starts a grandchild, as a real one starts its helpers.
 #[cfg(unix)]
 fn forking_instigator(dir: &Path) -> (PathBuf, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let pids = dir.join("grandchild.pid");
     let script = dir.join("instigator.sh");
-    fs::write(
+    support::script(
         &script,
-        format!(
-            "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\nsleep 300 &\necho $! > {}\nwait\n",
+        &format!(
+            "[ \"$1\" = --version ] && exit 0\nsleep 300 &\necho $! > {}\nwait\n",
             pids.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     (script, pids)
 }
 
@@ -511,18 +508,12 @@ fn a_second_ask_for_the_server_is_the_same_one_and_a_setup_under_it_is_refused()
 /// The fake Instigator with `switches` set, as a program the core can run.
 #[cfg(unix)]
 fn fake_instigator(dir: &Path, switches: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let fake = support::fake_runtime(dir).join("instigator");
     let script = dir.join("instigator.sh");
-    fs::write(
+    support::script(
         &script,
-        format!(
-            "#!/bin/sh\nORIGAMI_FAKE={switches} exec {} \"$@\"\n",
-            fake.display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        &format!("ORIGAMI_FAKE={switches} exec {} \"$@\"\n", fake.display()),
+    );
     script
 }
 

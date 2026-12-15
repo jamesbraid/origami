@@ -13,6 +13,22 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
+/// Write an executable script from a child, so no fork by another test thread can inherit
+/// a write descriptor and make running it fail with "Text file busy".
+#[cfg(unix)]
+pub fn script(path: &Path, body: &str) {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut writer = Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    write!(writer.stdin.take().unwrap(), "#!/bin/sh\n{body}").unwrap();
+    assert!(writer.wait().unwrap().success());
+}
+
 /// The product binary Cargo built for this test.
 pub const ORIGAMI: &str = env!("CARGO_BIN_EXE_origami");
 
