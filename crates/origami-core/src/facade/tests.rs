@@ -4393,6 +4393,8 @@ fn private_chd_copy_publishes_a_verified_managed_receipt() {
     assert!(!stage.exists());
 }
 
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn a_copied_cd_attach_and_eject_can_repeat_without_leaving_copies() {
     let f = fixture_private();
@@ -4426,7 +4428,8 @@ fn a_copied_cd_attach_and_eject_can_repeat_without_leaving_copies() {
             .starts_with(".android-cd-")));
 }
 
-#[cfg(unix)]
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn ejecting_a_copied_cd_preserves_shared_and_symlinked_files() {
     let f = fixture_private();
@@ -4469,6 +4472,8 @@ fn ejecting_a_copied_cd_preserves_shared_and_symlinked_files() {
     assert_eq!(std::fs::read(external.join("target.iso")).unwrap(), b"keep");
 }
 
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn an_interrupted_cd_import_is_cleared_by_the_next_one() {
     let f = fixture_private();
@@ -4500,6 +4505,8 @@ fn an_interrupted_cd_import_is_cleared_by_the_next_one() {
     assert!(source.exists());
 }
 
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn a_copied_cd_is_refused_when_the_machine_already_has_one() {
     let f = fixture_private();
@@ -4517,6 +4524,8 @@ fn a_copied_cd_is_refused_when_the_machine_already_has_one() {
     assert_eq!(machine.settings().unwrap().drives.len(), 1);
 }
 
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn a_copied_cd_must_be_a_raw_image_before_anything_is_copied() {
     let f = fixture_private();
@@ -4542,6 +4551,8 @@ fn a_copied_cd_must_be_a_raw_image_before_anything_is_copied() {
     assert!(!Path::new(&machine.name()).join("drives").exists());
 }
 
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn a_failed_cd_import_preserves_the_source_and_cleans_the_slot() {
     let f = fixture_private();

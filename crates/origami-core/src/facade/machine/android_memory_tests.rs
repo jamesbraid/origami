@@ -2,6 +2,7 @@ use super::super::android_machines::AndroidHostMemory;
 use super::super::{
     AndroidError, Config, Core, CreateRequest, ErrorKind, HostProfile, OperationState,
 };
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use crate::Change;
 use origami_engine::fake::FakeEngine;
 use origami_engine::{
@@ -154,6 +155,7 @@ fn host_memory() -> AndroidHostMemory {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn shared_qemu_machine(root: &Path) -> (Core, Core, String) {
     let first = Core::new(
         android_config(root),
@@ -250,6 +252,8 @@ fn android_atomic_qemu_disk_copy_can_resolve_firmware_without_a_local_prom() {
     );
 }
 
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn only_a_user_mode_machine_of_an_engine_that_asks_for_dns_needs_the_host_to_answer_it() {
     let wants_dns = |engine: QemuTestEngine, id: &str, mode| {
@@ -353,6 +357,8 @@ fn android_atomic_image_copy_can_use_engine_resolved_qemu_firmware() {
     assert_eq!(machine.settings().unwrap().drives.len(), 1);
 }
 
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn an_open_core_checks_start_memory_after_another_core_edits_machine_toml() {
     let root = tempfile::tempdir().unwrap();
@@ -366,6 +372,8 @@ fn an_open_core_checks_start_memory_after_another_core_edits_machine_toml() {
     assert!(!stale.android_memory_admission().allowed);
 }
 
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn start_refuses_a_machine_whose_on_disk_memory_changed_after_open() {
     let root = tempfile::tempdir().unwrap();
@@ -387,6 +395,8 @@ fn start_refuses_a_machine_whose_on_disk_memory_changed_after_open() {
     }
 }
 
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn start_refuses_an_unapproved_product_changed_after_open() {
     let root = tempfile::tempdir().unwrap();
@@ -408,6 +418,8 @@ fn start_refuses_an_unapproved_product_changed_after_open() {
     assert!(editing.view().state == super::super::MachineState::NotRunning);
 }
 
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn concurrent_starts_hold_memory_through_pause_and_release_on_exit() {
     use super::super::{Control, StopKind};
@@ -492,6 +504,8 @@ fn concurrent_starts_hold_memory_through_pause_and_release_on_exit() {
     );
 }
 
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn cancelled_start_releases_its_pending_memory_reservation() {
     let root = tempfile::tempdir().unwrap();
@@ -530,6 +544,8 @@ fn cancelled_start_releases_its_pending_memory_reservation() {
     assert!(fits(&core));
 }
 
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn watcher_spawn_failure_releases_memory_before_engine_launch() {
     let root = tempfile::tempdir().unwrap();
@@ -569,6 +585,8 @@ fn watcher_spawn_failure_releases_memory_before_engine_launch() {
     assert!(fits(&core));
 }
 
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn failed_watcher_handoff_reaps_exited_session_before_next_admission() {
     use super::super::StopKind;
@@ -682,6 +700,7 @@ fn a_size_the_device_cannot_hold_is_blocked_in_the_core_words() {
 }
 
 /// Whether the catalogue says the 64 MiB Octane2 fits beside what runs.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn fits(core: &Core) -> bool {
     let all = core.catalogue().unwrap();
     let octane = all.iter().find(|o| o.id == "octane2.1").unwrap();
@@ -693,6 +712,8 @@ fn fits(core: &Core) -> bool {
         .allowed
 }
 
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn the_android_profile_decides_offerings_offline_creation_and_removal_on_any_host() {
     let root = tempfile::tempdir().unwrap();
@@ -842,6 +863,8 @@ fn the_android_profile_refuses_an_image_used_in_place_and_an_empty_disk() {
     assert!(!root.path().join("m").exists());
 }
 
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn a_machine_says_why_it_cannot_start_under_each_rule() {
     use super::super::StartProblemKind;
@@ -911,6 +934,8 @@ fn a_machine_says_why_it_cannot_start_under_each_rule() {
     );
 }
 
+// Private creation publishes with renameat2, which only Linux and Android have.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn a_machine_lists_the_network_modes_its_host_offers_and_starts() {
     use crate::NetworkMode as M;
