@@ -6,7 +6,6 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 
 internal fun ComposeContentTestRule.revealGuestToolbar() {
@@ -20,9 +19,12 @@ internal fun ComposeContentTestRule.openGuestMore() {
     onNodeWithTag("guest-toolbar-more").assertIsDisplayed().performClick()
 }
 
-/** Presses Show screen when the guest still offers it: the picture can mount between the check and the press. */
+/** Presses Show screen if still offered; the picture can mount mid-press, and a button
+ *  and a snackbar can both offer it. */
 internal fun ComposeContentTestRule.showScreenIfOffered() {
-    runCatching { onNodeWithText(uniffi.origami_ffi.origamiUiString(uniffi.origami_ffi.OrigamiUiString.SHOW_SCREEN)).performClick() }
+    runCatching {
+        onAllNodesWithText(uniffi.origami_ffi.origamiUiString(uniffi.origami_ffi.OrigamiUiString.SHOW_SCREEN)).onFirst().performClick()
+    }
 }
 
 /** Presses Show screen until the surface mounts: the offer can be a button and a snackbar at once, or gone mid-press. */
