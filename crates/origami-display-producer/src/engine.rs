@@ -1466,6 +1466,7 @@ mod tests {
 mod head_slot_tests {
     use super::*;
     use crate::Producer;
+    #[cfg(unix)]
     use std::sync::{Arc, Mutex};
 
     struct NoHost;
@@ -1499,7 +1500,9 @@ mod head_slot_tests {
     }
 
     // The host's image has the wrong size: the producer refuses it and must still free it.
+    #[cfg(unix)]
     struct Bad(Arc<Mutex<(u32, u32)>>);
+    #[cfg(unix)]
     impl Host for Bad {
         fn gpu_image_new(
             &mut self,
@@ -1519,6 +1522,8 @@ mod head_slot_tests {
     }
 
     #[test]
+    // The test board makes dma-bufs, which only Unix hosts have.
+    #[cfg(unix)]
     fn refused_image_is_freed_to_host() {
         let c = Arc::new(Mutex::new((0, 0)));
         let mut e = Engine::new(
