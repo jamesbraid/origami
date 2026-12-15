@@ -345,6 +345,14 @@ impl V {
         )
     }
 
+    /// A stimulus that undoes a check's change, answered before the caller drops this
+    /// connection: a closed socket may lose what it had not yet been read.
+    pub fn restore(&mut self, head: u32, kind: u32, seed: u64, step: u32, arg: u32) {
+        let _ = self
+            .stim(head, kind, seed, step, arg)
+            .and_then(|()| self.sync());
+    }
+
     pub fn pat(&self, head: u32, pat: u32, seed: u64, step: u32) -> R<()> {
         self.stim(head, testext::kind::PATTERN, seed, step, pat)
     }

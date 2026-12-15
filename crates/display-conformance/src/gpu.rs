@@ -1,6 +1,9 @@
 //! The GPU-path rows: `qemu.gpu-buffers`, `PATH`, `ERROR GPU_BUFFERS`, the reason codes and the
 //! first-frame and retirement rules. The viewer is a raw socket: no importer stands in the way.
 
+// Without a side socket (Windows) most of these rows do not run, and what only they use goes idle.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+
 use crate::checks::{Ctx, SEED, WAIT};
 use crate::client::*;
 use crate::ensure;
@@ -340,6 +343,7 @@ fn control(t: &Target) -> R<V> {
 }
 
 /// A producer's `PATH` shape for a head that is on shared memory.
+#[cfg(unix)]
 fn on_shm(p: &gb::Path, reason: u32) -> R<()> {
     ensure!(
         p.kind == gb::KIND_SHM && p.reason == reason,
@@ -354,6 +358,7 @@ fn on_shm(p: &gb::Path, reason: u32) -> R<()> {
 
 /// After a fall back the head carries shared-memory slots and a whole first
 /// frame from a fresh sample.
+#[cfg(unix)]
 fn shm_frame(g: &mut G, ctl: &mut V, step: u32) -> R<()> {
     ensure!(
         g.slots()
@@ -448,6 +453,7 @@ pub fn join_lends(c: &Ctx) -> R<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 pub fn join_falls_back(c: &Ctx) -> R<()> {
     let mut ctl = control(&c.t)?;
     // A format the producer does not make.
@@ -514,6 +520,7 @@ pub fn join_falls_back(c: &Ctx) -> R<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 pub fn second_viewer_is_shared(c: &Ctx) -> R<()> {
     let mut ctl = control(&c.t)?;
     let a = G::connect(&c.t, &[ahb()])?;
@@ -552,7 +559,7 @@ pub fn second_viewer_is_shared(c: &Ctx) -> R<()> {
         0,
     )?;
     let res = b.wait_for("a second PATH", |g| g.paths().len() == 2);
-    let _ = ctl.stim(0, kind::MODE, c.w as u64 | (c.h as u64) << 16, 0, 0);
+    ctl.restore(0, kind::MODE, c.w as u64 | (c.h as u64) << 16, 0, 0);
     res?;
     let p = &b.paths()[1].1;
     ensure!(
@@ -678,6 +685,7 @@ pub fn buffer_holds_its_frame(c: &Ctx) -> R<()> {
     res
 }
 
+#[cfg(unix)]
 pub fn viewer_import_failed(c: &Ctx) -> R<()> {
     // A device lost once re-creates the set on the same kind.
     {
@@ -758,8 +766,9 @@ pub fn first_frame_is_fresh(c: &Ctx) -> R<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 pub fn mode_change_path(c: &Ctx) -> R<()> {
-    let ctl = control(&c.t)?;
+    let mut ctl = control(&c.t)?;
     let mut g = G::connect(&c.t, &[ahb()])?;
     ensure!(g.only_path()?.kind == gb::KIND_AHB, "no hardware buffers");
     ctl.stim(
@@ -770,7 +779,7 @@ pub fn mode_change_path(c: &Ctx) -> R<()> {
         0,
     )?;
     let res = g.wait_for("a second PATH", |g| g.paths().len() == 2);
-    let _ = ctl.stim(0, kind::MODE, c.w as u64 | (c.h as u64) << 16, 0, 0);
+    ctl.restore(0, kind::MODE, c.w as u64 | (c.h as u64) << 16, 0, 0);
     res?;
     let paths = g.paths();
     let (at, p) = &paths[1];
@@ -1098,7 +1107,7 @@ pub fn board_adapter_is_matched(c: &Ctx) -> R<()> {
         );
         Ok(())
     })();
-    let _ = ctl.stim(0, kind::GPU_ADAPTER, 0, 0, 1);
+    ctl.restore(0, kind::GPU_ADAPTER, 0, 0, 1);
     let _ = lend(&mut ctl, false);
     res
 }

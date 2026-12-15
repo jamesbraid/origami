@@ -135,10 +135,12 @@ pub const CHECKS: &[(&str, Check)] = &[
     ("gpu/no-extension-no-path", crate::gpu::no_extension),
     #[cfg(unix)]
     ("gpu/join-lends-the-kind", crate::gpu::join_lends),
+    #[cfg(unix)]
     (
         "gpu/join-falls-back-with-a-reason",
         crate::gpu::join_falls_back,
     ),
+    #[cfg(unix)]
     (
         "gpu/second-viewer-is-shared-then-notified",
         crate::gpu::second_viewer_is_shared,
@@ -153,11 +155,13 @@ pub const CHECKS: &[(&str, Check)] = &[
         "gpu/hardware-buffer-is-filled-before-its-frame",
         crate::gpu::buffer_holds_its_frame,
     ),
+    #[cfg(unix)]
     (
         "gpu/viewer-import-failed-with-text",
         crate::gpu::viewer_import_failed,
     ),
     ("gpu/first-frame-is-fresh", crate::gpu::first_frame_is_fresh),
+    #[cfg(unix)]
     ("gpu/mode-change-sends-a-path", crate::gpu::mode_change_path),
     #[cfg(target_os = "linux")]
     (
@@ -505,7 +509,7 @@ fn handles_window(c: &Ctx) -> R<()> {
         Ok(())
     };
     for h in added.into_iter().rev() {
-        let _ = ctl.stim(h, kind::HEAD, 0, 0, 0);
+        ctl.restore(h, kind::HEAD, 0, 0, 0);
     }
     result
 }
@@ -907,7 +911,7 @@ fn flow_still_head(c: &Ctx) -> R<()> {
         );
         Ok(())
     })();
-    let _ = ctl.stim(h, kind::HEAD, 0, 0, 0);
+    ctl.restore(h, kind::HEAD, 0, 0, 0);
     r
 }
 
@@ -1457,7 +1461,7 @@ fn heads_mode(c: &Ctx) -> R<()> {
         );
         Ok(())
     })();
-    let _ = ctl.stim(0, kind::MODE, c.w as u64 | (c.h as u64) << 16, 0, 0);
+    ctl.restore(0, kind::MODE, c.w as u64 | (c.h as u64) << 16, 0, 0);
     res?;
     // A removed head's requests are dropped.
     let mut a = V::connect(&c.t, &Opts::default().no_input())?;
@@ -1501,7 +1505,7 @@ fn heads_mode_too_large(c: &Ctx) -> R<()> {
         );
         Ok(())
     })();
-    let _ = ctl.stim(0, kind::MODE, c.w as u64 | (c.h as u64) << 16, 0, 0);
+    ctl.restore(0, kind::MODE, c.w as u64 | (c.h as u64) << 16, 0, 0);
     res
 }
 
@@ -1536,7 +1540,7 @@ fn heads_removal_frees(c: &Ctx) -> R<()> {
         Ok(())
     })();
     if res.is_err() {
-        let _ = a.stim(hn, kind::HEAD, 0, 0, 0);
+        a.restore(hn, kind::HEAD, 0, 0, 0);
     }
     res
 }
@@ -2047,7 +2051,7 @@ fn input_owner(c: &Ctx) -> R<()> {
             .any(|x| x.kind == echo::KEY && x.code == 42 && x.a == 0 && x.head == hn),
         "a key held on head {hn} was not released on that head: {e:?}"
     );
-    let _ = ctl.stim(hn, kind::HEAD, 0, 0, 0);
+    ctl.restore(hn, kind::HEAD, 0, 0, 0);
     Ok(())
 }
 
@@ -2089,7 +2093,7 @@ fn input_release(c: &Ctx) -> R<()> {
         .ok_or("a disconnect did not release the owner's held key")?;
         Ok(())
     })();
-    let _ = ctl.stim(hn, kind::HEAD, 0, 0, 0);
+    ctl.restore(hn, kind::HEAD, 0, 0, 0);
     res
 }
 
@@ -2362,7 +2366,7 @@ fn wide_pixels(c: &Ctx) -> R<()> {
         settle_depth(&mut w, wire::FOURCC_XR24, pattern::LINES, 4)?.release_quiet();
         Ok(())
     })();
-    let _ = ctl.stim(0, kind::WIDE, 0, 0, 0);
+    ctl.restore(0, kind::WIDE, 0, 0, 0);
     res
 }
 
@@ -2383,7 +2387,7 @@ fn wide_black_line(c: &Ctx) -> R<()> {
         settle_depth(&mut w, wire::FOURCC_XB30, pattern::BAR, 1)?.release_quiet();
         Ok(())
     })();
-    let _ = ctl.stim(0, kind::WIDE, 0, 0, 0);
+    ctl.restore(0, kind::WIDE, 0, 0, 0);
     res
 }
 
@@ -2418,7 +2422,7 @@ fn wide_unused_counters(c: &Ctx) -> R<()> {
             })
         })();
         if wide {
-            let _ = ctl.stim(0, kind::WIDE, 0, 0, 0);
+            ctl.restore(0, kind::WIDE, 0, 0, 0);
             let _ = ctl.sync();
         }
         res
@@ -2608,7 +2612,7 @@ fn steer_click_order(c: &Ctx) -> R<()> {
 /// A guest whose pointer device turns absolute or relative later reaches viewers in a new HEAD,
 /// which is not a mode change.
 fn heads_pointer_mode(c: &Ctx) -> R<()> {
-    let ctl = V::connect(&c.t, &Opts::default().no_input())?;
+    let mut ctl = V::connect(&c.t, &Opts::default().no_input())?;
     // A steering viewer is told the head's own mode, so restoring what it saw restores the head.
     let mut v = V::connect(&c.t, &Opts::default().no_input().steer(1, 2))?;
     let first = v.head(0)?;
@@ -2635,7 +2639,7 @@ fn heads_pointer_mode(c: &Ctx) -> R<()> {
         }
         Ok(())
     })();
-    let _ = ctl.stim(0, kind::POINTER_MODE, 0, 0, first.pointer_mode);
+    ctl.restore(0, kind::POINTER_MODE, 0, 0, first.pointer_mode);
     res
 }
 
@@ -2768,7 +2772,7 @@ fn steer_cancel_other(c: &Ctx) -> R<()> {
         )?;
         expect_done(&mut b, 4, None)
     })();
-    let _ = ctl.stim(0, kind::MODE, c.w as u64 | (c.h as u64) << 16, 0, 0);
+    ctl.restore(0, kind::MODE, c.w as u64 | (c.h as u64) << 16, 0, 0);
     res
 }
 
