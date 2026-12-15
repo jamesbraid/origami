@@ -505,6 +505,8 @@ mod tests {
     }
 
     #[test]
+    // The container takes Linux paths, which Windows renders with backslashes.
+    #[cfg(unix)]
     fn a_relative_output_directory_is_made_absolute_for_the_container() {
         // The container starts in the checkout, not where the command was run.
         let cwd = Path::new("/w/sub");
