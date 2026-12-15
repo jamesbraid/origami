@@ -678,7 +678,7 @@ install plan: Ok(
 install guide: Err(
     CoreError {
         kind: NotFound,
-        message: "cannot read <library>/indy/install/media.toml: No such file or directory (os error 2). Configure installation first with origami install-init <library>/indy --mac MAC --profile standard",
+        message: "cannot read <library>/indy/install/media.toml: <os error>. Configure installation first with origami install-init <library>/indy --mac MAC --profile standard",
         detail: None,
         fix: None,
     },

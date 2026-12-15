@@ -984,15 +984,84 @@ fn core_words() -> String {
     how_it_ended(&mut w, "force quit", &machine);
 
     let root = rig.root.display().to_string();
-    let mut text = w.into_text().replace(&root, "<library>");
-    // Diagnostics shows the home folder as ~, so a library under it (as on CI runners) appears that way.
-    if let Some(rest) = std::env::var("HOME")
-        .ok()
-        .and_then(|h| root.strip_prefix(&h).map(str::to_owned))
-    {
-        text = text.replace(&format!("~{rest}"), "<library>");
+    // Diagnostics hides the home folder, so a library under it shows as ~ and a rest.
+    let hidden = Redactor::here().apply(&root);
+    neutral(&w.into_text(), &[root, hidden], |code| {
+        std::io::Error::from_raw_os_error(code).to_string()
+    })
+}
+
+/// `s` as `{:?}` writes it inside quotes.
+fn escaped(s: &str) -> String {
+    let quoted = format!("{s:?}");
+    quoted[1..quoted.len() - 1].to_string()
+}
+
+/// Spells each of `roots`, plain or Debug-escaped, as `<library>` with `/` under it, and an
+/// OS error (`os_text` gives the host's words for a code) as `<os error>`.
+fn neutral(text: &str, roots: &[String], os_text: impl Fn(i32) -> String) -> String {
+    let mut text = text.to_string();
+    for depth in (0..=2).rev() {
+        let at = |s: &str| (0..depth).fold(s.to_string(), |s, _| escaped(&s));
+        let sep = at("\\");
+        for root in roots {
+            text = under_library(&text, &at(root), &sep);
+        }
     }
-    text
+    os_errors(&text, os_text)
+}
+
+/// Replaces `root` with `<library>` and the path after it, written with `sep` or `/`, with `/`.
+fn under_library(text: &str, root: &str, sep: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(root) {
+        out += &rest[..i];
+        out += "<library>";
+        rest = &rest[i + root.len()..];
+        while let Some(c) = rest.chars().next() {
+            if let Some(after) = rest.strip_prefix(sep) {
+                out.push('/');
+                rest = after;
+            } else if c.is_alphanumeric() || "/._-".contains(c) {
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+            } else {
+                break;
+            }
+        }
+    }
+    out + rest
+}
+
+/// Replaces each `<words> (os error N)`, where `os_text(N)` is those words, with
+/// `<os error>`: Windows words the same failure, and may number it, differently.
+fn os_errors(text: &str, os_text: impl Fn(i32) -> String) -> String {
+    const MARK: &str = " (os error ";
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(MARK) {
+        let tail = &rest[i + MARK.len()..];
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        let end = i + MARK.len() + digits + 1;
+        let whole = tail[..digits]
+            .parse()
+            .ok()
+            .filter(|_| tail[digits..].starts_with(')'))
+            .map(&os_text);
+        match whole.and_then(|w| rest[..end].strip_suffix(w.as_str()).map(str::len)) {
+            Some(start) => {
+                out += &rest[..start];
+                out += "<os error>";
+                rest = &rest[end..];
+            }
+            None => {
+                out += &rest[..i + MARK.len()];
+                rest = &rest[i + MARK.len()..];
+            }
+        }
+    }
+    out + rest
 }
 
 /// The Bridged words and defaults of one desktop, which differ by platform.
@@ -1018,4 +1087,59 @@ fn desktop_words_are_unchanged() {
         files.push((format!("network-{name}.txt"), network_words(p)));
     }
     snapshot::check(files);
+}
+
+#[test]
+fn a_windows_root_is_neutral_in_debug_text() {
+    let root = r"D:\a\sgi\core".to_string();
+    let once = r#"host_dir: "D:\\a\\sgi\\core\\shared", text: "Folder: D:\\a\\sgi\\core\\indy\nLogs: none""#;
+    let twice = r#"reason="in D:\\\\a\\\\sgi\\\\core\\\\nest\\n""#;
+    let plain = "Folder: D:\\a\\sgi\\core\\indy\n";
+    assert_eq!(
+        neutral(once, std::slice::from_ref(&root), |_| String::new()),
+        r#"host_dir: "<library>/shared", text: "Folder: <library>/indy\nLogs: none""#
+    );
+    assert_eq!(
+        neutral(twice, std::slice::from_ref(&root), |_| String::new()),
+        r#"reason="in <library>/nest\\n""#
+    );
+    assert_eq!(
+        neutral(plain, std::slice::from_ref(&root), |_| String::new()),
+        "Folder: <library>/indy\n"
+    );
+}
+
+#[test]
+fn a_unix_root_and_a_hidden_one_are_neutral() {
+    let roots = ["/scratch/core".to_string(), "~/x/core".to_string()];
+    let text = "\"/scratch/core/indy\" \"~/x/core/shared\\nnext\" /scratch/core2";
+    assert_eq!(
+        neutral(text, &roots, |_| String::new()),
+        "\"<library>/indy\" \"<library>/shared\\nnext\" <library>2"
+    );
+}
+
+/// The words an OS gives for error codes 2 and 3, which Windows and Unix word differently.
+fn os_words(windows: bool, code: i32) -> String {
+    let words = match (windows, code) {
+        (true, 2) => "The system cannot find the file specified.",
+        (true, 3) => "The system cannot find the path specified.",
+        (false, 2) => "No such file or directory",
+        _ => "Unknown error",
+    };
+    format!("{words} (os error {code})")
+}
+
+#[test]
+fn os_error_words_are_neutral_on_every_platform() {
+    for (windows, code) in [(true, 2), (true, 3), (false, 2)] {
+        let text = format!("cannot read x: {}. Go on.", os_words(windows, code));
+        assert_eq!(
+            neutral(&text, &[], |c| os_words(windows, c)),
+            "cannot read x: <os error>. Go on."
+        );
+    }
+    // Words that are not the host's for that code stay, so a real change still fails.
+    let other = "a: Something else (os error 2). Go on.";
+    assert_eq!(neutral(other, &[], |c| os_words(false, c)), other);
 }
