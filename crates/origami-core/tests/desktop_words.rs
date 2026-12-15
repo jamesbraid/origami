@@ -972,8 +972,16 @@ fn core_words() -> String {
     session.kill(9);
     how_it_ended(&mut w, "force quit", &machine);
 
-    w.into_text()
-        .replace(&rig.root.display().to_string(), "<library>")
+    let root = rig.root.display().to_string();
+    let mut text = w.into_text().replace(&root, "<library>");
+    // Diagnostics shows the home folder as ~, so a library under it (as on CI runners) appears that way.
+    if let Some(rest) = std::env::var("HOME")
+        .ok()
+        .and_then(|h| root.strip_prefix(&h).map(str::to_owned))
+    {
+        text = text.replace(&format!("~{rest}"), "<library>");
+    }
+    text
 }
 
 #[test]
