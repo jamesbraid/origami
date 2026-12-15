@@ -20,7 +20,7 @@ use qapi::qmp;
 use serde::{Deserialize, Serialize};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::path::{Path, PathBuf};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use std::process::Command;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -944,9 +944,8 @@ mod tests {
 
     /// A UI thread asks for the status every frame, so a QMP that accepts and
     /// never answers must not hold it up.
-    #[cfg(unix)]
-    #[cfg(unix)]
     #[test]
+    #[cfg(unix)]
     fn host_audio_mute_only_needs_qmp_when_output_is_enabled() {
         let dir = tempfile::tempdir().unwrap();
         let child = Command::new("true").spawn().unwrap();
@@ -981,6 +980,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn status_does_not_wait_for_a_qmp_that_never_answers() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let record = Record {
