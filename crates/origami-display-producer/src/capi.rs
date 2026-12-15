@@ -2096,7 +2096,18 @@ mod tests {
                 Some(std::thread::current().id())
             );
             viewer.close();
-            let _ = run.join();
+            // Windows does not wake the viewer's own read, so it ends only when the
+            // producer drops its end, which takes an `odp_dispatch`.
+            let t = Instant::now();
+            while !run.is_finished() {
+                odp_dispatch(p);
+                assert!(
+                    t.elapsed() < Duration::from_secs(5),
+                    "the viewer never ended"
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            run.join().unwrap();
             odp_head_remove(head);
             odp_free(p);
         }
