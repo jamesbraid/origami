@@ -59,6 +59,21 @@ Fixed:
 - Octane SI with host GPU drawing: after a guest reset that followed a
   resolution change, the picture kept the old size, and a viewer that joined
   before the first frame could wait for a picture that never came.
+- Power off could wait forever, on Android and the desktops. The app sent
+  QEMU's quit and hung up at once. QEMU drops a quit still queued when its
+  client disconnects, and a quit sent while QEMU is busy, for example just
+  after a start, is still queued. The app now waits for QEMU's reply and asks
+  again if none comes.
+- Windows: messages that name a machine's folder, such as the share and
+  install errors, showed a `\\?\C:\...` path, and a command copied from them
+  carried it. They show `C:\...` now.
+
+Known issues:
+- Android: on an x86_64 Android emulator that runs the arm64 build through
+  its translator, about 2 starts in 12 hang before the machine is created,
+  because a forked child can wait forever before `exec`. Real ARM devices are not
+  affected. See
+  [Booting a published APK](https://github.com/jamesbraid/origami/blob/main/dev/development.md#booting-a-published-apk).
 
 ## 0.7.1 - 2026-12-03
 
