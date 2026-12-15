@@ -2759,8 +2759,14 @@ mod tests {
         let machine_dir = dir.path().join("m");
         fs::create_dir(&machine_dir).unwrap();
         let rt = Runtime::with_paths(dir.path(), dir.path(), None);
+        // Only Linux and Android can tie a child to its parent; elsewhere the start refuses.
+        let tied = cfg!(any(target_os = "linux", target_os = "android"));
         let options = RunnerOptions {
-            lifetime: Lifetime::TiedToHost,
+            lifetime: if tied {
+                Lifetime::TiedToHost
+            } else {
+                Lifetime::Detached
+            },
             sockets: origami_engine::Sockets::PrivateDir("/run/s".into()),
             admission: Some("{}".into()),
             drive_cache: DriveCache {
@@ -2776,7 +2782,6 @@ mod tests {
         let args = fs::read_to_string(dir.path().join("runner.args")).unwrap();
         let args: Vec<_> = args.lines().collect();
         for expected in [
-            "--tied-to-host",
             "--private-sockets",
             "/run/s",
             "--admission",
@@ -2786,6 +2791,7 @@ mod tests {
         ] {
             assert!(args.contains(&expected), "{expected} missing from {args:?}");
         }
+        assert_eq!(args.contains(&"--tied-to-host"), tied, "{args:?}");
     }
 
     #[test]
