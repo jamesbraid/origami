@@ -163,7 +163,8 @@ enum Tok {
 
 /// The tokens of `source` that matter here: strings, words and single punctuation.
 fn tokens(source: &str) -> Vec<Tok> {
-    let chars: Vec<char> = source.chars().collect();
+    // A Windows checkout may end its lines with CRLF; Rust reads both alike.
+    let chars: Vec<char> = source.replace("\r\n", "\n").chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
@@ -322,7 +323,13 @@ fn inventory() -> String {
     assert!(files.len() > 40, "only {} sources", files.len());
     let mut w = Words::default();
     for file in files {
-        let rel = file.strip_prefix(&root).unwrap().display().to_string();
+        let rel = file
+            .strip_prefix(&root)
+            .unwrap()
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
         let mut found: Vec<String> = literals(&std::fs::read_to_string(&file).unwrap())
             .into_iter()
             .filter(|s| wordy(s))
@@ -346,6 +353,12 @@ fn the_private_words_and_every_sentence_are_unchanged() {
         ("private.txt".into(), private()),
         ("inventory.txt".into(), inventory()),
     ]);
+}
+
+#[test]
+fn the_inventory_reads_crlf_sources_like_lf_ones() {
+    let source = "let a = \"join \\\r\n   ed\"; // \"not this\"\r\nlet b = \"two\";\r\n";
+    assert_eq!(literals(source), ["join ed", "two"]);
 }
 
 #[test]
