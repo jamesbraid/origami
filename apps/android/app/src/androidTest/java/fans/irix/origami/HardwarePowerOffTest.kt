@@ -44,8 +44,7 @@ class HardwarePowerOffTest {
         val binder = service.bindService(intent) as SessionService.LocalBinder
         val key = core(binder, 900) { core ->
             core.setAndroidMemoryInfo(androidHostMemory(context))
-            val request = OrigamiCreateRequest("Power off ${System.nanoTime()}", "octane2.1", null, null,
-                prom.absolutePath, null, "qemu", OrigamiSystemDisk.Image(disk.absolutePath, false, true), null)
+            val request = localMachineRequest("Power off ${System.nanoTime()}", "octane2.1", "qemu", prom.absolutePath, disk.absolutePath)
             val key = core.createMachine(request).use { create ->
                 assertEquals(OrigamiOperationState.Succeeded, create.wait(900_000uL))
                 requireNotNull(create.resultMachine())

@@ -29,7 +29,6 @@ class HardwareGuestTest {
     private fun checkGuest(engine: String, product: String, promName: String, diskName: String) {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("privateGuestDisplay") == product)
-        val managedMedia = args.getString("privateGuestManagedMedia") == "true"
         val startSeconds = args.seconds("privateGuestStartSeconds", 120uL)
         val serialSeconds = args.seconds("privateGuestSerialSeconds", 180uL)
         val displaySeconds = args.seconds("privateGuestDisplaySeconds", 120uL)
@@ -55,15 +54,13 @@ class HardwareGuestTest {
                 val offering = core.catalogue().first {
                     it.engine == engine && it.id == "$product.1" && it.hasDisplay
                 }
-                val request = OrigamiCreateRequest(
-                    "Display $product", offering.id, null, null,
-                    prom.absolutePath, null, engine,
-                    OrigamiSystemDisk.Image(disk.absolutePath, managedMedia, true), null,
-                )
-                if (managedMedia) core.checkAndroidMedia(disk.absolutePath, prom.absolutePath, offering.id, engine)
+                // The request the New machine screen sends: the Android core refuses an image used in place.
+                val request = localMachineRequest("Display $product", offering.id, engine, prom.absolutePath, disk.absolutePath)
+                core.checkAndroidMedia(disk.absolutePath, prom.absolutePath, offering.id, engine)
                 val operation = core.createMachine(request)
                 val key = operation.use { create ->
-                    assertEquals("create $product", OrigamiOperationState.Succeeded, create.wait(startSeconds * 1000u))
+                    // The create copies the 1.4 GB disk into the machine.
+                    assertEquals("create $product", OrigamiOperationState.Succeeded, create.wait(900_000uL))
                     requireNotNull(create.resultMachine())
                 }
                 core.openMachine(key).use { machine ->

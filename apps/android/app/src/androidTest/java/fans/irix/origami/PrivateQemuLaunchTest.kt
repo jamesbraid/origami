@@ -28,10 +28,12 @@ class PrivateQemuLaunchTest {
         val core = openAndroidCore(root.absolutePath, context.applicationInfo.nativeLibraryDir,
             data.absolutePath, digest, context.cacheDir.absolutePath, null)
         try {
+            core.setAndroidMemoryInfo(androidHostMemory(context))
             val offering = core.catalogue().first { it.engine == "qemu" && it.product == "octane2" }
-            val create = core.createMachine(OrigamiCreateRequest("Private Octane", offering.id, null, null,
-                prom.absolutePath, null, "qemu", OrigamiSystemDisk.Image(disk.absolutePath, false, true), null))
-            val created = create.wait(120_000uL)
+            val create = core.createMachine(localMachineRequest("Private Octane", offering.id, "qemu",
+                prom.absolutePath, disk.absolutePath))
+            // The create copies the 1.4 GB disk into the machine.
+            val created = create.wait(900_000uL)
             assertEquals("create: $created", OrigamiOperationState.Succeeded, created)
             val key = requireNotNull(create.resultMachine())
             val machine = core.openMachine(key)

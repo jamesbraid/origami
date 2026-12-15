@@ -30,13 +30,11 @@ class PrivateIrisLaunchTest {
         val fixture = File(context.filesDir, "fixture")
         val prom = File(fixture, "ip24prom.bin")
         val disk = File(fixture, "indy.chd")
-        val diff = File(fixture, "indy.chd.diff.chd")
         assertTrue("PROM fixture missing", prom.isFile)
         assertTrue("disk fixture missing", disk.isFile)
-        assertTrue("fresh diff already exists", !diff.exists())
-        fun hash(): String {
+        fun hash(file: File): String {
             val digest = MessageDigest.getInstance("SHA-256")
-            disk.inputStream().use { input ->
+            file.inputStream().use { input ->
                 val buffer = ByteArray(1024 * 1024)
                 while (true) {
                     val count = input.read(buffer)
@@ -46,18 +44,23 @@ class PrivateIrisLaunchTest {
             }
             return digest.digest().joinToString("") { "%02x".format(it) }
         }
-        val original = hash()
+        val original = hash(disk)
         assertEquals("ad5c07c61c6e4f64eb3c864e3af501a3ffe13f5dead40102fd4322ca31dd02b5", original)
         val root = File(context.filesDir, "indy-${System.nanoTime()}")
         val core = openAndroidCore(root.absolutePath, context.applicationInfo.nativeLibraryDir,
             File(context.filesDir, "qemu").absolutePath, "", context.cacheDir.absolutePath, null)
+        // The machine's own copy of the disk, which Iris protects with an overlay of the guest's writes.
+        var base: File? = null
         try {
+            core.setAndroidMemoryInfo(androidHostMemory(context))
             val offering = core.catalogue().first { it.engine == "iris" && it.product == "indy" }
-            val create = core.createMachine(OrigamiCreateRequest("Private Indy", offering.id, null, null,
-                prom.absolutePath, null, "iris", OrigamiSystemDisk.Image(disk.absolutePath, false, true), null))
-            val created = create.wait(120_000uL)
+            val create = core.createMachine(localMachineRequest("Private Indy", offering.id, "iris",
+                prom.absolutePath, disk.absolutePath))
+            val created = create.wait(300_000uL)
             assertEquals("create: $created", OrigamiOperationState.Succeeded, created)
             val key = requireNotNull(create.resultMachine())
+            base = File(key, "drives/${disk.name}")
+            assertEquals("copied CHD differs", original, hash(base))
             val machine = core.openMachine(key)
             try {
                 assertEquals(OrigamiNetworkMode.NONE, machine.settings().network.mode)
@@ -102,8 +105,8 @@ class PrivateIrisLaunchTest {
         } finally {
             core.shutdown()
             core.close()
-            assertEquals("base CHD changed", original, hash())
-            Log.i("OrigamiIndy", "diff=$diff exists=${diff.exists()} base=$original")
+            base?.let { assertEquals("base CHD changed", original, hash(it)) }
+            Log.i("OrigamiIndy", "base=$original")
         }
     }
 
