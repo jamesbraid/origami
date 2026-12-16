@@ -213,32 +213,10 @@ impl G {
     #[cfg(unix)]
     fn buffers(&mut self) -> R<Vec<(u32, Buffer)>> {
         let side = self.side()?;
-        let slots = self.slots();
-        let mut out = Vec::with_capacity(slots.len());
-        for (n, (_, r)) in slots.iter().enumerate() {
-            match side_buffer(&side, r) {
-                Ok(b) => out.push((r.id, b)),
-                Err(e) => return Err(self.side_failure(&e, n, slots.len(), r.id)),
-            }
-        }
-        Ok(out)
-    }
-
-    /// A side-socket failure with what the main stream says: a producer that ended the
-    /// connection names its reason there, and the side socket only shows it closed.
-    #[cfg(unix)]
-    fn side_failure(&mut self, e: &str, n: usize, of: usize, region: u32) -> String {
-        let _ = self.r.read(ms(200));
-        let ended = self.r.received.iter().find_map(|(m, ..)| match m {
-            ToViewer::Error(e) => Some(format!("ERROR {} {}", e.code, e.text)),
-            _ => None,
-        });
-        format!(
-            "{e} (slot {} of {of}, region {region}; main stream closed: {}, {})",
-            n + 1,
-            self.r.closed,
-            ended.unwrap_or_else(|| "no ERROR".into())
-        )
+        self.slots()
+            .iter()
+            .map(|(_, r)| Ok((r.id, side_buffer(&side, r)?)))
+            .collect()
     }
 }
 
