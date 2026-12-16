@@ -108,7 +108,7 @@ fn seal(fd: &OwnedFd, future_write: bool) {
 
 enum Note {
     Hello(Hello),
-    ImportFailed,
+    ImportFailed(u32),
     Feedback(Arc<Mapping>),
 }
 
@@ -237,14 +237,19 @@ impl Drop for Producer {
     fn drop(&mut self) {
         if let Some(t) = self.thread.take() {
             // A test that failed early leaves the producer waiting to accept.
-            for _ in 0..8 {
+            for _ in 0..200 {
                 if t.is_finished() {
                     break;
                 }
                 let _ = UnixStream::connect(&self.path);
                 std::thread::sleep(Duration::from_millis(50));
             }
-            let _ = t.join();
+            // A viewer a failed test left running keeps its connection open.
+            if t.is_finished() {
+                let _ = t.join();
+            } else if !std::thread::panicking() {
+                panic!("the scripted producer did not end within 10 s");
+            }
         }
         let _ = std::fs::remove_dir_all(self.path.parent().unwrap());
     }
@@ -378,8 +383,8 @@ fn serve(sock: UnixStream, tx: &Sender<Note>, force_gpu: bool, class: u32, fourc
                     return;
                 }
             }
-            ToProducer::ImportFailed { region: r, .. } => {
-                tx.send(Note::ImportFailed).unwrap();
+            ToProducer::ImportFailed { region: r, reason } => {
+                tx.send(Note::ImportFailed(reason)).unwrap();
                 // Re-home on shared memory.
                 current = 4;
                 due = true;
@@ -503,7 +508,7 @@ fn a_gpu_slot_that_cannot_be_imported_is_reported_and_the_session_goes_on() {
     let t = std::thread::spawn(move || v2.run(stream, &|| {}));
     let _ = p.hello();
     let _ = p.feedback();
-    assert!(matches!(p.note(), Note::ImportFailed));
+    assert!(matches!(p.note(), Note::ImportFailed(_)));
     let mut px = Vec::new();
     let t0 = std::time::Instant::now();
     loop {
@@ -642,12 +647,11 @@ fn a_plane_the_importers_cannot_draw_is_refused_when_it_is_lent() {
     let t = std::thread::spawn(move || v2.run(stream, &|| {}));
     let _ = p.hello();
     let _ = p.feedback();
-    assert!(matches!(p.note(), Note::ImportFailed));
-    assert!(
-        v.backend().is_some_and(|b| b.contains("blue-first")),
-        "{:?}",
-        v.backend()
-    );
+    // The reason is on the wire; the backend line moves on to the re-homed slot.
+    assert!(matches!(
+        p.note(),
+        Note::ImportFailed(import_reason::REPRESENTATION)
+    ));
     v.close();
     t.join().unwrap().expect("the session ends cleanly");
 }
