@@ -2098,9 +2098,24 @@ class MainActivity : ComponentActivity() {
         val local = session ?: return
         screenReadyOffered = key
         local.withCore { it.openMachine(key).use { machine -> machine.screenReadyShown() } }
+        val toast = origamiToast(OrigamiToastKind.ScreenReady, OrigamiPlatform.ANDROID)
+        val visuals = object : SnackbarVisuals {
+            override val message = toast.text
+            override val actionLabel = toast.action
+            override val withDismissAction = false
+            override val duration = SnackbarDuration.Indefinite
+        }
         screenReadyOffer = lifecycleScope.launch {
             try {
-                val result = snackbars.showSnackbar(origamiGuestLabel(OrigamiGuestLabel.SCREEN_READY), origamiUiString(OrigamiUiString.SHOW_SCREEN))
+                val result = coroutineScope {
+                    // Material has no custom duration: dismiss it after the toast time, counted from when it shows.
+                    val timeout = launch {
+                        snapshotFlow { snackbars.currentSnackbarData?.visuals }.first { it === visuals }
+                        delay(Tokens.Motion.toastMs.toLong())
+                        snackbars.currentSnackbarData?.takeIf { it.visuals === visuals }?.dismiss()
+                    }
+                    snackbars.showSnackbar(visuals).also { timeout.cancel() }
+                }
                 if (result == SnackbarResult.ActionPerformed && serialKey == key && navigation.selectedKey == key) {
                     serial?.showSurface(OrigamiSurface.SCREEN)
                     retireSerial()

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
@@ -22,6 +23,7 @@ import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -41,7 +43,43 @@ class ShowScreenOfferTest {
 
     // The console's Show screen button and the "screen is ready" snackbar offer the same thing; once
     // either has opened the screen, neither may stay up.
-    @Test fun openingTheScreenFromTheButtonDismissesTheReadyOffer() {
+    @Test fun openingTheScreenFromTheButtonDismissesTheReadyOffer() = withConsole { offerReadyScreen ->
+        val showScreen = origamiUiString(OrigamiUiString.SHOW_SCREEN)
+        fun offers() = compose.onAllNodesWithText(showScreen).fetchSemanticsNodes().size
+        offerReadyScreen()
+        compose.waitUntil(10_000) { offers() == 2 }
+        compose.onAllNodesWithText(showScreen).assertCountEquals(2)
+
+        compose.onNodeWithTag("show-screen").performClick()
+        compose.waitUntil(10_000) { hasTag("guest-surface") }
+        try {
+            compose.waitUntil(5_000) { offers() == 0 }
+        } catch (failure: ComposeTimeoutException) {
+            throw AssertionError("The screen is open but ${offers()} Show screen offer(s) are still up", failure)
+        }
+    }
+
+    // Windows drops the toast after the token duration; Android follows it.
+    @Test fun theReadyOfferIsTheDesktopToastAndTimesOut() = withConsole { offerReadyScreen ->
+        val toast = origamiToast(OrigamiToastKind.ScreenReady, OrigamiPlatform.ANDROID)
+        fun shown() = compose.onAllNodesWithText(toast.text).fetchSemanticsNodes().isNotEmpty()
+        offerReadyScreen()
+        try {
+            compose.waitUntil(10_000) { shown() }
+        } catch (failure: ComposeTimeoutException) {
+            throw AssertionError("No snackbar says \"${toast.text}\"", failure)
+        }
+        val seen = SystemClock.elapsedRealtime()
+        val toastMs = Tokens.Motion.toastMs.toLong()
+        compose.waitUntil(toastMs + 6_000) { !shown() }
+        val lived = SystemClock.elapsedRealtime() - seen
+        assertTrue("The snackbar went after $lived ms, not the toast's $toastMs ms", lived >= toastMs - 1_000)
+    }
+
+    private fun hasTag(tag: String) = compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+
+    /** Starts a fake machine, shows its console, and runs [test] with a function that makes the ready offer. */
+    private fun withConsole(test: (offerReadyScreen: () -> Unit) -> Unit) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("fakeRenderer") == "true")
         val context = ApplicationProvider.getApplicationContext<Context>()
         if (Build.VERSION.SDK_INT >= 33) {
@@ -71,9 +109,6 @@ class ShowScreenOfferTest {
             MainActivity::class.java.getDeclaredMethod(name, *args).apply { isAccessible = true }
         val requestSurface = method("requestSurface", String::class.java, OrigamiSurface::class.java)
         val offerReadyScreen = method("offerReadyScreen", String::class.java)
-        fun hasTag(tag: String) = compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
-        val showScreen = origamiUiString(OrigamiUiString.SHOW_SCREEN)
-        fun offers() = compose.onAllNodesWithText(showScreen).fetchSemanticsNodes().size
 
         try {
             compose.waitUntil(10_000) { hasTag("machine-list") }
@@ -85,17 +120,7 @@ class ShowScreenOfferTest {
             // Choosing the console fixes the surface, so the console cannot move to the screen by itself.
             compose.activityRule.scenario.onActivity { requestSurface.invoke(it, key, OrigamiSurface.CONSOLE) }
             compose.waitUntil(10_000) { hasTag("serial-terminal") && !hasTag("guest-surface") && hasTag("show-screen") }
-            compose.activityRule.scenario.onActivity { offerReadyScreen.invoke(it, key) }
-            compose.waitUntil(10_000) { offers() == 2 }
-            compose.onAllNodesWithText(showScreen).assertCountEquals(2)
-
-            compose.onNodeWithTag("show-screen").performClick()
-            compose.waitUntil(10_000) { hasTag("guest-surface") }
-            try {
-                compose.waitUntil(5_000) { offers() == 0 }
-            } catch (failure: ComposeTimeoutException) {
-                throw AssertionError("The screen is open but ${offers()} Show screen offer(s) are still up", failure)
-            }
+            test { compose.activityRule.scenario.onActivity { offerReadyScreen.invoke(it, key) } }
         } finally {
             core { it.openMachine(key).use { machine ->
                 if (machine.view().state == OrigamiMachineState.RUNNING) {
