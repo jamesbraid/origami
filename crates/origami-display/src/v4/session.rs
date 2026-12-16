@@ -724,7 +724,8 @@ impl Session {
             if self.step()? {
                 continue;
             }
-            if self.reader.at_eof() {
+            // A viewer-side close ends this even where `shutdown` wakes no read.
+            if self.reader.at_eof() || self.shared.closed.load(Ordering::Acquire) {
                 self.shared.closed.store(true, Ordering::Release);
                 return Err(SessionError::Closed);
             }
@@ -1030,10 +1031,10 @@ fn gpu_region(
 }
 
 #[cfg(all(test, target_os = "linux"))]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::io::Read;
-    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
     fn memfd(size: u64) -> Arc<Mapping> {
         // SAFETY: a fresh memfd, sized and owned here.
@@ -1173,6 +1174,101 @@ mod tests {
         message.resize(parsed.len as usize, 0);
         peer.read_exact(&mut message[header.len()..]).unwrap();
         wire::Hello::decode(&message).unwrap()
+    }
+
+    fn memfd_raw(size: u64) -> OwnedFd {
+        // SAFETY: a fresh memfd, sized and owned here.
+        unsafe {
+            let raw =
+                libc::memfd_create(c"t".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING);
+            assert!(raw >= 0);
+            assert_eq!(libc::ftruncate(raw, size as libc::off_t), 0);
+            OwnedFd::from_raw_fd(raw)
+        }
+    }
+
+    fn sealed(fd: &OwnedFd, future_write: bool) {
+        let want = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW;
+        let want = want
+            | if future_write {
+                libc::F_SEAL_FUTURE_WRITE
+            } else {
+                0
+            };
+        for seals in [want, libc::F_SEAL_SEAL] {
+            // SAFETY: adding seals to a memfd owned here.
+            assert_eq!(
+                unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_ADD_SEALS, seals) },
+                0
+            );
+        }
+    }
+
+    /// The producer's half of a greeting: read HELLO, answer WELCOME, the regions and READY.
+    pub(in crate::v4) fn answer_hello(peer: &mut UnixStream) {
+        read_hello(peer);
+        let welcome = Welcome {
+            major: wire::MAJOR,
+            minor: wire::MINOR,
+            features: 0,
+            session_id: 0x1234,
+            viewer_id: 1,
+            state_region: 1,
+            feedback_region: 2,
+            credit: 1,
+            max_viewers: 4,
+            name: "quiet".into(),
+            accepts: vec![],
+        };
+        send_all(peer, &welcome.encode(), None).unwrap();
+        let state = memfd_raw(65536);
+        let map = Mapping::map(state.try_clone().unwrap(), 65536, true, Expect::Nothing).unwrap();
+        map.copy_in(0, &wire::STATE_MAGIC.to_le_bytes());
+        map.copy_in(4, &wire::MAJOR.to_le_bytes());
+        map.store64(8, 0x1234, Ordering::Relaxed);
+        map.store32(16, 64, Ordering::Relaxed);
+        map.store32(20, 64, Ordering::Relaxed);
+        map.store32(24, 1, Ordering::Relaxed);
+        sealed(&state, true);
+        let feedback = memfd_raw(65536);
+        sealed(&feedback, false);
+        for (id, kind, access, fd) in [
+            (1, wire::KIND_STATE, wire::ACCESS_READ, &state),
+            (2, wire::KIND_FEEDBACK, wire::ACCESS_WRITE, &feedback),
+        ] {
+            let region = Region {
+                id,
+                kind,
+                storage: 1,
+                access,
+                size: 65536,
+                payload: vec![],
+            };
+            send_all(peer, &region.encode(), Some(fd.as_raw_fd())).unwrap();
+        }
+        send_all(peer, &wire::ready(), None).unwrap();
+    }
+
+    /// A session up against a producer that then says nothing.
+    fn quiet_session() -> (Session, UnixStream) {
+        let (viewer, mut peer) = UnixStream::pair().unwrap();
+        let thread = std::thread::spawn(move || Session::connect(viewer, &HelloParams::default()));
+        answer_hello(&mut peer);
+        (thread.join().unwrap().unwrap(), peer)
+    }
+
+    /// Windows cannot wake a blocked read with `shutdown`, so `interrupt` here reaches nothing.
+    #[test]
+    fn closing_ends_recv_when_the_shutdown_wakes_nothing() {
+        let (mut session, _peer) = quiet_session();
+        let (elsewhere, _) = UnixStream::pair().unwrap();
+        Arc::get_mut(&mut session.shared).unwrap().interrupt = elsewhere;
+        session.handle().close();
+        let ended = session.recv(Some(Duration::from_millis(300)));
+        assert!(
+            matches!(ended, Err(SessionError::Closed)),
+            "recv did not end"
+        );
     }
 
     #[test]
