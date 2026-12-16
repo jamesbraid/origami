@@ -3108,83 +3108,36 @@ mod tests {
             .any(|p| p == ["-device", "display-shm,fd=7,android-ahb=on"]));
     }
 
-    /// Wait until `path` can be executed. A thread that forks while this one has the file open for
-    /// writing leaves the child holding it until it execs, and until then exec fails with ETXTBSY.
-    #[cfg(unix)]
-    fn wait_until_executable(path: &Path) {
-        for _ in 0..1000 {
-            match std::process::Command::new(path)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-            {
-                Err(e) if e.raw_os_error() == Some(26) => {
-                    std::thread::sleep(Duration::from_millis(5))
-                }
-                Err(e) => panic!("{}: {e}", path.display()),
-                Ok(mut child) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return;
-                }
-            }
-        }
-        panic!("{} stayed busy", path.display());
-    }
-
-    // Only Linux and Android refuse to exec a file that is open for writing.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    #[test]
-    fn a_script_still_open_for_writing_is_waited_for() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("script");
-        fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        let writer = OpenOptions::new().append(true).open(&path).unwrap();
-        let busy = std::process::Command::new(&path).spawn().unwrap_err();
-        assert_eq!(busy.raw_os_error(), Some(26), "{busy}");
-        let closer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
-            drop(writer);
-        });
-        wait_until_executable(&path);
-        closer.join().unwrap();
-    }
-
     #[cfg(unix)]
     fn fake_qemu(dir: &Path, types: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
+        fake_qemu_after(dir, types, "")
+    }
+
+    /// A fake QEMU whose script ends with `extra`, for answers beyond the two probe commands.
+    #[cfg(unix)]
+    fn fake_qemu_after(dir: &Path, types: &str, extra: &str) -> PathBuf {
         let path = dir.join("qemu");
         // Greets, then answers the two commands the probe sends, in order.
-        fs::write(
+        crate::test_support::script(
             &path,
-            format!(
-                "#!/bin/sh\n\
-                 echo '{{\"QMP\": {{\"version\": {{\"qemu\": {{\"micro\": 0, \"minor\": 0, \"major\": 0}}, \"package\": \"\"}}, \"capabilities\": []}}}}'\n\
+            &format!(
+                "echo '{{\"QMP\": {{\"version\": {{\"qemu\": {{\"micro\": 0, \"minor\": 0, \"major\": 0}}, \"package\": \"\"}}, \"capabilities\": []}}}}'\n\
                  read line; echo '{{\"return\": {{}}}}'\n\
-                 read line; echo '{{\"return\": {types}}}'\n"
+                 read line; echo '{{\"return\": {types}}}'\n{extra}"
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        wait_until_executable(&path);
+        );
         path
     }
 
     #[cfg(unix)]
     fn fake_qemu_with_display_property(dir: &Path, property: &str) -> PathBuf {
-        use std::io::Write as _;
-
-        let qemu = fake_qemu(dir, r#"[{"name": "display-shm"}]"#);
-        writeln!(
-            OpenOptions::new().append(true).open(&qemu).unwrap(),
-            r#"read line; case "$line" in *device-list-properties*) echo '{{"return":[{{"name":"{property}","type":"bool"}}]}}';; esac"#
+        fake_qemu_after(
+            dir,
+            r#"[{"name": "display-shm"}]"#,
+            &format!(
+                r#"read line; case "$line" in *device-list-properties*) echo '{{"return":[{{"name":"{property}","type":"bool"}}]}}';; esac"#
+            ),
         )
-        .unwrap();
-        wait_until_executable(&qemu);
-        qemu
     }
 
     #[cfg(unix)]
@@ -3264,12 +3217,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_qemu_that_does_not_answer_is_version_4_for_now_and_asked_again() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("qemu");
-        fs::write(&path, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        wait_until_executable(&path);
+        crate::test_support::script(&path, "exec sleep 30");
         let started = Instant::now();
         assert_eq!(shm_protocol(&path), ShmProtocol::V4);
         assert!(started.elapsed() < Duration::from_secs(10));

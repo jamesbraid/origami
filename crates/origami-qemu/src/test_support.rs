@@ -84,3 +84,37 @@ pub(crate) fn script(path: &Path, body: &str) {
     writeln!(writer.stdin.take().unwrap(), "#!/bin/sh\n{body}").unwrap();
     assert!(writer.wait().unwrap().success());
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Stop<'a>(&'a AtomicBool);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn a_script_runs_while_other_threads_fork() {
+        let dir = tempfile::tempdir().unwrap();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while !stop.load(Ordering::Relaxed) {
+                        Command::new("true").status().unwrap();
+                    }
+                });
+            }
+            let _stop = Stop(&stop);
+            for i in 0..200 {
+                let tool = dir.path().join(format!("tool{i}"));
+                script(&tool, "exit 0");
+                assert!(Command::new(&tool).status().unwrap().success());
+            }
+        });
+    }
+}
