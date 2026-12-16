@@ -740,6 +740,19 @@ fn gradle(project: &Path, version: &str, code: u32, args: &[&str]) -> Command {
     command
 }
 
+/// The last of the repository errors and their causes in a `--debug` log, which a plain failure
+/// hides behind "plugin not found".
+fn repository_failures(log: &str) -> String {
+    let mut lines: Vec<&str> = log
+        .lines()
+        .filter(|l| {
+            l.contains("Error while accessing remote repository") || l.starts_with("Caused by: ")
+        })
+        .collect();
+    lines.drain(..lines.len().saturating_sub(20));
+    lines.join("\n")
+}
+
 /// `GRADLE_USER_HOME`, else `~/.gradle`: where Gradle caches the Maven POMs the notices read.
 fn gradle_user_home() -> Result<PathBuf> {
     std::env::var_os("GRADLE_USER_HOME")
@@ -967,19 +980,25 @@ pub fn dist(
     let first = work.join("gradle-a");
     copy_project(&first)?;
     // Resolving the runtime classpath fetches the POMs the notices read.
+    // Only --debug logs why a repository fetch failed, so keep it and print the cause on failure.
     let mut resolve = gradle(
         &first,
         version,
         code,
         &[
-            "-q",
+            "--debug",
             ":app:dependencies",
             "--configuration",
             "releaseRuntimeClasspath",
         ],
     );
-    resolve.stdout(std::process::Stdio::null());
-    run(resolve)?;
+    let resolve_log = work.join("gradle-resolve.log");
+    resolve.stdout(fs::File::create(&resolve_log)?);
+    if let Err(error) = run(resolve) {
+        let log = fs::read(&resolve_log).unwrap_or_default();
+        let causes = repository_failures(&String::from_utf8_lossy(&log));
+        return Err(format!("{error}\nGradle's repository errors:\n{causes}").into());
+    }
     let notices_file = work.join("THIRD_PARTY_NOTICES");
     fs::write(&notices_file, notices_text(&first, &qemu)?)?;
     app::show_in_app(&notices_file);
@@ -2028,10 +2047,28 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
                 .parse()
                 .unwrap()
         };
-        // Gradle's defaults (3 tries, 125 ms apart) give up on a Maven Central
-        // outage of a few seconds and report a missing plugin.
-        assert!(get("max.tentatives") >= 6);
-        assert!(get("initial.backoff") >= 1000);
+        // Gradle's defaults (3 tries, 1 s then 2 s apart) give up on a Maven Central
+        // outage of a few seconds. The waits double, so tries and first wait set the window.
+        let window_ms = get("initial.backoff") * ((1 << (get("max.tentatives") - 1)) - 1);
+        assert!(window_ms >= 300_000, "retries ride out only {window_ms} ms");
+    }
+
+    #[test]
+    fn a_failed_resolve_names_the_repository_error_behind_plugin_not_found() {
+        let log = "[DEBUG] [x] noise\n\
+            2026 [DEBUG] [x] Error while accessing remote repository MavenRepo. Waiting 1000ms before next retry. 7 retries left\n\
+            org.gradle.ResourceException: Could not resolve\n\
+            Caused by: HttpRequestException: Could not GET 'https://repo.maven.apache.org/x.pom'. Received status code 503\n\
+            \tat org.gradle.Foo.bar(Foo.java:1)\n";
+        let text = repository_failures(log);
+        assert!(text.contains("MavenRepo"), "{text}");
+        assert!(text.contains("status code 503"), "{text}");
+        assert!(
+            !text.contains("noise") && !text.contains("Foo.java"),
+            "{text}"
+        );
+        let many = "Caused by: x\n".repeat(50);
+        assert_eq!(repository_failures(&many).lines().count(), 20);
     }
 
     #[test]
