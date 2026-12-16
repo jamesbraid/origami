@@ -649,14 +649,15 @@ that backup.
 
 Every `vX.Y.Z` tag, a hotfix included, needs a `vX.Y.Z-rcN` tag on the same
 commit, so tag and build the release candidate first and the release later at
-that commit. Both tags must be annotated: a lightweight release tag at the
-candidate's commit makes `git describe` pick the candidate, and the release
-fails. `build/sign/android-previous.sh` then downloads the candidate's APK,
-and the release must carry its native libraries. `git describe` must still name
-the release tag, and it picks the newer of two annotated tags at one commit, so
-make the release tag after the candidate. The script also downloads the previous
-release's APK to check the new one can update it. It fails on any `gh` or network
-error: only a release listing no APK counts as having none. A `-rcN` tag skips the
+that commit. `build/sign/android-previous.sh` then downloads the candidate's APK
+from its GitHub release page, and the release must carry its native libraries.
+Keep the candidate's release page until the release built from it is published:
+deleting it breaks that release. The script checks that the tag being released
+points at the checked-out commit, not what `git describe` names: `actions/checkout`
+refetches a tag ref by commit and so makes it lightweight, and `git describe`
+prefers an annotated candidate at the same commit to a lightweight tag. The script
+also downloads the previous release's APK to check the new one can update it. It
+fails on any `gh` or network error: only a release listing no APK counts as having none. A `-rcN` tag skips the
 candidate check, and a candidate publishes as a prerelease with the notes of the
 `## X.Y.Z` section of `CHANGELOG.md`, so write that section before the first
 candidate. The signing receipt is printed in the job's log.

@@ -4,10 +4,9 @@
 set -euo pipefail
 : "${RUNNER_TEMP:?}" "${GITHUB_REPOSITORY:?}"
 tag=$1
-# With an rc tag on the same commit, git describe must still name this tag.
-described=$(git describe --tags --match 'v[0-9]*')
-if [ "$described" != "$tag" ]; then
-    echo "::error::git describe names $described, not $tag: tag the release candidate first, then the release" >&2
+# Not git describe: checkout refetches a tag ref as a lightweight tag, which describe ranks below an rc.
+if [ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$(git rev-parse HEAD)" ]; then
+    echo "::error::$tag is not at this commit: check out the tag being released" >&2
     exit 1
 fi
 mkdir -p "$RUNNER_TEMP/previous" "$RUNNER_TEMP/qualified"
@@ -28,6 +27,7 @@ case $tag in
             echo "::error::No $tag-rcN tag at this commit: tag and qualify a release candidate first" >&2
             exit 1
         fi
+        # Keep the rc's release page until the release built from it is published.
         apk=origami-${rc#v}-android-arm64.apk
         gh release download "$rc" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/qualified" --pattern "$apk"
         test -f "$RUNNER_TEMP/qualified/$apk"

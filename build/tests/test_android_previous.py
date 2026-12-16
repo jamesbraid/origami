@@ -98,12 +98,21 @@ class AndroidPrevious(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("rcN", done.stderr)
 
-    def test_a_newer_tag_at_the_commit_fails(self):
-        self.tag("v0.8.0", 1)
-        self.tag("v0.8.0-rc1", 2)
+    def test_a_release_tag_that_checkout_made_lightweight_is_accepted(self):
+        # actions/checkout refetches a tag ref by commit, so the release tag loses its tag object
+        # and git describe then prefers the annotated candidate at the same commit.
+        self.tag("v0.8.0-rc1", 1)
+        self.git("tag", "v0.8.0")
         done = self.run_script("v0.8.0")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.files("qualified"), ["origami-0.8.0-rc1-android-arm64.apk"])
+
+    def test_a_tag_that_is_not_at_the_commit_fails(self):
+        self.tag("v0.8.0-rc1", 1)
+        self.git("commit", "-q", "--allow-empty", "-m", "second")
+        done = self.run_script("v0.8.0-rc1")
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn("git describe", done.stderr)
+        self.assertIn("not at this commit", done.stderr)
 
     def test_a_listing_without_an_apk_is_no_previous_apk(self):
         self.tag("v0.8.0-rc1", 1)
