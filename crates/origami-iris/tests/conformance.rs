@@ -225,6 +225,27 @@ fn the_iris_host_passes_the_conformance_suite() {
         .collect();
     assert!(failed.is_empty(), "{failed:#?}");
     // Rows for features the host does not offer, and no others, are skipped.
+    let mut want = vec![
+        "wide/depth-and-pixels",
+        "wide/line-cleared-before-the-first-sample",
+        "wide/unused-costs-nothing",
+        "steer/closed-loop-and-block",
+        "steer/no-answer",
+        "steer/click-order",
+        "steer/retarget-without-a-second-packet",
+        "steer/queue-flushes-at-its-deadline",
+        "steer/cancelled-by-relative-motion",
+        "steer/cancelled-by-owner-and-mode-change",
+    ];
+    // The board-GPU rows exist only on Linux, and skip there for want of a board GPU.
+    if cfg!(target_os = "linux") {
+        want.extend([
+            "gpu/board-lends-the-composed-picture",
+            "gpu/hardware-buffers-outlive-a-head-that-cannot-lend",
+            "gpu/board-compose-failure-ends-the-connection",
+            "gpu/board-adapter-is-matched",
+        ]);
+    }
     assert_eq!(
         report
             .results
@@ -232,22 +253,7 @@ fn the_iris_host_passes_the_conformance_suite() {
             .filter(|(_, r, _)| matches!(r, Outcome::Skip(_)))
             .map(|(n, ..)| *n)
             .collect::<Vec<_>>(),
-        [
-            "wide/depth-and-pixels",
-            "wide/line-cleared-before-the-first-sample",
-            "wide/unused-costs-nothing",
-            "steer/closed-loop-and-block",
-            "steer/no-answer",
-            "steer/click-order",
-            "steer/retarget-without-a-second-packet",
-            "steer/queue-flushes-at-its-deadline",
-            "steer/cancelled-by-relative-motion",
-            "steer/cancelled-by-owner-and-mode-change",
-            "gpu/board-lends-the-composed-picture",
-            "gpu/hardware-buffers-outlive-a-head-that-cannot-lend",
-            "gpu/board-compose-failure-ends-the-connection",
-            "gpu/board-adapter-is-matched",
-        ]
+        want
     );
     assert!(
         report.results.len() >= 40,
