@@ -46,6 +46,7 @@ pub struct FakeEngine {
     validations: AtomicU32,
     validate_hook: Mutex<Option<ValidateHook>>,
     launch_hook: Mutex<Option<LaunchHook>>,
+    cancel_wait: Mutex<Option<std::sync::mpsc::Sender<()>>>,
     start_mute: Mutex<crate::StartMute>,
 }
 
@@ -71,6 +72,7 @@ impl FakeEngine {
             validations: AtomicU32::new(0),
             validate_hook: Mutex::new(None),
             launch_hook: Mutex::new(None),
+            cancel_wait: Mutex::new(None),
             start_mute: Mutex::new(crate::StartMute::No),
         }
     }
@@ -78,6 +80,14 @@ impl FakeEngine {
     /// Run `hook` at the start of every later `launch`.
     pub fn set_launch_hook(&self, hook: LaunchHook) {
         *self.launch_hook.lock().unwrap() = Some(hook);
+    }
+
+    /// Make later launches wait for a cancel, as for a machine that never
+    /// answers. The receiver hears each launch begin waiting.
+    pub fn wait_for_cancel_in_launch(&self) -> std::sync::mpsc::Receiver<()> {
+        let (waiting, heard) = std::sync::mpsc::channel();
+        *self.cancel_wait.lock().unwrap() = Some(waiting);
+        heard
     }
 
     /// Run `hook` on every later `validate`, numbered from the count so far.
@@ -378,6 +388,22 @@ impl Engine for FakeEngine {
                 "removable": removable,
             }),
         ))
+    }
+
+    fn launch_cancellable(
+        &self,
+        plan: LaunchPlan,
+        wake: Wake,
+        cancelled: crate::Cancelled,
+    ) -> Result<Arc<dyn Session>> {
+        if let Some(waiting) = self.cancel_wait.lock().unwrap().clone() {
+            let _ = waiting.send(());
+            while !cancelled() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            return Err("the start was cancelled".into());
+        }
+        self.launch(plan, wake)
     }
 
     fn launch(&self, plan: LaunchPlan, wake: Wake) -> Result<Arc<dyn Session>> {

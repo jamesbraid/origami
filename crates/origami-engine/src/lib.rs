@@ -41,8 +41,8 @@ pub use session::{
 pub use sink::InputSink;
 pub use stores::EngineStores;
 pub use types::{
-    picture_lit, ConsoleKind, ConsoleLink, CursorInfo, Frame, FrameStats, FrameUpdate, GpuMemory,
-    HeadInfo, ImportedUpdate, MachineId, Power, Result, Wake,
+    picture_lit, Cancelled, ConsoleKind, ConsoleLink, CursorInfo, Frame, FrameStats, FrameUpdate,
+    GpuMemory, HeadInfo, ImportedUpdate, MachineId, Power, Result, Wake,
 };
 
 /// The offerings an engine runs, with its data for each.

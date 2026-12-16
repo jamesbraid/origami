@@ -158,6 +158,10 @@ pub enum ConsoleLink {
 /// for the frames on its own thread.
 pub type Wake = Arc<dyn Fn(MachineId) + Send + Sync>;
 
+/// Asked while a launch waits for its machine to answer: true once the
+/// caller has given up on the start.
+pub type Cancelled = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// Whether a picture has more than one colour, from every 8th row and every
 /// 16th pixel. `pixel(row, x)` reads the 4-byte pixel at that place.
 pub fn picture_lit(width: u32, height: u32, pixel: impl Fn(u32, u32) -> u32) -> bool {

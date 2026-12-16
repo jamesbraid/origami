@@ -1353,6 +1353,24 @@ fn stopping_a_machine_that_is_starting_cancels_the_start_and_leaves_it_stopped()
     }
 }
 
+/// A start waits for its machine to answer for as long as the machine takes, so
+/// cancelling it has to reach the engine that waits.
+#[test]
+fn cancelling_a_start_reaches_an_engine_that_waits_for_its_machine() {
+    let f = fixture();
+    let key = f.create("waiting", "fake.1");
+    let machine = f.core.open_machine(&key).unwrap();
+    let waiting = f.engine.wait_for_cancel_in_launch();
+    let start = machine.start().unwrap();
+    waiting.recv_timeout(WAIT).unwrap();
+    assert_eq!(machine.view().state, MachineState::Starting);
+    let stop = machine.stop(StopKind::Clean).unwrap();
+    assert_eq!(stop.id(), start.id());
+    assert_eq!(stop.wait(Some(WAIT)), OperationState::Cancelled);
+    assert_eq!(machine.view().state, MachineState::NotRunning);
+    assert_eq!(machine.view().start_error, None);
+}
+
 #[test]
 fn a_cancel_racing_a_start_that_completes_ends_stopped() {
     let f = fixture();

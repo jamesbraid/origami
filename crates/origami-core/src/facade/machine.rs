@@ -2137,15 +2137,22 @@ impl MachineInner {
         let weak: Weak<MachineInner> = Arc::downgrade(self);
         let session = self
             .engine
-            .launch(
+            .launch_cancellable(
                 plan,
                 Arc::new(move |_| {
                     if let Some(machine) = weak.upgrade() {
                         machine.engine_woke();
                     }
                 }),
+                control.canceller(),
             )
-            .map_err(CoreError::engine)?;
+            .map_err(|error| {
+                if control.is_cancelled() {
+                    CoreError::new(ErrorKind::Cancelled, "the start was cancelled")
+                } else {
+                    CoreError::engine(error)
+                }
+            })?;
         if let Some(lease) = &reservation {
             let weak = Arc::downgrade(&session);
             lease.watch(Arc::new(move || {

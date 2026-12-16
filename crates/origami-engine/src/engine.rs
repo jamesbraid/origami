@@ -5,8 +5,9 @@
 //! Engines own their threads; every method may be called from any thread.
 
 use crate::{
-    Capabilities, Catalogue, ConsoleInfo, ConsoleIo, Control, CpuReading, DisplayEndpoint, Facts,
-    InputEvent, LaunchPlan, MachineId, Report, Result, RunInfo, RunProblem, Stop, Wake, Wiring,
+    Cancelled, Capabilities, Catalogue, ConsoleInfo, ConsoleIo, Control, CpuReading,
+    DisplayEndpoint, Facts, InputEvent, LaunchPlan, MachineId, Report, Result, RunInfo, RunProblem,
+    Stop, Wake, Wiring,
 };
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
@@ -111,6 +112,20 @@ pub trait Engine: Send + Sync {
     /// `wake` is called from an engine thread when the session has news,
     /// including its exit.
     fn launch(&self, plan: LaunchPlan, wake: Wake) -> Result<Arc<dyn Session>>;
+
+    /// [`launch`](Engine::launch) that fails, with the machine stopped, once
+    /// `cancelled` is true. An engine that waits for its machine overrides it.
+    fn launch_cancellable(
+        &self,
+        plan: LaunchPlan,
+        wake: Wake,
+        cancelled: Cancelled,
+    ) -> Result<Arc<dyn Session>> {
+        if cancelled() {
+            return Err("the start was cancelled".into());
+        }
+        self.launch(plan, wake)
+    }
 }
 
 pub trait Session: Send + Sync {
