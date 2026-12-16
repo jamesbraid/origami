@@ -251,7 +251,9 @@ writes the unsigned `origami-<version>-android-arm64.apk` to `DIR` (default
   as for the other apps.
 - Gradle assembles the release APK from a copy of `apps/android`. A release
   version (below) is assembled twice from fresh copies, and the task fails if
-  the two APKs differ.
+  the two APKs differ. With `ORIGAMI_GRADLE_OFFLINE=1` every Gradle call runs with
+  `--offline`; CI sets it when the Gradle cache is an exact hit, so a release never
+  reaches a public repository.
 - It then checks the APK. `aapt2` must report the package `fans.irix.origami`
   with the checkout's version name, no debuggable flag, minimum API 30, target
   API 37 and native libraries extracted at install. The native libraries and

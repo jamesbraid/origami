@@ -733,6 +733,10 @@ fn gradle(project: &Path, version: &str, code: u32, args: &[&str]) -> Command {
         .env("ORIGAMI_VERSION", version)
         .env("ORIGAMI_VERSION_CODE", code.to_string())
         .current_dir(project);
+    // CI sets this when the Gradle cache was an exact hit, so a release never asks a public repository.
+    if std::env::var_os("ORIGAMI_GRADLE_OFFLINE").is_some_and(|v| v == "1") {
+        command.arg("--offline");
+    }
     // The one cache the resolve, the build and the notices all read.
     if let Ok(home) = gradle_user_home() {
         command.env("GRADLE_USER_HOME", home);
@@ -2051,6 +2055,24 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
         // outage of a few seconds. The waits double, so tries and first wait set the window.
         let window_ms = get("initial.backoff") * ((1 << (get("max.tentatives") - 1)) - 1);
         assert!(window_ms >= 300_000, "retries ride out only {window_ms} ms");
+    }
+
+    #[test]
+    fn gradle_runs_offline_only_when_the_workflow_says_its_cache_is_complete() {
+        let offline = || {
+            gradle(Path::new("/p"), "0.8.0", 80099, &["task"])
+                .get_args()
+                .any(|a| a == "--offline")
+        };
+        // One test, so no other test reads the variable while it changes.
+        std::env::remove_var("ORIGAMI_GRADLE_OFFLINE");
+        assert!(!offline());
+        // The workflow sets an empty value when the cache was not an exact hit.
+        std::env::set_var("ORIGAMI_GRADLE_OFFLINE", "");
+        assert!(!offline());
+        std::env::set_var("ORIGAMI_GRADLE_OFFLINE", "1");
+        assert!(offline());
+        std::env::remove_var("ORIGAMI_GRADLE_OFFLINE");
     }
 
     #[test]
