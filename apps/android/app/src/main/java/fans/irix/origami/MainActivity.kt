@@ -90,6 +90,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
@@ -484,6 +485,7 @@ class MainActivity : ComponentActivity() {
     private var serialKey by mutableStateOf<String?>(null)
     private var serialReturnKey: String? = null
     private var screenReadyOffered: String? = null
+    private var screenReadyOffer: Job? = null
     private var openOnStart: String? = null
     private var startingOverlayKey by mutableStateOf<String?>(null)
     private var startingProduct by mutableStateOf<String?>(null)
@@ -788,6 +790,7 @@ class MainActivity : ComponentActivity() {
                 screenError = null
                 selectedMachineView = view
                 screen = ScreenSession(key, machine, handle, local, view)
+                screenReadyOffer?.cancel()
                 surfaceAnnouncementKey = key
                 surfaceAnnouncement = origamiUiString(OrigamiUiString.SHOWING_THE_SCREEN)
                 if (restorePanelKey == key) {
@@ -2095,15 +2098,18 @@ class MainActivity : ComponentActivity() {
         val local = session ?: return
         screenReadyOffered = key
         local.withCore { it.openMachine(key).use { machine -> machine.screenReadyShown() } }
-        lifecycleScope.launch {
-            val result = snackbars.showSnackbar(origamiGuestLabel(OrigamiGuestLabel.SCREEN_READY), origamiUiString(OrigamiUiString.SHOW_SCREEN))
-            if (result == SnackbarResult.ActionPerformed && serialKey == key && navigation.selectedKey == key) {
-                serial?.showSurface(OrigamiSurface.SCREEN)
-                retireSerial()
-                serialReturnKey = null
-                showScreen(key)
+        screenReadyOffer = lifecycleScope.launch {
+            try {
+                val result = snackbars.showSnackbar(origamiGuestLabel(OrigamiGuestLabel.SCREEN_READY), origamiUiString(OrigamiUiString.SHOW_SCREEN))
+                if (result == SnackbarResult.ActionPerformed && serialKey == key && navigation.selectedKey == key) {
+                    serial?.showSurface(OrigamiSurface.SCREEN)
+                    retireSerial()
+                    serialReturnKey = null
+                    showScreen(key)
+                }
+            } finally {
+                if (screenReadyOffered == key) screenReadyOffered = null
             }
-            if (screenReadyOffered == key) screenReadyOffered = null
         }
     }
 
@@ -2432,7 +2438,7 @@ class MainActivity : ComponentActivity() {
                                     retireSerial()
                                     serialReturnKey = null
                                     showScreen(key)
-                                }, modifier = Modifier.padding(end = 8.dp)) {
+                                }, modifier = Modifier.padding(end = 8.dp).testTag("show-screen")) {
                                     ButtonIcon(R.drawable.ic_monitor)
                                     Text(console.stage(OrigamiPlatform.ANDROID).toggle)
                                 }

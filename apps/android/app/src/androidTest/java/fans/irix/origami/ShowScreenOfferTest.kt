@@ -1,0 +1,108 @@
+package fans.irix.origami
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.rule.ServiceTestRule
+import java.io.File
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import org.junit.Assert.assertEquals
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.ExternalResource
+import uniffi.origami_ffi.*
+
+class ShowScreenOfferTest {
+    @get:Rule(order = 0) val preferences = object : ExternalResource() {
+        override fun before() {
+            ApplicationProvider.getApplicationContext<Context>()
+                .getSharedPreferences(PreferenceKeys.FILE, Context.MODE_PRIVATE).edit()
+                .clear().putBoolean(PreferenceKeys.POWER_NOTE_SEEN, true).commit()
+        }
+    }
+    @get:Rule(order = 1) val service = ServiceTestRule()
+    @get:Rule(order = 2) val compose = createAndroidComposeRule<MainActivity>()
+
+    // The console's Show screen button and the "screen is ready" snackbar offer the same thing; once
+    // either has opened the screen, neither may stay up.
+    @Test fun openingTheScreenFromTheButtonDismissesTheReadyOffer() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("fakeRenderer") == "true")
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        if (Build.VERSION.SDK_INT >= 33) {
+            InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(
+                context.packageName, Manifest.permission.POST_NOTIFICATIONS,
+            )
+        }
+        val intent = Intent(context, SessionService::class.java)
+        val binder = service.bindService(intent) as SessionService.LocalBinder
+        val name = "Ready offer ${System.nanoTime()}"
+        val prom = File(context.cacheDir, "ready-offer-prom.bin").apply { writeBytes(ByteArray(16)) }
+        fun <T> core(action: (OrigamiCore) -> T): T {
+            val result = CompletableFuture<Result<T>>()
+            binder.withCore(onFailure = { result.complete(Result.failure(it)) }) {
+                result.complete(runCatching { action(it) })
+            }
+            return result.get(10, TimeUnit.SECONDS).getOrThrow()
+        }
+        val key = core {
+            it.createMachine(OrigamiCreateRequest(name, "fake.1", null, null,
+                prom.absolutePath, null, null, null, null)).use { operation ->
+                assertEquals(OrigamiOperationState.Succeeded, operation.wait(10_000uL))
+                requireNotNull(operation.resultMachine())
+            }
+        }
+        fun method(name: String, vararg args: Class<*>) =
+            MainActivity::class.java.getDeclaredMethod(name, *args).apply { isAccessible = true }
+        val requestSurface = method("requestSurface", String::class.java, OrigamiSurface::class.java)
+        val offerReadyScreen = method("offerReadyScreen", String::class.java)
+        fun hasTag(tag: String) = compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        val showScreen = origamiUiString(OrigamiUiString.SHOW_SCREEN)
+        fun offers() = compose.onAllNodesWithText(showScreen).fetchSemanticsNodes().size
+
+        try {
+            compose.waitUntil(10_000) { hasTag("machine-list") }
+            compose.onNodeWithTag("machine-list").performScrollToNode(hasText(name))
+            compose.onNodeWithText(name).performClick()
+            compose.waitUntil(10_000) { hasTag("machine-start-$key") }
+            compose.onNodeWithTag("machine-start-$key").assertIsEnabled().performClick()
+            compose.waitUntil(45_000) { hasTag("guest-surface") || hasTag("serial-terminal") }
+            // Choosing the console fixes the surface, so the console cannot move to the screen by itself.
+            compose.activityRule.scenario.onActivity { requestSurface.invoke(it, key, OrigamiSurface.CONSOLE) }
+            compose.waitUntil(10_000) { hasTag("serial-terminal") && !hasTag("guest-surface") && hasTag("show-screen") }
+            compose.activityRule.scenario.onActivity { offerReadyScreen.invoke(it, key) }
+            compose.waitUntil(10_000) { offers() == 2 }
+            compose.onAllNodesWithText(showScreen).assertCountEquals(2)
+
+            compose.onNodeWithTag("show-screen").performClick()
+            compose.waitUntil(10_000) { hasTag("guest-surface") }
+            try {
+                compose.waitUntil(5_000) { offers() == 0 }
+            } catch (failure: ComposeTimeoutException) {
+                throw AssertionError("The screen is open but ${offers()} Show screen offer(s) are still up", failure)
+            }
+        } finally {
+            core { it.openMachine(key).use { machine ->
+                if (machine.view().state == OrigamiMachineState.RUNNING) {
+                    machine.stop(OrigamiStopKind.FORCE).use { operation -> operation.wait(10_000uL) }
+                }
+            } }
+            context.stopService(intent)
+        }
+    }
+}
