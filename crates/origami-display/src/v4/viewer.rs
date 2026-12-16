@@ -124,7 +124,12 @@ struct State {
     greeting: bool,
     /// The device was lost while greeting: the session that comes up offered the old one.
     lost_greeting: bool,
+    /// `close` came since this run began; Windows cannot wake a read already blocked.
+    greeting_cancelled: bool,
 }
+
+#[cfg(test)]
+type Hook = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub struct Viewer {
     state: Mutex<State>,
@@ -140,6 +145,9 @@ pub struct Viewer {
     shown: Arc<AtomicU32>,
     /// macOS: how class 5 slots' Mach ports reach this viewer.
     mach: Mutex<Option<MachStart>>,
+    /// A test's hook, called by name at the points `pause` marks.
+    #[cfg(test)]
+    pauses: Mutex<Option<Hook>>,
 }
 
 impl Default for Viewer {
@@ -173,8 +181,22 @@ impl Viewer {
             follow: Mutex::new(None),
             shown: Arc::new(AtomicU32::new(0)),
             mach: Mutex::new(None),
+            #[cfg(test)]
+            pauses: Mutex::new(None),
         }
     }
+
+    /// Where a test can hold one thread to force an interleaving.
+    #[cfg(test)]
+    fn pause(&self, at: &str) {
+        let hook = lock(&self.pauses).clone();
+        if let Some(hook) = hook {
+            hook(at);
+        }
+    }
+
+    #[cfg(not(test))]
+    fn pause(&self, _: &str) {}
 
     pub fn take_pending_import(&self) -> Option<Arc<dyn GpuMemory>> {
         None
@@ -346,7 +368,17 @@ impl Viewer {
         stream: UnixStream,
         wake: &dyn Fn(),
     ) -> std::result::Result<(), SessionError> {
-        match self.run_session(stream, wake) {
+        self.run_until(stream, wake, &|| false)
+    }
+
+    /// `run`, which also ends, with `Ok`, within a poll slice of `cancelled` turning true.
+    pub fn run_until(
+        &self,
+        stream: UnixStream,
+        wake: &dyn Fn(),
+        cancelled: &dyn Fn() -> bool,
+    ) -> std::result::Result<(), SessionError> {
+        match self.run_session(stream, wake, cancelled) {
             Err(SessionError::GpuBuffers { reason, text }) => {
                 self.gpu_buffers_failed(reason, &text, None);
                 Err(SessionError::GpuBuffers { reason, text })
@@ -508,24 +540,43 @@ impl Viewer {
         &self,
         stream: UnixStream,
         wake: &dyn Fn(),
+        cancelled: &dyn Fn() -> bool,
     ) -> std::result::Result<(), SessionError> {
-        lock(&self.state).greeting = true;
+        self.pause("greeting");
+        {
+            let mut st = lock(&self.state);
+            (st.greeting, st.greeting_cancelled) = (true, false);
+        }
         let hello = self.hello_now();
-        let connected = Session::connect(stream, &hello);
+        let connected = Session::connect_until(stream, &hello, &|| {
+            cancelled() || lock(&self.state).greeting_cancelled
+        });
         let mut session = match connected {
             Ok(s) => s,
             Err(e) => {
+                let by_caller = cancelled();
                 let mut st = lock(&self.state);
+                let closed = std::mem::take(&mut st.greeting_cancelled) || by_caller;
                 (st.greeting, st.lost_greeting) = (false, false);
-                return Err(e);
+                // A greeting ended by a close ends like a session ended by one.
+                return if closed && matches!(e, SessionError::Closed) {
+                    Ok(())
+                } else {
+                    Err(e)
+                };
             }
         };
+        self.pause("greeted");
         let handle = session.handle();
         *lock(&self.state_view) = Some(session.state.clone());
         *lock(&self.session) = Some(handle.clone());
         {
             let mut st = lock(&self.state);
             st.greeting = false;
+            // A close that found no session stored saw `greeting` still set, and left this.
+            if std::mem::take(&mut st.greeting_cancelled) {
+                handle.close();
+            }
             if std::mem::take(&mut st.lost_greeting) {
                 st.link.reconnects += 1;
                 st.reconnect_now = true;
@@ -560,6 +611,10 @@ impl Viewer {
         }
         let follow = self.start_follow(&session, &handle);
         let result = loop {
+            // Every pass, not just a quiet one: a chatty producer must not hold off a stop.
+            if cancelled() {
+                break Ok(());
+            }
             match session.recv(Some(std::time::Duration::from_millis(250))) {
                 Ok(Some(event)) => {
                     lock(&self.state).link.messages += 1;
@@ -1128,6 +1183,11 @@ impl Viewer {
 
     /// End the session from another thread; `run` then returns.
     pub fn close(&self) {
+        // The flag goes first: either `run_session` sees it once the session is stored,
+        // or the session was stored before this reads it.
+        self.pause("close:flag");
+        lock(&self.state).greeting_cancelled = true;
+        self.pause("close:handle");
         let handle = lock(&self.session).clone();
         if let Some(h) = handle {
             h.close();
@@ -1290,6 +1350,164 @@ fn runs_of(damage: &wire::Damage, height: u32) -> Vec<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type Ended = std::result::Result<(), SessionError>;
+    /// The peer's end, how the run ended, and the run's thread.
+    type Started = (
+        UnixStream,
+        std::sync::mpsc::Receiver<Ended>,
+        std::thread::JoinHandle<()>,
+    );
+    type Held = (
+        std::sync::mpsc::Receiver<&'static str>,
+        HashMap<&'static str, std::sync::mpsc::Sender<()>>,
+    );
+
+    /// Runs `viewer` on a thread against a peer, ending early once `cancel` is set.
+    fn start(viewer: &Arc<Viewer>, cancel: &Arc<AtomicBool>) -> Started {
+        let (stream, peer) = UnixStream::pair().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (running, cancel) = (viewer.clone(), cancel.clone());
+        let thread = std::thread::spawn(move || {
+            let cancelled = || cancel.load(Ordering::SeqCst);
+            tx.send(running.run_until(stream, &|| {}, &cancelled))
+                .unwrap();
+        });
+        (peer, rx, thread)
+    }
+
+    /// Holds a thread at each named `Viewer::pause` point: `arrivals` hears who got there, and
+    /// the thread waits for one message on that point's `release`.
+    fn hold(viewer: &Viewer, points: &[&'static str]) -> Held {
+        let (reached, arrivals) = std::sync::mpsc::channel();
+        let reached = Mutex::new(reached);
+        let (mut releases, mut waits) = (HashMap::new(), HashMap::new());
+        for &p in points {
+            let (release, wait) = std::sync::mpsc::channel();
+            releases.insert(p, release);
+            waits.insert(p, Mutex::new(wait));
+        }
+        *lock(&viewer.pauses) = Some(Arc::new(move |at| {
+            if let Some((p, wait)) = waits.get_key_value(at) {
+                lock(&reached).send(*p).unwrap();
+                lock(wait).recv().unwrap();
+            }
+        }));
+        (arrivals, releases)
+    }
+
+    const BOUND: std::time::Duration = std::time::Duration::from_secs(2);
+
+    fn ends(rx: &std::sync::mpsc::Receiver<Ended>, why: &str) {
+        let ended = rx.recv_timeout(BOUND);
+        assert!(matches!(ended, Ok(Ok(()))), "{why}: {ended:?}");
+    }
+
+    /// Reads the viewer's HELLO and stays silent, so its greeting blocks on the read.
+    fn read_hello(peer: &mut UnixStream) {
+        use std::io::Read;
+        let mut header = [0u8; 8];
+        peer.read_exact(&mut header).unwrap();
+        let mut rest = vec![0; wire::Header::parse(&header).unwrap().len as usize - 8];
+        peer.read_exact(&mut rest).unwrap();
+    }
+
+    #[test]
+    fn closing_ends_a_greeting_the_producer_never_answers() {
+        let viewer = Arc::new(Viewer::new());
+        let (mut peer, rx, thread) = start(&viewer, &Arc::default());
+        read_hello(&mut peer);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        viewer.close();
+        ends(&rx, "closed during the greeting");
+        thread.join().unwrap();
+    }
+
+    /// The caller's stop arrives with the greeting not yet begun, as when a host stops
+    /// between its last check and `run`: nothing is closed, and nothing can wake the read.
+    #[test]
+    fn a_stop_before_the_greeting_ends_it() {
+        let viewer = Arc::new(Viewer::new());
+        let (arrivals, release) = hold(&viewer, &["greeting"]);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (mut peer, rx, thread) = start(&viewer, &cancel);
+        assert_eq!(arrivals.recv().unwrap(), "greeting");
+        cancel.store(true, Ordering::SeqCst);
+        release["greeting"].send(()).unwrap();
+        read_hello(&mut peer);
+        ends(&rx, "stopped before the greeting");
+        thread.join().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stop_ends_a_session_the_producer_has_gone_quiet_on() {
+        let viewer = Arc::new(Viewer::new());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (mut peer, rx, thread) = start(&viewer, &cancel);
+        crate::v4::session::tests::answer_hello(&mut peer);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        cancel.store(true, Ordering::SeqCst);
+        ends(&rx, "stopped with a session up");
+        thread.join().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stop_ends_a_session_the_producer_keeps_talking_on() {
+        let viewer = Arc::new(Viewer::new());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (mut peer, rx, thread) = start(&viewer, &cancel);
+        crate::v4::session::tests::answer_hello(&mut peer);
+        let talker = std::thread::spawn(move || {
+            while crate::v4::transport::send_all(&peer, &wire::region_gone(9), None).is_ok() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        cancel.store(true, Ordering::SeqCst);
+        ends(&rx, "stopped with the producer talking");
+        thread.join().unwrap();
+        talker.join().unwrap();
+    }
+
+    /// `close` runs between the greeting finishing and the session being stored.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn closing_between_the_greeting_and_the_stored_session_still_ends_it() {
+        let viewer = Arc::new(Viewer::new());
+        let (arrivals, release) = hold(&viewer, &["greeted"]);
+        let (mut peer, rx, thread) = start(&viewer, &Arc::default());
+        crate::v4::session::tests::answer_hello(&mut peer);
+        assert_eq!(arrivals.recv().unwrap(), "greeted");
+        viewer.close();
+        release["greeted"].send(()).unwrap();
+        ends(&rx, "closed before the session was stored");
+        thread.join().unwrap();
+    }
+
+    /// `close` stops between its two steps while the greeting finishes and stores the
+    /// session. Whichever step runs first, the other must see it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn closing_sets_its_flag_before_it_reads_the_session() {
+        let viewer = Arc::new(Viewer::new());
+        let (arrivals, release) = hold(&viewer, &["greeted", "close:flag", "close:handle"]);
+        let (mut peer, rx, thread) = start(&viewer, &Arc::default());
+        crate::v4::session::tests::answer_hello(&mut peer);
+        assert_eq!(arrivals.recv().unwrap(), "greeted");
+        let closing = viewer.clone();
+        let closer = std::thread::spawn(move || closing.close());
+        assert_eq!(arrivals.recv().unwrap(), "close:flag");
+        release["close:flag"].send(()).unwrap();
+        assert_eq!(arrivals.recv().unwrap(), "close:handle");
+        // The closer is between its steps; let the viewer store the session and go on.
+        release["greeted"].send(()).unwrap();
+        ends(&rx, "the first step of close was not enough");
+        release["close:handle"].send(()).unwrap();
+        closer.join().unwrap();
+        thread.join().unwrap();
+    }
 
     #[test]
     fn only_touching_runs_join_and_the_last_clips_to_the_height() {

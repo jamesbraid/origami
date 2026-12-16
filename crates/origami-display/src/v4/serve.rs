@@ -60,7 +60,8 @@ pub fn serve(socket: &Path, viewer: &Viewer, host: &impl Host) {
                     return;
                 }
                 let began = Instant::now();
-                if let Err(e) = viewer.run(stream, &wake) {
+                // A stop after the checks above would otherwise leave the greeting waiting.
+                if let Err(e) = viewer.run_until(stream, &wake, &|| host.stopped()) {
                     if host.stopped() {
                         return;
                     }
