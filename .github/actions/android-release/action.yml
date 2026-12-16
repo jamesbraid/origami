@@ -1,0 +1,52 @@
+name: Build the Android release APK
+description: Set up Java, the Gradle and cargo caches and the Android toolchain, then run the release's own `cargo xtask dist`. Run it after checkout. The Release build and the main-branch cache job share it, so both use the same cache keys.
+inputs:
+  save:
+    description: "'true' saves the Gradle and cargo caches when the job ends; anything else only restores them. Only main saves, so a tag run cannot crowd main's caches out of the repository's 10 GB."
+    default: 'false'
+  out:
+    description: Where the APK goes
+    default: dist
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '21'
+    # The key covers the plugin versions, which the dependency lockfile does not.
+    - id: gradle-save
+      if: inputs.save == 'true'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.gradle/caches/modules-2
+          ~/.gradle/wrapper/dists
+        key: gradle-release-${{ hashFiles('apps/android/gradle/verification-metadata.xml', 'apps/android/app/gradle.lockfile', 'apps/android/gradle/wrapper/gradle-wrapper.properties', 'apps/android/**/*.gradle.kts') }}
+        restore-keys: gradle-release-
+    # A skipped step skips its post-job save too, so this one never writes.
+    - id: gradle-restore
+      if: inputs.save != 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ~/.gradle/caches/modules-2
+          ~/.gradle/wrapper/dists
+        key: gradle-release-${{ hashFiles('apps/android/gradle/verification-metadata.xml', 'apps/android/app/gradle.lockfile', 'apps/android/gradle/wrapper/gradle-wrapper.properties', 'apps/android/**/*.gradle.kts') }}
+        restore-keys: gradle-release-
+    - name: Android SDK, NDK and Rust
+      shell: bash
+      run: |
+        cargo xtask setup android --default
+        rustc -Vv
+    - uses: ./.github/actions/cargo-cache
+      with:
+        name: app-android
+        save: ${{ inputs.save }}
+    # An exact Gradle hit holds every artifact a build of this key needs, so go offline.
+    - name: Package
+      shell: bash
+      env:
+        ORIGAMI_GRADLE_OFFLINE: ${{ (steps.gradle-save.outputs.cache-hit == 'true' || steps.gradle-restore.outputs.cache-hit == 'true') && '1' || '' }}
+        OUT: ${{ inputs.out }}
+      run: cargo xtask dist --app --platform android-arm64 --out "$OUT"

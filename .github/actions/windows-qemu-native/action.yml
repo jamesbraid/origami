@@ -4,6 +4,9 @@ inputs:
   cache-name:
     description: Distinguishes this caller's cargo cache
     required: true
+  save:
+    description: "'true' saves the cargo cache when the job ends; anything else only restores it"
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -25,6 +28,7 @@ runs:
       with:
         name: ${{ inputs.cache-name }}
         extra: apps/windows/native/target
+        save: ${{ inputs.save }}
     - name: Build the fallback presenter
       shell: bash
       working-directory: apps/windows/native

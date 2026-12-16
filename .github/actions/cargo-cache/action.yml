@@ -10,6 +10,9 @@ inputs:
   extra:
     description: More paths to cache, one per line
     default: ''
+  save:
+    description: "'true' saves the cache when the job ends; anything else only restores it"
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -20,7 +23,22 @@ runs:
         echo "rustc=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
         echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
         echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only" >> "$GITHUB_ENV"
-    - uses: actions/cache@v4
+    - if: inputs.save == 'true'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          ${{ inputs.target }}
+          ${{ inputs.extra }}
+        key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-${{ steps.v.outputs.rustc }}-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: |
+          cargo-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-${{ steps.v.outputs.rustc }}-
+          cargo-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-
+    # A skipped step skips its post-job save too, so this one never writes.
+    - if: inputs.save != 'true'
+      uses: actions/cache/restore@v4
       with:
         path: |
           ~/.cargo/registry/index

@@ -171,6 +171,8 @@ runs:
     - uses: ./.github/actions/qapi-schema-copies
       if: inputs.os == 'windows'
     - uses: Swatinem/rust-cache@v2
+      with:
+        save-if: ${{ github.ref == 'refs/heads/main' }}
     - name: Build the functional tests
       shell: bash
       run: cargo test --test functional --no-run

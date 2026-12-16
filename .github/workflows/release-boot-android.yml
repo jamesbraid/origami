@@ -64,6 +64,7 @@ jobs:
       - uses: ./.github/actions/cargo-cache
         with:
           name: app-android
+          save: ${{ github.ref == 'refs/heads/main' }}
       - name: Boot the APK
         env:
           ANDROID_RELEASE: ${{ inputs.release != '' && '1' || '' }}

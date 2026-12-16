@@ -229,6 +229,7 @@ jobs:
       - uses: ./.github/actions/cargo-cache
         with:
           name: app-android
+          save: ${{ github.ref == 'refs/heads/main' }}
       # Built apart, as the APK's are: together, iris's native-activity glue reaches the JNI library.
       - name: Lint the runner and the JNI library for Android
         run: |

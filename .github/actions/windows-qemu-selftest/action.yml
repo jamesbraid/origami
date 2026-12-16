@@ -13,10 +13,15 @@ inputs:
   fail-on-selftest:
     description: Fail the step when the self-test reports a failure
     default: 'true'
+  save:
+    description: "'true' saves the .NET SDK cache when the job ends; anything else only restores it"
+    default: 'true'
 runs:
   using: composite
   steps:
     - uses: ./.github/actions/windows-dotnet
+      with:
+        save: ${{ inputs.save }}
     - name: Build the app (unpackaged, self-contained)
       shell: bash
       working-directory: apps/windows

@@ -1,0 +1,40 @@
+name: Android release cache
+
+# Tag runs read only main's caches, so main builds the release's Gradle cache here and nightly keeps it live.
+# Tag runs restore and never save (build.yml).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/android/**
+      - xtask/**
+      - runtime.lock
+      - .github/actions/android-release/**
+      - .github/actions/cargo-cache/**
+      - .github/workflows/android-release-cache.yml
+  schedule:
+    - cron: '47 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-cache
+  cancel-in-progress: false
+
+jobs:
+  gradle:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # Saves only on main, so a dispatch from a branch restores and checks the build and writes nothing.
+      - uses: ./.github/actions/android-release
+        with:
+          save: ${{ github.ref == 'refs/heads/main' }}

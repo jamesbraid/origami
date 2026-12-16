@@ -74,6 +74,8 @@ jobs:
           rustup default stable
           rustc -Vv
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
       - name: Build the product archive
         run: cargo xtask dist --out "$RUNNER_TEMP/dist"
       - name: Unpack the product
