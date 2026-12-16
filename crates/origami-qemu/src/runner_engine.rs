@@ -21,7 +21,7 @@ use origami_display::v4::viewer::{Viewer, ViewerInput};
 use origami_display::{Display, Taken};
 use origami_engine::status::Facts as DisplayFacts;
 use origami_engine::{
-    Catalogue, ConsoleInfo, ConsoleIo, ConsoleKind, Control, CpuReading, CursorInfo,
+    Cancelled, Catalogue, ConsoleInfo, ConsoleIo, ConsoleKind, Control, CpuReading, CursorInfo,
     DisplayEndpoint, Engine, EngineInfo, Facts, Frame, FrameSource, HeadInfo, InputEvent,
     InputSink, LaunchPlan, MachineId, Report, Result, RunState, RunnerOptions, Session, Stop, Wake,
     Wiring,
@@ -246,7 +246,12 @@ impl RunnerEngine {
 
     /// Start the machine in `dir` in the background with the shared-memory
     /// display, exporting its scanout memory on the viewer's GPU where it can.
-    fn start_runner(&self, dir: &Path, admission: Option<String>) -> Result<u32> {
+    fn start_runner(
+        &self,
+        dir: &Path,
+        admission: Option<String>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<u32> {
         let gpu = lock(&self.importer)
             .as_ref()
             .and_then(|i| i.export_uuid())
@@ -259,6 +264,7 @@ impl RunnerEngine {
                 &[],
                 self.inner.runtime(),
                 &self.options.with_admission(admission.clone()),
+                cancelled,
             )
         };
         match start(gpu) {
@@ -498,6 +504,15 @@ impl Engine for RunnerEngine {
     }
 
     fn launch(&self, plan: LaunchPlan, wake: Wake) -> Result<Arc<dyn Session>> {
+        self.launch_cancellable(plan, wake, Arc::new(|| false))
+    }
+
+    fn launch_cancellable(
+        &self,
+        plan: LaunchPlan,
+        wake: Wake,
+        cancelled: Cancelled,
+    ) -> Result<Arc<dyn Session>> {
         let dir = dunce::canonicalize(plan.dir())?;
         let heads = serde_json::from_value(plan.payload()["heads"].clone()).unwrap_or_default();
         let running = qemu_control::running(&dir).map_err(|e| e.to_string())?;
@@ -517,7 +532,7 @@ impl Engine for RunnerEngine {
                     Some(serde_json::to_string(contract).map_err(|error| error.to_string())?)
                 }
             };
-            Some(self.start_runner(&dir, admission)?)
+            Some(self.start_runner(&dir, admission, &*cancelled)?)
         } else {
             None
         };
@@ -1924,7 +1939,9 @@ mod tests {
             Runtime::with_paths(root.path(), root.path(), None),
             "x".into(),
         );
-        let error = engine.start_runner(dir.path(), None).unwrap_err();
+        let error = engine
+            .start_runner(dir.path(), None, &|| false)
+            .unwrap_err();
         assert_eq!(
             origami_machine::error::Kinded::kind_of(&*error),
             Some(origami_machine::error::Kind::Busy),

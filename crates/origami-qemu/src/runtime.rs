@@ -1,5 +1,5 @@
 use crate::catalogue::{offering_data, OfferingData};
-use crate::{control, qemu_path_option};
+use crate::{control, qemu_path_option, ready};
 use origami_engine::{DriveCache, Lifetime, RunnerOptions};
 use origami_machine::addressing::{dhcp_hostname, Addresses};
 use origami_machine::stores::state_path;
@@ -294,21 +294,6 @@ pub fn display_socket(dir: &Path) -> PathBuf {
         PathBuf::from("/tmp")
     };
     base.join(format!("{}.sock", shm_name(dir)))
-}
-
-/// How long QEMU has to answer on QMP after it starts. QEMU opens the control
-/// port at once but greets only when its main loop runs. The first start of a
-/// CHD overlay, which has no diff file yet, took 33 seconds to greet for a
-/// 1.6 GB image on a busy host; a start with the diff in place took 1 second.
-const QMP_READY_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// `QMP_READY_TIMEOUT`, or the seconds in ORIGAMI_QMP_TIMEOUT, which the tests
-/// of a QEMU that never answers set so they do not wait two minutes.
-pub(crate) fn qmp_ready_timeout() -> Duration {
-    std::env::var("ORIGAMI_QMP_TIMEOUT")
-        .ok()
-        .and_then(|seconds| seconds.parse().ok())
-        .map_or(QMP_READY_TIMEOUT, Duration::from_secs)
 }
 
 /// The display device id and head number of each graphic head, in head order.
@@ -1108,32 +1093,7 @@ pub struct Start {
     pub options: RunnerOptions,
 }
 
-/// Start the machine in a background runner and return the runner's pid.
-pub fn start_background(dir: &Path, display: Display, once: &[String]) -> Result<u32> {
-    let start = Start {
-        started_by: "cli",
-        ..Start::default()
-    };
-    start_background_with(&std::env::current_exe()?, dir, display, once, &start)
-}
-
-/// [`start_background`] with the runner `exe`, for a caller that is not the
-/// `origami` executable itself, such as a GUI that starts machines in the
-/// `origami` beside it.
-pub fn start_background_as(
-    exe: &Path,
-    dir: &Path,
-    display: Display,
-    once: &[String],
-) -> Result<u32> {
-    let start = Start {
-        started_by: "app",
-        ..Start::default()
-    };
-    start_background_with(exe, dir, display, once, &start)
-}
-
-/// Start an app runner with explicit runtime paths.
+/// Start an app runner with explicit runtime paths, until `cancelled`.
 pub fn start_background_configured(
     exe: &Path,
     dir: &Path,
@@ -1141,6 +1101,7 @@ pub fn start_background_configured(
     once: &[String],
     runtime: &Runtime,
     options: &RunnerOptions,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<u32> {
     let start = Start {
         started_by: "app",
@@ -1148,7 +1109,7 @@ pub fn start_background_configured(
         options: options.clone(),
         ..Start::default()
     };
-    start_background_with(exe, dir, display, once, &start)
+    start_background_with(exe, dir, display, once, &start, cancelled)
 }
 
 /// Whether no runner holds the machine lock, waiting up to `patience` for one
@@ -1164,13 +1125,15 @@ fn runner_released(dir: &Path, patience: Duration) -> Result<bool> {
     Ok(true)
 }
 
-/// [`start_background_as`] with the start's other choices.
+/// Start the machine in a background runner and return the runner's pid. It
+/// waits until the runner is up or gone, or `cancelled` ends it.
 pub fn start_background_with(
     exe: &Path,
     dir: &Path,
     display: Display,
     once: &[String],
     start: &Start,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<u32> {
     if !runner_released(dir, Duration::from_secs(5))? {
         return Err(origami_machine::error::Kinded::new(
@@ -1180,6 +1143,8 @@ pub fn start_background_with(
         .into());
     }
     fs::create_dir_all(dir.join("logs"))?;
+    let cancel_file = start_cancel_file(dir);
+    let _ = fs::remove_file(&cancel_file);
     let log_path = dir.join("logs/runner.log");
     crate::quiet::rotate(&log_path);
     let log = OpenOptions::new()
@@ -1242,40 +1207,124 @@ pub fn start_background_with(
     let tied = start.options.lifetime == Lifetime::TiedToHost;
     let io = ChildIo::new(Io::Null, Io::File(log.try_clone()?), Io::File(log));
     let mut child = ManagedChild::spawn(child, io, tied)?;
-    // The runner process waits qmp_ready_timeout() for QEMU, so wait a little longer.
-    let deadline = Instant::now() + qmp_ready_timeout() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        if let Ok(record) = run_record::read(dir) {
-            // An engine with no QMP is up once its runner has written the record.
-            if record.pid == child.id()
-                && (record.qmp_port == 0 && record.qmp_socket.is_none()
-                    || control::verified_qmp(&record).is_ok())
-            {
-                if tied {
-                    std::thread::Builder::new()
-                        .name("runner-reaper".into())
-                        .spawn(move || {
-                            let _ = child.wait();
-                        })?;
-                }
-                return Ok(record.pid);
+    let pid = child.id();
+    let wait = ready::wait_for_qmp(
+        || {
+            run_record::read(dir).is_ok_and(|record| {
+                // An engine with no QMP is up once its runner has written the record.
+                record.pid == pid
+                    && (record.qmp_port == 0 && record.qmp_socket.is_none()
+                        || control::verified_qmp_starting(&record).is_ok())
+            })
+        },
+        || child.try_wait().map_err(Into::into),
+        cancelled,
+    )?;
+    match wait {
+        ready::Wait::Ready if !cancelled() => {
+            let _ = fs::remove_file(&cancel_file);
+            if tied {
+                std::thread::Builder::new()
+                    .name("runner-reaper".into())
+                    .spawn(move || {
+                        let _ = child.wait();
+                    })?;
             }
+            Ok(pid)
         }
-        if let Some(status) = child.try_wait()? {
-            return Err(format!(
-                "machine failed to start ({status}):\n{}\nfull log: {}",
-                log_tail(&log_path, log_start),
-                log_path.display()
-            )
-            .into());
+        ready::Wait::Exited(status) => Err(format!(
+            "machine failed to start ({status}):\n{}\nfull log: {}",
+            log_tail(&log_path, log_start),
+            log_path.display()
+        )
+        .into()),
+        ready::Wait::Ready | ready::Wait::Cancelled => {
+            // The runner stops its QEMU and exits when it finds the file. One that
+            // greeted first has no wait left to end, so stop its machine here.
+            end_cancelled_runner(&mut child, dir, pid, &cancel_file, CANCEL_GRACE)?;
+            let _ = fs::remove_file(&cancel_file);
+            Err("the start was cancelled".into())
+        }
+    }
+}
+
+/// How long a runner has to act on a user's cancel before it is killed.
+const CANCEL_GRACE: Duration = Duration::from_secs(10);
+
+/// Ask the cancelled start's runner to stop until it exits.
+fn end_cancelled_runner(
+    child: &mut ManagedChild,
+    dir: &Path,
+    pid: u32,
+    cancel_file: &Path,
+    grace: Duration,
+) -> Result<()> {
+    let deadline = Instant::now() + grace;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            // Only a user's cancel gets here, never a slow start. A tied QEMU dies with
+            // the runner; a detached one is found first, as no one can after the kill.
+            let started = runner_started(dir, pid);
+            let _ = child.kill();
+            child.wait()?;
+            for qemu in started {
+                let _ = control::kill(qemu);
+            }
+            if let Ok(record) = run_record::read(dir) {
+                if record.pid == pid {
+                    run_record::clear_if_current(dir, &record);
+                }
+            }
+            break;
+        }
+        // Another command that finds the machine busy may clear the file; ask again.
+        if !cancel_file.exists() {
+            let _ = fs::write(cancel_file, "");
+        }
+        if run_record::read(dir).is_ok_and(|record| record.pid == pid) {
+            let _ = control::force_stop(dir);
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Err(format!(
-        "machine startup timed out; inspect {} and use origami status",
-        log_path.display()
-    )
-    .into())
+    Ok(())
+}
+
+/// The QEMU of the runner `pid`: the one its run record names, which exists only
+/// once QEMU has greeted, and its children, which are all there is before that.
+fn runner_started(dir: &Path, pid: u32) -> Vec<u32> {
+    let mut started = Vec::new();
+    if let Ok(record) = run_record::read(dir) {
+        if record.pid == pid && record.qemu_pid != 0 {
+            started.push(record.qemu_pid);
+        }
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(child) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        // The fields after the parenthesised name are the state, then the parent.
+        let parent = fs::read_to_string(entry.path().join("stat"))
+            .ok()
+            .and_then(|stat| {
+                let after = stat.rsplit_once(')')?.1;
+                after.split_whitespace().nth(1)?.parse::<u32>().ok()
+            });
+        if parent == Some(pid) && !started.contains(&child) {
+            started.push(child);
+        }
+    }
+    started
+}
+
+/// The file that cancels a start whose runner is still waiting for QEMU: the
+/// runner stops QEMU and exits when it finds it.
+pub(crate) fn start_cancel_file(dir: &Path) -> PathBuf {
+    dir.join("state").join("start-cancelled")
 }
 
 /// What the runner asks of a launch beyond the machine itself.
@@ -1285,6 +1334,9 @@ pub struct LaunchOptions {
     pub hold: bool,
     /// Give the guest no sound. Audio is on unless this is set.
     pub no_audio: bool,
+    /// The command line runs it on the terminal: no starter is waiting, so a
+    /// cancel found once the lock is held is left over from an earlier stop.
+    pub foreground: bool,
     pub runner: RunnerOptions,
 }
 
@@ -1343,7 +1395,8 @@ impl Launched {
 
 /// Start QEMU for the machine in `dir`, with its console and QMP on private
 /// loopback ports, and return once QMP answers. The caller serves the
-/// machine's console and control sockets and writes the run record.
+/// machine's console and control sockets and writes the run record. A cancel
+/// file or a signal `interrupt` caught ends the start; it is dropped once QEMU answers.
 #[allow(clippy::too_many_arguments)]
 pub fn launch(
     rt: &Runtime,
@@ -1354,11 +1407,27 @@ pub fn launch(
     display: Display,
     once: &[String],
     options: &LaunchOptions,
+    mut interrupt: Option<crate::interrupt::Interrupt>,
 ) -> Result<Launched> {
+    let cancel_file = start_cancel_file(dir);
+    let held = interrupt.is_some();
+    // A foreground run has no starter whose cancel it could be before it holds
+    // the lock, so a file it finds then is left over.
+    let file_counts = std::cell::Cell::new(!options.foreground);
+    let cancelled =
+        || (file_counts.get() && cancel_file.exists()) || (held && crate::interrupt::raised());
+    // Looked at between the steps of the start, so a cancel never waits long.
+    let check = || -> Result<()> {
+        if cancelled() {
+            return Err("the start was cancelled".into());
+        }
+        Ok(())
+    };
     let qemu = rt.qemu();
     if !qemu.is_file() {
         return Err(format!("packaged QEMU missing: {}", qemu.display()).into());
     }
+    check()?;
     // Android's runners always carry these; refuse a start that lost them.
     #[cfg(target_os = "android")]
     if rt.release_digest().is_none() || options.runner.sockets.private_dir().is_none() {
@@ -1380,6 +1449,7 @@ pub fn launch(
             return Err(format!("packaged QEMU keymap missing: {}", keymap.display()).into());
         }
     }
+    check()?;
     // Asked before the machine lock and the share switch are taken: a QEMU
     // that hangs must not hold them while the probe times out.
     let want_android_ahb = cfg!(target_os = "android")
@@ -1397,9 +1467,14 @@ pub fn launch(
             };
             (protocol, false)
         };
+    check()?;
     // A machine without its storage is not started, and gains nothing.
     origami_machine::stores::check_state(dir, offering)?;
     let lock = run_record::lock_for_edit(dir, "starting it again")?;
+    if options.foreground {
+        let _ = fs::remove_file(&cancel_file);
+        file_counts.set(true);
+    }
     #[cfg(unix)]
     let private = options
         .runner
@@ -1437,6 +1512,7 @@ pub fn launch(
     };
     #[cfg(not(unix))]
     let share_net = origami_machine::shares::start(dir, file)?;
+    check()?;
     // A hosted private network is the NIC's own peer; any other switch sits
     // beside the machine's network.
     let hosted = share_net.as_ref().and_then(|net| net.hosted_endpoint());
@@ -1460,7 +1536,7 @@ pub fn launch(
     #[cfg(unix)]
     let private_file = private
         .as_ref()
-        .map(|_| crate::overlay::prepare(&rt.qemu_img(), dir, file))
+        .map(|_| crate::overlay::prepare(&rt.qemu_img(), dir, file, &cancelled))
         .transpose()?;
     #[cfg(unix)]
     let file = private_file.as_ref().unwrap_or(file);
@@ -1592,6 +1668,7 @@ pub fn launch(
     let heads = head_devices(machines, offering, file);
     let mut attempts = 1;
     'launch: loop {
+        check()?;
         let mut command = packaged_command(&qemu);
         // QEMU's error output goes through `quiet::relay`, which collapses repeats.
         command.args(&args).current_dir(dir);
@@ -1627,9 +1704,18 @@ pub fn launch(
             qemu_pid: child.id(),
             ..Default::default()
         };
-        let deadline = Instant::now() + qmp_ready_timeout();
-        while Instant::now() < deadline {
-            if control::verified_qmp(&probe).is_ok() {
+        let wait = ready::wait_for_qmp(
+            || control::verified_qmp_starting(&probe).is_ok(),
+            || child.try_wait().map_err(Into::into),
+            cancelled,
+        )?;
+        // Signals act as usual again once QEMU has answered, and one that came
+        // with the greeting still counts. A retry keeps them held.
+        if matches!(wait, ready::Wait::Ready) {
+            drop(interrupt.take());
+        }
+        match wait {
+            ready::Wait::Ready if !cancelled() => {
                 return Ok(Launched {
                     pid: child.id(),
                     child: Some(child),
@@ -1665,7 +1751,7 @@ pub fn launch(
                     _share_net: share_net,
                 });
             }
-            if let Some(status) = child.try_wait()? {
+            ready::Wait::Exited(status) => {
                 // Another process can take a port between free_port and QEMU's bind.
                 let last = relay
                     .and_then(|r| r.join().ok().flatten())
@@ -1683,11 +1769,13 @@ pub fn launch(
                 let hint = network_hint(file).map_or(String::new(), |hint| format!("\n{hint}"));
                 return Err(format!("QEMU exited before QMP was ready ({status}){hint}").into());
             }
-            std::thread::sleep(Duration::from_millis(100));
+            ready::Wait::Ready | ready::Wait::Cancelled => {
+                // A cancelled start ends QEMU outright, greeted or not.
+                child.kill()?;
+                child.wait()?;
+                return Err("the start was cancelled".into());
+            }
         }
-        child.kill()?;
-        child.wait()?;
-        return Err("QEMU did not open its QMP control endpoint".into());
     }
 }
 
@@ -1868,6 +1956,122 @@ mod tests {
         }
         assert_eq!(parse_version("usage: qemu"), None);
         assert_eq!(parse_version("QEMU emulator version \n"), None);
+    }
+
+    /// A runner stuck in a step with no cancel check must not hold a cancel for ever.
+    #[cfg(unix)]
+    #[test]
+    fn a_cancel_kills_a_runner_that_ignores_it_after_the_grace_period() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut command = Command::new("sleep");
+        command.arg("600");
+        let io = ChildIo::new(Io::Null, Io::Null, Io::Null);
+        let mut child = ManagedChild::spawn(command, io, false).unwrap();
+        let pid = child.id();
+        let (done, finished) = std::sync::mpsc::channel();
+        let cancel_file = dir.path().join("start-cancelled");
+        let path = dir.path().to_path_buf();
+        std::thread::spawn(move || {
+            let result = end_cancelled_runner(
+                &mut child,
+                &path,
+                pid,
+                &cancel_file,
+                Duration::from_millis(300),
+            );
+            let _ = done.send(result.is_ok());
+        });
+        let ended = finished.recv_timeout(Duration::from_secs(10));
+        // SAFETY: pid is the sleep this test started.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        assert_eq!(ended, Ok(true), "the cancel never ended");
+    }
+
+    /// A detached runner's QEMU outlives it, so the cancel must end both.
+    #[cfg(unix)]
+    #[test]
+    fn a_killed_runner_takes_its_recorded_qemu_and_leaves_the_machine_free() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("state")).unwrap();
+        let sleeper = || {
+            let mut command = Command::new("sleep");
+            command.arg("600");
+            let io = ChildIo::new(Io::Null, Io::Null, Io::Null);
+            ManagedChild::spawn(command, io, false).unwrap()
+        };
+        let (mut runner, mut qemu) = (sleeper(), sleeper());
+        let record = run_record::Record {
+            pid: runner.id(),
+            qemu_pid: qemu.id(),
+            name: "machine".into(),
+            ..Default::default()
+        };
+        run_record::write(dir.path(), &record).unwrap();
+        let cancel_file = dir.path().join("state/start-cancelled");
+        end_cancelled_runner(
+            &mut runner,
+            dir.path(),
+            record.pid,
+            &cancel_file,
+            Duration::from_millis(300),
+        )
+        .unwrap();
+        // The signal is asynchronous; reap the stand-in to see whether it was sent.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while qemu.try_wait().unwrap().is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let alive = qemu.try_wait().unwrap().is_none();
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        assert!(!alive, "the recorded QEMU outlived its runner");
+        assert!(run_record::read(dir.path()).is_err());
+        assert!(runner_released(dir.path(), Duration::ZERO).unwrap());
+    }
+
+    /// The run record names QEMU only after it has greeted, so a runner killed
+    /// while QEMU starts is found by its children.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_killed_runner_takes_a_qemu_no_record_names_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("qemu.pid");
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg(r#"sleep 600 & echo $! > "$0"; wait"#)
+            .arg(&pidfile);
+        let io = ChildIo::new(Io::Null, Io::Null, Io::Null);
+        let mut runner = ManagedChild::spawn(command, io, false).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let qemu = loop {
+            if let Some(pid) = fs::read_to_string(&pidfile)
+                .ok()
+                .and_then(|text| text.trim().parse::<u32>().ok())
+            {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "the runner never started QEMU");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let pid = runner.id();
+        end_cancelled_runner(
+            &mut runner,
+            dir.path(),
+            pid,
+            &dir.path().join("start-cancelled"),
+            Duration::from_millis(300),
+        )
+        .unwrap();
+        // Init reaps the orphan; wait for that rather than for the signal alone.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while control::process_alive(qemu) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let alive = control::process_alive(qemu);
+        // SAFETY: qemu is the sleep this test's runner started.
+        unsafe { libc::kill(qemu as i32, libc::SIGKILL) };
+        assert!(!alive, "QEMU outlived its runner");
     }
 
     #[cfg(unix)]
@@ -2755,6 +2959,7 @@ mod tests {
             Display::None,
             &[],
             &LaunchOptions::default(),
+            None,
         )
         .err()
         .unwrap()
@@ -2788,8 +2993,15 @@ mod tests {
             start_mute_is_host_silence: false,
             disk_full_detection: true,
         };
-        let result =
-            start_background_configured(&exe, &machine_dir, Display::None, &[], &rt, &options);
+        let result = start_background_configured(
+            &exe,
+            &machine_dir,
+            Display::None,
+            &[],
+            &rt,
+            &options,
+            &|| false,
+        );
         assert!(result.is_err());
         let args = fs::read_to_string(dir.path().join("runner.args")).unwrap();
         let args: Vec<_> = args.lines().collect();

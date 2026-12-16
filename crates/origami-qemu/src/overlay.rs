@@ -17,16 +17,18 @@ trait Tool {
 struct QemuImg<'a> {
     binary: &'a Path,
     adopt_backingless: bool,
+    /// Asked while qemu-img runs; true kills it.
+    cancelled: &'a dyn Fn() -> bool,
 }
 
 impl Tool for QemuImg<'_> {
     fn create(&self, base: &Path, overlay: &Path) -> Result<()> {
-        let output = origami_machine::supervisor::output(
-            crate::runtime::packaged_command(self.binary)
-                .args(["create", "-f", "qcow2", "-F", "chd", "-b"])
-                .arg(base)
-                .arg(overlay),
-        )?;
+        let mut command = crate::runtime::packaged_command(self.binary);
+        command
+            .args(["create", "-f", "qcow2", "-F", "chd", "-b"])
+            .arg(base)
+            .arg(overlay);
+        let output = crate::ready::output_until(command, self.cancelled)?;
         if !output.status.success() {
             return Err(format!(
                 "qemu-img create failed: {}",
@@ -61,11 +63,11 @@ impl Tool for QemuImg<'_> {
 
 impl QemuImg<'_> {
     fn chain(&self, overlay: &Path) -> Result<Vec<serde_json::Value>> {
-        let output = origami_machine::supervisor::output(
-            crate::runtime::packaged_command(self.binary)
-                .args(["info", "--backing-chain", "--output=json"])
-                .arg(overlay),
-        )?;
+        let mut command = crate::runtime::packaged_command(self.binary);
+        command
+            .args(["info", "--backing-chain", "--output=json"])
+            .arg(overlay);
+        let output = crate::ready::output_until(command, self.cancelled)?;
         if !output.status.success() {
             return Err(format!(
                 "qemu-img info failed: {}",
@@ -80,12 +82,12 @@ impl QemuImg<'_> {
         let folder = overlay.parent().ok_or("overlay has no directory")?;
         let staged = tempfile::NamedTempFile::new_in(folder)?;
         std::fs::copy(overlay, staged.path())?;
-        let output = origami_machine::supervisor::output(
-            crate::runtime::packaged_command(self.binary)
-                .args(["rebase", "-u", "-f", "qcow2", "-F", "chd", "-b"])
-                .arg(base)
-                .arg(staged.path()),
-        )?;
+        let mut command = crate::runtime::packaged_command(self.binary);
+        command
+            .args(["rebase", "-u", "-f", "qcow2", "-F", "chd", "-b"])
+            .arg(base)
+            .arg(staged.path());
+        let output = crate::ready::output_until(command, self.cancelled)?;
         if !output.status.success() {
             return Err(format!(
                 "qemu-img could not attach the verified CHD base: {}",
@@ -193,6 +195,7 @@ pub(crate) fn rebind_imported(
     let qemu = QemuImg {
         binary: tool,
         adopt_backingless: false,
+        cancelled: &|| false,
     };
     if qemu.backing(overlay)? != dunce::canonicalize(base)? {
         return Err("rebased overlay does not use the copied CHD".into());
@@ -297,19 +300,27 @@ fn ensure(tool: &impl Tool, machine: &Path, key: &str, base: &Path) -> Result<Pa
         None => BaseIdentity::read(base)?,
     };
     std::fs::DirBuilder::new().mode(0o700).create(&stage)?;
-    let image = stage.join("disk.qcow2");
-    tool.create(&identity.path, &image)?;
-    if !identity.matches(base)? || !tool.valid(&image, &identity.path)? {
-        return Err("overlay base changed during creation".into());
+    // A failed or cancelled create must not leave staging that every later start refuses.
+    let built = (|| {
+        let image = stage.join("disk.qcow2");
+        tool.create(&identity.path, &image)?;
+        if !identity.matches(base)? || !tool.valid(&image, &identity.path)? {
+            return Err("overlay base changed during creation".into());
+        }
+        std::fs::File::open(&image)?.sync_all()?;
+        let mut metadata = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(stage.join("base.json"))?;
+        metadata.write_all(&serde_json::to_vec(&identity)?)?;
+        metadata.sync_all()?;
+        std::fs::File::open(&stage)?.sync_all()?;
+        Ok::<(), origami_machine::Error>(())
+    })();
+    if let Err(error) = built {
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(error);
     }
-    std::fs::File::open(&image)?.sync_all()?;
-    let mut metadata = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(stage.join("base.json"))?;
-    metadata.write_all(&serde_json::to_vec(&identity)?)?;
-    metadata.sync_all()?;
-    std::fs::File::open(&stage)?.sync_all()?;
     std::fs::rename(&stage, &folder)?;
     std::fs::File::open(&root)?.sync_all()?;
     Ok(folder.join("disk.qcow2"))
@@ -341,10 +352,12 @@ fn overlay_key(machine: &Path, bus: u32, target: u32, name: &str) -> Result<Stri
     Ok(slot)
 }
 
+/// `cancelled` ends the qemu-img calls: the one running is killed.
 pub(crate) fn prepare(
     tool: &Path,
     machine: &Path,
     file: &origami_machine::MachineFile,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<origami_machine::MachineFile> {
     let bases: Vec<_> = file
         .drive
@@ -373,6 +386,7 @@ pub(crate) fn prepare(
         let direct = QemuImg {
             binary: tool,
             adopt_backingless: cfg!(target_os = "android"),
+            cancelled,
         };
         let overlay = ensure(&direct, machine, &key, &base)?;
         drive.image = overlay.to_string_lossy().into_owned();
@@ -495,6 +509,7 @@ mod tests {
         QemuImg {
             binary: tool,
             adopt_backingless: false,
+            cancelled: &|| false,
         }
         .create(&old, &overlay)
         .unwrap();
@@ -504,6 +519,7 @@ mod tests {
         let qemu = QemuImg {
             binary: tool,
             adopt_backingless: false,
+            cancelled: &|| false,
         };
         assert_eq!(
             qemu.backing(&published.join("state/overlays/slot/disk.qcow2"))
@@ -533,6 +549,7 @@ mod tests {
         let qemu = QemuImg {
             binary: tool,
             adopt_backingless: false,
+            cancelled: &|| false,
         };
         qemu.create(&old, &overlay).unwrap();
         let output = std::process::Command::new(tool)
@@ -690,6 +707,36 @@ mod tests {
         assert!(tool.0.lock().unwrap().is_empty());
     }
 
+    /// Fails the first create after leaving a partial image, as a cancelled qemu-img does.
+    struct FailOnce(FakeTool, std::sync::atomic::AtomicBool);
+    impl Tool for FailOnce {
+        fn create(&self, base: &Path, overlay: &Path) -> Result<()> {
+            if self.1.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                std::fs::write(overlay, b"partial")?;
+                return Err("the start was cancelled".into());
+            }
+            self.0.create(base, overlay)
+        }
+        fn backing(&self, overlay: &Path) -> Result<PathBuf> {
+            self.0.backing(overlay)
+        }
+    }
+
+    #[test]
+    fn a_cancelled_create_leaves_no_staging_and_the_next_start_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base.chd");
+        std::fs::write(&base, b"base").unwrap();
+        std::fs::create_dir(dir.path().join("state")).unwrap();
+        let tool = FailOnce(FakeTool(Default::default()), true.into());
+        assert!(ensure(&tool, dir.path(), "disk1", &base).is_err());
+        let root = dir.path().join("state/overlays");
+        let name = origami_machine::sha256_hex(b"disk1");
+        assert!(!root.join(format!(".{name}.pending")).exists());
+        let overlay = ensure(&tool, dir.path(), "disk1", &base).unwrap();
+        assert_eq!(std::fs::read(overlay).unwrap(), b"overlay");
+    }
+
     #[test]
     fn legacy_diff_is_preserved_and_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -725,7 +772,7 @@ mod tests {
             read_only: false,
             overlay: false,
         });
-        assert!(prepare(Path::new("/unused"), dir.path(), &file).is_err());
+        assert!(prepare(Path::new("/unused"), dir.path(), &file, &|| false).is_err());
     }
 
     #[test]
@@ -777,6 +824,7 @@ mod native_overlay_tests {
         let tool = QemuImg {
             binary: Path::new(&qemu),
             adopt_backingless: false,
+            cancelled: &|| false,
         };
         let image = ensure(&tool, root.path(), "disk", &base).unwrap();
         let rebase = |format: &str, target: &Path| {
@@ -818,6 +866,7 @@ mod native_overlay_tests {
         let tool = QemuImg {
             binary: Path::new(&qemu),
             adopt_backingless: false,
+            cancelled: &|| false,
         };
         let old = ensure(&tool, root.path(), "disk", &base).unwrap();
         let before = Sha256::digest(std::fs::read(&old).unwrap());
@@ -883,6 +932,7 @@ mod native_overlay_tests {
         let tool = QemuImg {
             binary: &qemu,
             adopt_backingless: true,
+            cancelled: &|| false,
         };
         assert_eq!(ensure(&tool, root.path(), "disk", &base).unwrap(), image);
         assert_eq!(tool.backing(&image).unwrap(), base);
@@ -945,6 +995,7 @@ mod managed_overlay_tests {
         let tool = QemuImg {
             binary: Path::new(&tool_path),
             adopt_backingless: false,
+            cancelled: &|| false,
         };
         let image = ensure(&tool, &machine, "managed", &base).unwrap();
         let receipt: serde_json::Value = serde_json::from_slice(

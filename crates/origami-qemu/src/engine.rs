@@ -1,14 +1,15 @@
 //! [`QemuEngine`]: QEMU behind the product's engine interface.
 
 use crate::audio::HostAudio;
-use crate::control::{verified_qmp, Qmp};
+use crate::control::{self, verified_qmp, Qmp};
+use crate::ready;
 use crate::runtime::{self, Display, GpuUuid, Runtime};
 use crate::ENGINE;
 use origami_engine::{
-    Capabilities, Catalogue, ConsoleInfo, ConsoleIo, ConsoleTransport, Control, CpuReading,
-    DiskFormat, DisplayEndpoint, DisplayKind, DisplayRequest, DriveFormats, DriveKind, Engine,
-    EngineInfo, Facts, IdentityKind, LaunchPlan, MachineId, Polled, Report, Result, RunProblem,
-    RunState, Session, Stop, Wake, Wiring,
+    Cancelled, Capabilities, Catalogue, ConsoleInfo, ConsoleIo, ConsoleTransport, Control,
+    CpuReading, DiskFormat, DisplayEndpoint, DisplayKind, DisplayRequest, DriveFormats, DriveKind,
+    Engine, EngineInfo, Facts, IdentityKind, LaunchPlan, MachineId, Polled, Report, Result,
+    RunProblem, RunState, Session, Stop, Wake, Wiring,
 };
 use origami_machine::control::Record;
 use origami_machine::dir::MachineDir;
@@ -280,6 +281,15 @@ impl Engine for QemuEngine {
     }
 
     fn launch(&self, plan: LaunchPlan, wake: Wake) -> Result<Arc<dyn Session>> {
+        self.launch_cancellable(plan, wake, Arc::new(|| false))
+    }
+
+    fn launch_cancellable(
+        &self,
+        plan: LaunchPlan,
+        wake: Wake,
+        cancelled: Cancelled,
+    ) -> Result<Arc<dyn Session>> {
         if plan.engine() != ENGINE {
             return Err(format!("a {} plan is not a QEMU plan", plan.engine()).into());
         }
@@ -320,12 +330,14 @@ impl Engine for QemuEngine {
                 qemu_pid: child.id(),
                 ..Default::default()
             };
-            let deadline = Instant::now() + runtime::qmp_ready_timeout();
-            loop {
-                if verified_qmp(&record).is_ok() {
-                    break;
-                }
-                if let Some(status) = child.try_wait()? {
+            let wait = ready::wait_for_qmp(
+                || control::verified_qmp_starting(&record).is_ok(),
+                || child.try_wait().map_err(Into::into),
+                || cancelled(),
+            )?;
+            match wait {
+                ready::Wait::Ready => {}
+                ready::Wait::Exited(status) => {
                     if let Some(pump) = pump {
                         let _ = pump.join();
                     }
@@ -351,12 +363,12 @@ impl Engine for QemuEngine {
                         format!("QEMU exited before QMP was ready ({status}){detail}").into(),
                     );
                 }
-                if Instant::now() >= deadline {
+                ready::Wait::Cancelled => {
+                    // Nothing has greeted yet, so QMP cannot ask QEMU to quit.
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err("QEMU did not open its QMP control endpoint".into());
+                    return Err("the start was cancelled".into());
                 }
-                std::thread::sleep(Duration::from_millis(100));
             }
             return Ok(self.start_session(
                 child,

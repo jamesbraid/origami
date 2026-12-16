@@ -31,6 +31,8 @@
 //! - `exit-early`: QEMU exits with status 1 before opening anything;
 //! - `no-qmp`: QEMU stays alive and never opens QMP;
 //! - `hang`: QEMU opens QMP, accepts clients and never answers;
+//! - `starting=PATH`: QEMU stays busy and opens QMP only once PATH exists, or
+//!   exits with status 1 if PATH holds `exit`;
 //! - `crash-after=S`: QEMU says so on standard error and exits with status 70
 //!   S seconds after it first answers QMP;
 //! - `fold=MS`: after `quit`, QEMU lingers MS milliseconds before it exits,
@@ -133,6 +135,10 @@ impl Switches {
 
     fn has(&self, key: &str) -> bool {
         self.0.contains_key(key)
+    }
+
+    fn text(&self, key: &str) -> Option<&str> {
+        self.0.get(key).map(String::as_str)
     }
 
     fn number(&self, key: &str) -> Option<u64> {
@@ -343,6 +349,7 @@ fn qemu(args: &[String]) -> Result<(), String> {
     if switches.has("exit-early") {
         return Err("exiting early, as asked".into());
     }
+    log.line(format!("pid {}", std::process::id()));
     let lifetime = Duration::from_secs(switches.number("lifetime").unwrap_or(120));
     thread::spawn(move || {
         thread::sleep(lifetime);
@@ -352,6 +359,18 @@ fn qemu(args: &[String]) -> Result<(), String> {
         log.line("no-qmp");
         loop {
             thread::sleep(Duration::from_secs(3600));
+        }
+    }
+    if let Some(path) = switches.text("starting") {
+        log.line("starting");
+        while !Path::new(path).exists() {
+            // A little CPU every round, so the process shows it is working.
+            let spin = Instant::now();
+            while spin.elapsed() < Duration::from_millis(5) {}
+            thread::sleep(Duration::from_millis(45));
+        }
+        if fs::read_to_string(path).is_ok_and(|text| text.trim() == "exit") {
+            return Err("exiting while starting, as asked".into());
         }
     }
     let qmp_address = parsed

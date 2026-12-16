@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a liveness probe waits. UIs probe on their own thread, so a hung
 /// QEMU must not hold them for the command timeout.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn connect(record: &Record, read_timeout: Duration) -> Result<Stream> {
     let stream = if let Some(path) = &record.qmp_socket {
@@ -52,12 +52,24 @@ pub fn verified_qmp(record: &Record) -> Result<Qmp> {
 }
 
 pub fn verified_qmp_within(record: &Record, read_timeout: Duration) -> Result<Qmp> {
-    let stream = connect(record, read_timeout)?;
+    verified_qmp_in(record, read_timeout, read_timeout)
+}
+
+/// For a QEMU that may not have greeted: the greeting waits `PROBE_TIMEOUT`, so
+/// a cancel is seen between probes, and the reply after it keeps `COMMAND_TIMEOUT`.
+pub(crate) fn verified_qmp_starting(record: &Record) -> Result<Qmp> {
+    verified_qmp_in(record, PROBE_TIMEOUT, COMMAND_TIMEOUT)
+}
+
+fn verified_qmp_in(record: &Record, greeting: Duration, reply: Duration) -> Result<Qmp> {
+    let stream = connect(record, greeting)?;
+    let timeout = stream.try_clone()?;
     let mut qmp = Qmp::new(qapi::Stream::new(
         BufReader::new(stream.try_clone()?),
         stream,
     ));
     qmp.handshake()?;
+    timeout.set_read_timeout(Some(reply))?;
     if qmp.execute(&qmp::query_name {})?.name.as_deref() != Some(&record.name) {
         return Err("QMP endpoint belongs to another machine process".into());
     }
@@ -343,7 +355,7 @@ pub(crate) fn process_alive(pid: u32) -> bool {
 }
 
 #[cfg(unix)]
-fn kill(pid: u32) -> Result<()> {
+pub(crate) fn kill(pid: u32) -> Result<()> {
     // SAFETY: kill(2) takes no pointers; the caller checked the runner lives.
     if unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } != 0 {
         let error = io::Error::last_os_error();
@@ -356,7 +368,7 @@ fn kill(pid: u32) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn kill(pid: u32) -> Result<()> {
+pub(crate) fn kill(pid: u32) -> Result<()> {
     // taskkill reports on stdout, which would land in `origami stop`'s own.
     let output = std::process::Command::new("taskkill")
         .args(["/F", "/T", "/PID", &pid.to_string()])
@@ -780,5 +792,40 @@ mod tests {
             #[cfg(unix)]
             Stream::Unix(_) => panic!("TCP QMP used a Unix socket"),
         }
+    }
+}
+
+#[cfg(test)]
+mod starting_tests {
+    use super::*;
+    use std::io::{BufRead, Write};
+    use std::net::TcpListener;
+
+    /// A QEMU whose main loop is busy answers its first command late. The
+    /// start probe waits for that reply, as it waits for any command.
+    #[test]
+    fn a_greeted_qemu_gets_the_command_timeout_for_its_reply() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let record = Record {
+            qmp_port: listener.local_addr().unwrap().port(),
+            name: "slow".into(),
+            ..Default::default()
+        };
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            writeln!(stream, r#"{{"QMP":{{"version":{{"qemu":{{"major":10,"minor":0,"micro":0}},"package":""}},"capabilities":[]}}}}"#).unwrap();
+            let reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            for line in reader.lines().map_while(|line| line.ok()) {
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                if request["execute"] == "query-name" {
+                    std::thread::sleep(PROBE_TIMEOUT + Duration::from_secs(1));
+                    writeln!(stream, r#"{{"return":{{"name":"slow"}}}}"#).unwrap();
+                } else {
+                    writeln!(stream, r#"{{"return":{{}}}}"#).unwrap();
+                }
+            }
+        });
+        assert!(verified_qmp_starting(&record).is_ok());
+        server.join().unwrap();
     }
 }

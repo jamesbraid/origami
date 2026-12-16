@@ -170,49 +170,199 @@ fn qemu_that_exits_before_it_is_ready_is_reported_with_its_message() {
     let _guard = Running::new(root, &machine);
 }
 
+/// Start `origami run` with `mode` for a machine whose QEMU behaves as `fake` says.
+#[cfg(unix)]
+fn starting(root: &Path, machine: &Path, fake: &str, mode: &[&str]) -> std::process::Child {
+    use std::process::Stdio;
+    support::origami(root)
+        .env("ORIGAMI_FAKE", fake)
+        .args(["run", machine.to_str().unwrap(), "--display", "none"])
+        .args(mode)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// The pid the fake QEMU logged.
+#[cfg(unix)]
+fn qemu_pid(machine: &Path) -> u32 {
+    fake_log(machine)
+        .iter()
+        .find_map(|line| line.strip_prefix("pid ")?.parse().ok())
+        .expect("the fake QEMU logged no pid")
+}
+
+/// Whether process `pid` is alive.
+#[cfg(unix)]
+fn alive(pid: u32) -> bool {
+    unsafe { libc::kill(pid as i32, 0) == 0 }
+}
+
+/// A slow host keeps QEMU busy opening its disks for longer than any fixed
+/// limit would allow. While it is alive it is starting, not failed.
+#[cfg(unix)]
 #[test]
-fn qemu_that_never_opens_qmp_is_killed_and_reported() {
+fn qemu_that_greets_late_is_a_started_machine() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let machine = create(root, "machine", "origin200-1", &[]);
     let path = machine.to_str().unwrap();
-    let output = support::origami(root)
-        .env("ORIGAMI_FAKE", "no-qmp")
-        .env("ORIGAMI_QMP_TIMEOUT", "15")
-        .args(["run", path, "--background", "--display", "none"])
-        .output()
-        .unwrap();
+    let go = root.join("go");
+    let _guard = Running::new(root, &machine);
+    let mut run = starting(
+        root,
+        &machine,
+        &format!("starting={}", go.display()),
+        &["--background"],
+    );
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(
+        run.try_wait().unwrap().is_none(),
+        "the start gave up on a QEMU that was still starting"
+    );
+    fs::write(&go, "go").unwrap();
+    let output = run.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(ok(root, &["status", path]).starts_with("running"));
+}
+
+/// A QEMU that dies while starting is reported when it dies.
+#[cfg(unix)]
+#[test]
+fn qemu_that_exits_while_starting_is_reported_at_once() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let machine = create(root, "machine", "origin200-1", &[]);
+    let path = machine.to_str().unwrap();
+    let go = root.join("go");
+    let started = Instant::now();
+    let mut run = starting(
+        root,
+        &machine,
+        &format!("starting={}", go.display()),
+        &["--background"],
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(run.try_wait().unwrap().is_none());
+    fs::write(&go, "exit").unwrap();
+    let output = run.wait_with_output().unwrap();
     assert!(!output.status.success());
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(
-        error.contains("did not open its QMP control endpoint"),
+        error.contains("QEMU exited before QMP was ready"),
         "{error}"
     );
-    assert!(!machine.join("state/run.json").exists());
-    // The supervisor let go of the machine.
+    assert!(started.elapsed() < Duration::from_secs(30), "{error}");
     assert!(ok(root, &["status", path]).starts_with("stopped"));
 }
 
+/// Cancelling a start is the only bound on a QEMU that never greets: it ends
+/// the wait, stops QEMU and says so.
+#[cfg(unix)]
 #[test]
-fn qemu_that_accepts_qmp_but_never_answers_is_not_a_started_machine() {
+fn cancelling_a_start_stops_a_qemu_that_never_opens_qmp() {
+    cancelled_start("no-qmp,lifetime=60");
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelling_a_start_stops_a_qemu_that_accepts_qmp_but_never_answers() {
+    cancelled_start("hang,lifetime=60");
+}
+
+/// Run in the foreground, Ctrl-C ends the wait and stops QEMU the same way.
+#[cfg(unix)]
+#[test]
+fn interrupting_a_foreground_start_stops_a_qemu_that_never_opens_qmp() {
+    cancelled_start_in(&[], "no-qmp,lifetime=60");
+}
+
+#[cfg(unix)]
+fn cancelled_start(fake: &str) {
+    cancelled_start_in(&["--background"], fake);
+}
+
+#[cfg(unix)]
+fn cancelled_start_in(mode: &[&str], fake: &str) {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let machine = create(root, "machine", "origin200-1", &[]);
     let path = machine.to_str().unwrap();
-    let output = support::origami(root)
-        // The fake gives up soon after the product does.
-        .env("ORIGAMI_FAKE", "hang,lifetime=40")
-        .env("ORIGAMI_QMP_TIMEOUT", "15")
-        .args(["run", path, "--background", "--display", "none"])
-        .output()
-        .unwrap();
+    let run = starting(root, &machine, fake, mode);
+    let qemu = {
+        let mut pid = None;
+        wait_until("QEMU to start", Duration::from_secs(20), || {
+            pid = fake_log(&machine)
+                .iter()
+                .find_map(|line| line.strip_prefix("pid ")?.parse::<u32>().ok());
+            pid.is_some()
+        });
+        pid.unwrap()
+    };
+    // Ctrl-C reaches the command alone here, as it does from a script.
+    unsafe { libc::kill(run.id() as i32, libc::SIGINT) };
+    let cancelled = Instant::now();
+    let output = run.wait_with_output().unwrap();
     assert!(!output.status.success());
     let error = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        error.contains("did not open its QMP control endpoint"),
-        "{error}"
-    );
+    assert!(error.contains("cancelled"), "{error}");
+    wait_until("QEMU to stop", Duration::from_secs(15), || !alive(qemu));
+    assert!(cancelled.elapsed() < Duration::from_secs(15));
+    assert!(!machine.join("state/run.json").exists());
     assert!(ok(root, &["status", path]).starts_with("stopped"));
+}
+
+/// Another command that finds the machine busy must not take the cancel of
+/// the start that has it. The runner reads it only between slow probes.
+#[cfg(unix)]
+#[test]
+fn another_command_does_not_eat_a_start_s_cancel() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let machine = create(root, "machine", "origin200-1", &[]);
+    let run = starting(root, &machine, "hang,lifetime=60", &["--background"]);
+    wait_until("QEMU to start", Duration::from_secs(20), || {
+        fake_log(&machine)
+            .iter()
+            .any(|line| line.starts_with("pid "))
+    });
+    let qemu = qemu_pid(&machine);
+    unsafe { libc::kill(run.id() as i32, libc::SIGINT) };
+    let cancelled = Instant::now();
+    std::thread::sleep(Duration::from_millis(250));
+    let other = starting(root, &machine, "hang,lifetime=60", &[]);
+    let output = run.wait_with_output().unwrap();
+    assert!(
+        cancelled.elapsed() < Duration::from_secs(20),
+        "the cancel was lost: the start ran on until QEMU's own lifetime ended"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("cancelled"));
+    wait_until("QEMU to stop", Duration::from_secs(15), || !alive(qemu));
+    assert!(!other.wait_with_output().unwrap().status.success());
+}
+
+/// A cancel left behind by an earlier stop must not cancel the next start.
+#[cfg(unix)]
+#[test]
+fn a_stale_cancel_does_not_cancel_the_next_start() {
+    for mode in [&["--background"][..], &[][..]] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let machine = create(root, "machine", "origin200-1", &[]);
+        let path = machine.to_str().unwrap();
+        fs::write(machine.join("state/start-cancelled"), "").unwrap();
+        let _guard = Running::new(root, &machine);
+        let run = starting(root, &machine, "lifetime=60", mode);
+        wait_until("the machine to run", Duration::from_secs(20), || {
+            ok(root, &["status", path]).starts_with("running: pid")
+        });
+        drop(run);
+    }
 }
 
 #[test]

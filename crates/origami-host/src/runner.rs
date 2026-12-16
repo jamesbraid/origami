@@ -39,6 +39,8 @@ pub struct ServeArgs<'a> {
     /// What the launch is asked for besides the machine: `hold` starts QEMU
     /// paused, until a client sends `cont`.
     pub options: LaunchOptions,
+    /// Held on SIGINT and SIGTERM, which cancel the start until QEMU answers.
+    pub interrupt: Option<origami_qemu::interrupt::Interrupt>,
 }
 
 /// How QEMU ended.
@@ -110,7 +112,15 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
         .transpose()?;
     let start = |wake| {
         let mut launched = runtime::launch(
-            a.rt, a.machines, a.dir, a.file, a.offering, a.display, a.once, &a.options,
+            a.rt,
+            a.machines,
+            a.dir,
+            a.file,
+            a.offering,
+            a.display,
+            a.once,
+            &a.options,
+            a.interrupt,
         )?;
         let session = QemuEngine::new(a.rt.clone()).adopt(&mut launched, wake);
         // Asked of the program just started, so a record names the QEMU that runs.

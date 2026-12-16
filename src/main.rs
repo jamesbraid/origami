@@ -295,13 +295,24 @@ fn command(action: Action) -> Result<()> {
                     runtime: None,
                     options: Default::default(),
                 };
+                // Ctrl-C cancels a start that is still waiting for QEMU.
+                let interrupt = origami_qemu::interrupt::Interrupt::catch();
+                let cancelled = origami_qemu::interrupt::raised;
                 let pid = runtime::start_background_with(
                     &std::env::current_exe()?,
                     &dir,
                     display,
                     &args.launch.qemu_args,
                     &start,
-                )?;
+                    &cancelled,
+                );
+                drop(interrupt);
+                let pid = pid?;
+                // A signal that came as the machine did still cancels the start.
+                if origami_qemu::interrupt::raised() {
+                    origami_host::client::force_stop(&dir)?;
+                    return Err("the start was cancelled".into());
+                }
                 println!("running: pid {pid}");
             } else if iris {
                 let shared = matches!(display, runtime::Display::Shm { .. });
@@ -328,9 +339,11 @@ fn command(action: Action) -> Result<()> {
                     once: &args.launch.qemu_args,
                     started_by: "cli",
                     foreground: true,
+                    interrupt: Some(origami_qemu::interrupt::Interrupt::catch()),
                     options: runtime::LaunchOptions {
                         hold: args.hold,
                         no_audio: args.no_audio,
+                        foreground: true,
                         runner: Default::default(),
                     },
                 })?;
@@ -412,9 +425,11 @@ fn command(action: Action) -> Result<()> {
                 once: &launch.qemu_args,
                 started_by: &args.started_by,
                 foreground: false,
+                interrupt: Some(origami_qemu::interrupt::Interrupt::catch()),
                 options: runtime::LaunchOptions {
                     hold: args.hold,
                     no_audio: args.no_audio,
+                    foreground: false,
                     runner: args.runner_options(),
                 },
             })?;

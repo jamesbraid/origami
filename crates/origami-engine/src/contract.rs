@@ -430,6 +430,14 @@ pub fn launch_survives_a_taken_port(h: &dyn Harness) {
     session.stop(Stop::Force).expect("force stop");
 }
 
+/// A plan to launch a machine of the suite's making, and its directory, for a
+/// test of one launch.
+pub fn plan_for(h: &dyn Harness, name: &str) -> (LaunchPlan, MachineDir) {
+    let fixture = fixture(h, name, true);
+    let plan = plan_of(h, &fixture, name, false);
+    (plan, fixture.dir)
+}
+
 fn launch(h: &dyn Harness, fixture: &Fixture, name: &str) -> Arc<dyn Session> {
     let (wake, _) = counter();
     h.engine()
