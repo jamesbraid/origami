@@ -35,7 +35,7 @@ libc = "0.2"
 # QEMU's display socket is AF_UNIX on Windows too, and its segment a named
 # file mapping.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Memory"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Memory", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader"] }
 
 [build-dependencies]
 slint-build = { git = "https://github.com/slint-ui/slint", rev = "3b68276e2fb5cfd965bdbfc7e78be0a91ebf1e26" }
