@@ -262,7 +262,11 @@ writes the unsigned `origami-<version>-android-arm64.apk` to `DIR` (default
 `cargo xtask ndk-cargo clippy --locked -p origami --bin origami --features iris`.
 
 The version text is the same as for the desktop apps: the description of the
-nearest `v*` tag, with `-dirty` for tracked edits. Android also wants a
+nearest `v*` tag, with `-dirty` for tracked edits. A commit with several tags
+takes the pushed one (`GITHUB_REF_NAME` on a tag run), else the highest, so a
+`vX.Y.Z` beats its `-rcN` at the same commit even though `actions/checkout`
+leaves it lightweight and `git describe` prefers an annotated tag. `cargo xtask
+dist` passes that version to every build as `ORIGAMI_VERSION`. Android also wants a
 numeric update code, which `cargo xtask dist` derives from that version and
 passes to Gradle as `ORIGAMI_VERSION_CODE`. For `X.Y.Z` it is
 `X*1000000 + Y*10000 + Z*100 + 99`; for `X.Y.Z-rcN` it ends in `N` instead of

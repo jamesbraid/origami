@@ -313,21 +313,51 @@ fn test(options: &Options) -> Result<()> {
 }
 
 /// `0.4.1` at a release tag, `0.4.0-5-gabc1234` after one, `-dirty` with
-/// tracked edits, and the bare commit without a `v*` tag.
+/// tracked edits, and the bare commit without a `v*` tag. A commit with several
+/// tags is the pushed one, else the highest, a release above its candidates.
 fn describe() -> String {
+    let pushed = std::env::var("GITHUB_REF_TYPE")
+        .ok()
+        .filter(|kind| kind == "tag")
+        .and_then(|_| std::env::var("GITHUB_REF_NAME").ok());
+    describe_in(&root(), pushed.as_deref())
+}
+
+fn describe_in(tree: &Path, pushed: Option<&str>) -> String {
     let git = |args: &[&str]| {
         Command::new("git")
             .args(["--no-optional-locks", "-C"])
-            .arg(root())
+            .arg(tree)
             .args(args)
             .output()
             .ok()
             .filter(|o| o.status.success())
     };
-    let Some(out) = git(&["describe", "--tags", "--match", "v[0-9]*", "--always"]) else {
+    // Not git describe alone: checkout leaves a pushed tag lightweight, and describe ranks that below an annotated rc.
+    let at_head = git(&[
+        "-c",
+        "versionsort.suffix=-rc",
+        "tag",
+        "--points-at",
+        "HEAD",
+        "--list",
+        "v[0-9]*",
+        "--sort=-version:refname",
+    ])
+    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    .unwrap_or_default();
+    let tags: Vec<&str> = at_head.lines().collect();
+    let tag = pushed
+        .filter(|p| tags.contains(p))
+        .or(tags.first().copied());
+    let Some(out) = (match tag {
+        Some(tag) => Some(tag.to_string()),
+        None => git(&["describe", "--tags", "--match", "v[0-9]*", "--always"])
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned()),
+    }) else {
         return "unknown".into();
     };
-    let mut version = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let mut version = out.trim().to_string();
     if version.is_empty() {
         return "unknown".into();
     }
@@ -343,6 +373,11 @@ fn describe() -> String {
 
 fn dist(options: &Options) -> Result<()> {
     let platform = native(options)?;
+    let version = describe();
+    // The builds below embed this, so the CLI, the app and its bundle name the same version.
+    if version.starts_with(|c: char| c.is_ascii_digit()) && version.contains('.') {
+        std::env::set_var("ORIGAMI_VERSION", &version);
+    }
     if options.debug && platform != lock::QEMU_ANDROID_PLATFORM {
         return Err(
             "--debug builds the Android debug variant; use --platform android-arm64".into(),
@@ -352,7 +387,6 @@ fn dist(options: &Options) -> Result<()> {
         return app::prebuild(platform, dir, options.target.as_deref());
     }
     if platform == lock::QEMU_ANDROID_PLATFORM {
-        let version = describe();
         let out = options
             .out
             .clone()
@@ -386,7 +420,6 @@ fn dist(options: &Options) -> Result<()> {
             release.join(&name)
         }
     };
-    let version = describe();
     let top = format!("origami-cli-{version}");
     let stage = target_dir().join("dist").join(platform).join("tree");
     if stage.exists() {
@@ -708,6 +741,76 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A repo whose one commit has the tags `tags`, each `(name, annotated)`, in order.
+    fn tagged_repo(name: &str, tags: &[(&str, bool)]) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("xtask-describe-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        run(&["init", "-q"]);
+        run(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        for (tag, annotated) in tags {
+            if *annotated {
+                run(&["tag", "-a", "-m", tag, tag]);
+            } else {
+                run(&["tag", tag]);
+            }
+        }
+        dir
+    }
+
+    #[test]
+    fn a_release_tag_beats_its_candidate_at_one_commit() {
+        // actions/checkout leaves the pushed tag lightweight, and git describe prefers annotated tags.
+        let dir = tagged_repo("checkout", &[("v0.8.0-rc7", true), ("v0.8.0", false)]);
+        assert_eq!(describe_in(&dir, Some("v0.8.0")), "0.8.0");
+        assert_eq!(describe_in(&dir, None), "0.8.0");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_release_tag_beats_its_candidate_when_both_are_annotated() {
+        let dir = tagged_repo("annotated", &[("v0.8.0", true), ("v0.8.0-rc7", true)]);
+        assert_eq!(describe_in(&dir, None), "0.8.0");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_pushed_candidate_is_kept_when_its_release_is_also_at_the_commit() {
+        let dir = tagged_repo("rerun", &[("v0.8.0-rc7", true), ("v0.8.0", true)]);
+        assert_eq!(describe_in(&dir, Some("v0.8.0-rc7")), "0.8.0-rc7");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_highest_candidate_wins_without_a_release_and_a_later_commit_is_after_the_tag() {
+        let dir = tagged_repo("rcs", &[("v0.8.0-rc9", true), ("v0.8.0-rc10", false)]);
+        assert_eq!(describe_in(&dir, None), "0.8.0-rc10");
+        let run = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        run(&["commit", "-q", "--allow-empty", "-m", "second"]);
+        assert!(describe_in(&dir, None).contains("-1-g"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn qemu_release_pin_reads_all_seven_published_archives() {
