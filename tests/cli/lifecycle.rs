@@ -317,6 +317,38 @@ fn cancelled_start_in(mode: &[&str], fake: &str) {
     assert!(ok(root, &["status", path]).starts_with("stopped"));
 }
 
+/// A start whose starter is gone has no run record for `stop` to find. The
+/// runner that waits for QEMU holds the machine lock, and stop cancels it.
+#[cfg(unix)]
+#[test]
+fn stop_cancels_a_start_whose_starter_is_gone() {
+    for force in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let machine = create(root, "machine", "origin200-1", &[]);
+        let path = machine.to_str().unwrap();
+        let run = starting(root, &machine, "no-qmp,lifetime=60", &["--background"]);
+        wait_until("QEMU to start", Duration::from_secs(20), || {
+            fake_log(&machine)
+                .iter()
+                .any(|line| line.starts_with("pid "))
+        });
+        let qemu = qemu_pid(&machine);
+        // The starter dies without a word, as a crashed app does.
+        unsafe { libc::kill(run.id() as i32, libc::SIGKILL) };
+        run.wait_with_output().unwrap();
+        assert!(ok(root, &["status", path]).starts_with("running: foreground or starting"));
+        let mut stop = vec!["stop", path];
+        if force {
+            stop.push("--force");
+        }
+        assert_eq!(ok(root, &stop).trim(), "stopped");
+        wait_until("QEMU to stop", Duration::from_secs(15), || !alive(qemu));
+        assert!(ok(root, &["status", path]).starts_with("stopped"));
+        assert!(!machine.join("state/start-cancelled").exists());
+    }
+}
+
 /// Another command that finds the machine busy must not take the cancel of
 /// the start that has it. The runner reads it only between slow probes.
 #[cfg(unix)]
@@ -344,6 +376,81 @@ fn another_command_does_not_eat_a_start_s_cancel() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("cancelled"));
     wait_until("QEMU to stop", Duration::from_secs(15), || !alive(qemu));
     assert!(!other.wait_with_output().unwrap().status.success());
+}
+
+/// An edit holds the machine lock with no QEMU to cancel. Stop says the
+/// machine is busy, and leaves nothing behind to cancel a later start.
+#[cfg(unix)]
+#[test]
+fn stop_leaves_a_machine_that_is_being_edited_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let machine = create(root, "machine", "origin200-1", &[]);
+    let path = machine.to_str().unwrap();
+    let edit = origami_machine::control::lock_for_edit(&machine, "test").unwrap();
+    let mut stop = support::origami(root)
+        .args(["stop", path])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while stop.try_wait().unwrap().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let ended = stop.try_wait().unwrap().is_some();
+    if !ended {
+        stop.kill().unwrap();
+    }
+    let output = stop.wait_with_output().unwrap();
+    assert!(ended, "stop waited for the edit to end");
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("being changed"), "{error}");
+    drop(edit);
+    assert!(!machine.join("state/start-cancelled").exists());
+    // Nothing cancels the start that follows.
+    let _guard = Running::new(root, &machine);
+    start(root, &machine);
+}
+
+/// A runner that died without cleaning up leaves its name behind, and its pid
+/// can be a live process by now. Taking the lock for an edit clears it.
+#[cfg(unix)]
+#[test]
+fn a_stale_runner_name_does_not_make_an_edit_a_start() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let machine = create(root, "machine", "origin200-1", &[]);
+    let path = machine.to_str().unwrap();
+    let mut unrelated = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    fs::write(machine.join("state/runner.pid"), unrelated.id().to_string()).unwrap();
+    let edit = origami_machine::control::lock_for_edit(&machine, "test").unwrap();
+    let mut stop = support::origami(root)
+        .args(["stop", path])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while stop.try_wait().unwrap().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let ended = stop.try_wait().unwrap().is_some();
+    if !ended {
+        stop.kill().unwrap();
+    }
+    let output = stop.wait_with_output().unwrap();
+    drop(edit);
+    let _ = unrelated.kill();
+    let _ = unrelated.wait();
+    assert!(ended, "stop took the edit for a start and waited");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("being changed"));
+    let _guard = Running::new(root, &machine);
+    start(root, &machine);
 }
 
 /// A cancel left behind by an earlier stop must not cancel the next start.

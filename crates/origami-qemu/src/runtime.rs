@@ -1327,6 +1327,68 @@ pub(crate) fn start_cancel_file(dir: &Path) -> PathBuf {
     dir.join("state").join("start-cancelled")
 }
 
+/// What stopping a machine whose lock is held but has no run record found.
+#[derive(Debug, PartialEq)]
+pub enum StartCancel {
+    /// A runner was starting it, and has stopped.
+    Cancelled,
+    /// The machine came up first, so it needs an ordinary stop.
+    Started,
+    /// An edit holds the lock: there is no start to cancel.
+    Edited,
+}
+
+/// The process that took the machine's lock to run it, kept while it runs, so
+/// that stop can tell a runner that is starting from an edit.
+fn runner_marker(dir: &Path) -> PathBuf {
+    dir.join("state").join("runner.pid")
+}
+
+pub struct RunnerMarker(PathBuf);
+
+impl RunnerMarker {
+    /// Name this process as the machine's runner until the guard drops.
+    pub fn write(dir: &Path) -> Result<Self> {
+        let path = runner_marker(dir);
+        fs::write(&path, std::process::id().to_string())?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for RunnerMarker {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Cancel a start whose starter is gone. Only a runner that has named itself in
+/// `state/runner.pid` is asked; for an edit no cancel is written.
+pub fn cancel_start(dir: &Path) -> Result<StartCancel> {
+    let runner = fs::read_to_string(runner_marker(dir))
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
+        .filter(|&pid| control::process_alive(pid));
+    let Some(runner) = runner else {
+        return Ok(StartCancel::Edited);
+    };
+    let file = start_cancel_file(dir);
+    let result = loop {
+        if run_record::read(dir).is_ok() {
+            break StartCancel::Started;
+        }
+        if !control::process_alive(runner) || !run_record::is_locked(dir)? {
+            break StartCancel::Cancelled;
+        }
+        // The file can be cleared under us; ask again until the runner has gone.
+        if !file.exists() {
+            let _ = fs::write(&file, "");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let _ = fs::remove_file(&file);
+    Ok(result)
+}
+
 /// What the runner asks of a launch beyond the machine itself.
 #[derive(Clone, Debug, Default)]
 pub struct LaunchOptions {
@@ -1365,6 +1427,7 @@ pub struct Launched {
     pub(crate) host_audio: crate::audio::HostAudio,
     #[cfg(unix)]
     display_listener: Option<DisplayListener>,
+    _marker: RunnerMarker,
     _lock: run_record::EditLock,
     _share_net: Option<origami_machine::shares::Running>,
 }
@@ -1475,6 +1538,7 @@ pub fn launch(
         let _ = fs::remove_file(&cancel_file);
         file_counts.set(true);
     }
+    let marker = RunnerMarker::write(dir)?;
     #[cfg(unix)]
     let private = options
         .runner
@@ -1748,6 +1812,7 @@ pub fn launch(
                     #[cfg(unix)]
                     display_listener,
                     _lock: lock,
+                    _marker: marker,
                     _share_net: share_net,
                 });
             }

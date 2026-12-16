@@ -189,6 +189,8 @@ pub fn try_lock_for_edit(dir: &Path) -> Result<Option<EditLock>> {
             std::fs::TryLockError::Error(error) => Err(error.into()),
         };
     }
+    // Holding the lock proves any runner that named itself here is gone.
+    let _ = fs::remove_file(dir.join("state/runner.pid"));
     Ok(Some(EditLock(file, Some(dunce::canonicalize(dir)?))))
 }
 
@@ -313,6 +315,15 @@ pub fn is_locked(dir: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn taking_the_lock_clears_the_name_of_a_runner_that_is_gone() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("state")).unwrap();
+        std::fs::write(root.path().join("state/runner.pid"), "1").unwrap();
+        let _held = lock_for_edit(root.path(), "test").unwrap();
+        assert!(!root.path().join("state/runner.pid").exists());
+    }
 
     #[test]
     fn editing_a_held_machine_is_busy_by_kind() {

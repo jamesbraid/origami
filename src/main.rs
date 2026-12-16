@@ -459,12 +459,23 @@ fn command(action: Action) -> Result<()> {
         }
         Action::Stop(args) => {
             let dir = origami_core::directory(&args.dir)?;
-            // A machine that never ran, or has ended, has no run record.
-            if control::read(&dir).is_err_and(|e| {
+            // A machine that never ran, or has ended, has no run record. One
+            // whose lock is held is starting, with no one left to cancel it.
+            let no_record = control::read(&dir).is_err_and(|e| {
                 e.downcast_ref::<std::io::Error>()
                     .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-            }) {
+            });
+            let cancelled = if no_record && control::is_locked(&dir)? {
+                Some(runtime::cancel_start(&dir)?)
+            } else {
+                None
+            };
+            if no_record && cancelled.is_none() {
                 emit(&Report::one("not running"));
+            } else if cancelled == Some(runtime::StartCancel::Edited) {
+                return Err("the machine is being changed; try again when that is done".into());
+            } else if cancelled == Some(runtime::StartCancel::Cancelled) {
+                emit(&Report::one("stopped"));
             } else {
                 if args.force {
                     origami_host::client::force_stop(&dir)?;

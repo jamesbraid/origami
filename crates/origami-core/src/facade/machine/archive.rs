@@ -15,6 +15,8 @@ const TRANSIENT_STATE: &[&str] = &[
     "machine.lock",
     "run.json",
     "run.json.tmp",
+    "runner.pid",
+    "start-cancelled",
     "stop-request",
 ];
 
@@ -415,6 +417,8 @@ mod tests {
         fs::create_dir_all(source.join("drives")).unwrap();
         fs::write(source.join("drives/disk"), b"guest data").unwrap();
         fs::write(source.join("state/run.json"), b"stale run record").unwrap();
+        fs::write(source.join("state/runner.pid"), b"1").unwrap();
+        fs::write(source.join("state/start-cancelled"), b"").unwrap();
 
         let snapshot = staged.join("Indy");
         let export = machine.export_snapshot(&snapshot).unwrap();
@@ -425,6 +429,8 @@ mod tests {
         );
         assert!(snapshot.join("machine.toml").is_file());
         assert!(!snapshot.join("state/run.json").exists());
+        assert!(!snapshot.join("state/runner.pid").exists());
+        assert!(!snapshot.join("state/start-cancelled").exists());
         assert!(!snapshot.join("state/machine.lock").exists());
         assert_eq!(
             fs::read(source.join("state/run.json")).unwrap(),
