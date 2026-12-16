@@ -32,8 +32,8 @@ class PrivateQemuLaunchTest {
             val offering = core.catalogue().first { it.engine == "qemu" && it.product == "octane2" }
             val create = core.createMachine(localMachineRequest("Private Octane", offering.id, "qemu",
                 prom.absolutePath, disk.absolutePath))
-            // The create copies the 1.4 GB disk into the machine.
-            val created = create.wait(900_000uL)
+            // The create copies the 1.4 GB disk; it ends when the copy does.
+            val created = create.wait(null)
             assertEquals("create: $created", OrigamiOperationState.Succeeded, created)
             val key = requireNotNull(create.resultMachine())
             val machine = core.openMachine(key)

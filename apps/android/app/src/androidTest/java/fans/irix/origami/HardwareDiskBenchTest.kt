@@ -20,8 +20,6 @@ class HardwareDiskBenchTest {
     @Test fun qemuOctane2DiskWorkload() {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("privateGuestDiskBench") == "octane2")
-        // The first start of a 1.4 GB overlay on an emulated arm64 CPU outlasts the 120 s default.
-        android.system.Os.setenv("ORIGAMI_QMP_TIMEOUT", "900", true)
         val context = ApplicationProvider.getApplicationContext<Context>()
         val fixture = File(context.filesDir, "fixture")
         val root = File(context.filesDir, "bench-${System.nanoTime()}")
@@ -34,8 +32,8 @@ class HardwareDiskBenchTest {
                 val request = localMachineRequest("Bench", "octane2.1", "qemu",
                     File(fixture, "ip30prom.bin").absolutePath, File(fixture, "octane.chd").absolutePath)
                 val key = core.createMachine(request).use { create ->
-                    // The create copies the 1.4 GB disk into the machine.
-                    assertEquals(OrigamiOperationState.Succeeded, create.wait(900_000uL))
+                    // The create copies the 1.4 GB disk; it ends when the copy does.
+                    assertEquals(OrigamiOperationState.Succeeded, create.wait(null))
                     requireNotNull(create.resultMachine())
                 }
                 core.openMachine(key).use { machine ->

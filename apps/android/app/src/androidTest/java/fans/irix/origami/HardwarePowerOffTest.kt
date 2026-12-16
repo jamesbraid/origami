@@ -42,16 +42,16 @@ class HardwarePowerOffTest {
         val disk = File(fixture, "octane.chd")
         assertTrue("fixtures missing", prom.isFile && disk.isFile)
         val binder = service.bindService(intent) as SessionService.LocalBinder
-        val key = core(binder, 900) { core ->
+        val create = core(binder) { core ->
             core.setAndroidMemoryInfo(androidHostMemory(context))
-            val request = localMachineRequest("Power off ${System.nanoTime()}", "octane2.1", "qemu", prom.absolutePath, disk.absolutePath)
-            val key = core.createMachine(request).use { create ->
-                assertEquals(OrigamiOperationState.Succeeded, create.wait(900_000uL))
-                requireNotNull(create.resultMachine())
-            }
-            core.openMachine(key).use { it.setNetwork(OrigamiNetworkMode.NONE, "", null, null) }
-            key
+            core.createMachine(localMachineRequest("Power off ${System.nanoTime()}", "octane2.1", "qemu", prom.absolutePath, disk.absolutePath))
         }
+        // The create copies the 1.4 GB disk; it ends when the copy does.
+        val key = create.use {
+            assertEquals(OrigamiOperationState.Succeeded, it.wait(null))
+            requireNotNull(it.resultMachine())
+        }
+        core(binder) { core -> core.openMachine(key).use { it.setNetwork(OrigamiNetworkMode.NONE, "", null, null) } }
         try {
             command(key, SessionService.ACTION_START)
             await("the machine runs", 300) { state(binder, key) == OrigamiMachineState.RUNNING }
