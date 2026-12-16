@@ -242,13 +242,23 @@ impl Engine for IrisEngine {
     }
 
     fn launch(&self, plan: LaunchPlan, wake: Wake) -> Result<Arc<dyn Session>> {
+        self.launch_cancellable(plan, wake, Arc::new(|| false))
+    }
+
+    fn launch_cancellable(
+        &self,
+        plan: LaunchPlan,
+        wake: Wake,
+        cancelled: origami_engine::Cancelled,
+    ) -> Result<Arc<dyn Session>> {
         if plan.engine() != ENGINE {
             return Err(format!("a {} plan is not an iris plan", plan.engine()).into());
         }
         let spec: IrisPlan = serde_json::from_value(plan.payload().clone())?;
         let id = MachineId(self.next_id.fetch_add(1, Ordering::Relaxed));
         let attach = self.attach.lock().unwrap().clone();
-        let session: Arc<IrisSession> = session::launch(id, plan.dir(), &spec, wake, attach)?;
+        let session: Arc<IrisSession> =
+            session::launch(id, plan.dir(), &spec, wake, attach, &*cancelled)?;
         Ok(session)
     }
 }

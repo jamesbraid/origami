@@ -57,18 +57,20 @@ pub struct IrisSession {
 /// What an engine drawing displays in its own process hands a launch: the GPU import, if any.
 pub(crate) type Attach = Option<Option<Arc<dyn origami_display::Importer>>>;
 
-/// Start `_serve` for the machine in `dir` and return once it answers.
+/// Start `_serve` for the machine in `dir` and return once it answers, or `cancelled`.
 pub(crate) fn launch(
     id: MachineId,
     dir: &Path,
     plan: &IrisPlan,
     wake: Wake,
     attach: Attach,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Arc<IrisSession>> {
     if !plan.runner.is_file() {
         return Err(format!("the runner is missing: {}", plan.runner.display()).into());
     }
     fs::create_dir_all(dir.join("logs"))?;
+    origami_qemu::runtime::clear_start_cancel(dir);
     let machine_file = dir.join("state/iris-launch.toml");
     fs::write(&machine_file, &plan.machine)?;
     let log_path = dir.join("logs/runner.log");
@@ -124,6 +126,11 @@ pub(crate) fn launch(
         }
         if let Some(why) = ended(&inner) {
             return Err(format!("the iris runner failed to start: {why}").into());
+        }
+        if cancelled() {
+            let _ = inner.child.lock().unwrap().kill();
+            let _ = inner.child.lock().unwrap().wait();
+            return Err("the start was cancelled".into());
         }
         if Instant::now() >= deadline {
             let _ = inner.child.lock().unwrap().kill();
@@ -622,4 +629,59 @@ fn only_explicit_running_status_clears_a_known_disk_write_problem() {
     let older = read_runner_status(&json!({"pid":7,"state":"paused"}), 7);
     assert!(older.can_update(None));
     assert_eq!(older.state, RunState::Paused);
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    /// The runner has not answered yet, so the launch waits on it, and a
+    /// cancel kills it and ends the launch.
+    #[test]
+    fn cancelling_a_launch_kills_a_runner_that_has_not_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = dir.path().join("runner");
+        // Written by a child, so no descriptor open for writing is inherited by a fork.
+        let written = Command::new("sh")
+            .args([
+                "-c",
+                "printf '#!/bin/sh\\nsleep 60\\n' > \"$1\" && chmod 755 \"$1\"",
+                "sh",
+            ])
+            .arg(&runner)
+            .status()
+            .unwrap();
+        assert!(written.success());
+        let machine = dir.path().join("machine");
+        fs::create_dir_all(machine.join("state")).unwrap();
+        let plan = IrisPlan {
+            runner,
+            options: Default::default(),
+            machine: String::new(),
+            name: "cancel".into(),
+            hold: false,
+            removable: vec![],
+            display: false,
+        };
+        let cancel = AtomicBool::new(false);
+        let started = Instant::now();
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_secs(1));
+                cancel.store(true, Ordering::SeqCst);
+            });
+            launch(
+                MachineId(1),
+                &machine,
+                &plan,
+                Arc::new(|_| ()),
+                None,
+                &|| cancel.load(Ordering::SeqCst),
+            )
+        });
+        let error = result.err().expect("a cancelled launch fails").to_string();
+        assert!(error.contains("cancelled"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(15));
+    }
 }

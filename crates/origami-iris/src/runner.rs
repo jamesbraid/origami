@@ -84,6 +84,19 @@ pub fn serve_with_options(
         config::check(&file)?;
     }
     let lock = lock_for_edit(dir, "starting it again")?;
+    // A foreground run has no starter to clear what an earlier stop left.
+    if foreground {
+        origami_qemu::runtime::clear_start_cancel(dir);
+    }
+    let marker = origami_qemu::runtime::RunnerMarker::write(dir)?;
+    // Looked at between the steps of the start: building the machine cannot be interrupted.
+    let check = || -> Result<()> {
+        if origami_qemu::runtime::start_cancelled(dir) {
+            return Err("the start was cancelled".into());
+        }
+        Ok(())
+    };
+    check()?;
     // The guest's DNS goes through the app on Android; elsewhere iris's own resolver.
     #[allow(unused_mut)]
     let mut resolver: Option<Arc<dyn iris::net::DnsResolver>> = None;
@@ -132,6 +145,7 @@ pub fn serve_with_options(
     } else {
         None
     };
+    check()?;
     let mac = file
         .identity
         .as_ref()
@@ -244,6 +258,7 @@ pub fn serve_with_options(
     #[cfg(not(unix))]
     let engine_socket = None;
     let start = |wake| {
+        check()?;
         let mut cfg: iris::config::MachineConfig = toml::from_str(&text)?;
         #[cfg(target_os = "android")]
         {
@@ -287,7 +302,7 @@ pub fn serve_with_options(
             command_line: Vec::new(),
             removable: removable.into_iter().map(|(name, _)| name).collect(),
             connect_console: true,
-            keep: Box::new(lock),
+            keep: Box::new((marker, lock)),
         })
     };
     #[cfg(unix)]
@@ -778,6 +793,51 @@ mod tests {
         }));
         assert!(disk.pause_pending(|| true));
         assert!(!disk.pause_pending(|| panic!("the error was already handled")));
+    }
+
+    /// A start that a stop has asked to give up does not build the machine, and
+    /// the runner's name is gone once it returns.
+    #[test]
+    #[cfg(unix)]
+    fn a_runner_that_finds_a_cancel_gives_up_before_building_the_machine() {
+        use origami_machine::dir::MachineDir;
+        let catalogue = catalogue::catalogue();
+        let offering = &catalogue.offerings[0];
+        let mut machine =
+            Machine::from_offering(offering, Some(256), None, vec![], Default::default());
+        machine.engine.id = ENGINE.into();
+        let root = tempfile::tempdir().unwrap();
+        let dir = MachineDir::new(root.path().join("indy"));
+        for part in [dir.path().to_path_buf(), dir.drives(), dir.logs()] {
+            std::fs::create_dir_all(part).unwrap();
+        }
+        let prom = root.path().join("prom.bin");
+        std::fs::write(&prom, [0u8; 16]).unwrap();
+        let firmware = origami_machine::stores::FirmwareSet {
+            boot_prom: prom,
+            io_prom: None,
+        };
+        origami_engine::Engine::prepare_stores(
+            &crate::IrisEngine::new("origami"),
+            offering,
+            &firmware,
+            &dir.state(),
+        )
+        .unwrap();
+        origami_machine::write_machine(dir.path(), &machine.to_file()).unwrap();
+        std::fs::write(dir.path().join("state/start-cancelled"), "").unwrap();
+
+        let options = crate::ServeOptions {
+            foreground: false,
+            hold: false,
+            display: false,
+            no_audio: true,
+            runner: Default::default(),
+        };
+        let error = serve_with_options(dir.path(), None, "cli", options)
+            .expect_err("a cancelled start fails");
+        assert!(error.to_string().contains("cancelled"), "{error}");
+        assert!(!dir.path().join("state/runner.pid").exists());
     }
 
     #[test]

@@ -1361,6 +1361,16 @@ impl Drop for RunnerMarker {
     }
 }
 
+/// Whether a stop has asked the runner of the machine in `dir` to give up its start.
+pub fn start_cancelled(dir: &Path) -> bool {
+    start_cancel_file(dir).exists()
+}
+
+/// Remove a cancel an earlier stop left, before a start that nothing else clears it for.
+pub fn clear_start_cancel(dir: &Path) {
+    let _ = fs::remove_file(start_cancel_file(dir));
+}
+
 /// Cancel a start whose starter is gone. Only a runner that has named itself in
 /// `state/runner.pid` is asked; for an edit no cancel is written.
 pub fn cancel_start(dir: &Path) -> Result<StartCancel> {
