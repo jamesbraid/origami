@@ -36,9 +36,7 @@ import org.junit.Test
 import org.junit.rules.ExternalResource
 import uniffi.origami_ffi.*
 import uniffi.origami_ffi.OrigamiGuestLabel
-import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.origamiGuestLabel
-import uniffi.origami_ffi.origamiUiString
 
 class PointerLifecycleTest {
     @get:Rule(order = 0) val preferences = object : ExternalResource() {
@@ -209,10 +207,7 @@ class PointerLifecycleTest {
             compose.onNodeWithText(name).performClick()
             compose.waitUntil(10_000) { hasTag("machine-start-$key") }
             compose.onNodeWithTag("machine-start-$key").performClick()
-            compose.waitUntil(60_000) {
-                hasTag("guest-surface") || compose.onAllNodesWithText(origamiUiString(OrigamiUiString.SHOW_SCREEN)).fetchSemanticsNodes().isNotEmpty()
-            }
-            if (!hasTag("guest-surface")) compose.showScreenIfOffered()
+            compose.openGuestScreen()
             exercise("initial")
             val destroyed = CountDownLatch(1)
             lateinit var surface: FrameSurface

@@ -43,9 +43,7 @@ import org.junit.Test
 import org.junit.rules.ExternalResource
 import uniffi.origami_ffi.*
 import uniffi.origami_ffi.OrigamiGuestLabel
-import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.origamiGuestLabel
-import uniffi.origami_ffi.origamiUiString
 
 class PredictiveGuestGestureTest {
     @get:Rule(order = 0) val preferences = object : ExternalResource() {
@@ -107,13 +105,7 @@ class PredictiveGuestGestureTest {
             compose.onAllNodesWithText(name).onFirst().performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("machine-start-$machineKey").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("machine-start-$machineKey").performClick()
-            compose.waitUntil(60_000) {
-                compose.onAllNodesWithTag("guest-surface", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() ||
-                    compose.onAllNodesWithText(origamiUiString(OrigamiUiString.SHOW_SCREEN)).fetchSemanticsNodes().isNotEmpty()
-            }
-            if (compose.onAllNodesWithTag("guest-surface", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) {
-                compose.showScreenIfOffered()
-            }
+            compose.openGuestScreen()
             val ready = origamiGuestLabel(OrigamiGuestLabel.SCREEN_READY)
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithTag("guest-surface", useUnmergedTree = true).fetchSemanticsNodes().any {
@@ -284,13 +276,7 @@ class PredictiveGuestGestureTest {
             compose.onAllNodesWithText(name).onFirst().performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("machine-start-$machineKey").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("machine-start-$machineKey").performClick()
-            compose.waitUntil(60_000) {
-                compose.onAllNodesWithTag("guest-surface", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() ||
-                    compose.onAllNodesWithText(origamiUiString(OrigamiUiString.SHOW_SCREEN)).fetchSemanticsNodes().isNotEmpty()
-            }
-            if (compose.onAllNodesWithTag("guest-surface", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) {
-                compose.showScreenIfOffered()
-            }
+            compose.openGuestScreen()
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("guest-toolbar-console").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("guest-toolbar-console").assertIsDisplayed().assertIsEnabled().performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("serial-terminal", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }

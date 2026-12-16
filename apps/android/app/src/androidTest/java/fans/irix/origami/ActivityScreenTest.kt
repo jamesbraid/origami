@@ -102,14 +102,8 @@ class ActivityScreenTest {
             val startTime = android.os.SystemClock.elapsedRealtime()
             startMachine(requireNotNull(key))
             try {
-                compose.waitUntil(60_000) {
-                    compose.onAllNodesWithTag("guest-surface", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() ||
-                        compose.onAllNodesWithText(origamiUiString(OrigamiUiString.SHOW_SCREEN)).fetchSemanticsNodes().isNotEmpty()
-                }
+                compose.openGuestScreen()
                 android.util.Log.i("OrigamiUiTest", "First mount after ${android.os.SystemClock.elapsedRealtime() - startTime} ms")
-                if (compose.onAllNodesWithTag("guest-surface", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) {
-                    compose.showScreenUntilSurfaceMounts()
-                }
             } catch (failure: Throwable) {
                 compose.onRoot(useUnmergedTree = true).printToLog("OrigamiUiTest")
                 logDisplayState()

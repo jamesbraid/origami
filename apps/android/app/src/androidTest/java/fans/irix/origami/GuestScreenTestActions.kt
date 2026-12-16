@@ -3,8 +3,6 @@ package fans.irix.origami
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 
@@ -19,21 +17,14 @@ internal fun ComposeContentTestRule.openGuestMore() {
     onNodeWithTag("guest-toolbar-more").assertIsDisplayed().performClick()
 }
 
-/** Presses Show screen if still offered; the picture can mount mid-press, and a button
- *  and a snackbar can both offer it. */
-internal fun ComposeContentTestRule.showScreenIfOffered() {
-    runCatching {
-        onAllNodesWithText(uniffi.origami_ffi.origamiUiString(uniffi.origami_ffi.OrigamiUiString.SHOW_SCREEN)).onFirst().performClick()
+/** Waits for a started machine to show the console's Show screen button or the picture, presses the
+ *  button once unless the picture already mounted, and waits for `guest-surface`. */
+internal fun ComposeContentTestRule.openGuestScreen(startTimeoutMillis: Long = 60_000, mountTimeoutMillis: Long = 10_000) {
+    fun mounted() = onAllNodesWithTag("guest-surface", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+    waitUntil(startTimeoutMillis) { mounted() || onAllNodesWithTag("show-screen").fetchSemanticsNodes().isNotEmpty() }
+    if (!mounted()) {
+        // The console can switch to the picture by itself between the check and the press.
+        try { onNodeWithTag("show-screen").performClick() } catch (failure: AssertionError) { if (!mounted()) throw failure }
     }
-}
-
-/** Presses Show screen until the surface mounts: the offer can be a button and a snackbar at once, or gone mid-press. */
-internal fun ComposeContentTestRule.showScreenUntilSurfaceMounts(timeoutMillis: Long = 60_000) {
-    waitUntil(timeoutMillis) {
-        if (onAllNodesWithTag("guest-surface", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()) return@waitUntil true
-        runCatching {
-            onAllNodesWithText(uniffi.origami_ffi.origamiUiString(uniffi.origami_ffi.OrigamiUiString.SHOW_SCREEN)).onFirst().performClick()
-        }
-        false
-    }
+    waitUntil(mountTimeoutMillis) { mounted() }
 }
