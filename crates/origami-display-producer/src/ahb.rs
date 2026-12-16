@@ -152,12 +152,12 @@ pub(crate) fn prepare(e: &mut Engine, vi: usize) -> Result<(), Failure> {
             Ok((side, peer))
         })
         .map_err(|why| Failure::new(reason::CARRIAGE, format!("side socket: {why}")))?;
-    e.viewers[vi].side = Some(side);
     let grant = Grant {
         handle: Arc::new(peer.into()),
         writable: false,
         same_access: false,
     };
+    e.viewers[vi].side = Some((side, grant.handle.clone()));
     e.queue(vi, side_socket(index), Some(grant), Tag::Plain);
     Ok(())
 }
@@ -222,7 +222,7 @@ pub(crate) fn carry(e: &mut Engine, vi: usize, set: &Set, ix: usize) -> Result<(
     if e.faults.carriage() {
         return Err(Failure::new(reason::CARRIAGE, "handle: injected failure"));
     }
-    let Some(side) = e.viewers[vi].side.as_ref() else {
+    let Some((side, _)) = e.viewers[vi].side.as_ref() else {
         return Err(Failure::new(reason::CARRIAGE, "no side socket"));
     };
     let mut header = [0u8; 8];

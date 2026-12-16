@@ -4,7 +4,7 @@
 use crate::lines::{Lines, Marks, Waker};
 use crate::plat::{self, Grant, Peer};
 use crate::storage::{self, Shm};
-use origami_display_wire::sys::{AsSock, UnixStream};
+use origami_display_wire::sys::{AsSock, Passed, UnixStream};
 use origami_display_wire::testext::{self, Stats, Stimulus};
 use origami_display_wire::transport::{self, Fault, Reader};
 use origami_display_wire::wire::{self, ErrorMsg, Header, Hello, ToProducer};
@@ -430,8 +430,9 @@ pub(crate) struct Viewer {
     pub test_index: Option<u8>,
     /// The viewer offered `qemu.gpu-buffers`, and what it listed.
     pub gpu: Option<crate::path::GpuNeg>,
-    /// Hardware buffers' handles travel here, once a kind needs it.
-    pub side: Option<UnixStream>,
+    /// Hardware buffers' handles travel here, once a kind needs it, with our copy of the
+    /// viewer's end: XNU's collector flushes an in-flight socket that no process holds.
+    pub side: Option<(UnixStream, Arc<Passed>)>,
     /// The viewer accepted `qemu.pointer-steering`, at this version and index.
     pub steers: bool,
     pub steer_ver: u32,

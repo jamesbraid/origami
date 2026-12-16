@@ -840,6 +840,19 @@ mod tests {
             max_h: u32,
             offer: bool,
         ) -> (Conn, usize) {
+            let (mut c, vi) = self.connect_as(kinds, max_w, max_h, offer);
+            self.pump(&mut c, vi);
+            (c, vi)
+        }
+
+        /// Say `HELLO` and leave what the producer sends unread.
+        fn connect_as(
+            &mut self,
+            kinds: &[KindOffer],
+            max_w: u32,
+            max_h: u32,
+            offer: bool,
+        ) -> (Conn, usize) {
             let (viewer, producer) = UnixStream::pair().unwrap();
             self.e.accept(producer);
             let vi = self.e.viewers.len() - 1;
@@ -876,14 +889,13 @@ mod tests {
             };
             (&viewer).write_all(&hello.encode()).unwrap();
             self.e.on_readable(vi);
-            let mut c = Conn {
+            let c = Conn {
                 sock: viewer,
                 reader: Reader::new(),
                 got: vec![],
                 index: 0,
                 kept: vec![],
             };
-            self.pump(&mut c, vi);
             (c, vi)
         }
 
@@ -967,6 +979,37 @@ mod tests {
         // Credit 2 is now used up: a third picture waits for a release.
         request_with(&mut rig, &mut c, vi, 11);
         assert_eq!(frames(&c).len(), 2);
+    }
+
+    /// Freeing any Unix socket runs XNU's collector over descriptors in flight, which flushes
+    /// the side socket on its way to the viewer if the producer no longer holds it.
+    #[test]
+    #[cfg(unix)]
+    fn the_side_socket_survives_the_kernel_collector_while_it_is_in_flight() {
+        use std::io::Read;
+        use std::os::unix::fs::FileTypeExt;
+        let mut rig = Rig::new(cfg());
+        let (mut c, vi) = rig.connect_as(&[ahb()], 4096, 4096, true);
+        rig.e.flush(vi);
+        drop(UnixStream::pair().unwrap());
+        std::thread::sleep(Duration::from_millis(50));
+        rig.pump(&mut c, vi);
+        request(&mut rig, &mut c, vi);
+        let is_socket = |fd: &origami_display_wire::sys::Passed| {
+            let f = std::fs::File::from(fd.try_clone().unwrap());
+            f.metadata().unwrap().file_type().is_socket()
+        };
+        let side = c
+            .kept
+            .iter()
+            .find(|fd| is_socket(fd))
+            .expect("no side socket");
+        let mut side = UnixStream::from(side.try_clone().unwrap());
+        side.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut header = [0u8; 8];
+        side.read_exact(&mut header)
+            .expect("the slot's header on the side socket");
+        assert_eq!(header[..4], wire::AHB_MAGIC.to_le_bytes());
     }
 
     fn sample_now(rig: &mut Rig, c: &mut Conn, vi: usize, frame_seen: u64) {
