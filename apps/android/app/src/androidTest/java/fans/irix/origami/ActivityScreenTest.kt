@@ -34,6 +34,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.hasText
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.ServiceTestRule
@@ -187,6 +188,9 @@ class ActivityScreenTest {
                 consoleWindow.recreate()
                 consoleWindow.onActivity { assertEquals(consoleTask, it.taskId) }
             }
+            // close() returns once the console is destroyed; the main window resumes later, after a transient
+            // activity of the test harness finishes. Compose finds no root until then and fails after 2 s.
+            awaitResumed(compose.activityRule.scenario)
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithTag("guest-surface", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
@@ -540,6 +544,16 @@ class ActivityScreenTest {
         Thread.getAllStackTraces().filterKeys { it.name == "origami-display" }.forEach { (thread, stack) ->
             android.util.Log.e("OrigamiUiTest", "${thread.name} ${thread.state}: ${stack.joinToString(" | ")}")
         }
+    }
+
+    private fun awaitResumed(scenario: ActivityScenario<MainActivity>) {
+        val deadline = android.os.SystemClock.uptimeMillis() + 30_000
+        // state throws while the activity is between steady states; treat that as not yet resumed.
+        fun resumed() = runCatching { scenario.state == Lifecycle.State.RESUMED }.getOrDefault(false)
+        while (!resumed() && android.os.SystemClock.uptimeMillis() < deadline) {
+            android.os.SystemClock.sleep(50)
+        }
+        assertTrue("the main window did not resume within 30 s of the console window closing", resumed())
     }
 
     private fun grantNotifications(context: Context) {
