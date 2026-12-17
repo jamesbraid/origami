@@ -861,9 +861,23 @@ fn chd_licences(qemu: &Qemu) -> Result<String> {
     Ok(out)
 }
 
+/// Every file in the QEMU archive's `licenses/`, one per line, so the notices
+/// name each library and crate QEMU carries and cannot drift from the archive.
+fn qemu_libraries(qemu: &Qemu) -> String {
+    let mut out = String::from(
+        "\nLibraries and code in the Android QEMU archive; the texts are in the app's assets/qemu/licenses/:\n",
+    );
+    for name in qemu.files.keys() {
+        if let Some(file) = name.strip_prefix("assets/qemu/licenses/") {
+            out.push_str(&format!("  {file}\n"));
+        }
+    }
+    out
+}
+
 /// The command-line package's notices, the app's Rust crates and Maven
-/// libraries, the QEMU archive's CHD licences and apps/android/notices for the
-/// QEMU libraries whose texts the archive lacks.
+/// libraries, the QEMU archive's library list and CHD licences, and
+/// apps/android/notices for the QEMU libraries whose texts the archive lacks.
 fn notices_text(project: &Path, qemu: &Qemu) -> Result<String> {
     let base = fs::read_to_string(root().join("THIRD_PARTY_NOTICES"))?;
     let triple = notices::triple(QEMU_ANDROID_PLATFORM, None);
@@ -875,7 +889,7 @@ fn notices_text(project: &Path, qemu: &Qemu) -> Result<String> {
         &root().join("Cargo.toml"),
     )?);
     text.push_str(&maven_notices(project)?);
-    text.push_str("\nQEMU's own licences are in the app's assets/qemu/licenses/.\n");
+    text.push_str(&qemu_libraries(qemu));
     text.push_str(&chd_licences(qemu)?);
     text.push('\n');
     text.push_str(&fs::read_to_string(
@@ -1985,6 +1999,31 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
         let text = chd_licences(&qemu).unwrap();
         assert!(text.contains("libchdman-rs-0.1.0.LICENSE") && text.contains("BSD 3-Clause"));
         assert!(!text.contains("GPL"));
+    }
+
+    #[test]
+    fn the_notices_name_every_library_the_qemu_archive_carries() {
+        let mut qemu = Qemu {
+            sha256: String::new(),
+            files: BTreeMap::new(),
+        };
+        let names = [
+            "qemu.COPYING",
+            "glib.copyright",
+            "pixman.copyright",
+            "libc++.NOTICE",
+        ];
+        for name in names {
+            qemu.files
+                .insert(format!("assets/qemu/licenses/{name}"), b"text".to_vec());
+        }
+        qemu.files
+            .insert("assets/qemu/bin/qemu-img".into(), b"elf".to_vec());
+        let text = qemu_libraries(&qemu);
+        for name in names {
+            assert!(text.contains(&format!("  {name}\n")), "{name} is not named");
+        }
+        assert!(!text.contains("qemu-img"));
     }
 
     #[test]
