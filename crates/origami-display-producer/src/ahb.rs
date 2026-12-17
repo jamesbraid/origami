@@ -4,14 +4,13 @@
 use crate::ahb_native::{self as native, Native};
 use crate::engine::*;
 use crate::kinds::{Failure, Reference};
-use crate::lines::Lines;
+use crate::lines::{Lines, MAX_SIDE};
 use origami_display_wire::gpu_buffers::{reason, KindOffer};
 use origami_display_wire::wire::{self, GpuRegion, Region};
 use std::io;
 
 pub(crate) use native::available;
 
-const MAX_SIDE: u32 = 16_384;
 const MAX_BYTES: u64 = 1 << 30;
 
 pub(crate) struct Buffer {

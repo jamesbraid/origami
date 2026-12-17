@@ -106,6 +106,9 @@ pub struct Marks {
 /// Most lines a head may have; the mark bitmap is sized once for it.
 pub const MAX_LINES: u32 = 16384;
 
+/// Most pixels a head may have across or down; a head can be as wide as it is tall.
+pub const MAX_SIDE: u32 = MAX_LINES;
+
 impl Marks {
     pub(crate) fn new(waker: Arc<Waker>) -> Arc<Marks> {
         Arc::new(Marks {

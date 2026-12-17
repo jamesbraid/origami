@@ -3,7 +3,7 @@
 
 use crate::board::{Completer, GpuHandle, GpuImage};
 use crate::engine::{Config, Engine, GpuAdapter, HeadSpec, Host, InputEvent, LogLevel, RowSample};
-use crate::lines::{Marks, Waker, MAX_LINES};
+use crate::lines::{Marks, Waker, MAX_LINES, MAX_SIDE};
 use crate::path::{GpuFault, GpuFaultKind, GpuState};
 use crate::plat;
 use crate::server::{bind_private, poll_set, step, Ready};
@@ -1211,7 +1211,7 @@ pub unsafe extern "C" fn odp_head_add(
                 return std::ptr::null_mut();
             }
         };
-        if spec.width > MAX_LINES || spec.height > MAX_LINES {
+        if spec.width > MAX_SIDE || spec.height > MAX_SIDE {
             core.log(ODP_LOG_WARN, "odp_head_add: the mode is too large");
             return std::ptr::null_mut();
         }
@@ -1297,7 +1297,7 @@ pub unsafe extern "C" fn odp_head_set_mode(
 ) {
     let h = &*h;
     guard(&h.core, (), || {
-        if width > MAX_LINES || height > MAX_LINES {
+        if width > MAX_SIDE || height > MAX_SIDE {
             h.core
                 .log(ODP_LOG_WARN, "odp_head_set_mode: the mode is too large");
             return;
@@ -2352,16 +2352,16 @@ mod tests {
         unsafe {
             let p = producer(&dir, None);
             let core = (*p).core.clone();
-            for (w, h) in [(MAX_LINES + 1, 4), (8, MAX_LINES + 1), (0x4000_0001, 4)] {
+            for (w, h) in [(MAX_SIDE + 1, 4), (8, MAX_SIDE + 1), (0x4000_0001, 4)] {
                 let none = odp_head_add(p, &spec(w, h), &head_ops(), std::ptr::null_mut());
                 assert!(none.is_null(), "{w}x{h} was added");
             }
             let head = odp_head_add(p, &spec(8, 4), &head_ops(), std::ptr::null_mut());
             assert!(!head.is_null());
-            odp_head_set_mode(head, MAX_LINES + 1, 4, 60_000, 0);
+            odp_head_set_mode(head, MAX_SIDE + 1, 4, 60_000, 0);
             assert_eq!(lock(&core.engine).head_size(0), (8, 4));
-            odp_head_set_mode(head, MAX_LINES, 4, 60_000, 0);
-            assert_eq!(lock(&core.engine).head_size(0), (MAX_LINES, 4));
+            odp_head_set_mode(head, MAX_SIDE, 4, 60_000, 0);
+            assert_eq!(lock(&core.engine).head_size(0), (MAX_SIDE, 4));
             odp_head_remove(head);
             odp_free(p);
         }
