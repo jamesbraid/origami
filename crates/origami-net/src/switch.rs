@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+#[cfg(windows)]
+use std::time::Duration;
 
 use origami_nfs::Server;
 
@@ -111,6 +113,11 @@ impl Slot {
         if let Some(old) = slot.connection.replace(connection) {
             let _ = old.shutdown.shutdown(Shutdown::Both);
         }
+    }
+
+    #[cfg(test)]
+    fn is_connected(&self) -> bool {
+        self.0.lock().unwrap().connection.is_some()
     }
 
     /// Drops the connection and refuses any later one.
@@ -240,6 +247,43 @@ impl Drop for Switch {
     }
 }
 
+/// How often an idle reader looks at whether it should stop.
+#[cfg(windows)]
+const READ_POLL: Duration = Duration::from_millis(250);
+
+/// Waits until a read would not block, or false once the reader should stop.
+/// Windows' `shutdown` does not wake a read, and a receive timeout can lose data.
+#[cfg(windows)]
+fn wait_for_data(
+    conn: &Conn,
+    stop: &std::sync::atomic::AtomicBool,
+    current: &AtomicU64,
+    id: u64,
+) -> bool {
+    loop {
+        match conn.wait_readable(READ_POLL) {
+            Ok(true) => return true,
+            Ok(false) => {
+                if stop.load(Ordering::Relaxed) || current.load(Ordering::SeqCst) != id {
+                    return false;
+                }
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Elsewhere `shutdown` wakes a blocked read, so reads just block.
+#[cfg(not(windows))]
+fn wait_for_data(
+    _conn: &Conn,
+    _stop: &std::sync::atomic::AtomicBool,
+    _current: &AtomicU64,
+    _id: u64,
+) -> bool {
+    true
+}
+
 fn spawn_accept(
     shared: Arc<Shared>,
     listener: Listener,
@@ -273,12 +317,16 @@ fn spawn_accept(
             slot.replace(conn);
             let shared = shared.clone();
             let current = current.clone();
+            let stop = stop.clone();
             readers.push(thread::spawn(move || {
                 let mut framer = Framer::new();
                 let mut out = Vec::new();
                 // Each read takes whatever QEMU has sent, many frames
                 // during a transfer, and goes on with one write.
-                while let Ok(n) = framer.fill(&mut read_half) {
+                while wait_for_data(&read_half, &stop, &current, id) {
+                    let Ok(n) = framer.fill(&mut read_half) else {
+                        break;
+                    };
                     if n == 0 {
                         break;
                     }
@@ -515,5 +563,111 @@ mod tests {
         writer.join().unwrap();
         closer.join().unwrap();
         assert!(closed, "slot close waited for the blocked writer");
+    }
+}
+
+#[cfg(test)]
+mod tcp_tests {
+    use super::*;
+    use std::io::Read;
+    use std::net::TcpStream;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn stopping_does_not_wait_for_a_peer_that_stays_connected() {
+        let cfg = SwitchConfig::new(StackConfig {
+            mac: [8, 0, 0x69, 0, 0, 4],
+            ip: Ipv4Addr::new(10, 98, 0, 4),
+            prefix: 24,
+            aliases: vec![],
+            addressing: None,
+        });
+        let switch = Switch::start(cfg, None).unwrap();
+        let guest = TcpStream::connect(switch.guest_addr()).unwrap();
+        let network = TcpStream::connect(switch.network_addr()).unwrap();
+        // Let both accept threads install their connection and start reading.
+        thread::sleep(Duration::from_millis(300));
+        let (done_tx, done_rx) = mpsc::channel();
+        let stopper = thread::spawn(move || {
+            drop(switch);
+            done_tx.send(()).unwrap();
+        });
+        let stopped = done_rx.recv_timeout(Duration::from_secs(10)).is_ok();
+        drop((guest, network));
+        stopper.join().unwrap();
+        assert!(stopped, "the switch's stop waited on a connected peer");
+    }
+
+    fn numbered_frame(n: u32) -> Vec<u8> {
+        let mut frame = vec![n as u8; 100];
+        frame[..6].copy_from_slice(&[0x52, 0x55, 0, 0, 0, 2]);
+        frame[12..14].copy_from_slice(&[0x88, 0xb5]);
+        frame[14..18].copy_from_slice(&n.to_be_bytes());
+        let mut packet = (frame.len() as u32).to_be_bytes().to_vec();
+        packet.extend_from_slice(&frame);
+        packet
+    }
+
+    /// Sends frames 0.. with an idle gap before each, then a burst.
+    fn send_across_gaps(mut to: TcpStream, count: u32) {
+        for n in 0..count {
+            // Around the poll interval, so arrivals meet its expiry.
+            let gap = if n < 24 { 238 + n as u64 } else { 0 };
+            thread::sleep(Duration::from_millis(gap));
+            to.write_all(&numbered_frame(n)).unwrap();
+        }
+    }
+
+    fn expect_in_order(mut from: TcpStream, count: u32) {
+        from.set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        for n in 0..count {
+            let mut packet = numbered_frame(n);
+            from.read_exact(&mut packet)
+                .unwrap_or_else(|e| panic!("frame {n}: {e}"));
+            assert_eq!(
+                packet,
+                numbered_frame(n),
+                "frame {n} arrived damaged or out of order"
+            );
+        }
+    }
+
+    #[test]
+    fn frames_sent_across_idle_gaps_all_arrive_in_order() {
+        let cfg = SwitchConfig::new(StackConfig {
+            mac: [8, 0, 0x69, 0, 0, 4],
+            ip: Ipv4Addr::new(10, 98, 0, 4),
+            prefix: 24,
+            aliases: vec![],
+            addressing: None,
+        });
+        let switch = Switch::start(cfg, None).unwrap();
+        let guest = TcpStream::connect(switch.guest_addr()).unwrap();
+        let network = TcpStream::connect(switch.network_addr()).unwrap();
+        // A frame sent before the connection is installed is dropped.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !(switch.shared.guest.is_connected() && switch.shared.network.is_connected()) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a connection was never installed"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        const COUNT: u32 = 224;
+        let (guest_tx, network_tx) = (guest.try_clone().unwrap(), network.try_clone().unwrap());
+        let senders = [
+            thread::spawn(move || send_across_gaps(guest_tx, COUNT)),
+            thread::spawn(move || send_across_gaps(network_tx, COUNT)),
+        ];
+        let receivers = [
+            thread::spawn(move || expect_in_order(network, COUNT)),
+            thread::spawn(move || expect_in_order(guest, COUNT)),
+        ];
+        for t in senders.into_iter().chain(receivers) {
+            t.join().unwrap();
+        }
+        drop(switch);
     }
 }

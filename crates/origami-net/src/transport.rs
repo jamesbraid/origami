@@ -7,6 +7,8 @@ use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::time::Duration;
 
 /// Where a listener is, as QEMU is told to connect to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,12 +108,50 @@ impl Conn {
         }
     }
 
+    /// Waits up to `timeout` for a read that would not block (data, close
+    /// or error). Windows readers poll because `shutdown` does not wake them.
+    #[cfg(windows)]
+    pub fn wait_readable(&self, timeout: Duration) -> io::Result<bool> {
+        use std::os::windows::io::AsRawSocket;
+        let Conn::Tcp(s) = self;
+        let mut fd = winsock::PollFd {
+            fd: s.as_raw_socket() as usize,
+            events: winsock::POLLRDNORM,
+            revents: 0,
+        };
+        let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+        // SAFETY: `fd` is one valid WSAPOLLFD and the count says so.
+        match unsafe { winsock::WSAPoll(&mut fd, 1, ms) } {
+            0 => Ok(false),
+            n if n > 0 => Ok(true),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
     pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
         match self {
             Conn::Tcp(s) => s.shutdown(how),
             #[cfg(unix)]
             Conn::Unix(s) => s.shutdown(how),
         }
+    }
+}
+
+/// WSAPoll, which std does not wrap; std already links ws2_32.
+#[cfg(windows)]
+mod winsock {
+    pub const POLLRDNORM: i16 = 0x0100;
+
+    #[repr(C)]
+    pub struct PollFd {
+        pub fd: usize,
+        pub events: i16,
+        pub revents: i16,
+    }
+
+    #[link(name = "ws2_32")]
+    extern "system" {
+        pub fn WSAPoll(fds: *mut PollFd, count: u32, timeout_ms: i32) -> i32;
     }
 }
 
