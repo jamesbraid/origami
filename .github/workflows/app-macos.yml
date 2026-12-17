@@ -35,9 +35,10 @@ jobs:
           rustup toolchain install 1.97.1 --profile minimal --component clippy
           rustup default 1.97.1
           rustc -Vv
+      # One entry for every job here: both Macs are arm64 and build the same crates with the same compiler.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ matrix.os }}
+          shared-key: fake-engine
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build the app on the fake engine
         run: APP_OUT="$RUNNER_TEMP/Origami.app" ORIGAMI_FFI_FEATURES=fake apps/macos/build.sh
@@ -64,7 +65,7 @@ jobs:
           rustc -Vv
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ matrix.os }}
+          shared-key: fake-engine
           save-if: false
       - name: Build the app on the fake engine and run its self-test
         run: apps/macos/ci.sh "$RUNNER_TEMP/origami-app-macos"

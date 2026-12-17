@@ -191,9 +191,10 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustc -Vv
+      # Only main saves; a tag's cache would be unreadable by the next tag.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/download-artifact@v4
         with:
           name: stills
@@ -281,8 +282,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      # Only this job saves caches, and only on main: the others would add over 6 GB to main's
-      # 10 GB limit, and a tag's own caches are unreadable elsewhere and evict main's.
+      # On main this job and the two macOS app jobs save caches; the rest only restore. More would
+      # push main past 10 GB, and a tag's own caches are unreadable elsewhere and evict main's.
       - uses: ./.github/actions/android-release
         with:
           save: ${{ github.ref == 'refs/heads/main' }}
