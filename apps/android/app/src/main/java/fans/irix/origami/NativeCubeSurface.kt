@@ -156,6 +156,8 @@ internal class NativeCubeSurface(
     override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
 
     fun selectScene(scene: Int) {
+        // About selects on the input and again when it recomposes with the new scene; the second is a no-op.
+        if (scene == currentScene) return
         currentScene = scene
         session?.selectScene(scene)
     }

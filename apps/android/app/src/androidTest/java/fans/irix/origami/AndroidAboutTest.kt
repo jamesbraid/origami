@@ -15,6 +15,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollToIndex
@@ -43,6 +44,7 @@ class AndroidAboutTest {
     private class SceneCubeRenderer : CubeRenderer {
         val aboutAttaches = java.util.concurrent.atomic.AtomicInteger()
         val steps = java.util.concurrent.atomic.AtomicInteger()
+        val selected = java.util.concurrent.CopyOnWriteArrayList<Int>()
         val presents = java.util.concurrent.atomic.AtomicInteger()
         val scene = java.util.concurrent.atomic.AtomicInteger(-1)
         override fun attach(surface: Surface, width: Int, height: Int, density: Double, chassis: Int) = 1L
@@ -54,8 +56,10 @@ class AndroidAboutTest {
         override fun resize(handle: Long, width: Int, height: Int, density: Double) = 0
         override fun present(handle: Long): Int { presents.incrementAndGet(); return 1 }
         override fun selectScene(handle: Long, scene: Int): Int {
-            steps.incrementAndGet()
+            // The scene is stored before the count rises, so a reader that sees the step sees its scene.
             this.scene.set(scene)
+            selected.add(scene)
+            steps.incrementAndGet()
             return 0
         }
         override fun detach(handle: Long) = Unit
@@ -110,17 +114,14 @@ class AndroidAboutTest {
         compose.waitUntil(20_000) {
             renderer.aboutAttaches.get() == 1 && renderer.presents.get() > 0
         }
-        compose.waitUntil(10_000) { view?.hasWindowFocus() == true }
-        // A key sent before Compose has taken focus is dropped, so send it again until a step shows.
-        var sentAt = 0L
+        // Send the key once, when Compose has a focused node to receive it.
         compose.waitUntil(10_000) {
-            if (renderer.steps.get() == 0 && SystemClock.uptimeMillis() - sentAt >= 1_000) {
-                sentAt = SystemClock.uptimeMillis()
-                InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            }
-            renderer.steps.get() > 0
+            view?.hasWindowFocus() == true &&
+                compose.onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty()
         }
-        val keySteps = renderer.steps.get()
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.waitUntil(10_000) { renderer.steps.get() > 0 }
+        compose.waitForIdle()
         val keyboardScene = renderer.scene.get()
 
         val location = IntArray(2)
@@ -165,8 +166,10 @@ class AndroidAboutTest {
         }
         mouse(MotionEvent.ACTION_DOWN)
         mouse(MotionEvent.ACTION_UP)
-        compose.waitUntil(10_000) { renderer.steps.get() > keySteps }
+        compose.waitUntil(10_000) { renderer.scene.get() != keyboardScene }
+        compose.waitForIdle()
         assertTrue("Shift-click did not advance from the keyboard-selected scene", renderer.scene.get() != keyboardScene)
+        assertEquals("one scene selection per input", listOf(keyboardScene, renderer.scene.get()), renderer.selected.toList())
         assertEquals(1, renderer.aboutAttaches.get())
     }
 
