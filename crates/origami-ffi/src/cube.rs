@@ -114,6 +114,7 @@ fn with<T>(
     // SAFETY: a non-null pointer came from `origami_cube_attach`.
     let cube = unsafe { cube.as_ref() }
         .ok_or_else(|| Fail(Status::NullArgument, "cube is null".into()))?;
+    let _serial = crate::engines::gpu::serialize();
     body(&mut cube.inner.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
@@ -155,6 +156,7 @@ pub unsafe extern "C" fn origami_cube_attach(
             return fail(Status::NullArgument, "out is null");
         }
         let host = present::host(surface)?;
+        let _serial = crate::engines::gpu::serialize();
         let gpu = present::gpu()?;
         // SAFETY: the caller promises the handles stay valid until detach.
         let view = unsafe { CubeView::attach(&gpu, host, width, height, scale) }
@@ -195,6 +197,7 @@ pub unsafe extern "C" fn origami_cube_attach_offscreen(
         if out.is_null() {
             return fail(Status::NullArgument, "out is null");
         }
+        let _serial = crate::engines::gpu::serialize();
         let gpu = present::gpu()?;
         let view = CubeView::offscreen(&gpu, width, height, scale)
             .map_err(|e| Fail(Status::InvalidArgument, e))?;
@@ -688,6 +691,8 @@ pub unsafe extern "C" fn origami_cube_detach(cube: *mut origami_cube) {
     if !cube.is_null() {
         // SAFETY: made by `origami_cube_attach`, detached once.
         let cube = unsafe { Box::from_raw(cube) };
+        // Dropping the surface unconfigures it, which waits for the device to go idle.
+        let _serial = crate::engines::gpu::serialize();
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(cube)));
     }
 }

@@ -1307,6 +1307,9 @@ pub unsafe extern "C" fn origami_view_detach(view: *mut origami_view) {
     if !view.is_null() {
         // SAFETY: made by `origami_view_attach`, detached once.
         let view = unsafe { Box::from_raw(view) };
+        // Dropping the surface unconfigures it, which waits for the device to go idle.
+        #[cfg(feature = "render")]
+        let _serial = crate::engines::gpu::serialize();
         let _ = catch_unwind(AssertUnwindSafe(move || drop(view)));
     }
 }
@@ -1575,6 +1578,7 @@ pub(crate) mod present {
         scale: f64,
     ) -> Result<origami_view, Fail> {
         let host = host(surface)?;
+        let _serial = crate::engines::gpu::serialize();
         let (gpu_generation, gpu) = gpu_numbered()?;
         // SAFETY: the caller promises the handles stay valid until detach.
         let view = unsafe { View::attach_to(&gpu, host, width, height, scale, false) }
@@ -1614,6 +1618,7 @@ pub(crate) mod present {
         // SAFETY: a non-null pointer came from `origami_view_attach`.
         let view = unsafe { view.as_ref() }
             .ok_or_else(|| Fail(Status::NullArgument, "view is null".into()))?;
+        let _serial = crate::engines::gpu::serialize();
         body(&mut view.inner.lock().unwrap_or_else(|e| e.into_inner()))
     }
 

@@ -246,6 +246,14 @@ pub(crate) mod gpu {
         GPU.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Held across every call that configures a surface or submits: wgpu fails a
+    /// `configure` while another thread submits, and Android draws from several.
+    static CALLS: Mutex<()> = Mutex::new(());
+
+    pub(crate) fn serialize() -> MutexGuard<'static, ()> {
+        CALLS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// The device and its number, together.
     pub(crate) fn current() -> (u64, Result<Gpu, String>) {
         slot().get_or_insert_with(|| (0, open())).clone()
