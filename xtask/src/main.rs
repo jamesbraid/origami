@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! cargo xtask runtime [--platform P] [--qemu-archive FILE]
-//! cargo xtask test    [--qemu-archive FILE]
+//! cargo xtask test    [--only unit|runtime] [--qemu-archive FILE]
 //! cargo xtask dist    [--qemu-archive FILE] [--out DIR]
 //! cargo xtask dist --app [--prebuild DIR | --prebuilt DIR] [--target TRIPLE]
 //! cargo xtask dist --app --platform android-arm64 [--debug] [--qemu-archive FILE] [--out DIR]
@@ -77,6 +77,7 @@ struct Options {
     app: bool,
     debug: bool,
     display: bool,
+    only: Option<String>,
     target: Option<String>,
     prebuild: Option<PathBuf>,
     prebuilt: Option<PathBuf>,
@@ -105,6 +106,7 @@ fn parse(args: &[String]) -> Result<Options> {
             "--app" => options.app = true,
             "--debug" => options.debug = true,
             "--display" => options.display = true,
+            "--only" => options.only = Some(value("--only")?),
             "--target" => options.target = Some(value("--target")?),
             "--prebuild" => options.prebuild = Some(value("--prebuild")?.into()),
             "--prebuilt" => options.prebuilt = Some(value("--prebuilt")?.into()),
@@ -293,11 +295,31 @@ fn run(mut command: Command) -> Result<()> {
     Ok(())
 }
 
+/// Which halves of `cargo xtask test` to run: the workspace tests, the runtime contract tests, or both.
+fn test_parts(only: Option<&str>) -> Result<(bool, bool)> {
+    match only {
+        None => Ok((true, true)),
+        Some("unit") => Ok((true, false)),
+        Some("runtime") => Ok((false, true)),
+        Some(other) => Err(format!("--only takes unit or runtime, not {other}").into()),
+    }
+}
+
 fn test(options: &Options) -> Result<()> {
+    let (unit, contract) = test_parts(options.only.as_deref())?;
     let platform = native(options)?;
-    let tree = runtime(platform, options.qemu_archive.as_deref())?;
-    let runtime_dir = tree.join("libexec/origami");
-    run(cargo(&["test", "--locked"]))?;
+    // The workspace tests run against stand-in runtimes, so only the contract half needs the real one.
+    let runtime_dir = if contract {
+        Some(runtime(platform, options.qemu_archive.as_deref())?.join("libexec/origami"))
+    } else {
+        None
+    };
+    if unit {
+        run(cargo(&["test", "--locked"]))?;
+    }
+    let Some(runtime_dir) = runtime_dir else {
+        return Ok(());
+    };
     // The contract tests create and start every preset, which needs QEMU, its
     // init tool and the keymaps laid out as an installed product has them.
     let mut command = cargo(&[
@@ -780,6 +802,16 @@ mod tests {
             }
         }
         dir
+    }
+
+    #[test]
+    fn only_picks_one_half_of_the_test_task() {
+        assert_eq!(test_parts(None).unwrap(), (true, true));
+        assert_eq!(test_parts(Some("unit")).unwrap(), (true, false));
+        assert_eq!(test_parts(Some("runtime")).unwrap(), (false, true));
+        assert!(test_parts(Some("both")).is_err());
+        let options = parse(&["--only".into(), "runtime".into()]).unwrap();
+        assert_eq!(options.only.as_deref(), Some("runtime"));
     }
 
     #[test]

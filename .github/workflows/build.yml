@@ -21,8 +21,13 @@ jobs:
           - { runner: ubuntu-24.04-arm, platform: linux-arm64 }
           - { runner: macos-15, platform: macos-arm64 }
           - { runner: macos-15-intel, platform: macos-x86_64 }
-          - { runner: windows-latest, platform: windows-x86_64 }
-          - { runner: windows-11-arm, platform: windows-arm64 }
+          # Windows runs its tests slowest, so its tests and package are separate jobs side by side.
+          - { runner: windows-latest, platform: windows-x86_64, part: unit }
+          - { runner: windows-latest, platform: windows-x86_64, part: runtime }
+          - { runner: windows-latest, platform: windows-x86_64, part: package }
+          - { runner: windows-11-arm, platform: windows-arm64, part: unit }
+          - { runner: windows-11-arm, platform: windows-arm64, part: runtime }
+          - { runner: windows-11-arm, platform: windows-arm64, part: package }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     defaults:
@@ -55,10 +60,13 @@ jobs:
         if: startsWith(matrix.platform, 'linux')
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpulse0 libasound2t64
       - name: Test
-        run: cargo xtask test
+        if: matrix.part != 'package'
+        run: cargo xtask test ${{ matrix.part && format('--only {0}', matrix.part) || '' }}
       - name: Package
+        if: matrix.part == 'package' || !matrix.part
         run: cargo xtask dist --out dist
       - name: Start the extracted archive
+        if: matrix.part == 'package' || !matrix.part
         # Run from a path with spaces, as a user's home may be.
         run: |
           python - <<'PY'
@@ -76,6 +84,7 @@ jobs:
           assert "\nQEMU (" in out and "\nInstigator " in out, out
           PY
       - uses: actions/upload-artifact@v4
+        if: matrix.part == 'package' || !matrix.part
         with:
           name: origami-${{ matrix.platform }}
           path: dist/origami-*
