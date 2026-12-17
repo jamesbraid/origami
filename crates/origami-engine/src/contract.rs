@@ -73,6 +73,21 @@ pub trait Harness {
         false
     }
 
+    /// Stop the CPU of the session launched in `dir` without the guest asking,
+    /// as a debugger does. False when the harness has no way to.
+    fn halt_guest_cpu(&self, _dir: &MachineDir) -> bool {
+        false
+    }
+
+    /// Start the CPU `halt_guest_cpu` stopped.
+    fn resume_guest_cpu(&self, _dir: &MachineDir) {}
+
+    /// Make the guest of the session launched in `dir` power itself off, as
+    /// it does when it shuts down. False when the harness has no way to.
+    fn power_off_guest(&self, _dir: &MachineDir) -> bool {
+        false
+    }
+
     /// Whether `controls_seen` and `media_seen` can see what the engine's
     /// program was asked. An engine that runs the real emulator has no log
     /// to read, and the suite then checks the effects it can see.
@@ -93,6 +108,7 @@ pub fn run(h: &dyn Harness) {
     screendump_to_a_path(h);
     exit_is_reported(h);
     guest_reset_is_counted(h);
+    guest_power_off_is_the_only_clean_exit(h);
 }
 
 /// A counter for a session's `Wake` calls.
@@ -561,16 +577,50 @@ pub fn exit_is_reported(h: &dyn Harness) {
 /// A reset the guest makes moves `resets`; none had been counted before.
 pub fn guest_reset_is_counted(h: &dyn Harness) {
     let fixture = fixture(h, "guest-reset", true);
-    // Held, so a harness that reaches the guest through a debug port does not
-    // stop a running CPU, which the runner reads as the guest powering off.
     let (wake, _) = counter();
     let session = h
         .engine()
-        .launch(plan_of(h, &fixture, "guest-reset", true), wake)
+        .launch(plan_of(h, &fixture, "guest-reset", false), wake)
         .expect("launch");
     assert_eq!(session.resets(), 0);
     if h.reset_guest(&fixture.dir) {
-        wait_until("the guest reset", || session.resets() == 1);
+        // The CPU is stopped while the machine resets; that is not an exit, so
+        // look often, from the reset's start to well after it.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while session.resets() != 1 {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the guest reset"
+            );
+            assert_eq!(session.status().state, RunState::Running);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        for _ in 0..100 {
+            assert_eq!(session.status().state, RunState::Running);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    session.stop(Stop::Force).expect("force stop");
+}
+
+/// A CPU stopped from outside is not an exit; the guest powering itself off
+/// is, with code 0.
+pub fn guest_power_off_is_the_only_clean_exit(h: &dyn Harness) {
+    let fixture = fixture(h, "guest-power-off", true);
+    let (wake, _) = counter();
+    let session = h
+        .engine()
+        .launch(plan_of(h, &fixture, "guest-power-off", false), wake)
+        .expect("launch");
+    if h.halt_guest_cpu(&fixture.dir) {
+        // Two of a runner's once-a-second looks at its guest.
+        std::thread::sleep(Duration::from_millis(2500));
+        assert_eq!(session.status().state, RunState::Running);
+        h.resume_guest_cpu(&fixture.dir);
+    }
+    if h.power_off_guest(&fixture.dir) {
+        wait_until("the guest power-off", || exited(session.as_ref()).is_some());
+        assert_eq!(exited(session.as_ref()).unwrap(), (Some(0), None));
     }
     session.stop(Stop::Force).expect("force stop");
 }

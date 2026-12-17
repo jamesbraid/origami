@@ -447,6 +447,8 @@ pub struct LocalSession {
     phase: Mutex<Phase>,
     disk_write_fault: Option<Arc<DiskWriteFault>>,
     wake: Wake,
+    /// iris's process-wide power-off count when this session began.
+    power_offs_at_start: u64,
 }
 
 impl LocalSession {
@@ -458,6 +460,7 @@ impl LocalSession {
         publish: Option<&Path>,
         disk_write_fault: Option<Arc<DiskWriteFault>>,
     ) -> Result<Self> {
+        let power_offs_at_start = iris::workstation::guest_power_offs();
         machine.register_system_controller();
         let cpu = machine.get_cpu_debug();
         let display = machine.get_display();
@@ -488,6 +491,7 @@ impl LocalSession {
             }),
             disk_write_fault,
             wake,
+            power_offs_at_start,
         })
     }
 
@@ -692,9 +696,9 @@ impl Session for LocalSession {
                 .flatten();
             if let Some(fault) = fault {
                 self.end(&mut phase, Some(1), Some(fault));
-            } else if !self.cpu.is_running() {
-                // Nothing here stopped it, so the guest powered itself off
-                // (iris has already flushed the disks).
+            } else if iris::workstation::guest_power_offs() > self.power_offs_at_start {
+                // Counted after iris stopped the machine and flushed its disks.
+                // A CPU stopped for a monitor command or a reset is no exit.
                 self.end(&mut phase, Some(0), None);
             }
         }
