@@ -378,7 +378,10 @@ the app under test, so run the suite only on an emulator or a device whose
 Origami has no machines you want, never through `connectedAndroidTest` on a
 phone with real ones. Install APKs by hand with `adb install --user current -r`:
 plain `adb install` also installs for every other user and work profile on the device,
-and the scripts here all pass `--user current`. The `instrumented` job of `app-android.yml` does this on
+and the scripts here all pass `--user current`. They bound every adb call: one that stays silent
+fails the run as `STALLED`, and a run past `DEADLINE_SECONDS` fails as `DEADLINE`. Either leaves
+`evidence*.txt` (processes, load, emulator log, logcat) beside the results.
+The `instrumented` job of `app-android.yml` does this on
 a phone emulator on Forgejo's `podman-kvm` runner, the only one with
 `/dev/kvm`. It runs only when dispatched. The tests that boot a guest (`privateQemu`, `privateIris`,
 `realRuntime`, `privateGuestDisplay`, `overlayProbe`, `realDns`,

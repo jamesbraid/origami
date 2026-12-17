@@ -1,6 +1,7 @@
 #!/bin/sh
 # usage: instrumented-run.sh OUT_DIR [CLASS...]: each class alone, then all in one, on ANDROID_SERIAL's device.
 # Fails on a failure, hang, dead process or class with no tests; CLASS_TIMEOUT (default 1500 s) bounds each run.
+# A silent adb call is a STALLED phase and a run past DEADLINE_SECONDS a DEADLINE one; either saves evidence in OUT and fails.
 set -eu
 out=${1:?usage: instrumented-run.sh OUT_DIR [CLASS...]}
 shift
@@ -13,28 +14,30 @@ pkg=fans.irix.origami
 runner=$pkg.test/androidx.test.runner.AndroidJUnitRunner
 mkdir -p "$out"
 out=$(CDPATH= cd -- "$out" && pwd)
+adb_out=$out
+. "$(dirname -- "$0")/adb-bound.sh"
 
-timeout 300 $adb wait-for-device || { echo "no device came up within 300 s" >&2; exit 1; }
+adbt 300 wait-for-device
 boot_deadline=$(( $(date +%s) + 300 ))
-until [ "$($adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do
+until [ "$(adbt 30 shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do
   [ "$(date +%s)" -lt "$boot_deadline" ] || { echo "the device did not finish booting within 300 s" >&2; exit 1; }
   sleep 3
 done
 # Name the device the results come from, so a phone run and a tablet run cannot be mistaken for each other.
-device="serial=$($adb get-serialno | tr -d '\r') model=$($adb shell getprop ro.product.model | tr -d '\r')"
-device="$device sdk=$($adb shell getprop ro.build.version.sdk | tr -d '\r') abi=$($adb shell getprop ro.product.cpu.abi | tr -d '\r')"
-device="$device $($adb shell wm size | tr -d '\r' | tail -n 1 | sed 's/: /=/; s/ //g') $($adb shell wm density | tr -d '\r' | tail -n 1 | sed 's/: /=/; s/ //g')"
+device="serial=$(adbt 30 get-serialno | tr -d '\r') model=$(adbt 30 shell getprop ro.product.model | tr -d '\r')"
+device="$device sdk=$(adbt 30 shell getprop ro.build.version.sdk | tr -d '\r') abi=$(adbt 30 shell getprop ro.product.cpu.abi | tr -d '\r')"
+device="$device $(adbt 30 shell wm size | tr -d '\r' | tail -n 1 | sed 's/: /=/; s/ //g') $(adbt 30 shell wm density | tr -d '\r' | tail -n 1 | sed 's/: /=/; s/ //g')"
 echo "# device $device" | tee "$out/device.txt"
-$adb install --user current -r -t "$apks/debug/app-debug.apk" > /dev/null
-$adb install --user current -r -t "$apks/androidTest/debug/app-debug-androidTest.apk" > /dev/null
+adbt 300 install --user current -r -t "$apks/debug/app-debug.apk" > /dev/null
+adbt 300 install --user current -r -t "$apks/androidTest/debug/app-debug-androidTest.apk" > /dev/null
 # Animations stay on: the predictive-back test needs them, and Compose tests wait for them anyway.
-$adb shell settings put global hide_error_dialogs 1
-$adb shell settings put system screen_off_timeout 2147483647
+adbt 30 shell settings put global hide_error_dialogs 1
+adbt 30 shell settings put system screen_off_timeout 2147483647
 # The predictive-back tests need the gesture bar's back inset, and the stock fullscreen prompt would cover the guest.
-$adb shell cmd overlay enable com.android.internal.systemui.navbar.gestural > /dev/null
-$adb shell settings put secure immersive_mode_confirmations confirmed
-$adb shell input keyevent KEYCODE_WAKEUP
-$adb shell wm dismiss-keyguard
+adbt 30 shell cmd overlay enable com.android.internal.systemui.navbar.gestural > /dev/null
+adbt 30 shell settings put secure immersive_mode_confirmations confirmed
+adbt 30 shell input keyevent KEYCODE_WAKEUP
+adbt 30 shell wm dismiss-keyguard
 
 # The classes that own @Test methods: a file can hold several, named apart from it.
 [ $# -gt 0 ] || set -- $(awk '/^(open |abstract |internal )?class [A-Za-z0-9_]+/ { match($0, /class [A-Za-z0-9_]+/); c = substr($0, RSTART + 6, RLENGTH - 6) } /^ *@Test/ { print c }' \
@@ -63,15 +66,22 @@ opts="-e listener fans.irix.origami.WgpuEnvListener -e fakeRenderer true -e nati
 : > "$out/results.txt"
 run() { # run LABEL EXTRA_ARGS...: one instrumentation process
   label=$1; shift
+  adb_phase=$label
   log=$out/$label${alone:+.$alone}.instrument.txt
   status=0
-  timeout "${CLASS_TIMEOUT:-1500}" $adb shell am instrument -w -r $opts "$@" $runner > "$log" 2>&1 || status=$?
+  adb_clamp "${CLASS_TIMEOUT:-1500}" "$label"
+  secs=$adb_secs capped=$adb_capped start=$(date +%s)
+  # -k: a wedged adb client that ignores the TERM must not outlast the bound.
+  timeout -k 30 "$secs" $adb shell am instrument -w -r $opts "$@" $runner > "$log" 2>&1 || status=$?
+  # 137 after the bound is that KILL; sooner, something else (the OOM killer) ended it and it is DIED, not TIMEOUT.
+  [ "$status" != 137 ] || [ $(( $(date +%s) - start )) -lt "$secs" ] || status=124
+  [ "$status" != 124 ] || [ -z "$capped" ] || adb_fail DEADLINE "$label was still running at the deadline"
   if [ "$status" = 124 ]; then
     # A hung process holds the device; stop it so the next class starts clean.
-    $adb shell am force-stop $pkg > /dev/null 2>&1 || true
-    $adb shell am force-stop $pkg.test > /dev/null 2>&1 || true
+    adbt 60 shell am force-stop $pkg > /dev/null 2>&1 || true
+    adbt 60 shell am force-stop $pkg.test > /dev/null 2>&1 || true
   fi
-  $adb logcat -d -b crash > "$out/$label${alone:+.$alone}.crash.txt" 2>&1 || true
+  adbt 60 logcat -d -b crash > "$out/$label${alone:+.$alone}.crash.txt" 2>&1 || true
   tally < "$log" | sed "s|$pkg\.||; s|^|$label |" | tee -a "$out/results.txt" "$out/tally.tmp"
   if [ "$status" = 124 ]; then echo "$label TIMEOUT" | tee -a "$out/results.txt"
   # A process that died before the first test leaves no status lines at all.
@@ -80,11 +90,12 @@ run() { # run LABEL EXTRA_ARGS...: one instrumentation process
   elif [ ! -s "$out/tally.tmp" ]; then echo "$label NOTESTS" | tee -a "$out/results.txt"
   fi
   rm -f "$out/tally.tmp"
-  $adb logcat -c
+  adbt 30 logcat -c
 }
 
 for class in "$@"; do
-  $adb shell pm clear $pkg > /dev/null
+  adb_phase=$class
+  adbt 60 shell pm clear $pkg > /dev/null
   run "$class" -e class "$pkg.$class"
   # Some tests only run when selected alone, so a skipped one gets a process of its own.
   for test in $(awk -v c="$class" '$1 == c && $2 == "SKIP" { sub(/^[^#]*#/, "", $3); print $3 }' "$out/results.txt"); do
@@ -93,7 +104,8 @@ for class in "$@"; do
     alone=
   done
 done
-$adb shell pm clear $pkg > /dev/null
+adb_phase=together
+adbt 60 shell pm clear $pkg > /dev/null
 classes=$(for class in "$@"; do printf '%s,' "$pkg.$class"; done)
 run together -e class "${classes%,}"
 

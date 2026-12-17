@@ -136,6 +136,8 @@ jobs:
         run: |
           (cd apps/android && ./gradlew --no-daemon :app:dependencies --configuration releaseRuntimeClasspath > /dev/null)
           cargo test --locked -p xtask -- --ignored the_android_notices
+      - name: The instrumented scripts end a silent adb call
+        run: python3 -m unittest discover -s build/tests -p 'test_instrumented_run.py' -v
 
   # Instrumented tests on the podman-kvm runner (the only one with /dev/kvm, one job at a time).
   # Not a required check until the suite has passed on main twice running.
@@ -184,16 +186,32 @@ jobs:
           ./gradlew --no-daemon -Pkotlin.compiler.execution.strategy=in-process -PorigamiArtifacts="$RUNNER_TEMP/native" \
             :app:assembleDebug :app:assembleDebugAndroidTest
       # The shared rig directory can hold other AVDs, so only this job's own names are made and removed.
+      # The runner's step limit does not stop a script, so each script ends itself at DEADLINE_SECONDS, a few minutes
+      # inside the limit, and the upload still runs within the job's 55 minutes.
       - name: Boot the emulator
+        id: boot
+        timeout-minutes: 20
+        env:
+          ADB_STALL_DIR: ${{ runner.temp }}/instrumented
+          DEADLINE_SECONDS: 1080
         run: |
           mkdir -p "$ANDROID_AVD_HOME"
           apps/android/ci/instrumented-emulator.sh origami-itest-phone 1080 2400 420 5554
       - name: Run the instrumented tests
+        timeout-minutes: 35
+        env:
+          DEADLINE_SECONDS: 1920
         run: apps/android/ci/instrumented-run.sh "$RUNNER_TEMP/instrumented"
+      # The scripts save their own evidence when a call stalls or the deadline passes; this covers a failure with none.
+      - name: Save the device state
+        if: failure() && steps.boot.outcome != 'skipped'
+        timeout-minutes: 3
+        run: apps/android/ci/instrumented-evidence.sh "$RUNNER_TEMP/instrumented" "the job failed"
       - name: Stop the emulator
         if: always()
+        timeout-minutes: 3
         run: |
-          "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 emu kill || true
+          timeout -k 5 30 "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 emu kill || true
           sleep 5
           rm -rf "$ANDROID_AVD_HOME/origami-itest-phone.avd" "$ANDROID_AVD_HOME/origami-itest-phone.ini"
       - uses: actions/upload-artifact@v3
@@ -205,6 +223,8 @@ jobs:
             ${{ runner.temp }}/instrumented/*.instrument.txt
             ${{ runner.temp }}/instrumented/*.crash.txt
             ${{ runner.temp }}/instrumented/device.txt
+            ${{ runner.temp }}/instrumented/results.txt
+            ${{ runner.temp }}/instrumented/evidence*.txt
             ${{ env.ANDROID_AVD_HOME }}/origami-itest-phone.log
           if-no-files-found: ignore
           retention-days: 14
