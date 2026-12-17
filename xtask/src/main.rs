@@ -393,11 +393,9 @@ fn describe_in(tree: &Path, pushed: Option<&str>) -> String {
         .unwrap_or(version)
 }
 
-/// The macOS and Windows apps put their own iris runner at bin/origami, so the plain one is not built.
-fn skips_plain_runner(options: &Options, platform: &str) -> bool {
-    options.app
-        && options.prebuilt.is_none()
-        && (platform.starts_with("macos") || platform.starts_with("windows"))
+/// Every app puts its own iris runner at bin/origami, so the plain one is not built.
+fn skips_plain_runner(options: &Options) -> bool {
+    options.app && options.prebuilt.is_none()
 }
 
 fn dist(options: &Options) -> Result<()> {
@@ -436,7 +434,7 @@ fn dist(options: &Options) -> Result<()> {
         None => target_dir().join("release"),
     };
     let name = exe("origami", platform);
-    let skip_plain = skips_plain_runner(options, platform);
+    let skip_plain = skips_plain_runner(options);
     let built = match prebuilt {
         Some(dir) => dir.join(&name),
         None => {
@@ -815,22 +813,19 @@ mod tests {
     }
 
     #[test]
-    fn only_the_macos_and_windows_apps_skip_the_plain_runner_build() {
+    fn an_app_skips_the_plain_runner_build_unless_one_is_supplied() {
         let app = Options {
             app: true,
             ..Options::default()
         };
-        assert!(skips_plain_runner(&app, "macos-x86_64"));
-        assert!(skips_plain_runner(&app, "macos-arm64"));
-        assert!(skips_plain_runner(&app, "windows-arm64"));
-        assert!(!skips_plain_runner(&app, "linux-x86_64"));
+        assert!(skips_plain_runner(&app));
         let prebuilt = Options {
             app: true,
             prebuilt: Some("prebuilt".into()),
             ..Options::default()
         };
-        assert!(!skips_plain_runner(&prebuilt, "windows-x86_64"));
-        assert!(!skips_plain_runner(&Options::default(), "macos-arm64"));
+        assert!(!skips_plain_runner(&prebuilt));
+        assert!(!skips_plain_runner(&Options::default()));
     }
 
     #[test]
