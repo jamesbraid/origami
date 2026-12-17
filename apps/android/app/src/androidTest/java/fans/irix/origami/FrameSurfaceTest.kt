@@ -1,5 +1,8 @@
 package fans.irix.origami
 
+import android.graphics.PixelFormat
+import android.media.ImageReader
+import android.view.Surface
 import android.view.View
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -13,11 +16,13 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import android.content.Context
 import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.FutureTask
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -202,6 +207,81 @@ class FrameSurfaceTest {
                 } finally {
                     if (workerStopped) NativeDisplay.releaseMachine(handle)
                 }
+            } finally {
+                machine.close()
+            }
+        } finally {
+            core.shutdown()
+            core.close()
+        }
+    }
+
+    /** The start-screen cube and a guest view draw on one GPU device while the view is remade and resized. */
+    @Test fun cubeAndGuestViewDrawTogetherWithoutAFailure() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("fakeRenderer") == "true")
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val root = File(context.cacheDir, "surface-${System.nanoTime()}").apply { mkdirs() }
+        val prom = File(root, "prom.bin").apply { writeBytes(ByteArray(16)) }
+        val core = openAndroidCore(root.absolutePath, context.applicationInfo.nativeLibraryDir,
+            root.absolutePath, "", context.cacheDir.absolutePath, null)
+        try {
+            val operation = core.createMachine(OrigamiCreateRequest("Display", "fake.1", null, null,
+                prom.absolutePath, null, null, null, null))
+            assertEquals(OrigamiOperationState.Succeeded, operation.wait(10_000uL))
+            val machine = core.startMachine(requireNotNull(operation.resultMachine()))
+            try {
+                val handle = machine.framePlaneHandle().toLong()
+                core.javaClass.getMethod("fakeAdvanceFrame", String::class.java)
+                    .invoke(core, requireNotNull(operation.resultMachine()))
+                // Each surface needs a consumer, or a swapchain waits for a buffer nobody frees.
+                val sink = HandlerThread("surface-sink").apply { isDaemon = true; start() }
+                fun reader() = ImageReader.newInstance(320, 240, PixelFormat.RGBA_8888, 12).apply {
+                    setOnImageAvailableListener({ runCatching { it.acquireLatestImage()?.close() } }, Handler(sink.looper))
+                }
+                val cubeReader = reader()
+                val viewReader = reader()
+                val cubeSurface = cubeReader.surface
+                val viewSurface = viewReader.surface
+                val failures = ConcurrentLinkedQueue<String>()
+                val done = AtomicBoolean()
+                val cube = thread(name = "origami-cube-test") {
+                    val cube = NativeCube.attach(cubeSurface, 320, 240, 1.0, -1)
+                    if (cube == 0L) { failures.add("the cube did not attach"); return@thread }
+                    try {
+                        while (!done.get() && failures.isEmpty()) {
+                            val status = NativeCube.present(cube)
+                            if (status < 0) failures.add("cube present: status $status")
+                        }
+                    } finally {
+                        NativeCube.detach(cube)
+                    }
+                }
+                try {
+                    repeat(150) { round ->
+                        if (failures.isNotEmpty()) return@repeat
+                        val view = NativeDisplay.attach(handle, 0, viewSurface, 320, 240, 1.0)
+                        if (view == 0L) { failures.add("round $round: the view did not attach"); return@repeat }
+                        try {
+                            repeat(3) { step ->
+                                val present = NativeDisplay.present(view)
+                                if (present < 0) failures.add("round $round: present status $present")
+                                val resize = NativeDisplay.resize(view, 200 + 40 * step, 150 + 30 * step)
+                                if (resize < 0) failures.add("round $round: resize status $resize")
+                            }
+                        } finally {
+                            NativeDisplay.detach(view)
+                        }
+                    }
+                } finally {
+                    done.set(true)
+                    cube.join(10_000)
+                    assertFalse("the cube thread did not stop", cube.isAlive)
+                    NativeDisplay.releaseMachine(handle)
+                    cubeReader.close()
+                    viewReader.close()
+                    sink.quitSafely()
+                }
+                assertTrue(failures.joinToString("\n"), failures.isEmpty())
             } finally {
                 machine.close()
             }
