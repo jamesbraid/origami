@@ -1721,6 +1721,12 @@ fn selected_entry(app: &App, w: &Win) -> Option<Entry> {
     app.library.borrow().iter().find(|e| e.dir == dir).cloned()
 }
 
+/// The core's table says whether Start applies to the state, so its start problem (a read of the
+/// machine) is asked only of a machine that could start, not on every refresh of a running one.
+fn start_enabled(core_holds: bool, left_running: bool, no_problem: impl FnOnce() -> bool) -> bool {
+    left_running || (core_holds && no_problem())
+}
+
 /// Whether a command can run right now, for the actions, menus and tests.
 pub fn enabled(app: &App, w: &Win, id: &str) -> bool {
     let m = current(app, w);
@@ -1751,11 +1757,14 @@ pub fn enabled(app: &App, w: &Win, id: &str) -> bool {
         return match id {
             "machine.start" if m.is_none() => selected,
             "machine.remove" if m.is_none() => selected,
-            "machine.start" => {
-                m.as_ref()
-                    .is_some_and(|m| m.machine.start_problem().is_none())
-                    || st == Some(State::LeftRunning)
-            }
+            "machine.start" => start_enabled(
+                when.holds(core_state),
+                st == Some(State::LeftRunning),
+                || {
+                    m.as_ref()
+                        .is_some_and(|m| m.machine.start_problem().is_none())
+                },
+            ),
             "machine.settings" => selected,
             "window.open-in-new-window" => w.has_library && m.is_some(),
             "window.library" | "window.next-machine" | "window.previous-machine" => w.has_library,
@@ -2576,4 +2585,28 @@ fn show_inventory(app: &Rc<App>, about: &glib::WeakRef<adw::AboutDialog>) {
             about.set_debug_info(&text);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::start_enabled;
+    use std::cell::Cell;
+
+    #[test]
+    fn the_start_problem_is_asked_only_of_a_machine_that_could_start() {
+        let asked = Cell::new(0);
+        let none = || {
+            asked.set(asked.get() + 1);
+            true
+        };
+        // Running or starting: the core's table already says no.
+        assert!(!start_enabled(false, false, none));
+        assert_eq!(asked.get(), 0, "asked of a machine that cannot start");
+        // A machine left running by an earlier session can be taken over.
+        assert!(start_enabled(false, true, none));
+        assert_eq!(asked.get(), 0);
+        assert!(start_enabled(true, false, none));
+        assert_eq!(asked.get(), 1);
+        assert!(!start_enabled(true, false, || false));
+    }
 }
