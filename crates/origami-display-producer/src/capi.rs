@@ -1997,9 +1997,10 @@ mod tests {
         }
     }
 
+    /// A compose runs with the engine lock held and may answer from inside it.
     #[test]
-    fn a_panic_in_compose_done_poisons_the_producer_instead_of_unwinding_out() {
-        let dir = Dir::new("compose-panic");
+    fn compose_done_from_inside_compose_cannot_wait_on_the_engine_lock() {
+        let dir = Dir::new("compose-lock");
         unsafe {
             let p = producer(&dir, None);
             let core = (*p).core.clone();
@@ -2007,8 +2008,23 @@ mod tests {
                 .get()
                 .expect("the engine hands out a completer")
                 .poison();
-            odp_compose_done(p, 1, ODP_COMPOSE_OK, std::ptr::null());
-            assert!(core.dead.load(Ordering::SeqCst));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (held, addr) = (core.clone(), p as usize);
+            std::thread::spawn(move || {
+                let _engine = lock(&held.engine);
+                odp_compose_done(
+                    addr as *mut OdpProducer,
+                    1,
+                    ODP_COMPOSE_OK,
+                    std::ptr::null(),
+                );
+                tx.send(()).unwrap();
+            });
+            assert!(
+                rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+                "odp_compose_done is waiting for the engine lock its caller holds"
+            );
+            assert!(!core.dead.load(Ordering::SeqCst), "the answer was lost");
             odp_free(p);
         }
     }

@@ -8,7 +8,7 @@ use origami_display_wire::gpu_buffers::reason;
 use origami_display_wire::sys::Passed;
 use origami_display_wire::wire::{self, GpuRegion};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// What a host hands over for one image, by what the platform shares.
@@ -90,7 +90,7 @@ impl Completer {
         self.finish(token, Outcome::Refused, why);
     }
 
-    /// Poison the completion list, so the next `done` panics.
+    /// Poison the completion list, as a panic while it was held would.
     #[cfg(test)]
     pub(crate) fn poison(&self) {
         let done = self.done.clone();
@@ -102,11 +102,16 @@ impl Completer {
     }
 
     fn finish(&self, token: u64, outcome: Outcome, why: &str) {
-        self.done.lock().unwrap().push(Done {
-            token,
-            outcome,
-            why: why.to_string(),
-        });
+        // A push cannot leave the list half-written, and a panic here would reach the engine lock
+        // that a compose answering from inside itself holds.
+        self.done
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Done {
+                token,
+                outcome,
+                why: why.to_string(),
+            });
         self.waker.wake();
     }
 }
@@ -542,7 +547,13 @@ impl Engine {
 
     /// Per pass: composes that ended, images to free, and Mach registrations.
     pub(crate) fn board_tick(&mut self) {
-        let done = std::mem::take(&mut *self.board.done.lock().unwrap());
+        let done = std::mem::take(
+            &mut *self
+                .board
+                .done
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
         for d in done {
             self.compose_done(d.token, d.outcome, &d.why);
         }
