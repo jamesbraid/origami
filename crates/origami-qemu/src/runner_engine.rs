@@ -1419,6 +1419,11 @@ impl origami_display::v4::serve::Host for RunnerHost<'_> {
         private
     }
 
+    // Only a private QMP leaves a quitting machine to the runner's end; `qmp_quiet` marks the rest.
+    fn ends_quietly(&self) -> bool {
+        has_private_qmp(&self.0.dir)
+    }
+
     fn first_connection_limit(&self) -> Option<Duration> {
         Some(Duration::from_secs(300))
     }

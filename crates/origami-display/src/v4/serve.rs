@@ -25,6 +25,12 @@ pub trait Host {
     fn quitting(&self) -> bool {
         true
     }
+    /// Whether the machine can end without the link or the producer saying so, which makes a
+    /// link that was up and dropped worth asking `alive` about at the pace of an exit note.
+    /// Asked once per `serve`, when a link first drops.
+    fn ends_quietly(&self) -> bool {
+        false
+    }
     /// How long to wait for a first connection before giving up.
     fn first_connection_limit(&self) -> Option<Duration> {
         None
@@ -34,11 +40,19 @@ pub trait Host {
 /// A session shorter than this that the viewer ended itself.
 const QUICK: Duration = Duration::from_secs(1);
 
+/// The pace of a runner's exit-note poll, so a quitting machine is seen as soon as its note is.
+const WATCH_POLL: Duration = Duration::from_millis(50);
+
+/// How long after a link drops `alive` is asked at `WATCH_POLL`: a quitting runner is gone well
+/// within it, and one that lives on without its producer is not polled fast for its whole life.
+const WATCH_WINDOW: Duration = Duration::from_secs(5);
+
 /// Serve the socket at `socket` until `host` stops or the machine is gone; a session that ends
 /// over a GPU path reconnects at once.
 pub fn serve(socket: &Path, viewer: &Viewer, host: &impl Host) {
     let started = Instant::now();
     let (mut ever, mut misses, mut quick) = (false, 0u32, 0u32);
+    let (mut quiet, mut watch_until) = (None, None);
     let wake = || {
         if viewer.visible() {
             host.wake();
@@ -70,6 +84,8 @@ pub fn serve(socket: &Path, viewer: &Viewer, host: &impl Host) {
                         return;
                     }
                 }
+                let quiet = *quiet.get_or_insert_with(|| host.ends_quietly());
+                watch_until = quiet.then(|| Instant::now() + WATCH_WINDOW);
                 // The viewer ended the session over a GPU path: reconnect at once,
                 // but not in a spin, and not for a machine that is gone.
                 if viewer.take_reconnect_now() {
@@ -103,7 +119,17 @@ pub fn serve(socket: &Path, viewer: &Viewer, host: &impl Host) {
             eprintln!("origami: display: no connection to {}", socket.display());
             return;
         }
-        std::thread::sleep(Duration::from_millis(if misses > 0 { 200 } else { 1000 }));
+        // The wait before the next attempt is unchanged; a quitting runner is only looked for in it.
+        let mut wait = Duration::from_millis(if misses > 0 { 200 } else { 1000 });
+        let watching = watch_until.is_some_and(|until| Instant::now() < until);
+        while watching && wait > WATCH_POLL {
+            std::thread::sleep(WATCH_POLL);
+            wait -= WATCH_POLL;
+            if host.stopped() || !host.alive(misses) {
+                return;
+            }
+        }
+        std::thread::sleep(wait);
     }
 }
 
