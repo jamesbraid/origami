@@ -657,9 +657,8 @@ pub(crate) fn shm_name(pid: u32, serial: u32) -> String {
     format!("{prefix}{pid}-{}", serial % 10_000_000)
 }
 
-/// Why a name prefix cannot name shared memory: POSIX wants a leading slash
-/// and macOS caps a name at 31 bytes, of which a 5 digit process, a dash and a
-/// 7 digit serial take 13.
+/// Why a name prefix cannot name shared memory: POSIX wants a leading slash, and macOS caps a
+/// name at 31 bytes, of which a 5 digit process, a dash and a 7 digit serial take 13.
 pub(crate) fn check_shm_prefix(prefix: &str) -> Result<(), String> {
     if !prefix.starts_with('/') || prefix[1..].contains('/') {
         return Err(format!(

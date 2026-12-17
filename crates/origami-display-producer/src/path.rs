@@ -1407,9 +1407,8 @@ mod tests {
             .expect("a HEAD")
     }
 
-    /// Four viewers need four sets on a wide head: a read-only 8-bit one, a writable one, a
-    /// wide writable one and a wide read-only one. The last gets 8 bits when the head keeps
-    /// only three sets, and 10 when it keeps four.
+    /// Four viewers on a wide head need four sets (plain, writable, wide writable, wide plain);
+    /// the last gets 8 bits when the head keeps three sets, 10 when it keeps four.
     fn fourth_set_on_a_wide_head(max_sets_per_head: usize) -> u32 {
         let mut rig = Rig::new(Config {
             max_viewers: 8,

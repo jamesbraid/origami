@@ -484,9 +484,8 @@ impl Engine {
                 }
             }
         } else if live && outcome == Outcome::Refused {
-            // Nothing says what the board drew, so the next sample composes whether or not
-            // anything is marked. It comes after a refresh period, not at once, so a board
-            // that keeps refusing is asked once a period.
+            // Nothing says what the board drew, so the next sample composes marked or not; it waits
+            // a refresh period so a board that keeps refusing is asked once a period.
             self.board.marked.insert(h);
             let at = Instant::now() + self.refresh_period(h);
             self.board.retry.insert(h, at);

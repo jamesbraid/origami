@@ -863,8 +863,6 @@ fn run_io(core: &Core, body: impl FnOnce(&Core)) {
     }
 }
 
-/// Wait for the sockets, then hand what is ready to the host's `odp_dispatch`
-/// and wait until it has taken it.
 /// Poll interval while a steering timer waits on a guest clock that has stopped (VM paused).
 const STALLED_POLL_MS: i32 = 100;
 
@@ -889,6 +887,7 @@ fn pace_timer_poll(
     }
 }
 
+/// Wait for the sockets, then hand what is ready to the host's `odp_dispatch` and wait for it.
 fn io_loop(core: &Core) {
     let mut last_ns = None;
     while !core.stop.load(Ordering::SeqCst) {

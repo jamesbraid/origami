@@ -1,18 +1,5 @@
-/*
- * origami_display_producer.h: the C interface of origami-display-producer, the
- * display protocol's producer, for a host that owns the guest's screens.
- * Hand-written; tests/c compiles a program against it and checks the sizes.
- *
- * Threads: calls are on the host's thread, the one that calls odp_dispatch, except
- * odp_head_mark, odp_head_mark_bits and odp_compose_done, which any thread may
- * call. Callbacks run inside odp_dispatch; image_new and compose hold the lock.
- *
- * Structs start with their size; a shorter one from an older header gets zero
- * (the default) for newer fields. Zero in a limit means the library's default.
- *
- * A Rust panic is caught: the producer closes its viewers with ERROR INTERNAL,
- * logs through OdpHostOps.log, and ignores further calls; the host keeps running.
- */
+/* origami_display_producer.h: the C interface of origami-display-producer, for a host that owns the
+ * guest's screens. Calls come on the odp_dispatch thread, but odp_head_mark(_bits), odp_compose_done any. */
 #ifndef ORIGAMI_DISPLAY_PRODUCER_H
 #define ORIGAMI_DISPLAY_PRODUCER_H
 
@@ -48,7 +35,8 @@ typedef struct OdpHandle {
     } u;
 } OdpHandle;
 
-/* Lifecycle. */
+/* Lifecycle. Structs start with their size; a shorter one gets zero for newer fields, and zero in a limit
+ * means the library's default. */
 typedef struct OdpConfig {
     uint32_t size;
     const char *path;            /* a socket path to bind, or NULL to use listen_fd */
@@ -139,6 +127,7 @@ void odp_string_free(char *s);
 /* Main-loop integration. POSIX: poll odp_wake_fd for readable and call
  * odp_dispatch. odp_wake_fd is -1 elsewhere. */
 int odp_wake_fd(OdpProducer *p);
+/* A Rust panic is caught: viewers get ERROR INTERNAL, OdpHostOps.log is told, later calls do nothing. */
 void odp_dispatch(OdpProducer *p);
 /* Windows: wait on this HANDLE instead; it belongs to the producer and is signalled
  * while odp_dispatch has work. NULL elsewhere. */
@@ -200,10 +189,8 @@ typedef struct OdpHeadOps {
      * odp_dispatch with no library lock held. Not called once the head is removed:
      * free the head's images then. */
     void (*image_free)(void *head, uint32_t id);
-    /* Start composing the head's picture, overlays included, into image id, and
-     * call odp_compose_done(token, result) when it ends. No deadline: a lost answer
-     * freezes the head until its mode changes. False: it failed, ending the
-     * viewer's connection; to refuse for now, return true and answer ODP_COMPOSE_REFUSED. */
+    /* Start composing the head's picture, overlays included, into image id, then odp_compose_done(token, result);
+     * a lost answer freezes the head. False ends the viewer's connection: to refuse for now, answer REFUSED. */
     bool (*compose)(void *head, uint32_t id, uint64_t token);
 } OdpHeadOps;
 
@@ -254,18 +241,15 @@ void odp_sample(OdpHead *h, OdpResolveRow resolve, OdpResolveRow resolve10, void
  * until then. A mode change outdates it: resume samples the new mode instead. */
 void odp_sample_defer(OdpHead *h);
 void odp_sample_resume(OdpHead *h, OdpResolveRow resolve, OdpResolveRow resolve10, void *opaque);
-/* A compose's result: OK, the image is the picture; FAILED ends the viewer's connection
- * with ERROR GPU_BUFFERS; REFUSED (a mode change under way) is no error: the previous
- * picture stands and a sample composes again one refresh period later, with no new request. 0 and 1 are the old false and true. */
+/* A compose's result: FAILED ends the viewer's connection (ERROR GPU_BUFFERS); REFUSED (a mode change
+ * under way) keeps the previous picture and samples again a period later. 0 and 1 are false and true. */
 enum {
     ODP_COMPOSE_FAILED,
     ODP_COMPOSE_OK,
     ODP_COMPOSE_REFUSED,
 };
-/* Any thread: the compose begun under token ended (why may be NULL). The result takes
- * effect at the host's next odp_dispatch. A sample on a board head waits for it, so the
- * board's marks must reach the library through odp_head_mark and odp_sample (resolve may
- * be NULL). */
+/* Any thread: the compose begun under token ended (why may be NULL), taking effect at the next odp_dispatch.
+ * A board head's sample waits for it, so its marks must reach the library through odp_head_mark and odp_sample. */
 void odp_compose_done(OdpProducer *p, uint64_t token, uint32_t result, const char *why);
 /* Whether any viewer reads the head's CPU frame: false while the head has a GPU source
  * and every viewer is lent images, so the host may skip the CPU resolve. When it turns
