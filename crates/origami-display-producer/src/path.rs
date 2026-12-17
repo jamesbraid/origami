@@ -278,8 +278,8 @@ impl Engine {
                 "another viewer has the head's GPU buffers",
             ));
         }
-        let live = hd.sets.iter().filter(|s| !s.dead).count();
-        (live >= self.cfg.max_sets_per_head).then(|| {
+        (!self.room_for_set(head)).then(|| {
+            let live = hd.sets.iter().filter(|s| !s.dead).count();
             Failure::new(
                 reason::SET_LIMIT,
                 format!("{live} sets on the head, the most it keeps"),
@@ -1431,6 +1431,33 @@ mod tests {
     #[test]
     fn a_wide_viewer_with_no_set_to_spare_gets_8_bits_not_an_error() {
         assert_eq!(fourth_set_on_a_wide_head(3), wire::FOURCC_XR24);
+    }
+
+    /// The plain set died with its last viewer, and the others filled every other place.
+    #[test]
+    fn a_plain_viewer_never_pushes_a_head_past_its_set_cap() {
+        let mut rig = Rig::new(Config {
+            max_viewers: 8,
+            max_sets_per_head: 3,
+            ..cfg()
+        });
+        let (_plain, plain_vi) = rig.join(&[]);
+        rig.features = wire::feat::RW_PIXELS;
+        let (_rw, _) = rig.join(&[]);
+        rig.e.set_wide(0, true);
+        rig.features = wire::feat::WIDE | wire::feat::RW_PIXELS;
+        let (_wide_rw, _) = rig.join(&[]);
+        rig.e.drop_viewer(plain_vi);
+        rig.features = wire::feat::WIDE;
+        let (wide, _) = rig.join(&[]);
+        assert!(wide.error().is_none(), "no room for a set is not an error");
+        // The place left for the plain set is the wide viewer's 8-bit set.
+        assert_eq!(announced_fourcc(&wide), wire::FOURCC_XR24);
+        rig.features = 0;
+        let (plain, _) = rig.join(&[]);
+        assert!(plain.error().is_none());
+        let live = rig.e.heads[0].sets.iter().filter(|s| !s.dead).count();
+        assert_eq!(live, 3, "live sets on a head that keeps three");
     }
 
     #[test]

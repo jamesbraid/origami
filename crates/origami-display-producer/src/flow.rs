@@ -420,6 +420,17 @@ impl Engine {
         self.send_head(vi, h);
     }
 
+    /// Whether head `h` can take one more set besides the plain one (read-only, 8-bit, shared
+    /// memory), which every viewer can fall back to and so keeps a place of its own under the cap.
+    pub(crate) fn room_for_set(&self, h: u32) -> bool {
+        let sets = &self.heads[h as usize].sets;
+        let live = sets.iter().filter(|s| !s.dead).count();
+        let plain = sets.iter().any(|s| {
+            !s.dead && !s.kind.is_gpu() && !s.writable && !s.wide && s.exclusive.is_none()
+        });
+        live + usize::from(!plain) < self.cfg.max_sets_per_head
+    }
+
     /// Make `kind`'s set for `vi` on head `h`, or find one it can share, with
     /// its slots made but not yet announced to `vi`. A failure leaves nothing behind.
     pub(crate) fn prepare_set(
@@ -450,8 +461,7 @@ impl Engine {
                 .map(|s| s.id)
         };
         let mut found = find(self, writable, wide);
-        let live = self.heads[hu].sets.iter().filter(|s| !s.dead).count();
-        if found.is_none() && !gpu && (writable || wide) && live >= self.cfg.max_sets_per_head {
+        if found.is_none() && !gpu && (writable || wide) && !self.room_for_set(h) {
             // No room for a set of its own: the core read-only 8-bit one, not an error.
             (writable, wide) = (false, false);
             found = find(self, writable, wide);
