@@ -25,8 +25,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  linux:
+  # The shards are listed once, so the matrix and every job's shard count agree. Forgejo's runner
+  # sets no strategy.job-total and has no length().
+  plan:
     if: github.server_url != 'https://github.com'
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+    outputs:
+      shards: ${{ steps.shards.outputs.shards }}
+      total: ${{ steps.shards.outputs.total }}
+    steps:
+      - id: shards
+        run: |
+          set -- 0 1 2
+          echo "shards=[$(printf '%s, ' "$@" | sed 's/, $//')]" >> "$GITHUB_OUTPUT"
+          echo "total=$#" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: plan
+    if: github.server_url != 'https://github.com'
+    # The scenarios take most of the time and are independent; each job runs its share of them.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     container:
       image: docker.io/library/node:22-trixie
@@ -42,9 +63,11 @@ jobs:
             https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
           sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --component clippy --default-toolchain stable
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      # Shard 0 alone lints and unit-tests, so its target directory is the superset.
       - uses: ./.github/actions/cargo-cache
         with:
           name: gtk
+          save: ${{ matrix.shard == 0 }}
           target: ${{ runner.temp }}/gtk/target
           extra: ${{ runner.temp }}/gtk/cache
       - name: Check the design tokens and hard-coded colours
@@ -52,11 +75,13 @@ jobs:
       - name: Check the Android launcher icon is up to date
         run: cargo xtask icons --check
       - name: Lint, build, unit-test and run the scenarios
+        env:
+          SHARD: ${{ matrix.shard }}/${{ needs.plan.outputs.total }}
         run: sh crates/origami-gtk/ci/native.sh "$RUNNER_TEMP/gtk"
       - name: Keep the screenshots and results
         if: always()
         continue-on-error: true
         uses: actions/upload-artifact@v3
         with:
-          name: gtk-scenarios
+          name: gtk-scenarios-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/gtk/out

@@ -8,12 +8,16 @@
 # usage: native.sh SCRATCH [scenario...]     (default: first-light settings popout)
 # SHOTS_ONLY=1 skips the lint, the unit tests and the pointer scenario: the
 # screenshots workflow wants the build and the named scenario alone.
+# SHARD=I/N runs every Nth session from the Ith (counting from 0), so N jobs split
+# the sessions; only shard 0 lints and unit-tests.
 set -eu
 S=$(mkdir -p "$1" && cd "$1" && pwd); shift
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
 SCEN=${*:-first-light settings layout upgrade popout sidebar diagnostics console headless hidpi forms remove shortcuts empty drops row-state cards captures-misc captures-alerts captures-saving captures-leftrunning restore stopped keys library-close install hinv versions stop-captured late-resize}
 mkdir -p "$S/cache" "$S/work" "$S/out"
+CHECKS=1
+{ [ -n "${SHOTS_ONLY:-}" ] || { [ -n "${SHARD:-}" ] && [ "${SHARD%/*}" != 0 ]; }; } && CHECKS=
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
@@ -27,18 +31,22 @@ export CARGO_TARGET_DIR="$S/target"
 cd "$ROOT"
 # The app embeds the machine pictures, which xtask makes from the pinned archive.
 cargo xtask stills
-[ -n "${SHOTS_ONLY:-}" ] || cargo clippy --locked -p origami-gtk --features iris --all-targets -- -D warnings
+[ -z "$CHECKS" ] || cargo clippy --locked -p origami-gtk --features iris --all-targets -- -D warnings
 # iris is hosted by the origami runner, so both are built with it.
 cargo build --locked --release -p origami-gtk -p origami --features origami-gtk/iris,origami-gtk/selftest,origami/iris
 cargo build --locked --release -p origami-gtk --features test-tools --bin vptr
-[ -n "${SHOTS_ONLY:-}" ] || cargo test --locked -p origami-gtk -p origami-terminal
+[ -z "$CHECKS" ] || cargo test --locked -p origami-gtk -p origami-terminal
 # The renderer's GPU tests, on lavapipe; elsewhere they skip without an adapter.
-[ -n "${SHOTS_ONLY:-}" ] || VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json ORIGAMI_REQUIRE_GPU=1 cargo test --locked -p origami-render
+[ -z "$CHECKS" ] || VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json ORIGAMI_REQUIRE_GPU=1 cargo test --locked -p origami-render
 cargo xtask runtime --platform linux-x86_64
 rm -rf "$S/rt" && mkdir -p "$S/rt"
 cp -rL "$S/target/runtime/linux-x86_64/tree/libexec" "$S/target/runtime/linux-x86_64/tree/share" "$S/rt/"
 
+ALL="$SCEN hidpi-2x behaviour behaviour-2x hidpi-sway-1.25x sharp-sway-1.5x sharp-sway-1.25x hidpi-sway-2x pointer-sway"
+. "$HERE/shard.sh"
+
 run() { # NAME MODE SCENARIO
+  mine "$1" || return 0
   rm -rf "$S/work/$1" "$S/out/$1"
   mkdir -p "$S/work/$1" "$S/out/$1"
   VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json GTK_A11Y=none RUST_BACKTRACE=1 \
