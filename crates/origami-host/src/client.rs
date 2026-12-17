@@ -97,21 +97,9 @@ pub fn runner_gone(dir: &Path, record: &Record) -> Result<bool> {
     Ok(record.qemu_pid != 0 && !is_locked(dir)?)
 }
 
-/// Ask the runner to stop the machine and wait for it to exit. With no
-/// runner to ask, quit QEMU over QMP as before.
+/// Stop the machine and wait for it to exit: the runner is asked when there
+/// is one, else QEMU is quit over QMP.
 pub fn stop(dir: &Path) -> Result<()> {
-    let record = read(dir)?;
-    // The runner reads this at the exit, so `status` can say the stop was asked for.
-    origami_machine::control::note_stop(dir, "stop");
-    if let Some(mut client) = connect(&record) {
-        let request = Request::Stop {
-            clean: true,
-            timeout: None,
-        };
-        if client.call_data(&request).is_ok() {
-            return qemu::wait_for_exit(dir);
-        }
-    }
     // A stop that fails leaves the machine running; a later exit is not ours.
     qemu::stop(dir).inspect_err(|_| origami_machine::control::clear_exit(dir))
 }

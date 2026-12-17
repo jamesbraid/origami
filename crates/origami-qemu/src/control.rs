@@ -19,11 +19,57 @@ pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 /// QEMU must not hold them for the command timeout.
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// The endpoint answers, but for another run of the machine: a stop must not
+/// wait on that run or quit it.
+#[derive(Debug)]
+pub(crate) struct OtherRun(&'static str);
+
+impl std::fmt::Display for OtherRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for OtherRun {}
+
+/// A restarted machine reuses the private QMP path: only the QEMU the record
+/// names may listen there. TCP ports are fresh for each run and name-checked.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn listener_is(stream: &std::os::unix::net::UnixStream, pid: u32) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    let mut peer = std::mem::MaybeUninit::<libc::ucred>::uninit();
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: peer and len point to writable storage of the specified size.
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            peer.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    // SAFETY: getsockopt succeeded and filled the credentials.
+    let peer = unsafe { peer.assume_init() };
+    if u32::try_from(peer.pid).ok() != Some(pid) {
+        return Err(OtherRun("QMP socket is listened on by another process").into());
+    }
+    Ok(())
+}
+
 fn connect(record: &Record, read_timeout: Duration) -> Result<Stream> {
     let stream = if let Some(path) = &record.qmp_socket {
         #[cfg(unix)]
         {
-            Stream::Unix(std::os::unix::net::UnixStream::connect(path)?)
+            let stream = std::os::unix::net::UnixStream::connect(path)?;
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            if record.qemu_pid != 0 {
+                listener_is(&stream, record.qemu_pid)?;
+            }
+            Stream::Unix(stream)
         }
         #[cfg(not(unix))]
         {
@@ -71,7 +117,7 @@ fn verified_qmp_in(record: &Record, greeting: Duration, reply: Duration) -> Resu
     qmp.handshake()?;
     timeout.set_read_timeout(Some(reply))?;
     if qmp.execute(&qmp::query_name {})?.name.as_deref() != Some(&record.name) {
-        return Err("QMP endpoint belongs to another machine process".into());
+        return Err(OtherRun("QMP endpoint belongs to another machine process").into());
     }
     Ok(qmp)
 }
@@ -130,6 +176,27 @@ pub(crate) fn send_quit(qmp: &mut Qmp) -> Result<()> {
     }
 }
 
+/// A control connection to the machine's runner, or None when the record
+/// names none or nothing answers there.
+fn runner_client(record: &Record) -> Option<origami_protocol::Client> {
+    if record.control_port == 0 && record.control_socket.is_none() {
+        return None;
+    }
+    let connected = match &record.control_socket {
+        // Stop only the runner this record names, not whatever now owns the path.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        Some(path) => origami_protocol::Client::connect_unix_peer(path, record.pid, PROBE_TIMEOUT),
+        _ => origami_protocol::Client::connect_endpoint(
+            record.control_port,
+            record.control_socket.as_deref(),
+            PROBE_TIMEOUT,
+        ),
+    };
+    let mut client = connected.ok()?;
+    client.ping().ok()?;
+    Some(client)
+}
+
 /// Ask the machine to quit, then wait until its runner has exited.
 ///
 /// QEMU's quit is a clean exit, and that is when a CHD disk folds its
@@ -138,55 +205,47 @@ pub(crate) fn send_quit(qmp: &mut Qmp) -> Result<()> {
 /// leaves the diff unfolded. So this never gives up and never kills: it
 /// waits for the runner, which holds the machine lock for as long as QEMU
 /// lives.
+///
+/// A live runner owns QMP, which takes one client, so it sends the one quit.
+/// Only a machine with no runner to ask is quit over QMP from here.
 pub fn stop(dir: &Path) -> Result<()> {
+    stop_within(dir, COMMAND_TIMEOUT)
+}
+
+/// [`stop`], giving a runner `reply` to say its quit was sent.
+fn stop_within(dir: &Path, reply: Duration) -> Result<()> {
     let record = read(dir)?;
     origami_machine::control::note_stop(dir, "stop");
     // No runner holds the lock: QEMU outlived it, so there is no runner to
     // wait for and no one to remove the record.
     let locked = is_locked(dir)?;
     let runner_gone = record.qemu_pid != 0 && !locked;
+    if locked {
+        if let Some(mut client) = runner_client(&record) {
+            let request = origami_protocol::Request::Stop {
+                clean: true,
+                timeout: None,
+            };
+            // The runner replies once its quit is sent or has failed. After the
+            // request is written a second quit from here could double it, and a
+            // busy QEMU can make the reply slow, so a late one waits for the exit.
+            return match client.call_data_timeout(&request, reply) {
+                Ok(_) | Err(origami_protocol::ClientError::Timeout) => wait_until(dir),
+                Err(error) => Err(format!("the runner did not stop the machine: {error}").into()),
+            };
+        }
+    }
     // QEMU may already have taken a quit and stopped answering QMP while it
     // folds, as when an earlier stop was interrupted. The runner's lock says
     // it is still alive, so keep waiting instead of reporting a dead machine.
     // The lock is read before the attempt: a refused connection takes 2 s to
     // fail on Windows, long enough for the runner to finish and let go.
-    let same_run =
-        || read(dir).is_ok_and(|current| current.pid == record.pid && current.name == record.name);
-    let quit = || -> Result<()> {
-        let qmp = verified_qmp(&record).or_else(|error| {
-            // A private QMP client can delay the greeting. Retry before writing quit.
-            if !locked || record.qmp_socket.is_none() || !is_locked(dir)? || !same_run() {
-                return Err(error);
-            }
-            verified_qmp_within(&record, PROBE_TIMEOUT)
-        });
-        // A restart under the same lock can land mid-handshake, and the new machine answers it too.
-        if locked && qmp.is_ok() && !same_run() {
-            return Err("the machine was started again".into());
-        }
-        qmp.and_then(|mut qmp| send_quit(&mut qmp))
-    };
-    let mut asked = true;
-    if let Err(error) = quit() {
-        if !locked {
+    let asked = verified_qmp(&record).and_then(|mut qmp| send_quit(&mut qmp));
+    if let Err(error) = asked {
+        if !locked || error.downcast_ref::<OtherRun>().is_some() {
             return Err(error);
         }
-        eprintln!("could not ask QEMU to quit yet ({error}); asking again while waiting");
-        asked = false;
-    }
-    if !asked {
-        // The runner's own QMP client can hold the private socket while QEMU starts.
-        return wait_until_with(dir, &mut || {
-            // A new run of the machine under the same lock must not get this quit.
-            if !same_run() {
-                return true;
-            }
-            if !asked && quit().is_ok() {
-                asked = true;
-                eprintln!("asked QEMU to quit");
-            }
-            false
-        });
+        eprintln!("could not ask QEMU to quit ({error}); waiting for it to exit");
     }
     if runner_gone {
         while qemu_alive(&record) {
@@ -208,16 +267,7 @@ fn qemu_alive(record: &Record) -> bool {
 
 /// Wait until the machine's runner has exited, saying why the wait is long
 /// when it is. Never gives up and never kills.
-pub fn wait_for_exit(dir: &Path) -> Result<()> {
-    wait_until(dir)
-}
-
 fn wait_until(dir: &Path) -> Result<()> {
-    wait_until_with(dir, &mut || false)
-}
-
-/// [`wait_until`], calling `tick` after each poll; it ends the wait by returning true.
-fn wait_until_with(dir: &Path, tick: &mut dyn FnMut() -> bool) -> Result<()> {
     let started = Instant::now();
     let log = dir.join("logs/runner.log");
     let log_start = fs::metadata(&log).map_or(0, |meta| meta.len());
@@ -226,9 +276,6 @@ fn wait_until_with(dir: &Path, tick: &mut dyn FnMut() -> bool) -> Result<()> {
     let mut announced = false;
     while is_locked(dir)? {
         std::thread::sleep(POLL_INTERVAL);
-        if tick() {
-            return Ok(());
-        }
         let elapsed = started.elapsed();
         if !announced && elapsed >= Duration::from_secs(2) {
             announced = true;
@@ -599,32 +646,26 @@ pub(crate) mod private_qmp_tests {
         worker.join().unwrap();
     }
 
+    /// With no runner to ask, one quit goes over QMP; a failed ask is not repeated.
     #[test]
-    fn clean_stop_retries_a_failed_qmp_handshake() {
-        clean_stop_delivers_quit_after_dropped_connections(1);
-    }
-
-    #[test]
-    fn clean_stop_keeps_asking_while_another_client_holds_qmp() {
-        clean_stop_delivers_quit_after_dropped_connections(4);
-    }
-
-    fn clean_stop_delivers_quit_after_dropped_connections(dropped: usize) {
+    fn a_quit_that_fails_over_qmp_is_not_asked_again() {
         let dir = tempfile::tempdir().unwrap();
         let lock = origami_machine::control::lock_for_edit(dir.path(), "test").unwrap();
-        let mut attempts = 0;
+        let connections = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = connections.clone();
         let (server, quits) = quit_server(dir.path(), move || {
-            attempts += 1;
-            attempts > dropped
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            false
         });
         let machine = dir.path().to_owned();
         let worker = std::thread::spawn(move || stop(&machine));
-        let delivered = quits.recv_timeout(Duration::from_secs(4)).is_ok();
+        // The wait outlasts the 200 ms poll several times over.
+        std::thread::sleep(Duration::from_millis(1200));
         drop(lock);
-        let result = worker.join().unwrap();
+        worker.join().unwrap().unwrap();
         server.join().unwrap();
-        assert!(delivered, "stop did not retry the QMP handshake");
-        assert!(result.is_ok());
+        assert!(quits.try_recv().is_err());
+        assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -642,32 +683,299 @@ pub(crate) mod private_qmp_tests {
         assert!(result.is_ok());
     }
 
+    /// QEMU behind a QMP socket that takes one client: each connection is
+    /// served to its end before the next is accepted. A quit frees the lock.
+    struct OneClientQemu {
+        connections: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        quits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread: std::thread::JoinHandle<()>,
+    }
+
+    impl OneClientQemu {
+        fn start(dir: &Path, lock: Option<origami_machine::control::EditLock>) -> Self {
+            use std::io::{BufRead, BufReader};
+            use std::sync::atomic::Ordering::SeqCst;
+            use std::sync::atomic::{AtomicBool, AtomicUsize};
+            use std::sync::Arc;
+            let listener = UnixListener::bind(dir.join("qmp")).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let connections = Arc::new(AtomicUsize::new(0));
+            let quits = Arc::new(AtomicUsize::new(0));
+            let done = Arc::new(AtomicBool::new(false));
+            let thread = {
+                let (connections, quits, done) = (connections.clone(), quits.clone(), done.clone());
+                let mut lock = lock;
+                std::thread::spawn(move || {
+                    while !done.load(SeqCst) {
+                        let Ok((mut stream, _)) = listener.accept() else {
+                            std::thread::sleep(Duration::from_millis(10));
+                            continue;
+                        };
+                        connections.fetch_add(1, SeqCst);
+                        stream.set_nonblocking(false).unwrap();
+                        stream
+                            .set_read_timeout(Some(Duration::from_millis(50)))
+                            .unwrap();
+                        let mut reader = BufReader::new(stream.try_clone().unwrap());
+                        let greeting = b"{\"QMP\":{\"version\":{\"qemu\":{\"major\":11,\"minor\":1,\"micro\":0},\"package\":\"\"},\"capabilities\":[]}}\n";
+                        if stream.write_all(greeting).is_err() {
+                            continue;
+                        }
+                        let mut line = String::new();
+                        while !done.load(SeqCst) {
+                            line.clear();
+                            match reader.read_line(&mut line) {
+                                Ok(0) => break,
+                                Ok(_) => {}
+                                Err(_) => continue,
+                            }
+                            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                            let reply = match request["execute"].as_str().unwrap() {
+                                "query-name" => r#"{"return":{"name":"expected"}}"#,
+                                "quit" => {
+                                    quits.fetch_add(1, SeqCst);
+                                    drop(lock.take());
+                                    r#"{"return":{}}"#
+                                }
+                                _ => r#"{"return":{}}"#,
+                            };
+                            if writeln!(stream, "{reply}").is_err() {
+                                break;
+                            }
+                        }
+                    }
+                })
+            };
+            Self {
+                connections,
+                quits,
+                done,
+                thread,
+            }
+        }
+
+        /// Stop serving; how many clients connected and how many quits came.
+        fn finish(self) -> (usize, usize) {
+            use std::sync::atomic::Ordering::SeqCst;
+            self.done.store(true, SeqCst);
+            self.thread.join().unwrap();
+            (self.connections.load(SeqCst), self.quits.load(SeqCst))
+        }
+    }
+
+    /// What a fake runner does with a stop.
+    enum Stopping {
+        /// Quit QEMU over the QMP connection it holds, and say so.
+        Quit,
+        /// Quit, let go of QMP, and reply only after the delay.
+        QuitThenReplyAfter(Duration),
+        /// Say the quit could not be sent.
+        Fail(&'static str),
+    }
+
+    /// A runner's control socket that counts the stops it is told.
+    struct FakeRunner {
+        held: std::sync::Mutex<Option<Qmp>>,
+        stops: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        how: Stopping,
+    }
+
+    impl FakeRunner {
+        fn new(held: Option<Qmp>, how: Stopping) -> Self {
+            Self {
+                held: std::sync::Mutex::new(held),
+                stops: Default::default(),
+                how,
+            }
+        }
+    }
+
+    impl origami_protocol::Handler for FakeRunner {
+        fn engine(&self) -> String {
+            "fake".into()
+        }
+
+        fn handle(
+            &self,
+            _: &origami_protocol::Conn,
+            request: origami_protocol::Request,
+        ) -> origami_protocol::Outcome {
+            use origami_protocol::{ErrorKind, Outcome, Reply};
+            let origami_protocol::Request::Stop { clean: true, .. } = request else {
+                panic!("unexpected request {request:?}");
+            };
+            self.stops.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut held = self.held.lock().unwrap();
+            match &self.how {
+                Stopping::Quit => {
+                    send_quit(held.as_mut().unwrap()).unwrap();
+                    Outcome::Reply(Reply::ok())
+                }
+                Stopping::QuitThenReplyAfter(delay) => {
+                    send_quit(held.as_mut().unwrap()).unwrap();
+                    drop(held.take());
+                    std::thread::sleep(*delay);
+                    Outcome::Reply(Reply::ok())
+                }
+                Stopping::Fail(message) => Outcome::Reply(Reply::err(ErrorKind::Engine, *message)),
+            }
+        }
+    }
+
+    /// A machine whose runner serves `how` on a control socket in `dir`, which
+    /// is made private as a control socket's directory must be.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn runner_of(
+        dir: &Path,
+        record: &Record,
+        held: Option<Qmp>,
+        how: Stopping,
+    ) -> (
+        origami_protocol::Server,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let runner = std::sync::Arc::new(FakeRunner::new(held, how));
+        let stops = runner.stops.clone();
+        let server =
+            origami_protocol::Server::bind_unix(record.control_socket.as_ref().unwrap(), runner)
+                .unwrap();
+        (server, stops)
+    }
+
+    /// The record of a machine "expected" whose QMP is `qmp` in `dir`.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn private_record(dir: &Path) -> Record {
+        let record = Record {
+            pid: std::process::id(),
+            qemu_pid: std::process::id(),
+            name: "expected".into(),
+            qmp_socket: Some(dir.join("qmp")),
+            control_socket: Some(dir.join("control")),
+            ..Default::default()
+        };
+        origami_machine::control::write(dir, &record).unwrap();
+        record
+    }
+
+    /// Run `stop_within` on another thread; its result, or None if it is
+    /// still stuck after `wait`.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn stop_in_thread(dir: &Path, reply: Duration, wait: Duration) -> Option<Result<()>> {
+        let machine = dir.to_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || drop(tx.send(stop_within(&machine, reply))));
+        rx.recv_timeout(wait).ok()
+    }
+
+    /// The runner's client holds the single-client QMP socket, so a second
+    /// client never gets a greeting: the stop must go through the runner.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
-    fn a_retried_quit_never_reaches_a_restarted_machine() {
+    fn a_stop_while_the_runner_holds_qmp_is_one_quit_through_the_runner() {
         let dir = tempfile::tempdir().unwrap();
         let lock = origami_machine::control::lock_for_edit(dir.path(), "test").unwrap();
+        let qemu = OneClientQemu::start(dir.path(), Some(lock));
+        let record = private_record(dir.path());
+        let held = verified_qmp(&record).unwrap();
+        let (mut runner, _) = runner_of(dir.path(), &record, Some(held), Stopping::Quit);
+        let stopped = stop_in_thread(dir.path(), COMMAND_TIMEOUT, Duration::from_secs(5));
+        runner.shutdown();
+        let (connections, quits) = qemu.finish();
+        stopped
+            .expect("stop could not reach QEMU")
+            .expect("stop failed");
+        assert_eq!((connections, quits), (1, 1));
+    }
+
+    /// A runner whose quit failed says so, and a stop reports that at once
+    /// rather than waiting on a lock that nothing will release.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_quit_the_runner_could_not_send_is_returned_to_the_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let _lock = origami_machine::control::lock_for_edit(dir.path(), "test").unwrap();
+        let record = private_record(dir.path());
+        let (mut runner, stops) = runner_of(
+            dir.path(),
+            &record,
+            None,
+            Stopping::Fail("could not ask the machine to quit: boom"),
+        );
+        let stopped = stop_in_thread(dir.path(), COMMAND_TIMEOUT, Duration::from_secs(5));
+        runner.shutdown();
+        let error = stopped.expect("stop waited on the lock").unwrap_err();
+        assert!(error.to_string().contains("boom"), "{error}");
+        assert_eq!(stops.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// Once the runner has the stop, a late reply is not a reason to quit
+    /// QEMU a second time, nor to say the stop failed while the machine stops.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_late_reply_from_the_runner_does_not_become_a_second_quit() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = origami_machine::control::lock_for_edit(dir.path(), "test").unwrap();
+        let qemu = OneClientQemu::start(dir.path(), Some(lock));
+        let record = private_record(dir.path());
+        let held = verified_qmp(&record).unwrap();
+        let slow = Stopping::QuitThenReplyAfter(Duration::from_millis(2500));
+        let (mut runner, _) = runner_of(dir.path(), &record, Some(held), slow);
+        let stopped = stop_in_thread(
+            dir.path(),
+            Duration::from_millis(500),
+            Duration::from_secs(10),
+        );
+        runner.shutdown();
+        let (connections, quits) = qemu.finish();
+        stopped
+            .expect("stop never returned")
+            .expect("stop failed though the machine stopped");
+        assert_eq!((connections, quits), (1, 1));
+    }
+
+    /// A control socket owned by another process is not the record's runner:
+    /// it is sent no stop, and the machine is quit over QMP.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_control_socket_of_another_process_is_sent_no_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = origami_machine::control::lock_for_edit(dir.path(), "test").unwrap();
+        let (server, quits) = quit_server(dir.path(), || true);
+        let mut record = private_record(dir.path());
+        record.pid = std::process::id().wrapping_add(1);
+        origami_machine::control::write(dir.path(), &record).unwrap();
+        let (mut runner, stops) = runner_of(dir.path(), &record, None, Stopping::Fail("unused"));
         let machine = dir.path().to_owned();
-        let mut restarted = false;
-        // The machine starts again under another runner as the first client connects.
-        let (server, quits) = quit_server(dir.path(), {
-            let machine = machine.clone();
-            move || {
-                if !restarted {
-                    restarted = true;
-                    let mut record = read(&machine).unwrap();
-                    record.pid += 1;
-                    origami_machine::control::write(&machine, &record).unwrap();
-                }
-                true
-            }
-        });
         let worker = std::thread::spawn(move || stop(&machine));
-        // The server drops its sender when the client hangs up, so a quit is the only message.
         let quit = quits.recv_timeout(Duration::from_secs(5)).is_ok();
         drop(lock);
-        worker.join().unwrap().unwrap();
+        let result = worker.join().unwrap();
         server.join().unwrap();
-        assert!(!quit, "the restarted machine was asked to quit");
+        runner.shutdown();
+        assert!(quit, "the machine was not quit over QMP");
+        assert!(result.is_ok());
+        assert_eq!(stops.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// A restarted machine listens on the same private path under another
+    /// process, and the machine's name can match: the old stop must not quit it.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_stop_does_not_quit_a_qemu_the_record_does_not_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let _lock = origami_machine::control::lock_for_edit(dir.path(), "test").unwrap();
+        let qemu = OneClientQemu::start(dir.path(), None);
+        let mut record = private_record(dir.path());
+        record.control_socket = None;
+        record.qemu_pid = std::process::id().wrapping_add(1);
+        origami_machine::control::write(dir.path(), &record).unwrap();
+        let stopped = stop_in_thread(dir.path(), COMMAND_TIMEOUT, Duration::from_secs(5));
+        let (_, quits) = qemu.finish();
+        assert!(stopped.expect("stop waited on the other run").is_err());
+        assert_eq!(quits, 0);
     }
 
     /// A private QMP endpoint for the machine "expected" in `dir` that drops
