@@ -30,6 +30,11 @@ jobs:
           - { runner: windows-11-arm, platform: windows-arm64, part: package }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
+    # Host crates (proc macros) get no debuginfo by default, target crates full: the same crate is
+    # built twice, and the runtime tests' second cargo run rebuilds 57. One level shares them.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG: line-tables-only
     defaults:
       run:
         shell: bash
