@@ -1198,14 +1198,16 @@ def settings():
         key("Down")
         key("Return")
         time.sleep(1)
-        key("Tab")
-        key("Tab")
-        type_text("irisbox")
-        time.sleep(0.5)
+        focused = a.wait("the name field", lambda: a.req("focus new.name").get("ok"), 30, 0.5)
+        a.req("activate new.name irisbox")
         a.req("activate new.disk.none")
+        # Create stays greyed until the name is in and the machine preview is made; a key sent sooner is lost.
+        ready = a.wait("Create to be enabled", lambda: a.req("widget new.create").get("sensitive"), 30, 0.5)
         shot("new-machine-iris")
-        key("Return")
-        listed = a.wait("created", lambda: "irisbox" in a.state()["library"], 120, 1)
+        ready = check("Create is enabled for the iris machine", focused and ready, a.req("widget new.create"))
+        if ready:
+            key("Return")
+        listed = a.wait("created", lambda: "irisbox" in a.state()["library"], 120, 1) if ready else None
         check("a machine is created on the iris engine", listed is not None, a.state()["library"])
         text = open(os.path.join(lib, "irisbox", "machine.toml")).read() if listed else ""
         check("its machine file names the iris engine", "iris" in text, text[:300])
