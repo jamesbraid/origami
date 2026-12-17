@@ -167,7 +167,8 @@ power_off() { # power_off NAME METHOD
     -e privateGuestDisplay octane2 -e privateGuestStopSeconds "${STOP_SECONDS:-120}" \
     -e class "fans.irix.origami.HardwarePowerOffTest#$2" \
     "$pkg".test/androidx.test.runner.AndroidJUnitRunner > "$out/$1.txt" 2>&1 || {
-    [ $? -ne 124 ] || echo "$1 timed out; one known cause is the x86_64 emulator's arm64 translator wedging a fork, see dev/development.md#booting-a-published-apk" >&2
+    # Save the device's process list before force-stop ends the evidence of what hung.
+    [ $? -ne 124 ] || "$here"/instrumented-evidence.sh "$out/$1-evidence" "$1 timed out" >&2 || true
     "$adb" shell am force-stop "$pkg"
   }
   "$adb" logcat -d -s OrigamiPowerOff Origami OrigamiDisplay AndroidRuntime TestRunner > "$out/$1-logcat.txt"

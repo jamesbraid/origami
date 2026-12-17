@@ -1,5 +1,5 @@
 #!/bin/sh
-# usage: instrumented-evidence.sh OUT WHY: save what a stalled emulator run can still say into OUT/evidence*.txt.
+# usage: instrumented-evidence.sh OUT WHY: save what a stalled emulator run can still say into OUT/evidence*.txt (device processes in evidence-ps.txt).
 # Every call is bounded, and a second call for the same OUT does nothing.
 set -u
 out=${1:?usage: instrumented-evidence.sh OUT WHY}
@@ -16,6 +16,8 @@ b=$(adb_bound 30)
 timeout -k 2 "$b" $adb devices -l > "$out/evidence-devices.txt" 2>&1 &
 timeout -k 2 "$b" $adb logcat -d -t 5000 > "$out/evidence-logcat.txt" 2>&1 &
 timeout -k 2 "$b" $adb shell 'cat /data/anr/*' > "$out/evidence-anr.txt" 2>&1 &
+# What runs on the device and what each process waits in (a child stuck before exec shows WCHAN).
+timeout -k 2 "$b" $adb shell 'ps -A -o PID,PPID,STAT,WCHAN:20,ETIME,NAME' > "$out/evidence-ps.txt" 2>&1 &
 {
   echo "== $why"
   echo "== load"; cat /proc/loadavg; free -m

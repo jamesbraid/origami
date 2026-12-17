@@ -78,6 +78,7 @@ jobs:
           path: |
             ${{ runner.temp }}/boot/*.png
             ${{ runner.temp }}/boot/*.txt
+            ${{ runner.temp }}/boot/*-evidence/*.txt
             ${{ runner.temp }}/boot/*.log
           if-no-files-found: ignore
           retention-days: 14

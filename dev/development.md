@@ -409,6 +409,11 @@ which the workflow sets for a release, the script fails unless the APK is validl
 with the certificate in `ANDROID_CERT_SHA256`. This is an emulator, not a device: Vulkan
 comes from SwiftShader.
 
+A power-off test that outlasts `POWER_OFF_TIMEOUT` is stopped, and the script first saves
+`power-off-evidence/` (or `power-off-busy-evidence/`) beside the other results: the device's
+process list with each process's state and wait channel (`evidence-ps.txt`), logcat, ANR traces
+and the host's load.
+
 ### Starting child processes
 
 On an x86_64 emulator the app's arm64 code runs through a translator

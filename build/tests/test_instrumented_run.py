@@ -38,6 +38,7 @@ case "$*" in
   *"devices -l"*) echo "List of devices attached" ;;
   *"logcat -d -t"*) echo "fake logcat line" ;;
   *"cat /data/anr"*) echo "fake anr trace" ;;
+  *"ps -A"*) echo "4242 1 S futex_wait_queue 00:07 fake-qemu" ;;
   *"am instrument"*)
     echo "INSTRUMENTATION_STATUS: class=fans.irix.origami.FooTest"
     echo "INSTRUMENTATION_STATUS: test=works"
@@ -103,6 +104,7 @@ class InstrumentedRun(unittest.TestCase):
         if answering:
             self.assertIn("fake logcat line", self.read("evidence-logcat.txt"))
             self.assertIn("fake anr trace", self.read("evidence-anr.txt"))
+            self.assertIn("4242 1 S futex_wait_queue 00:07 fake-qemu", self.read("evidence-ps.txt"))
 
     def test_every_call_answering_passes(self):
         rc, stdout, stderr = self.run_script()
