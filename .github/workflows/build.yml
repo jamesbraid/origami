@@ -221,6 +221,14 @@ jobs:
           path: dist/origami-*
           if-no-files-found: error
           retention-days: 3
+      # The join runs on this architecture and would otherwise build xtask cold.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: matrix.platform == 'macos-x86_64'
+        with:
+          name: xtask-macos-x86_64
+          path: target/debug/xtask
+          if-no-files-found: error
+          retention-days: 3
 
   # The Windows app's Rust parts are cross-built with MinGW on Linux, as
   # package-windows.yml does, and the C# app and the zip are made on Windows.
@@ -439,18 +447,21 @@ jobs:
         with:
           pattern: origami-*macos-*
           path: thin
+      - uses: actions/download-artifact@v4
+        with:
+          name: xtask-macos-x86_64
+          path: xtask-bin
       - name: Join the packages
         run: |
           set -eu
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          chmod +x xtask-bin/xtask
           mkdir dist
           for kind in macos app-macos; do
             case $kind in
               macos) a=thin/origami-macos-arm64/origami-cli-*-macos-arm64.tar.gz; b=thin/origami-macos-x86_64/origami-cli-*-macos-x86_64.tar.gz ;;
               app-macos) a=thin/origami-app-macos-arm64/origami-*-macos-arm64.zip; b=thin/origami-app-macos-x86_64/origami-*-macos-x86_64.zip ;;
             esac
-            cargo xtask universal --arm64 $a --x86_64 $b --out dist
+            xtask-bin/xtask universal --arm64 $a --x86_64 $b --out dist
           done
           ls -l dist
       - name: Every Mach-O holds both architectures
