@@ -3,7 +3,6 @@ package fans.irix.origami
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.graphics.BitmapFactory
-import android.view.MotionEvent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -57,7 +56,10 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isShiftPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -213,18 +215,18 @@ internal fun AndroidAbout(
                     AboutPage.ABOUT -> {
                         Box(
                             Modifier.fillMaxWidth().aspectRatio(2.4f).clip(MaterialTheme.shapes.extraLarge)
-                                .background(MaterialTheme.colorScheme.surfaceVariant).pointerInteropFilter { event ->
-                                val shift = event.metaState and android.view.KeyEvent.META_SHIFT_ON != 0
-                                if (shift && event.isFromSource(android.view.InputDevice.SOURCE_MOUSE) &&
-                                    !manifest?.order.isNullOrEmpty()) {
-                                    if (nativeCube == null) {
-                                        if (event.actionMasked == MotionEvent.ACTION_UP) stepScene()
-                                        true
-                                    } else {
-                                        false
+                                .background(MaterialTheme.colorScheme.surfaceVariant).pointerInput(Unit) {
+                                // Not pointerInteropFilter: since Compose 1.9 it consumes mouse hover it
+                                // declines, and the cube's view then never gets the shift-click.
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        if (nativeCube == null && event.keyboardModifiers.isShiftPressed &&
+                                            event.changes.all { it.type == PointerType.Mouse } && !manifest?.order.isNullOrEmpty()) {
+                                            if (event.type == PointerEventType.Release) currentStepScene.value()
+                                            event.changes.forEach { it.consume() }
+                                        }
                                     }
-                                } else {
-                                    false
                                 }
                             }.testTag("about-scene-band"),
                             contentAlignment = Alignment.Center,

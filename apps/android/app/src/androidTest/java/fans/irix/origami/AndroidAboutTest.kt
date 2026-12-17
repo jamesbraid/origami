@@ -17,6 +17,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.isDialog
@@ -101,6 +102,58 @@ class AndroidAboutTest {
         compose.onNodeWithTag("about-cube-fallback-photo").assertIsDisplayed()
         compose.onNodeWithTag("about-cube-static-fallback").assertIsDisplayed()
         compose.onNodeWithTag("about-cube-presented").assertDoesNotExist()
+    }
+
+    @Test fun fallbackPhotoStepsOncePerShiftClickAndNotOnTouch() {
+        val manifest = InstrumentationRegistry.getInstrumentation().targetContext.assets
+            .open("identity/scenes/scenes.json").bufferedReader().use { JSONObject(it.readText()) }
+        val credits = manifest.getJSONArray("scenes").let { scenes ->
+            (0 until scenes.length()).associate { scenes.getJSONObject(it).getString("id") to scenes.getJSONObject(it).getString("credit") }
+        }
+        val order = manifest.getJSONObject("about").getJSONArray("order").let { ids -> (0 until ids.length()).map(ids::getString) }
+        var view: View? = null
+        compose.setContent {
+            val currentView = LocalView.current
+            SideEffect { view = currentView }
+            AndroidAbout(expanded = false, onBack = {}, cubeRenderer = { FailedCubeRenderer() })
+        }
+        compose.waitUntil(20_000) {
+            view?.hasWindowFocus() == true &&
+                compose.onAllNodesWithTag("about-cube-fallback-photo").fetchSemanticsNodes().isNotEmpty()
+        }
+        // The About page shows no scene name, so read the photo credit from the acknowledgements.
+        fun shownScene(): String {
+            compose.onNodeWithText(origamiUiString(OrigamiUiString.ACKNOWLEDGEMENTS)).performScrollTo().performClick()
+            val shown = credits.entries.single { compose.onAllNodesWithText(it.value).fetchSemanticsNodes().isNotEmpty() }.key
+            compose.onNodeWithContentDescription(origamiUiString(OrigamiUiString.BACK)).performClick()
+            compose.onNodeWithTag("about-cube-fallback-photo").assertIsDisplayed()
+            return shown
+        }
+        val first = shownScene()
+
+        val band = compose.onNodeWithTag("about-scene-band").fetchSemanticsNode()
+        val x = band.positionOnScreen.x + band.size.width / 2f
+        val y = band.positionOnScreen.y + band.size.height / 2f
+        val ui = InstrumentationRegistry.getInstrumentation().uiAutomation
+        fun shiftTap(toolType: Int, source: Int) {
+            val downTime = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val properties = MotionEvent.PointerProperties().apply { id = 0; this.toolType = toolType }
+                val coordinates = MotionEvent.PointerCoords().apply { this.x = x; this.y = y; pressure = 1f; size = 1f }
+                val buttons = if (action == MotionEvent.ACTION_DOWN && source == InputDevice.SOURCE_MOUSE) MotionEvent.BUTTON_PRIMARY else 0
+                val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, 1, arrayOf(properties), arrayOf(coordinates),
+                    KeyEvent.META_SHIFT_ON, buttons, 1f, 1f, 0, 0, source, 0)
+                try {
+                    assertTrue("shift-tap injection failed", ui.injectInputEvent(event, true))
+                } finally {
+                    event.recycle()
+                }
+            }
+        }
+        shiftTap(MotionEvent.TOOL_TYPE_FINGER, InputDevice.SOURCE_TOUCHSCREEN)
+        shiftTap(MotionEvent.TOOL_TYPE_MOUSE, InputDevice.SOURCE_MOUSE)
+        compose.waitForIdle()
+        assertEquals("one step from $first", order[(order.indexOf(first) + 1) % order.size], shownScene())
     }
 
     @Test fun keyboardRightAndShiftClickStepTheNativeAboutScene() {
