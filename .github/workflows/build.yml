@@ -377,6 +377,10 @@ jobs:
           export DOTNET_CLI_TELEMETRY_OPTOUT=1
           cargo xtask dist --app --out dist
           ls -la dist
+      - name: The packaged runner has iris linked
+        run: |
+          mkdir check && /c/Windows/System32/tar.exe -xf dist/origami-*-windows-arm64.zip -C check
+          grep -c "iris runner panicked" check/*/bin/origami.exe
       - name: Start the extracted package
         # From a path with spaces, as a user's home may be.
         shell: powershell

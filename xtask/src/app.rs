@@ -233,6 +233,11 @@ fn windows(product: &Product, options: &crate::Options) -> Result<()> {
             dir
         }
     };
+    // The app's runner hosts iris machines, which the command-line package's does not.
+    archive::copy_file(
+        &prebuilt.join("origami.exe"),
+        &product.stage.join("bin/origami.exe"),
+    )?;
     let app_project = root().join("apps/windows/Origami.App");
     for (from, to) in [("native-out", "native-out"), ("Generated", "Generated")] {
         let to = app_project.join(to);
