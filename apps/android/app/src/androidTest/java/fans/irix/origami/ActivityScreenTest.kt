@@ -21,7 +21,6 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -70,7 +69,7 @@ class ActivityScreenTest {
         }
     }
     @get:Rule(order = 1) val service = ServiceTestRule()
-    @get:Rule(order = 2) val compose = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 2) val compose = activityComposeRule<MainActivity>()
 
     @Test fun startsMachineAndOpensItsScreen() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("fakeRenderer") == "true")
