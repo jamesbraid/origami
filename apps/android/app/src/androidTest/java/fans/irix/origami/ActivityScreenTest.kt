@@ -291,6 +291,8 @@ class ActivityScreenTest {
                 assertTrue("panel replaced the native guest surface", originalSurface === findSurface(it.window.decorView))
             }
             fun toggleFullscreen(emptyMachineList: Boolean = false) {
+                // A closed menu's popup hands window focus back to the activity only after a system round trip.
+                compose.waitUntil(10_000) { compose.activity.hasWindowFocus() }
                 compose.activityRule.scenario.onActivity { activity ->
                     val now = android.os.SystemClock.uptimeMillis()
                     @Suppress("UNCHECKED_CAST")
