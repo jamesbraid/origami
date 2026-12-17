@@ -144,7 +144,7 @@ pub(crate) fn bind_private(path: &Path) -> io::Result<UnixListener> {
 
 fn serve(inner: Arc<Inner>, listener: UnixListener) {
     loop {
-        let (socks, ids, timeout_ms) =
+        let (socks, ids, timeout_ms, _) =
             poll_set(&inner.engine.lock().unwrap(), &listener, &inner.waker);
         let Ok(ready) = plat::poll(&socks, timeout_ms) else {
             return;
@@ -161,12 +161,13 @@ fn serve(inner: Arc<Inner>, listener: UnixListener) {
 }
 
 /// The sockets one wait covers: the listener, the wake channel, then each
-/// viewer (write-interest where output is queued), with the viewers' serials
-/// and how long to wait.
+/// viewer (write-interest where output is queued), with the viewers' serials,
+/// how long to wait, and whether that wait is the guest-timer poll.
 pub(crate) type PollSet = (
     Vec<(origami_display_wire::sys::RawSock, bool)>,
     Vec<u64>,
     i32,
+    bool,
 );
 
 /// How often the socket thread wakes the host while a steering timer is armed.
@@ -190,7 +191,7 @@ pub(crate) fn poll_set(e: &Engine, listener: &UnixListener, wake: &Waker) -> Pol
     } else {
         -1
     };
-    (socks, ids, timeout_ms)
+    (socks, ids, timeout_ms, e.has_guest_timers())
 }
 
 /// What a wait found ready: the listener, the serials of the viewers whose

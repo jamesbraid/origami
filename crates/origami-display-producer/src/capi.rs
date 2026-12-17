@@ -6,7 +6,7 @@ use crate::engine::{Config, Engine, GpuAdapter, HeadSpec, Host, InputEvent, LogL
 use crate::lines::{Marks, Waker, MAX_LINES};
 use crate::path::{GpuFault, GpuFaultKind, GpuState};
 use crate::plat;
-use crate::server::{bind_private, poll_set, step, Ready, GUEST_TIMER_POLL_MS};
+use crate::server::{bind_private, poll_set, step, Ready};
 use origami_display_wire::sys::{Passed, UnixListener};
 use origami_display_wire::testext::Stimulus;
 use origami_display_wire::wire;
@@ -868,9 +868,15 @@ fn run_io(core: &Core, body: impl FnOnce(&Core)) {
 /// Poll interval while a steering timer waits on a guest clock that has stopped (VM paused).
 const STALLED_POLL_MS: i32 = 100;
 
-/// `timeout_ms`, slowed when the guest clock read the same as at the last timer poll.
-fn pace_timer_poll(timeout_ms: i32, last_ns: &mut Option<u64>, guest_ns: Option<u64>) -> i32 {
-    if timeout_ms != GUEST_TIMER_POLL_MS {
+/// `timeout_ms`, slowed when a guest timer is armed and the guest clock read the same as at the
+/// last timer poll. A retry of another cause that waits just as long is left alone.
+fn pace_timer_poll(
+    timers_armed: bool,
+    timeout_ms: i32,
+    last_ns: &mut Option<u64>,
+    guest_ns: Option<u64>,
+) -> i32 {
+    if !timers_armed {
         *last_ns = None;
         return timeout_ms;
     }
@@ -886,7 +892,7 @@ fn pace_timer_poll(timeout_ms: i32, last_ns: &mut Option<u64>, guest_ns: Option<
 fn io_loop(core: &Core) {
     let mut last_ns = None;
     while !core.stop.load(Ordering::SeqCst) {
-        let (socks, ids, timeout_ms) = {
+        let (socks, ids, timeout_ms, timers_armed) = {
             let e = lock(&core.engine);
             poll_set(&e, &lock(&core.listener), &core.io_wake)
         };
@@ -894,7 +900,7 @@ fn io_loop(core: &Core) {
             .clock
             .has
             .then(|| core.clock.ns.load(Ordering::Relaxed));
-        let timeout_ms = pace_timer_poll(timeout_ms, &mut last_ns, guest_ns);
+        let timeout_ms = pace_timer_poll(timers_armed, timeout_ms, &mut last_ns, guest_ns);
         let Ok(ready) = plat::poll(&socks, timeout_ms) else {
             return;
         };
@@ -1843,14 +1849,25 @@ mod tests {
     #[test]
     fn a_stopped_guest_clock_slows_the_timer_poll() {
         let mut last = None;
-        assert_eq!(pace_timer_poll(10, &mut last, Some(5)), 10);
-        assert_eq!(pace_timer_poll(10, &mut last, Some(5)), STALLED_POLL_MS);
-        assert_eq!(pace_timer_poll(10, &mut last, Some(6)), 10);
+        assert_eq!(pace_timer_poll(true, 10, &mut last, Some(5)), 10);
+        assert_eq!(
+            pace_timer_poll(true, 10, &mut last, Some(5)),
+            STALLED_POLL_MS
+        );
+        assert_eq!(pace_timer_poll(true, 10, &mut last, Some(6)), 10);
         // No guest clock, or another reason to wake: untouched.
-        assert_eq!(pace_timer_poll(10, &mut last, None), 10);
-        assert_eq!(pace_timer_poll(10, &mut last, None), 10);
-        assert_eq!(pace_timer_poll(250, &mut last, Some(6)), 250);
-        assert_eq!(pace_timer_poll(10, &mut last, Some(6)), 10);
+        assert_eq!(pace_timer_poll(true, 10, &mut last, None), 10);
+        assert_eq!(pace_timer_poll(true, 10, &mut last, None), 10);
+        assert_eq!(pace_timer_poll(false, 250, &mut last, Some(6)), 250);
+        assert_eq!(pace_timer_poll(true, 10, &mut last, Some(6)), 10);
+    }
+
+    #[test]
+    fn a_refusal_retry_that_waits_as_long_as_the_timer_poll_is_not_a_stalled_timer() {
+        let mut last = None;
+        for _ in 0..3 {
+            assert_eq!(pace_timer_poll(false, 10, &mut last, Some(5)), 10);
+        }
     }
 
     /// A socket pair: `[0]` is the end handed over, `[1]` reads end of file once `[0]` is closed.
