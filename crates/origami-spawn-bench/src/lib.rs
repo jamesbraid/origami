@@ -1,7 +1,7 @@
 //! The native half of `SpawnBenchTest`: busy threads running cold arm64 code while children
 //! start through the product's spawn path.
 
-use origami_machine::supervisor::ManagedChild;
+use origami_machine::supervisor::{ChildIo, Io, ManagedChild};
 use std::ffi::c_void;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -121,8 +121,16 @@ pub extern "system" fn Java_fans_irix_origami_SpawnBench_spawnTrue(
     count: i32,
 ) -> i32 {
     STARTED.store(0, Ordering::Release);
+    // The app's service sits in its cache directory, which this process names by its package.
+    if let Ok(cmdline) = std::fs::read("/proc/self/cmdline") {
+        let package = String::from_utf8_lossy(cmdline.split(|&b| b == 0).next().unwrap_or(&[]));
+        origami_machine::spawn_backend::set_service(
+            format!("/data/data/{package}/cache/s/spawn").into(),
+        );
+    }
     for _ in 0..count {
-        let mut child = match ManagedChild::spawn(Command::new("/system/bin/true"), true) {
+        let io = ChildIo::new(Io::Null, Io::Null, Io::Null);
+        let mut child = match ManagedChild::spawn(Command::new("/system/bin/true"), io, true) {
             Ok(child) => child,
             Err(error) => {
                 FAILED_WITH.store(error.raw_os_error().unwrap_or(0), Ordering::Release);

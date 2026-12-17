@@ -26,6 +26,7 @@ unsafe impl Send for Job {}
 
 impl OwnedChild {
     pub(crate) fn spawn(command: &mut Command) -> io::Result<OwnedChild> {
+        origami_machine::spawn_backend::may_fork("the install server")?;
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;

@@ -3,7 +3,7 @@ use crate::{control, qemu_path_option};
 use origami_engine::{DriveCache, Lifetime, RunnerOptions};
 use origami_machine::addressing::{dhcp_hostname, Addresses};
 use origami_machine::stores::state_path;
-use origami_machine::supervisor::ManagedChild;
+use origami_machine::supervisor::{ChildIo, Io, ManagedChild};
 use origami_machine::{
     control as run_record, resolve, tcp_endpoint, Drive, MachineFile, Machines, Offering, Result,
 };
@@ -15,7 +15,7 @@ use std::os::unix::fs::FileTypeExt;
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,13 +76,10 @@ const VERSION_TIMEOUT: Duration = if cfg!(test) {
 /// What the QEMU at `qemu` says its version is, or `None` when it will not
 /// run or does not answer in [`VERSION_TIMEOUT`].
 pub fn version(qemu: &Path) -> Option<String> {
-    let mut child = packaged_command(qemu)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+    let mut command = packaged_command(qemu);
+    command.arg("--version");
+    let io = ChildIo::new(Io::Null, Io::Pipe, Io::Null);
+    let mut child = ManagedChild::spawn(command, io, false).ok()?;
     let end = Instant::now() + VERSION_TIMEOUT;
     let status = loop {
         match child.try_wait() {
@@ -96,7 +93,7 @@ pub fn version(qemu: &Path) -> Option<String> {
         }
     };
     let mut text = String::new();
-    child.stdout.take()?.read_to_string(&mut text).ok()?;
+    child.take_pipes().1?.read_to_string(&mut text).ok()?;
     status.success().then(|| parse_version(&text))?
 }
 
@@ -714,6 +711,7 @@ pub fn arguments_with(
         DriveCache::default(),
         false,
         false,
+        None,
     )
 }
 
@@ -728,6 +726,7 @@ fn launch_arguments(
     drive_cache: DriveCache,
     android_ahb: bool,
     ipv4_only: bool,
+    display_path: Option<&Path>,
 ) -> Result<Vec<String>> {
     let data = offering_data(offering)?;
     let mut machine = data.machine_options.clone();
@@ -882,7 +881,9 @@ fn launch_arguments(
                 Some(fd) => format!("display-shm,fd={fd}"),
                 None => format!(
                     "display-shm,path={}",
-                    qemu_path_option(&display_socket(dir))
+                    qemu_path_option(
+                        &display_path.map_or_else(|| display_socket(dir), Path::to_path_buf)
+                    )
                 ),
             };
             if android_ahb {
@@ -1238,12 +1239,9 @@ pub fn start_background_with(
             )
         };
     }
-    child
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log.try_clone()?))
-        .stderr(Stdio::from(log));
     let tied = start.options.lifetime == Lifetime::TiedToHost;
-    let mut child = ManagedChild::spawn(child, tied)?;
+    let io = ChildIo::new(Io::Null, Io::File(log.try_clone()?), Io::File(log));
+    let mut child = ManagedChild::spawn(child, io, tied)?;
     // The runner process waits qmp_ready_timeout() for QEMU, so wait a little longer.
     let deadline = Instant::now() + qmp_ready_timeout() + Duration::from_secs(10);
     while Instant::now() < deadline {
@@ -1468,6 +1466,13 @@ pub fn launch(
     let file = private_file.as_ref().unwrap_or(file);
     #[cfg(unix)]
     let (display, display_listener) = match display {
+        // A child that inherits no descriptor binds the socket itself.
+        Display::Shm { .. }
+            if protocol == ShmProtocol::V4
+                && !origami_machine::spawn_backend::children_inherit_descriptors() =>
+        {
+            (Display::ShmV4 { fd: None }, None)
+        }
         Display::Shm { .. } if protocol == ShmProtocol::V4 => {
             let path = private
                 .as_ref()
@@ -1489,6 +1494,10 @@ pub fn launch(
         Display::Shm { .. } if protocol == ShmProtocol::V4 => Display::ShmV4 { fd: None },
         other => other,
     };
+    #[cfg(unix)]
+    let display_path = private.as_ref().map(|paths| paths.display.as_path());
+    #[cfg(not(unix))]
+    let display_path = None;
     let mut args = launch_arguments(
         machines,
         dir,
@@ -1499,6 +1508,7 @@ pub fn launch(
         options.runner.drive_cache,
         android_ahb,
         user_network,
+        display_path,
     )?;
     args.splice(0..0, rt.data_arguments());
     let mode = file.network.mode.as_str();
@@ -1584,11 +1594,7 @@ pub fn launch(
     'launch: loop {
         let mut command = packaged_command(&qemu);
         // QEMU's error output goes through `quiet::relay`, which collapses repeats.
-        command
-            .args(&args)
-            .current_dir(dir)
-            .stdin(Stdio::null())
-            .stderr(Stdio::piped());
+        command.args(&args).current_dir(dir);
         // The listening socket is made close-on-exec; QEMU is told its number.
         #[cfg(unix)]
         if let Display::ShmV4 { fd: Some(fd) } = display {
@@ -1603,8 +1609,11 @@ pub fn launch(
                 });
             }
         }
-        let mut child =
-            ManagedChild::spawn(command, options.runner.lifetime == Lifetime::TiedToHost)?;
+        let mut child = ManagedChild::spawn(
+            command,
+            ChildIo::new(Io::Null, Io::Inherit, Io::Pipe),
+            options.runner.lifetime == Lifetime::TiedToHost,
+        )?;
         let relay = child
             .take_stderr()
             .map(|stderr| std::thread::spawn(move || crate::quiet::relay(stderr)));
@@ -2132,6 +2141,7 @@ mod tests {
             DriveCache::default(),
             false,
             true,
+            None,
         )
         .unwrap();
         let network = args.windows(2).find(|arg| arg[0] == "-netdev").unwrap();
@@ -2158,6 +2168,7 @@ mod tests {
             DriveCache::default(),
             false,
             true,
+            None,
         )
         .unwrap();
         assert!(args
@@ -2210,6 +2221,7 @@ mod tests {
             DriveCache::default(),
             false,
             true,
+            None,
         )
         .unwrap();
         assert!(args
@@ -2824,6 +2836,7 @@ mod tests {
                 cache,
                 false,
                 false,
+                None,
             )
             .unwrap();
             args.into_iter()
@@ -3101,11 +3114,35 @@ mod tests {
             DriveCache::default(),
             true,
             false,
+            None,
         )
         .unwrap();
         assert!(args
             .windows(2)
             .any(|p| p == ["-device", "display-shm,fd=7,android-ahb=on"]));
+    }
+
+    #[test]
+    fn a_display_qemu_binds_itself_goes_where_the_viewer_looks() {
+        let machines = test_machines();
+        let offer = preset(&machines, "octane2-vpro").unwrap();
+        let private = Path::new("/data/s/abc/d");
+        let args = launch_arguments(
+            &machines,
+            Path::new("/machines/one"),
+            &machine(offer),
+            offer,
+            Display::ShmV4 { fd: None },
+            None,
+            DriveCache::default(),
+            false,
+            false,
+            Some(private),
+        )
+        .unwrap();
+        assert!(args
+            .windows(2)
+            .any(|p| p == ["-device", "display-shm,path=/data/s/abc/d"]));
     }
 
     #[cfg(unix)]
@@ -3180,6 +3217,7 @@ mod tests {
                 DriveCache::default(),
                 false,
                 false,
+                None,
             )
             .unwrap();
             assert!(args

@@ -34,10 +34,9 @@ pub fn init_arguments(
 
 /// Run QEMU's init tool, which writes every storage file or nothing.
 pub fn create_state(tool: &Path, arguments: &[OsString]) -> Result<()> {
-    let output = crate::runtime::packaged_command(tool)
-        .args(arguments)
-        .output()
-        .map_err(|error| format!("cannot run {}: {error}", tool.display()))?;
+    let output =
+        origami_machine::supervisor::output(crate::runtime::packaged_command(tool).args(arguments))
+            .map_err(|error| format!("cannot run {}: {error}", tool.display()))?;
     if !output.status.success() {
         return Err(format!(
             "{} failed ({}): {}",

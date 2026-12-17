@@ -21,11 +21,12 @@ struct QemuImg<'a> {
 
 impl Tool for QemuImg<'_> {
     fn create(&self, base: &Path, overlay: &Path) -> Result<()> {
-        let output = crate::runtime::packaged_command(self.binary)
-            .args(["create", "-f", "qcow2", "-F", "chd", "-b"])
-            .arg(base)
-            .arg(overlay)
-            .output()?;
+        let output = origami_machine::supervisor::output(
+            crate::runtime::packaged_command(self.binary)
+                .args(["create", "-f", "qcow2", "-F", "chd", "-b"])
+                .arg(base)
+                .arg(overlay),
+        )?;
         if !output.status.success() {
             return Err(format!(
                 "qemu-img create failed: {}",
@@ -60,10 +61,11 @@ impl Tool for QemuImg<'_> {
 
 impl QemuImg<'_> {
     fn chain(&self, overlay: &Path) -> Result<Vec<serde_json::Value>> {
-        let output = crate::runtime::packaged_command(self.binary)
-            .args(["info", "--backing-chain", "--output=json"])
-            .arg(overlay)
-            .output()?;
+        let output = origami_machine::supervisor::output(
+            crate::runtime::packaged_command(self.binary)
+                .args(["info", "--backing-chain", "--output=json"])
+                .arg(overlay),
+        )?;
         if !output.status.success() {
             return Err(format!(
                 "qemu-img info failed: {}",
@@ -78,11 +80,12 @@ impl QemuImg<'_> {
         let folder = overlay.parent().ok_or("overlay has no directory")?;
         let staged = tempfile::NamedTempFile::new_in(folder)?;
         std::fs::copy(overlay, staged.path())?;
-        let output = crate::runtime::packaged_command(self.binary)
-            .args(["rebase", "-u", "-f", "qcow2", "-F", "chd", "-b"])
-            .arg(base)
-            .arg(staged.path())
-            .output()?;
+        let output = origami_machine::supervisor::output(
+            crate::runtime::packaged_command(self.binary)
+                .args(["rebase", "-u", "-f", "qcow2", "-F", "chd", "-b"])
+                .arg(base)
+                .arg(staged.path()),
+        )?;
         if !output.status.success() {
             return Err(format!(
                 "qemu-img could not attach the verified CHD base: {}",
@@ -148,10 +151,11 @@ pub(crate) fn rebind_imported(
             && parts.all(|part| matches!(part, std::path::Component::Normal(_))))
         .then(|| Path::new("../../..").join(path))
     });
-    let output = crate::runtime::packaged_command(tool)
-        .args(["info", "--output=json"])
-        .arg(overlay)
-        .output()?;
+    let output = origami_machine::supervisor::output(
+        crate::runtime::packaged_command(tool)
+            .args(["info", "--output=json"])
+            .arg(overlay),
+    )?;
     if !output.status.success() {
         return Err(format!(
             "qemu-img info failed: {}",
@@ -173,11 +177,12 @@ pub(crate) fn rebind_imported(
     {
         return Err("overlay does not match its recorded CHD base".into());
     }
-    let output = crate::runtime::packaged_command(tool)
-        .args(["rebase", "-u", "-f", "qcow2", "-F", "chd", "-b"])
-        .arg(&relative)
-        .arg(overlay)
-        .output()?;
+    let output = origami_machine::supervisor::output(
+        crate::runtime::packaged_command(tool)
+            .args(["rebase", "-u", "-f", "qcow2", "-F", "chd", "-b"])
+            .arg(&relative)
+            .arg(overlay),
+    )?;
     if !output.status.success() {
         return Err(format!(
             "qemu-img rebase failed: {}",
@@ -832,11 +837,12 @@ mod native_overlay_tests {
         .unwrap();
         let original = std::fs::read(&base).unwrap();
         let run = |args: &[&str], paths: &[&Path]| {
-            let output = crate::runtime::packaged_command(&qemu)
-                .args(args)
-                .args(paths)
-                .output()
-                .unwrap();
+            let output = origami_machine::supervisor::output(
+                crate::runtime::packaged_command(&qemu)
+                    .args(args)
+                    .args(paths),
+            )
+            .unwrap();
             assert!(
                 output.status.success(),
                 "{}",
@@ -881,12 +887,13 @@ mod native_overlay_tests {
         assert_eq!(ensure(&tool, root.path(), "disk", &base).unwrap(), image);
         assert_eq!(tool.backing(&image).unwrap(), base);
         let observed = root.path().join("observed.raw");
-        let result = crate::runtime::packaged_command(&qemu)
-            .args(["dd", "-f", "qcow2", "-O", "raw", "bs=512", "count=1"])
-            .arg(format!("if={}", image.display()))
-            .arg(format!("of={}", observed.display()))
-            .output()
-            .unwrap();
+        let result = origami_machine::supervisor::output(
+            crate::runtime::packaged_command(&qemu)
+                .args(["dd", "-f", "qcow2", "-O", "raw", "bs=512", "count=1"])
+                .arg(format!("if={}", image.display()))
+                .arg(format!("of={}", observed.display())),
+        )
+        .unwrap();
         assert!(
             result.status.success(),
             "{}",

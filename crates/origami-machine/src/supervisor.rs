@@ -1,17 +1,17 @@
-//! Owned child processes for Android runners.
+//! Owned child processes.
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 use std::io;
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 use std::process::{Child, Command, ExitStatus};
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 pub struct SupervisedChild {
     child: Child,
     guard: Option<std::sync::mpsc::Sender<()>>,
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 impl SupervisedChild {
     pub fn id(&self) -> u32 {
         self.child.id()
@@ -33,7 +33,7 @@ impl SupervisedChild {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 impl Drop for SupervisedChild {
     fn drop(&mut self) {
         if self.guard.is_some() {
@@ -45,7 +45,7 @@ impl Drop for SupervisedChild {
 }
 
 /// Spawn on a thread that remains alive until the child is reaped.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 pub fn spawn_private(mut command: Command) -> io::Result<SupervisedChild> {
     use std::os::unix::process::CommandExt;
     let parent = std::process::id() as libc::pid_t;
@@ -91,11 +91,50 @@ pub fn spawn_private(mut command: Command) -> io::Result<SupervisedChild> {
     })
 }
 
+/// A child's standard stream, stated by the caller since std's `Command` cannot be asked. On Android
+/// a `File` or `Inherit` stream is reopened by path (`/proc/self/fd/N`): a file or pipe, with its own offset.
+pub enum Io {
+    Null,
+    /// A pipe this side keeps the other end of.
+    Pipe,
+    /// This process's own stream.
+    Inherit,
+    File(std::fs::File),
+}
+
+pub struct ChildIo {
+    pub stdin: Io,
+    pub stdout: Io,
+    pub stderr: Io,
+}
+
+impl ChildIo {
+    pub fn new(stdin: Io, stdout: Io, stderr: Io) -> Self {
+        Self {
+            stdin,
+            stdout,
+            stderr,
+        }
+    }
+}
+
+impl From<Io> for std::process::Stdio {
+    fn from(io: Io) -> Self {
+        match io {
+            Io::Null => Self::null(),
+            Io::Pipe => Self::piped(),
+            Io::Inherit => Self::inherit(),
+            Io::File(file) => Self::from(file),
+        }
+    }
+}
+
 /// A child owned by the runtime, optionally tied to the parent's lifetime.
 pub enum ManagedChild {
     Ordinary(std::process::Child),
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(target_os = "linux")]
     Private(SupervisedChild),
+    Remote(crate::spawn_backend::RemoteChild),
 }
 
 impl From<std::process::Child> for ManagedChild {
@@ -105,44 +144,45 @@ impl From<std::process::Child> for ManagedChild {
 }
 
 impl ManagedChild {
-    pub fn spawn(mut command: std::process::Command, private: bool) -> std::io::Result<Self> {
-        if private {
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            return Ok(Self::Private(spawn_private(command)?));
-            #[cfg(not(any(target_os = "linux", target_os = "android")))]
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "private child supervision is unavailable",
-            ));
-        }
-        Ok(Self::Ordinary(command.spawn()?))
+    /// Start `command` with the standard streams `io`. A `private` child dies with this process.
+    pub fn spawn(
+        command: std::process::Command,
+        io: ChildIo,
+        private: bool,
+    ) -> std::io::Result<Self> {
+        crate::spawn_backend::start(command, io, private)
     }
+
     pub fn id(&self) -> u32 {
         match self {
             Self::Ordinary(c) => c.id(),
-            #[cfg(any(target_os = "linux", target_os = "android"))]
+            #[cfg(target_os = "linux")]
             Self::Private(c) => c.id(),
+            Self::Remote(c) => c.id(),
         }
     }
     pub fn kill(&mut self) -> std::io::Result<()> {
         match self {
             Self::Ordinary(c) => c.kill(),
-            #[cfg(any(target_os = "linux", target_os = "android"))]
+            #[cfg(target_os = "linux")]
             Self::Private(c) => c.kill(),
+            Self::Remote(c) => c.kill(),
         }
     }
     pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
         match self {
             Self::Ordinary(c) => c.try_wait(),
-            #[cfg(any(target_os = "linux", target_os = "android"))]
+            #[cfg(target_os = "linux")]
             Self::Private(c) => c.try_wait(),
+            Self::Remote(c) => c.try_wait(),
         }
     }
     pub fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
         match self {
             Self::Ordinary(c) => c.wait(),
-            #[cfg(any(target_os = "linux", target_os = "android"))]
+            #[cfg(target_os = "linux")]
             Self::Private(c) => c.wait(),
+            Self::Remote(c) => c.wait(),
         }
     }
     pub fn take_pipes(
@@ -151,20 +191,26 @@ impl ManagedChild {
         Option<std::process::ChildStdin>,
         Option<std::process::ChildStdout>,
     ) {
-        let child = match self {
-            Self::Ordinary(child) => child,
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            Self::Private(child) => &mut child.child,
-        };
-        (child.stdin.take(), child.stdout.take())
+        match self {
+            Self::Ordinary(c) => (c.stdin.take(), c.stdout.take()),
+            #[cfg(target_os = "linux")]
+            Self::Private(c) => (c.child.stdin.take(), c.child.stdout.take()),
+            Self::Remote(c) => c.take_pipes(),
+        }
     }
     pub fn take_stderr(&mut self) -> Option<std::process::ChildStderr> {
         match self {
             Self::Ordinary(c) => c.stderr.take(),
-            #[cfg(any(target_os = "linux", target_os = "android"))]
+            #[cfg(target_os = "linux")]
             Self::Private(c) => c.child.stderr.take(),
+            Self::Remote(c) => c.take_stderr(),
         }
     }
+}
+
+/// Run `command` to its end and collect its output, as `Command::output` does, with no input.
+pub fn output(command: &mut std::process::Command) -> std::io::Result<std::process::Output> {
+    crate::spawn_backend::output(command)
 }
 
 #[cfg(all(test, target_os = "linux"))]

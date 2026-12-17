@@ -14,7 +14,7 @@ use origami_machine::control::Record;
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
 use origami_machine::stores::{FirmwareSet, StorePreparer};
-use origami_machine::supervisor::ManagedChild;
+use origami_machine::supervisor::{ChildIo, Io, ManagedChild};
 use origami_machine::Offering;
 use qapi::qmp;
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,6 @@ use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::path::{Path, PathBuf};
 #[cfg(all(test, unix))]
 use std::process::Command;
-use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -205,11 +204,12 @@ impl Engine for QemuEngine {
         if path.exists() {
             return Err(format!("disk exists: {}", path.display()).into());
         }
-        let output = runtime::packaged_command(&self.rt.qemu_img())
-            .args(["create", "-f", "qcow2"])
-            .arg(&path)
-            .arg(format!("{size_mib}M"))
-            .output()?;
+        let output = origami_machine::supervisor::output(
+            runtime::packaged_command(&self.rt.qemu_img())
+                .args(["create", "-f", "qcow2"])
+                .arg(&path)
+                .arg(format!("{size_mib}M")),
+        )?;
         if !output.status.success() {
             return Err(format!("qemu-img: {}", String::from_utf8_lossy(&output.stderr)).into());
         }
@@ -293,14 +293,12 @@ impl Engine for QemuEngine {
         std::fs::create_dir_all(plan.dir().join("logs"))?;
         let mut attempts = 1;
         'launch: loop {
-            let mut child = runtime::packaged_command(&spec.program)
-                .args(&spec.args)
-                .current_dir(plan.dir())
-                .stdin(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()?;
+            let mut command = runtime::packaged_command(&spec.program);
+            command.args(&spec.args).current_dir(plan.dir());
+            let io = ChildIo::new(Io::Null, Io::Inherit, Io::Pipe);
+            let mut child = ManagedChild::spawn(command, io, false)?;
             let last_error = Arc::new(Mutex::new(None));
-            let pump = child.stderr.take().map(|stderr| {
+            let pump = child.take_stderr().map(|stderr| {
                 let last_error = last_error.clone();
                 std::thread::spawn(move || {
                     let mut collapse = crate::quiet::Collapse::default();
@@ -314,7 +312,6 @@ impl Engine for QemuEngine {
                     collapse.flush(&mut out);
                 })
             });
-            let mut child = ManagedChild::from(child);
             let record = Record {
                 pid: std::process::id(),
                 qmp_port: spec.qmp_port,

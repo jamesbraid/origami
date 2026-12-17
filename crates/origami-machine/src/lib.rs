@@ -26,6 +26,7 @@ pub mod ready;
 pub mod serial;
 pub mod settings;
 pub mod shares;
+pub mod spawn_backend;
 pub mod stores;
 pub mod supervisor;
 

@@ -40,6 +40,7 @@ origami-qemu = { path = "../origami-qemu", optional = true }
 origami-iris = { path = "../origami-iris", optional = true }
 origami-render = { path = "../origami-render", optional = true }
 origami-terminal = { path = "../origami-terminal", default-features = false }
+origami-machine = { path = "../origami-machine" }
 thiserror = "2"
 # The version origami-render pins, for the cursor texture upload.
 wgpu = { version = "30", optional = true }
@@ -52,7 +53,6 @@ libc = "0.2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
 
 [dev-dependencies]
-origami-machine = { path = "../origami-machine" }
 origami-engine = { path = "../origami-engine", features = ["fake"] }
 tempfile = "3"
 serde_json = "1"

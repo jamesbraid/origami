@@ -132,6 +132,8 @@ fn assemble(
             let (release_digest, media_cache) = (&installed.release_digest, &installed.media_cache);
             #[cfg(unix)]
             prepare_socket_root(&installed.socket_root)?;
+            // Every child, the runner's too, is started by the app's service in this folder.
+            origami_machine::spawn_backend::set_service(installed.socket_root.join("spawn"));
             let runner = native_dir.join("liborigami.so");
             let qemu = native_dir.join("libqemu-system-mips64.so");
             let qemu_img = native_dir.join("libqemu-img.so");

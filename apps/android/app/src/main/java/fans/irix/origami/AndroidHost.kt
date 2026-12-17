@@ -1,5 +1,6 @@
 package fans.irix.origami
 
+import java.io.File
 import uniffi.origami_ffi.OrigamiCore
 import uniffi.origami_ffi.OrigamiHostSetup
 import uniffi.origami_ffi.OrigamiInstalledEngines
@@ -15,10 +16,14 @@ internal fun openAndroidCore(
     cacheDir: String,
     observer: OrigamiObserver?,
     mediaCacheDir: String? = null,
-): OrigamiCore = OrigamiCore.open(
-    OrigamiHostSetup(
-        OrigamiPlatform.ANDROID, libraryRoot,
-        OrigamiInstalledEngines(nativeLibraryDir, qemuDataDir, qemuReleaseDigest, cacheDir, mediaCacheDir),
-    ),
-    observer,
-)
+): OrigamiCore {
+    // Every child the core or a runner starts is started by this service, so it comes up first.
+    SpawnService.ensure(File(cacheDir, "s"))
+    return OrigamiCore.open(
+        OrigamiHostSetup(
+            OrigamiPlatform.ANDROID, libraryRoot,
+            OrigamiInstalledEngines(nativeLibraryDir, qemuDataDir, qemuReleaseDigest, cacheDir, mediaCacheDir),
+        ),
+        observer,
+    )
+}

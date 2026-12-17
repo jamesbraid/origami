@@ -7,13 +7,12 @@ use origami_engine::{
     Polled, Result, RunProblem, RunState, Session, Stop, Wake,
 };
 use origami_machine::control::{read, Record};
-use origami_machine::supervisor::ManagedChild;
+use origami_machine::supervisor::{ChildIo, Io, ManagedChild};
 use origami_protocol::{Client, Request};
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -96,11 +95,8 @@ pub(crate) fn launch(
     };
     #[cfg(not(unix))]
     let display_path = crate::display_socket(dir);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log.try_clone()?))
-        .stderr(Stdio::from(log));
-    let child = ManagedChild::spawn(command, plan.options.lifetime == Lifetime::TiedToHost)?;
+    let io = ChildIo::new(Io::Null, Io::File(log.try_clone()?), Io::File(log));
+    let child = ManagedChild::spawn(command, io, plan.options.lifetime == Lifetime::TiedToHost)?;
     let pid = child.id();
     let inner = Arc::new(Inner {
         child: Mutex::new(child),

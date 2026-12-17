@@ -409,19 +409,56 @@ which the workflow sets for a release, the script fails unless the APK is validl
 with the certificate in `ANDROID_CERT_SHA256`. This is an emulator, not a device: Vulkan
 comes from SwiftShader.
 
-A known way for the boot to hang is in the emulator, not the app. A `fork` there can
-leave the child waiting forever, before `exec`, on a lock inside the arm64 translator
-(`libndk_translation.so`) that another thread presumably held at the fork, so QEMU never
-starts. A test binary that spawned with plain std `Command`, with no `pre_exec`, hung in
-15 of 15 runs with one busy thread and with four. The stuck child sat in `futex_wait` on
-an address in the anonymous mapping just after the library. A hand transcription of
-those measurements is in the evidence store under `android-translator-fork-20261212`.
+### Starting child processes
 
-`apps/android/ci/spawn-bench.sh OUT` reproduces it on a booted emulator, and the `instrumented` job
-of `app-android.yml` runs it after the other device tests. It builds an arm64 debug app and test
-APK with the fake engine, so the process is translated on an x86_64 emulator. Four native threads
-keep running freshly generated arm64 code while `SpawnBenchTest` starts `/system/bin/true` through
-`ManagedChild::spawn` 30 times; each start must exec and end within 15 seconds.
+On an x86_64 emulator the app's arm64 code runs through a translator
+(`libndk_translation.so`). A `fork` from translated code can leave the child waiting forever,
+before `exec`, on a translator lock another thread held at the fork, so QEMU never starts. A
+test binary that spawned with plain std `Command`, with no `pre_exec`, hung in 15 of 15 runs
+with one busy thread and with four. `posix_spawn` hangs the same way. The measurements are in
+the evidence store under `android-translator-fork-20261212`.
+
+So no code of ours forks on Android. The app's Java runtime forks in native code, and
+`SpawnService` (started by `openAndroidCore`) starts every child: the core in the app and the
+runner, which has no Java runtime of its own, both send it a command over the Unix socket named
+by `ORIGAMI_SPAWN_SERVICE`, in the core's socket directory. With no service, or one that stays
+silent for 30 seconds, a start fails with that message; nothing falls back to std. The service
+answers only to the app's own uid, checked on every connection. `ManagedChild::spawn` starts a
+child through `crates/origami-machine/src/spawn_backend.rs`, the one file that names Android for
+it: off Android it uses std's `Command`, on Android the service. The client is
+`spawn_backend/android_spawn.rs`, built for Android and under `cargo test`.
+
+- Java closes every descriptor above 2, so a child gets its standard streams only. Each reaches
+  it as a path to `/proc/self/fd/N` that Java opens again: a file or a pipe, never a socket, and
+  with its own file offset. QEMU binds the display socket itself instead of inheriting the
+  runner's, and the viewer retries until it can connect.
+- A tied child dies when its connection to the service closes, which replaces
+  `PR_SET_PDEATHSIG`. When the app dies, the system kills its whole cgroup, which holds the
+  runner and QEMU (`ProcessList.killProcessGroup` and `Process.sendSignalToProcessGroup`, called
+  from `ProcessRecord.killProcessGroupIfNecessaryLocked`, which `killLocked` and `appDiedLocked`
+  both reach).
+- Java reports a child's exit as its code or 128 plus the signal, so the Rust side reads
+  129 to 192 as a signal. No child of ours exits with such a code.
+- The translator reads `NDK_TRANSLATION_GUEST_LD_LIBRARY_PATH`, not `LD_LIBRARY_PATH`, for a
+  program started from native code, so the service renames the loader variables on a host whose
+  first ABI is not arm64.
+
+The wire format is big-endian. The client sends `OSP1`, the body length and the descriptors
+(SCM_RIGHTS), then the body: u8 tied; the program; u32 n and n arguments; u32 n and n (key,
+value) pairs, the whole environment; u8 has_cwd and the directory; three u8 for stdin, stdout and
+stderr (0 for /dev/null, 1 for the next descriptor). Each string is a u32 length and its bytes.
+The reply is `0` and an i32 pid, or `1`, an i32 errno (0 if none), a u16 length and a message.
+After `0` the service sends an i32 Java exit value when the child ends, then closes. The client
+byte `K` kills the child, and closing the connection kills a tied one.
+
+`apps/android/ci/spawn-bench.sh OUT` is the regression test, run by the `instrumented` job of
+`app-android.yml` after the other device tests and by hand on a booted emulator. It builds an
+arm64 debug app and test APK with the fake engine, so the process is translated on an x86_64
+emulator. Four native threads keep running freshly generated arm64 code while `SpawnBenchTest`
+starts `/system/bin/true` through `ManagedChild::spawn` 30 times; each start must exec and end
+within 15 seconds. `SpawnServiceTest` runs in the ordinary instrumented run and needs no
+translation. Below API 33 `Process.pid()` is missing, so the service reads it from the process
+object; run `SpawnServiceTest` on an API 30 image when that code changes.
 
 ## Machine list and state
 

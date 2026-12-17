@@ -21,10 +21,10 @@ pub const PREFERRED: &[&str] = if cfg!(target_os = "android") {
 /// The backend names `qemu` reports under `-audiodev help`, or None if it
 /// could not be asked.
 pub fn available(qemu: &Path) -> Option<Vec<String>> {
-    let output = crate::runtime::packaged_command(qemu)
-        .args(["-audiodev", "help"])
-        .output()
-        .ok()?;
+    let output = origami_machine::supervisor::output(
+        crate::runtime::packaged_command(qemu).args(["-audiodev", "help"]),
+    )
+    .ok()?;
     if !output.status.success() {
         return None;
     }

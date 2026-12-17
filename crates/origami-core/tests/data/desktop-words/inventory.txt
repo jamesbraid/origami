@@ -113,6 +113,9 @@
 == origami-core/src/facade/android_reservations.rs
 "reservation id exhausted"
 
+== origami-core/src/facade/child.rs
+"the install server"
+
 == origami-core/src/facade/commands.rs
 "Alt"
 "Alt+Cmd+1"
@@ -1520,6 +1523,7 @@
 "Installations and removals were successful."
 "Installed IRIX reached serial login. Stop the machine before switching to user networking."
 "Installing/removing files .."
+"Instigator"
 "Instigator add-on {name} has no layer"
 "Instigator add-on {name} names its layer {}"
 "Instigator add-on {name}: {error}"
@@ -1898,6 +1902,20 @@
 "shares need user networking: origami network-set DIR --mode user"
 "shares on a {} network need an address on it: origami network-set DIR --mode {} --share-address ADDRESS/PREFIX"
 
+== origami-machine/src/spawn_backend/android_spawn.rs
+"ORIGAMI_SPAWN_SERVICE"
+"OSP1"
+"a blocking read ends with a status"
+"invalid socket path"
+"the app's spawn service at {} did not answer within {} s"
+"the app's spawn service did not answer at {}: {error}"
+"the app's spawn service is not running (no {SERVICE_ENV}), so no program can be started"
+"the service's backlog stayed full"
+
+== origami-machine/src/spawn_backend.rs
+"private child supervision is unavailable"
+"{what} is not started on Android"
+
 == origami-machine/src/stores.rs
 "missing machine state {}. Add it with origami upgrade {}"
 "missing machine state {}. Restore it from a backup, or create a new machine with origami create and attach this machine's disks"
@@ -1906,4 +1924,3 @@
 "ORIGAMI_SUPERVISOR_TEST_PID_FILE"
 "child remained alive"
 "child supervisor stopped"
-"private child supervision is unavailable"

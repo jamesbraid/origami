@@ -4,14 +4,14 @@
 
 use crate::settings::Target;
 use crate::ENGINE;
-use origami_machine::supervisor::ManagedChild;
+use origami_machine::supervisor::{ChildIo, Io, ManagedChild};
 use origami_machine::{Machines, Offering, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{BufReader, Read};
 use std::path::Path;
-use std::process::{ChildStdin, ChildStdout, Stdio};
+use std::process::{ChildStdin, ChildStdout};
 use std::time::Duration;
 
 /// The machine list version this Origami reads. Version 3 names every
@@ -267,12 +267,8 @@ fn probe_chd_format(qemu_img: &Path) -> Result<()> {
     let limit = crate::runtime::PROBE_TIMEOUT;
     let deadline = std::time::Instant::now() + limit;
     let mut command = crate::runtime::packaged_command(qemu_img);
-    command
-        .arg("--help")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = ManagedChild::spawn(command, true)?;
+    command.arg("--help");
+    let mut child = ManagedChild::spawn(command, ChildIo::new(Io::Null, Io::Pipe, Io::Null), true)?;
     let Some(stdout) = child.take_pipes().1 else {
         let _ = child.kill();
         let _ = child.wait();
@@ -312,20 +308,17 @@ pub(crate) fn ask_machineless<T>(
     ask: impl FnOnce(&mut Qmp) -> std::result::Result<T, String>,
 ) -> std::result::Result<T, String> {
     let mut command = crate::runtime::packaged_command(qemu);
-    command
-        .args([
-            "-M",
-            "none",
-            "-qmp",
-            "stdio",
-            "-nodefaults",
-            "-display",
-            "none",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = ManagedChild::spawn(command, cfg!(target_os = "android"))
+    command.args([
+        "-M",
+        "none",
+        "-qmp",
+        "stdio",
+        "-nodefaults",
+        "-display",
+        "none",
+    ]);
+    let io = ChildIo::new(Io::Pipe, Io::Pipe, Io::Pipe);
+    let mut child = ManagedChild::spawn(command, io, cfg!(target_os = "android"))
         .map_err(|error| format!("cannot start {}: {error}", qemu.display()))?;
     let (Some(stdin), Some(stdout)) = child.take_pipes() else {
         return Err("QEMU's standard streams are not piped".into());

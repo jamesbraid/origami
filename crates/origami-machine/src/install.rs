@@ -735,6 +735,7 @@ pub fn check(
     full: bool,
 ) -> Result<()> {
     let (mut command, document) = check_command(instigator, dir, file, full)?;
+    crate::spawn_backend::may_fork("Instigator")?;
     let mut child = command.spawn()?;
     child
         .stdin
@@ -829,6 +830,7 @@ pub fn serve(
     } = serve_setup(instigator, dir, file, false)?;
     eprintln!("Instigator log: {}", log_path.display());
     eprintln!("Instigator timing capture: {}", capture_dir.display());
+    crate::spawn_backend::may_fork("Instigator")?;
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
