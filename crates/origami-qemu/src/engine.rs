@@ -35,8 +35,6 @@ const MAX_HEADS: u32 = 8;
 
 /// How often the monitor looks at the QEMU process.
 const POLL: Duration = Duration::from_millis(25);
-/// How long a clean stop waits for the exit before it asks QEMU to quit again.
-const ASK_AGAIN: Duration = Duration::from_millis(500);
 
 pub struct QemuEngine {
     rt: Runtime,
@@ -449,6 +447,7 @@ impl QemuEngine {
             console_taken: AtomicBool::new(false),
             cpus: Default::default(),
             host_audio,
+            quit_asked: Mutex::new(false),
         });
         std::thread::spawn(move || {
             monitor(&inner, pump, &last_error, &wake, id);
@@ -654,6 +653,9 @@ struct QemuSession {
     console_taken: AtomicBool,
     cpus: crate::cpus::VcpuThreads,
     host_audio: crate::audio::HostAudio,
+    /// Whether QEMU has been told to quit; held across the ask so a second
+    /// stop waits for the first's answer instead of asking again.
+    quit_asked: Mutex<bool>,
 }
 
 impl QemuSession {
@@ -680,10 +682,23 @@ impl QemuSession {
         })
     }
 
-    fn ask_quit(&self) -> bool {
-        self.qmp()
-            .and_then(|mut qmp| crate::control::send_quit(&mut qmp))
-            .is_ok()
+    fn ask_quit(&self) -> Result<()> {
+        let mut asked = self.quit_asked.lock().unwrap_or_else(|e| e.into_inner());
+        if *asked {
+            return Ok(());
+        }
+        // One quit: send_quit waits for the reply, so a failed ask is reported, not repeated.
+        let sent = self
+            .qmp()
+            .and_then(|mut qmp| crate::control::send_quit(&mut qmp));
+        if let Err(error) = sent {
+            // The monitor sees an exit on its next poll, so a quit that raced it is no failure.
+            if !self.wait_exit(Some(Duration::from_secs(1))) {
+                return Err(format!("could not ask QEMU to quit: {error}").into());
+            }
+        }
+        *asked = true;
+        Ok(())
     }
 
     /// Wait for the exit up to `timeout`; true when it happened.
@@ -790,27 +805,20 @@ impl Session for QemuSession {
         Ok(())
     }
 
+    fn ask_stop(&self) -> Result<()> {
+        self.ask_quit()
+    }
+
     fn stop(&self, how: Stop) -> Result<()> {
         match how {
             Stop::Clean { timeout } => {
-                // A failed ask may have been dropped unread, so ask again until QEMU takes it.
-                // QEMU may take a quit and stop answering while it folds a CHD disk.
                 let deadline = timeout.map(|timeout| Instant::now() + timeout);
-                let mut asked = false;
-                loop {
-                    asked = asked || self.ask_quit();
-                    let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
-                    let wait = if asked {
-                        left
-                    } else {
-                        Some(left.map_or(ASK_AGAIN, |left| left.min(ASK_AGAIN)))
-                    };
-                    if self.wait_exit(wait) {
-                        return Ok(());
-                    }
-                    if asked || deadline.is_some_and(|d| Instant::now() >= d) {
-                        return Err("QEMU is still exiting; it was not killed".into());
-                    }
+                self.ask_quit()?;
+                let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+                if self.wait_exit(left) {
+                    Ok(())
+                } else {
+                    Err("QEMU is still exiting; it was not killed".into())
                 }
             }
             Stop::Force => {
@@ -994,6 +1002,7 @@ mod tests {
             console_taken: AtomicBool::new(false),
             cpus: Default::default(),
             host_audio: HostAudio::Mutable,
+            quit_asked: Mutex::new(false),
         };
         session.inner.child.lock().unwrap().wait().unwrap();
 
@@ -1043,6 +1052,7 @@ mod tests {
             console_taken: AtomicBool::new(false),
             cpus: Default::default(),
             host_audio: HostAudio::Mutable,
+            quit_asked: Mutex::new(false),
         };
         // The poller is now stuck waiting on its first answer.
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -1083,24 +1093,28 @@ mod tests {
             console_taken: AtomicBool::new(false),
             cpus: Default::default(),
             host_audio: HostAudio::Mutable,
+            quit_asked: Mutex::new(false),
         }
     }
 
-    /// Stop `session` cleanly while QEMU's side of `quits` takes `busy` to
-    /// reach each quit; once one arrives the machine exits.
+    /// Stop `session` cleanly while QEMU takes `busy` to reach each quit, and
+    /// refuses the first `refuse` connections: (quit arrived, connections, result).
     #[cfg(unix)]
     fn clean_stop_until_a_quit_arrives(
         dir: &Path,
         busy: Duration,
         refuse: usize,
-    ) -> (bool, Result<()>) {
+    ) -> (bool, usize, Result<()>) {
         use crate::control::private_qmp_tests::quit_server_after;
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
         let _lock = origami_machine::control::lock_for_edit(dir, "test").unwrap();
-        let mut refused = 0;
-        let (server, quits) = quit_server_after(dir, busy, move || {
-            refused += 1;
-            refused > refuse
-        });
+        let connections = Arc::new(AtomicUsize::new(0));
+        let (server, quits) = {
+            let connections = connections.clone();
+            quit_server_after(dir, busy, move || {
+                connections.fetch_add(1, SeqCst) >= refuse
+            })
+        };
         let session = Arc::new(session_over(dir));
         let worker = {
             let session = session.clone();
@@ -1110,7 +1124,7 @@ mod tests {
                 })
             })
         };
-        let delivered = quits.recv_timeout(Duration::from_secs(2)).is_ok();
+        let delivered = quits.recv_timeout(Duration::from_secs(5)).is_ok();
         *session.inner.exit.lock().unwrap() = Some(Exit {
             code: Some(0),
             signal: None,
@@ -1120,14 +1134,14 @@ mod tests {
         let result = worker.join().unwrap();
         server.join().unwrap();
         let _ = session.inner.child.lock().unwrap().kill();
-        (delivered, result)
+        (delivered, connections.load(SeqCst), result)
     }
 
     #[test]
     #[cfg(unix)]
     fn clean_stop_stays_connected_until_qemu_takes_the_quit() {
         let dir = tempfile::tempdir().unwrap();
-        let (delivered, result) =
+        let (delivered, _, result) =
             clean_stop_until_a_quit_arrives(dir.path(), Duration::from_millis(150), 0);
         assert!(delivered, "QEMU dropped a quit its client hung up on");
         assert!(result.is_ok());
@@ -1135,10 +1149,74 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn clean_stop_asks_again_when_the_first_ask_fails() {
+    fn a_qemu_that_stalls_before_answering_is_asked_once() {
         let dir = tempfile::tempdir().unwrap();
-        let (delivered, result) = clean_stop_until_a_quit_arrives(dir.path(), Duration::ZERO, 1);
-        assert!(delivered, "a failed ask was never repeated");
+        let (delivered, connections, result) =
+            clean_stop_until_a_quit_arrives(dir.path(), Duration::from_secs(3), 0);
+        assert!(delivered);
+        assert_eq!(connections, 1);
         assert!(result.is_ok());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_quit_whose_ask_failed_is_not_asked_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (delivered, connections, result) =
+            clean_stop_until_a_quit_arrives(dir.path(), Duration::ZERO, 1);
+        assert!(!delivered, "the quit was asked again");
+        assert_eq!(connections, 1);
+        assert!(result.is_err());
+    }
+
+    /// The monitor sees an exit on its next poll, so a quit that failed because
+    /// QEMU was already going is not a failure.
+    #[test]
+    #[cfg(unix)]
+    fn an_exit_seen_just_after_a_failed_ask_is_not_a_failure() {
+        use crate::control::private_qmp_tests::quit_server_after;
+        let dir = tempfile::tempdir().unwrap();
+        let _lock = origami_machine::control::lock_for_edit(dir.path(), "test").unwrap();
+        let refused = AtomicBool::new(false);
+        let (server, _quits) = quit_server_after(dir.path(), Duration::ZERO, move || {
+            refused.swap(true, Ordering::SeqCst)
+        });
+        let session = Arc::new(session_over(dir.path()));
+        let exiting = {
+            let session = session.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                *session.inner.exit.lock().unwrap() = Some(Exit {
+                    code: Some(0),
+                    signal: None,
+                    last_error: None,
+                });
+                session.inner.exited.notify_all();
+            })
+        };
+        let result = session.ask_quit();
+        exiting.join().unwrap();
+        server.join().unwrap();
+        let _ = session.inner.child.lock().unwrap().kill();
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_second_stop_joins_the_first_instead_of_asking_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let _lock = origami_machine::control::lock_for_edit(dir.path(), "test").unwrap();
+        let (server, quits) = crate::control::private_qmp_tests::quit_server_after(
+            dir.path(),
+            Duration::ZERO,
+            || true,
+        );
+        let session = session_over(dir.path());
+        session.ask_stop().unwrap();
+        // The fake QEMU took one connection and is gone: a second ask would fail.
+        session.ask_stop().unwrap();
+        assert!(quits.recv_timeout(Duration::from_secs(2)).is_ok());
+        server.join().unwrap();
+        let _ = session.inner.child.lock().unwrap().kill();
     }
 }

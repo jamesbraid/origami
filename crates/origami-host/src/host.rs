@@ -183,17 +183,15 @@ impl Host {
                 })))
             }
             Request::Quit {} => {
-                self.stop_in_background(Stop::Clean { timeout: None });
+                self.stop_clean(None)?;
                 ok(Reply::ok())
             }
             Request::Stop { clean, timeout } => {
-                self.stop_in_background(if clean {
-                    Stop::Clean {
-                        timeout: timeout.map(Duration::from_secs),
-                    }
+                if clean {
+                    self.stop_clean(timeout.map(Duration::from_secs))?;
                 } else {
-                    Stop::Force
-                });
+                    self.stop_in_background(Stop::Force);
+                }
                 ok(Reply::ok())
             }
             Request::SerialSend { data } => {
@@ -362,6 +360,19 @@ impl Host {
             .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "this machine has no CD-ROM drive"))
     }
 
+    /// Reply only once the quit is sent or has failed, so a failure reaches
+    /// the caller; the wait for the exit can take minutes and goes on behind.
+    fn stop_clean(&self, timeout: Option<Duration>) -> Result<(), Reply> {
+        self.session.ask_stop().map_err(|e| {
+            Reply::err(
+                ErrorKind::Engine,
+                format!("could not ask the machine to quit: {e}"),
+            )
+        })?;
+        self.stop_in_background(Stop::Clean { timeout });
+        Ok(())
+    }
+
     // A stop can take minutes (a CHD disk folds into its image), so the
     // reply does not wait for it; the caller waits on the runner's exit.
     fn stop_in_background(&self, how: Stop) {
@@ -369,7 +380,9 @@ impl Host {
         let _ = std::thread::Builder::new()
             .name("stop".into())
             .spawn(move || {
-                let _ = session.stop(how);
+                if let Err(error) = session.stop(how) {
+                    eprintln!("origami: stop failed: {error}");
+                }
             });
     }
 }

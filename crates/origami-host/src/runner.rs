@@ -514,4 +514,69 @@ mod private_tests {
         assert!(!socket.exists());
         assert!(record::read(&dir).is_err());
     }
+
+    #[test]
+    fn a_clean_stop_whose_quit_could_not_be_sent_is_answered_with_the_error() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::create_dir(root.path().join("state")).unwrap();
+        std::fs::create_dir(root.path().join("logs")).unwrap();
+        let dir = root.path().to_path_buf();
+        let socket = dir.join("control.sock");
+        let serial = dir.join("serial.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&serial).unwrap();
+        let runner_dir = dir.clone();
+        let runner_socket = socket.clone();
+        let (seen, session_seen) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            host_private(&runner_dir, "app", &runner_socket, |wake| {
+                let fake = origami_engine::fake::FakeEngine::new();
+                let plan = LaunchPlan::new("fake", runner_dir.clone(), serde_json::json!({}));
+                let session = fake.launch(plan, wake)?;
+                seen.send(fake.sessions()[0].clone()).unwrap();
+                Ok(Hosted {
+                    session,
+                    engine: "fake",
+                    engine_console: 0,
+                    engine_socket: Some(serial),
+                    qmp_port: 0,
+                    qmp_socket: None,
+                    events_port: 0,
+                    events_socket: None,
+                    name: "test".into(),
+                    engine_pid: 0,
+                    display_protocol: 0,
+                    engine_version: None,
+                    command_line: Vec::new(),
+                    removable: Vec::new(),
+                    connect_console: false,
+                    keep: Box::new(()),
+                })
+            })
+        });
+        let session = session_seen.recv().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while record::read(&dir).is_err() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut client = Client::connect_unix(&socket, Duration::from_secs(2)).unwrap();
+        session.fail_stop_ask("boom");
+        let stop = Request::Stop {
+            clean: true,
+            timeout: None,
+        };
+        let error = client.call_data(&stop).unwrap_err().to_string();
+        assert!(error.contains("boom"), "{error}");
+        // Nothing waits for an exit that was never asked for.
+        let status = client.call_data(&Request::Status {}).unwrap();
+        assert_eq!(status["state"], "running");
+        client
+            .call_data(&Request::Stop {
+                clean: false,
+                timeout: None,
+            })
+            .unwrap();
+        thread.join().unwrap().unwrap();
+    }
 }

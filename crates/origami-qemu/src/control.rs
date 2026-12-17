@@ -168,8 +168,15 @@ pub fn running(dir: &Path) -> Result<Option<Record>> {
 pub(crate) fn send_quit(qmp: &mut Qmp) -> Result<()> {
     match qmp.execute(&qmp::quit {}) {
         Ok(_) => Ok(()),
-        // QEMU took the quit and is closing the connection as it exits.
-        Err(qapi::ExecuteError::Io(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
+        // QEMU took the quit and is closing the connection as it exits, cleanly or reset.
+        Err(qapi::ExecuteError::Io(error))
+            if matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::BrokenPipe
+            ) =>
+        {
             Ok(())
         }
         Err(error) => Err(error.into()),
@@ -207,7 +214,7 @@ fn runner_client(record: &Record) -> Option<origami_protocol::Client> {
 /// lives.
 ///
 /// A live runner owns QMP, which takes one client, so it sends the one quit.
-/// Only a machine with no runner to ask is quit over QMP from here.
+/// Only a machine whose runner is gone or does not answer is quit over QMP here.
 pub fn stop(dir: &Path) -> Result<()> {
     stop_within(dir, COMMAND_TIMEOUT)
 }
@@ -934,6 +941,34 @@ pub(crate) mod private_qmp_tests {
             .expect("stop never returned")
             .expect("stop failed though the machine stopped");
         assert_eq!((connections, quits), (1, 1));
+    }
+
+    /// QEMU that took the quit may close on it with a reset, not a clean end of stream.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_quit_whose_connection_is_reset_was_taken() {
+        use std::io::{BufRead, BufReader};
+        let dir = tempfile::tempdir().unwrap();
+        let _lock = origami_machine::control::lock_for_edit(dir.path(), "test").unwrap();
+        let record = private_record(dir.path());
+        let listener = UnixListener::bind(dir.path().join("qmp")).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            stream.write_all(b"{\"QMP\":{\"version\":{\"qemu\":{\"major\":11,\"minor\":1,\"micro\":0},\"package\":\"\"},\"capabilities\":[]}}\n").unwrap();
+            let mut line = String::new();
+            for reply in [r#"{"return":{}}"#, r#"{"return":{"name":"expected"}}"#] {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                writeln!(stream, "{reply}").unwrap();
+            }
+            // Closing with the quit unread resets the client's connection.
+            std::thread::sleep(Duration::from_millis(300));
+        });
+        let mut qmp = verified_qmp(&record).unwrap();
+        let result = send_quit(&mut qmp);
+        server.join().unwrap();
+        assert!(result.is_ok(), "{result:?}");
     }
 
     /// A control socket owned by another process is not the record's runner:

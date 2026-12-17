@@ -172,6 +172,13 @@ pub trait Session: Send + Sync {
 
     fn stop(&self, how: Stop) -> Result<()>;
 
+    /// Tell the machine to quit and return once that is sent or has failed,
+    /// without waiting for the exit. A later clean `stop` does not ask again.
+    /// An engine that cannot tell the two apart leaves this to `stop`.
+    fn ask_stop(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// The session's state. A UI thread polls it, so it must not wait on the
     /// engine's program: keep it current from a thread of the session.
     fn status(&self) -> Facts;

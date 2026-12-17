@@ -434,6 +434,7 @@ impl Engine for FakeEngine {
         console.write_out(BANNER);
         let session = Arc::new(FakeSession {
             ignores_stop: AtomicBool::new(false),
+            stop_ask_error: Mutex::new(None),
             id: MachineId(self.next_id.fetch_add(1, Ordering::Relaxed)),
             dir: plan.dir().to_path_buf(),
             wake,
@@ -474,6 +475,7 @@ struct Record {
 
 pub struct FakeSession {
     ignores_stop: AtomicBool,
+    stop_ask_error: Mutex<Option<String>>,
     id: MachineId,
     dir: PathBuf,
     wake: Wake,
@@ -548,6 +550,11 @@ impl FakeSession {
     /// or exits, as a guest that ignores the request does.
     pub fn ignore_clean_stop(&self) {
         self.ignores_stop.store(true, Ordering::Release);
+    }
+
+    /// Make telling the machine to quit fail with `message`.
+    pub fn fail_stop_ask(&self, message: &str) {
+        *self.stop_ask_error.lock().unwrap() = Some(message.into());
     }
 
     /// The guest dies with `code`, having said `message` last.
@@ -711,6 +718,13 @@ impl Session for FakeSession {
             .screendumps
             .push((head, path.into()));
         Ok(())
+    }
+
+    fn ask_stop(&self) -> Result<()> {
+        match &*self.stop_ask_error.lock().unwrap() {
+            Some(message) => Err(message.clone().into()),
+            None => Ok(()),
+        }
     }
 
     fn stop(&self, how: Stop) -> Result<()> {
