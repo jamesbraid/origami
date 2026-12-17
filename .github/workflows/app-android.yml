@@ -146,7 +146,7 @@ jobs:
     runs-on: podman-kvm
     container:
       image: docker.io/library/node:22-trixie
-    timeout-minutes: 55
+    timeout-minutes: 65
     env:
       ANDROID_HOME: /opt/android-rig/sdk
       ANDROID_AVD_HOME: /opt/android-rig/avd
@@ -187,7 +187,7 @@ jobs:
             :app:assembleDebug :app:assembleDebugAndroidTest
       # The shared rig directory can hold other AVDs, so only this job's own names are made and removed.
       # The runner's step limit does not stop a script, so each script ends itself at DEADLINE_SECONDS, a few minutes
-      # inside the limit, and the upload still runs within the job's 55 minutes.
+      # inside the limit, and the upload still runs within the job's 65 minutes.
       - name: Boot the emulator
         id: boot
         timeout-minutes: 20
@@ -202,6 +202,15 @@ jobs:
         env:
           DEADLINE_SECONDS: 1920
         run: apps/android/ci/instrumented-run.sh "$RUNNER_TEMP/instrumented"
+      # The emulator runs the app's arm64 code through a translator, and a child forked from it could hang before
+      # exec. This starts children while other threads run cold arm64 code; it builds its own arm64 app.
+      - name: Start children under arm64 translation
+        timeout-minutes: 10
+        env:
+          DEADLINE_SECONDS: 540
+        run: |
+          rustup target add aarch64-linux-android
+          apps/android/ci/spawn-bench.sh "$RUNNER_TEMP/spawn-bench"
       # The scripts save their own evidence when a call stalls or the deadline passes; this covers a failure with none.
       - name: Save the device state
         if: failure() && steps.boot.outcome != 'skipped'
@@ -225,6 +234,10 @@ jobs:
             ${{ runner.temp }}/instrumented/device.txt
             ${{ runner.temp }}/instrumented/results.txt
             ${{ runner.temp }}/instrumented/evidence*.txt
+            ${{ runner.temp }}/spawn-bench/instrument.txt
+            ${{ runner.temp }}/spawn-bench/ps.txt
+            ${{ runner.temp }}/spawn-bench/logcat.txt
+            ${{ runner.temp }}/spawn-bench/evidence*.txt
             ${{ env.ANDROID_AVD_HOME }}/origami-itest-phone.log
           if-no-files-found: ignore
           retention-days: 14

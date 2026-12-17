@@ -1,0 +1,16 @@
+[package]
+name = "origami-spawn-bench"
+version = "0.0.0"
+publish = false
+edition = "2021"
+rust-version = "1.95"
+license = "BSD-3-Clause"
+description = "The native half of the Android spawn hang benchmark, loaded only by a device test"
+
+[lib]
+name = "spawnbench"
+crate-type = ["cdylib"]
+
+[dependencies]
+origami-machine = { path = "../origami-machine" }
+libc = "0.2"

@@ -417,6 +417,12 @@ starts. A test binary that spawned with plain std `Command`, with no `pre_exec`,
 an address in the anonymous mapping just after the library. A hand transcription of
 those measurements is in the evidence store under `android-translator-fork-20261212`.
 
+`apps/android/ci/spawn-bench.sh OUT` reproduces it on a booted emulator, and the `instrumented` job
+of `app-android.yml` runs it after the other device tests. It builds an arm64 debug app and test
+APK with the fake engine, so the process is translated on an x86_64 emulator. Four native threads
+keep running freshly generated arm64 code while `SpawnBenchTest` starts `/system/bin/true` through
+`ManagedChild::spawn` 30 times; each start must exec and end within 15 seconds.
+
 ## Machine list and state
 
 The CLI reads its machine offerings from the QEMU it launches. It starts that

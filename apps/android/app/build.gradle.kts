@@ -80,6 +80,11 @@ android {
         sourceSets["main"].jniLibs.srcDir("$root/jniLibs")
         sourceSets["main"].assets.srcDir("$root/assets")
     }
+    // Native libraries only a device test loads, such as the spawn benchmark's; the test APK has
+    // its own ABI, so this belongs with a `-PorigamiDebugApp=true` (arm64) build.
+    providers.gradleProperty("origamiTestNatives").orNull?.let { root ->
+        sourceSets["androidTest"].jniLibs.srcDir(root)
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

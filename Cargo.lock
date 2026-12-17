@@ -5217,6 +5217,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "origami-spawn-bench"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "origami-machine",
+]
+
+[[package]]
 name = "origami-terminal"
 version = "0.0.0"
 dependencies = [
