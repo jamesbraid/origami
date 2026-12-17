@@ -83,11 +83,20 @@ jobs:
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           $work = "$env:RUNNER_TEMP\installer"
-          foreach ($zip in Get-ChildItem dist\origami-*-windows-*.zip) {
-            build/installer/build.ps1 -Archive $zip.FullName -Out out -Work $work -Iscc $iscc -SignCommand $env:SIGN_COMMAND
-            # The older build the upgrade test installs first; it is never published.
-            build/installer/build.ps1 -Archive $zip.FullName -Out old -Work $work -Iscc $iscc -Version 0.0.1-old -Stale
+          # One process per architecture: ISCC runs on one core and each build has its own stage directory.
+          $jobs = foreach ($zip in Get-ChildItem dist\origami-*-windows-*.zip) {
+            Start-Job -ArgumentList $PWD.Path, $zip.FullName, $iscc, $work, $env:SIGN_COMMAND -ScriptBlock {
+              param($dir, $zip, $iscc, $work, $sign)
+              Set-Location $dir
+              $ErrorActionPreference = 'Stop'
+              build/installer/build.ps1 -Archive $zip -Out out -Work $work -Iscc $iscc -SignCommand $sign
+              # The older build the upgrade test installs first; it is never published.
+              build/installer/build.ps1 -Archive $zip -Out old -Work $work -Iscc $iscc -Version 0.0.1-old -Stale
+            }
           }
+          $jobs | Wait-Job | Out-Null
+          foreach ($j in $jobs) { Receive-Job $j }
+          if ($jobs | Where-Object State -ne 'Completed') { throw 'an installer build failed' }
           Get-ChildItem out, old | Select-Object FullName, Length
       - name: The setups and their uninstallers are signed
         if: steps.sign-win.outputs.sign == 'true'
