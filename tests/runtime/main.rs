@@ -78,6 +78,10 @@ fn run(root: &Path, command: &str, machine: &Path, extra: &[&str]) -> Result<Out
 /// open its storage and answer on QMP. A machine that has not been told to
 /// run reports `prelaunch`; `paused` is what it reports after `stop`.
 fn start_and_stop(root: &Path, machine: &Path) -> Result<(), String> {
+    // Windows charges a started machine its whole RAM against the commit limit, so there
+    // one machine runs at a time, from its start until it is stopped and reaped.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = cfg!(windows).then(|| ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner()));
     let start = ["--background", "--display", "none", "--qemu-arg=-S"];
     run(root, "run", machine, &start).map_err(|error| {
         let log = fs::read_to_string(machine.join("logs/runner.log")).unwrap_or_default();
@@ -289,10 +293,8 @@ fn every_preset_creates_reopens_and_starts_paused() {
         }
     }
     // A few at a time: most of a start is QEMU allocating and the product
-    // waiting for it. Windows charges a started machine its whole RAM against
-    // the commit limit, so there one preset runs at a time: each machine is
-    // stopped and reaped before the next preset starts.
-    let workers = if cfg!(windows) { 1 } else { 4 };
+    // waiting for it, and each command asks a fresh QEMU for its machine list.
+    let workers = 4;
     let presets = origami_machine::presets(&machines);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let found = std::sync::Mutex::new(Vec::new());
