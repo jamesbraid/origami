@@ -357,7 +357,20 @@ fn ensure_image(engine: &str, image: &str, named: bool, tree: &Path, rust: &str)
     build_image(engine, image, tree, rust)
 }
 
+/// The container takes Linux paths, which `Path::join` renders with backslashes on Windows.
+fn refuse_host(family: &str) -> Result<()> {
+    if family != "unix" {
+        return Err(format!(
+            "cargo xtask container does not support a {family} host: its mounts and variables \
+             are Linux paths. Run it from a Linux shell or inside WSL"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 pub fn run(args: &[String]) -> Result<()> {
+    refuse_host(std::env::consts::FAMILY)?;
     let settings = parse(args)?;
     let tree = root();
     let engine = std::env::var("CONTAINER_ENGINE").unwrap_or_else(|_| "podman".into());
@@ -621,6 +634,16 @@ mod tests {
         let error = keep_id("/nonexistent/engine").unwrap_err().to_string();
         assert!(
             error.contains("/nonexistent/engine") && error.contains("CONTAINER_ENGINE"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_host_whose_paths_are_not_linux_paths_is_refused() {
+        assert!(refuse_host("unix").is_ok());
+        let error = refuse_host("windows").unwrap_err().to_string();
+        assert!(
+            error.contains("windows") && error.contains("Linux"),
             "{error}"
         );
     }

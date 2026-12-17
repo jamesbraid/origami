@@ -198,8 +198,8 @@ to create native thread".
 podman and Docker apart by what `--version` prints, and runs as your user with
 `--userns=keep-id` under rootless podman and `--user UID:GID` otherwise. Only
 rootless podman 5.8 on Linux has been run; Docker and rootful podman are
-untested. Hosts with SELinux enforcing are refused. The host needs a Rust
-toolchain only to run xtask.
+untested. Hosts with SELinux enforcing and Windows hosts are refused. The host
+needs a Rust toolchain only to run xtask.
 
 ### Debug APK
 
