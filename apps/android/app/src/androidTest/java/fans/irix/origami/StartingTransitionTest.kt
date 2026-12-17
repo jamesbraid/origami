@@ -121,7 +121,7 @@ class StartingTransitionTest {
                                             captureStarting("reduced-motion", night)
                                         }
                                         // The clock is manual, so a frame the one advance above missed is never drawn unless the wait asks for it.
-                                        if (motion) compose.waitUntil(30_000) {
+                                        if (motion) compose.waitUntil(10_000) {
                                             compose.mainClock.advanceTimeByFrame()
                                             isOverlayBackdrop(windowPixel(screenX, screenY))
                                         }

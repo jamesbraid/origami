@@ -60,12 +60,15 @@ class StartingScreenTest {
                 })
             }
         }
-        compose.waitUntil(20_000) { compose.onAllNodesWithText("Booting IRIX").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { reads.get() >= 1 }
+        // The poll waits 500 ms on the test clock, which a wait advances only a frame per check.
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Booting IRIX").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Booting IRIX").assertIsDisplayed()
         compose.runOnIdle { visible = false }
         compose.waitForIdle()
         val stopped = reads.get()
-        Thread.sleep(800)
+        compose.mainClock.advanceTimeBy(1_000)
         compose.runOnIdle { assertEquals(stopped, reads.get()) }
     }
 
@@ -90,13 +93,13 @@ class StartingScreenTest {
                 }
             }
         }
-        Thread.sleep(700)
+        compose.mainClock.advanceTimeBy(1_000)
         assertEquals(0, reads.get())
         compose.runOnIdle { owner.registry.currentState = Lifecycle.State.STARTED }
-        compose.waitUntil(20_000) { reads.get() > 0 }
+        compose.waitUntil(5_000) { reads.get() > 0 }
         compose.runOnIdle { owner.registry.currentState = Lifecycle.State.CREATED }
         val stopped = reads.get()
-        Thread.sleep(800)
+        compose.mainClock.advanceTimeBy(1_000)
         assertEquals(stopped, reads.get())
     }
 
@@ -105,9 +108,9 @@ class StartingScreenTest {
         compose.setContent {
             MaterialTheme { StartingScreen(machineKey = key, readConsole = { "$it boot".toByteArray() }) }
         }
-        compose.waitUntil(20_000) { compose.onAllNodesWithText("indy boot").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("indy boot").fetchSemanticsNodes().isNotEmpty() }
         compose.runOnIdle { key = "octane" }
-        compose.waitUntil(20_000) { compose.onAllNodesWithText("octane boot").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("octane boot").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("octane boot").assertIsDisplayed()
         compose.onNodeWithText("indy boot").assertDoesNotExist()
     }
