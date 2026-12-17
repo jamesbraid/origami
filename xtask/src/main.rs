@@ -371,6 +371,13 @@ fn describe_in(tree: &Path, pushed: Option<&str>) -> String {
         .unwrap_or(version)
 }
 
+/// The macOS and Windows apps put their own iris runner at bin/origami, so the plain one is not built.
+fn skips_plain_runner(options: &Options, platform: &str) -> bool {
+    options.app
+        && options.prebuilt.is_none()
+        && (platform.starts_with("macos") || platform.starts_with("windows"))
+}
+
 fn dist(options: &Options) -> Result<()> {
     let platform = native(options)?;
     let version = describe();
@@ -407,16 +414,19 @@ fn dist(options: &Options) -> Result<()> {
         None => target_dir().join("release"),
     };
     let name = exe("origami", platform);
+    let skip_plain = skips_plain_runner(options, platform);
     let built = match prebuilt {
         Some(dir) => dir.join(&name),
         None => {
-            run(cargo(&[
-                "build",
-                "--release",
-                "--locked",
-                "--bin",
-                "origami",
-            ]))?;
+            if !skip_plain {
+                run(cargo(&[
+                    "build",
+                    "--release",
+                    "--locked",
+                    "--bin",
+                    "origami",
+                ]))?;
+            }
             release.join(&name)
         }
     };
@@ -426,7 +436,9 @@ fn dist(options: &Options) -> Result<()> {
         fs::remove_dir_all(&stage)?;
     }
     archive::copy_tree(&tree, &stage)?;
-    archive::copy_file(&built, &stage.join("bin").join(&name))?;
+    if !skip_plain {
+        archive::copy_file(&built, &stage.join("bin").join(&name))?;
+    }
     let licenses = stage.join("share/origami/licenses");
     archive::copy_file(&root().join("LICENSE"), &licenses.join("origami.LICENSE"))?;
     fs::write(
@@ -768,6 +780,25 @@ mod tests {
             }
         }
         dir
+    }
+
+    #[test]
+    fn only_the_macos_and_windows_apps_skip_the_plain_runner_build() {
+        let app = Options {
+            app: true,
+            ..Options::default()
+        };
+        assert!(skips_plain_runner(&app, "macos-x86_64"));
+        assert!(skips_plain_runner(&app, "macos-arm64"));
+        assert!(skips_plain_runner(&app, "windows-arm64"));
+        assert!(!skips_plain_runner(&app, "linux-x86_64"));
+        let prebuilt = Options {
+            app: true,
+            prebuilt: Some("prebuilt".into()),
+            ..Options::default()
+        };
+        assert!(!skips_plain_runner(&prebuilt, "windows-x86_64"));
+        assert!(!skips_plain_runner(&Options::default(), "macos-arm64"));
     }
 
     #[test]
