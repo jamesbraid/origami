@@ -2094,6 +2094,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Material has no custom duration: Indefinite [visuals] are dismissed the toast time after they show. */
+    private suspend fun showForToastTime(visuals: SnackbarVisuals): SnackbarResult = coroutineScope {
+        val timeout = launch {
+            snapshotFlow { snackbars.currentSnackbarData?.visuals }.first { it === visuals }
+            delay(Tokens.Motion.toastMs.toLong())
+            snackbars.currentSnackbarData?.takeIf { it.visuals === visuals }?.dismiss()
+        }
+        snackbars.showSnackbar(visuals).also { timeout.cancel() }
+    }
+
     private fun offerReadyScreen(key: String) {
         val local = session ?: return
         screenReadyOffered = key
@@ -2107,15 +2117,7 @@ class MainActivity : ComponentActivity() {
         }
         screenReadyOffer = lifecycleScope.launch {
             try {
-                val result = coroutineScope {
-                    // Material has no custom duration: dismiss it after the toast time, counted from when it shows.
-                    val timeout = launch {
-                        snapshotFlow { snackbars.currentSnackbarData?.visuals }.first { it === visuals }
-                        delay(Tokens.Motion.toastMs.toLong())
-                        snackbars.currentSnackbarData?.takeIf { it.visuals === visuals }?.dismiss()
-                    }
-                    snackbars.showSnackbar(visuals).also { timeout.cancel() }
-                }
+                val result = showForToastTime(visuals)
                 if (result == SnackbarResult.ActionPerformed && serialKey == key && navigation.selectedKey == key) {
                     serial?.showSurface(OrigamiSurface.SCREEN)
                     retireSerial()
@@ -2573,10 +2575,15 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Confirmations() {
         // A failure is transient: it shows as a snackbar and clears when that goes.
-        error?.let { message ->
-            LaunchedEffect(message) {
-                snackbars.showSnackbar(message, withDismissAction = true, duration = SnackbarDuration.Long)
-                if (error == message) error = null
+        error?.let { failure ->
+            LaunchedEffect(failure) {
+                showForToastTime(object : SnackbarVisuals {
+                    override val message = failure
+                    override val actionLabel: String? = null
+                    override val withDismissAction = true
+                    override val duration = SnackbarDuration.Indefinite
+                })
+                if (error == failure) error = null
             }
         }
         if (discardSetup) {

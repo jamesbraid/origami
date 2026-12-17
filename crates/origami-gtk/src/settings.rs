@@ -155,8 +155,8 @@ fn apply_with(
                     .collect();
                 reopen(&app, &parent, &m, &dialog, notes)
             }
-            Ok(Err(e)) => dialog.add_toast(adw::Toast::new(&e)),
-            Err(_) => dialog.add_toast(adw::Toast::new("the change could not be applied")),
+            Ok(Err(e)) => dialog.add_toast(crate::window::new_toast(&e)),
+            Err(_) => dialog.add_toast(crate::window::new_toast("the change could not be applied")),
         }
     });
 }
@@ -1139,9 +1139,9 @@ fn media(
             }
             Ok(Err(e)) => {
                 eprintln!("origami-gtk: CD change refused: {e}");
-                dialog.add_toast(adw::Toast::new(&e))
+                dialog.add_toast(crate::window::new_toast(&e))
             }
-            Err(_) => dialog.add_toast(adw::Toast::new("the CD could not be changed")),
+            Err(_) => dialog.add_toast(crate::window::new_toast("the CD could not be changed")),
         }
     });
 }

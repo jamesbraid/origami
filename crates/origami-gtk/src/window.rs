@@ -1558,10 +1558,26 @@ fn switch(
     );
 }
 
+/// Milliseconds as the whole seconds `adw::Toast` takes, at least 1: 0 means it never times out.
+fn whole_secs(ms: f64) -> u32 {
+    ((ms / 1000.0).round() as u32).max(1)
+}
+
+fn toast_secs() -> u32 {
+    whole_secs(origami_core::tokens::motion::TOAST_MS)
+}
+
+pub(crate) fn new_toast(title: &str) -> adw::Toast {
+    adw::Toast::builder()
+        .title(title)
+        .timeout(toast_secs())
+        .build()
+}
+
 /// A short message over the window the user is working in.
 pub fn toast(app: &App, text: &str) {
     if let Some(w) = active(app) {
-        w.toasts.add_toast(adw::Toast::new(text));
+        w.toasts.add_toast(new_toast(text));
     }
 }
 
@@ -1584,7 +1600,7 @@ pub fn toast_for(app: &App, kind: &ToastKind, action: impl Fn() + 'static) {
 fn toast_in(w: &Win, kind: &ToastKind, action: impl Fn() + 'static) {
     let t = core_toast(kind, Platform::Linux);
     LAST_TOAST.with_borrow_mut(|l| *l = t.text.clone());
-    let toast = adw::Toast::builder().title(&t.text).build();
+    let toast = new_toast(&t.text);
     if let Some(label) = &t.action {
         toast.set_button_label(Some(label));
         toast.connect_button_clicked(move |_| action());
@@ -1669,7 +1685,7 @@ fn screenshot(w: &Rc<Win>, m: &MachineUi) {
             let weak = Rc::downgrade(w);
             let win = w.win.clone();
             let t = core_toast(&ToastKind::ScreenshotSaved, Platform::Linux);
-            let toast = adw::Toast::builder().title(&t.text).build();
+            let toast = new_toast(&t.text);
             toast.set_button_label(t.action.as_deref());
             toast.connect_button_clicked(move |_| {
                 if weak.upgrade().is_some() {
@@ -2589,8 +2605,17 @@ fn show_inventory(app: &Rc<App>, about: &glib::WeakRef<adw::AboutDialog>) {
 
 #[cfg(test)]
 mod tests {
-    use super::start_enabled;
+    use super::{start_enabled, whole_secs};
     use std::cell::Cell;
+
+    #[test]
+    fn milliseconds_become_whole_seconds() {
+        assert_eq!(whole_secs(4000.0), 4);
+        assert_eq!(whole_secs(4400.0), 4);
+        assert_eq!(whole_secs(4600.0), 5);
+        // A timeout of 0 would mean never, so a short time still shows for a second.
+        assert_eq!(whole_secs(400.0), 1);
+    }
 
     #[test]
     fn the_start_problem_is_asked_only_of_a_machine_that_could_start() {

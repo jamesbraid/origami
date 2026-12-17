@@ -572,7 +572,7 @@ final class AppModel: ObservableObject {
     func announce(_ text: String, reveal: URL? = nil, action: String? = nil, screenOf: String? = nil, showMachine: String? = nil) {
         let n = Notice(text: text, reveal: reveal, action: action, screenOf: screenOf, showMachine: showMachine)
         notice = n
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { MainActor.assumeIsolated { if self.notice == n { self.notice = nil } } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Double(Tokens.Motion.toastMs) / 1000) { MainActor.assumeIsolated { if self.notice == n { self.notice = nil } } }
     }
 
     /// One of the core's toasts.

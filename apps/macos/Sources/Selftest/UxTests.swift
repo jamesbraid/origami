@@ -115,6 +115,13 @@ func uxChecksAtRest(app: AppModel, host: CoreHost, library: String, out: String,
         app.droppedDisk = nil; app.wantNewMachine = false
     }
 
+    // A toast stays for the shared token's time: still up a second before it, gone a second after.
+    let toastSeconds = Double(Tokens.Motion.toastMs) / 1000
+    app.announce("toast time")
+    spin(toastSeconds - 1)
+    let stillUp = app.notice?.text == "toast time"
+    check("a-toast-lasts-the-shared-token-time", stillUp && waitFor(2) { app.notice == nil }, ["still_up": stillUp])
+
     // Remove: the core's alert, then the machine is gone and a toast says so. The core's fake build stands in for the Trash.
     if makeFakeMachine(host, library: library, name: "spare") == nil {
         app.rescanNow()

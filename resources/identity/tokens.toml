@@ -42,7 +42,7 @@ toolbar = 16
 row_dot = 7
 empty_state = 64
 
-# Durations in milliseconds. Not yet used.
+# Durations in milliseconds. toast_ms is used by every app, fade_ms by Windows; capture_hint_ms is not yet used.
 [motion]
 toast_ms = 4000
 capture_hint_ms = 3000

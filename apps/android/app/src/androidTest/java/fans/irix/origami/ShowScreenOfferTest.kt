@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.SystemClock
+import androidx.compose.runtime.MutableState
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
@@ -73,6 +74,29 @@ class ShowScreenOfferTest {
         compose.waitUntil(toastMs + 6_000) { !shown() }
         val lived = SystemClock.elapsedRealtime() - seen
         assertTrue("The snackbar went after $lived ms, not the toast's $toastMs ms", lived >= toastMs - 1_000)
+    }
+
+    // The error snackbar follows the same token as the ready offer, not Material's Long (about 10 s).
+    @Test fun anErrorSnackbarTimesOutAfterTheToastTime() {
+        val message = "Something failed ${System.nanoTime()}"
+        fun shown() = compose.onAllNodesWithText(message).fetchSemanticsNodes().isNotEmpty()
+        compose.activityRule.scenario.onActivity {
+            @Suppress("UNCHECKED_CAST")
+            val error = MainActivity::class.java.getDeclaredField("error\$delegate")
+                .apply { isAccessible = true }.get(it) as MutableState<String?>
+            error.value = message
+        }
+        compose.waitUntil(10_000) { shown() }
+        // The effect's delay runs on the test clock, which waitUntil advances only a frame per check.
+        val toastMs = Tokens.Motion.toastMs.toLong()
+        compose.mainClock.advanceTimeBy(toastMs - 1_000)
+        assertTrue("The error snackbar went before the toast's $toastMs ms", shown())
+        compose.mainClock.advanceTimeBy(2_000)
+        try {
+            compose.waitUntil(2_000) { !shown() }
+        } catch (failure: ComposeTimeoutException) {
+            throw AssertionError("The error snackbar was still up ${toastMs + 1_000} ms after it showed, not the toast's $toastMs ms", failure)
+        }
     }
 
     private fun hasTag(tag: String) = compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
