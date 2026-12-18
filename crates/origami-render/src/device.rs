@@ -40,23 +40,42 @@ pub struct Gpu {
 
 type Hold = Arc<dyn std::any::Any + Send + Sync>;
 
-/// A thread that waits for the device to go idle and then drops what it was
-/// handed, so the caller never blocks on the GPU.
-struct Reaper(std::sync::Mutex<std::sync::mpsc::Sender<Hold>>);
+/// A thread that runs `idle` (wait for the device) and then drops what it was handed, so the
+/// caller never blocks on the GPU.
+struct Reaper {
+    tx: std::sync::Mutex<Option<std::sync::mpsc::Sender<Hold>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
 
 impl Reaper {
-    fn new(device: wgpu::Device) -> Reaper {
+    fn new(mut idle: impl FnMut() + Send + 'static) -> Reaper {
         let (tx, rx) = std::sync::mpsc::channel::<Hold>();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("gpu-reaper".into())
             .spawn(move || {
                 while let Ok(hold) = rx.recv() {
-                    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                    idle();
                     drop(hold);
                 }
             })
             .expect("a thread");
-        Reaper(std::sync::Mutex::new(tx))
+        Reaper {
+            tx: std::sync::Mutex::new(Some(tx)),
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Reaper {
+    /// Wait for the thread's device handle to go, so the last one is the dropper's: Vulkan
+    /// objects freed on this thread are then destroyed here, in order, not by a racing thread.
+    fn drop(&mut self) {
+        self.tx.get_mut().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(thread) = self.thread.take() {
+            if thread.thread().id() != std::thread::current().id() {
+                let _ = thread.join();
+            }
+        }
     }
 }
 
@@ -124,7 +143,12 @@ impl Gpu {
                 errors.note(format!("device lost ({reason:?}): {message}"));
             });
         }
-        let reaper = Arc::new(Reaper::new(device.clone()));
+        let reaper = Arc::new(Reaper::new({
+            let device = device.clone();
+            move || {
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            }
+        }));
         Ok(Gpu {
             instance,
             adapter,
@@ -138,8 +162,10 @@ impl Gpu {
 
     /// Keep `hold` alive until everything submitted so far has finished.
     pub fn release_when_idle(&self, hold: Hold) {
-        let tx = self.reaper.0.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = tx.send(hold);
+        let tx = self.reaper.tx.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(tx) = tx.as_ref() {
+            let _ = tx.send(hold);
+        }
     }
 
     /// The adapter is a CPU renderer (lavapipe, llvmpipe).
@@ -150,5 +176,35 @@ impl Gpu {
     pub fn describe(&self) -> String {
         let i = self.adapter.get_info();
         format!("{} ({:?}, {:?})", i.name, i.backend, i.device_type)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Drops slowly, so the reaper thread is still busy when its owner goes.
+    struct Slow;
+
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn dropping_the_reaper_waits_for_its_thread_and_what_it_captured() {
+        let device = Arc::new(());
+        let reaper = Reaper::new({
+            let device = device.clone();
+            move || {
+                let _ = &device;
+            }
+        });
+        let tx = reaper.tx.lock().unwrap();
+        tx.as_ref().unwrap().send(Arc::new(Slow)).unwrap();
+        drop(tx);
+        drop(reaper);
+        assert_eq!(Arc::strong_count(&device), 1);
     }
 }
