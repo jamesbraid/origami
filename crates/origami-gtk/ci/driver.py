@@ -476,6 +476,8 @@ def diagnostics_window(a, name=None):
         return None
     # The button has a size once the window has been laid out.
     got = a.wait("laid out", lambda: (shown() or {}).get("copy_bounds", [0, 0, 0])[2] > 60 and shown(), 5, 0.2) or got
+    # The versions and the host are read off the UI thread; copying before they arrive copies "Reading…".
+    got = a.wait("the versions", lambda: "Architecture:" in (shown() or {}).get("report", "") and shown(), 60, 0.2) or got
     wins = window_ids("Diagnostics")
     if wins and got.get("copy_bounds"):
         b = got["copy_bounds"]
