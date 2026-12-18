@@ -27,7 +27,7 @@
   park their idle processors, cutting host CPU by up to 92% under IRIX 6.5.30.
 - **One window.** The library sidebar replaces in-window tabs, and each
   machine has its own console.
-- **Better emulation** (QEMU sgi-origami 11.1.90-11). O2 OpenGL runs Quake
+- **Better emulation** (QEMU sgi-origami 11.1.90-12). O2 OpenGL runs Quake
   and PrBoom, faster. Smoke plays every frame, Flame records from the
   Octane's digital audio, and Inferno on the Onyx2 shows every frame. The
   Onyx 350 has USB, and the Fuel offers a VPro V10. Origin 3000 and 3800
@@ -42,8 +42,13 @@ Also:
 - macOS: Fit to window moves to Cmd+Option+9; Cmd+1 to 9 pick library rows.
 - A machine that pauses because its disk is full says so in a notice, on
   every desktop.
+- Notices stay up for 4 seconds on every platform, as on Windows. macOS
+  kept them for 6 seconds, Linux for libadwaita's 5, and Android's error
+  notices for about 10.
 - Iris machines can have shared folders on the desktops. The runner refused
   them before.
+- The bundled QEMU carries its complete licence texts in every build,
+  Android included.
 
 Fixed:
 - New Machine defaulted to the Fuel instead of the Octane2.
@@ -53,6 +58,10 @@ Fixed:
 - Octane SI: the Icon Catalog showed wrong colours after it moved.
 - Linux and macOS: Cancel start did nothing while a slow start was running, and
   the machine came up anyway. It now cancels the start.
+- A machine whose QEMU took more than two minutes to answer after starting,
+  for example on a busy host, was killed as a failed start. A start now
+  waits until QEMU answers or exits, or you cancel it, and Cancel stops a
+  QEMU that is still starting.
 - macOS and Windows: Start stayed enabled while the machine could not start, for
   example during a settings edit, and the start failed with a bare "busy"
   error. Start is now off, or the refusal gives the reason.
@@ -62,18 +71,14 @@ Fixed:
 - Power off could wait forever, on Android and the desktops. The app sent
   QEMU's quit and hung up at once. QEMU drops a quit still queued when its
   client disconnects, and a quit sent while QEMU is busy, for example just
-  after a start, is still queued. The app now waits for QEMU's reply and asks
-  again if none comes.
+  after a start, is still queued. The machine's runner now sends the quit
+  once, on its own connection to QEMU, and waits for the machine to stop.
+- Indy and Indigo2: a running machine could end as if the guest had powered
+  off when a guest reset, a monitor command or a debugger stopped its
+  processor for a moment.
 - Windows: messages that name a machine's folder, such as the share and
   install errors, showed a `\\?\C:\...` path, and a command copied from them
   carried it. They show `C:\...` now.
-
-Known issues:
-- Android: on an x86_64 Android emulator that runs the arm64 build through
-  its translator, about 2 starts in 12 hang before the machine is created,
-  because a forked child can wait forever before `exec`. Real ARM devices are not
-  affected. See
-  [Booting a published APK](https://github.com/jamesbraid/origami/blob/main/dev/development.md#booting-a-published-apk).
 
 ## 0.7.1 - 2026-12-03
 
