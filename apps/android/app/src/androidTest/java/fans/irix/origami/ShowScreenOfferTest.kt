@@ -115,8 +115,9 @@ class ShowScreenOfferTest {
             compose.onNodeWithText(name).performClick()
             compose.waitUntil(10_000) { hasTag("machine-start-$key") }
             compose.onNodeWithTag("machine-start-$key").assertIsEnabled().performClick()
-            compose.waitUntil(45_000) { hasTag("guest-surface") || hasTag("serial-terminal") }
-            // Choosing the console fixes the surface, so the console cannot move to the screen by itself.
+            // The stage opens the screen by itself soon after the picture is lit, and that cancels the offer. A console
+            // chosen before it decides can lose the race, so choose it once the screen is up.
+            compose.waitUntil(45_000) { hasTag("guest-surface") }
             compose.activityRule.scenario.onActivity { requestSurface.invoke(it, key, OrigamiSurface.CONSOLE) }
             compose.waitUntil(10_000) { hasTag("serial-terminal") && !hasTag("guest-surface") && hasTag("show-screen") }
             test { compose.activityRule.scenario.onActivity { offerReadyScreen.invoke(it, key) } }
