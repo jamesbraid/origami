@@ -362,6 +362,12 @@ def screen_centre(a, name):
     return b[0] + b[2] / 2, b[1] + b[3] / 2
 
 
+def screen_up(a, name):
+    """Wait for the machine's screen, not its console, to show with a size: a click before that lands on nothing."""
+    shown = a.wait("the screen", lambda: (m := a.machine(name)) and m["surface"] == "screen" and (m["screen_bounds"] or [0, 0, 0])[2] > 0, 120, 0.5)
+    return check("the machine shows its screen", shown, a.machine(name))
+
+
 def prom_ready(a, name):
     """The PROM has drawn its menu: a gradient, so many colours."""
     def f():
@@ -1740,6 +1746,7 @@ def captures_alerts():
             a.req("activate alert.dialog %d" % al["buttons"].index("Cancel"))
             a.wait("the alert to go", lambda: not a.req("alert").get("found"), 10, 0.2)
         # The status bar while the mouse is captured.
+        screen_up(a, "octane2")
         a.req("invoke machine.pointer-capture octane2")
         c = screen_centre(a, "octane2")
         pointer_to(*c)
@@ -3012,11 +3019,12 @@ def stop_captured():
         a.wait("a picture", lambda: (a.machine("octane2") or {}).get("size", [0])[0] > 0, 300, 1)
         # Past 25 s after the start, a machine with no picture shows "No picture", not "Starting".
         time.sleep(max(0, 27 - (time.time() - t0)))
+        screen_up(a, "octane2")
         a.req("invoke machine.pointer-capture octane2")
         pointer_to(*screen_centre(a, "octane2"))
         time.sleep(0.5)
         click()
-        check("the mouse is captured", a.wait("capture", lambda: a.machine("octane2")["captured"], 10, 0.2))
+        check("the mouse is captured", a.wait("capture", lambda: a.machine("octane2")["captured"], 10, 0.2), a.machine("octane2"))
         a.req("invoke machine.force-quit octane2")
         # The flood blocks the app's main thread, so look at the log before asking it anything.
         time.sleep(3)
