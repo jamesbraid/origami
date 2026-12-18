@@ -123,7 +123,7 @@ class StartingTransitionTest {
                                         // The clock is manual, so a frame the one advance above missed is never drawn unless the wait asks for it.
                                         if (motion) compose.waitUntil(30_000) {
                                             compose.mainClock.advanceTimeByFrame()
-                                            windowPixel(screenX, screenY) == android.graphics.Color.rgb(40, 42, 48)
+                                            isOverlayBackdrop(windowPixel(screenX, screenY))
                                         }
                                         compose.runOnIdle {
                                             assertTrue(surface.isAttachedToWindow)
@@ -190,6 +190,11 @@ class StartingTransitionTest {
         } finally {
             bitmap.recycle()
         }
+    }
+
+    // The overlay is flat until the cube's first frame, then the cube paints its gradient between these two tones.
+    private fun isOverlayBackdrop(pixel: Int): Boolean = intArrayOf(16, 8, 0).all { shift ->
+        ((pixel shr shift) and 0xff) in ((0x1f2126 shr shift) and 0xff)..((0x282a30 shr shift) and 0xff)
     }
 
     private fun windowPixel(x: Int, y: Int): Int {
