@@ -10,6 +10,7 @@
 //!   invoke COMMAND [MACHINE]      run a command as a menu item would
 //!   open MACHINE | select MACHINE
 //!   surface screen|console [MACHINE]   what the machine's stage shows, as the toggle would choose it
+//!   reach X Y [MACHINE]           which stack page of the machine a press at window point X Y reaches
 //!   clipboard | clipboard-set JSON_STRING   read or set the clipboard text
 //!   pick PATH                     answer the next file chooser with PATH
 //!   activate WIDGET [VALUE]       use a control by its widget name, as a click, a
@@ -853,6 +854,24 @@ fn run(app: &Rc<App>, line: &str) -> Value {
             }
             window::refresh(app);
             json!({"ok": true})
+        }
+        "reach" => {
+            // Which of the machine's stack pages a press at window point X Y reaches.
+            let at = |s: Option<&str>| s.and_then(|v| v.parse::<f64>().ok());
+            let (Some(x), Some(y), Some(m)) = (at(a1), at(a2), machine(app, it.next())) else {
+                return json!({"error": "reach X Y [MACHINE]"});
+            };
+            let mut hit = m
+                .screen
+                .root()
+                .and_then(|r| r.pick(x, y, gtk::PickFlags::DEFAULT));
+            while let Some(w) = hit {
+                if w.parent().as_ref() == Some(m.root.upcast_ref()) {
+                    return json!({"page": m.root.page(&w).name().map(|n| n.to_string()), "visible": m.root.visible_child_name().map(|n| n.to_string()), "running": m.root.is_transition_running()});
+                }
+                hit = w.parent();
+            }
+            json!({"page": null})
         }
         "release-keys" => {
             let Some(m) = machine(app, a1) else {

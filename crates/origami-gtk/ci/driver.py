@@ -3022,6 +3022,14 @@ def stop_captured():
         # Past 25 s after the start, a machine with no picture shows "No picture", not "Starting".
         time.sleep(max(0, 27 - (time.time() - t0)))
         screen_up(a, "octane2")
+        # The page fading out is drawn on top for a moment, but a press belongs to the one coming in.
+        x, y = screen_centre(a, "octane2")
+        reach = lambda: a.req("reach %d %d octane2" % (x, y))
+        a.req("surface console octane2")
+        a.wait("the console", lambda: (r := reach()).get("visible") == "console" and not r.get("running"), 10, 0.01)
+        a.req("surface screen octane2")
+        r = a.wait("the screen to start fading in", lambda: (r := reach()).get("visible") == "screen" and r, 10, 0.005)
+        check("a press while the screen fades in reaches the screen", r and r.get("running") and r.get("page") == "screen", r)
         a.req("invoke machine.pointer-capture octane2")
         pointer_to(*screen_centre(a, "octane2"))
         time.sleep(0.5)

@@ -320,6 +320,17 @@ impl MachineUi {
         console_slot.append(&console_stage.area);
         root.add_named(&console_slot, Some("console"));
         root.set_transition_duration(150);
+        // The page fading out stays on top and would take a press meant for the one coming in.
+        let only_incoming = |r: &gtk::Stack| {
+            let (running, now) = (r.is_transition_running(), r.visible_child());
+            let mut c = r.first_child();
+            while let Some(w) = c {
+                w.set_can_target(!running || Some(&w) == now.as_ref());
+                c = w.next_sibling();
+            }
+        };
+        root.connect_transition_running_notify(only_incoming);
+        root.connect_visible_child_notify(only_incoming);
 
         let (pointer, panel) = {
             let prefs = app.prefs.borrow();
