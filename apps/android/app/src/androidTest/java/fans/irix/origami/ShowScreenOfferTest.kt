@@ -110,7 +110,7 @@ class ShowScreenOfferTest {
         val offerReadyScreen = method("offerReadyScreen", String::class.java)
 
         try {
-            compose.waitUntil(10_000) { hasTag("machine-list") }
+            compose.awaitMachineInLibrary(key)
             compose.onNodeWithTag("machine-list").performScrollToNode(hasText(name))
             compose.onNodeWithText(name).performClick()
             compose.waitUntil(10_000) { hasTag("machine-start-$key") }
