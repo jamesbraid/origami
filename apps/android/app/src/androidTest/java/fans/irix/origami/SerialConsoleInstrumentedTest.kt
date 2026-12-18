@@ -13,7 +13,6 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onRoot
@@ -46,7 +45,7 @@ import uniffi.origami_ffi.OrigamiStopKind
 import uniffi.origami_ffi.OrigamiTerminal
 
 class SerialConsoleInstrumentedTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = composeRule()
 
     @Test fun panelShowsFakeGuestOutputAndSendsImeAndControlKeys() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -103,7 +102,7 @@ class SerialConsoleInstrumentedTest {
             await("fake guest startup") { line(reader, 0).startsWith("fake console") }
 
             compose.runOnIdle { selectedMachine.value = started }
-            compose.onNodeWithTag("serial-terminal", useUnmergedTree = true).fetchSemanticsNode()
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("serial-terminal", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
             started.consoleSend("guest output".toByteArray(Charsets.UTF_8))
             try {
                 compose.waitUntil(10_000) {

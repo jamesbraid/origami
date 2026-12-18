@@ -14,7 +14,6 @@ import android.view.ViewGroup
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -66,7 +65,7 @@ class PointerLifecycleTest {
         }
     }
     @get:Rule(order = 1) val service = ServiceTestRule()
-    @get:Rule(order = 2) val compose = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 2) val compose = activityComposeRule<MainActivity>()
 
     @Test fun pointerSurvivesSurfaceRecreationAndConsoleHandoff() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("fakeRenderer") == "true")

@@ -6,7 +6,6 @@ import android.os.Bundle
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
@@ -21,7 +20,7 @@ import uniffi.origami_ffi.origamiAndroidError
 import uniffi.origami_ffi.origamiLibraryLabel
 
 class MainActivityTest {
-    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    @get:Rule val compose = activityComposeRule<MainActivity>()
 
     @Test fun opensTheMachineLibrary() {
         compose.onNodeWithText("Machines").assertIsDisplayed()

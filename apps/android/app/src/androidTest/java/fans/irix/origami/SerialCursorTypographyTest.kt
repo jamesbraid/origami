@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import java.io.File
 import kotlin.math.ceil
@@ -21,7 +22,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -38,7 +38,23 @@ import org.junit.Rule
 import org.junit.Test
 
 class SerialCursorTypographyTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = composeRule()
+
+    // The effect runs when the test clock advances, so waiting means advancing it.
+    private fun nextWait(waits: LinkedBlockingQueue<Long>): Long {
+        compose.waitUntil(5_000) { waits.isNotEmpty() }
+        return waits.poll() ?: -1L
+    }
+
+    private fun change(block: () -> Unit) {
+        compose.runOnIdle(block)
+        compose.mainClock.advanceTimeByFrame()
+    }
+
+    private fun assertNoWait(waits: LinkedBlockingQueue<Long>) {
+        compose.mainClock.advanceTimeByFrame()
+        assertNull(waits.poll(200, TimeUnit.MILLISECONDS))
+    }
 
     @Test fun cursorStopsWithLifecycleAndStaysVisibleWithReducedMotion() {
         val owner = object : LifecycleOwner {
@@ -59,21 +75,22 @@ class SerialCursorTypographyTest {
                 Text(if (visible) "cursor on" else "cursor off")
             }
         }
-        assertEquals(530L, waits.poll(5, TimeUnit.SECONDS) ?: -1L)
+        assertEquals(530L, nextWait(waits))
         compose.onNodeWithText("cursor on").assertIsDisplayed()
         ticks.trySend(Unit)
+        compose.mainClock.advanceTimeByFrame()
         compose.onNodeWithText("cursor off").assertIsDisplayed()
-        assertEquals(530L, waits.poll(5, TimeUnit.SECONDS) ?: -1L)
-        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.CREATED }
+        assertEquals(530L, nextWait(waits))
+        change { owner.registry.currentState = Lifecycle.State.CREATED }
         compose.onNodeWithText("cursor on").assertIsDisplayed()
-        assertNull(waits.poll(200, TimeUnit.MILLISECONDS))
-        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.STARTED }
-        assertEquals(530L, waits.poll(5, TimeUnit.SECONDS) ?: -1L)
-        compose.runOnIdle { animations.value = false }
+        assertNoWait(waits)
+        change { owner.registry.currentState = Lifecycle.State.STARTED }
+        assertEquals(530L, nextWait(waits))
+        change { animations.value = false }
         compose.onNodeWithText("cursor on").assertIsDisplayed()
-        assertNull(waits.poll(200, TimeUnit.MILLISECONDS))
-        compose.runOnIdle { active.value = false }
-        assertNull(waits.poll(200, TimeUnit.MILLISECONDS))
+        assertNoWait(waits)
+        change { active.value = false }
+        assertNoWait(waits)
     }
 
     @Test fun underlineCoversBothCellsOfWideGlyph() {
@@ -95,15 +112,11 @@ class SerialCursorTypographyTest {
             machine = started
             compose.runOnIdle { selected.value = started }
             val terminal = compose.onNodeWithTag("serial-terminal", useUnmergedTree = true)
-            compose.waitUntil(10_000) {
-                terminal.fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription)
-                    .orEmpty().joinToString("").contains("fake console")
-            }
+            fun terminalText() = compose.onAllNodesWithTag("serial-terminal", useUnmergedTree = true).fetchSemanticsNodes().firstOrNull()?.config
+                ?.getOrNull(SemanticsProperties.ContentDescription).orEmpty().joinToString("")
+            compose.waitUntil(10_000) { terminalText().contains("fake console") }
             started.consoleSend("\u001b[2J\u001b[H\u001b[4m界\u001b[0m\r\n".toByteArray())
-            compose.waitUntil(10_000) {
-                terminal.fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription)
-                    .orEmpty().joinToString("").contains("界")
-            }
+            compose.waitUntil(10_000) { terminalText().contains("界") }
             val face = context.resources.getFont(R.font.jetbrains_mono_regular)
             val metrics = serialFontMetrics(face, 14f * context.resources.displayMetrics.scaledDensity)
             val bitmap = terminal.captureToImage().asAndroidBitmap()

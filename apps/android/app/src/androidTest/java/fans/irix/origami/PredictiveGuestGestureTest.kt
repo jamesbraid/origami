@@ -19,7 +19,6 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -54,7 +53,7 @@ class PredictiveGuestGestureTest {
         }
     }
     @get:Rule(order = 1) val service = ServiceTestRule()
-    @get:Rule(order = 2) val compose = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 2) val compose = activityComposeRule<MainActivity>()
 
     @Test fun systemBackPreviewCancelsWithoutReplacingGuestThenCommits() = exerciseGuestBack(systemGesture = true)
 
@@ -163,14 +162,17 @@ class PredictiveGuestGestureTest {
                 compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.dispatchOnBackStarted(progress) }
                 compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.dispatchOnBackProgressed(progress) }
             }
-            SystemClock.sleep(300)
-            var movedX = 0
-            compose.activityRule.scenario.onActivity { activity ->
-                assertSame(surface, find(activity.window.decorView))
-                assertTrue(requireNotNull(surface).isAttachedToWindow && surface!!.holder.surface.isValid)
-                val position = IntArray(2)
-                surface!!.getLocationOnScreen(position)
-                movedX = position[0]
+            // Back progress reaches the guest layer through a coroutine that runs when the test clock advances.
+            var movedX = originalX
+            compose.waitUntil("the native guest surface moves with Back progress", 10_000) {
+                compose.activityRule.scenario.onActivity { activity ->
+                    assertSame(surface, find(activity.window.decorView))
+                    assertTrue(requireNotNull(surface).isAttachedToWindow && surface!!.holder.surface.isValid)
+                    val position = IntArray(2)
+                    surface!!.getLocationOnScreen(position)
+                    movedX = position[0]
+                }
+                movedX > originalX
             }
             val directory = File(requireNotNull(context.getExternalFilesDir(null)), "predictive-back-captures").apply { mkdirs() }
             val screenshot = requireNotNull(ui.takeScreenshot())

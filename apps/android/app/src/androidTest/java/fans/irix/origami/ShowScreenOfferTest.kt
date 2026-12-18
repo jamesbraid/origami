@@ -9,7 +9,6 @@ import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -39,7 +38,7 @@ class ShowScreenOfferTest {
         }
     }
     @get:Rule(order = 1) val service = ServiceTestRule()
-    @get:Rule(order = 2) val compose = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 2) val compose = activityComposeRule<MainActivity>()
 
     // The console's Show screen button and the "screen is ready" snackbar offer the same thing; once
     // either has opened the screen, neither may stay up.

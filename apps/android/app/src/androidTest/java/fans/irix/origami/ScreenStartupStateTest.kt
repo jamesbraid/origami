@@ -12,7 +12,6 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -47,7 +46,7 @@ class ScreenStartupStateTest {
         }
     }
     @get:Rule(order = 1) val service = ServiceTestRule()
-    @get:Rule(order = 2) val compose = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 2) val compose = activityComposeRule<MainActivity>()
 
     @Test fun quietScreenShowsNoPictureAtCoreDeadline() = withQuietScreen { binder, key, original ->
         val view = awaitShown(binder, key, OrigamiShownState.NO_PICTURE, 110)

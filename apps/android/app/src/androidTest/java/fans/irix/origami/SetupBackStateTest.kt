@@ -1,13 +1,12 @@
 package fans.irix.origami
 
 import androidx.compose.runtime.MutableState
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
 class SetupBackStateTest {
-    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    @get:Rule val compose = activityComposeRule<MainActivity>()
 
     @Test fun restoredDraftWaitsForConfirmationWhileCatalogueIsPending() {
         compose.activityRule.scenario.onActivity { activity ->

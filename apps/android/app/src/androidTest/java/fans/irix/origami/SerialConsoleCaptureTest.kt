@@ -14,7 +14,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -34,7 +34,7 @@ import uniffi.origami_ffi.OrigamiOperationState
 import uniffi.origami_ffi.OrigamiStopKind
 
 class SerialConsoleCaptureTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = composeRule()
 
     @Test fun capturesConnectedEmptyAndDisconnectedInBothThemes() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -66,8 +66,9 @@ class SerialConsoleCaptureTest {
                 }
             }
         }
-        fun text(): String = compose.onNodeWithTag("serial-terminal", useUnmergedTree = true)
-            .fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().joinToString("")
+        // Null until the terminal has composed, so a wait on its text cannot pass on a missing node.
+        fun text(): String? = compose.onAllNodesWithTag("serial-terminal", useUnmergedTree = true).fetchSemanticsNodes()
+            .firstOrNull()?.config?.let { it.getOrNull(SemanticsProperties.ContentDescription).orEmpty().joinToString("") }
         fun capture(state: String) {
             for (night in listOf(false, true)) {
                 compose.runOnIdle { dark.value = night }
@@ -88,11 +89,11 @@ class SerialConsoleCaptureTest {
             val started = core.startMachine(requireNotNull(operation.resultMachine()))
             machine = started
             compose.runOnIdle { selected.value = started }
-            compose.waitUntil(10_000) { text().contains("fake console") }
+            compose.waitUntil(10_000) { text()?.contains("fake console") == true }
             assertTrue(started.view().console.connected)
             capture("connected")
             started.consoleSend("\u001b[2J\u001b[H".toByteArray())
-            compose.waitUntil(10_000) { text().isBlank() }
+            compose.waitUntil(10_000) { text()?.isBlank() == true }
             assertTrue(started.view().console.connected)
             capture("empty")
             assertEquals(OrigamiOperationState.Succeeded, started.stop(OrigamiStopKind.FORCE).wait(10_000uL))

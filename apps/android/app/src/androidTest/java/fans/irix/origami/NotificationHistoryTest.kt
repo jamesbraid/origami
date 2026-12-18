@@ -5,7 +5,6 @@ import android.content.pm.PackageManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
@@ -45,7 +44,7 @@ class NotificationHistoryTest {
         }
     }
     @get:Rule(order = 1) val service = ServiceTestRule()
-    @get:Rule(order = 2) val compose = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 2) val compose = activityComposeRule<MainActivity>()
 
     @Test fun deniedBannerStartsAfterARealSessionAndSurvivesRecreation() {
         val binder = service.bindService(Intent(context, SessionService::class.java)) as SessionService.LocalBinder

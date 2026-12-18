@@ -11,8 +11,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -32,11 +32,17 @@ import uniffi.origami_ffi.OrigamiMachineState
 import uniffi.origami_ffi.OrigamiMachineSummary
 
 class DiagnosticsPresentationTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = composeRule()
     private val machine = OrigamiMachineSummary(
         "test", "Test Octane", "octane2", "Octane2", null, null, emptyList(),
         true, true, 1u, 256u, OrigamiMachineState.RUNNING, null, false, null,
     )
+
+    // The dialog window and a state change both reach the screen on a frame the test clock has to advance.
+    private fun awaitDisplayed(node: SemanticsNodeInteraction): SemanticsNodeInteraction {
+        compose.waitUntil("the node is displayed", 10_000) { runCatching { node.assertIsDisplayed() }.isSuccess }
+        return node
+    }
 
     @Test fun phoneWaitsForReportThenCopiesIt() {
         val report = mutableStateOf<List<OrigamiDiagnosticsGroup>?>(null)
@@ -53,7 +59,7 @@ class DiagnosticsPresentationTest {
         )
         compose.runOnIdle { report.value = measured }
         compose.onNodeWithText("qemu -S").assertDoesNotExist()
-        compose.onNodeWithText("Copy report").performClick()
+        awaitDisplayed(compose.onNodeWithText("Copy report")).performClick()
         compose.runOnIdle {
             val context = InstrumentationRegistry.getInstrumentation().targetContext
             val clip = context.getSystemService(ClipboardManager::class.java).primaryClip
@@ -165,7 +171,7 @@ class DiagnosticsPresentationTest {
                 if (expanded) compose.onNodeWithTag("diagnostics-dialog").assertIsDisplayed()
                 else compose.onNodeWithTag("diagnostics-dialog").assertDoesNotExist()
                 val copy = compose.onNodeWithText("Copy report")
-                if (loaded) copy.assertIsDisplayed() else copy.assertDoesNotExist()
+                if (loaded) awaitDisplayed(copy) else copy.assertDoesNotExist()
                 compose.waitForIdle()
                 SystemClock.sleep(600)
                 val theme = if (night) "dark" else "light"
@@ -192,7 +198,7 @@ class DiagnosticsPresentationTest {
             }
         }
         compose.onNodeWithTag("details-under-diagnostics").assertExists()
-        val dialog = compose.onNodeWithTag("diagnostics-dialog").assertIsDisplayed()
+        val dialog = awaitDisplayed(compose.onNodeWithTag("diagnostics-dialog"))
         val limit = with(compose.density) { 560.dp.roundToPx() }
         assertTrue(dialog.fetchSemanticsNode().size.width <= limit)
         compose.onNodeWithContentDescription("Close").performClick()

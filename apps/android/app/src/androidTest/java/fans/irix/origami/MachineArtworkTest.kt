@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
@@ -17,7 +16,7 @@ import org.junit.Rule
 import org.junit.Test
 
 class MachineArtworkTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = composeRule()
 
     @Test fun manifestMappingAndMissingArtworkFallback() {
         val manifest = JSONObject("""{"topologies":{"indy":"indy"},"products":{"octane2":"octane2"},"stills":{"indy":{},"octane2":{}}}""")

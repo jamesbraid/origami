@@ -7,8 +7,6 @@ import android.os.Build
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -42,7 +40,7 @@ class CoreAlertsScreenTest {
         }
     }
     @get:Rule(order = 1) val service = ServiceTestRule()
-    @get:Rule(order = 2) val compose = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 2) val compose = activityComposeRule<MainActivity>()
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val binder by lazy { service.bindService(Intent(context, SessionService::class.java)) as SessionService.LocalBinder }
@@ -159,7 +157,7 @@ class CoreAlertsScreenTest {
 }
 
 class DetachDriveAlertTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = composeRule()
 
     @Test fun detachAsksWithTheCoresWordsForTheDrivesTitle() {
         val settings = OrigamiMachineSettings(
