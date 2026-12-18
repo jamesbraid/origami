@@ -5,7 +5,8 @@ use crate::supervisor::{ChildIo, ManagedChild};
 use std::io;
 use std::process::{Command, Output};
 
-#[cfg(any(target_os = "android", all(test, unix)))]
+// Linux hosts build it for tests too; it needs pipe2 and SOCK_CLOEXEC, which macOS lacks.
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod android_spawn;
 
 #[cfg(target_os = "android")]
