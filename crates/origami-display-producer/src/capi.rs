@@ -1961,7 +1961,13 @@ mod tests {
         let taken = take_handle(handle(ODP_HANDLE_FD, fds[0])).unwrap();
         assert!(open(fds[0]));
         drop(taken);
-        assert!(!open(fds[0]));
+        // Another test may reuse the number at once, so ask the pipe whether its read end is gone.
+        // SAFETY: writing one byte to the pipe's write end, which this test owns.
+        let wrote = unsafe { libc::write(fds[1], [0u8].as_ptr().cast(), 1) };
+        assert_eq!(
+            (wrote, std::io::Error::last_os_error().raw_os_error()),
+            (-1, Some(libc::EPIPE))
+        );
         // SAFETY: closing the pipe's other end.
         unsafe { libc::close(fds[1]) };
     }
