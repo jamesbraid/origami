@@ -487,7 +487,7 @@ impl Engine {
             // Nothing says what the board drew, so the next sample composes marked or not; it waits
             // a refresh period so a board that keeps refusing is asked once a period.
             self.board.marked.insert(h);
-            let at = Instant::now() + self.refresh_period(h);
+            let at = self.clock.now() + self.refresh_period(h);
             self.board.retry.insert(h, at);
         } else if live {
             if let Some(vi) = owner {
@@ -518,7 +518,7 @@ impl Engine {
 
     /// Mark the heads whose refused compose has waited out its period, so a sample follows.
     pub(crate) fn board_retry_due(&mut self) {
-        let now = Instant::now();
+        let now = self.clock.now();
         let due: Vec<u32> = self
             .board
             .retry
@@ -536,7 +536,7 @@ impl Engine {
 
     /// How long until the next refused compose is due for another sample.
     pub(crate) fn board_retry_in(&self) -> Option<Duration> {
-        let now = Instant::now();
+        let now = self.clock.now();
         self.board
             .retry
             .values()

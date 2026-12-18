@@ -467,6 +467,23 @@ impl Viewer {
     }
 }
 
+/// The engine's time source; a test freezes it and moves it by hand instead of sleeping.
+#[derive(Default)]
+pub(crate) struct Clock {
+    #[cfg(test)]
+    pub(crate) frozen: Option<std::time::Instant>,
+}
+
+impl Clock {
+    pub(crate) fn now(&self) -> std::time::Instant {
+        #[cfg(test)]
+        if let Some(t) = self.frozen {
+            return t;
+        }
+        std::time::Instant::now()
+    }
+}
+
 pub struct Engine {
     pub(crate) cfg: Config,
     pub(crate) session_id: u64,
@@ -489,6 +506,7 @@ pub struct Engine {
     pub(crate) next_conn: u64,
     pub(crate) faults: crate::path::Faults,
     pub(crate) board: crate::board::Board,
+    pub(crate) clock: Clock,
     /// Windows: ended connections, kept so a returning viewer learns its orphans.
     pub(crate) departed: VecDeque<Departed>,
     /// The keyboard LEDs the guest shows, sent with `INPUT_STATE`.
@@ -580,6 +598,7 @@ impl Engine {
             next_conn: 1,
             faults: crate::path::Faults::new(cfg_fault),
             board: Default::default(),
+            clock: Clock::default(),
             departed: VecDeque::new(),
             leds: 0,
             gpu_adapter: None,

@@ -456,7 +456,7 @@ impl Engine {
         let Some(index) = self.viewers[vi].gpu.as_ref().map(|g| g.index) else {
             return;
         };
-        let now = Instant::now();
+        let now = self.clock.now();
         let vh = &mut self.viewers[vi].heads[hu];
         vh.path.seq += 1;
         vh.path.temp = temporary.then_some(temp_kind).flatten().map(|kind| Temp {
@@ -624,7 +624,7 @@ impl Engine {
     /// Announce the end of a temporary cause once it has stayed clear.
     pub(crate) fn tick(&mut self) {
         self.board_tick();
-        let now = Instant::now();
+        let now = self.clock.now();
         for vi in 0..self.viewers.len() {
             if !self.viewers[vi].live {
                 continue;
@@ -783,6 +783,8 @@ mod tests {
                 Producer::waker().unwrap(),
             )
             .unwrap();
+            // Time stands still until `advance`, so no test waits on a real clock.
+            e.clock.frozen = Some(Instant::now());
             e.add_head(HeadSpec {
                 width: 64,
                 height: 8,
@@ -797,6 +799,10 @@ mod tests {
                 asked,
                 features: 0,
             }
+        }
+
+        fn advance(&mut self, by: Duration) {
+            *self.e.clock.frozen.as_mut().unwrap() += by;
         }
 
         fn pump(&mut self, c: &mut Conn, vi: usize) {
@@ -1467,7 +1473,7 @@ mod tests {
 
     /// Wait out a refresh period of a fast head, then run the socket thread's per-pass work.
     fn pass_after_a_period(rig: &mut Rig) {
-        std::thread::sleep(Duration::from_millis(40));
+        rig.advance(Duration::from_millis(40));
         rig.e.bottom_half();
         rig.e.tick();
     }
@@ -1528,7 +1534,7 @@ mod tests {
             .e
             .board_retry_in()
             .is_some_and(|d| d <= Duration::from_millis(50)));
-        std::thread::sleep(Duration::from_millis(60));
+        rig.advance(Duration::from_millis(60));
         rig.e.bottom_half();
         assert_eq!(rig.asked.lock().unwrap().frames, before + 1);
         // That retry is refused too: the next waits a period again.
@@ -1795,16 +1801,17 @@ mod tests {
         rig.e.tick();
         rig.pump(&mut c, vi);
         assert_eq!(c.count_available(), 0, "not before the settle time");
+        rig.advance(Duration::from_millis(20));
         // The cause comes back and clears again: the clock starts over.
         rig.e.set_gpu_state(0, GpuState::Opening);
         rig.e.tick();
         rig.e.set_gpu_state(0, GpuState::Ready);
         rig.e.tick();
-        std::thread::sleep(Duration::from_millis(20));
+        rig.advance(Duration::from_millis(20));
         rig.e.tick();
         rig.pump(&mut c, vi);
         assert_eq!(c.count_available(), 0, "the clock started over");
-        std::thread::sleep(Duration::from_millis(40));
+        rig.advance(Duration::from_millis(20));
         rig.e.tick();
         rig.e.tick();
         rig.pump(&mut c, vi);
