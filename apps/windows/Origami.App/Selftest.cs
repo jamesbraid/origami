@@ -723,6 +723,7 @@ public static class Selftest
         else Check("sidebar: a row can be clicked", false, "no row found");
         w.FocusLibrary();
         await Task.Delay(200);
+        await RequireInput(w, "the sidebar arrow key", true); // the click activated the window, but a key sent while another window is in front moves nothing
         var at = rows.IndexOf(other);
         var down = at + 1 < rows.Count;
         var neighbour = rows[down ? at + 1 : at - 1];
