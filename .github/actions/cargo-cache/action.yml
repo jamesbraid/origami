@@ -23,6 +23,8 @@ runs:
         echo "rustc=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
         echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
         echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only" >> "$GITHUB_ENV"
+    # Downloads carry over from an older Cargo.lock; build output does not, since nothing
+    # prunes the builds a lock change supersedes and they pile up in every later restore.
     - if: inputs.save == 'true'
       uses: actions/cache@v4
       with:
@@ -30,13 +32,16 @@ runs:
           ~/.cargo/registry/index
           ~/.cargo/registry/cache
           ~/.cargo/git/db
+        key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-
+    - if: inputs.save == 'true'
+      uses: actions/cache@v4
+      with:
+        path: |
           ${{ inputs.target }}
           ${{ inputs.extra }}
-        key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-${{ steps.v.outputs.rustc }}-${{ hashFiles('**/Cargo.lock') }}
-        restore-keys: |
-          cargo-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-${{ steps.v.outputs.rustc }}-
-          cargo-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-
-    # A skipped step skips its post-job save too, so this one never writes.
+        key: cargo-target-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-${{ steps.v.outputs.rustc }}-${{ hashFiles('**/Cargo.lock') }}
+    # A skipped step skips its post-job save too, so these never write.
     - if: inputs.save != 'true'
       uses: actions/cache/restore@v4
       with:
@@ -44,9 +49,12 @@ runs:
           ~/.cargo/registry/index
           ~/.cargo/registry/cache
           ~/.cargo/git/db
+        key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-
+    - if: inputs.save != 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: |
           ${{ inputs.target }}
           ${{ inputs.extra }}
-        key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-${{ steps.v.outputs.rustc }}-${{ hashFiles('**/Cargo.lock') }}
-        restore-keys: |
-          cargo-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-${{ steps.v.outputs.rustc }}-
-          cargo-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-
+        key: cargo-target-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-${{ steps.v.outputs.rustc }}-${{ hashFiles('**/Cargo.lock') }}
