@@ -91,7 +91,7 @@ class ActivityScreenTest {
         assertTrue("machine creation timed out", created.await(10, TimeUnit.SECONDS))
         try {
             // The "Machines" title shows while the library still loads; only the list holds the machine.
-            compose.waitUntil(10_000) { compose.onAllNodesWithTag("machine-list").fetchSemanticsNodes().isNotEmpty() }
+            compose.awaitMachineInLibrary(requireNotNull(key))
             compose.onNodeWithTag("machine-list").performScrollToNode(hasText(name))
             compose.onNodeWithText(name).performClick()
             compose.activityRule.scenario.recreate()
@@ -466,7 +466,7 @@ class ActivityScreenTest {
         }
 
         try {
-            compose.waitUntil(10_000) { hasTag("machine-list") }
+            compose.awaitMachineInLibrary(key)
             compose.onNodeWithTag("machine-list").performScrollToNode(hasText(name))
             compose.onNodeWithText(name).performClick()
             startMachine(key)

@@ -100,7 +100,7 @@ class PredictiveGuestGestureTest {
             } finally { event.recycle() }
         }
         try {
-            awaitMachineInLibrary(machineKey)
+            compose.awaitMachineInLibrary(machineKey)
             compose.onNodeWithTag("machine-list").performScrollToNode(hasText(name))
             compose.onAllNodesWithText(name).onFirst().performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("machine-start-$machineKey").fetchSemanticsNodes().isNotEmpty() }
@@ -130,7 +130,7 @@ class PredictiveGuestGestureTest {
                 assertTrue(activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_F11)))
                 activity.onBackPressedDispatcher.onBackPressed()
             }
-            awaitMachineInLibrary(machineKey)
+            compose.awaitMachineInLibrary(machineKey)
             compose.onNodeWithTag("machine-list").performScrollToNode(hasText(name))
             compose.onAllNodesWithText(name).onFirst().performClick()
             compose.waitUntil(10_000) {
@@ -271,7 +271,7 @@ class PredictiveGuestGestureTest {
         assertTrue(created.await(10, TimeUnit.SECONDS))
         val machineKey = requireNotNull(key)
         try {
-            awaitMachineInLibrary(machineKey)
+            compose.awaitMachineInLibrary(machineKey)
             compose.onNodeWithTag("machine-list").performScrollToNode(hasText(name))
             compose.onAllNodesWithText(name).onFirst().performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("machine-start-$machineKey").fetchSemanticsNodes().isNotEmpty() }
@@ -300,19 +300,6 @@ class PredictiveGuestGestureTest {
             }
             assertTrue(stopped.await(15, TimeUnit.SECONDS))
             context.stopService(Intent(context, SessionService::class.java))
-        }
-    }
-
-    private fun awaitMachineInLibrary(key: String) {
-        compose.waitUntil(10_000) {
-            var present = false
-            compose.activityRule.scenario.onActivity { activity ->
-                @Suppress("UNCHECKED_CAST")
-                val state = MainActivity::class.java.getDeclaredField("machines\$delegate")
-                    .apply { isAccessible = true }.get(activity) as androidx.compose.runtime.State<List<OrigamiMachineSummary>>
-                present = state.value.any { it.key == key }
-            }
-            present && compose.onAllNodesWithTag("machine-list").fetchSemanticsNodes().isNotEmpty()
         }
     }
 }
