@@ -676,8 +676,12 @@ pub(crate) fn check_shm_prefix(prefix: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    // The prefix is process-wide, so the tests that set it take turns.
+    static PREFIX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn a_shared_memory_name_has_the_prefix_the_process_and_a_serial() {
+        let _turn = PREFIX.lock().unwrap_or_else(|e| e.into_inner());
         set_shm_prefix(None);
         assert_eq!(shm_name(7, 3), "/dshm-7-3");
         set_shm_prefix(Some("/odp-".into()));
@@ -696,6 +700,7 @@ mod tests {
 
     #[test]
     fn the_longest_prefix_with_a_five_digit_process_still_fits_macos() {
+        let _turn = PREFIX.lock().unwrap_or_else(|e| e.into_inner());
         set_shm_prefix(Some("/0123456789abcdefg".into()));
         let name = shm_name(99_999, u32::MAX);
         set_shm_prefix(None);
