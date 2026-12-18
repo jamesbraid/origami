@@ -98,16 +98,16 @@ pub fn version(qemu: &Path) -> Option<String> {
 }
 
 /// How long a QEMU gets to answer the probe.
-pub(crate) const PROBE_TIMEOUT: Duration = if cfg!(test) {
-    Duration::from_millis(500)
-} else {
-    Duration::from_secs(30)
-};
+pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Ask `qemu` whether it has the `display-shm` device type. Version 3 only for
 /// one that lacks it; one that cannot be asked gets 4, as the bundled QEMU has
 /// no version 3 (not remembered).
 pub fn shm_protocol(qemu: &Path) -> ShmProtocol {
+    shm_protocol_within(qemu, PROBE_TIMEOUT)
+}
+
+fn shm_protocol_within(qemu: &Path, limit: Duration) -> ShmProtocol {
     static KNOWN: std::sync::Mutex<Vec<(PathBuf, ShmProtocol)>> = std::sync::Mutex::new(Vec::new());
     let known = |qemu: &Path| {
         let known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
@@ -116,7 +116,7 @@ pub fn shm_protocol(qemu: &Path) -> ShmProtocol {
     if let Some(found) = known(qemu) {
         return found;
     }
-    let Some((found, _)) = probe_display(qemu, false) else {
+    let Some((found, _)) = probe_display_within(qemu, false, limit) else {
         return ShmProtocol::V4;
     };
     KNOWN
@@ -149,7 +149,15 @@ fn released_android_display(qemu: &Path, qualified: bool) -> Result<ShmProtocol>
 }
 
 fn probe_display(qemu: &Path, android_ahb: bool) -> Option<(ShmProtocol, bool)> {
-    crate::catalogue::ask_machineless(qemu, Some(PROBE_TIMEOUT), |qmp| {
+    probe_display_within(qemu, android_ahb, PROBE_TIMEOUT)
+}
+
+fn probe_display_within(
+    qemu: &Path,
+    android_ahb: bool,
+    limit: Duration,
+) -> Option<(ShmProtocol, bool)> {
+    crate::catalogue::ask_machineless(qemu, Some(limit), |qmp| {
         let types = qmp
             .execute(&QomListTypes {
                 implements: "device",
@@ -3546,7 +3554,10 @@ mod tests {
         let path = dir.path().join("qemu");
         crate::test_support::script(&path, "exec sleep 30");
         let started = Instant::now();
-        assert_eq!(shm_protocol(&path), ShmProtocol::V4);
+        assert_eq!(
+            shm_protocol_within(&path, Duration::from_millis(200)),
+            ShmProtocol::V4
+        );
         assert!(started.elapsed() < Duration::from_secs(10));
         let answering = fake_qemu(dir.path(), r#"[{"name": "e1000"}]"#);
         assert_eq!(shm_protocol(&answering), ShmProtocol::V3);
