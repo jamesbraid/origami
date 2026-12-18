@@ -16,11 +16,6 @@ use crate::sharefs::{Options, Share};
 /// How often a blocked thread looks at the stop flag.
 const POLL: Duration = Duration::from_millis(100);
 
-/// Send and receive buffer for a UDP socket. The server's largest reply is
-/// a 32 KiB READ plus headers, so a datagram needs well over 32 KiB of
-/// buffer.
-const UDP_BUFFER: usize = 256 * 1024;
-
 /// Makes `sock` big enough for the largest datagram the server sends, 64 KiB
 /// at most. Hosts refuse a datagram larger than the send buffer: macOS
 /// defaults it to `net.inet.udp.maxdgram`, 9216 bytes, and answers
@@ -31,6 +26,10 @@ pub fn raise_udp_buffers(sock: &UdpSocket) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
+        /// Send and receive buffer for a UDP socket. The server's largest reply is
+        /// a 32 KiB READ plus headers, so a datagram needs well over 32 KiB of
+        /// buffer.
+        const UDP_BUFFER: usize = 256 * 1024;
         for opt in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
             let size = UDP_BUFFER as libc::c_int;
             // SAFETY: the descriptor is open for the call and the option
