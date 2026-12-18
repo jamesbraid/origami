@@ -38,9 +38,9 @@ impl Listener {
             #[cfg(unix)]
             Bind::Unix(path) => Ok(Listener::Unix(UnixListener::bind(path)?, path.clone())),
             #[cfg(not(unix))]
-            Bind::Unix(_) => Err(io::Error::new(
+            Bind::Unix(path) => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "Unix sockets are not available here",
+                format!("Unix sockets are not available here ({})", path.display()),
             )),
         }
     }
