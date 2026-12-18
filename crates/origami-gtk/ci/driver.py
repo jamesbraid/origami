@@ -204,17 +204,24 @@ def grab_screen(name):
     return read_ppm(p) + (p,)
 
 
-def steady_pair(a, name, machine):
-    """The guest's screendump (width, height, RGB, path) and a screenshot of the display taken between
-    two identical ones: the PROM's hourglass turns, and a guest that moved in between would count as a blur."""
-    for _ in range(8):
+def steady_pair(a, name, machine, patience=90):
+    """The guest's screendump (width, height, RGB, path) and a screenshot taken while the app showed exactly
+    that picture: the app's picture can trail QEMU's, so two equal dumps prove nothing about the shot."""
+    end = time.time() + patience
+    seen = "the app drew a new frame every second"
+    while time.time() < end:
+        if (a.machine(machine) or {}).get("idle_ms", 0) < 1000:
+            time.sleep(0.3)
+            continue
         c = a.req("compare %s %s" % (name, machine))
         first = read_ppm(c["ppm"])
         shot_ = grab_screen(name)
-        if read_ppm(a.req("compare %s-after %s" % (name, machine))["ppm"]) == first:
-            break
-        time.sleep(0.3)
-    return first + (c["ppm"],), shot_
+        d = a.req("compare %s-after %s" % (name, machine))
+        seen = {"app pixels off QEMU's before and after": [c["differing_pixels"], d["differing_pixels"]], "app frame before and after": [c["seq"], d["seq"]]}
+        if c["differing_pixels"] == d["differing_pixels"] == 0 and c["seq"] == d["seq"] and read_ppm(d["ppm"]) == first:
+            return first + (c["ppm"],), shot_
+        time.sleep(0.5)
+    raise SystemExit("%s: the picture did not hold still for %d s: %s" % (name, patience, seen))
 
 
 def align_picture(want, dw, dh, s, sw, ox, oy, rx=24, ry=90):
