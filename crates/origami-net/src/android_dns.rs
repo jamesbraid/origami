@@ -461,13 +461,16 @@ mod tests {
         let path = dir.socket();
         let listener = UnixListener::bind(&path).unwrap();
         listener.set_nonblocking(true).unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         let server = thread::spawn(move || {
             let limit = std::time::Instant::now() + Duration::from_secs(1);
             loop {
                 match listener.accept() {
                     Ok((mut conn, _)) => {
-                        conn.write_all(&[0]).unwrap();
-                        thread::sleep(Duration::from_millis(300));
+                        // A starved server may write after the client's deadline closed the socket.
+                        let _ = conn.write_all(&[0]);
+                        // Hold the reply past the deadline, so only the deadline ends the query.
+                        let _ = done_rx.recv_timeout(Duration::from_secs(10));
                         return;
                     }
                     Err(e)
@@ -484,10 +487,11 @@ mod tests {
         let started = std::time::Instant::now();
         let result = client.query(&[0u8; 12]);
         let elapsed = started.elapsed();
+        let _ = done_tx.send(());
         server.join().unwrap();
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
         assert!(
-            elapsed < Duration::from_millis(250),
+            elapsed < Duration::from_secs(5),
             "deadline took {elapsed:?}"
         );
     }
