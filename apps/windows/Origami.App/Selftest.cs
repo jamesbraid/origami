@@ -672,8 +672,10 @@ public static class Selftest
             await Until(() => FindButton(w, "Create") is { IsEnabled: true }, 3000);
             Press(FindButton(w, "Create"));
             TextBlock? nameError = null;
-            await Until(() => (nameError = FindOpen<TextBlock>(w, "new.name.error")) is { Visibility: Visibility.Visible, Text.Length: > 0 }, 5000);
-            var inView = nameError is { ActualHeight: > 0 } && nameError.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, nameError.ActualHeight)).Y <= w.XamlRootForTest.Size.Height;
+            var inView = false;
+            // The sentence is set before the dialog is laid out again: size and place are read only once it has a height.
+            await Until(() => (nameError = FindOpen<TextBlock>(w, "new.name.error")) is { Visibility: Visibility.Visible, Text.Length: > 0, ActualHeight: > 0 }
+                && (inView = nameError.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, nameError.ActualHeight)).Y <= w.XamlRootForTest.Size.Height), 5000);
             Check("new machine: the refusal shows under the name and is not cut off", nameError is { Text.Length: > 0, IsTextTrimmed: false } && inView && FindOpen<ContentDialog>(w, null) != null, nameError?.Text ?? "no text");
             await Capture(w, dir, "new-machine-error");
             // Advanced open, with a machine ID the core refuses, its sentence under the field.
