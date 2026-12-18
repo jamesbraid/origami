@@ -236,24 +236,6 @@ pub fn default_offering<'a>(offers: impl IntoIterator<Item = (&'a str, &'a str)>
         .or(if offers.is_empty() { None } else { Some(0) })
 }
 
-#[cfg(test)]
-mod default_offering_tests {
-    use super::default_offering;
-
-    // The shells pass the catalogue's offering ids and products, as the fixture spells them.
-    #[test]
-    fn prefers_the_octane2_by_its_catalogue_id_then_product_then_the_first() {
-        let fuel = ("fuel.1", "fuel");
-        let o2 = ("o2.1", "o2");
-        let octane2 = ("octane2.1", "octane2");
-        let other = ("octane2.2", "octane2");
-        assert_eq!(default_offering([fuel, o2, octane2]), Some(2));
-        assert_eq!(default_offering([fuel, other]), Some(1));
-        assert_eq!(default_offering([fuel]), Some(0));
-        assert_eq!(default_offering([]), None);
-    }
-}
-
 /// One entry of the machine library.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MachineSummary {
@@ -1836,4 +1818,22 @@ fn machine_name_problem_at(root: &Path, name: &str, windows: bool) -> Option<Str
     root.join(name)
         .exists()
         .then(|| format!("A machine named {name} already exists. Choose another name."))
+}
+
+#[cfg(test)]
+mod default_offering_tests {
+    use super::default_offering;
+
+    // The shells pass the catalogue's offering ids and products, as the fixture spells them.
+    #[test]
+    fn prefers_the_octane2_by_its_catalogue_id_then_product_then_the_first() {
+        let fuel = ("fuel.1", "fuel");
+        let o2 = ("o2.1", "o2");
+        let octane2 = ("octane2.1", "octane2");
+        let other = ("octane2.2", "octane2");
+        assert_eq!(default_offering([fuel, o2, octane2]), Some(2));
+        assert_eq!(default_offering([fuel, other]), Some(1));
+        assert_eq!(default_offering([fuel]), Some(0));
+        assert_eq!(default_offering([]), None);
+    }
 }
