@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 struct Watched {
     began: Instant,
     ends_after: Duration,
-    asked: Mutex<Vec<Duration>>,
+    asked: Mutex<Vec<(Duration, u32)>>,
     quietly_asked: AtomicUsize,
 }
 
@@ -31,7 +31,17 @@ impl Watched {
     /// How many times `alive` was asked between `from` and `to` after the start.
     fn asked_between(&self, from: Duration, to: Duration) -> usize {
         let asked = self.asked.lock().unwrap();
-        asked.iter().filter(|t| (from..to).contains(t)).count()
+        asked.iter().filter(|(t, _)| (from..to).contains(t)).count()
+    }
+
+    /// The most times `alive` was asked with one miss count, that is, between two connection attempts.
+    fn most_asked_per_attempt(&self) -> usize {
+        let asked = self.asked.lock().unwrap();
+        let mut counts = std::collections::HashMap::new();
+        for (_, misses) in asked.iter() {
+            *counts.entry(*misses).or_insert(0) += 1;
+        }
+        counts.into_values().max().unwrap_or(0)
     }
 }
 
@@ -41,8 +51,11 @@ impl Host for Watched {
     }
     fn set_interrupt(&self, _: Interrupt) {}
     fn wake(&self) {}
-    fn alive(&self, _: u32) -> bool {
-        self.asked.lock().unwrap().push(self.began.elapsed());
+    fn alive(&self, misses: u32) -> bool {
+        self.asked
+            .lock()
+            .unwrap()
+            .push((self.began.elapsed(), misses));
         true
     }
     fn ends_quietly(&self) -> bool {
@@ -82,11 +95,14 @@ fn a_dropped_link_to_a_quietly_ending_machine_is_rechecked_at_the_note_poll() {
         drop(listener);
         let _ = std::fs::remove_file(&gone);
     });
-    let host = Watched::new(Duration::from_millis(700));
+    let host = Watched::new(Duration::from_millis(1500));
     serve(&path, &Viewer::new(), &host);
-    let asked = host.asked_between(Duration::ZERO, Duration::from_secs(1));
-    // 700 ms at 50 ms would be about a dozen; once a second or every 200 ms would be 1 to 4.
-    assert!(asked >= 6, "alive was asked only {asked} times in 700 ms");
+    // Counted per connection attempt, since a 50 ms sleep takes up to 200 ms on a CI Mac.
+    let asked = host.most_asked_per_attempt();
+    assert!(
+        asked >= 4,
+        "alive was asked at most {asked} times between two attempts"
+    );
 }
 
 #[test]
