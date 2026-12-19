@@ -445,7 +445,8 @@ fn launch(h: &dyn Harness, fixture: &Fixture, name: &str) -> Arc<dyn Session> {
         .expect("launch")
 }
 
-/// Read once from `console`, failing the test rather than hanging it.
+/// Read once from `console`, failing the test rather than hanging it. The
+/// Octane2 PROM's first byte comes about a minute after launch on a fast host.
 fn read_some(mut console: Box<dyn ConsoleIo>) -> (Box<dyn ConsoleIo>, Vec<u8>) {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
@@ -454,7 +455,7 @@ fn read_some(mut console: Box<dyn ConsoleIo>) -> (Box<dyn ConsoleIo>, Vec<u8>) {
         let _ = sender.send((console, buffer[..count].to_vec()));
     });
     receiver
-        .recv_timeout(Duration::from_secs(120))
+        .recv_timeout(Duration::from_secs(600))
         .expect("the console gave no output")
 }
 
