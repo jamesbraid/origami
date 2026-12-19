@@ -103,14 +103,15 @@ fn publishing_a_frame_allocates_nothing_and_taking_one_is_cheap() {
     };
     // The fake engine fills the picture pixel by pixel, which dominates a
     // debug build, so measure the plane's cost over the facade's own take.
+    // The median pair ignores the takes a busy host preempts.
     let mut direct = Vec::new();
-    let (mut engine_time, mut plane_time) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+    let mut gaps = Vec::with_capacity(TAKEN as usize);
     let before = ALLOCS.load(Ordering::Relaxed);
     for _ in 0..TAKEN {
         session.advance_frame();
         let start = Instant::now();
         assert!(machine.take_frame(0, &mut direct).unwrap().is_some());
-        engine_time += start.elapsed();
+        let engine_time = start.elapsed();
         session.advance_frame();
         let start = Instant::now();
         // SAFETY: buffers are writable for their lengths.
@@ -125,13 +126,14 @@ fn publishing_a_frame_allocates_nothing_and_taking_one_is_cheap() {
                 &mut out,
             )
         };
-        plane_time += start.elapsed();
+        gaps.push(start.elapsed().saturating_sub(engine_time));
         assert_eq!((status, out.kind), (ORIGAMI_OK, ORIGAMI_FRAME_ROWS));
     }
     // The fake engine allocates the run list of each frame; the plane adds none.
     let per_take = (ALLOCS.load(Ordering::Relaxed) - before) / u64::from(TAKEN) / 2;
     assert!(per_take <= 1, "{per_take} allocations per take_frame");
-    let overhead = plane_time.saturating_sub(engine_time) / TAKEN;
+    gaps.sort_unstable();
+    let overhead = gaps[gaps.len() / 2];
     assert!(
         overhead.as_micros() < 50,
         "origami_frame_take adds {overhead:?} per frame over the facade (plan budget: 500us per frame in all)"
