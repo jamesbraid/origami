@@ -1,5 +1,5 @@
 ; Windows installer for the Origami app. build.ps1 feeds it ORIGAMI_VERSION, ORIGAMI_NUM_VERSION,
-; ORIGAMI_ARCH, ORIGAMI_STAGE and ORIGAMI_OUT through the environment; /DSign signs.
+; ORIGAMI_ARCH, ORIGAMI_STAGE, ORIGAMI_SIGN_DIR and ORIGAMI_OUT through the environment; /DSign signs.
 
 #define AppName "Origami"
 #define AppVersion GetEnv("ORIGAMI_VERSION")
@@ -7,6 +7,7 @@
 #define Arch GetEnv("ORIGAMI_ARCH")
 #define Stage GetEnv("ORIGAMI_STAGE")
 #define OutDir GetEnv("ORIGAMI_OUT")
+#define SignDir GetEnv("ORIGAMI_SIGN_DIR")
 
 [Setup]
 ; The same id for both architectures, so either installs over the other.
@@ -43,6 +44,9 @@ OutputBaseFilename=origami-{#AppVersion}-windows-{#Arch}-setup
 ; Signs the setup and the uninstaller it carries, with the command build.ps1 passes as /Ssigntool.
 SignTool=signtool
 SignedUninstaller=yes
+; Each architecture's own stage directory, not the shared output one: ISCC writes the unsigned
+; uninstaller there under one fixed name, so the two builds running side by side collided.
+SignedUninstallerDir={#SignDir}
 #endif
 
 [Messages]

@@ -34,6 +34,7 @@ $env:ORIGAMI_VERSION = $ver
 $env:ORIGAMI_NUM_VERSION = $num
 $env:ORIGAMI_ARCH = $arch
 $env:ORIGAMI_STAGE = $tree
+$env:ORIGAMI_SIGN_DIR = (Resolve-Path $stage).Path
 $env:ORIGAMI_OUT = (Resolve-Path $Out).Path
 $isccArgs = @('/Q')
 if ($SignCommand) { $isccArgs += '/DSign', "/Ssigntool=$SignCommand" }
