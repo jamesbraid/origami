@@ -61,7 +61,8 @@ tally() {
 
 # Opt-ins this build can satisfy (guest-booting ones need QEMU and a disk). WGPU_DEBUG=0 because the
 # emulator's SwiftShader segfaults on the shader debug information wgpu adds in debug builds.
-opts="-e listener fans.irix.origami.WgpuEnvListener -e fakeRenderer true -e nativeAhbProtocol true -e foregroundImport true"
+# timeout_msec fails a test stuck past 5 minutes (the slowest whole class takes under 2) with its stack, not the whole run's bound.
+opts="-e listener fans.irix.origami.WgpuEnvListener -e fakeRenderer true -e nativeAhbProtocol true -e foregroundImport true -e timeout_msec 300000"
 
 : > "$out/results.txt"
 run() { # run LABEL EXTRA_ARGS...: one instrumentation process
