@@ -109,13 +109,16 @@ pub(crate) fn verified_qmp_starting(record: &Record) -> Result<Qmp> {
 
 fn verified_qmp_in(record: &Record, greeting: Duration, reply: Duration) -> Result<Qmp> {
     let stream = connect(record, greeting)?;
-    let timeout = stream.try_clone()?;
     let mut qmp = Qmp::new(qapi::Stream::new(
         BufReader::new(stream.try_clone()?),
         stream,
     ));
     qmp.handshake()?;
-    timeout.set_read_timeout(Some(reply))?;
+    // On the handle the replies are read from: a cloned Windows socket keeps its own timeout.
+    qmp.inner()
+        .get_ref_read()
+        .get_ref()
+        .set_read_timeout(Some(reply))?;
     if qmp.execute(&qmp::query_name {})?.name.as_deref() != Some(&record.name) {
         return Err(OtherRun("QMP endpoint belongs to another machine process").into());
     }
