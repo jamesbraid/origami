@@ -98,7 +98,18 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: The launcher icon matches the app icon
         run: cargo xtask icons --check
-      - uses: actions/cache@v4
+      # The runner keeps a pull request's cache saves for that pull request alone, so PRs only restore.
+      - if: github.event_name != 'pull_request'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: android-sdk-${{ hashFiles('apps/android/ci/sdk-pins', 'apps/android/gradle/wrapper/gradle-wrapper.properties', 'apps/android/app/gradle.lockfile') }}
+          restore-keys: android-sdk-
+      - if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
         with:
           path: |
             ${{ env.ANDROID_HOME }}
@@ -164,7 +175,16 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
           sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain stable
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - uses: actions/cache@v4
+      - if: github.event_name != 'pull_request'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: android-gradle-${{ hashFiles('apps/android/gradle/wrapper/gradle-wrapper.properties', 'apps/android/app/gradle.lockfile') }}
+          restore-keys: android-gradle-
+      - if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.gradle/caches
