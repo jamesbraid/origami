@@ -99,14 +99,17 @@ fn the_console_line_is_listed_chosen_and_put_back() {
 }
 
 #[test]
-fn host_gpu_is_left_out_for_a_machine_with_no_board_that_can_draw_there() {
+fn host_gpu_is_left_out_for_a_machine_on_an_engine_that_is_not_qemu() {
     let lab = Lab::new(None);
     let machine = lab.core.open_machine(lab.key.clone()).unwrap();
     assert_eq!(machine.settings().unwrap().host_gpu, None);
     let error = machine
         .apply_change(OrigamiChange::SetHostGpu { on: true })
         .unwrap_err();
-    assert!(error.to_string().contains("host GPU"), "{error}");
+    assert!(
+        error.to_string().contains("needs the QEMU engine"),
+        "{error}"
+    );
 }
 
 #[test]

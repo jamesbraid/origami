@@ -61,7 +61,7 @@ impl Change {
         match self {
             Self::SetGraphics(_) => "changing its graphics",
             Self::SetConsole(_) => "changing its console",
-            Self::SetHostGpu(_) => "changing where it draws",
+            Self::SetHostGpu(_) => "changing its GPU-accelerated graphics",
             Self::SetNvram(_) => "reading or changing its NVRAM",
             Self::SetNetwork(_) | Self::AddForward(_) | Self::RemoveForward(_) => {
                 "changing its network"
@@ -423,19 +423,25 @@ impl Staged<'_> {
 
     fn set_host_gpu(&mut self, on: bool) -> Result<()> {
         if on {
+            if self.file.engine.id != origami_machine::model::QEMU_ENGINE {
+                return Err("GPU-accelerated graphics needs the QEMU engine; this machine runs on another engine.".into());
+            }
             let catalogue = self.check()?;
             let offer = self.offering(&catalogue)?;
             if !host_gpu_offered(&catalogue, offer, &self.file) {
-                return Err("none of this machine's graphics draws on the host GPU".into());
+                return Err(
+                    "This machine has no graphics board that supports GPU-accelerated graphics."
+                        .into(),
+                );
             }
         }
         if self.file.engine.host_gpu() == on {
-            self.report.result("host GPU unchanged");
+            self.report.result("GPU-accelerated graphics unchanged");
             return Ok(());
         }
         self.file.engine.set_host_gpu(on);
         self.report.result(format!(
-            "host GPU: {}; the machine draws there at its next start",
+            "GPU-accelerated graphics: {}; it takes effect at the machine's next start",
             if on { "on" } else { "off" }
         ));
         self.dirty = true;

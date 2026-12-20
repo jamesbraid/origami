@@ -68,7 +68,7 @@ pub struct MachineSettings {
     pub console_ports: Vec<ConsolePortSetting>,
     /// Whether the machine draws on the host GPU; None where no board it
     /// has can, so a pane shows
-    /// [`UiString::DrawOnTheHostGpu`](super::UiString::DrawOnTheHostGpu) only for Some.
+    /// [`UiString::GpuAcceleratedGraphics`](super::UiString::GpuAcceleratedGraphics) only for Some.
     pub host_gpu: Option<bool>,
 }
 

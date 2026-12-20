@@ -365,6 +365,20 @@ fn the_host_gpu_is_kept_for_a_board_that_can_draw_there_and_refused_for_one_that
     let origin = listed_machine(root.path(), &engine, "origin200-1");
     let before = snapshot(&origin);
     let error = apply_change(&engine, &origin, &Change::SetHostGpu(true)).unwrap_err();
-    assert!(error.to_string().contains("host GPU"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("no graphics board that supports GPU-accelerated graphics"),
+        "{error}"
+    );
     assert_eq!(snapshot(&origin), before);
+    // A board that can draw there is no use on an engine that is not QEMU.
+    let mut file = origami_machine::read_machine(&fuel).unwrap();
+    file.engine.id = "iris".into();
+    origami_machine::write_machine(&fuel, &file).unwrap();
+    let error = apply_change(&engine, &fuel, &Change::SetHostGpu(true)).unwrap_err();
+    assert!(
+        error.to_string().contains("needs the QEMU engine"),
+        "{error}"
+    );
 }
