@@ -200,6 +200,12 @@ internal fun AndroidMachineSettings(
                     }
             }
             MachineSettingsPane.GRAPHICS -> {
+                settings.hostGpu?.let { on ->
+                    PreferenceSwitch(
+                        settingText(OrigamiUiString.GPU_ACCELERATED_GRAPHICS), on,
+                        detail = settingText(OrigamiUiString.DRAWS_THIS_MACHINES_GRAPHICS_ON_YOUR_GPU), enabled = access.hardware,
+                    ) { onChange(OrigamiChange.SetHostGpu(it)) }
+                }
                 if (settings.pipes.isEmpty()) SettingValue(origamiSettingsLabel(OrigamiSettingsLabel.NO_GRAPHICS_CONFIGURED))
                 settings.pipes.forEach { SettingValue(it.product, it.family) }
             }

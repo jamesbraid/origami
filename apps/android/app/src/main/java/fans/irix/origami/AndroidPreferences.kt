@@ -197,7 +197,7 @@ internal fun AndroidPreferences(
 }
 
 @Composable
-private fun PreferenceSwitch(
+internal fun PreferenceSwitch(
     title: String,
     checked: Boolean,
     detail: String? = null,
