@@ -27,7 +27,7 @@
   park their idle processors, cutting host CPU by up to 92% under IRIX 6.5.30.
 - **One window.** The library sidebar replaces in-window tabs, and each
   machine has its own console.
-- **Better emulation** (QEMU sgi-origami 11.1.90-12). O2 OpenGL runs Quake
+- **Better emulation** (QEMU sgi-origami 11.1.90-15). O2 OpenGL runs Quake
   and PrBoom, faster. Smoke plays every frame, Flame records from the
   Octane's digital audio, and Inferno on the Onyx2 shows every frame. The
   Onyx 350 has USB, and the Fuel offers a VPro V10. Origin 3000 and 3800
@@ -49,6 +49,9 @@ Also:
   them before.
 - The bundled QEMU carries its complete licence texts in every build,
   Android included.
+- Draw on the host GPU stops at start, saying why, on a computer whose only
+  graphics driver draws in software (llvmpipe, lavapipe, SwiftShader or
+  WARP). It used to start there and draw in software.
 
 Fixed:
 - New Machine defaulted to the Fuel instead of the Octane2.
