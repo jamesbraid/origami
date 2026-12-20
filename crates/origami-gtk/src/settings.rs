@@ -51,6 +51,7 @@ struct Loaded {
     cpus: Vec<u32>,
     console_port: String,
     console_ports: Vec<origami_core::facade::ConsolePortSetting>,
+    host_gpu: Option<bool>,
     disk_target: Option<u32>,
     cd_target: Option<u32>,
     network: NetworkSetting,
@@ -70,6 +71,7 @@ fn load(machine: &origami_core::facade::Machine, dir: &std::path::Path) -> Resul
         cpus: settings.cpus_per_node_allowed,
         console_port: settings.console_port,
         console_ports: settings.console_ports,
+        host_gpu: settings.host_gpu,
         disk_target: settings.disk_target,
         cd_target: settings.cd_target,
         network: settings.network,
@@ -113,9 +115,14 @@ fn apply(
     dialog: &Prefs,
     change: Change,
 ) {
-    apply_with(app, parent, m, dialog, move |machine| {
-        machine.apply_change(&change)
-    });
+    apply_with(
+        app,
+        parent,
+        m,
+        dialog,
+        move |machine| machine.apply_change(&change),
+        || {},
+    );
 }
 
 /// A network edit: the core builds the change from the machine's file.
@@ -126,9 +133,14 @@ fn apply_network(
     dialog: &Prefs,
     (mode, device, share, subnet): (NetworkMode, String, Option<String>, Option<String>),
 ) {
-    apply_with(app, parent, m, dialog, move |machine| {
-        machine.set_network(mode, &device, share.as_deref(), subnet.as_deref())
-    });
+    apply_with(
+        app,
+        parent,
+        m,
+        dialog,
+        move |machine| machine.set_network(mode, &device, share.as_deref(), subnet.as_deref()),
+        || {},
+    );
 }
 
 fn apply_with(
@@ -141,6 +153,7 @@ fn apply_with(
         ) -> origami_core::facade::CoreResult<origami_core::Report>
         + Send
         + 'static,
+    refused: impl FnOnce() + 'static,
 ) {
     let machine = m.machine.clone();
     let (app, parent, m, dialog) = (app.clone(), parent.clone(), m.clone(), dialog.clone());
@@ -155,8 +168,14 @@ fn apply_with(
                     .collect();
                 reopen(&app, &parent, &m, &dialog, notes)
             }
-            Ok(Err(e)) => dialog.add_toast(crate::window::new_toast(&e)),
-            Err(_) => dialog.add_toast(crate::window::new_toast("the change could not be applied")),
+            Ok(Err(e)) => {
+                refused();
+                dialog.add_toast(crate::window::new_toast(&e))
+            }
+            Err(_) => {
+                refused();
+                dialog.add_toast(crate::window::new_toast("the change could not be applied"))
+            }
         }
     });
 }
@@ -203,6 +222,36 @@ fn add_locked(app: &Rc<App>, dialog: &Prefs, page: &adw::PreferencesPage, runnin
     let g = adw::PreferencesGroup::new();
     g.add(&locked);
     page.add(&g);
+}
+
+/// The GPU-accelerated graphics switch, with what it does under it; it takes effect at the next start.
+fn host_gpu_group(
+    app: &Rc<App>,
+    parent: &adw::ApplicationWindow,
+    m: &Rc<MachineUi>,
+    dialog: &Prefs,
+    on: bool,
+    running: bool,
+) -> adw::PreferencesGroup {
+    let row = adw::SwitchRow::builder()
+        .title(UiString::GpuAcceleratedGraphics.text())
+        .subtitle(UiString::DrawsThisMachinesGraphicsOnYourGpu.text())
+        .active(on)
+        .sensitive(!running)
+        .build();
+    row.set_widget_name("settings.gpu");
+    let (app, parent, m, d) = (app.clone(), parent.clone(), m.clone(), dialog.clone());
+    row.connect_active_notify(move |r| {
+        if r.is_active() != on {
+            // A refused edit puts the switch back to what the file says.
+            let (change, row) = (Change::SetHostGpu(r.is_active()), r.clone());
+            let edit = move |machine: &origami_core::facade::Machine| machine.apply_change(&change);
+            apply_with(&app, &parent, &m, &d, edit, move || row.set_active(on));
+        }
+    });
+    let g = adw::PreferencesGroup::new();
+    g.add(&row);
+    g
 }
 
 fn build_machine_dialog(
@@ -339,6 +388,10 @@ fn build_machine_dialog(
                 .title(UiString::Graphics.text())
                 .icon_name("video-display-symbolic")
                 .build();
+            if let Some(on) = l.host_gpu {
+                add_locked(app, &dialog, &gfx, running);
+                gfx.add(&host_gpu_group(app, parent, m, &dialog, on, running));
+            }
             let rows: Vec<_> = if f.pipe.is_empty() {
                 vec![value_row(UiString::Graphics.text(), "None")]
             } else {

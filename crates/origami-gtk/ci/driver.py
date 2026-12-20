@@ -1144,6 +1144,24 @@ def settings():
         activate("Serial port A (IOC3) (default)")
         cleared = pick("Serial port A (IOC3) (default)", lambda: "console =" not in read())
         check("the default line clears the console choice", cleared, read()[:400])
+        # GPU-accelerated graphics is the Graphics page's switch; the file keeps host-gpu while it is on.
+        def gpu(v, done):
+            def f():
+                if done():
+                    return True
+                a.req("activate settings.gpu " + v)
+                time.sleep(1)
+                return done()
+            return a.wait("the file", f, 60, 0.5)
+        check("GPU-accelerated graphics is switched on in Settings", gpu("on", lambda: "host-gpu = true" in read()), read()[:400])
+        check("switching it off clears the file's choice", gpu("off", lambda: "host-gpu" not in read()), read()[:400])
+        # A refused edit puts the switch back: the core turns it down while the file names another engine.
+        saved = read()
+        open(toml_path, "w").write(saved.replace('id = "qemu"', 'id = "iris"'))
+        a.wait("the dialog", lambda: a.req("activate settings.gpu on").get("ok"), 30, 0.5)
+        back = a.wait("the switch", lambda: a.req("widget settings.gpu").get("active") is False, 30, 0.5)
+        check("a refused GPU-accelerated graphics edit leaves the switch off", back and "host-gpu" not in read(), a.req("widget settings.gpu"))
+        open(toml_path, "w").write(saved)
         # An edit rebuilds the dialog; wait until its build count settles before the next one.
         def quiet():
             last, since = None, time.time()

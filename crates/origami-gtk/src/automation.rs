@@ -581,6 +581,10 @@ fn run(app: &Rc<App>, line: &str) -> Value {
                 row.emit_by_name::<()>("apply", &[]);
                 return json!({"ok": true});
             }
+            if let (Some(row), Some(value)) = (widget.downcast_ref::<adw::SwitchRow>(), value) {
+                row.set_active(value == "on");
+                return json!({"ok": true});
+            }
             if let (Some(row), Some(value)) = (widget.downcast_ref::<adw::SpinRow>(), value) {
                 row.set_value(value.parse().unwrap_or_default());
                 return json!({"ok": true});
@@ -830,7 +834,8 @@ fn run(app: &Rc<App>, line: &str) -> Value {
             match found.first() {
                 Some(w) => {
                     json!({"found": true, "mapped": w.is_mapped(), "sensitive": w.is_sensitive(),
-                                  "active": w.downcast_ref::<gtk::CheckButton>().map(|c| c.is_active())})
+                                  "active": w.downcast_ref::<gtk::CheckButton>().map(|c| c.is_active())
+                                      .or_else(|| w.downcast_ref::<adw::SwitchRow>().map(|r| r.is_active()))})
                 }
                 None => json!({"found": false}),
             }
