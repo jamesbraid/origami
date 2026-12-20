@@ -14,7 +14,18 @@ permissions:
   contents: read
 
 jobs:
+  producer-pin:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: .github/scripts/check-producer-pin.sh
+
   build:
+    needs: producer-pin
     if: github.server_url == 'https://github.com'
     uses: ./.github/workflows/build.yml
     # The signing jobs read the release environment's secrets, which a called workflow only sees when inherited.
