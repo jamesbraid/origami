@@ -344,6 +344,13 @@ struct MachineSettings: View {
             } else { loadingRow }
         case .graphics:
             if let s = edit.settings {
+                if let on = s.hostGpu {
+                    Section {
+                        Toggle(ui(.gpuAcceleratedGraphics), isOn: Binding(get: { on }, set: { edit.setHostGpu($0) }))
+                            .toggleStyle(.switch).disabled(locked || edit.working)
+                        Text(ui(.drawsThisMachinesGraphicsOnYourGpu)).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 if s.pipes.isEmpty { LabeledContent(ui(.graphics), value: "None") }
                 ForEach(s.pipes, id: \.slot) { LabeledContent("Pipe in slot \($0.slot)", value: "\($0.product) (\($0.family))") }
             } else { loadingRow }

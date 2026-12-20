@@ -176,6 +176,8 @@ final class SettingsModel: ObservableObject {
         apply(.setConsole(port: isDefault ? nil : name))
     }
 
+    func setHostGpu(_ on: Bool) { apply(.setHostGpu(on: on)) }
+
     private func run(_ work: @escaping @Sendable (OrigamiMachine) throws -> (OrigamiMachineSettings, [OrigamiReportLine])) {
         let host = machine.coreHost
         let key = machine.record.key

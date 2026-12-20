@@ -190,6 +190,10 @@ func runSelfTest(library: String, out: String) {
                 let reset = waitFor(30) { sm.settings?.consolePort == line.name && !sm.working }
                 check("console-line-default-puts-it-back", reset, ["now": sm.settings?.consolePort ?? "", "error": sm.error ?? "none"])
             } else { check("console-line-chosen", false, ["error": "the machine lists no second serial line"]) }
+            // The fake machine's engine cannot draw on the host GPU: Settings leaves the switch out and the core refuses the change.
+            check("gpu-switch-left-out-where-no-board-can", sm.settings?.hostGpu == nil, ["host_gpu": String(describing: sm.settings?.hostGpu)])
+            sm.setHostGpu(true)
+            check("gpu-switch-refused-where-no-board-can", waitFor(30) { sm.error != nil && !sm.working && sm.settings?.hostGpu == nil }, ["error": sm.error ?? "none"])
             // Network: Bridged opens its fields before anything is saved, applies with its device, and a moved
             // subnet returns the lease advice with a command to copy.
             if let bridged = sm.networkChoices.first(where: { $0.label == "Bridged" }) {
