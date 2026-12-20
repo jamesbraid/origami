@@ -278,7 +278,7 @@ public sealed class UniffiCoreClient : ICoreClient
             s.Forwards.Select(f => new Forward(f.Name, f.Protocol, f.HostPort, f.GuestPort)).ToList(),
             s.Shares.Select(x => new Share(x.Name, x.HostDir, x.MountLines.ToList(), x.MountProblem, x.NeedsAddress)).ToList(),
             s.ConsolePort, s.ConsolePorts.Select(c => new ConsoleLine(c.Name, c.Label, c.IsDefault)).ToList(),
-            (int?)s.DiskTarget, (int?)s.CdTarget);
+            (int?)s.DiskTarget, (int?)s.CdTarget, s.HostGpu);
     });
 
     static string ModeName(OrigamiNetworkMode m) => m switch
@@ -329,6 +329,7 @@ public sealed class UniffiCoreClient : ICoreClient
         MachineChange.RemoveShare c => new OrigamiChange.RemoveShare(c.Name),
         MachineChange.DetachDrive c => new OrigamiChange.DetachDrive(c.Name),
         MachineChange.SetConsole c => new OrigamiChange.SetConsole(c.Port),
+        MachineChange.SetHostGpu c => new OrigamiChange.SetHostGpu(c.On),
         MachineChange.AttachCd c => new OrigamiChange.AttachDrive(c.Path, OrigamiDriveKind.Cdrom, (uint)c.Target, false),
         MachineChange.CreateDisk c => new OrigamiChange.CreateDisk(c.SizeMib),
         _ => throw new ArgumentException("unknown change"),

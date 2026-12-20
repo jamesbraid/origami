@@ -35,7 +35,9 @@ public sealed record MachineSettings(
     /// <summary>The first free target on the first SCSI bus, for a disk added in Settings.</summary>
     int? DiskTarget = null,
     /// <summary>The last free target there, for a CD-ROM.</summary>
-    int? CdTarget = null);
+    int? CdTarget = null,
+    /// <summary>Whether the machine draws on the host GPU; null where no board it has can.</summary>
+    bool? HostGpu = null);
 
 /// <summary>One edit to a stopped machine; the core refuses it with Busy while the machine runs.</summary>
 public abstract record MachineChange
@@ -51,6 +53,7 @@ public abstract record MachineChange
     public sealed record DetachDrive(string Name) : MachineChange;
     /// <summary>A null port returns to the machine's default line.</summary>
     public sealed record SetConsole(string? Port) : MachineChange;
+    public sealed record SetHostGpu(bool On) : MachineChange;
     /// <summary>A CD-ROM image in a new drive at <c>Target</c>.</summary>
     public sealed record AttachCd(string Path, int Target) : MachineChange;
     /// <summary>A new, empty system disk.</summary>

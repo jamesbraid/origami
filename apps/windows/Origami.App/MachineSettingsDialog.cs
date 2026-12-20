@@ -85,7 +85,7 @@ public static class MachineSettingsDialog
             }
             body.Children.Clear();
             var page = PageNow();
-            locked.Visibility = !ok && page is "processor" or "drives" or "network" or "shares" or "startup" ? Visibility.Visible : Visibility.Collapsed;
+            locked.Visibility = !ok && (page is "processor" or "drives" or "network" or "shares" or "startup" || page is "graphics" && s.HostGpu is not null) ? Visibility.Visible : Visibility.Collapsed;
             body.Children.Add(note);
             foreach (var (text, copy) in notes)
             {
@@ -110,6 +110,16 @@ public static class MachineSettingsDialog
                         i => Apply(new MachineChange.SetMemory(s.MemoryAllowed[i])))));
                     break;
                 case "graphics":
+                    if (s.HostGpu is { } gpu)
+                    {
+                        // Takes effect at the next start, as the caption says.
+                        var sw = new ToggleSwitch { IsOn = gpu, IsEnabled = ok, OnContent = "", OffContent = "" };
+                        var gpuTitle = Ui.T(OrigamiUiString.GpuAcceleratedGraphics);
+                        AutomationProperties.SetAutomationId(sw, "settings.gpu");
+                        AutomationProperties.SetName(sw, gpuTitle);
+                        sw.Toggled += (_, _) => { if (sw.IsOn != gpu) Apply(new MachineChange.SetHostGpu(sw.IsOn)); };
+                        body.Children.Add(Row(gpuTitle, Ui.T(OrigamiUiString.DrawsThisMachinesGraphicsOnYourGpu), sw));
+                    }
                     foreach (var p in s.Pipes) body.Children.Add(Row($"{Ui.T(OrigamiUiString.Graphics)} {p.Slot}", null, Value($"{p.Product} ({p.Family})")));
                     break;
                 case "drives":

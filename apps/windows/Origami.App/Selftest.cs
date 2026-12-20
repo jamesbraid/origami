@@ -341,6 +341,12 @@ public static class Selftest
             var back = await Until(() => core.SettingsAsync(made).Result.ConsolePort == "ttyS0", 3000);
             Check("console line: picking the default line puts the choice back", fresh && back, $"file {core.SettingsAsync(made).Result.ConsolePort}");
         }
+        // The fake machine's engine cannot draw on the host GPU: the Graphics page leaves the switch out and the core refuses the change.
+        await GoPage("graphics");
+        Check("gpu switch: left out where no board can draw on the host GPU", core.SettingsAsync(made).Result.HostGpu is null && FindOpen<ToggleSwitch>(w, "settings.gpu") is null, core.SettingsAsync(made).Result.HostGpu?.ToString() ?? "none");
+        var gpuRefused = false;
+        try { await core.ApplyChangeAsync(made, new MachineChange.SetHostGpu(true)); } catch (Exception) { gpuRefused = true; }
+        Check("gpu switch: the core refuses it where no board can", gpuRefused, "accepted");
         // The Settings dialog cuts no text short on the pages with the most on them.
         var cutSettings = new List<string>();
         foreach (var page in new[] { "general", "startup", "network" }) { await GoPage(page); await Task.Delay(300); cutSettings.AddRange(CutShort(w)); }
