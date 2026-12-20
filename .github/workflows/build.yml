@@ -6,6 +6,10 @@ name: Build
 on:
   workflow_call:
   workflow_dispatch:
+  # Main runs the native Windows and macOS tests too, so their failures show before a tag does.
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**.md']
 
 permissions:
   contents: read
