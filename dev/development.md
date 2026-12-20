@@ -633,11 +633,21 @@ per-file checksums. The signing step is `universal::sign`, between the join
 and the zip.
 `.github/workflows/release.yml` calls it for `v*` tags and publishes a GitHub
 release with the ten archives, the two Windows installers, the Android APK and
-`SHA256SUMS`, and the `CHANGELOG.md` section for that version. Pull requests and `main` pushes on GitHub do not
-build archives. Running the Release workflow by hand (Actions, or
+`SHA256SUMS`, and the `CHANGELOG.md` section for that version. Pushes to `main` on GitHub run
+`build.yml` too, so the native Windows and macOS tests fail on the push that broke them;
+pull requests do not. Running the Release workflow by hand (Actions, or
 `gh workflow run release.yml --ref BRANCH`) is a dry run: it builds every
 package unsigned, checks the ten archives, the installers and the APK are named for `git describe` and
 sums them, and stops before upload, signing, notarization, the tap and the F-Droid repository.
+Both runs first check that the QEMU in `runtime.lock` builds its display producer from the
+same tree as this commit (`.github/scripts/check-producer-pin.sh`).
+
+Cut a release candidate only from a commit whose dry run passed, and after starting a
+machine in the dry run's own macOS app, Windows app and APK. A boot through the `origami`
+command does not count: the apps hand QEMU their display socket, which the command does not.
+On a Mac, `Origami.app/Contents/MacOS/OrigamiApp --selftest MACHINES OUT` starts the first
+machine in MACHINES; its `start-returns` and `emulator-up-by-event` steps must pass. Fix
+everything one dry run finds before running the next.
 Forgejo's required check is `cli.yml`: formatting, Clippy and
 `cargo test` on Linux. `app-android.yml` lints the Android Rust with the NDK,
 checks the launcher icon and runs the JVM tests, and `bindings.yml` and `gtk.yml`
