@@ -1,38 +1,37 @@
 # Changelog
 
-## 0.8.0 - 2026-12-DD
+## 0.8.0 - 2026-12-20
 
-- **Android.** Run an Indy or an Octane2 on a 64-bit ARM phone or tablet
-  (Android 11 or later). Get it from the release page or Origami's F-Droid
-  repository; see the
+Origami on Android, a single-window desktop app, and machines that sit
+idle without burning your CPU.
+
+New:
+- **Origami on Android.** Run an Indy or an Octane2 on a 64-bit ARM phone or
+  tablet (Android 11 or later). Get it from the release page or Origami's own
+  F-Droid repository; see the
   [app guide](https://github.com/jamesbraid/origami/blob/main/docs/app.md#android).
-  It now runs on the same core and the same display path as the desktop apps.
-  The picture is drawn straight from the emulator's hardware buffers with no
-  copy, so the Copy display mode setting is gone. Reset, Power off and Detach
-  drive ask first, in the desktop's words. An Indy needs no PROM file: Iris
-  carries its own.
-- **Host GPU drawing.** IMPACT, VPro and InfiniteReality boards can draw on
-  your GPU: turn on Draw on the host GPU in the machine's settings. Opening a
-  video preview window no longer drops the picture back to a CPU copy.
-- **GPU loss.** If the app's GPU device is lost, or the GPU cannot use a
-  picture the emulator hands it, the app opens a new device or asks for
-  another kind of picture, and the machine keeps running. Both used to stop
-  the machine. After three losses in a minute the app stops rebuilding and
-  the screen shows the cause.
-- **Mute.** Mute and Unmute silence a running machine's sound on the host while
-  the guest keeps playing. They are in the Machine menu on macOS and Linux, in
-  the Power menu on Windows, and in the guest menu on Android, and work with
-  every audio backend on QEMU and Iris machines.
-- **Lower idle CPU.** Idle Origin, Onyx2, Octane, Fuel and Tezro machines
-  park their idle processors, cutting host CPU by up to 92% under IRIX 6.5.30.
-- **One window.** The library sidebar replaces in-window tabs, and each
+  It is the same app as on the desktop: same core, same machines, same words.
+  An Indy needs no PROM file.
+- **One window.** Your machines live in a sidebar instead of tabs, and each
   machine has its own console.
-- **Better emulation** (QEMU sgi-origami 11.1.90-15). O2 OpenGL runs Quake
-  and PrBoom, faster. Smoke plays every frame, Flame records from the
-  Octane's digital audio, and Inferno on the Onyx2 shows every frame. The
-  Onyx 350 has USB, and the Fuel offers a VPro V10. Origin 3000 and 3800
-  machines with hundreds of processors no longer stall their boot on a global
-  lock and repeated router lookups.
+- **Idle machines stay quiet.** An idle Origin, Onyx2, Octane, Fuel or Tezro
+  parks its spare processors, using up to 92% less of your CPU.
+- **Mute.** Silence a running machine without touching the guest. It is in
+  the Machine menu on macOS and Linux, the Power menu on Windows and the
+  guest menu on Android.
+- **Better emulation** (QEMU sgi-origami 11.1.90-15). O2 3D is faster and
+  more complete, Octane digital audio input works, the Onyx 350 has USB,
+  the Fuel offers a VPro V10, and Origin 3000 and 3800 machines with
+  hundreds of processors boot without stalling.
+
+Changed:
+- If the app's GPU device is lost, or the GPU cannot use a picture the
+  emulator hands it, the machine keeps running: the app opens a new device or
+  asks for another kind of picture. Both used to stop the machine. After
+  three losses in a minute the app stops rebuilding and shows the cause.
+- Android draws straight from the emulator's buffers with no copy, so the
+  Copy display mode setting is gone. Reset, Power off and Detach drive ask
+  first, in the desktop's words.
 
 Also:
 - Indy and Indigo2 install IRIX 6.2 and 5.3, and no longer offer 6.5.30.
@@ -49,9 +48,6 @@ Also:
   them before.
 - The bundled QEMU carries its complete licence texts in every build,
   Android included.
-- Draw on the host GPU stops at start, saying why, on a computer whose only
-  graphics driver draws in software (llvmpipe, lavapipe, SwiftShader or
-  WARP). It used to start there and draw in software.
 
 Fixed:
 - New Machine defaulted to the Fuel instead of the Octane2.
@@ -82,6 +78,12 @@ Fixed:
 - Windows: messages that name a machine's folder, such as the share and
   install errors, showed a `\\?\C:\...` path, and a command copied from them
   carried it. They show `C:\...` now.
+
+Known issues:
+- GPU-accelerated graphics for IMPACT, VPro and InfiniteReality boards is in
+  the engine but has no control in the apps yet. It comes in 0.8.1.
+- Onyx2: with the mouse set to follow, the guest shows no pointer and the
+  mouse does not reach it. Use Capture on click on the Onyx2 until 0.8.1.
 
 ## 0.7.1 - 2026-12-03
 
