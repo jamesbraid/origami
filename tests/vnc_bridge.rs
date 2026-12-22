@@ -150,3 +150,114 @@ fn vnc_bridge_serves_display_sock_frames_and_input_without_stopping_producer() {
     assert!(!handle.stopped());
     drop(producer);
 }
+
+#[cfg(unix)]
+#[test]
+fn display_bridge_negotiates_v4_steering_and_steers_cursor() {
+    use origami_display::v4::wire;
+    use origami_display_producer::{Config, HeadSpec, Host, InputEvent, Marks, Producer};
+    use origami_host::input::{steer_cursor, ScreenSource, SteerOpts};
+    use origami_host::DisplayBridge;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    struct SteerHost {
+        pos: Arc<Mutex<(i32, i32)>>,
+        tx: std::sync::mpsc::Sender<(i32, i32)>,
+    }
+
+    impl Host for SteerHost {
+        fn attach(&mut self, _head: u32, marks: Arc<Marks>) {
+            marks.mark_all();
+        }
+        fn resolve_line(&mut self, _head: u32, _y: u32, row: &mut [u32]) {
+            row.fill(0x0020_4080);
+        }
+        fn inject(&mut self, ev: &InputEvent) {
+            if let InputEvent::Rel { dx, dy, .. } = *ev {
+                let mut p = self.pos.lock().unwrap();
+                p.0 = (p.0 + dx).clamp(0, 639);
+                p.1 = (p.1 + dy).clamp(0, 479);
+                let _ = self.tx.send(*p);
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let sock = dir.path().join("display.sock");
+
+    let pos = Arc::new(Mutex::new((20, 30)));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cfg = Config {
+        name: "steer-test".into(),
+        steering: true,
+        test_head: HeadSpec {
+            width: 640,
+            height: 480,
+            pointer_mode: wire::POINTER_STEERED,
+            ..HeadSpec::default()
+        },
+        ..Config::default()
+    };
+    let producer = Producer::start_at(
+        cfg,
+        &sock,
+        Box::new(SteerHost {
+            pos: pos.clone(),
+            tx,
+        }),
+        Producer::waker().unwrap(),
+    )
+    .unwrap();
+    let handle = producer.handle();
+    let steer_handle = handle.clone();
+    // Apply steer updates off the engine thread since Handle::steer locks the engine mutex.
+    let steer_thread = std::thread::spawn(move || {
+        while !steer_handle.stopped() {
+            match rx.recv_timeout(Duration::from_millis(10)) {
+                Ok((x, y)) => steer_handle.steer(0, 1, x, y),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    });
+    handle.with(|e| {
+        e.add_head(HeadSpec {
+            width: 640,
+            height: 480,
+            pointer_mode: wire::POINTER_STEERED,
+            ..HeadSpec::default()
+        })
+        .unwrap();
+    });
+    handle.steer(0, 1, 20, 30);
+
+    let bridge = DisplayBridge::connect(sock).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !bridge.cursor_follow_active() || bridge.cursor_pos(0) != Some((20, 30)) {
+        assert!(Instant::now() < deadline, "v4 steering did not become active");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let (steps, end) = steer_cursor(
+        bridge.as_ref(),
+        0,
+        120,
+        90,
+        SteerOpts {
+            tolerance: 1,
+            max_iters: 16,
+            settle: Duration::from_millis(20),
+        },
+    )
+    .unwrap();
+    assert!(steps >= 1);
+    assert_eq!(end, Some((120, 90)));
+    assert_eq!(*pos.lock().unwrap(), (120, 90));
+    drop(bridge);
+    drop(handle);
+    drop(producer);
+    let _ = steer_thread.join();
+}

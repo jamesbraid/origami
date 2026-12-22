@@ -1703,10 +1703,29 @@ impl Handler for Host {
     fn guest_boot(&self, params: GuestBootParams) -> Result<serde_json::Value, Reply> {
         let target_state =
             crate::guest::BootTarget::parse(&params.to).map_err(|e| e.into_reply())?;
-        let (_line, mut sess) = self.guest_lease(&params.line, params.take_lease)?;
         let opts = Self::login_opts(params.user.clone(), params.password.clone());
         let timeout = crate::guest::timeout_or_default(params.timeout_ms);
-        crate::guest::boot_to(&mut sess, target_state, &opts, timeout).map_err(|e| e.into_reply())
+        let screen = self
+            .screen_source
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if target_state == crate::guest::BootTarget::Desktop && screen.is_none() {
+            return Err(Reply::err(
+                ErrorKind::Unsupported,
+                "guest boot --to desktop requires a running --display shm session",
+            ));
+        }
+        let (_line, mut sess) = self.guest_lease(&params.line, params.take_lease)?;
+        let desktop = screen.as_ref().map(|s| crate::guest::DesktopDriver {
+            screen: s.as_ref(),
+            executor: &self.input_executor,
+            head: 0,
+            quiet_ms: 2500,
+            poll_ms: 100,
+        });
+        crate::guest::boot_to_with_desktop(&mut sess, target_state, &opts, desktop, timeout)
+            .map_err(|e| e.into_reply())
     }
 
     fn guest_exec(&self, params: GuestExecParams) -> Result<serde_json::Value, Reply> {
@@ -2462,6 +2481,8 @@ mod multi_uart_tests {
         // Spawn simulated multi-OS serial responder over the console Unix socket.
         let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_cb = stop_flag.clone();
+        let wm_running = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let wm_cb = wm_running.clone();
         let responder = std::thread::spawn(move || {
             let (mut peer, _) = listener.accept().unwrap();
             peer.set_read_timeout(Some(Duration::from_millis(50)))
@@ -2600,11 +2621,14 @@ mod multi_uart_tests {
                                 let xb = extract_guest_marker(&stripped, "_OB_");
                                 let xe = extract_guest_marker(&stripped, "_OE_");
                                 if line.contains("ps -ef") {
-                                    let ps_out = if dm_running {
-                                        "root 100 1 0 /usr/bin/X11/xdm\r\n"
-                                    } else {
-                                        "root 1 0 0 init\r\n"
-                                    };
+                                    let mut ps_out = String::from("root 1 0 0 init\r\n");
+                                    if dm_running {
+                                        ps_out.push_str("root 100 1 0 /usr/bin/X11/xdm\r\n");
+                                        ps_out.push_str("root 101 100 0 /usr/bin/X11/Xsgi -bs\r\n");
+                                    }
+                                    if wm_cb.load(Ordering::Acquire) {
+                                        ps_out.push_str("root 200 100 0 /usr/bin/X11/4Dwm\r\n");
+                                    }
                                     out.push_str(&format!(
                                         "{xb}\r\n{ps_out}{xe}0\r\n{}",
                                         crate::guest::NORMALIZED_PROMPT
@@ -2710,11 +2734,75 @@ mod multi_uart_tests {
         assert_eq!(shell["state"], "unix-shell");
         assert_eq!(shell["os"], "IRIX64");
 
-        let desk = c
+        // Without a screen source, desktop boot must fail with Unsupported.
+        let no_disp = c
             .guest_boot(&json!({ "to": "desktop" }), Duration::from_secs(5))
+            .unwrap_err();
+        assert!(
+            matches!(
+                no_disp,
+                origami_protocol::ClientError::Remote {
+                    kind: ErrorKind::Unsupported,
+                    ..
+                }
+            ),
+            "expected Unsupported without display, got {no_disp:?}"
+        );
+
+        struct LoopbackScreen {
+            wm: Arc<std::sync::atomic::AtomicBool>,
+            keys: Mutex<Vec<origami_engine::Key>>,
+        }
+        impl ScreenSource for LoopbackScreen {
+            fn capture_frame(&self, _head: u32) -> Result<RgbFrame, String> {
+                let px = if self.wm.load(Ordering::Acquire) {
+                    [20u8, 80, 160]
+                } else {
+                    [10u8, 10, 20]
+                };
+                RgbFrame::new(2, 2, px.repeat(4))
+            }
+            fn send_input(&self, events: &[origami_engine::InputEvent]) -> Result<(), String> {
+                let mut keys = self.keys.lock().unwrap();
+                for ev in events {
+                    if let origami_engine::InputEvent::Key { key, down: true } = *ev {
+                        if key != origami_engine::Key::ShiftLeft {
+                            keys.push(key);
+                        }
+                        if key == origami_engine::Key::Enter {
+                            self.wm.store(true, Ordering::Release);
+                        }
+                    }
+                }
+                Ok(())
+            }
+        }
+        let lb_screen = Arc::new(LoopbackScreen {
+            wm: wm_running.clone(),
+            keys: Mutex::new(Vec::new()),
+        });
+        host.set_screen_source(lb_screen.clone());
+
+        let desk = c
+            .guest_boot(&json!({ "to": "desktop" }), Duration::from_secs(10))
             .unwrap();
         assert_eq!(desk["state"], "desktop");
         assert_eq!(desk["display_manager"], "running");
+        assert_eq!(desk["desktop_ready"], true);
+        assert_eq!(desk["visual_stable"], true);
+        assert_eq!(desk["wm_process"], "4Dwm");
+        assert_eq!(desk["logged_in_user"], "root");
+        assert!(desk["frame_hash"].as_str().is_some_and(|h| h.len() == 16));
+        assert_eq!(
+            *lb_screen.keys.lock().unwrap(),
+            vec![
+                origami_engine::Key::R,
+                origami_engine::Key::O,
+                origami_engine::Key::O,
+                origami_engine::Key::T,
+                origami_engine::Key::Enter,
+            ]
+        );
 
         // Short inline exec returning exact stdout and nonzero exit code.
         let short = c

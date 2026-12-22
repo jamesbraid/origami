@@ -82,6 +82,14 @@ impl DisplayBridge {
             .map(|b| (b.width, b.height, b.bgra.clone()))
     }
 
+    /// True when the v4 producer accepted cursor-follow steering (`STEERING_EXT`).
+    pub fn cursor_follow_active(&self) -> bool {
+        self.attached
+            .viewer()
+            .extension(origami_display::v4::wire::STEERING_EXT)
+            .is_some()
+    }
+
     /// Return the latest cached BGRA frame for `head`, pulling any pending damage first.
     pub fn latest_bgra_frame(&self, head: u32) -> Option<(u32, u32, Vec<u8>)> {
         self.refresh_head(head)

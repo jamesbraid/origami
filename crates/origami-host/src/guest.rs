@@ -2,6 +2,7 @@
 //! boot driver, command execution, and file transfer transport selection.
 
 use crate::broker::{Broker, Connection, InputError, InputSink, Notifier, SendOutcome};
+use crate::input::{wait_screen, InputExecutor, ScreenSource};
 use crate::serial_xfer::{self, SerialChannel, SerialEncoding};
 use origami_media::cksum::cksum_bytes;
 use origami_protocol::{ErrorKind, Reply};
@@ -10,7 +11,7 @@ use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Commands strictly shorter than this byte count run inline with short wrappers
@@ -283,6 +284,7 @@ impl ExecResult {
 pub enum GuestError {
     LeaseHeld(u64),
     BadRequest(String),
+    Unsupported(String),
     Timeout(String),
     NotRunning(String),
     Io(String),
@@ -297,6 +299,7 @@ impl GuestError {
                 format!("console lease is held by connection {holder}; pass take_lease to override"),
             ),
             Self::BadRequest(msg) => Reply::err(ErrorKind::BadRequest, msg),
+            Self::Unsupported(msg) => Reply::err(ErrorKind::Unsupported, msg),
             Self::Timeout(msg) => Reply::err(ErrorKind::Timeout, msg),
             Self::NotRunning(msg) => Reply::err(ErrorKind::NotRunning, msg),
             Self::Io(msg) => Reply::err(ErrorKind::Io, msg),
@@ -310,6 +313,7 @@ impl std::fmt::Display for GuestError {
         match self {
             Self::LeaseHeld(h) => write!(f, "console lease held by connection {h}"),
             Self::BadRequest(s)
+            | Self::Unsupported(s)
             | Self::Timeout(s)
             | Self::NotRunning(s)
             | Self::Io(s)
@@ -913,6 +917,15 @@ pub fn exec<S: InputSink>(
     Ok(res)
 }
 
+/// Display and HID input handles used by `boot_to_with_desktop`.
+pub struct DesktopDriver<'a> {
+    pub screen: &'a dyn ScreenSource,
+    pub executor: &'a Mutex<InputExecutor>,
+    pub head: u32,
+    pub quiet_ms: u64,
+    pub poll_ms: u64,
+}
+
 /// Drive transitions from the current classified state toward `target`.
 pub fn boot_to<S: InputSink>(
     session: &mut LeaseSession<S>,
@@ -920,6 +933,22 @@ pub fn boot_to<S: InputSink>(
     opts: &LoginOpts,
     timeout: Duration,
 ) -> Result<Value, GuestError> {
+    boot_to_with_desktop(session, target, opts, None, timeout)
+}
+
+/// Drive transitions toward `target`, using `desktop` to confirm and log into `xdm`.
+pub fn boot_to_with_desktop<S: InputSink>(
+    session: &mut LeaseSession<S>,
+    target: BootTarget,
+    opts: &LoginOpts,
+    desktop: Option<DesktopDriver<'_>>,
+    timeout: Duration,
+) -> Result<Value, GuestError> {
+    if target == BootTarget::Desktop && desktop.is_none() {
+        return Err(GuestError::Unsupported(
+            "guest boot --to desktop requires a running --display shm session".into(),
+        ));
+    }
     let deadline = Instant::now() + timeout;
     let mut sent_esc = false;
     let mut sent_menu_choice = false;
@@ -1010,7 +1039,13 @@ pub fn boot_to<S: InputSink>(
                             },
                         }));
                     }
-                    return boot_desktop(session, &shell, remaining(deadline)?);
+                    let driver = desktop.ok_or_else(|| {
+                        GuestError::Unsupported(
+                            "guest boot --to desktop requires a running --display shm session"
+                                .into(),
+                        )
+                    })?;
+                    return boot_desktop(session, &shell, opts, driver, remaining(deadline)?);
                 }
                 let h = session.ring_head();
                 match prompt.state {
@@ -1039,25 +1074,62 @@ pub fn boot_to<S: InputSink>(
     }
 }
 
+fn proc_token_matches(line: &str, name: &str) -> bool {
+    line.split_whitespace().any(|tok| {
+        let tok = tok.trim_end_matches(':');
+        tok.rsplit('/').next().unwrap_or(tok) == name
+    })
+}
+
+fn has_proc(ps_out: &str, names: &[&str]) -> bool {
+    ps_out
+        .lines()
+        .any(|l| names.iter().any(|n| proc_token_matches(l, n)))
+}
+
+fn find_wm_process(ps_out: &str) -> Option<&'static str> {
+    const WMS: [&str; 6] = ["4Dwm", "toolchest", "desktop", "mwm", "fvwm", "twm"];
+    WMS.into_iter()
+        .find(|wm| ps_out.lines().any(|l| proc_token_matches(l, wm)))
+}
+
+fn wait_desktop_screen(
+    driver: &DesktopDriver<'_>,
+    deadline: Instant,
+    label: &str,
+) -> Result<crate::input::WaitOutcome, GuestError> {
+    let wait_ms = remaining(deadline)?.as_millis().min(u64::MAX as u128) as u64;
+    let outcome = wait_screen(
+        || driver.screen.capture_frame(driver.head),
+        driver.quiet_ms,
+        wait_ms,
+        driver.poll_ms,
+        None,
+        None,
+    )
+    .map_err(GuestError::Protocol)?;
+    if !outcome.stable {
+        return Err(GuestError::Timeout(format!(
+            "timed out waiting for {label} screen to settle"
+        )));
+    }
+    Ok(outcome)
+}
+
 fn boot_desktop<S: InputSink>(
     session: &mut LeaseSession<S>,
     shell: &ShellInfo,
+    opts: &LoginOpts,
+    driver: DesktopDriver<'_>,
     timeout: Duration,
 ) -> Result<Value, GuestError> {
     let deadline = Instant::now() + timeout;
     let check_cmd = "ps -ef 2>/dev/null || ps aux 2>/dev/null";
-    let check = exec_inline(session, check_cmd, &shell.os, remaining(deadline)?, false)?;
-    let dm_running = |out: &str| {
-        out.lines().any(|l| {
-            let t = l.trim();
-            t.contains("xdm")
-                || t.contains("gdm")
-                || t.contains("kdm")
-                || t.contains("Xsgi")
-                || t.contains("Xorg")
-        })
-    };
-    let started_dm = if dm_running(&check.stdout) {
+    let mut ps = exec_inline(session, check_cmd, &shell.os, remaining(deadline)?, false)?;
+    let dm_procs = ["xdm", "gdm", "kdm", "Xsgi", "Xorg"];
+    let x_procs = ["Xsgi", "Xorg"];
+
+    let started_dm = if has_proc(&ps.stdout, &dm_procs) {
         false
     } else {
         let start_cmd = "if [ -x /etc/init.d/xdm ]; then /etc/init.d/xdm start; elif [ -x /usr/bin/X11/xdm ]; then /usr/bin/X11/xdm; else echo NO_XDM; fi";
@@ -1067,22 +1139,62 @@ fn boot_desktop<S: InputSink>(
                 "no display manager (xdm) found on guest".into(),
             ));
         }
-        let recheck = exec_inline(session, check_cmd, &shell.os, remaining(deadline)?, false)?;
-        if !dm_running(&recheck.stdout) {
+        ps = exec_inline(session, check_cmd, &shell.os, remaining(deadline)?, false)?;
+        if !has_proc(&ps.stdout, &dm_procs) {
             return Err(GuestError::Protocol(
                 "display manager did not start on guest".into(),
             ));
         }
         true
     };
-    // Pixel/HID login confirmation is deferred to the display/input layer.
+
+    let wm_process = if let Some(wm) = find_wm_process(&ps.stdout) {
+        wm
+    } else {
+        while !has_proc(&ps.stdout, &x_procs) || has_proc(&ps.stdout, &["gfxinit"]) {
+            std::thread::sleep(POLL_STEP.min(remaining(deadline)?));
+            ps = exec_inline(session, check_cmd, &shell.os, remaining(deadline)?, false)?;
+        }
+
+        let _greeter = wait_desktop_screen(&driver, deadline, "xdm greeter")?;
+
+        let mut steps = vec![
+            json!({ "action": "type", "text": opts.user }),
+            json!({ "action": "key", "key": "enter" }),
+        ];
+        if let Some(pw) = opts.password.as_deref().filter(|p| !p.is_empty()) {
+            steps.push(json!({ "action": "wait_ms", "ms": 200 }));
+            steps.push(json!({ "action": "type", "text": pw }));
+            steps.push(json!({ "action": "key", "key": "enter" }));
+        }
+        driver
+            .executor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .execute(driver.screen, driver.head, &steps)
+            .map_err(GuestError::Protocol)?;
+
+        loop {
+            ps = exec_inline(session, check_cmd, &shell.os, remaining(deadline)?, false)?;
+            if let Some(wm) = find_wm_process(&ps.stdout) {
+                break wm;
+            }
+            std::thread::sleep(POLL_STEP.min(remaining(deadline)?));
+        }
+    };
+
+    let settled = wait_desktop_screen(&driver, deadline, "desktop")?;
     Ok(json!({
         "target": "desktop",
         "state": "desktop",
         "os": shell.os,
         "display_manager": "running",
         "started_dm": started_dm,
-        "visual_confirm": "pending_4b_hook",
+        "desktop_ready": true,
+        "visual_stable": settled.stable,
+        "frame_hash": settled.frame_hash,
+        "wm_process": wm_process,
+        "logged_in_user": opts.user,
     }))
 }
 
@@ -1237,6 +1349,7 @@ mod tests {
         pending: String,
         state: &'static str,
         dm_running: bool,
+        wm_running: bool,
     }
 
     struct MockSink(Arc<Mutex<MockResponder>>);
@@ -1302,11 +1415,14 @@ mod tests {
                             let xb = extract_tok(&stripped, "_OB_");
                             let xe = extract_tok(&stripped, "_OE_");
                             if line.contains("ps -ef") {
-                                let out = if r.dm_running {
-                                    "root 100 1 0 /usr/bin/X11/xdm\r\n"
-                                } else {
-                                    "root 1 0 0 init\r\n"
-                                };
+                                let mut out = String::from("root 1 0 0 init\r\n");
+                                if r.dm_running {
+                                    out.push_str("root 100 1 0 /usr/bin/X11/xdm\r\n");
+                                    out.push_str("root 101 100 0 /usr/bin/X11/Xsgi -bs\r\n");
+                                }
+                                if r.wm_running {
+                                    out.push_str("root 200 100 0 /usr/bin/X11/4Dwm\r\n");
+                                }
                                 emit.push_str(&format!("{xb}\r\n{out}{xe}0\r\n{NORMALIZED_PROMPT}"));
                             } else if line.contains("/etc/init.d/xdm start") {
                                 r.dm_running = true;
@@ -1354,15 +1470,65 @@ mod tests {
             pending: String::new(),
             state: initial,
             dm_running: false,
+            wm_running: false,
         }));
         let (broker, writer) = Broker::new(Config::default(), banner, MockSink(state.clone()));
         state.lock().unwrap().writer = Arc::new(Mutex::new(writer));
         (broker, state)
     }
 
+    struct MockDesktopScreen {
+        state: Arc<Mutex<MockResponder>>,
+        typed: Mutex<Vec<origami_engine::Key>>,
+        saw_enter: Mutex<usize>,
+        require_password: bool,
+    }
+
+    impl ScreenSource for MockDesktopScreen {
+        fn capture_frame(&self, _head: u32) -> Result<crate::input::RgbFrame, String> {
+            let wm = self.state.lock().unwrap().wm_running;
+            let px = if wm { [30u8, 120, 200] } else { [10u8, 20, 30] };
+            crate::input::RgbFrame::new(2, 2, px.repeat(4))
+        }
+
+        fn send_input(&self, events: &[origami_engine::InputEvent]) -> Result<(), String> {
+            let mut typed = self.typed.lock().unwrap();
+            let mut enters = self.saw_enter.lock().unwrap();
+            for ev in events {
+                if let origami_engine::InputEvent::Key { key, down: true } = *ev {
+                    if key != origami_engine::Key::ShiftLeft {
+                        typed.push(key);
+                    }
+                    if key == origami_engine::Key::Enter {
+                        *enters += 1;
+                        let need = if self.require_password { 2 } else { 1 };
+                        if *enters >= need {
+                            self.state.lock().unwrap().wm_running = true;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+
+    fn fast_executor() -> Mutex<InputExecutor> {
+        let mut exec = InputExecutor::default();
+        exec.pacing = crate::input::PacingPolicy {
+            burst_pause: Duration::ZERO,
+            press_hold: Duration::ZERO,
+            ..crate::input::PacingPolicy::default()
+        };
+        exec.steer = crate::input::SteerOpts {
+            settle: Duration::ZERO,
+            ..crate::input::SteerOpts::default()
+        };
+        Mutex::new(exec)
+    }
+
     #[test]
     fn boot_to_prom_shell_desktop_and_lease_takeover() {
-        let (broker, _state) =
+        let (broker, state) =
             setup_broker("arcs-menu", b"System Maintenance Menu\r\nEnter Choice: ");
 
         let notices = Arc::new(Mutex::new(Vec::new()));
@@ -1396,17 +1562,56 @@ mod tests {
         assert_eq!(res.exit_code, 42);
         assert!(!res.staged);
 
-        let desk = boot_to(
+        // Without a display attached, desktop boot fails honestly.
+        let no_disp = boot_to(
             &mut sess,
             BootTarget::Desktop,
             &LoginOpts::default(),
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(matches!(no_disp, GuestError::Unsupported(_)));
+
+        let screen = MockDesktopScreen {
+            state: state.clone(),
+            typed: Mutex::new(Vec::new()),
+            saw_enter: Mutex::new(0),
+            require_password: true,
+        };
+        let executor = fast_executor();
+        let login = LoginOpts {
+            user: "root".into(),
+            password: Some("pw".into()),
+        };
+        let desk = boot_to_with_desktop(
+            &mut sess,
+            BootTarget::Desktop,
+            &login,
+            Some(DesktopDriver {
+                screen: &screen,
+                executor: &executor,
+                head: 0,
+                quiet_ms: 10,
+                poll_ms: 5,
+            }),
             Duration::from_secs(5),
         )
         .unwrap();
         assert_eq!(desk["state"], "desktop");
         assert_eq!(desk["display_manager"], "running");
         assert_eq!(desk["started_dm"], true);
-        assert_eq!(desk["visual_confirm"], "pending_4b_hook");
+        assert_eq!(desk["desktop_ready"], true);
+        assert_eq!(desk["visual_stable"], true);
+        assert_eq!(desk["wm_process"], "4Dwm");
+        assert_eq!(desk["logged_in_user"], "root");
+        assert!(desk["frame_hash"].as_str().is_some_and(|h| h.len() == 16));
+        assert!(desk.get("visual_confirm").is_none());
+
+        use origami_engine::Key;
+        assert_eq!(
+            *screen.typed.lock().unwrap(),
+            vec![Key::R, Key::O, Key::O, Key::T, Key::Enter, Key::P, Key::W, Key::Enter]
+        );
 
         // A command right below INLINE_CMD_LIMIT must stay well under MAX_CANON=256.
         let near_limit = format!("echo {}", "a".repeat(INLINE_CMD_LIMIT - 6));
@@ -1414,5 +1619,40 @@ mod tests {
         let ok = exec(&mut sess, &near_limit, &LoginOpts::default(), Duration::from_secs(5))
             .unwrap();
         assert!(!ok.staged);
+    }
+
+    #[test]
+    fn desktop_boot_supports_passwordless_root_login() {
+        let (broker, state) = setup_broker("shell", b"ORIGAMIsh> ");
+        let mut sess = LeaseSession::acquire(&broker, None, true).unwrap();
+        let screen = MockDesktopScreen {
+            state,
+            typed: Mutex::new(Vec::new()),
+            saw_enter: Mutex::new(0),
+            require_password: false,
+        };
+        let executor = fast_executor();
+        let desk = boot_to_with_desktop(
+            &mut sess,
+            BootTarget::Desktop,
+            &LoginOpts::default(),
+            Some(DesktopDriver {
+                screen: &screen,
+                executor: &executor,
+                head: 0,
+                quiet_ms: 10,
+                poll_ms: 5,
+            }),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(desk["desktop_ready"], true);
+        assert_eq!(desk["wm_process"], "4Dwm");
+        assert_eq!(desk["logged_in_user"], "root");
+        use origami_engine::Key;
+        assert_eq!(
+            *screen.typed.lock().unwrap(),
+            vec![Key::R, Key::O, Key::O, Key::T, Key::Enter]
+        );
     }
 }
