@@ -1185,6 +1185,24 @@ fn runner_released(dir: &Path, patience: Duration) -> Result<bool> {
     Ok(true)
 }
 
+fn runner_command(exe: &Path, runner: Option<&std::ffi::OsStr>) -> Command {
+    let Some(runner) = runner.filter(|r| !r.is_empty()) else {
+        return packaged_command(exe);
+    };
+    let path = Path::new(runner);
+    let mut cmd = if path.exists() {
+        Command::new(path)
+    } else {
+        let text = runner.to_string_lossy();
+        let mut parts = text.split_whitespace();
+        let mut cmd = Command::new(parts.next().unwrap_or(""));
+        cmd.args(parts);
+        cmd
+    };
+    cmd.arg(exe);
+    cmd
+}
+
 /// Start the machine in a background runner and return the runner's pid. It
 /// waits until the runner is up or gone, or `cancelled` ends it.
 pub fn start_background_with(
@@ -1218,9 +1236,23 @@ pub fn start_background_with(
         Display::Shm { .. } | Display::ShmV4 { .. } => "shm",
         Display::None => "none",
     };
-    let mut child = packaged_command(exe);
+    let detached = start.options.lifetime == Lifetime::Detached;
+    let wrapper = detached
+        .then(|| std::env::var_os("ORIGAMI_RUNNER"))
+        .flatten()
+        .filter(|r| !r.is_empty());
+    let using_runner = wrapper.is_some();
+    let mut child = runner_command(exe, wrapper.as_deref());
+    if using_runner {
+        let file = origami_machine::read_machine(dir)?;
+        let (cpus, memory_mib) = run_record::machine_resources(&file)?;
+        child
+            .env("ORIGAMI_MACHINE_DIR", dir)
+            .env("ORIGAMI_MACHINE_CPUS", cpus.to_string())
+            .env("ORIGAMI_MACHINE_MEMORY_MIB", memory_mib.to_string());
+    }
     child
-        .arg("_serve")
+        .arg("serve")
         .arg(dir)
         .arg("--display")
         .arg(display_name);
@@ -1265,14 +1297,21 @@ pub fn start_background_with(
         };
     }
     let tied = start.options.lifetime == Lifetime::TiedToHost;
+    let prev_name = run_record::read(dir).ok().map(|r| r.name);
     let io = ChildIo::new(Io::Null, Io::File(log.try_clone()?), Io::File(log));
     let mut child = ManagedChild::spawn(child, io, tied)?;
     let pid = child.id();
     let wait = ready::wait_for_qmp(
         || {
             run_record::read(dir).is_ok_and(|record| {
+                // Wrappers that do not exec leave `record.pid` != wrapper pid.
+                let fresh = if using_runner {
+                    record.pid != 0 && Some(record.name.as_str()) != prev_name.as_deref()
+                } else {
+                    record.pid == pid
+                };
                 // An engine with no QMP is up once its runner has written the record.
-                record.pid == pid
+                fresh
                     && (record.qmp_port == 0 && record.qmp_socket.is_none()
                         || control::verified_qmp_starting(&record).is_ok())
             })
@@ -1283,6 +1322,11 @@ pub fn start_background_with(
     match wait {
         ready::Wait::Ready if !cancelled() => {
             let _ = fs::remove_file(&cancel_file);
+            let runner_pid = if using_runner {
+                run_record::read(dir).map_or(pid, |r| r.pid)
+            } else {
+                pid
+            };
             if tied {
                 std::thread::Builder::new()
                     .name("runner-reaper".into())
@@ -1290,7 +1334,7 @@ pub fn start_background_with(
                         let _ = child.wait();
                     })?;
             }
-            Ok(pid)
+            Ok(runner_pid)
         }
         ready::Wait::Exited(status) => Err(format!(
             "machine failed to start ({status}):\n{}\nfull log: {}",
@@ -1301,7 +1345,12 @@ pub fn start_background_with(
         ready::Wait::Ready | ready::Wait::Cancelled => {
             // The runner stops its QEMU and exits when it finds the file. One that
             // greeted first has no wait left to end, so stop its machine here.
-            end_cancelled_runner(&mut child, dir, pid, &cancel_file, CANCEL_GRACE)?;
+            let runner_pid = if using_runner {
+                run_record::read(dir).map_or(pid, |r| r.pid)
+            } else {
+                pid
+            };
+            end_cancelled_runner(&mut child, dir, runner_pid, &cancel_file, CANCEL_GRACE)?;
             let _ = fs::remove_file(&cancel_file);
             Err("the start was cancelled".into())
         }

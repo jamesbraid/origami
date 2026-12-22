@@ -1,5 +1,5 @@
 //! The iris engine against the engine contract suite, with the real emulator:
-//! each launch starts this build's `origami _serve`, which needs the `iris`
+//! each launch starts this build's `origami serve`, which needs the `iris`
 //! feature.
 
 use origami_engine::contract::{self, Harness};

@@ -30,6 +30,51 @@ struct ConsoleSlot {
     reader: Mutex<Option<Reader>>,
 }
 
+#[derive(Clone, Debug, Default)]
+struct StatusMeta {
+    id: String,
+    name: String,
+    dir: String,
+    preset: String,
+    forwards: Vec<String>,
+}
+
+impl StatusMeta {
+    fn from_dir(dir: &Path) -> Self {
+        let (id, canonical) = origami_machine::control::session_identity(dir)
+            .unwrap_or_else(|_| (String::new(), dir.to_path_buf()));
+        let name = canonical
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (preset, forwards) = origami_machine::read_machine(&canonical)
+            .map(|file| {
+                let forwards = file
+                    .network
+                    .forward
+                    .into_iter()
+                    .map(|f| format!("{}->{}/{}", f.host_port, f.guest_port, f.protocol))
+                    .collect();
+                (file.machine.model, forwards)
+            })
+            .unwrap_or_default();
+        Self {
+            id,
+            name,
+            dir: canonical.display().to_string(),
+            preset,
+            forwards,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct StatusPorts {
+    control: u16,
+    console: u16,
+    qmp: u16,
+}
+
 pub struct Host {
     session: Arc<dyn Session>,
     broker: Arc<Broker<LinkSink>>,
@@ -38,6 +83,8 @@ pub struct Host {
     cdroms: Vec<String>,
     engine: String,
     dir: Option<PathBuf>,
+    meta: StatusMeta,
+    ports: Mutex<StatusPorts>,
     shots: AtomicU64,
     me: Weak<Host>,
     slots: Mutex<HashMap<u64, Slot>>,
@@ -59,6 +106,8 @@ impl Host {
             cdroms,
             engine: engine.into(),
             dir: None,
+            meta: StatusMeta::default(),
+            ports: Mutex::default(),
             shots: AtomicU64::new(0),
             me: me.clone(),
             slots: Mutex::default(),
@@ -81,11 +130,21 @@ impl Host {
             cdroms,
             engine: engine.into(),
             dir: Some(dir.to_path_buf()),
+            meta: StatusMeta::from_dir(dir),
+            ports: Mutex::default(),
             shots: AtomicU64::new(0),
             me: me.clone(),
             slots: Mutex::default(),
             events: Mutex::default(),
         })
+    }
+
+    pub fn set_ports(&self, control: u16, console: u16, qmp: u16) {
+        *self.ports.lock().unwrap_or_else(|e| e.into_inner()) = StatusPorts {
+            control,
+            console,
+            qmp,
+        };
     }
 
     pub fn set_events(&self, events: EventSender) {
@@ -190,7 +249,18 @@ impl Host {
                 } else {
                     None
                 };
+                let ports = *self.ports.lock().unwrap_or_else(|e| e.into_inner());
                 ok(Reply::data(json!({
+                    "id": self.meta.id,
+                    "name": self.meta.name,
+                    "dir": self.meta.dir,
+                    "preset": self.meta.preset,
+                    "ports": {
+                        "control": ports.control,
+                        "console": ports.console,
+                        "qmp": ports.qmp,
+                        "forwards": self.meta.forwards,
+                    },
                     "state": state_name(&facts.state),
                     "qemu_pid": facts.pid,
                     "pid": std::process::id(),

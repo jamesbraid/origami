@@ -99,9 +99,67 @@ pub struct Hosted {
     pub keep: Box<dyn std::any::Any + Send>,
 }
 
+/// Apply host-side tuning before launching an emulator (disable THP on Linux
+/// so compaction does not stall TCG translation buffers).
+pub fn apply_host_tuning() {
+    #[cfg(target_os = "linux")]
+    // SAFETY: PR_SET_THP_DISABLE takes only scalar flag arguments.
+    unsafe {
+        libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
+    }
+}
+
+/// Reap exited orphan children when running as PID 1 without stealing the
+/// engine child's exit status before `Session::status()` reads it.
+#[cfg(unix)]
+fn reap_orphans_if_pid1(engine_pid: u32) {
+    if std::process::id() != 1 {
+        return;
+    }
+    loop {
+        // SAFETY: siginfo_t is valid when zero-initialized.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: WNOWAIT peeks without reaping so engine_pid stays intact.
+        let rc = unsafe {
+            libc::waitid(
+                libc::P_ALL,
+                0,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if rc != 0 {
+            break;
+        }
+        // SAFETY: si_pid is populated by waitid when rc == 0.
+        let pid = unsafe { info.si_pid() };
+        if pid <= 0 || pid as u32 == engine_pid {
+            break;
+        }
+        // SAFETY: pid is a specific exited orphan child, not engine_pid.
+        unsafe {
+            libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn reap_all_if_pid1() {
+    if std::process::id() != 1 {
+        return;
+    }
+    // SAFETY: called only after the engine child has already exited.
+    unsafe {
+        while libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) > 0 {}
+    }
+}
+
 /// Run the machine in this process until it exits. The background runner
 /// and `origami run` in the foreground are this same function.
 pub fn serve(a: ServeArgs) -> Result<Exit> {
+    apply_host_tuning();
+    // Hold SIGINT/SIGTERM for the runner's full lifetime so exit flushes disks.
+    let _signals = origami_qemu::interrupt::Interrupt::catch();
     #[cfg(unix)]
     let paths = a
         .options
@@ -146,9 +204,9 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
     };
     #[cfg(unix)]
     if let Some(paths) = paths {
-        return host_private(a.dir, a.started_by, &paths.control, start);
+        return host_impl(a.dir, a.started_by, false, Some(&paths.control), true, false, start);
     }
-    host(a.dir, a.started_by, a.foreground, start)
+    host_impl(a.dir, a.started_by, a.foreground, None, true, true, start)
 }
 
 /// Host the session `start` launches until it exits: the console broker,
@@ -160,7 +218,7 @@ pub fn host(
     foreground: bool,
     start: impl FnOnce(Wake) -> Result<Hosted>,
 ) -> Result<Exit> {
-    host_impl(dir, started_by, foreground, None, start)
+    host_impl(dir, started_by, foreground, None, false, true, start)
 }
 
 #[cfg(unix)]
@@ -170,7 +228,47 @@ pub fn host_private(
     control_socket: &Path,
     start: impl FnOnce(Wake) -> Result<Hosted>,
 ) -> Result<Exit> {
-    host_impl(dir, started_by, false, Some(control_socket), start)
+    host_impl(dir, started_by, false, Some(control_socket), false, false, start)
+}
+
+fn register_unix(dir: &Path, host: &Arc<Host>) -> Option<Server> {
+    #[cfg(unix)]
+    {
+        let rt_dir = match record::runtime_dir() {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("origami: cannot locate runtime directory: {e}");
+                return None;
+            }
+        };
+        if let Err(e) = record::prepare_runtime_dir(&rt_dir) {
+            eprintln!("origami: cannot prepare runtime directory: {e}");
+            return None;
+        }
+        let sock = match record::runtime_socket(&rt_dir, dir) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("origami: cannot register runner socket: {e}");
+                return None;
+            }
+        };
+        if let Err(e) = record::remove_if_stale_socket(&sock) {
+            eprintln!("origami: cannot clear stale runner socket: {e}");
+            return None;
+        }
+        match Server::bind_unix(&sock, host.clone()) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("origami: cannot bind runner socket {}: {e}", sock.display());
+                None
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (dir, host);
+        None
+    }
 }
 
 fn host_impl(
@@ -178,6 +276,8 @@ fn host_impl(
     started_by: &str,
     foreground: bool,
     control_socket: Option<&Path>,
+    watch_interrupt: bool,
+    register: bool,
     start: impl FnOnce(Wake) -> Result<Hosted>,
 ) -> Result<Exit> {
     let (link, tail) = Link::new(dir);
@@ -232,15 +332,33 @@ fn host_impl(
             return Err(format!("cannot open the console and control sockets: {e}").into());
         }
     };
+    let console_port = raw.as_ref().map_or(0, |raw| raw.local_addr().port());
+    let control_port = server.local_addr().port();
+    host.set_ports(control_port, console_port, hosted.qmp_port);
     host.set_events(server.events());
+    let mut reg_server = register.then(|| register_unix(dir, &host)).flatten();
+    #[cfg(windows)]
+    let _win_reg = if register {
+        match record::runtime_dir()
+            .and_then(|rt_dir| record::register_windows(&rt_dir, dir, control_port))
+        {
+            Ok(reg) => Some(reg),
+            Err(e) => {
+                eprintln!("origami: cannot register runner: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let mut rec = record::Record {
         pid: std::process::id(),
         qmp_port: hosted.qmp_port,
         qmp_socket: hosted.qmp_socket,
-        console_port: raw.as_ref().map_or(0, |raw| raw.local_addr().port()),
+        console_port,
         name: hosted.name,
         qemu_pid: hosted.engine_pid,
-        control_port: server.local_addr().port(),
+        control_port,
         control_socket: control_socket.map(Path::to_path_buf),
         engine_console: hosted.engine_console,
         engine_socket: hosted.engine_socket,
@@ -272,8 +390,11 @@ fn host_impl(
         .transpose()?;
 
     let mut shown = state_text(&session.status().state);
+    let mut stopping = false;
     let ended = loop {
         let facts = session.status();
+        #[cfg(unix)]
+        reap_orphans_if_pid1(hosted.engine_pid);
         // An engine that counts its own guest resets (iris); QEMU's come as events.
         let resets = session.resets();
         if resets != rec.resets {
@@ -295,6 +416,19 @@ fn host_impl(
                 requested: record::read_stop_note(dir),
             };
         }
+        if watch_interrupt && !stopping && origami_qemu::interrupt::raised() {
+            stopping = true;
+            eprintln!("origami: signal received; stopping cleanly");
+            record::note_stop(dir, "stop");
+            let session = session.clone();
+            let _ = std::thread::Builder::new()
+                .name("signal-stop".into())
+                .spawn(move || {
+                    if let Err(error) = session.stop(Stop::Clean { timeout: None }) {
+                        eprintln!("origami: clean stop failed: {error}");
+                    }
+                });
+        }
         let now = state_text(&facts.state);
         if now != shown {
             shown = now;
@@ -310,6 +444,8 @@ fn host_impl(
         }
         *flag = false;
     };
+    #[cfg(unix)]
+    reap_all_if_pid1();
     if let Some(counting) = counting {
         counting.finish();
     }
@@ -318,6 +454,9 @@ fn host_impl(
     // stopped must not find a record of it.
     record::clear_if_current(dir, &rec);
     host.state_changed("exited");
+    if let Some(mut reg) = reg_server.take() {
+        reg.shutdown();
+    }
     server.shutdown();
     if let Some(raw) = &mut raw {
         raw.shutdown();

@@ -10,8 +10,9 @@ mod resets;
 mod runner;
 mod tty;
 
+pub use client::SessionInfo;
 pub use host::Host;
 pub use link::{Link, LinkSink};
 #[cfg(unix)]
 pub use runner::host_private;
-pub use runner::{host, serve, Exit, Hosted, ServeArgs};
+pub use runner::{apply_host_tuning, host, serve, Exit, Hosted, ServeArgs};

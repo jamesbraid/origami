@@ -319,6 +319,189 @@ pub fn is_locked(dir: &Path) -> Result<bool> {
     Ok(false)
 }
 
+#[cfg(unix)]
+pub fn remove_if_stale_socket(path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::FileTypeExt;
+    match fs::symlink_metadata(path) {
+        Ok(md) if !md.file_type().is_socket() => Err(io::Error::other(format!(
+            "not a socket: {}",
+            path.display()
+        ))),
+        Ok(_) if socket_is_stale(path)? => match fs::remove_file(path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(e) => Err(e),
+        },
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Canonical machine path and its stable short session identifier.
+pub fn session_identity(dir: &Path) -> io::Result<(String, std::path::PathBuf)> {
+    let canonical = dunce::canonicalize(dir)?;
+    #[cfg(unix)]
+    let bytes = {
+        use std::os::unix::ffi::OsStrExt;
+        canonical.as_os_str().as_bytes().to_vec()
+    };
+    #[cfg(not(unix))]
+    let bytes = canonical.to_string_lossy().into_owned().into_bytes();
+    Ok((crate::sha256_hex(&bytes)[..12].to_owned(), canonical))
+}
+
+/// Stable short session identifier derived from the canonical machine path.
+pub fn session_id(dir: &Path) -> io::Result<String> {
+    session_identity(dir).map(|(id, _)| id)
+}
+
+/// User-scoped runtime directory where active runners register for `ps`.
+pub fn runtime_dir() -> Result<std::path::PathBuf> {
+    #[cfg(unix)]
+    {
+        #[cfg(not(target_os = "macos"))]
+        if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_dir())
+        {
+            return Ok(xdg.join("origami"));
+        }
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        Ok(std::env::temp_dir().join(format!("origami-{uid}")))
+    }
+    #[cfg(windows)]
+    {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .or_else(dirs::data_local_dir)
+            .ok_or("LOCALAPPDATA is not set")?;
+        Ok(base.join("Origami").join("running"))
+    }
+}
+
+/// Create or validate the user-scoped runtime directory (mode 0700 on Unix).
+pub fn prepare_runtime_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        match fs::DirBuilder::new().recursive(true).mode(0o700).create(dir) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e),
+        }
+        let md = fs::symlink_metadata(dir)?;
+        // SAFETY: geteuid has no preconditions.
+        if !md.is_dir() || md.uid() != unsafe { libc::geteuid() } || md.mode() & 0o077 != 0 {
+            return Err(io::Error::other(
+                "runtime directory must be private and owned by this user",
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(dir)
+    }
+}
+
+/// Socket path `<runtime_dir>/<id>.sock`, rejecting paths longer than 100 bytes.
+#[cfg(unix)]
+pub fn runtime_socket(runtime_dir: &Path, machine_dir: &Path) -> io::Result<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let id = session_id(machine_dir)?;
+    let path = runtime_dir.join(format!("{id}.sock"));
+    if path.as_os_str().as_bytes().len() > 100 {
+        return Err(io::Error::other("runtime socket path is too long"));
+    }
+    Ok(path)
+}
+
+/// Metadata written alongside `<id>.lock` in the Windows runtime directory.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct RuntimeEntry {
+    pub id: String,
+    pub pid: u32,
+    pub port: u16,
+    pub dir: std::path::PathBuf,
+}
+
+/// Exclusive lock and metadata entry for a running Windows runner.
+#[cfg(windows)]
+pub struct WindowsRegistration {
+    lock: Option<fs::File>,
+    lock_path: std::path::PathBuf,
+    json_path: std::path::PathBuf,
+}
+
+#[cfg(windows)]
+impl Drop for WindowsRegistration {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.json_path);
+        if let Some(file) = self.lock.take() {
+            let _ = file.unlock();
+        }
+        let _ = fs::remove_file(&self.lock_path);
+    }
+}
+
+#[cfg(windows)]
+pub fn register_windows(
+    runtime_dir: &Path,
+    machine_dir: &Path,
+    port: u16,
+) -> Result<WindowsRegistration> {
+    prepare_runtime_dir(runtime_dir)?;
+    let id = session_id(machine_dir)?;
+    let lock_path = runtime_dir.join(format!("{id}.lock"));
+    let json_path = runtime_dir.join(format!("{id}.json"));
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)?;
+    file.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => {
+            io::Error::new(io::ErrorKind::AlreadyExists, "runner is already registered")
+        }
+        std::fs::TryLockError::Error(error) => error,
+    })?;
+    let entry = RuntimeEntry {
+        id,
+        pid: std::process::id(),
+        port,
+        dir: dunce::canonicalize(machine_dir)?,
+    };
+    let tmp = json_path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_vec(&entry)?)?;
+    fs::rename(&tmp, &json_path)?;
+    Ok(WindowsRegistration {
+        lock: Some(file),
+        lock_path,
+        json_path,
+    })
+}
+
+/// Total vCPU count and memory in MiB declared in `machine.toml`.
+pub fn machine_resources(file: &crate::MachineFile) -> Result<(u32, u64)> {
+    let mem_per_node: u64 = file
+        .machine
+        .memory_per_node
+        .strip_suffix("MiB")
+        .ok_or("memory_per_node must use MiB")?
+        .parse()?;
+    let nodes = file.machine.nodes;
+    let cpus = nodes
+        .checked_mul(file.machine.cpus_per_node)
+        .ok_or("CPU count overflow")?;
+    let memory_mib = u64::from(nodes)
+        .checked_mul(mem_per_node)
+        .ok_or("memory size overflow")?;
+    Ok((cpus, memory_mib))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,6 +624,57 @@ mod tests {
         assert_eq!(read_exit(root.path()), Some(exit));
         clear_exit(root.path());
         assert_eq!(read_exit(root.path()), None);
+    }
+
+    #[test]
+    fn machine_resources_multiply_by_node_count() {
+        let mut file = crate::MachineFile::parse(
+            "format = 5\n[machine]\nmodel = \"origin200\"\nnodes = 2\ncpus_per_node = 4\nmemory_per_node = \"512MiB\"\n[engine]\nid = \"qemu\"\n",
+        )
+        .unwrap();
+        assert_eq!(machine_resources(&file).unwrap(), (8, 1024));
+        file.machine.memory_per_node = "512".into();
+        assert!(machine_resources(&file).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_dir_is_private_and_evicts_only_dead_sockets() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let rt = root.path().join("origami");
+        prepare_runtime_dir(&rt).unwrap();
+        assert_eq!(fs::metadata(&rt).unwrap().permissions().mode() & 0o777, 0o700);
+        let sock = runtime_socket(&rt, root.path()).unwrap();
+        assert!(sock.as_os_str().len() <= 100);
+        assert_eq!(sock.extension().and_then(|e| e.to_str()), Some("sock"));
+        let live = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        assert!(!remove_if_stale_socket(&sock).unwrap());
+        assert!(sock.exists());
+        drop(live);
+        let plain = rt.join("keep.sock");
+        fs::write(&plain, b"not a socket").unwrap();
+        assert!(remove_if_stale_socket(&plain).is_err());
+        assert_eq!(fs::read(&plain).unwrap(), b"not a socket");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_dir_refuses_a_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        let link = root.path().join("origami");
+        fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(prepare_runtime_dir(&link).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_socket_rejects_overlong_directory() {
+        let root = std::path::PathBuf::from(format!("/{}", "x".repeat(90)));
+        let machine = tempfile::tempdir().unwrap();
+        assert!(runtime_socket(&root, machine.path()).is_err());
     }
 
     /// A child forked by another thread shares the lock until it execs.

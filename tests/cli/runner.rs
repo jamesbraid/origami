@@ -495,3 +495,157 @@ fn a_viewer_is_told_on_stderr_that_an_installer_holds_the_console() {
     let mut legacy = origami_qemu::connect_console(&machine).unwrap();
     legacy.send("root\n").unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn three_concurrent_runs_appear_in_ps_and_sigkill_evicts_dead_socket() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let xdg = root.join("xdg");
+    std::fs::create_dir_all(&xdg).unwrap();
+    let rt_dir = xdg.join("origami");
+    origami_machine::control::prepare_runtime_dir(&rt_dir).unwrap();
+
+    let mut guards = Vec::new();
+    let mut machines = Vec::new();
+    for name in ["vm-a", "vm-b", "vm-c"] {
+        let machine = create(root, name, "origin200-1", &[]);
+        let guard = Running::new(root, &machine);
+        let out = support::origami(root)
+            .env("XDG_RUNTIME_DIR", &xdg)
+            .args(["run", machine.to_str().unwrap()])
+            .args(START)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        machines.push(machine);
+        guards.push(guard);
+    }
+
+    let start = std::time::Instant::now();
+    let sessions = origami_host::client::list_sessions_in(&rt_dir).unwrap();
+    let elapsed = start.elapsed();
+    assert_eq!(sessions.len(), 3, "{sessions:?}");
+    assert!(
+        elapsed < Duration::from_millis(10),
+        "ps fan-out took {elapsed:?}"
+    );
+
+    let ps_out = support::origami(root)
+        .env("XDG_RUNTIME_DIR", &xdg)
+        .arg("ps")
+        .output()
+        .unwrap();
+    assert!(ps_out.status.success());
+    let text = String::from_utf8_lossy(&ps_out.stdout);
+    assert!(text.starts_with("ID"), "{text}");
+    for name in ["vm-a", "vm-b", "vm-c"] {
+        assert!(text.contains(name), "{name} missing from:\n{text}");
+    }
+
+    // Kill vm-b's runner without clean shutdown so its socket stays on disk.
+    let killed_rec = record(&machines[1]);
+    let dead_sock = origami_machine::control::runtime_socket(&rt_dir, &machines[1]).unwrap();
+    assert!(dead_sock.exists());
+    kill_runner(killed_rec.pid);
+    wait_until("killed runner to exit", TIMEOUT, || {
+        !control::is_locked(&machines[1]).unwrap()
+    });
+    assert!(dead_sock.exists(), "SIGKILL should leave socket for eviction");
+
+    let ps_after = support::origami(root)
+        .env("XDG_RUNTIME_DIR", &xdg)
+        .arg("ps")
+        .output()
+        .unwrap();
+    assert!(ps_after.status.success());
+    let after = String::from_utf8_lossy(&ps_after.stdout);
+    assert!(after.contains("vm-a"), "{after}");
+    assert!(!after.contains("vm-b"), "{after}");
+    assert!(after.contains("vm-c"), "{after}");
+    assert!(
+        !dead_sock.exists(),
+        "origami ps must unlink dead socket {}",
+        dead_sock.display()
+    );
+
+    // Clean up vm-b's orphaned fake QEMU so temp dir drops cleanly.
+    let _ = origami_host::client::stop(&machines[1]);
+}
+
+#[cfg(unix)]
+#[test]
+fn origami_runner_wrapper_receives_machine_env_and_launches_serve() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let xdg = root.join("xdg");
+    std::fs::create_dir_all(&xdg).unwrap();
+    let machine = create(root, "wrapped", "origin200-2", &[]);
+    let _guard = Running::new(root, &machine);
+    let captured = root.join("runner-env.txt");
+    let wrapper = root.join("wrapper.sh");
+    support::script(
+        &wrapper,
+        &format!(
+            "printf 'DIR=%s\\nCPUS=%s\\nMEM=%s\\nARGS=%s\\n' \"$ORIGAMI_MACHINE_DIR\" \"$ORIGAMI_MACHINE_CPUS\" \"$ORIGAMI_MACHINE_MEMORY_MIB\" \"$*\" > \"{}\"\n\"$@\"\n",
+            captured.display()
+        ),
+    );
+    let out = support::origami(root)
+        .env("XDG_RUNTIME_DIR", &xdg)
+        .env("ORIGAMI_RUNNER", &wrapper)
+        .args(["run", machine.to_str().unwrap()])
+        .args(START)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let env_text = std::fs::read_to_string(&captured).unwrap();
+    assert!(
+        env_text.contains(&format!("DIR={}", machine.display())),
+        "{env_text}"
+    );
+    assert!(env_text.contains("CPUS=2\n"), "{env_text}");
+    assert!(env_text.contains("MEM=256\n"), "{env_text}");
+    assert!(env_text.contains(" serve "), "{env_text}");
+    assert!(ok(root, &["status", machine.to_str().unwrap()]).contains("running"));
+}
+
+#[cfg(unix)]
+#[test]
+fn serve_handles_sigterm_with_clean_shutdown() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let xdg = root.join("xdg");
+    std::fs::create_dir_all(&xdg).unwrap();
+    let machine = create(root, "sigterm-vm", "origin200-1", &[]);
+    let mut child = support::origami(root)
+        .env("XDG_RUNTIME_DIR", &xdg)
+        .args(["serve", machine.to_str().unwrap(), "--display", "none"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until("run record", TIMEOUT, || machine.join("state/run.json").exists());
+    let sock = origami_machine::control::runtime_socket(&xdg.join("origami"), &machine).unwrap();
+    assert!(sock.exists());
+    // SAFETY: sends SIGTERM to the serve child started by this test.
+    unsafe {
+        libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+    }
+    let status = child.wait().unwrap();
+    assert!(status.success(), "serve exited with {status}");
+    assert!(!sock.exists());
+    assert!(!machine.join("state/run.json").exists());
+    let exit = control::read_exit(&machine).expect("exit.json missing");
+    assert_eq!(exit.requested.as_deref(), Some("stop"));
+    assert!(fake_log(&machine).contains(&"exit".to_string()));
+}

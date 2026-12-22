@@ -13,6 +13,160 @@ use std::thread;
 use std::time::Duration;
 
 const CONNECT: Duration = Duration::from_secs(2);
+const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Summary row for one active runner discovered by `origami ps`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub id: String,
+    pub name: String,
+    pub engine: String,
+    pub preset: String,
+    pub state: String,
+    pub ports: Vec<String>,
+    pub dir: String,
+    pub pid: u32,
+}
+
+impl SessionInfo {
+    fn from_status(fallback_id: &str, v: serde_json::Value) -> Self {
+        let s = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
+        let id = v["id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback_id)
+            .to_owned();
+        let ports = v["ports"]["forwards"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|p| p.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            id,
+            name: s("name"),
+            engine: s("engine"),
+            preset: s("preset"),
+            state: s("state"),
+            ports,
+            dir: s("dir"),
+            pid: v["pid"].as_u64().unwrap_or(0) as u32,
+        }
+    }
+}
+
+/// Probe active runners registered in the user runtime directory, unlinking
+/// stale entries left behind by killed processes.
+pub fn list_sessions() -> Result<Vec<SessionInfo>> {
+    list_sessions_in(&origami_machine::control::runtime_dir()?)
+}
+
+/// Probe active runners registered in `runtime_dir` concurrently.
+pub fn list_sessions_in(runtime_dir: &Path) -> Result<Vec<SessionInfo>> {
+    let entries = match std::fs::read_dir(runtime_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    #[cfg(unix)]
+    let candidates: Vec<(String, std::path::PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("sock"))
+        .map(|p| {
+            let id = p
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (id, p)
+        })
+        .collect();
+    #[cfg(windows)]
+    let candidates: Vec<(String, std::path::PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+        .map(|p| {
+            let id = p
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (id, p)
+        })
+        .collect();
+    let mut found: Vec<SessionInfo> = thread::scope(|scope| {
+        let handles: Vec<_> = candidates
+            .into_iter()
+            .map(|(id, path)| scope.spawn(move || probe_entry(&id, &path)))
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok().flatten())
+            .collect()
+    });
+    found.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(found)
+}
+
+#[cfg(unix)]
+fn probe_entry(id: &str, path: &Path) -> Option<SessionInfo> {
+    use origami_protocol::ClientError;
+    use std::os::unix::fs::FileTypeExt;
+    match Client::connect_unix(path, PROBE_TIMEOUT) {
+        Ok(mut client) => {
+            let status = client.call_data(&Request::Status {}).ok()?;
+            Some(SessionInfo::from_status(id, status))
+        }
+        Err(ClientError::Io(e))
+            if matches!(
+                e.kind(),
+                io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+            ) || e.raw_os_error() == Some(libc::ECONNREFUSED) =>
+        {
+            // Only unlink sockets so an unrelated file is never deleted.
+            if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
+                let _ = std::fs::remove_file(path);
+            }
+            None
+        }
+        Err(_) => None,
+    }
+}
+
+#[cfg(windows)]
+fn probe_entry(id: &str, json_path: &Path) -> Option<SessionInfo> {
+    let lock_path = json_path.with_extension("lock");
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(false)
+        .open(&lock_path)
+    {
+        Ok(file) => match file.try_lock() {
+            Ok(()) => {
+                let _ = file.unlock();
+                drop(file);
+                let _ = std::fs::remove_file(json_path);
+                let _ = std::fs::remove_file(&lock_path);
+                return None;
+            }
+            Err(std::fs::TryLockError::WouldBlock) => (),
+            Err(_) => return None,
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let _ = std::fs::remove_file(json_path);
+            return None;
+        }
+        Err(_) => return None,
+    }
+    let bytes = std::fs::read(json_path).ok()?;
+    let entry: origami_machine::control::RuntimeEntry = serde_json::from_slice(&bytes).ok()?;
+    let mut client = Client::connect(entry.port, PROBE_TIMEOUT).ok()?;
+    let status = client.call_data(&Request::Status {}).ok()?;
+    Some(SessionInfo::from_status(id, status))
+}
 
 /// A control connection to the machine's runner, or None when the record
 /// names none or nothing answers there.

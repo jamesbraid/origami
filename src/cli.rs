@@ -21,6 +21,8 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Action {
+    /// List running machines
+    Ps,
     /// List machine presets, or show one preset's graphics and processor choices
     #[command(after_help = "Example: origami machines octane2-vpro")]
     Machines {
@@ -58,7 +60,7 @@ pub enum Action {
         after_help = "Examples:\n  origami run o200\n  origami run o200 --display vnc --vnc-port 5900"
     )]
     Run(RunArgs),
-    #[command(name = "_serve", hide = true)]
+    /// Host a guest in the foreground with its control socket
     Serve(ServeArgs),
     /// Show whether a machine is running
     Status(MachineArgs),
@@ -549,17 +551,17 @@ mod tests {
             start_mute_is_host_silence: false,
             disk_full_detection: true,
         };
-        let mut argv = vec!["origami".into(), "_serve".into(), "/machines/m".into()];
+        let mut argv = vec!["origami".into(), "serve".into(), "/machines/m".into()];
         argv.extend(sent.arguments());
         let Some(Action::Serve(args)) = Cli::try_parse_from(argv).unwrap().command else {
-            panic!("expected hidden Serve action");
+            panic!("expected Serve action");
         };
         assert_eq!(args.runner_options(), sent);
-        let Some(Action::Serve(plain)) = Cli::try_parse_from(["origami", "_serve", "/m"])
+        let Some(Action::Serve(plain)) = Cli::try_parse_from(["origami", "serve", "/m"])
             .unwrap()
             .command
         else {
-            panic!("expected hidden Serve action");
+            panic!("expected Serve action");
         };
         assert_eq!(plain.runner_options(), RunnerOptions::default());
     }
@@ -569,14 +571,14 @@ mod tests {
         let digest = "ab".repeat(32);
         let cli = Cli::try_parse_from([
             "origami",
-            "_serve",
+            "serve",
             "/machines/octane",
             "--android-release-digest",
             &digest,
         ])
         .unwrap();
         let Some(Action::Serve(args)) = cli.command else {
-            panic!("expected hidden Serve action");
+            panic!("expected Serve action");
         };
         assert_eq!(
             args.android_release_digest.as_deref(),

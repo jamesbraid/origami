@@ -123,6 +123,7 @@ fn serve_iris(
     options: ServeOptions,
 ) -> Result<()> {
     use std::io::Write;
+    origami_host::apply_host_tuning();
     let exit = origami_iris::runner::serve_with_options(dir, machine_file, started_by, options)?;
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
@@ -172,7 +173,71 @@ fn serve_runtime(args: &cli::ServeArgs) -> Result<runtime::Runtime> {
     )
 }
 
+fn print_ps(sessions: &[origami_host::SessionInfo]) {
+    let rows: Vec<[String; 7]> = sessions
+        .iter()
+        .map(|s| {
+            let ports = if s.ports.is_empty() {
+                "-".into()
+            } else {
+                s.ports.join(",")
+            };
+            [
+                s.id.clone(),
+                s.name.clone(),
+                s.engine.clone(),
+                s.preset.clone(),
+                s.state.clone(),
+                ports,
+                s.dir.clone(),
+            ]
+        })
+        .collect();
+    let headers = ["ID", "NAME", "ENGINE", "PRESET", "STATE", "PORTS", "DIR"];
+    let mut widths = headers.map(str::len);
+    for row in &rows {
+        for (i, cell) in row.iter().enumerate() {
+            widths[i] = widths[i].max(cell.len());
+        }
+    }
+    let print_row = |cols: &[&str; 7]| {
+        println!(
+            "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {:<w4$}  {:<w5$}  {}",
+            cols[0],
+            cols[1],
+            cols[2],
+            cols[3],
+            cols[4],
+            cols[5],
+            cols[6],
+            w0 = widths[0],
+            w1 = widths[1],
+            w2 = widths[2],
+            w3 = widths[3],
+            w4 = widths[4],
+            w5 = widths[5],
+        );
+    };
+    print_row(&headers);
+    for row in &rows {
+        let refs = [
+            row[0].as_str(),
+            row[1].as_str(),
+            row[2].as_str(),
+            row[3].as_str(),
+            row[4].as_str(),
+            row[5].as_str(),
+            row[6].as_str(),
+        ];
+        print_row(&refs);
+    }
+}
+
 fn command(action: Action) -> Result<()> {
+    if matches!(action, Action::Ps) {
+        print_ps(&origami_host::client::list_sessions()?);
+        return Ok(());
+    }
     let rt = match &action {
         Action::Serve(args) => serve_runtime(args)?,
         _ => runtime::Runtime::locate()?,
@@ -183,7 +248,7 @@ fn command(action: Action) -> Result<()> {
     }
     let engines = Engines::new(&rt)?;
     match action {
-        Action::Version => unreachable!(),
+        Action::Ps | Action::Version => unreachable!(),
         // The list is QEMU's. iris's machines are experimental: named, they
         // show and create like any other.
         Action::Machines { preset, all } => {
@@ -703,11 +768,11 @@ mod tests {
     use clap::Parser;
 
     fn serve_args(extra: &[&str]) -> cli::ServeArgs {
-        let mut argv = vec!["origami", "_serve", "/machines/octane"];
+        let mut argv = vec!["origami", "serve", "/machines/octane"];
         argv.extend(extra);
         match cli::Cli::try_parse_from(argv).unwrap().command {
             Some(cli::Action::Serve(args)) => args,
-            _ => panic!("expected the hidden Serve action"),
+            _ => panic!("expected the Serve action"),
         }
     }
 

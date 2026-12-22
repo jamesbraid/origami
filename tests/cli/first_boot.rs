@@ -61,7 +61,7 @@ fn the_runner_applies_it_too_when_started_directly() {
     let _runner = KillOnDrop(
         support::origami(root)
             .env("ORIGAMI_FAKE", "lifetime=60")
-            .args(["_serve", machine.to_str().unwrap(), "--display", "none"])
+            .args(["serve", machine.to_str().unwrap(), "--display", "none"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
