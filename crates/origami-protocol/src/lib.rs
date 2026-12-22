@@ -24,6 +24,7 @@ pub use message::{
 };
 pub use server::{
     Conn, EventSender, GuestBootParams, GuestExecParams, GuestFileParams, GuestFileStream, Handler,
-    Outcome, PcapSource, Server,
+    InputRequest, Outcome, PcapSource, ScreenPixelParams, ScreenShotParams, ScreenWaitParams,
+    Server,
 };
 pub use stream::Stream;

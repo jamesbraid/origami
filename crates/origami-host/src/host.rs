@@ -1,13 +1,14 @@
 //! What the runner answers on its control socket.
 
 use crate::broker::{pump, Broker, ConnId, Connection, InputError, Notice, Notifier, Reader};
+use crate::input::{wait_screen, InputExecutor, RgbFrame, ScreenSource};
 use crate::link::{Link, LinkSink};
 use crate::rfc2217::PortBridge;
 use origami_engine::{Control, RunState, Session, Stop};
 use origami_protocol::{
     BootOffsetData, Conn, ConsoleData, ErrorKind, Event, EventSender, GuestBootParams,
-    GuestExecParams, GuestFileParams, GuestFileStream, Handler, Outcome, PcapSource, RawStream,
-    Reply, Request, Verb,
+    GuestExecParams, GuestFileParams, GuestFileStream, Handler, InputRequest, Outcome, PcapSource,
+    RawStream, Reply, Request, ScreenPixelParams, ScreenShotParams, ScreenWaitParams, Verb,
 };
 use serde_json::json;
 use std::collections::HashMap;
@@ -118,6 +119,8 @@ pub struct Host {
     ports: Mutex<StatusPorts>,
     forwards: Mutex<Option<Vec<origami_machine::PortForward>>>,
     pcap: Mutex<Option<PcapSource>>,
+    screen_source: Mutex<Option<Arc<dyn ScreenSource>>>,
+    input_executor: Mutex<InputExecutor>,
     shots: AtomicU64,
     me: Weak<Host>,
     slots: Mutex<HashMap<u64, Slot>>,
@@ -244,6 +247,8 @@ impl Host {
             ports: Mutex::default(),
             forwards: Mutex::default(),
             pcap: Mutex::default(),
+            screen_source: Mutex::default(),
+            input_executor: Mutex::new(InputExecutor::default()),
             shots: AtomicU64::new(0),
             me: me.clone(),
             slots: Mutex::default(),
@@ -400,6 +405,47 @@ impl Host {
 
     pub fn set_pcap(&self, pcap: Option<PcapSource>) {
         *self.pcap.lock().unwrap_or_else(|e| e.into_inner()) = pcap;
+    }
+
+    pub fn set_screen_source(&self, source: Arc<dyn ScreenSource>) {
+        *self.screen_source.lock().unwrap_or_else(|e| e.into_inner()) = Some(source);
+    }
+
+    pub fn set_input_executor(&self, executor: InputExecutor) {
+        *self.input_executor.lock().unwrap_or_else(|e| e.into_inner()) = executor;
+    }
+
+    fn capture_rgb_frame(&self, head: u32) -> Result<RgbFrame, Reply> {
+        let source = self
+            .screen_source
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(src) = source {
+            return src
+                .capture_frame(head)
+                .map_err(|e| Reply::err(ErrorKind::Engine, e));
+        }
+        let base = self
+            .dir
+            .as_deref()
+            .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "screenshot directory is not set"))?;
+        let state = base.join("state");
+        let dir = if state.is_dir() { &state } else { base };
+        let seq = self.shots.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!(".shot-{}-{seq}.ppm", std::process::id()));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        self.session
+            .screendump(head as usize, &path)
+            .map_err(engine_error)?;
+        let raw = std::fs::read(&path).map_err(|e| Reply::err(ErrorKind::Io, e.to_string()))?;
+        RgbFrame::from_screendump(&raw).map_err(|e| Reply::err(ErrorKind::Engine, e))
     }
 
     pub fn broker(&self) -> &Arc<Broker<LinkSink>> {
@@ -1651,29 +1697,86 @@ impl Handler for Host {
     }
 
     fn screenshot_png(&self, head: u32) -> Result<Vec<u8>, Reply> {
-        let base = self
-            .dir
-            .as_deref()
-            .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "screenshot directory is not set"))?;
-        let state = base.join("state");
-        let dir = if state.is_dir() { &state } else { base };
-        let seq = self.shots.fetch_add(1, Ordering::Relaxed);
-        let path = dir.join(format!(".shot-{}-{seq}.ppm", std::process::id()));
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(&self.0);
+        self.screenshot_png_opts(ScreenShotParams {
+            head,
+            crop: None,
+            max_width: None,
+        })
+    }
+
+    fn screenshot_png_opts(&self, params: ScreenShotParams) -> Result<Vec<u8>, Reply> {
+        let mut frame = self.capture_rgb_frame(params.head)?;
+        if let Some((x, y, w, h)) = params.crop {
+            frame = frame
+                .crop(x, y, w, h)
+                .map_err(|e| Reply::err(ErrorKind::BadRequest, e))?;
+        }
+        if let Some(max_w) = params.max_width {
+            frame = frame.resize_max_width(max_w);
+        }
+        frame.to_png().map_err(|e| Reply::err(ErrorKind::Engine, e))
+    }
+
+    fn screen_pixel(&self, params: ScreenPixelParams) -> Result<serde_json::Value, Reply> {
+        let frame = self.capture_rgb_frame(params.head)?;
+        let (r, g, b) = frame
+            .pixel(params.x, params.y)
+            .map_err(|e| Reply::err(ErrorKind::BadRequest, e))?;
+        Ok(json!({
+            "head": params.head,
+            "x": params.x,
+            "y": params.y,
+            "r": r,
+            "g": g,
+            "b": b,
+            "frame_hash": frame.hash_hex(),
+        }))
+    }
+
+    fn screen_wait(&self, params: ScreenWaitParams) -> Result<serde_json::Value, Reply> {
+        let golden = match params.golden_png_base64.as_deref() {
+            Some(b64) => {
+                let bytes = crate::serial_xfer::decode_base64(b64)
+                    .map_err(|e| Reply::err(ErrorKind::BadRequest, format!("bad golden base64: {e}")))?;
+                Some(
+                    RgbFrame::from_png(&bytes)
+                        .map_err(|e| Reply::err(ErrorKind::BadRequest, format!("bad golden PNG: {e}")))?,
+                )
             }
-        }
-        let _cleanup = Cleanup(path.clone());
-        self.session
-            .screendump(head as usize, &path)
-            .map_err(engine_error)?;
-        let raw = std::fs::read(&path).map_err(|e| Reply::err(ErrorKind::Io, e.to_string()))?;
-        if raw.starts_with(b"\x89PNG\r\n\x1a\n") {
-            return Ok(raw);
-        }
-        ppm_to_png(&raw).map_err(|e| Reply::err(ErrorKind::Engine, e))
+            None => None,
+        };
+        let outcome = wait_screen(
+            || {
+                self.capture_rgb_frame(params.head)
+                    .map_err(|r| r.error.unwrap_or_else(|| "capture failed".into()))
+            },
+            params.quiet_ms,
+            params.timeout_ms,
+            25,
+            golden.as_ref(),
+            params.max_diff,
+        )
+        .map_err(|e| Reply::err(ErrorKind::Engine, e))?;
+        Ok(outcome.to_json())
+    }
+
+    fn input(&self, req: InputRequest) -> Result<serde_json::Value, Reply> {
+        let source = self
+            .screen_source
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                Reply::err(
+                    ErrorKind::Unsupported,
+                    "display input requires a running --display shm session",
+                )
+            })?;
+        self.input_executor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .execute(source.as_ref(), req.head, &req.steps)
+            .map_err(|e| Reply::err(ErrorKind::BadRequest, e))
     }
 
     fn closed(&self, conn: &Conn) {
@@ -1743,83 +1846,6 @@ fn engine_error(e: Box<dyn std::error::Error + Send + Sync>) -> Reply {
         },
         text,
     )
-}
-
-fn next_ppm_token<'a>(data: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
-    while *pos < data.len() {
-        let b = data[*pos];
-        if b.is_ascii_whitespace() {
-            *pos += 1;
-        } else if b == b'#' {
-            while *pos < data.len() && data[*pos] != b'\n' {
-                *pos += 1;
-            }
-        } else {
-            break;
-        }
-    }
-    let start = *pos;
-    while *pos < data.len() && !data[*pos].is_ascii_whitespace() && data[*pos] != b'#' {
-        *pos += 1;
-    }
-    (*pos > start).then_some(&data[start..*pos])
-}
-
-fn ppm_to_png(data: &[u8]) -> Result<Vec<u8>, String> {
-    let mut pos = 0;
-    let magic = next_ppm_token(data, &mut pos).ok_or("empty screendump")?;
-    if magic != b"P6" {
-        return Err(format!(
-            "unsupported screendump format {:?}",
-            String::from_utf8_lossy(magic)
-        ));
-    }
-    let parse_u32 = |pos: &mut usize, name: &str| -> Result<u32, String> {
-        let tok = next_ppm_token(data, pos).ok_or_else(|| format!("missing PPM {name}"))?;
-        std::str::from_utf8(tok)
-            .map_err(|_| format!("invalid PPM {name}"))?
-            .parse::<u32>()
-            .map_err(|_| format!("invalid PPM {name}"))
-    };
-    let width = parse_u32(&mut pos, "width")?;
-    let height = parse_u32(&mut pos, "height")?;
-    let maxval = parse_u32(&mut pos, "maxval")?;
-    if maxval == 0 || maxval > 255 {
-        return Err(format!("unsupported PPM maxval {maxval}"));
-    }
-    if pos < data.len() && data[pos].is_ascii_whitespace() {
-        pos += 1;
-    }
-    let pixels_len = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|n| n.checked_mul(3))
-        .ok_or("PPM dimensions overflow")?;
-    let rgb = data
-        .get(pos..pos + pixels_len)
-        .ok_or("truncated PPM pixel data")?;
-    let scaled;
-    let rgb = if maxval == 255 {
-        rgb
-    } else {
-        scaled = rgb
-            .iter()
-            .map(|&v| ((u32::from(v) * 255 + maxval / 2) / maxval) as u8)
-            .collect::<Vec<_>>();
-        &scaled
-    };
-    let mut out = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut out, width, height);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder
-            .write_header()
-            .map_err(|e| format!("PNG header: {e}"))?;
-        writer
-            .write_image_data(rgb)
-            .map_err(|e| format!("PNG encode: {e}"))?;
-    }
-    Ok(out)
 }
 
 #[cfg(all(test, unix))]
@@ -2476,5 +2502,147 @@ mod multi_uart_tests {
             .or_else(|| rest.find('\n'))
             .unwrap_or(rest.len());
         rest[..end].trim().to_owned()
+    }
+
+    #[test]
+    fn screen_and_input_http_endpoints_work_end_to_end() {
+        use crate::input::{PacingPolicy, SteerOpts};
+        use origami_engine::{InputEvent, Key};
+
+        struct FakeScreen {
+            frames: Vec<RgbFrame>,
+            idx: std::sync::atomic::AtomicUsize,
+            cursor: Mutex<(i32, i32)>,
+            events: Mutex<Vec<InputEvent>>,
+        }
+        impl ScreenSource for FakeScreen {
+            fn capture_frame(&self, _head: u32) -> Result<RgbFrame, String> {
+                let i = self.idx.fetch_add(1, Ordering::Relaxed);
+                Ok(self.frames[i.min(self.frames.len() - 1)].clone())
+            }
+            fn cursor_pos(&self, _head: u32) -> Option<(i32, i32)> {
+                Some(*self.cursor.lock().unwrap())
+            }
+            fn send_input(&self, events: &[InputEvent]) -> Result<(), String> {
+                let mut cur = self.cursor.lock().unwrap();
+                let mut log = self.events.lock().unwrap();
+                for &ev in events {
+                    if let InputEvent::PointerMove { dx, dy } = ev {
+                        cur.0 += dx;
+                        cur.1 += dy;
+                    }
+                    log.push(ev);
+                }
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("state")).unwrap();
+        std::fs::create_dir_all(dir.path().join("logs")).unwrap();
+        let (link, tail) = Link::new(dir.path());
+        let (broker, writer) = Broker::new(Config::default(), &tail, LinkSink(link.clone()));
+        link.set_writer(writer);
+        let fake = FakeEngine::new();
+        let plan = LaunchPlan::new("fake", dir.path().to_path_buf(), json!({}));
+        let session = fake.launch(plan, Arc::new(|_| {})).unwrap();
+        let host = Host::with_dir("fake", dir.path(), session.clone(), broker, link, vec![]);
+
+        let mut grad = Vec::with_capacity(8 * 4 * 3);
+        for y in 0..4u8 {
+            for x in 0..8u8 {
+                grad.extend_from_slice(&[x * 30, y * 60, x + y]);
+            }
+        }
+        let frame_a = RgbFrame::new(8, 4, vec![0; 8 * 4 * 3]).unwrap();
+        let frame_b = RgbFrame::new(8, 4, grad).unwrap();
+        let golden_b64 = crate::serial_xfer::encode_base64(&frame_b.to_png().unwrap());
+        let screen = Arc::new(FakeScreen {
+            frames: vec![frame_a.clone(), frame_b.clone()],
+            idx: std::sync::atomic::AtomicUsize::new(0),
+            cursor: Mutex::new((10, 10)),
+            events: Mutex::new(Vec::new()),
+        });
+        host.set_screen_source(screen.clone());
+        let mut exec = InputExecutor::default();
+        exec.pacing = PacingPolicy {
+            max_keys_per_burst: 4,
+            burst_pause: Duration::from_millis(10),
+            press_hold: Duration::ZERO,
+        };
+        exec.steer = SteerOpts {
+            tolerance: 1,
+            max_iters: 16,
+            settle: Duration::ZERO,
+        };
+        host.set_input_executor(exec);
+
+        let server = Server::bind("127.0.0.1:0", host.clone()).unwrap();
+        let mut c = Client::connect(server.local_addr().port(), Duration::from_secs(5)).unwrap();
+
+        let schema = c.openapi().unwrap();
+        assert!(schema["paths"]["/v1/screen/pixel"].is_object());
+        assert!(schema["paths"]["/v1/screen/wait"].is_object());
+        assert!(schema["paths"]["/v1/input"].is_object());
+
+        // First frame is black; subsequent frames are frame_b.
+        let px0 = c.screen_pixel(0, 0, 0).unwrap();
+        assert_eq!((px0["r"].as_u64(), px0["g"].as_u64(), px0["b"].as_u64()), (Some(0), Some(0), Some(0)));
+        assert_eq!(px0["frame_hash"], frame_a.hash_hex());
+
+        let px1 = c.screen_pixel(0, 2, 1).unwrap();
+        assert_eq!((px1["r"].as_u64(), px1["g"].as_u64(), px1["b"].as_u64()), (Some(60), Some(60), Some(3)));
+        assert_eq!(px1["frame_hash"], frame_b.hash_hex());
+
+        // Crop 2,1,4,2 -> max_width 2 => 2x1 PNG.
+        let shot = c.screenshot_png_opts(0, Some("2,1,4,2"), Some(2)).unwrap();
+        let decoded = RgbFrame::from_png(&shot).unwrap();
+        assert_eq!((decoded.width, decoded.height), (2, 1));
+        assert_eq!(decoded.pixel(0, 0).unwrap(), (60, 60, 3));
+        assert_eq!(decoded.pixel(1, 0).unwrap(), (120, 60, 5));
+
+        let wait_stable = c
+            .screen_wait(
+                &json!({ "head": 0, "quiet_ms": 20, "timeout_ms": 500 }),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        assert_eq!(wait_stable["stable"], true);
+        assert_eq!(wait_stable["frame_hash"], frame_b.hash_hex());
+
+        let wait_match = c
+            .screen_wait(
+                &json!({ "head": 0, "quiet_ms": 0, "timeout_ms": 200, "golden_png_base64": golden_b64, "max_diff": 0.0 }),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        assert_eq!(wait_match["matched"], true);
+
+        let inp = c
+            .input(
+                &json!({
+                    "head": 0,
+                    "steps": [
+                        { "action": "type", "text": "ok" },
+                        { "action": "move", "x": 120, "y": 85 }
+                    ]
+                }),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        assert_eq!(inp["woken"], true);
+        assert_eq!(inp["cursor"]["x"], 120);
+        assert_eq!(inp["cursor"]["y"], 85);
+        assert!(screen
+            .events
+            .lock()
+            .unwrap()
+            .contains(&InputEvent::Key {
+                key: Key::ShiftLeft,
+                down: true
+            }));
+
+        drop(server);
+        session.stop(Stop::Force).unwrap();
     }
 }

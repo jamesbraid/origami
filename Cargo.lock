@@ -4909,6 +4909,7 @@ dependencies = [
  "libtest-mimic",
  "origami-core",
  "origami-display",
+ "origami-display-producer",
  "origami-engine",
  "origami-host",
  "origami-iris",
@@ -4918,6 +4919,7 @@ dependencies = [
  "origami-nfs",
  "origami-protocol",
  "origami-qemu",
+ "origami-vnc",
  "qapi",
  "regex",
  "serde",
@@ -5105,6 +5107,7 @@ version = "0.0.0"
 dependencies = [
  "flate2",
  "libc",
+ "origami-display",
  "origami-engine",
  "origami-machine",
  "origami-media",
@@ -5251,6 +5254,10 @@ dependencies = [
  "ghostty-vt-sys",
  "vt100",
 ]
+
+[[package]]
+name = "origami-vnc"
+version = "0.0.0"
 
 [[package]]
 name = "owned_ttf_parser"

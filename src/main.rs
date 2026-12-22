@@ -1,12 +1,13 @@
 mod cli;
 mod disk;
 mod guest_interact;
+mod vnc;
 
 use clap::Parser;
 use cli::{
     Action, ConfigAction, DiskAction, DriveAction, EngineChoice, ForwardAction, GuestAction,
-    InstallAction, NetAction, NvramAction, PortAction, SerialAction, SerialEncodingArg,
-    ShareAction,
+    InputAction, InstallAction, NetAction, NvramAction, PortAction, ScreenAction, SerialAction,
+    SerialEncodingArg, ShareAction,
 };
 use origami_core::facade::{connect_install_console, InstallStart};
 use origami_core::{Change, DriveRequest, InstallAddon, InstallInit, Report, Status, Stream};
@@ -1769,6 +1770,180 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         return Err("guest interact scenario failed".into());
                     }
                 }
+            }
+        }
+        Action::Attach => {
+            let target = resolve_target(machine_arg, json_out)?;
+            let (viewer, sock) = vnc::attach(&target.dir, &target.control_dir)?;
+            if json_out {
+                emit_json(&json!({
+                    "ok": true,
+                    "viewer": viewer.display().to_string(),
+                    "display_socket": sock.display().to_string(),
+                    "machine": target.dir.display().to_string(),
+                    "detached": true,
+                }));
+            }
+        }
+        Action::Vnc { listen, head } => {
+            let target = resolve_target(machine_arg, json_out)?;
+            vnc::serve_vnc(&target.control_dir, &listen, head, |addr, sock| {
+                if json_out {
+                    emit_json(&json!({
+                        "listen": addr.to_string(),
+                        "display_socket": sock.display().to_string(),
+                        "head": head,
+                    }));
+                } else {
+                    println!("VNC listening on {addr} (bridging {}; Ctrl-C detaches without stopping the VM)", sock.display());
+                }
+            })?;
+        }
+        Action::Screen { action } => {
+            let target = resolve_target(machine_arg, json_out)?;
+            match action {
+                ScreenAction::Shot {
+                    output,
+                    head,
+                    crop,
+                    max_width,
+                } => {
+                    if json_out && output.is_none() {
+                        return Err("--json requires --output for screen shot".into());
+                    }
+                    let png = origami_host::client::screen_shot(
+                        &target.control_dir,
+                        head,
+                        crop.as_deref(),
+                        max_width,
+                    )?;
+                    match output {
+                        Some(path) => {
+                            if let Some(parent) =
+                                path.parent().filter(|p| !p.as_os_str().is_empty())
+                            {
+                                std::fs::create_dir_all(parent)?;
+                            }
+                            std::fs::write(&path, &png)?;
+                            if json_out {
+                                emit_json(&json!({
+                                    "ok": true,
+                                    "output": path.display().to_string(),
+                                    "bytes": png.len(),
+                                    "head": head,
+                                }));
+                            } else {
+                                println!("wrote {} bytes to {}", png.len(), path.display());
+                            }
+                        }
+                        None => {
+                            let stdout = std::io::stdout();
+                            let mut lock = stdout.lock();
+                            lock.write_all(&png)?;
+                            lock.flush()?;
+                        }
+                    }
+                }
+                ScreenAction::Pixel { x, y, head } => {
+                    let data = origami_host::client::screen_pixel(&target.control_dir, head, x, y)?;
+                    if json_out {
+                        emit_json(&data);
+                    } else {
+                        println!(
+                            "rgb({},{},{}) hash={}",
+                            data["r"],
+                            data["g"],
+                            data["b"],
+                            data["frame_hash"].as_str().unwrap_or("")
+                        );
+                    }
+                }
+                ScreenAction::Wait {
+                    head,
+                    quiet_ms,
+                    timeout_ms,
+                    golden,
+                    max_diff,
+                } => {
+                    let golden_b64 = golden
+                        .map(|path| -> Result<String> {
+                            let bytes = std::fs::read(&path)
+                                .map_err(|e| format!("read golden {}: {e}", path.display()))?;
+                            Ok(origami_host::serial_xfer::encode_base64(&bytes))
+                        })
+                        .transpose()?;
+                    let data = origami_host::client::screen_wait(
+                        &target.control_dir,
+                        head,
+                        quiet_ms,
+                        timeout_ms,
+                        golden_b64.as_deref(),
+                        max_diff,
+                    )?;
+                    if json_out {
+                        emit_json(&data);
+                    } else {
+                        let stable = data["stable"].as_bool().unwrap_or(false);
+                        let matched = data["matched"].as_bool().unwrap_or(false);
+                        let hash = data["frame_hash"].as_str().unwrap_or("");
+                        let elapsed = data["elapsed_ms"].as_u64().unwrap_or(0);
+                        if let Some(diff) = data["diff"].as_f64() {
+                            println!("stable={stable} matched={matched} diff={diff:.6} hash={hash} elapsed={elapsed}ms");
+                        } else {
+                            println!("stable={stable} hash={hash} elapsed={elapsed}ms");
+                        }
+                    }
+                    let ok = data["stable"].as_bool().unwrap_or(false)
+                        || data["matched"].as_bool().unwrap_or(false);
+                    if !ok {
+                        return Err("screen wait timed out".into());
+                    }
+                }
+            }
+        }
+        Action::Input { action } => {
+            let target = resolve_target(machine_arg, json_out)?;
+            let (head, step) = match action {
+                InputAction::Key { key, head } => (head, json!({ "action": "key", "key": key })),
+                InputAction::Type { text, head } => {
+                    (head, json!({ "action": "type", "text": text }))
+                }
+                InputAction::Move { x, y, head } => {
+                    (head, json!({ "action": "move", "x": x, "y": y }))
+                }
+                InputAction::Click { x, y, button, head } => {
+                    let mut step = json!({ "action": "click", "button": button });
+                    if let (Some(x), Some(y)) = (x, y) {
+                        step["x"] = json!(x);
+                        step["y"] = json!(y);
+                    }
+                    (head, step)
+                }
+                InputAction::Drag {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    button,
+                    head,
+                } => (
+                    head,
+                    json!({
+                        "action": "drag",
+                        "from_x": x1,
+                        "from_y": y1,
+                        "to_x": x2,
+                        "to_y": y2,
+                        "button": button,
+                    }),
+                ),
+            };
+            let data = origami_host::client::input(&target.control_dir, head, &[step])?;
+            if json_out {
+                emit_json(&data);
+            } else {
+                let n = data["events_sent"].as_u64().unwrap_or(0);
+                println!("sent {n} input event(s)");
             }
         }
         Action::Install { action } => {

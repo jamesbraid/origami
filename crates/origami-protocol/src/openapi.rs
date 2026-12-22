@@ -261,7 +261,9 @@ pub fn schema() -> Value {
                 "get": {
                     "summary": "Capture display head as PNG image",
                     "parameters": [
-                        { "name": "head", "in": "query", "schema": { "type": "integer", "default": 0 } }
+                        { "name": "head", "in": "query", "schema": { "type": "integer", "default": 0 } },
+                        { "name": "crop", "in": "query", "schema": { "type": "string", "description": "x,y,w,h" } },
+                        { "name": "max_width", "in": "query", "schema": { "type": "integer" } }
                     ],
                     "responses": {
                         "200": {
@@ -273,6 +275,29 @@ pub fn schema() -> Value {
                 "post": {
                     "summary": "Capture display head to a host filesystem path",
                     "responses": { "200": { "description": "Reply envelope" } }
+                }
+            },
+            "/v1/screen/pixel": {
+                "get": {
+                    "summary": "Read RGB pixel at (head, x, y) and current frame hash",
+                    "parameters": [
+                        { "name": "head", "in": "query", "schema": { "type": "integer", "default": 0 } },
+                        { "name": "x", "in": "query", "required": true, "schema": { "type": "integer" } },
+                        { "name": "y", "in": "query", "required": true, "schema": { "type": "integer" } }
+                    ],
+                    "responses": { "200": { "description": "Reply envelope with head, x, y, r, g, b, and frame_hash" } }
+                }
+            },
+            "/v1/screen/wait": {
+                "post": {
+                    "summary": "Wait for frame-hash stability or golden PNG match",
+                    "responses": { "200": { "description": "Reply envelope with stable, matched, frame_hash, elapsed_ms, and optional diff" } }
+                }
+            },
+            "/v1/input": {
+                "post": {
+                    "summary": "Run batched HID sequence (move, click, drag, key, type, wait_ms, wait_quiet)",
+                    "responses": { "200": { "description": "Reply envelope with steps_executed, events_sent, woken, and cursor" } }
                 }
             }
         },

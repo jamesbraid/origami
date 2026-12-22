@@ -74,6 +74,17 @@ pub enum Action {
         #[arg(short = 'l', long, value_name = "UART")]
         line: Option<String>,
     },
+    /// Open the desktop viewer window onto a running shm VM
+    Attach,
+    /// Serve an RFB 3.8 (VNC) bridge over a running VM's display.sock
+    Vnc {
+        /// Address to listen on
+        #[arg(long, default_value = "127.0.0.1:5900", value_name = "HOST:PORT")]
+        listen: String,
+        /// Display head index
+        #[arg(long, default_value_t = 0)]
+        head: u32,
+    },
     /// Open an SSH session to a running guest via its loopback port forward
     Ssh(SshArgs),
     /// Show runner, serial, or share logs
@@ -117,6 +128,16 @@ pub enum Action {
     Guest {
         #[command(subcommand)]
         action: GuestAction,
+    },
+    /// Capture screenshots, sample pixels, and wait for screen stability
+    Screen {
+        #[command(subcommand)]
+        action: ScreenAction,
+    },
+    /// Send keyboard and pointer input to a running shm VM
+    Input {
+        #[command(subcommand)]
+        action: InputAction,
     },
     /// Configure and drive guest OS installation
     Install {
@@ -618,6 +639,113 @@ impl GuestCpVia {
             Self::Serial => "serial",
         }
     }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ScreenAction {
+    /// Capture a PNG screenshot from a display head
+    Shot {
+        /// Write PNG bytes to FILE instead of stdout
+        #[arg(short = 'o', long = "output", value_name = "FILE")]
+        output: Option<PathBuf>,
+        /// Display head index
+        #[arg(long, default_value_t = 0)]
+        head: u32,
+        /// Crop rectangle as x,y,w,h
+        #[arg(long, value_name = "x,y,w,h")]
+        crop: Option<String>,
+        /// Downscale proportionally if wider than W pixels
+        #[arg(long, value_name = "W")]
+        max_width: Option<u32>,
+    },
+    /// Read one RGB pixel and the current frame hash
+    Pixel {
+        #[arg(value_name = "X")]
+        x: u32,
+        #[arg(value_name = "Y")]
+        y: u32,
+        /// Display head index
+        #[arg(long, default_value_t = 0)]
+        head: u32,
+    },
+    /// Wait for frame-hash stability or golden PNG match
+    Wait {
+        /// Display head index
+        #[arg(long, default_value_t = 0)]
+        head: u32,
+        /// Milliseconds the frame hash must remain unchanged
+        #[arg(long, default_value_t = 500)]
+        quiet_ms: u64,
+        /// Maximum wait time in milliseconds
+        #[arg(long, default_value_t = 10_000)]
+        timeout_ms: u64,
+        /// Optional golden PNG file to match against
+        #[arg(long, value_name = "PNG")]
+        golden: Option<PathBuf>,
+        /// Maximum mean absolute normalized pixel diff for --golden
+        #[arg(long, value_name = "F")]
+        max_diff: Option<f64>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum InputAction {
+    /// Press and release a key by name or single character
+    Key {
+        #[arg(value_name = "KEY")]
+        key: String,
+        /// Display head index
+        #[arg(long, default_value_t = 0)]
+        head: u32,
+    },
+    /// Type text using PS/2-paced keystrokes
+    Type {
+        #[arg(value_name = "TEXT")]
+        text: String,
+        /// Display head index
+        #[arg(long, default_value_t = 0)]
+        head: u32,
+    },
+    /// Move the pointer to (X, Y)
+    Move {
+        #[arg(value_name = "X")]
+        x: i32,
+        #[arg(value_name = "Y")]
+        y: i32,
+        /// Display head index
+        #[arg(long, default_value_t = 0)]
+        head: u32,
+    },
+    /// Click a pointer button (optionally moving to X Y first)
+    Click {
+        #[arg(value_name = "X")]
+        x: Option<i32>,
+        #[arg(value_name = "Y", requires = "x")]
+        y: Option<i32>,
+        /// Pointer button (left, middle, right)
+        #[arg(long, default_value = "left")]
+        button: String,
+        /// Display head index
+        #[arg(long, default_value_t = 0)]
+        head: u32,
+    },
+    /// Drag from (X1, Y1) to (X2, Y2)
+    Drag {
+        #[arg(value_name = "X1")]
+        x1: i32,
+        #[arg(value_name = "Y1")]
+        y1: i32,
+        #[arg(value_name = "X2")]
+        x2: i32,
+        #[arg(value_name = "Y2")]
+        y2: i32,
+        /// Pointer button (left, middle, right)
+        #[arg(long, default_value = "left")]
+        button: String,
+        /// Display head index
+        #[arg(long, default_value_t = 0)]
+        head: u32,
+    },
 }
 
 #[derive(Debug, Subcommand)]

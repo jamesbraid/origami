@@ -702,6 +702,66 @@ pub fn stream_pcap(dir: &Path, out: impl Write) -> Result<()> {
         .map_err(|e| format!("net pcap: {e}").into())
 }
 
+/// Capture display `head` as PNG bytes with optional `crop` (`x,y,w,h`) and `max_width`.
+pub fn screen_shot(
+    dir: &Path,
+    head: u32,
+    crop: Option<&str>,
+    max_width: Option<u32>,
+) -> Result<Vec<u8>> {
+    let mut client = guest_client(dir, Duration::from_secs(30))?;
+    client
+        .screenshot_png_opts(head, crop, max_width)
+        .map_err(|e| format!("screen shot: {e}").into())
+}
+
+/// Sample one RGB pixel and frame hash (`GET /v1/screen/pixel`).
+pub fn screen_pixel(dir: &Path, head: u32, x: u32, y: u32) -> Result<serde_json::Value> {
+    let mut client = guest_client(dir, Duration::from_secs(30))?;
+    client
+        .screen_pixel(head, x, y)
+        .map_err(|e| format!("screen pixel: {e}").into())
+}
+
+/// Wait for frame-hash stability or golden PNG match (`POST /v1/screen/wait`).
+pub fn screen_wait(
+    dir: &Path,
+    head: u32,
+    quiet_ms: u64,
+    timeout_ms: u64,
+    golden_png_base64: Option<&str>,
+    max_diff: Option<f64>,
+) -> Result<serde_json::Value> {
+    let timeout = Duration::from_millis(timeout_ms.saturating_add(10_000));
+    let mut client = guest_client(dir, timeout)?;
+    let mut body = serde_json::json!({
+        "head": head,
+        "quiet_ms": quiet_ms,
+        "timeout_ms": timeout_ms,
+    });
+    if let Some(g) = golden_png_base64 {
+        body["golden_png_base64"] = serde_json::json!(g);
+    }
+    if let Some(d) = max_diff {
+        body["max_diff"] = serde_json::json!(d);
+    }
+    client
+        .screen_wait(&body, timeout)
+        .map_err(|e| format!("screen wait: {e}").into())
+}
+
+/// Execute a batched HID input sequence (`POST /v1/input`).
+pub fn input(dir: &Path, head: u32, steps: &[serde_json::Value]) -> Result<serde_json::Value> {
+    let mut client = guest_client(dir, Duration::from_secs(60))?;
+    let body = serde_json::json!({
+        "head": head,
+        "steps": steps,
+    });
+    client
+        .input(&body, Duration::from_secs(60))
+        .map_err(|e| format!("input: {e}").into())
+}
+
 fn call_json(dir: &Path, what: &str, req: &Request) -> Result<serde_json::Value> {
     let record = read(dir)?;
     let mut client = connect(&record).ok_or("the machine's runner does not answer")?;

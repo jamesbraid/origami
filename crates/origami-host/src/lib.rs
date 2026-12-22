@@ -4,8 +4,10 @@
 
 pub mod broker;
 pub mod client;
+pub mod display_bridge;
 pub mod guest;
 mod host;
+pub mod input;
 mod link;
 mod resets;
 pub mod rfc2217;
@@ -14,7 +16,9 @@ pub mod serial_xfer;
 mod tty;
 
 pub use client::SessionInfo;
+pub use display_bridge::DisplayBridge;
 pub use host::{Host, SerialLineSpec};
+pub use input::{InputExecutor, PacingPolicy, RgbFrame, ScreenSource, SteerOpts};
 pub use link::{Link, LinkSink};
 #[cfg(unix)]
 pub use runner::host_private;

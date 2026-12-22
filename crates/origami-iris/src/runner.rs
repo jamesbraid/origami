@@ -301,6 +301,7 @@ pub fn serve_with_options(
             name,
             engine_pid: 0,
             display_protocol,
+            display_socket: display,
             engine_version: None,
             command_line: Vec::new(),
             forwards: Vec::new(),

@@ -441,7 +441,24 @@ impl Client {
 
     /// Capture display `head` as raw PNG bytes (`GET /v1/screen/shot`).
     pub fn screenshot_png(&mut self, head: u32) -> Result<Vec<u8>, ClientError> {
-        let target = format!("/v1/screen/shot?head={head}");
+        self.screenshot_png_opts(head, None, None)
+    }
+
+    /// Capture display `head` with optional crop (`x,y,w,h`) and max width (`GET /v1/screen/shot`).
+    pub fn screenshot_png_opts(
+        &mut self,
+        head: u32,
+        crop: Option<&str>,
+        max_width: Option<u32>,
+    ) -> Result<Vec<u8>, ClientError> {
+        let mut qs = vec![format!("head={head}")];
+        if let Some(c) = crop {
+            qs.push(format!("crop={}", encode_component(c)));
+        }
+        if let Some(w) = max_width {
+            qs.push(format!("max_width={w}"));
+        }
+        let target = format!("/v1/screen/shot?{}", qs.join("&"));
         let resp = self.http_call("GET", &target, &[], &[], self.default_timeout)?;
         if resp.status != 200 {
             let reply = parse_reply(&resp.body)?;
@@ -450,6 +467,39 @@ impl Client {
             }));
         }
         Ok(resp.body)
+    }
+
+    /// Read RGB pixel and frame hash (`GET /v1/screen/pixel`).
+    pub fn screen_pixel(&mut self, head: u32, x: u32, y: u32) -> Result<Value, ClientError> {
+        let target = format!("/v1/screen/pixel?head={head}&x={x}&y={y}");
+        let resp = self.http_call("GET", &target, &[], &[], self.default_timeout)?;
+        into_data(parse_reply(&resp.body)?)
+    }
+
+    /// Wait for frame stability or golden PNG match (`POST /v1/screen/wait`).
+    pub fn screen_wait(&mut self, body: &Value, timeout: Duration) -> Result<Value, ClientError> {
+        let raw = serde_json::to_vec(body).expect("screen wait body serializes");
+        let resp = self.http_call(
+            "POST",
+            "/v1/screen/wait",
+            &[("Content-Type", "application/json")],
+            &raw,
+            timeout,
+        )?;
+        into_data(parse_reply(&resp.body)?)
+    }
+
+    /// Run a batched HID sequence (`POST /v1/input`).
+    pub fn input(&mut self, body: &Value, timeout: Duration) -> Result<Value, ClientError> {
+        let raw = serde_json::to_vec(body).expect("input body serializes");
+        let resp = self.http_call(
+            "POST",
+            "/v1/input",
+            &[("Content-Type", "application/json")],
+            &raw,
+            timeout,
+        )?;
+        into_data(parse_reply(&resp.body)?)
     }
 
     /// Classify the active guest console prompt (`GET /v1/guest/state`).

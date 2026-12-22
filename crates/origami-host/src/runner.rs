@@ -99,6 +99,8 @@ pub struct Hosted {
     pub engine_pid: u32,
     /// The shared-memory display protocol, 3 or 4, or 0 for none.
     pub display_protocol: u32,
+    /// Path to the live `display.sock` endpoint when running with shared-memory display.
+    pub display_socket: Option<std::path::PathBuf>,
     /// The engine's own version, if it says one, for the run record.
     pub engine_version: Option<String>,
     /// The engine's program and arguments; empty when it runs inside the runner.
@@ -236,6 +238,7 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
             name: launched.name.clone(),
             engine_pid: launched.pid(),
             display_protocol: launched.display_protocol,
+            display_socket: launched.display.clone(),
             engine_version,
             command_line: launched.command_line.clone(),
             forwards: launched.forwards.clone(),
@@ -438,6 +441,22 @@ fn host_impl(
         host.set_forwards(hosted.forwards);
     }
     host.set_pcap(hosted.pcap);
+    let _display_bridge = if hosted.display_protocol == 4 {
+        hosted.display_socket.as_ref().and_then(|sock| {
+            match crate::display_bridge::DisplayBridge::connect(sock.clone()) {
+                Ok(bridge) => {
+                    host.set_screen_source(bridge.clone());
+                    Some(bridge)
+                }
+                Err(e) => {
+                    eprintln!("origami: cannot connect display bridge {}: {e}", sock.display());
+                    None
+                }
+            }
+        })
+    } else {
+        None
+    };
 
     let bound = (|| -> std::io::Result<_> {
         if let Some(path) = control_socket {
@@ -640,6 +659,7 @@ mod tests {
                     name: "m".into(),
                     engine_pid: 0,
                     display_protocol: 0,
+                    display_socket: None,
                     engine_version: Some("1.2".into()),
                     command_line: vec!["fake".into(), "-S".into()],
                     forwards: vec![],
@@ -717,6 +737,7 @@ mod private_tests {
                     name: "test".into(),
                     engine_pid: 0,
                     display_protocol: 0,
+                    display_socket: None,
                     engine_version: None,
                     command_line: Vec::new(),
                     forwards: Vec::new(),
@@ -828,6 +849,7 @@ mod private_tests {
                     name: "test".into(),
                     engine_pid: 0,
                     display_protocol: 0,
+                    display_socket: None,
                     engine_version: None,
                     command_line: Vec::new(),
                     forwards: Vec::new(),
@@ -927,6 +949,7 @@ mod private_tests {
                     name: "test".into(),
                     engine_pid: 0,
                     display_protocol: 0,
+                    display_socket: None,
                     engine_version: None,
                     command_line: Vec::new(),
                     forwards: vec![origami_machine::PortForward {
@@ -1002,6 +1025,7 @@ mod private_tests {
                     name: "nopcap".into(),
                     engine_pid: 0,
                     display_protocol: 0,
+                    display_socket: None,
                     engine_version: None,
                     command_line: Vec::new(),
                     forwards: Vec::new(),

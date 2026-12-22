@@ -9,6 +9,7 @@ license = "BSD-3-Clause"
 
 [dependencies]
 flate2 = "1"
+origami-display = { path = "../origami-display" }
 origami-engine = { path = "../origami-engine" }
 origami-machine = { path = "../origami-machine" }
 origami-media = { path = "../origami-media" }

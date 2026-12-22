@@ -18,6 +18,8 @@ Commands:
   pause    Pause a running guest
   resume   Resume a paused guest
   console  Connect to a background guest's serial console
+  attach   Open the desktop viewer window onto a running shm VM
+  vnc      Serve an RFB 3.8 (VNC) bridge over a running VM's display.sock
   ssh      Open an SSH session to a running guest via its loopback port forward
   logs     Show runner, serial, or share logs
   disk     Inspect files and metadata inside a stopped disk image
@@ -28,6 +30,8 @@ Commands:
   serial   Inspect, read, send, or wait on serial console lines
   port     List or bind secondary UART and parallel peripheral ports
   guest    Inspect, boot, execute commands, copy files, and script guest consoles
+  screen   Capture screenshots, sample pixels, and wait for screen stability
+  input    Send keyboard and pointer input to a running shm VM
   install  Configure and drive guest OS installation
   help     Print this message or the help of the given subcommand(s)
 
@@ -57,6 +61,8 @@ Commands:
   pause    Pause a running guest
   resume   Resume a paused guest
   console  Connect to a background guest's serial console
+  attach   Open the desktop viewer window onto a running shm VM
+  vnc      Serve an RFB 3.8 (VNC) bridge over a running VM's display.sock
   ssh      Open an SSH session to a running guest via its loopback port forward
   logs     Show runner, serial, or share logs
   disk     Inspect files and metadata inside a stopped disk image
@@ -67,6 +73,8 @@ Commands:
   serial   Inspect, read, send, or wait on serial console lines
   port     List or bind secondary UART and parallel peripheral ports
   guest    Inspect, boot, execute commands, copy files, and script guest consoles
+  screen   Capture screenshots, sample pixels, and wait for screen stability
+  input    Send keyboard and pointer input to a running shm VM
   install  Configure and drive guest OS installation
   help     Print this message or the help of the given subcommand(s)
 
@@ -397,6 +405,32 @@ Options:
   -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
   -h, --help                 Print help
 --- stderr
+=== origami attach --help
+exit 0
+--- stdout
+Open the desktop viewer window onto a running shm VM
+
+Usage: origami attach [OPTIONS]
+
+Options:
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
+--- stderr
+=== origami vnc --help
+exit 0
+--- stdout
+Serve an RFB 3.8 (VNC) bridge over a running VM's display.sock
+
+Usage: origami vnc [OPTIONS]
+
+Options:
+      --listen <HOST:PORT>   Address to listen on [default: 127.0.0.1:5900]
+      --head <HEAD>          Display head index [default: 0]
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
+--- stderr
 === origami ssh --help
 exit 0
 --- stdout
@@ -577,6 +611,44 @@ Commands:
   cp        Copy a file between host and guest (use guest:<PATH> prefix)
   interact  Run a TOML console interaction scenario
   help      Print this message or the help of the given subcommand(s)
+
+Options:
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
+--- stderr
+=== origami screen --help
+exit 0
+--- stdout
+Capture screenshots, sample pixels, and wait for screen stability
+
+Usage: origami screen [OPTIONS] <COMMAND>
+
+Commands:
+  shot   Capture a PNG screenshot from a display head
+  pixel  Read one RGB pixel and the current frame hash
+  wait   Wait for frame-hash stability or golden PNG match
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
+--- stderr
+=== origami input --help
+exit 0
+--- stdout
+Send keyboard and pointer input to a running shm VM
+
+Usage: origami input [OPTIONS] <COMMAND>
+
+Commands:
+  key    Press and release a key by name or single character
+  type   Type text using PS/2-paced keystrokes
+  move   Move the pointer to (X, Y)
+  click  Click a pointer button (optionally moving to X Y first)
+  drag   Drag from (X1, Y1) to (X2, Y2)
+  help   Print this message or the help of the given subcommand(s)
 
 Options:
       --json                 Emit structured JSON on stdout

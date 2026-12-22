@@ -76,6 +76,53 @@ pub struct GuestFileStream {
     pub crc: Option<u32>,
 }
 
+/// Parameters for `GET /v1/screen/shot`.
+#[derive(Clone, Debug, Default)]
+pub struct ScreenShotParams {
+    pub head: u32,
+    pub crop: Option<(u32, u32, u32, u32)>,
+    pub max_width: Option<u32>,
+}
+
+/// Parameters for `GET /v1/screen/pixel`.
+#[derive(Clone, Debug)]
+pub struct ScreenPixelParams {
+    pub head: u32,
+    pub x: u32,
+    pub y: u32,
+}
+
+/// Parameters for `POST /v1/screen/wait`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ScreenWaitParams {
+    #[serde(default)]
+    pub head: u32,
+    #[serde(default = "default_quiet_ms")]
+    pub quiet_ms: u64,
+    #[serde(default = "default_wait_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default)]
+    pub golden_png_base64: Option<String>,
+    #[serde(default)]
+    pub max_diff: Option<f64>,
+}
+
+fn default_quiet_ms() -> u64 {
+    500
+}
+
+fn default_wait_timeout_ms() -> u64 {
+    10_000
+}
+
+/// Parameters for `POST /v1/input`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct InputRequest {
+    #[serde(default)]
+    pub head: u32,
+    pub steps: Vec<serde_json::Value>,
+}
+
 /// What a handler decided for one request.
 pub enum Outcome {
     Reply(Reply),
@@ -100,6 +147,35 @@ pub trait Handler: Send + Sync + 'static {
         Err(Reply::err(
             ErrorKind::Unsupported,
             "PNG screenshot streaming is not supported",
+        ))
+    }
+
+    /// Capture display `head` with optional crop/resize for `GET /v1/screen/shot`.
+    fn screenshot_png_opts(&self, params: ScreenShotParams) -> Result<Vec<u8>, Reply> {
+        self.screenshot_png(params.head)
+    }
+
+    /// Sample one RGB pixel and frame hash for `GET /v1/screen/pixel`.
+    fn screen_pixel(&self, _params: ScreenPixelParams) -> Result<serde_json::Value, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "pixel sampling is not supported",
+        ))
+    }
+
+    /// Wait for frame stability or golden PNG match for `POST /v1/screen/wait`.
+    fn screen_wait(&self, _params: ScreenWaitParams) -> Result<serde_json::Value, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "screen wait is not supported",
+        ))
+    }
+
+    /// Run a batched HID sequence for `POST /v1/input`.
+    fn input(&self, _req: InputRequest) -> Result<serde_json::Value, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "display input injection is not supported",
         ))
     }
 
@@ -546,9 +622,10 @@ enum Route {
         since: Option<u64>,
         lines: Option<usize>,
     },
-    ScreenshotPng {
-        head: u32,
-    },
+    ScreenshotPng(ScreenShotParams),
+    ScreenPixel(ScreenPixelParams),
+    ScreenWait(ScreenWaitParams),
+    Input(InputRequest),
     NetPcap,
     DriveEjectExtract {
         drive: Option<String>,
@@ -801,7 +878,51 @@ fn route(req: &HttpRequest) -> Result<Route, Reply> {
                 })
                 .transpose()?
                 .unwrap_or(0);
-            Ok(Route::ScreenshotPng { head })
+            let crop = req
+                .query_param("crop")
+                .map(|v| parse_crop(&v))
+                .transpose()?;
+            let max_width = req
+                .query_param("max_width")
+                .map(|v| {
+                    v.parse::<u32>()
+                        .map_err(|_| Reply::err(ErrorKind::BadRequest, "invalid max_width"))
+                })
+                .transpose()?;
+            Ok(Route::ScreenshotPng(ScreenShotParams {
+                head,
+                crop,
+                max_width,
+            }))
+        }
+        ("GET", ["v1", "screen", "pixel"]) => {
+            let head = req
+                .query_param("head")
+                .map(|v| {
+                    v.parse::<u32>()
+                        .map_err(|_| Reply::err(ErrorKind::BadRequest, "invalid head"))
+                })
+                .transpose()?
+                .unwrap_or(0);
+            let x = req
+                .query_param("x")
+                .ok_or_else(|| Reply::err(ErrorKind::BadRequest, "missing required query param 'x'"))?
+                .parse::<u32>()
+                .map_err(|_| Reply::err(ErrorKind::BadRequest, "invalid x coordinate"))?;
+            let y = req
+                .query_param("y")
+                .ok_or_else(|| Reply::err(ErrorKind::BadRequest, "missing required query param 'y'"))?
+                .parse::<u32>()
+                .map_err(|_| Reply::err(ErrorKind::BadRequest, "invalid y coordinate"))?;
+            Ok(Route::ScreenPixel(ScreenPixelParams { head, x, y }))
+        }
+        ("POST", ["v1", "screen", "wait"]) => {
+            let params: ScreenWaitParams = parse_body(&req.body)?;
+            Ok(Route::ScreenWait(params))
+        }
+        ("POST", ["v1", "input"]) => {
+            let input_req: InputRequest = parse_body(&req.body)?;
+            Ok(Route::Input(input_req))
         }
         ("POST", ["v1", "screen", "shot"]) => {
             let body: ScreenshotBody = parse_body(&req.body)?;
@@ -988,6 +1109,30 @@ fn send_ws_accept(out: &mut Stream, key: &str, data: Option<&serde_json::Value>)
     head.push_str("\r\n");
     out.write_all(head.as_bytes())?;
     out.flush()
+}
+
+fn parse_crop(raw: &str) -> Result<(u32, u32, u32, u32), Reply> {
+    let parts: Vec<&str> = raw.split(',').collect();
+    if parts.len() != 4 {
+        return Err(Reply::err(
+            ErrorKind::BadRequest,
+            "crop must be formatted as x,y,w,h",
+        ));
+    }
+    let parse = |i: usize| {
+        parts[i]
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| Reply::err(ErrorKind::BadRequest, "invalid crop value"))
+    };
+    let (x, y, w, h) = (parse(0)?, parse(1)?, parse(2)?, parse(3)?);
+    if w == 0 || h == 0 {
+        return Err(Reply::err(
+            ErrorKind::BadRequest,
+            "crop width and height must be positive",
+        ));
+    }
+    Ok((x, y, w, h))
 }
 
 fn parse_guest_file_params(req: &HttpRequest) -> Result<GuestFileParams, Reply> {
@@ -1287,9 +1432,9 @@ fn run(conn: &Conn, stream: Stream, out: &mut Stream, sh: &Shared) {
                 serve_logs_sse(out, sh, &stream, since, lines);
                 return;
             }
-            Route::ScreenshotPng { head } => {
+            Route::ScreenshotPng(params) => {
                 let _busy = Busy::enter(&sh.busy);
-                match handler.screenshot_png(head) {
+                match handler.screenshot_png_opts(params) {
                     Ok(png) => {
                         if write_response_with_headers(out, 200, &[("Content-Type", "image/png")], &png)
                             .is_err()
@@ -1303,6 +1448,36 @@ fn run(conn: &Conn, stream: Stream, out: &mut Stream, sh: &Shared) {
                             return;
                         }
                     }
+                }
+            }
+            Route::ScreenPixel(params) => {
+                let _busy = Busy::enter(&sh.busy);
+                let reply = match handler.screen_pixel(params) {
+                    Ok(data) => Reply::data(data),
+                    Err(r) => r,
+                };
+                if send_reply(out, &reply).is_err() || close_after {
+                    return;
+                }
+            }
+            Route::ScreenWait(params) => {
+                let _busy = Busy::enter(&sh.busy);
+                let reply = match handler.screen_wait(params) {
+                    Ok(data) => Reply::data(data),
+                    Err(r) => r,
+                };
+                if send_reply(out, &reply).is_err() || close_after {
+                    return;
+                }
+            }
+            Route::Input(input_req) => {
+                let _busy = Busy::enter(&sh.busy);
+                let reply = match handler.input(input_req) {
+                    Ok(data) => Reply::data(data),
+                    Err(r) => r,
+                };
+                if send_reply(out, &reply).is_err() || close_after {
+                    return;
                 }
             }
             Route::ConsoleWs {
