@@ -2242,11 +2242,12 @@ pub fn launch(
             "chardev:origami-gdb".into(),
         ]);
     }
+    // QEMU scsi-tape is not a removable tray device (`blockdev-change-medium` returns ENOTSUP).
     let removable = file
         .drive
         .iter()
         .enumerate()
-        .filter(|(_, drive)| matches!(drive.kind.as_str(), "cdrom" | "tape"))
+        .filter(|(_, drive)| drive.kind.as_str() == "cdrom")
         .map(|(index, drive)| (drive.name.clone(), format!("drive{index}")))
         .collect();
     let heads = head_devices(machines, offering, file);

@@ -265,6 +265,9 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
             false,
             start,
         );
+        if is_ephemeral {
+            close_runner_log_fds(state_dir);
+        }
         drop(ephemeral);
         return result;
     }
@@ -279,9 +282,44 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
         true,
         start,
     );
+    if is_ephemeral {
+        close_runner_log_fds(state_dir);
+    }
     drop(ephemeral);
     result
 }
+
+/// Redirect stdout/stderr off `logs/runner.log` before deleting an ephemeral dir so NFS does not silly-rename it.
+#[cfg(unix)]
+fn close_runner_log_fds(state_dir: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(log_md) = std::fs::metadata(state_dir.join("logs/runner.log")) else {
+        return;
+    };
+    let dev = log_md.dev();
+    let ino = log_md.ino();
+    let Ok(null_file) = std::fs::OpenOptions::new().write(true).open("/dev/null") else {
+        return;
+    };
+    use std::os::unix::io::AsRawFd;
+    let null_fd = null_file.as_raw_fd();
+    for fd in [libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+        // SAFETY: fstat inspects our own standard descriptors into a valid stat buffer.
+        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+        if unsafe { libc::fstat(fd, st.as_mut_ptr()) } == 0 {
+            let st = unsafe { st.assume_init() };
+            if st.st_dev == dev && st.st_ino == ino {
+                // SAFETY: redirecting matched runner.log fd to open /dev/null fd.
+                unsafe {
+                    libc::dup2(null_fd, fd);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn close_runner_log_fds(_state_dir: &Path) {}
 
 /// Host the session `start` launches until it exits: the console broker,
 /// the control socket and the run record. `start` gets the wake to hand its

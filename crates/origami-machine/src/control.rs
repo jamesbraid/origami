@@ -543,6 +543,25 @@ impl EphemeralDir {
     }
 }
 
+/// Remove all entries under `path`, continuing past entries that fail (e.g. `.nfs*`).
+fn remove_tree_best_effort(path: &Path) {
+    let Ok(entries) = fs::read_dir(path) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let child = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&child) else {
+            continue;
+        };
+        if meta.is_dir() {
+            remove_tree_best_effort(&child);
+            let _ = fs::remove_dir(&child);
+        } else {
+            let _ = fs::remove_file(&child);
+        }
+    }
+}
+
 /// Remove all entries in `dir` except `EPHEMERAL_LOCK` while holding the lock.
 fn remove_ephemeral_contents(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -557,7 +576,8 @@ fn remove_ephemeral_contents(dir: &Path) {
             continue;
         };
         if meta.is_dir() {
-            let _ = fs::remove_dir_all(&path);
+            remove_tree_best_effort(&path);
+            let _ = fs::remove_dir(&path);
         } else {
             let _ = fs::remove_file(&path);
         }
@@ -566,6 +586,14 @@ fn remove_ephemeral_contents(dir: &Path) {
 
 /// Delete `ephemeral.lock` and the empty dir after closing the lock fd so NFS never silly-renames it.
 fn finish_ephemeral_removal(dir: &Path) -> bool {
+    if let Ok(entries) = fs::read_dir(dir) {
+        if entries
+            .flatten()
+            .any(|e| e.file_name() != EPHEMERAL_LOCK)
+        {
+            return false;
+        }
+    }
     match fs::remove_file(dir.join(EPHEMERAL_LOCK)) {
         Ok(()) => (),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),

@@ -248,11 +248,12 @@ impl Engine for QemuEngine {
         runtime::background_arguments(
             &mut args, &file, offering, &w.once, &sockets, false, &w.name, w.paused,
         )?;
+        // QEMU scsi-tape is not a removable tray device (`blockdev-change-medium` returns ENOTSUP).
         let removable = file
             .drive
             .iter()
             .enumerate()
-            .filter(|(_, drive)| matches!(drive.kind.as_str(), "cdrom" | "tape"))
+            .filter(|(_, drive)| drive.kind.as_str() == "cdrom")
             .map(|(index, drive)| (drive.name.clone(), format!("drive{index}")))
             .collect();
         let plan = QemuPlan {

@@ -344,6 +344,7 @@ fn stop_within(dir: &Path, reply: Duration) -> Result<()> {
     // No runner holds the lock: QEMU outlived it, so there is no runner to
     // wait for and no one to remove the record.
     let locked = is_locked(dir)?;
+    let is_ephemeral = dir.join("ephemeral.lock").exists();
     let runner_gone = record.qemu_pid != 0 && !locked;
     if locked {
         if let Some(mut client) = runner_client(&record) {
@@ -355,7 +356,9 @@ fn stop_within(dir: &Path, reply: Duration) -> Result<()> {
             // request is written a second quit from here could double it, and a
             // busy QEMU can make the reply slow, so a late one waits for the exit.
             return match client.call_data_timeout(&request, reply) {
-                Ok(_) | Err(origami_protocol::ClientError::Timeout) => wait_until(dir),
+                Ok(_) | Err(origami_protocol::ClientError::Timeout) => {
+                    wait_until_stopped(dir, record.pid, is_ephemeral)
+                }
                 Err(error) => Err(format!("the runner did not stop the machine: {error}").into()),
             };
         }
@@ -379,7 +382,19 @@ fn stop_within(dir: &Path, reply: Duration) -> Result<()> {
         clear_if_current(dir, &record);
         return Ok(());
     }
-    wait_until(dir)
+    wait_until_stopped(dir, record.pid, is_ephemeral)
+}
+
+/// Wait for `machine.lock` release and, for ephemeral runs, for the runner to finish deleting its dir.
+fn wait_until_stopped(dir: &Path, runner_pid: u32, is_ephemeral: bool) -> Result<()> {
+    wait_until(dir)?;
+    if is_ephemeral && runner_pid != 0 {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while dir.exists() && process_alive(runner_pid) && Instant::now() < deadline {
+            std::thread::sleep(POLL_INTERVAL);
+        }
+    }
+    Ok(())
 }
 
 fn qemu_alive(record: &Record) -> bool {

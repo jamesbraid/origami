@@ -170,7 +170,7 @@ pub struct TransportProbe {
     pub has_cdrom: bool,
 }
 
-/// Select the preferred transfer backend: NFS -> SSH -> tape -> cdrom (push) -> serial.
+/// Select the preferred transfer backend: NFS -> SSH -> cdrom (push) -> serial.
 pub fn select_cp_transport(
     requested: CpTransport,
     direction: CpDirection,
@@ -188,8 +188,6 @@ pub fn select_cp_transport(
         Ok(CpTransport::Nfs)
     } else if probe.ssh_available {
         Ok(CpTransport::Ssh)
-    } else if probe.has_tape {
-        Ok(CpTransport::Tape)
     } else if direction == CpDirection::Push && probe.has_cdrom {
         Ok(CpTransport::Cdrom)
     } else {
@@ -694,12 +692,21 @@ pub fn normalize_shell<S: InputSink>(
                     let h = session.ring_head();
                     session.send_str("/bin/sh\r")?;
                     let _ = session.wait_change(h, POLL_STEP.min(remaining(deadline)?));
+                    let ack = format!("_OP_{}_", next_nonce());
                     let h2 = session.ring_head();
-                    session.send_str("PS1='ORIGAMI''sh> '; export PS1\r")?;
+                    session.send_str(&format!(
+                        "PS1='ORIGAMI''sh> '; export PS1; echo {}\r",
+                        split_marker(&ack)
+                    ))?;
+                    let ack_off = session.wait_pattern(
+                        &ack,
+                        Duration::from_secs(5).min(remaining(deadline)?),
+                        h2,
+                    )?;
                     let _ = session.wait_pattern(
                         NORMALIZED_PROMPT,
                         Duration::from_secs(5).min(remaining(deadline)?),
-                        h2,
+                        ack_off,
                     )?;
                 }
                 return probe_shell_info(session, remaining(deadline)?);
@@ -1198,8 +1205,12 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
+            select_cp_transport(CpTransport::Auto, CpDirection::Push, &tape_only).unwrap(),
+            CpTransport::Serial
+        );
+        assert_eq!(
             select_cp_transport(CpTransport::Auto, CpDirection::Pull, &tape_only).unwrap(),
-            CpTransport::Tape
+            CpTransport::Serial
         );
         let cd_only = TransportProbe {
             has_cdrom: true,
@@ -1270,6 +1281,11 @@ mod tests {
                         if line.trim() == "/bin/sh" {
                             emit.push_str("$ ");
                         } else if line.contains("PS1='ORIGAMI''sh> '") {
+                            let stripped = line.replace("''", "");
+                            if stripped.contains("_OP_") {
+                                let op = extract_tok(&stripped, "_OP_");
+                                emit.push_str(&format!("{op}\r\n"));
+                            }
                             emit.push_str(NORMALIZED_PROMPT);
                         } else if line.starts_with("uname -s") {
                             emit.push_str(&format!("IRIX64\r\n{NORMALIZED_PROMPT}"));

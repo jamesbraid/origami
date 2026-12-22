@@ -119,7 +119,7 @@ pub struct Sandbox {
 
 impl Sandbox {
     pub fn new(cfg: &WorkflowConfig, label: &str) -> Result<Self, String> {
-        let root = cfg.scratch_root.join(format!("{label}-{}", std::process::id()));
+        let root = cfg.scratch_root.join(label);
         let _ = restore_tree_modes(&root);
         let _ = fs::remove_dir_all(&root);
         let xdg = root.join("x");

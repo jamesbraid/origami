@@ -868,7 +868,14 @@ impl Host {
             .map(|f| f.host_port)
     }
 
-    fn guest_put_cdrom(&self, data: &[u8], remote_path: &str) -> Result<serde_json::Value, Reply> {
+    fn guest_put_cdrom(
+        &self,
+        params: &GuestFileParams,
+        data: &[u8],
+        opts: &crate::guest::LoginOpts,
+    ) -> Result<serde_json::Value, Reply> {
+        let remote_path = params.path.as_str();
+        validate_guest_path(remote_path)?;
         let drive = self
             .machine_dir()
             .and_then(|d| origami_machine::read_machine(d).ok())
@@ -879,23 +886,17 @@ impl Host {
         let seq = self.media_seq.fetch_add(1, Ordering::Relaxed);
         let stage_dir = media_dir.join(format!(".guest-cp-{}-{seq}", std::process::id()));
         let iso_path = media_dir.join(format!("guest-cp-{}-{seq}.iso", std::process::id()));
-        struct Cleanup(PathBuf, PathBuf, bool);
+        let iso_name = "payload.bin";
+        struct Cleanup(PathBuf, PathBuf);
         impl Drop for Cleanup {
             fn drop(&mut self) {
                 let _ = std::fs::remove_dir_all(&self.0);
-                if self.2 {
-                    let _ = std::fs::remove_file(&self.1);
-                }
+                let _ = std::fs::remove_file(&self.1);
             }
         }
-        let mut cleanup = Cleanup(stage_dir.clone(), iso_path.clone(), true);
-        let file_name = Path::new(remote_path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("payload");
+        let _cleanup = Cleanup(stage_dir.clone(), iso_path.clone());
         std::fs::create_dir_all(&stage_dir)
-            .and_then(|()| std::fs::write(stage_dir.join(file_name), data))
+            .and_then(|()| std::fs::write(stage_dir.join(iso_name), data))
             .and_then(|()| {
                 let f = std::fs::File::create(&iso_path)?;
                 origami_media::iso9660::build_from_dir(&stage_dir, "ORIGAMI_CP", BufWriter::new(f))
@@ -904,30 +905,58 @@ impl Host {
         self.session
             .media(&drive, Some(&iso_path))
             .map_err(engine_error)?;
-        cleanup.2 = false;
-        let prev = self
-            .loaded_media
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(drive.clone(), iso_path.clone());
-        if let Some(p) = prev {
-            let _ = std::fs::remove_file(p);
-        }
-        self.current_media
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(drive.clone(), iso_path);
         let (crc, bytes) = origami_media::cksum::cksum_bytes(data);
-        Ok(json!({
-            "path": remote_path,
-            "transport": "cdrom",
-            "drive": drive,
-            "bytes": bytes,
-            "crc": crc,
-        }))
+        let res = (|| -> Result<serde_json::Value, Reply> {
+            let (_line, mut sess) = self.guest_lease(&params.line, params.take_lease)?;
+            let parent_stmt = mkdir_parent_stmt(remote_path);
+            let q_dst = sh_quote(remote_path);
+            let script = format!(
+                "_mp=/tmp/.origami-cd\n\
+                 mkdir -p \"$_mp\"\n\
+                 _ok=0\n\
+                 for _d in /dev/dsk/dks*d*vol /dev/cdrom /dev/sr*; do\n\
+                   [ -b \"$_d\" ] || [ -c \"$_d\" ] || continue\n\
+                   if mount -r -t iso9660 \"$_d\" \"$_mp\" 2>/dev/null || mount -r -t cdfs \"$_d\" \"$_mp\" 2>/dev/null; then\n\
+                     if [ -f \"$_mp/{iso_name}\" ]; then _ok=1; break; fi\n\
+                     umount \"$_mp\" 2>/dev/null\n\
+                   fi\n\
+                 done\n\
+                 if [ \"$_ok\" -ne 1 ]; then rmdir \"$_mp\" 2>/dev/null; echo ORIGAMI_NO_CD; exit 1; fi\n\
+                 {parent_stmt}\
+                 cp \"$_mp/{iso_name}\" {q_dst}; _rc=$?\n\
+                 umount \"$_mp\" 2>/dev/null\n\
+                 rmdir \"$_mp\" 2>/dev/null\n\
+                 [ \"$_rc\" -eq 0 ] || exit \"$_rc\"\n\
+                 cksum {q_dst}\n"
+            );
+            let out = crate::guest::exec(&mut sess, &script, opts, Duration::from_secs(60))
+                .map_err(|e| e.into_reply())?;
+            if out.exit_code != 0 {
+                return Err(Reply::err(
+                    ErrorKind::Engine,
+                    format!("cdrom copy failed in guest (rc={}): {}", out.exit_code, out.stdout.trim()),
+                ));
+            }
+            verify_remote_cksum(&out.stdout, crc, bytes, remote_path)?;
+            Ok(json!({
+                "path": remote_path,
+                "transport": "cdrom",
+                "drive": drive,
+                "bytes": bytes,
+                "crc": crc,
+            }))
+        })();
+        let _ = self.session.media(&drive, None);
+        res
     }
 
     fn guest_put_tape(&self, data: &[u8], remote_path: &str) -> Result<serde_json::Value, Reply> {
+        if self.engine == "qemu" {
+            return Err(Reply::err(
+                ErrorKind::Unsupported,
+                "QEMU scsi-tape does not support live media swap via blockdev-change-medium; attach a .tap image at boot or use --via cdrom/--via serial",
+            ));
+        }
         let drive = self
             .machine_dir()
             .and_then(|d| origami_machine::read_machine(d).ok())
@@ -991,26 +1020,58 @@ impl Host {
         }))
     }
 
-    fn guest_put_nfs(&self, data: &[u8], remote_path: &str) -> Result<serde_json::Value, Reply> {
+    fn guest_put_nfs(
+        &self,
+        params: &GuestFileParams,
+        data: &[u8],
+        opts: &crate::guest::LoginOpts,
+    ) -> Result<serde_json::Value, Reply> {
+        let remote_path = params.path.as_str();
+        validate_guest_path(remote_path)?;
         let share = self
             .machine_dir()
             .and_then(|d| origami_machine::read_machine(d).ok())
             .and_then(|f| f.share.into_iter().next())
             .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "no NFS share configured"))?;
-        let file_name = Path::new(remote_path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| Reply::err(ErrorKind::BadRequest, "invalid remote path"))?;
-        let dst = share.path.join(file_name);
+        let seq = self.media_seq.fetch_add(1, Ordering::Relaxed);
+        let stage_name = format!(".origami-cp-{}-{seq}", std::process::id());
+        let dst = share.path.join(&stage_name);
+        struct StageGuard(PathBuf);
+        impl Drop for StageGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
         std::fs::write(&dst, data)
             .map_err(|e| Reply::err(ErrorKind::Io, format!("write NFS share {}: {e}", dst.display())))?;
+        let _guard = StageGuard(dst.clone());
         let (crc, bytes) = origami_media::cksum::cksum_bytes(data);
+        let (_line, mut sess) = self.guest_lease(&params.line, params.take_lease)?;
+        let parent_stmt = mkdir_parent_stmt(remote_path);
+        let q_dst = sh_quote(remote_path);
+        let q_share = sh_quote(&format!("10.98.0.4:/{}", share.name));
+        let script = format!(
+            "{}\
+             {parent_stmt}\
+             cp \"$_mp/{stage_name}\" {q_dst}; _rc=$?\n\
+             if [ \"$_um\" -eq 1 ]; then umount \"$_mp\" 2>/dev/null; rmdir \"$_mp\" 2>/dev/null; fi\n\
+             [ \"$_rc\" -eq 0 ] || exit \"$_rc\"\n\
+             cksum {q_dst}\n",
+            nfs_mount_snippet(&share.name, &q_share),
+        );
+        let out = crate::guest::exec(&mut sess, &script, opts, Duration::from_secs(60))
+            .map_err(|e| e.into_reply())?;
+        if out.exit_code != 0 {
+            return Err(Reply::err(
+                ErrorKind::Engine,
+                format!("nfs copy failed in guest (rc={}): {}", out.exit_code, out.stdout.trim()),
+            ));
+        }
+        verify_remote_cksum(&out.stdout, crc, bytes, remote_path)?;
         Ok(json!({
             "path": remote_path,
             "transport": "nfs",
             "share": share.name,
-            "host_path": dst.display().to_string(),
             "bytes": bytes,
             "crc": crc,
         }))
@@ -1061,18 +1122,46 @@ impl Host {
         }))
     }
 
-    fn guest_get_nfs(&self, remote_path: &str) -> Result<GuestFileStream, Reply> {
+    fn guest_get_nfs(
+        &self,
+        params: &GuestFileParams,
+        opts: &crate::guest::LoginOpts,
+    ) -> Result<GuestFileStream, Reply> {
+        let remote_path = params.path.as_str();
+        validate_guest_path(remote_path)?;
         let share = self
             .machine_dir()
             .and_then(|d| origami_machine::read_machine(d).ok())
             .and_then(|f| f.share.into_iter().next())
             .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "no NFS share configured"))?;
-        let file_name = Path::new(remote_path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| Reply::err(ErrorKind::BadRequest, "invalid remote path"))?;
-        let src = share.path.join(file_name);
+        let seq = self.media_seq.fetch_add(1, Ordering::Relaxed);
+        let stage_name = format!(".origami-cp-{}-{seq}", std::process::id());
+        let src = share.path.join(&stage_name);
+        struct StageGuard(PathBuf);
+        impl Drop for StageGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _guard = StageGuard(src.clone());
+        let (_line, mut sess) = self.guest_lease(&params.line, params.take_lease)?;
+        let q_src = sh_quote(remote_path);
+        let q_share = sh_quote(&format!("10.98.0.4:/{}", share.name));
+        let script = format!(
+            "{}\
+             cp {q_src} \"$_mp/{stage_name}\"; _rc=$?\n\
+             if [ \"$_um\" -eq 1 ]; then umount \"$_mp\" 2>/dev/null; rmdir \"$_mp\" 2>/dev/null; fi\n\
+             exit \"$_rc\"\n",
+            nfs_mount_snippet(&share.name, &q_share),
+        );
+        let out = crate::guest::exec(&mut sess, &script, opts, Duration::from_secs(60))
+            .map_err(|e| e.into_reply())?;
+        if out.exit_code != 0 {
+            return Err(Reply::err(
+                ErrorKind::Engine,
+                format!("nfs get failed in guest (rc={}): {}", out.exit_code, out.stdout.trim()),
+            ));
+        }
         let bytes = std::fs::read(&src)
             .map_err(|e| Reply::err(ErrorKind::Io, format!("read NFS share {}: {e}", src.display())))?;
         let (crc, len) = origami_media::cksum::cksum_bytes(&bytes);
@@ -1595,14 +1684,14 @@ impl Handler for Host {
         let target_state =
             crate::guest::BootTarget::parse(&params.to).map_err(|e| e.into_reply())?;
         let (_line, mut sess) = self.guest_lease(&params.line, params.take_lease)?;
-        let opts = Self::login_opts(params.user, params.password);
+        let opts = Self::login_opts(params.user.clone(), params.password.clone());
         let timeout = crate::guest::timeout_or_default(params.timeout_ms);
         crate::guest::boot_to(&mut sess, target_state, &opts, timeout).map_err(|e| e.into_reply())
     }
 
     fn guest_exec(&self, params: GuestExecParams) -> Result<serde_json::Value, Reply> {
         let (_line, mut sess) = self.guest_lease(&params.line, params.take_lease)?;
-        let opts = Self::login_opts(params.user, params.password);
+        let opts = Self::login_opts(params.user.clone(), params.password.clone());
         let timeout = crate::guest::timeout_or_default(params.timeout_ms);
         let res = crate::guest::exec(&mut sess, &params.command, &opts, timeout)
             .map_err(|e| e.into_reply())?;
@@ -1625,7 +1714,7 @@ impl Handler for Host {
         )
         .map_err(|e| e.into_reply())?;
         let data = crate::guest::read_payload(reader).map_err(|e| e.into_reply())?;
-        let opts = Self::login_opts(params.user, params.password);
+        let opts = Self::login_opts(params.user.clone(), params.password.clone());
         let is_auto = requested == crate::guest::CpTransport::Auto;
 
         let try_serial = || {
@@ -1641,13 +1730,15 @@ impl Handler for Host {
         };
 
         match chosen {
-            crate::guest::CpTransport::Nfs => self.guest_put_nfs(&data, &params.path).or_else(|e| {
-                if is_auto {
-                    try_serial()
-                } else {
-                    Err(e)
-                }
-            }),
+            crate::guest::CpTransport::Nfs => {
+                self.guest_put_nfs(&params, &data, &opts).or_else(|e| {
+                    if is_auto {
+                        try_serial()
+                    } else {
+                        Err(e)
+                    }
+                })
+            }
             crate::guest::CpTransport::Ssh => self
                 .guest_put_ssh(&data, &params.path, &opts.user)
                 .or_else(|e| {
@@ -1658,7 +1749,15 @@ impl Handler for Host {
                     }
                 }),
             crate::guest::CpTransport::Tape => self.guest_put_tape(&data, &params.path),
-            crate::guest::CpTransport::Cdrom => self.guest_put_cdrom(&data, &params.path),
+            crate::guest::CpTransport::Cdrom => {
+                self.guest_put_cdrom(&params, &data, &opts).or_else(|e| {
+                    if is_auto {
+                        try_serial()
+                    } else {
+                        Err(e)
+                    }
+                })
+            }
             crate::guest::CpTransport::Serial => try_serial(),
             crate::guest::CpTransport::Auto => unreachable!("auto resolved above"),
         }
@@ -1675,7 +1774,7 @@ impl Handler for Host {
             &probe,
         )
         .map_err(|e| e.into_reply())?;
-        let opts = Self::login_opts(params.user, params.password);
+        let opts = Self::login_opts(params.user.clone(), params.password.clone());
         let is_auto = requested == crate::guest::CpTransport::Auto;
 
         let try_serial = || {
@@ -1697,7 +1796,7 @@ impl Handler for Host {
         };
 
         match chosen {
-            crate::guest::CpTransport::Nfs => self.guest_get_nfs(&params.path).or_else(|e| {
+            crate::guest::CpTransport::Nfs => self.guest_get_nfs(&params, &opts).or_else(|e| {
                 if is_auto {
                     try_serial()
                 } else {
@@ -1894,6 +1993,75 @@ impl Drop for Host {
             let _ = std::fs::remove_dir(dir);
         }
     }
+}
+
+fn validate_guest_path(remote_path: &str) -> Result<(), Reply> {
+    if remote_path.is_empty()
+        || remote_path.contains('\0')
+        || remote_path.contains('\r')
+        || remote_path.contains('\n')
+    {
+        return Err(Reply::err(ErrorKind::BadRequest, "invalid remote path"));
+    }
+    Ok(())
+}
+
+fn sh_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+fn mkdir_parent_stmt(remote_path: &str) -> String {
+    match Path::new(remote_path).parent().and_then(|p| p.to_str()) {
+        Some(parent) if !parent.is_empty() && parent != "/" && parent != "." => {
+            format!("mkdir -p {} || exit 1\n", sh_quote(parent))
+        }
+        _ => String::new(),
+    }
+}
+
+fn nfs_mount_snippet(share_name: &str, q_share: &str) -> String {
+    let pat = sh_quote(&format!(":/{share_name} "));
+    format!(
+        "_mp=`mount 2>/dev/null | grep {pat} | sed -n 's/^.* on \\([^ ]*\\) .*$/\\1/p' | sed -n '1p'`\n\
+         _um=0\n\
+         if [ -z \"$_mp\" ]; then\n\
+           _mp=/tmp/.origami-nfs\n\
+           mkdir -p \"$_mp\"\n\
+           mount {q_share} \"$_mp\" || {{ rmdir \"$_mp\" 2>/dev/null; exit 1; }}\n\
+           _um=1\n\
+         fi\n"
+    )
+}
+
+fn verify_remote_cksum(stdout: &str, crc: u32, bytes: u64, remote_path: &str) -> Result<(), Reply> {
+    for line in stdout.lines() {
+        let mut parts = line.split_whitespace();
+        if let (Some(c), Some(n)) = (parts.next(), parts.next()) {
+            if let (Ok(rc), Ok(rn)) = (c.parse::<u32>(), n.parse::<u64>()) {
+                if (rc, rn) == (crc, bytes) {
+                    return Ok(());
+                }
+                return Err(Reply::err(
+                    ErrorKind::Engine,
+                    format!("checksum mismatch for {remote_path}: expected {crc} {bytes}, guest reported {rc} {rn}"),
+                ));
+            }
+        }
+    }
+    Err(Reply::err(
+        ErrorKind::Engine,
+        format!("missing cksum output for {remote_path}: {:?}", stdout.trim()),
+    ))
 }
 
 fn state_name(state: &RunState) -> &'static str {
@@ -2320,6 +2488,7 @@ mod multi_uart_tests {
                                 .to_owned();
                             let raw = crate::serial_xfer::decode_base64(&payload).unwrap();
                             files.insert(target, raw);
+                            peer.write_all(b"$ ").unwrap();
                         } else {
                             payload.push_str(&line);
                             payload.push('\n');
@@ -2356,7 +2525,15 @@ mod multi_uart_tests {
                             let stripped = line.replace("''", "");
                             if line.trim() == "/bin/sh" {
                                 out.push_str("$ ");
+                            } else if line.trim() == "exit" {
+                                out.push_str(crate::guest::NORMALIZED_PROMPT);
+                            } else if line.starts_with("mkdir -p ") {
+                                out.push_str("$ ");
                             } else if line.contains("PS1='ORIGAMI''sh> '") {
+                                if stripped.contains("_OP_") {
+                                    let op = extract_guest_marker(&stripped, "_OP_");
+                                    out.push_str(&format!("{op}\r\n"));
+                                }
                                 out.push_str(crate::guest::NORMALIZED_PROMPT);
                             } else if line.starts_with("uname -s") {
                                 out.push_str(&format!("IRIX64\r\n{}", crate::guest::NORMALIZED_PROMPT));
@@ -2376,6 +2553,10 @@ mod multi_uart_tests {
                                 }
                             } else if line.contains("stty echo") {
                                 stty_disabled = false;
+                                if stripped.contains("__ORIGAMI_RS_") {
+                                    let rs = extract_guest_marker(&stripped, "__ORIGAMI_RS_");
+                                    out.push_str(&format!("{rs}\r\n"));
+                                }
                             } else if line.starts_with("base64 -d <<'") {
                                 let after = line.split("<<'").nth(1).unwrap();
                                 let eof = after.split('\'').next().unwrap().to_owned();

@@ -146,9 +146,18 @@ pub fn sandbox_and_concurrency(cfg: &WorkflowConfig) -> Result<(), String> {
     g2.disarm();
     if pids.0 != 0 {
         kill_pid(pids.0);
+        if pids.1 != 0 {
+            // Detached QEMU does not have PDEATHSIG and holds overlays/runner.log open on NFS.
+            kill_pid(pids.1);
+        }
         let _ = wait_until("eph2 runner dead", Duration::from_secs(5), || {
             !Path::new(&format!("/proc/{}", pids.0)).exists()
         });
+        if pids.1 != 0 {
+            let _ = wait_until("eph2 qemu dead", Duration::from_secs(5), || {
+                !Path::new(&format!("/proc/{}", pids.1)).exists()
+            });
+        }
         if let Err(e) = sb.json(["ps"]) {
             failures.push(format!("ps after SIGKILL: {e}"));
         }
@@ -156,10 +165,10 @@ pub fn sandbox_and_concurrency(cfg: &WorkflowConfig) -> Result<(), String> {
             failures.push(format!("orphan ephemeral dir was not reaped by ps: {}", eph2.display()));
         }
     } else {
+        if pids.1 != 0 {
+            kill_pid(pids.1);
+        }
         failures.push(format!("could not read runner pid from {}", run_json.display()));
-    }
-    if pids.1 != 0 {
-        kill_pid(pids.1);
     }
 
     // Verify ORIGAMI_RUNNER receives machine env vars and launches serve.

@@ -183,9 +183,32 @@ fn extract_between<'a>(haystack: &'a str, begin: &str, end: &str) -> Result<&'a 
     Ok(&rest[..e])
 }
 
+fn strip_prompt_prefix(line: &str) -> &str {
+    let mut s = line.trim();
+    loop {
+        if let Some(rest) = s.strip_prefix("ORIGAMIsh> ") {
+            s = rest.trim_start();
+        } else if let Some(rest) = s.strip_prefix("ORIGAMIsh>") {
+            s = rest.trim_start();
+        } else if let Some(rest) = s.strip_prefix("$ ") {
+            s = rest.trim_start();
+        } else if let Some(rest) = s.strip_prefix("# ") {
+            s = rest.trim_start();
+        } else if let Some(rest) = s.strip_prefix("% ") {
+            s = rest.trim_start();
+        } else {
+            return s;
+        }
+    }
+}
+
 fn parse_cksum(text: &str) -> Result<(u32, u64)> {
     for line in text.lines() {
-        let mut parts = line.split_whitespace();
+        let trimmed = strip_prompt_prefix(line);
+        if trimmed.starts_with("cksum ") || trimmed.starts_with("echo ") {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
         if let (Some(crc_s), Some(len_s)) = (parts.next(), parts.next()) {
             if let (Ok(crc), Ok(len)) = (crc_s.parse::<u32>(), len_s.parse::<u64>()) {
                 return Ok((crc, len));
@@ -208,6 +231,41 @@ fn send_line_wait(
     Ok((start, end))
 }
 
+fn wait_head_advance(ch: &mut impl SerialChannel, prev: u64, timeout: Duration) {
+    let deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline {
+        if let Ok(h) = ch.head() {
+            if h > prev {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn mkdir_parent_line(remote_path: &str) -> Option<String> {
+    let parent = Path::new(remote_path).parent()?.to_str()?;
+    if parent.is_empty() || parent == "/" || parent == "." {
+        return None;
+    }
+    Some(format!("mkdir -p {} 2>/dev/null\n", shell_quote(parent)))
+}
+
+/// Run `f` inside a child SVR4 `/bin/sh` so caller shells like root's `/bin/csh` stay untouched.
+fn with_subshell<C: SerialChannel, T>(
+    ch: &mut C,
+    f: impl FnOnce(&mut C) -> Result<T>,
+) -> Result<T> {
+    let enter_head = ch.head().unwrap_or(0);
+    ch.send("/bin/sh\n")?;
+    wait_head_advance(ch, enter_head, Duration::from_secs(2));
+    let res = f(ch);
+    let exit_head = ch.head().unwrap_or(0);
+    let _ = ch.send("exit\n");
+    wait_head_advance(ch, exit_head, Duration::from_secs(2));
+    res
+}
+
 fn probe_encoding(ch: &mut impl SerialChannel) -> Result<SerialEncoding> {
     let id = next_nonce();
     let beg = format!("__ORIGAMI_EB_{id}__");
@@ -217,9 +275,9 @@ fn probe_encoding(ch: &mut impl SerialChannel) -> Result<SerialEncoding> {
     let (_, end_off) = send_line_wait(ch, &format!("echo {}", split_marker(&end)), &end, Duration::from_secs(15))?;
     let output = read_range(ch, start, end_off + end.len() as u64)?;
     let body = extract_between(&output, &beg, &end)?;
-    if body.lines().any(|l| l.trim() == "B64") {
+    if body.lines().any(|l| strip_prompt_prefix(l) == "B64") {
         Ok(SerialEncoding::Base64)
-    } else if body.lines().any(|l| l.trim() == "UU") {
+    } else if body.lines().any(|l| strip_prompt_prefix(l) == "UU") {
         Ok(SerialEncoding::Uuencode)
     } else {
         Err(format!("unexpected encoding probe reply: {:?}", body.trim()).into())
@@ -277,6 +335,16 @@ pub fn put_bytes(
     requested: SerialEncoding,
     gzip: bool,
 ) -> Result<XferResult> {
+    with_subshell(ch, |ch| put_bytes_inner(ch, data, remote_path, requested, gzip))
+}
+
+fn put_bytes_inner(
+    ch: &mut impl SerialChannel,
+    data: &[u8],
+    remote_path: &str,
+    requested: SerialEncoding,
+    gzip: bool,
+) -> Result<XferResult> {
     let encoding = resolve_encoding(ch, requested)?;
     validate_remote_path(remote_path, encoding)?;
     let (expected_crc, expected_len) = cksum_bytes(data);
@@ -289,6 +357,7 @@ pub fn put_bytes(
 
     let id = next_nonce();
     let stty_ack = format!("__ORIGAMI_ST_{id}__");
+    let rs_ack = format!("__ORIGAMI_RS_{id}__");
     let eof = format!("__ORIGAMI_EOF_{id}__");
     let ckb = format!("__ORIGAMI_CKB_{id}__");
     let cke = format!("__ORIGAMI_CKE_{id}__");
@@ -318,16 +387,25 @@ pub fn put_bytes(
         (SerialEncoding::Auto, _) => unreachable!("encoding already resolved"),
     };
 
-    // Wait for ack after stty (Bourne backticks + SVR4 min 1 time 0) before sending payload.
+    if let Some(mkdir_line) = mkdir_parent_line(remote_path) {
+        ch.send(&mkdir_line)?;
+    }
+
+    // Keep icanon on (encoded lines are <= 65B, well under MAX_CANON=256) to avoid SVR4 raw-mode drops.
     let stty_cmd = format!(
-        "_ostty=`stty -g 2>/dev/null`; stty -echo -icanon min 1 time 0 2>/dev/null; echo {}\n",
+        "_ostty=`stty -g 2>/dev/null`; stty -echo 2>/dev/null; echo {}\n",
         split_marker(&stty_ack)
     );
     let stty_start = ch.head()?;
     ch.send(&stty_cmd)?;
     ch.wait_for(&stty_ack, Duration::from_secs(10), stty_start)?;
 
-    let restore_cmd = "[ -n \"$_ostty\" ] && stty \"$_ostty\" 2>/dev/null || stty echo icanon 2>/dev/null\n";
+    let restore_cmd =
+        "[ -n \"$_ostty\" ] && stty \"$_ostty\" 2>/dev/null || stty echo icanon 2>/dev/null\n";
+    let restore_wait_cmd = format!(
+        "[ -n \"$_ostty\" ] && stty \"$_ostty\" 2>/dev/null || stty echo icanon 2>/dev/null; echo {}",
+        split_marker(&rs_ack)
+    );
     let eof_line = if encoded.ends_with('\n') {
         format!("{eof}\n")
     } else {
@@ -340,10 +418,13 @@ pub fn put_bytes(
     let res = (|| -> Result<XferResult> {
         ch.send(&cmd_line)?;
         send_chunked(ch, &encoded)?;
+        let eof_head = ch.head()?;
         ch.send(&eof_line)?;
         eof_sent = true;
+        // Let SVR4 /bin/sh close the heredoc before sending stty so typeahead is not discarded.
+        wait_head_advance(ch, eof_head, Duration::from_secs(5));
 
-        ch.send(restore_cmd)?;
+        let _ = send_line_wait(ch, &restore_wait_cmd, &rs_ack, Duration::from_secs(10))?;
         restored = true;
 
         if let Some(gz) = &gz_path {
@@ -406,11 +487,21 @@ pub fn get_bytes(
     requested: SerialEncoding,
     gzip: bool,
 ) -> Result<(Vec<u8>, XferResult)> {
+    with_subshell(ch, |ch| get_bytes_inner(ch, remote_path, requested, gzip))
+}
+
+fn get_bytes_inner(
+    ch: &mut impl SerialChannel,
+    remote_path: &str,
+    requested: SerialEncoding,
+    gzip: bool,
+) -> Result<(Vec<u8>, XferResult)> {
     let encoding = resolve_encoding(ch, requested)?;
     validate_remote_path(remote_path, encoding)?;
 
     let id = next_nonce();
     let stty_ack = format!("__ORIGAMI_ST_{id}__");
+    let rs_ack = format!("__ORIGAMI_RS_{id}__");
     let beg = format!("__ORIGAMI_BEG_{id}__");
     let end = format!("__ORIGAMI_END_{id}__");
     let ckb = format!("__ORIGAMI_CKB_{id}__");
@@ -433,7 +524,13 @@ pub fn get_bytes(
     let stty_start = ch.head()?;
     ch.send(&stty_cmd)?;
     ch.wait_for(&stty_ack, Duration::from_secs(10), stty_start)?;
-    let restore_cmd = "[ -n \"$_ostty\" ] && stty \"$_ostty\" 2>/dev/null || stty echo 2>/dev/null\n";
+    let restore_cmd =
+        "[ -n \"$_ostty\" ] && stty \"$_ostty\" 2>/dev/null || stty echo icanon 2>/dev/null\n";
+    let restore_wait_cmd = format!(
+        "[ -n \"$_ostty\" ] && stty \"$_ostty\" 2>/dev/null || stty echo icanon 2>/dev/null; echo {}",
+        split_marker(&rs_ack)
+    );
+    let mut restored = false;
 
     let res = (|| -> Result<(Vec<u8>, XferResult)> {
         // Emit each command on its own short line to stay well under IRIX MAX_CANON=256.
@@ -455,7 +552,14 @@ pub fn get_bytes(
         let (remote_crc, remote_len) = parse_cksum(cksum_block)?;
 
         let wire = match encoding {
-            SerialEncoding::Base64 => decode_base64(payload_block)?,
+            SerialEncoding::Base64 => {
+                let cleaned: String = payload_block
+                    .lines()
+                    .map(strip_prompt_prefix)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                decode_base64(&cleaned)?
+            }
             SerialEncoding::Uuencode => decode_uu(payload_block)?,
             SerialEncoding::Auto => unreachable!("encoding already resolved"),
         };
@@ -468,6 +572,8 @@ pub fn get_bytes(
             )
             .into());
         }
+        let _ = send_line_wait(ch, &restore_wait_cmd, &rs_ack, Duration::from_secs(10));
+        restored = true;
         Ok((
             decoded,
             XferResult {
@@ -479,7 +585,9 @@ pub fn get_bytes(
         ))
     })();
 
-    let _ = ch.send(restore_cmd);
+    if !restored {
+        let _ = ch.send(restore_cmd);
+    }
     res
 }
 
@@ -607,7 +715,7 @@ pub fn decode_uu(input: &str) -> Result<Vec<u8>> {
     for raw_line in input.lines() {
         let line = raw_line.trim_end_matches('\r');
         if !started {
-            if line.starts_with("begin ") {
+            if strip_prompt_prefix(line).starts_with("begin ") {
                 started = true;
             }
             continue;
@@ -714,6 +822,7 @@ mod tests {
                             let wire = decode_uu(&payload).unwrap();
                             self.files.insert(uu_target, wire);
                         }
+                        self.emit("$ ");
                     } else {
                         payload.push_str(&line);
                         payload.push('\n');
@@ -734,6 +843,15 @@ mod tests {
                     }
                 } else if line.contains("stty echo") {
                     self.stty_disabled = false;
+                    if let Some(m) = try_extract_echo_marker(&line, "__ORIGAMI_RS_") {
+                        self.emit(&format!("{m}\n"));
+                    }
+                } else if line == "/bin/sh" {
+                    self.emit("$ ");
+                } else if line == "exit" {
+                    self.emit("# ");
+                } else if line.starts_with("mkdir -p ") {
+                    self.emit("$ ");
                 } else if line.starts_with("base64 -d <<'") || line.starts_with("uudecode <<'") {
                     let after = line.split("<<'").nth(1).unwrap();
                     let eof = after.split('\'').next().unwrap().to_owned();
@@ -826,6 +944,16 @@ mod tests {
     }
 
     #[test]
+    fn parse_cksum_and_prompt_stripping_handle_inherited_ps1() {
+        let sample = "cksum '/tmp/.origami-1.sh'\r\necho __ORIGAMI_CK''E_1__\r\nORIGAMIsh> 2685635302 400 /tmp/.origami-1.sh\r\nORIGAMIsh>";
+        assert_eq!(parse_cksum(sample).unwrap(), (2685635302, 400));
+        assert_eq!(strip_prompt_prefix("ORIGAMIsh> UU\r"), "UU");
+        assert_eq!(strip_prompt_prefix("$ B64"), "B64");
+        let uu = format!("ORIGAMIsh> {}", encode_uu(b"hello", "x"));
+        assert_eq!(decode_uu(&uu).unwrap(), b"hello");
+    }
+
+    #[test]
     fn base64_and_uuencode_round_trips() {
         let samples: &[&[u8]] = &[b"", b"a", b"ab", b"abc", b"hello\n\x00\xffworld"];
         for &sample in samples {
@@ -895,12 +1023,16 @@ mod tests {
             }
             fn send(&mut self, data: &str) -> Result<()> {
                 self.sent.push(data.to_owned());
-                if data.contains("stty -echo -icanon") {
+                if data.contains("stty -echo") {
                     let stripped = data.replace("''", "");
                     let s = stripped.find("__ORIGAMI_ST_").unwrap();
                     let m = stripped[s..].trim();
                     self.buf.push_str(&format!("{m}\n"));
                     self.fail_next = true;
+                    return Ok(());
+                }
+                if data == "/bin/sh\n" || data == "exit\n" || data.starts_with("mkdir -p ") {
+                    self.buf.push_str("$ ");
                     return Ok(());
                 }
                 if data.contains("stty echo icanon") {

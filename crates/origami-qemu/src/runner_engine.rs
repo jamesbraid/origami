@@ -877,13 +877,23 @@ impl Session for RunnerSession {
     // The runner started QEMU from this file, whose drive order names the devices.
     fn media(&self, drive: &str, image: Option<&Path>) -> Result<()> {
         let file = origami_machine::read_machine(&self.shown.dir)?;
-        let at = file
+        let Some((at, d)) = file
             .drive
             .iter()
-            .position(|d| matches!(d.kind.as_str(), "cdrom" | "tape") && d.name == drive);
-        let Some(at) = at else {
-            return Err(format!("{drive} is not a removable drive of this machine").into());
+            .enumerate()
+            .find(|(_, d)| d.name == drive)
+        else {
+            return Err(format!("{drive} is not a drive of this machine").into());
         };
+        if d.kind == "tape" {
+            return Err(format!(
+                "{drive} is a scsi-tape device; QEMU does not support live media swap via blockdev-change-medium"
+            )
+            .into());
+        }
+        if d.kind != "cdrom" {
+            return Err(format!("{drive} is not a removable drive of this machine").into());
+        }
         crate::engine::change_medium(&mut self.qmp()?, &format!("drive{at}"), image)
     }
 
