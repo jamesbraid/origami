@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! cargo xtask runtime [--platform P] [--qemu-archive FILE]
-//! cargo xtask test    [--only unit|runtime] [--qemu-archive FILE]
+//! cargo xtask test    [--only unit|runtime|workflows] [--qemu-archive FILE]
 //! cargo xtask dist    [--qemu-archive FILE] [--out DIR]
 //! cargo xtask dist --app [--prebuild DIR | --prebuilt DIR] [--target TRIPLE]
 //! cargo xtask dist --app --platform android-arm64 [--debug] [--qemu-archive FILE] [--out DIR]
@@ -295,43 +295,60 @@ fn run(mut command: Command) -> Result<()> {
     Ok(())
 }
 
-/// Which halves of `cargo xtask test` to run: the workspace tests, the runtime contract tests, or both.
-fn test_parts(only: Option<&str>) -> Result<(bool, bool)> {
+/// Which parts of `cargo xtask test` to run: unit, runtime contract, workflows, or default (unit + runtime).
+fn test_parts(only: Option<&str>) -> Result<(bool, bool, bool)> {
     match only {
-        None => Ok((true, true)),
-        Some("unit") => Ok((true, false)),
-        Some("runtime") => Ok((false, true)),
-        Some(other) => Err(format!("--only takes unit or runtime, not {other}").into()),
+        None => Ok((true, true, false)),
+        Some("unit") => Ok((true, false, false)),
+        Some("runtime") => Ok((false, true, false)),
+        Some("workflows") => Ok((false, false, true)),
+        Some(other) => {
+            Err(format!("--only takes unit, runtime, or workflows, not {other}").into())
+        }
     }
 }
 
 fn test(options: &Options) -> Result<()> {
-    let (unit, contract) = test_parts(options.only.as_deref())?;
+    let (unit, contract, workflows) = test_parts(options.only.as_deref())?;
     let platform = native(options)?;
-    // The workspace tests run against stand-in runtimes, so only the contract half needs the real one.
+    let env_runtime = std::env::var_os("ORIGAMI_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    // The workspace tests run against stand-in runtimes, so only contract/workflow runs need QEMU.
     let runtime_dir = if contract {
         Some(runtime(platform, options.qemu_archive.as_deref())?.join("libexec/origami"))
+    } else if workflows {
+        Some(match env_runtime {
+            Some(dir) => dir,
+            None => runtime(platform, options.qemu_archive.as_deref())?.join("libexec/origami"),
+        })
     } else {
         None
     };
     if unit {
         run(cargo(&["test", "--locked"]))?;
     }
-    let Some(runtime_dir) = runtime_dir else {
-        return Ok(());
-    };
-    // The contract tests create and start every preset, which needs QEMU, its
-    // init tool and the keymaps laid out as an installed product has them.
-    let mut command = cargo(&[
-        "test",
-        "--locked",
-        "--test",
-        "runtime",
-        "--",
-        "--include-ignored",
-    ]);
-    command.env("ORIGAMI_RUNTIME_DIR", runtime_dir);
-    run(command)
+    if contract {
+        let rt_dir = runtime_dir.as_ref().unwrap();
+        let mut command = cargo(&[
+            "test",
+            "--locked",
+            "--test",
+            "runtime",
+            "--",
+            "--include-ignored",
+        ]);
+        command.env("ORIGAMI_RUNTIME_DIR", rt_dir);
+        run(command)?;
+    }
+    if workflows {
+        let rt_dir = runtime_dir.as_ref().unwrap();
+        run(cargo(&["build", "--locked", "--bin", "origami"]))?;
+        let mut command = cargo(&["test", "--locked", "--test", "workflows", "--", "--test-threads=1"]);
+        command.env("ORIGAMI_RUNTIME_DIR", rt_dir);
+        run(command)?;
+    }
+    Ok(())
 }
 
 /// `0.4.1` at a release tag, `0.4.0-5-gabc1234` after one, `-dirty` with
@@ -803,13 +820,14 @@ mod tests {
     }
 
     #[test]
-    fn only_picks_one_half_of_the_test_task() {
-        assert_eq!(test_parts(None).unwrap(), (true, true));
-        assert_eq!(test_parts(Some("unit")).unwrap(), (true, false));
-        assert_eq!(test_parts(Some("runtime")).unwrap(), (false, true));
+    fn only_picks_one_part_of_the_test_task() {
+        assert_eq!(test_parts(None).unwrap(), (true, true, false));
+        assert_eq!(test_parts(Some("unit")).unwrap(), (true, false, false));
+        assert_eq!(test_parts(Some("runtime")).unwrap(), (false, true, false));
+        assert_eq!(test_parts(Some("workflows")).unwrap(), (false, false, true));
         assert!(test_parts(Some("both")).is_err());
-        let options = parse(&["--only".into(), "runtime".into()]).unwrap();
-        assert_eq!(options.only.as_deref(), Some("runtime"));
+        let options = parse(&["--only".into(), "workflows".into()]).unwrap();
+        assert_eq!(options.only.as_deref(), Some("workflows"));
     }
 
     #[test]

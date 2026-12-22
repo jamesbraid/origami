@@ -86,6 +86,11 @@ name = "functional"
 path = "tests/functional/main.rs"
 harness = false
 
+[[test]]
+name = "workflows"
+path = "tests/workflows/main.rs"
+harness = false
+
 [patch.crates-io]
 # 0.15.0 panics when the stream ends before the QMP greeting, as it does
 # when QEMU fails to start. This fork adds the fix from qapi-rs PR 29.
