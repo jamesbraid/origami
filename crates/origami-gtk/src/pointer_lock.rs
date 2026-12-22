@@ -41,21 +41,28 @@ pub enum PointerLock {
 }
 
 impl PointerLock {
-    /// Lock the pointer to `widget`'s window, or None where the window system
-    /// offers no way to.
-    pub fn acquire(widget: &impl IsA<gtk::Widget>, on_motion: OnMotion) -> Option<PointerLock> {
+    /// Lock the pointer to `widget`'s window: Ok(None) where the window system has
+    /// no way to, Err with the reason where a lock should have worked.
+    pub fn acquire(
+        widget: &impl IsA<gtk::Widget>,
+        on_motion: OnMotion,
+    ) -> Result<Option<PointerLock>, String> {
         let display = widget.display();
-        let surface = widget.native()?.surface()?;
+        let surface = widget
+            .native()
+            .and_then(|n| n.surface())
+            .ok_or("the widget has no window")?;
         if let (Some(d), Some(s)) = (
             display.downcast_ref::<gdk4_wayland::WaylandDisplay>(),
             surface.downcast_ref::<gdk4_wayland::WaylandSurface>(),
         ) {
-            return WaylandLock::acquire(d, s, on_motion).map(PointerLock::Wayland);
+            return WaylandLock::acquire(d, s, on_motion).map(|l| l.map(PointerLock::Wayland));
         }
         if let Some(s) = surface.downcast_ref::<gdk4_x11::X11Surface>() {
-            return X11Lock::acquire(widget, s.xid() as u32, on_motion).map(PointerLock::X11);
+            return X11Lock::acquire(widget, s.xid() as u32, on_motion)
+                .map(|l| Some(PointerLock::X11(l)));
         }
-        None
+        Ok(None)
     }
 
     /// Put the pointer in the middle, so the first motion is not a jump from
@@ -121,20 +128,24 @@ impl WaylandLock {
         display: &gdk4_wayland::WaylandDisplay,
         surface: &gdk4_wayland::WaylandSurface,
         on_motion: OnMotion,
-    ) -> Option<WaylandLock> {
-        let why = |what: &str| -> Option<WaylandLock> {
+    ) -> Result<Option<WaylandLock>, String> {
+        let broken = |what: &str| -> Result<Option<WaylandLock>, String> {
+            Err(format!("no Wayland pointer lock: {what}"))
+        };
+        // The compositor not offering a lock is not a failure to get one.
+        let without = |what: &str| -> Result<Option<WaylandLock>, String> {
             eprintln!("origami-gtk: no Wayland pointer lock: {what}");
-            None
+            Ok(None)
         };
         let Some(wl_display) = display.wl_display() else {
-            return why("no wl_display");
+            return broken("no wl_display");
         };
         let Some(backend) = wl_display.backend().upgrade() else {
-            return why("the connection is gone");
+            return broken("the connection is gone");
         };
         let conn = Connection::from_backend(backend);
         let Some(wl_surface) = surface.wl_surface() else {
-            return why("no wl_surface");
+            return broken("no wl_surface");
         };
         let Some(pointer) = display
             .default_seat()
@@ -142,18 +153,18 @@ impl WaylandLock {
             .and_then(|d| d.downcast::<gdk4_wayland::WaylandDevice>().ok())
             .and_then(|d| d.wl_pointer())
         else {
-            return why("no wl_pointer");
+            return without("no wl_pointer");
         };
         let (globals, mut queue): (_, EventQueue<State>) = match registry_queue_init(&conn) {
             Ok(v) => v,
-            Err(e) => return why(&format!("registry: {e}")),
+            Err(e) => return broken(&format!("registry: {e}")),
         };
         let qh = queue.handle();
         let Ok(constraints) = globals.bind::<ZwpPointerConstraintsV1, _, _>(&qh, 1..=1, ()) else {
-            return why("the compositor has no pointer constraints");
+            return without("the compositor has no pointer constraints");
         };
         let Ok(manager) = globals.bind::<ZwpRelativePointerManagerV1, _, _>(&qh, 1..=1, ()) else {
-            return why("the compositor has no relative pointer");
+            return without("the compositor has no relative pointer");
         };
         let locked =
             constraints.lock_pointer(&wl_surface, &pointer, None, Lifetime::Persistent, &qh, ());
@@ -163,7 +174,7 @@ impl WaylandLock {
         manager.destroy();
         let mut state = State::default();
         if let Err(e) = queue.roundtrip(&mut state) {
-            return why(&format!("roundtrip: {e}"));
+            return broken(&format!("roundtrip: {e}"));
         }
         // GDK reads the socket and leaves our queue's events for us to
         // dispatch; a short timer does that for as long as the lock is held.
@@ -181,12 +192,12 @@ impl WaylandLock {
                 glib::ControlFlow::Continue
             })
         };
-        Some(WaylandLock {
+        Ok(Some(WaylandLock {
             conn,
             locked,
             relative,
             timer: RefCell::new(Some(id)),
-        })
+        }))
     }
 }
 
@@ -214,20 +225,9 @@ impl X11Lock {
         widget: &impl IsA<gtk::Widget>,
         window: u32,
         on_motion: OnMotion,
-    ) -> Option<X11Lock> {
-        use x11rb::protocol::xinput::{self, ConnectionExt as _, XIEventMask};
-        let (conn, screen) = x11rb::connect(None).ok()?;
-        let conn = Rc::new(conn);
-        conn.xinput_xi_query_version(2, 0).ok()?.reply().ok()?;
-        let root = conn.setup().roots[screen].root;
-        let mask = xinput::EventMask {
-            deviceid: 1, /* XIAllMasterDevices */
-            mask: vec![XIEventMask::RAW_MOTION],
-        };
-        conn.xinput_xi_select_events(root, &[mask])
-            .ok()?
-            .check()
-            .ok()?;
+    ) -> Result<X11Lock, String> {
+        use x11rb::protocol::xinput;
+        let conn = open_raw_motion().map_err(|e| format!("no X11 pointer lock: {e}"))?;
         let lock = X11Lock {
             conn: conn.clone(),
             window,
@@ -262,7 +262,7 @@ impl X11Lock {
             glib::ControlFlow::Continue
         });
         *lock.timer.borrow_mut() = Some(id);
-        Some(lock)
+        Ok(lock)
     }
 
     fn warp_centre(&self, widget: &impl IsA<gtk::Widget>) {
@@ -277,6 +277,21 @@ impl Drop for X11Lock {
         }
         // Closing the connection, with the last reference, drops the event selection.
     }
+}
+
+/// A connection of its own to the X server, with raw pointer motion selected on the root.
+fn open_raw_motion(
+) -> Result<Rc<x11rb::rust_connection::RustConnection>, Box<dyn std::error::Error>> {
+    use x11rb::protocol::xinput::{self, ConnectionExt as _, XIEventMask};
+    let (conn, screen) = x11rb::connect(None)?;
+    conn.xinput_xi_query_version(2, 0)?.reply()?;
+    let root = conn.setup().roots[screen].root;
+    let mask = xinput::EventMask {
+        deviceid: 1, /* XIAllMasterDevices */
+        mask: vec![XIEventMask::RAW_MOTION],
+    };
+    conn.xinput_xi_select_events(root, &[mask])?.check()?;
+    Ok(Rc::new(conn))
 }
 
 /// Device pixels per logical pixel on the widget's window.

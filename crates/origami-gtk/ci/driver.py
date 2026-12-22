@@ -3059,7 +3059,51 @@ def stop_captured():
         a.stop()
 
 
-SCENARIOS = {"library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "versions": versions, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "sharp": sharp, "behaviour": behaviour, "late-resize": late_resize, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "stop-captured": stop_captured, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True), "gpu-handoff": lambda: first_light(True, gpu=True)}
+def capture_refused():
+    """The pointer lock needs a connection of its own to the X server. With the server out of connections
+    the capture must be refused and say why, not entered with no lock."""
+    if mode != "x11":
+        skip("capture-refused", "needs the X server's connection limit")
+        return
+    create_machine("octane2")
+    a = App()
+    held = []
+    try:
+        a.wait("library", lambda: a.state()["library"], 30)
+        a.req("open octane2")
+        a.req("invoke machine.start octane2")
+        a.wait("up", lambda: (a.machine("octane2") or {}).get("state") == "Running", 120, 0.5)
+        a.wait("a picture", lambda: (a.machine("octane2") or {}).get("size", [0])[0] > 0, 300, 1)
+        screen_up(a, "octane2")
+        # Xvfb takes 256 clients; the ones past that are accepted and closed at once.
+        path = "/tmp/.X11-unix/X" + os.environ["DISPLAY"][1:].split(".")[0]
+        for _ in range(300):
+            c = socket.socket(socket.AF_UNIX)
+            c.connect(path)
+            held.append(c)
+        a.req("invoke machine.capture-mouse octane2")
+        m = a.machine("octane2")
+        check("with no connection for the lock the pointer is not captured", not m["captured"] and not m["pointer_locked"], m)
+        with open(os.path.join(out, "app.log"), errors="replace") as f:
+            check("the app says why", "the pointer was not captured" in f.read(1000000))
+        for c in held:
+            c.close()
+        held = []
+        # The server frees the connections as it notices them closed; capture again until it has room.
+        def capture_again():
+            if not a.machine("octane2")["captured"]:
+                a.req("invoke machine.capture-mouse octane2")
+            return a.machine("octane2")["captured"]
+        a.wait("room for the lock", capture_again, 10, 0.2)
+        m = a.machine("octane2")
+        check("once the server has room the pointer is captured with its lock", m["captured"] and m["pointer_locked"], m)
+    finally:
+        for c in held:
+            c.close()
+        a.stop()
+
+
+SCENARIOS = {"library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "versions": versions, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "sharp": sharp, "behaviour": behaviour, "late-resize": late_resize, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "stop-captured": stop_captured, "capture-refused": capture_refused, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True), "gpu-handoff": lambda: first_light(True, gpu=True)}
 try:
     SCENARIOS[scenario]()
 finally:

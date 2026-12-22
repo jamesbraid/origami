@@ -48,14 +48,23 @@ pub fn set_captured(app: &Rc<App>, m: &Rc<MachineUi>, on: bool) {
         .set_cursor_from_name(if on { Some("none") } else { None });
     if on {
         let weak = Rc::downgrade(m);
-        let lock = PointerLock::acquire(
+        let lock = match PointerLock::acquire(
             &m.screen,
             Rc::new(move |dx, dy| {
                 if let Some(m) = weak.upgrade() {
                     send_motion(&m, dx, dy);
                 }
             }),
-        );
+        ) {
+            Ok(lock) => lock,
+            Err(why) => {
+                // Captured with no lock lets the pointer run into the window edge.
+                eprintln!("origami-gtk: the pointer was not captured: {why}");
+                m.captured.set(false);
+                m.screen.set_cursor_from_name(None);
+                return;
+            }
+        };
         if let Some(l) = &lock {
             l.centre(&m.screen);
         }
