@@ -14,6 +14,7 @@ pub mod emu_id;
 pub mod error;
 pub mod graphics;
 pub mod install;
+pub mod instigator;
 pub mod listing;
 pub mod mac;
 pub mod migrate;

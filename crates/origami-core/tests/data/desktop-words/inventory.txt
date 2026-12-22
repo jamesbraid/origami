@@ -1609,6 +1609,14 @@
 "unknown install profile: {profile}"
 "unsupported install media format {}"
 
+== origami-machine/src/instigator.rs
+"Instigator not found"
+"ORIGAMI_INSTIGATOR"
+"ORIGAMI_INSTIGATOR not found"
+"cannot locate origami executable directory"
+"packaged Instigator missing"
+"{label}: {}"
+
 == origami-machine/src/lib.rs
 "--mac must contain six hexadecimal bytes"
 "-serial chardev:"

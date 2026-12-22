@@ -27,6 +27,19 @@ pub struct InitInput {
     pub required: bool,
 }
 
+/// Default QEMU target architecture when an offering omits `target-arch`.
+pub const DEFAULT_ARCH: &str = "mips64";
+
+/// Platform executable filename for `qemu-system-<arch>`.
+pub fn qemu_binary_name(arch: &str) -> String {
+    let arch = if arch.is_empty() { DEFAULT_ARCH } else { arch };
+    if cfg!(windows) {
+        format!("qemu-system-{arch}.exe")
+    } else {
+        format!("qemu-system-{arch}")
+    }
+}
+
 /// What QEMU's launch reads of an offering, beyond the neutral fields.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct OfferingData {
@@ -36,6 +49,9 @@ pub struct OfferingData {
     /// The default `-cpu` model.
     #[serde(rename = "default-cpu-model")]
     pub cpu: String,
+    /// Target QEMU architecture for `qemu-system-<arch>` (defaults to `mips64`).
+    #[serde(rename = "target-arch", default)]
+    pub target_arch: Option<String>,
     #[serde(rename = "init-inputs")]
     pub init_inputs: Vec<InitInput>,
     #[serde(rename = "needs-debug-leds-off", default)]
@@ -79,6 +95,14 @@ impl OfferingData {
         self.default_nic(offering)
             .and_then(|nic| nic.machine_property.as_deref())
             .unwrap_or("mac")
+    }
+
+    /// Target architecture stem for `qemu-system-<arch>`.
+    pub fn arch(&self) -> &str {
+        self.target_arch
+            .as_deref()
+            .filter(|a| !a.is_empty())
+            .unwrap_or(DEFAULT_ARCH)
     }
 }
 

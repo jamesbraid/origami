@@ -484,40 +484,119 @@ impl Runtime {
     }
 
     pub fn locate() -> Result<Self> {
-        Self::resolve(
-            std::env::var_os("ORIGAMI_RUNTIME_DIR").map(PathBuf::from),
-            &std::env::current_exe()?,
-        )
+        Self::locate_with_qemu(None)
+    }
+
+    /// Locate the runtime, optionally overriding QEMU from a packaged runtime
+    /// directory or raw Meson build directory (`--qemu` or `ORIGAMI_QEMU`).
+    pub fn locate_with_qemu(qemu_dir: Option<&Path>) -> Result<Self> {
+        let exe = std::env::current_exe()?;
+        let env_runtime = std::env::var_os("ORIGAMI_RUNTIME_DIR").map(PathBuf::from);
+        let env_instigator = origami_machine::instigator::env_override();
+        let packaged = Self::resolve_with(env_runtime, &exe, env_instigator.as_deref())?;
+        let env_qemu = std::env::var_os("ORIGAMI_QEMU")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+        let selected_qemu = qemu_dir.or(env_qemu.as_deref());
+        match selected_qemu {
+            Some(dir) => Ok(Self::resolve_qemu_dir(
+                dir,
+                None,
+                &packaged,
+                env_instigator.as_deref(),
+                &exe,
+            )),
+            None => Ok(packaged),
+        }
+    }
+
+    /// Build a runtime from either a packaged layout (`bin/` + `share/origami/qemu`
+    /// or flat `libexec/origami`) or a raw Meson build directory, falling back to
+    /// `packaged` for `qemu-img` when the build tree omitted it.
+    pub fn from_qemu_dir(dir: &Path, packaged: &Self) -> Self {
+        let exe = std::env::current_exe().unwrap_or_default();
+        let env_instigator = origami_machine::instigator::env_override();
+        Self::resolve_qemu_dir(dir, None, packaged, env_instigator.as_deref(), &exe)
+    }
+
+    pub(crate) fn resolve_qemu_dir(
+        dir: &Path,
+        arch: Option<&str>,
+        packaged: &Self,
+        env_instigator: Option<&Path>,
+        exe: &Path,
+    ) -> Self {
+        let instigator = Some(origami_machine::instigator::resolve(
+            None,
+            env_instigator,
+            Some(dir),
+            exe,
+        ));
+        let meson_init = dir
+            .join("tools")
+            .join("sgi")
+            .join(binary_name("qemu-sgi-machine-init"));
+        let is_meson = meson_init.is_file()
+            || (dir.join("pc-bios").join("keymaps").is_dir() && !dir.join("bin").is_dir());
+        if is_meson {
+            let own_img = dir.join(binary_name("qemu-img"));
+            let qemu_img = if own_img.is_file() {
+                own_img
+            } else {
+                packaged.qemu_img()
+            };
+            let qemu = find_qemu_system(dir, arch);
+            // QEMU's -L expects the parent containing keymaps/en-us.
+            let data = dir.join("pc-bios");
+            return Self::with_executables(qemu, qemu_img, meson_init, data, instigator);
+        }
+        let prefix_bin = dir.join("bin");
+        let (bin_dir, data) = if prefix_bin.is_dir()
+            && (dir.join("share").join("origami").join("qemu").is_dir()
+                || has_qemu_system(&prefix_bin))
+        {
+            (
+                prefix_bin,
+                dir.join("share").join("origami").join("qemu"),
+            )
+        } else {
+            (
+                dir.to_path_buf(),
+                dir.join("..")
+                    .join("..")
+                    .join("share")
+                    .join("origami")
+                    .join("qemu"),
+            )
+        };
+        let qemu = find_qemu_system(&bin_dir, arch);
+        let own_img = bin_dir.join(binary_name("qemu-img"));
+        let qemu_img = if own_img.is_file() {
+            own_img
+        } else {
+            packaged.qemu_img()
+        };
+        let machine_init = bin_dir.join(binary_name("qemu-sgi-machine-init"));
+        Self::with_executables(qemu, qemu_img, machine_init, data, instigator)
     }
 
     /// The runtime for the executable `exe` and the runtime directory
     /// named by the environment, if any.
+    #[cfg(test)]
     fn resolve(selected: Option<PathBuf>, exe: &Path) -> Result<Self> {
-        let beside = exe
-            .parent()
-            .ok_or("cannot locate origami executable directory")?;
-        // A package manager may launch us through a link (winget, Homebrew).
-        let real = (!beside.join("..").join("libexec").join("origami").is_dir())
-            .then(|| dunce::canonicalize(exe).ok())
-            .flatten();
-        let beside = real.as_deref().and_then(Path::parent).unwrap_or(beside);
-        let (dir, instigator) = match selected {
-            Some(dir) => {
-                // A runtime directory may carry its own Instigator; without
-                // one, the product's own sits beside this executable.
-                let own = dir.join(binary_name("instigator"));
-                let instigator = if own.is_file() {
-                    own
-                } else {
-                    product_program(beside, "instigator")
-                };
-                (dir, instigator)
-            }
-            None => (
-                beside.join("..").join("libexec").join("origami"),
-                product_program(beside, "instigator"),
-            ),
-        };
+        let env_instigator = origami_machine::instigator::env_override();
+        Self::resolve_with(selected, exe, env_instigator.as_deref())
+    }
+
+    fn resolve_with(
+        selected: Option<PathBuf>,
+        exe: &Path,
+        env_instigator: Option<&Path>,
+    ) -> Result<Self> {
+        let beside = origami_machine::instigator::real_exe_dir(exe)?;
+        let instigator =
+            origami_machine::instigator::resolve(None, env_instigator, selected.as_deref(), exe);
+        let dir = selected.unwrap_or_else(|| beside.join("..").join("libexec").join("origami"));
         let data = dir
             .join("..")
             .join("..")
@@ -529,6 +608,35 @@ impl Runtime {
 
     pub fn qemu(&self) -> PathBuf {
         self.qemu.clone()
+    }
+
+    /// Resolve `qemu-system-<arch>` beside [`Self::qemu`], falling back to the
+    /// configured executable when it is not a `qemu-system-*` binary (e.g. Android).
+    pub fn qemu_for_arch(&self, arch: &str) -> PathBuf {
+        let is_qemu_system = self
+            .qemu
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("qemu-system-"));
+        if !is_qemu_system {
+            return self.qemu.clone();
+        }
+        let want = crate::catalogue::qemu_binary_name(arch);
+        if self.qemu.file_name().is_some_and(|name| name == want.as_str()) {
+            return self.qemu.clone();
+        }
+        match self.qemu.parent() {
+            Some(parent) => parent.join(want),
+            None => self.qemu.clone(),
+        }
+    }
+
+    /// Resolve `qemu-system-<arch>` for `offering`'s target architecture.
+    pub fn qemu_for_offering(&self, offering: &Offering) -> PathBuf {
+        let arch = offering_data(offering)
+            .map(|data| data.arch().to_owned())
+            .unwrap_or_else(|_| crate::catalogue::DEFAULT_ARCH.to_owned());
+        self.qemu_for_arch(&arch)
     }
 
     pub fn qemu_img(&self) -> PathBuf {
@@ -578,26 +686,51 @@ pub fn packaged_command(program: &Path) -> Command {
 }
 
 fn binary_name(stem: &str) -> String {
-    if cfg!(windows) {
-        format!("{stem}.exe")
-    } else {
-        stem.into()
+    origami_machine::instigator::binary_name(stem)
+}
+
+fn has_qemu_system(dir: &Path) -> bool {
+    fs::read_dir(dir).ok().is_some_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("qemu-system-"))
+        })
+    })
+}
+
+fn find_qemu_system(dir: &Path, arch: Option<&str>) -> PathBuf {
+    if let Some(arch) = arch {
+        return dir.join(crate::catalogue::qemu_binary_name(arch));
     }
+    let default = dir.join(crate::catalogue::qemu_binary_name(
+        crate::catalogue::DEFAULT_ARCH,
+    ));
+    if default.is_file() {
+        return default;
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        let mut found: Vec<PathBuf> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let text = name.to_str()?;
+                (text.starts_with("qemu-system-") && entry.path().is_file()).then(|| entry.path())
+            })
+            .collect();
+        found.sort();
+        if let Some(first) = found.into_iter().next() {
+            return first;
+        }
+    }
+    default
 }
 
 /// A product program in the sibling `bin` or beside the executable: an app
 /// named `Origami` cannot share a directory with `origami` on macOS or Windows.
 pub(crate) fn product_program(exe_dir: &Path, stem: &str) -> PathBuf {
-    let name = binary_name(stem);
-    if exe_dir.file_name().is_some_and(|dir| dir == "bin") {
-        return exe_dir.join(name);
-    }
-    let sibling = exe_dir.join("..").join("bin").join(&name);
-    if sibling.is_file() {
-        sibling
-    } else {
-        exe_dir.join(name)
-    }
+    origami_machine::instigator::product_program(exe_dir, stem)
 }
 
 fn user_network(dir: &Path, file: &MachineFile, ipv4_only: bool) -> Result<String> {
@@ -1656,7 +1789,7 @@ pub fn launch(
         }
         Ok(())
     };
-    let qemu = rt.qemu();
+    let qemu = rt.qemu_for_offering(offering);
     if !qemu.is_file() {
         return Err(format!("packaged QEMU missing: {}", qemu.display()).into());
     }
@@ -2713,6 +2846,78 @@ mod tests {
         fs::write(&own, "").unwrap();
         let runtime = Runtime::resolve(Some(selected), &exe).unwrap();
         assert_eq!(runtime.instigator().unwrap(), own);
+    }
+
+    #[test]
+    fn packaged_prefix_and_meson_build_dir_layouts_resolve_expected_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let exe = root.path().join("pkg/bin").join(binary_name("origami"));
+        let packaged = Runtime::resolve_with(None, &exe, None).unwrap();
+
+        let prefix = root.path().join("prefix");
+        fs::create_dir_all(prefix.join("bin")).unwrap();
+        fs::create_dir_all(prefix.join("share/origami/qemu/keymaps")).unwrap();
+        let p_qemu = prefix.join("bin").join(binary_name("qemu-system-mips64"));
+        let p_img = prefix.join("bin").join(binary_name("qemu-img"));
+        let p_init = prefix.join("bin").join(binary_name("qemu-sgi-machine-init"));
+        fs::write(&p_qemu, "").unwrap();
+        fs::write(&p_img, "").unwrap();
+        fs::write(&p_init, "").unwrap();
+        let rt = Runtime::resolve_qemu_dir(&prefix, None, &packaged, None, &exe);
+        assert_eq!(rt.qemu(), p_qemu);
+        assert_eq!(rt.qemu_img(), p_img);
+        assert_eq!(rt.machine_init(), p_init);
+        assert_eq!(rt.data(), prefix.join("share/origami/qemu"));
+
+        let meson = root.path().join("build");
+        fs::create_dir_all(meson.join("tools/sgi")).unwrap();
+        fs::create_dir_all(meson.join("pc-bios/keymaps")).unwrap();
+        fs::write(meson.join("pc-bios/keymaps/en-us"), "").unwrap();
+        let m_qemu = meson.join(binary_name("qemu-system-mips64"));
+        let m_init = meson.join("tools/sgi").join(binary_name("qemu-sgi-machine-init"));
+        fs::write(&m_qemu, "").unwrap();
+        fs::write(&m_init, "").unwrap();
+        let env_inst = root.path().join("custom-instigator");
+        fs::write(&env_inst, "").unwrap();
+
+        let rt = Runtime::resolve_qemu_dir(&meson, None, &packaged, Some(&env_inst), &exe);
+        assert_eq!(rt.qemu(), m_qemu);
+        assert_eq!(rt.qemu_img(), packaged.qemu_img());
+        assert_eq!(rt.machine_init(), m_init);
+        assert_eq!(rt.data(), meson.join("pc-bios"));
+        assert!(rt.data().join("keymaps/en-us").is_file());
+        assert_eq!(rt.instigator().unwrap(), env_inst);
+
+        let m_img = meson.join(binary_name("qemu-img"));
+        fs::write(&m_img, "").unwrap();
+        let rt = Runtime::resolve_qemu_dir(&meson, None, &packaged, None, &exe);
+        assert_eq!(rt.qemu_img(), m_img);
+    }
+
+    #[test]
+    fn qemu_for_arch_selects_target_architecture_binary() {
+        let root = tempfile::tempdir().unwrap();
+        let mips = root.path().join(binary_name("qemu-system-mips64"));
+        let x86 = root.path().join(binary_name("qemu-system-x86_64"));
+        let arm = root.path().join(binary_name("qemu-system-aarch64"));
+        fs::write(&mips, "").unwrap();
+        fs::write(&x86, "").unwrap();
+        let rt = Runtime::with_paths(root.path(), root.path(), None);
+        assert_eq!(rt.qemu_for_arch("mips64"), mips);
+        assert_eq!(rt.qemu_for_arch("x86_64"), x86);
+        assert_eq!(rt.qemu_for_arch("aarch64"), arm);
+
+        let android_lib = root.path().join("libqemu-system-mips64.so");
+        let rt = Runtime::with_executables(&android_lib, "/i", "/m", "/d", None);
+        assert_eq!(rt.qemu_for_arch("aarch64"), android_lib);
+
+        let machines = test_machines();
+        let mut offer = preset(&machines, "origin200-1").unwrap().clone();
+        assert_eq!(rt.qemu_for_offering(&offer), android_lib);
+        let rt = Runtime::with_paths(root.path(), root.path(), None);
+        assert_eq!(rt.qemu_for_offering(&offer), mips);
+        offer.engine.get_mut(crate::ENGINE).unwrap()["target-arch"] = "x86_64".into();
+        assert_eq!(rt.qemu_for_offering(&offer), x86);
     }
 
     #[test]

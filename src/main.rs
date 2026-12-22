@@ -326,6 +326,16 @@ fn serve_iris(_: &Path, _: Option<&Path>, _: &str, _: ServeOptions) -> Result<()
 
 /// The runtime a runner process serves with: the paths its parent passed, or the located product.
 fn serve_runtime(args: &cli::ServeArgs) -> Result<runtime::Runtime> {
+    if let Some(dir) = &args.qemu {
+        if args.qemu_executable.is_some()
+            || args.qemu_img_executable.is_some()
+            || args.machine_init_executable.is_some()
+            || args.qemu_data.is_some()
+        {
+            return Err("--qemu cannot be combined with explicit executable paths".into());
+        }
+        return runtime::Runtime::locate_with_qemu(Some(dir));
+    }
     Ok(
         match (
             &args.qemu_executable,
@@ -488,6 +498,8 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
     }
     let rt = match &action {
         Action::Serve(args) => serve_runtime(args)?,
+        Action::Run(args) => runtime::Runtime::locate_with_qemu(args.qemu.as_deref())?,
+        Action::Info(args) => runtime::Runtime::locate_with_qemu(args.qemu.as_deref())?,
         _ => runtime::Runtime::locate()?,
     };
     let engines = Engines::new(&rt)?;
@@ -558,7 +570,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 }
                 let offer = loaded.offering()?;
                 let display = args.display.resolve(!file.pipe.is_empty())?;
-                let exe = rt.qemu();
+                let exe = rt.qemu_for_offering(offer);
                 let ports = (!file.share.is_empty() && file.network.mode != "private")
                     .then(shares::Ports::placeholder);
                 let mut arguments = runtime::arguments_with(
@@ -666,13 +678,15 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 for warning in origami_machine::emu_id::running_twin_warnings(dir, file) {
                     eprintln!("warning: {warning}");
                 }
+                let qemu_override = args.qemu.is_some()
+                    || std::env::var_os("ORIGAMI_QEMU").is_some_and(|v| !v.is_empty());
                 let start = runtime::Start {
                     hold: args.hold,
                     no_audio: args.no_audio,
                     ephemeral: args.ephemeral,
                     prom_only: args.prom_only,
                     started_by: "cli",
-                    runtime: None,
+                    runtime: qemu_override.then(|| rt.clone()),
                     options: Default::default(),
                 };
                 let interrupt = origami_qemu::interrupt::Interrupt::catch();
@@ -1266,18 +1280,35 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         json_out,
                     );
                 }
-                InstallAction::Check { full } => {
+                InstallAction::Check { full, instigator } => {
                     emit(
                         &origami_core::install_check(engines.of(dir), dir, full, || {
-                            rt.instigator().map(Path::to_path_buf)
+                            if instigator.is_some()
+                                || origami_machine::instigator::env_override().is_some()
+                            {
+                                origami_machine::instigator::locate(instigator.as_deref(), None)
+                            } else {
+                                rt.instigator().map(Path::to_path_buf)
+                            }
                         })?,
                         json_out,
                     );
                 }
-                InstallAction::Serve => {
+                InstallAction::Serve { instigator } => {
                     let loaded = origami_core::open(engines.of(dir), dir)?;
-                    let status =
-                        install::serve(|| Ok(rt.instigator()?.to_path_buf()), dir, &loaded.file)?;
+                    let status = install::serve(
+                        || {
+                            if instigator.is_some()
+                                || origami_machine::instigator::env_override().is_some()
+                            {
+                                origami_machine::instigator::locate(instigator.as_deref(), None)
+                            } else {
+                                Ok(rt.instigator()?.to_path_buf())
+                            }
+                        },
+                        dir,
+                        &loaded.file,
+                    )?;
                     if !status.success() {
                         return Err(format!("Instigator exited with {status}").into());
                     }

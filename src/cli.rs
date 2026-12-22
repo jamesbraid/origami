@@ -344,9 +344,16 @@ pub enum InstallAction {
         /// Also read remote media and assemble the install tree, as install serve does
         #[arg(long)]
         full: bool,
+        /// Path to the Instigator binary
+        #[arg(long, value_name = "PATH")]
+        instigator: Option<PathBuf>,
     },
     /// Serve installation media until stopped
-    Serve,
+    Serve {
+        /// Path to the Instigator binary
+        #[arg(long, value_name = "PATH")]
+        instigator: Option<PathBuf>,
+    },
     /// At Inst>, install the selected profile and its add-ons, then restart
     Apply,
 }
@@ -356,6 +363,9 @@ pub struct InfoArgs {
     /// Print the resolved engine command instead of machine info
     #[arg(long)]
     pub command: bool,
+    /// Packaged QEMU runtime directory or raw Meson build directory
+    #[arg(long, value_name = "DIR")]
+    pub qemu: Option<PathBuf>,
     #[command(flatten)]
     pub display: DisplayArgs,
     /// Extra engine argument (repeatable; unsupported and not validated)
@@ -573,6 +583,9 @@ pub struct RunArgs {
     /// Engine to run the machine with
     #[arg(long, value_enum)]
     pub engine: Option<EngineChoice>,
+    /// Packaged QEMU runtime directory or raw Meson build directory
+    #[arg(long, value_name = "DIR")]
+    pub qemu: Option<PathBuf>,
     #[command(flatten)]
     pub display: DisplayArgs,
     /// Start the guest paused until resumed
@@ -592,6 +605,9 @@ pub struct ServeArgs {
     /// Machine directory
     #[arg(value_name = "DIR")]
     pub dir: PathBuf,
+    /// Packaged QEMU runtime directory or raw Meson build directory
+    #[arg(long, value_name = "DIR")]
+    pub qemu: Option<PathBuf>,
     #[command(flatten)]
     pub display: DisplayArgs,
     /// Extra engine argument, appended after `[engine.private]` extra-args (repeatable)

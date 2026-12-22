@@ -256,7 +256,7 @@ impl Engine for QemuEngine {
             .map(|(index, drive)| (drive.name.clone(), format!("drive{index}")))
             .collect();
         let plan = QemuPlan {
-            program: self.rt.qemu(),
+            program: self.rt.qemu_for_offering(offering),
             args,
             keymap: self.rt.data().join("keymaps/en-us"),
             qmp: sockets.qmp,
