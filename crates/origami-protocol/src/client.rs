@@ -53,7 +53,7 @@ fn io_err(e: io::Error) -> ClientError {
 /// Connects without blocking in the kernel. A full listener backlog refuses
 /// with `EAGAIN`, so retry until `timeout`.
 #[cfg(unix)]
-fn connect_nonblocking(
+pub(crate) fn connect_nonblocking(
     path: &std::path::Path,
     timeout: Duration,
 ) -> io::Result<std::os::unix::net::UnixStream> {

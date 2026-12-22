@@ -260,7 +260,7 @@ fn serve(stream: Stream, sh: Arc<Shared>) {
             Ok(peer) => Some(peer),
             Err(_) => return,
         },
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         Stream::Unix(_) => None,
     };
     let (Ok(out_stream), Ok(live)) = (stream.try_clone(), stream.try_clone()) else {
