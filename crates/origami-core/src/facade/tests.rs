@@ -82,6 +82,10 @@ fn cd_request(file: &Path, target: u32) -> crate::DriveRequest {
         kind: crate::DriveKind::Cdrom,
         target,
         overlay: false,
+        vendor: None,
+        product: None,
+        serial: None,
+        vendor_specific: None,
     }
 }
 
@@ -1945,6 +1949,10 @@ fn an_image_is_attached_with_progress_and_refused_while_running() {
         kind: crate::DriveKind::Disk,
         target: 2,
         overlay: false,
+        vendor: None,
+        product: None,
+        serial: None,
+        vendor_specific: None,
     };
     let op = machine.import_drive(request.clone(), true).unwrap();
     assert_eq!(op.wait(Some(WAIT)), OperationState::Succeeded);
@@ -1974,6 +1982,10 @@ fn the_cd_is_swapped_and_ejected_on_a_stopped_machine() {
         kind: crate::DriveKind::Cdrom,
         target: 4,
         overlay: false,
+        vendor: None,
+        product: None,
+        serial: None,
+        vendor_specific: None,
     };
     machine.apply_change(&Change::AttachDrive(cd(&a))).unwrap();
     machine.change_media("cdrom4", Some(&b)).unwrap();
@@ -2082,6 +2094,10 @@ fn the_cd_is_swapped_and_ejected_on_a_running_machine_through_its_session() {
             kind: crate::DriveKind::Cdrom,
             target: 4,
             overlay: false,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         }))
         .unwrap();
     let machine = f.core.start_machine(&key).unwrap();
@@ -2960,6 +2976,10 @@ fn a_machine_moves_to_the_trash_unless_it_runs() {
             kind: crate::DriveKind::Disk,
             target: 2,
             overlay: false,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         }))
         .unwrap();
     // The alert asks first, so the plan is known before anything moves.
@@ -3239,6 +3259,10 @@ fn the_drives_list_titles_each_drive_and_says_what_is_in_it() {
             kind: crate::DriveKind::Cdrom,
             target: 4,
             overlay: false,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         }))
         .unwrap();
     let rows = machine.drive_rows().unwrap();
@@ -4485,6 +4509,10 @@ fn ejecting_a_copied_cd_preserves_shared_and_symlinked_files() {
             kind: crate::DriveKind::Cdrom,
             target: 2,
             overlay: false,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         }))
         .unwrap();
     machine.change_media("cdrom4", None).unwrap();

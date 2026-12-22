@@ -7,12 +7,13 @@ pub mod client;
 mod host;
 mod link;
 mod resets;
+pub mod rfc2217;
 mod runner;
 mod tty;
 
 pub use client::SessionInfo;
-pub use host::Host;
+pub use host::{Host, SerialLineSpec};
 pub use link::{Link, LinkSink};
 #[cfg(unix)]
 pub use runner::host_private;
-pub use runner::{apply_host_tuning, host, serve, Exit, Hosted, ServeArgs};
+pub use runner::{apply_host_tuning, host, serve, Exit, ExtraConsole, Hosted, ServeArgs};

@@ -467,6 +467,10 @@ impl Machine {
                 kind: crate::DriveKind::Cdrom,
                 target: found.target,
                 overlay: false,
+                vendor: None,
+                product: None,
+                serial: None,
+                vendor_specific: None,
             }));
         }
         self.edit(&changes).map(|_| ())

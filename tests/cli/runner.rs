@@ -347,7 +347,7 @@ fn the_control_socket_serves_every_verb_against_the_fake() {
     let ping = c.ping().unwrap();
     assert_eq!(ping.protocol, 1);
     assert_eq!(ping.engine, "qemu");
-    assert_eq!(ping.verbs.len(), 21);
+    assert_eq!(ping.verbs.len(), 25);
 
     let status = c.call_data(&Request::Status {}).unwrap();
     assert_eq!(status["state"], "running");
@@ -356,6 +356,7 @@ fn the_control_socket_serves_every_verb_against_the_fake() {
     let found = c
         .call_data_timeout(
             &Request::WaitSerial {
+                line: String::new(),
                 pattern: "console login: ".into(),
                 timeout_ms: 10_000,
                 since: None,
@@ -365,12 +366,14 @@ fn the_control_socket_serves_every_verb_against_the_fake() {
         .unwrap();
     let after = found["offset"].as_u64().unwrap();
     c.call_data(&Request::SerialSend {
+        line: String::new(),
         data: "root".into(),
     })
     .unwrap();
     let read = c
         .call_data_timeout(
             &Request::WaitSerial {
+                line: String::new(),
                 pattern: "# ".into(),
                 timeout_ms: 10_000,
                 since: Some(after),
@@ -381,6 +384,7 @@ fn the_control_socket_serves_every_verb_against_the_fake() {
     assert!(read["offset"].as_u64().unwrap() > after);
     let text = c
         .call_data(&Request::SerialRead {
+            line: String::new(),
             since: Some(after),
             max: None,
         })

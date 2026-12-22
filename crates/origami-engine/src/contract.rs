@@ -194,6 +194,10 @@ fn fixture(h: &dyn Harness, name: &str, stores: bool) -> Fixture {
             .replace('\\', "/"),
         read_only: kind == "cdrom",
         overlay: false,
+        vendor: None,
+        product: None,
+        serial: None,
+        vendor_specific: None,
     };
     machine.drives = vec![
         drive("disk", "disk", targets[0], &disk),

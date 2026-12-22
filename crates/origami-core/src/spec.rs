@@ -66,6 +66,14 @@ pub struct DriveRequest {
     pub target: u32,
     /// Keep a CHD disk's writes in its `.diff.chd` file.
     pub overlay: bool,
+    #[serde(default)]
+    pub vendor: Option<String>,
+    #[serde(default)]
+    pub product: Option<String>,
+    #[serde(default)]
+    pub serial: Option<String>,
+    #[serde(default)]
+    pub vendor_specific: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

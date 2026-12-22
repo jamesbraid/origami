@@ -500,6 +500,10 @@ fn build_machine_dialog(
                                 kind,
                                 target: t,
                                 overlay: false,
+                                vendor: None,
+                                product: None,
+                                serial: None,
+                                vendor_specific: None,
                             };
                             apply(&app, &parent, &m, &dlg, Change::AttachDrive(request));
                         });
@@ -1292,6 +1296,10 @@ fn add_image(
                 kind: origami_core::DriveKind::Disk,
                 target,
                 overlay,
+                vendor: None,
+                product: None,
+                serial: None,
+                vendor_specific: None,
             };
             match m.machine.import_drive(request, copy) {
                 Ok(op) => {

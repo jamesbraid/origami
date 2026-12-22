@@ -311,6 +311,98 @@ impl Client {
         Ok(())
     }
 
+    /// Open a chunked SSE log tail stream (`GET /v1/logs?...&follow=true`).
+    pub fn subscribe_logs(
+        &mut self,
+        stream: &str,
+        since: Option<u64>,
+        lines: Option<usize>,
+    ) -> Result<(), ClientError> {
+        if self.poisoned {
+            return Err(ClientError::Closed);
+        }
+        let mut qs = vec![
+            format!("stream={}", encode_component(stream)),
+            "follow=true".to_owned(),
+        ];
+        if let Some(s) = since {
+            qs.push(format!("since={s}"));
+        }
+        if let Some(n) = lines {
+            qs.push(format!("lines={n}"));
+        }
+        let target = format!("/v1/logs?{}", qs.join("&"));
+        write_request(
+            &mut self.writer,
+            "GET",
+            &target,
+            &[("Accept", "text/event-stream")],
+            &[],
+        )
+        .map_err(io_err)?;
+        self.reader
+            .get_ref()
+            .set_read_timeout(Some(self.default_timeout.max(Duration::from_millis(1))))
+            .map_err(ClientError::Io)?;
+        let resp = self
+            .reader
+            .read_response_head()
+            .map_err(http_err)?
+            .ok_or(ClientError::Closed)?;
+        if resp.status != 200 {
+            self.poisoned = true;
+            return Err(ClientError::Protocol(format!(
+                "logs stream returned HTTP {}",
+                resp.status
+            )));
+        }
+        self.sse_active = true;
+        self.sse_buf.clear();
+        Ok(())
+    }
+
+    /// Wait up to `timeout` for the next raw SSE JSON payload (`event: log`).
+    pub fn next_sse_json(&mut self, timeout: Duration) -> Result<Option<Value>, ClientError> {
+        if self.poisoned {
+            return Err(ClientError::Closed);
+        }
+        if !self.sse_active {
+            return Err(ClientError::Protocol("SSE stream is not active".into()));
+        }
+        self.reader
+            .get_ref()
+            .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
+            .map_err(ClientError::Io)?;
+        loop {
+            if let Some(data) = pop_sse_data(&mut self.sse_buf) {
+                if let Ok(v) = serde_json::from_str::<Value>(&data) {
+                    return Ok(Some(v));
+                }
+                continue;
+            }
+            match self.reader.read_chunk() {
+                Ok(Some(chunk)) => {
+                    self.sse_buf.push_str(&String::from_utf8_lossy(&chunk));
+                }
+                Ok(None) => {
+                    self.poisoned = true;
+                    return Err(ClientError::Closed);
+                }
+                Err(HttpError::Io(e)) => match io_err(e) {
+                    ClientError::Timeout => return Ok(None),
+                    other => {
+                        self.poisoned = true;
+                        return Err(other);
+                    }
+                },
+                Err(e) => {
+                    self.poisoned = true;
+                    return Err(http_err(e));
+                }
+            }
+        }
+    }
+
     /// Wait up to `timeout` for the next SSE event. `Ok(None)` is a timeout;
     /// the connection stays usable.
     pub fn next_event(&mut self, timeout: Duration) -> Result<Option<Event>, ClientError> {
@@ -566,7 +658,8 @@ fn encode_request(req: &Request) -> (&'static str, String, Vec<u8>) {
             "/v1/lifecycle/audio-mute".into(),
             serde_json::to_vec(&json!({ "muted": muted })).unwrap(),
         ),
-        Request::SerialRead { since, max } => {
+        Request::SerialList {} => ("GET", "/v1/serial".into(), Vec::new()),
+        Request::SerialRead { line, since, max } => {
             let mut qs = Vec::new();
             if let Some(s) = since {
                 qs.push(format!("since={s}"));
@@ -574,25 +667,27 @@ fn encode_request(req: &Request) -> (&'static str, String, Vec<u8>) {
             if let Some(m) = max {
                 qs.push(format!("max={m}"));
             }
+            let seg = line_segment(line);
             let target = if qs.is_empty() {
-                "/v1/serial/console".into()
+                format!("/v1/serial/{seg}")
             } else {
-                format!("/v1/serial/console?{}", qs.join("&"))
+                format!("/v1/serial/{seg}?{}", qs.join("&"))
             };
             ("GET", target, Vec::new())
         }
-        Request::SerialSend { data } => (
+        Request::SerialSend { line, data } => (
             "POST",
-            "/v1/serial/console/send".into(),
+            format!("/v1/serial/{}/send", line_segment(line)),
             serde_json::to_vec(&json!({ "data": data })).unwrap(),
         ),
         Request::WaitSerial {
+            line,
             pattern,
             timeout_ms,
             since,
         } => (
             "POST",
-            "/v1/serial/console/wait".into(),
+            format!("/v1/serial/{}/wait", line_segment(line)),
             serde_json::to_vec(&json!({
                 "pattern": pattern,
                 "timeout_ms": timeout_ms,
@@ -600,6 +695,30 @@ fn encode_request(req: &Request) -> (&'static str, String, Vec<u8>) {
             }))
             .unwrap(),
         ),
+        Request::PortList {} => ("GET", "/v1/port".into(), Vec::new()),
+        Request::PortBind {
+            name,
+            socket,
+            protocol,
+        } => (
+            "POST",
+            format!("/v1/port/{}/bind", encode_component(name)),
+            serde_json::to_vec(&json!({ "socket": socket, "protocol": protocol })).unwrap(),
+        ),
+        Request::Logs {
+            stream,
+            since,
+            lines,
+        } => {
+            let mut qs = vec![format!("stream={}", encode_component(stream))];
+            if let Some(s) = since {
+                qs.push(format!("since={s}"));
+            }
+            if let Some(n) = lines {
+                qs.push(format!("lines={n}"));
+            }
+            ("GET", format!("/v1/logs?{}", qs.join("&")), Vec::new())
+        }
         Request::Lease { line } => (
             "POST",
             format!("/v1/serial/{}/lease", line_segment(line)),
@@ -648,7 +767,7 @@ fn encode_request(req: &Request) -> (&'static str, String, Vec<u8>) {
     }
 }
 
-fn pop_sse_event(buf: &mut String) -> Option<Event> {
+fn pop_sse_data(buf: &mut String) -> Option<String> {
     loop {
         let sep = buf.find("\n\n")?;
         let block = buf[..sep].to_owned();
@@ -660,10 +779,15 @@ fn pop_sse_event(buf: &mut String) -> Option<Event> {
                 data_lines.push(rest.trim_start());
             }
         }
-        if data_lines.is_empty() {
-            continue;
+        if !data_lines.is_empty() {
+            return Some(data_lines.join("\n"));
         }
-        let payload = data_lines.join("\n");
+    }
+}
+
+fn pop_sse_event(buf: &mut String) -> Option<Event> {
+    loop {
+        let payload = pop_sse_data(buf)?;
         if let Ok(ev) = serde_json::from_str::<Event>(&payload) {
             return Some(ev);
         }

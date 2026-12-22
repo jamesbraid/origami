@@ -3,7 +3,7 @@ mod cli;
 use clap::Parser;
 use cli::{
     Action, ConfigAction, DriveAction, EngineChoice, ForwardAction, InstallAction, NetAction,
-    NvramAction, SerialAction, ShareAction,
+    NvramAction, PortAction, SerialAction, ShareAction,
 };
 use origami_core::facade::{connect_install_console, InstallStart};
 use origami_core::{Change, DriveRequest, InstallAddon, InstallInit, Report, Status, Stream};
@@ -408,6 +408,26 @@ fn read_logs(
     follow: bool,
     json_out: bool,
 ) -> Result<()> {
+    if json_out && follow {
+        return Err("--follow cannot be combined with --json".into());
+    }
+    if follow {
+        if origami_host::client::logs_follow(control_dir, stream, lines, |chunk| {
+            let _ = std::io::stdout().write_all(chunk.as_bytes());
+            let _ = std::io::stdout().flush();
+        })? {
+            return Ok(());
+        }
+    } else if let Some(data) = origami_host::client::logs_read(control_dir, stream, None, lines)? {
+        if json_out {
+            emit_json(&data);
+        } else if let Some(arr) = data["lines"].as_array() {
+            for line in arr.iter().filter_map(|v| v.as_str()) {
+                println!("{line}");
+            }
+        }
+        return Ok(());
+    }
     let filename = match stream {
         "runner" => "runner.log".to_owned(),
         "serial" => "serial.log".to_owned(),
@@ -425,16 +445,16 @@ fn read_logs(
         Some(n) if n < all_lines.len() => &all_lines[all_lines.len() - n..],
         _ => &all_lines,
     };
-    if json_out && !follow {
+    if json_out {
         emit_json(&json!({
             "stream": stream,
             "path": path.display().to_string(),
             "lines": selected,
+            "content": selected.join("\n"),
+            "offset": 0,
+            "next_offset": content.len(),
         }));
         return Ok(());
-    }
-    if json_out && follow {
-        return Err("--follow cannot be combined with --json".into());
     }
     for line in selected {
         println!("{line}");
@@ -685,6 +705,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     no_audio: args.no_audio,
                     ephemeral: args.ephemeral,
                     prom_only: args.prom_only,
+                    rtc: args.rtc.clone(),
                     started_by: "cli",
                     runtime: qemu_override.then(|| rt.clone()),
                     options: Default::default(),
@@ -751,6 +772,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         ephemeral: args.ephemeral,
                         ephemeral_dir: None,
                         prom_only: args.prom_only,
+                        rtc: args.rtc.clone(),
                         foreground: true,
                         runner: Default::default(),
                     },
@@ -841,6 +863,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     ephemeral: args.ephemeral,
                     ephemeral_dir: args.ephemeral_dir.clone(),
                     prom_only: args.prom_only,
+                    rtc: args.rtc.clone(),
                     foreground: false,
                     runner: args.runner_options(),
                 },
@@ -922,6 +945,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     cpus_per_node,
                     memory_per_node,
                     console,
+                    rtc,
                     settings,
                 } => {
                     if let Some(choice) = engine {
@@ -945,6 +969,14 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     if let Some(port) = console {
                         let selected = if port == "default" { None } else { Some(port) };
                         changes.push(Change::SetConsole(selected));
+                    }
+                    if let Some(value) = rtc {
+                        let selected = if value == "default" {
+                            None
+                        } else {
+                            Some(value)
+                        };
+                        changes.push(Change::SetRtc(selected));
                     }
                     if !settings.is_empty() {
                         let mut named = BTreeMap::new();
@@ -1046,6 +1078,10 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     kind,
                     target: scsi_target,
                     overlay,
+                    vendor,
+                    product,
+                    serial,
+                    vendor_specific,
                 } => {
                     change(
                         &engines,
@@ -1055,6 +1091,10 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                             kind: kind.into(),
                             target: scsi_target,
                             overlay,
+                            vendor,
+                            product,
+                            serial,
+                            vendor_specific,
                         }),
                         json_out,
                     )?;
@@ -1172,6 +1212,26 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
             let target = resolve_target(machine_arg, json_out)?;
             match action {
                 SerialAction::Ls => {
+                    if let Ok(live) = origami_host::client::serial_list(&target.control_dir) {
+                        if json_out {
+                            emit_json(&live);
+                        } else if let Some(arr) = live["lines"].as_array() {
+                            for l in arr {
+                                let name = l["name"].as_str().unwrap_or("");
+                                let primary = if l["primary"].as_bool().unwrap_or(false) {
+                                    " (console)"
+                                } else {
+                                    ""
+                                };
+                                let bound = l["bound_socket"]["socket"]
+                                    .as_str()
+                                    .map(|s| format!(" -> {s}"))
+                                    .unwrap_or_default();
+                                println!("{name}{primary}{bound}");
+                            }
+                        }
+                        return Ok(());
+                    }
                     let loaded = origami_core::open(engines.of(&target.dir), &target.dir)?;
                     let offer = loaded.offering()?;
                     let default_line = origami_machine::serial::default_console(offer)?;
@@ -1196,8 +1256,12 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     }
                 }
                 SerialAction::Read { line, since, max } => {
-                    check_serial_line(line.as_deref())?;
-                    let data = origami_host::client::serial_read(&target.control_dir, since, max)?;
+                    let data = origami_host::client::serial_read_line(
+                        &target.control_dir,
+                        line.as_deref().unwrap_or(""),
+                        since,
+                        max,
+                    )?;
                     if json_out {
                         emit_json(&data);
                     } else if let Some(text) = data["data"].as_str() {
@@ -1206,8 +1270,11 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     }
                 }
                 SerialAction::Send { data, line } => {
-                    check_serial_line(line.as_deref())?;
-                    origami_host::client::serial_send(&target.control_dir, &data)?;
+                    origami_host::client::serial_send_line(
+                        &target.control_dir,
+                        line.as_deref().unwrap_or(""),
+                        &data,
+                    )?;
                     emit(&Report::one("sent"), json_out);
                 }
                 SerialAction::Wait {
@@ -1216,9 +1283,9 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     timeout_ms,
                     since,
                 } => {
-                    check_serial_line(line.as_deref())?;
-                    let data = origami_host::client::serial_wait(
+                    let data = origami_host::client::serial_wait_line(
                         &target.control_dir,
+                        line.as_deref().unwrap_or(""),
                         &pattern,
                         timeout_ms,
                         since,
@@ -1227,6 +1294,67 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         emit_json(&data);
                     } else if let Some(offset) = data["offset"].as_u64() {
                         println!("matched at offset {offset}");
+                    }
+                }
+            }
+        }
+        Action::Port { action } => {
+            let target = resolve_target(machine_arg, json_out)?;
+            match action {
+                PortAction::Ls => {
+                    if let Ok(live) = origami_host::client::port_list(&target.control_dir) {
+                        if json_out {
+                            emit_json(&live);
+                        } else if let Some(arr) = live["ports"].as_array() {
+                            for p in arr {
+                                println!(
+                                    "{}: {} ({})",
+                                    p["name"].as_str().unwrap_or(""),
+                                    p["socket"].as_str().unwrap_or(""),
+                                    p["protocol"].as_str().unwrap_or("raw"),
+                                );
+                            }
+                        }
+                    } else {
+                        let file = origami_machine::read_machine(&target.dir)?;
+                        if json_out {
+                            emit_json(&json!({ "ports": file.port }));
+                        } else {
+                            for p in &file.port {
+                                println!("{}: {} ({})", p.name, p.socket, p.protocol);
+                            }
+                        }
+                    }
+                }
+                PortAction::Bind {
+                    port,
+                    socket,
+                    protocol,
+                } => {
+                    let proto = protocol.as_str();
+                    if origami_host::client::running(&target.control_dir)?.is_some() {
+                        let res = origami_host::client::port_bind(
+                            &target.control_dir,
+                            &port,
+                            &socket,
+                            proto,
+                        )?;
+                        if json_out {
+                            emit_json(&res);
+                        } else {
+                            println!("bound {port} -> {socket} ({proto})");
+                        }
+                    } else {
+                        change(
+                            &engines,
+                            &target.dir,
+                            Change::BindPort(origami_machine::PortBinding {
+                                name: port,
+                                socket,
+                                protocol: proto.into(),
+                            }),
+                            json_out,
+                        )?;
                     }
                 }
             }
@@ -1330,15 +1458,6 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
         }
     }
     Ok(())
-}
-
-fn check_serial_line(line: Option<&str>) -> Result<()> {
-    match line {
-        None | Some("") | Some("console") => Ok(()),
-        Some(other) => {
-            Err(format!("only the primary 'console' line is brokered yet (got '{other}')").into())
-        }
-    }
 }
 
 #[cfg(test)]

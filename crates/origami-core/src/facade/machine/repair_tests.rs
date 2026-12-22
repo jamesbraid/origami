@@ -38,6 +38,10 @@ fn a_missing_disk_is_repaired_from_a_private_copy_without_reordering_drives() {
             kind: crate::DriveKind::Disk,
             target: 1,
             overlay: false,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         }))
         .unwrap();
     let before = origami_machine::read_machine(Path::new(&key))
@@ -106,6 +110,10 @@ fn repairs_two_missing_disks_one_at_a_time() {
                 kind: crate::DriveKind::Disk,
                 target,
                 overlay: false,
+                vendor: None,
+                product: None,
+                serial: None,
+                vendor_specific: None,
             }))
             .unwrap();
     }
@@ -168,6 +176,10 @@ fn cancellation_before_publication_preserves_the_missing_disk_setting() {
             kind: crate::DriveKind::Disk,
             target: 1,
             overlay: false,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         }))
         .unwrap();
     let before = std::fs::read(Path::new(&key).join("machine.toml")).unwrap();
@@ -277,6 +289,10 @@ fn repairing_missing_chd_retains_iris_guest_writes_and_rejects_a_different_base(
         image: old.display().to_string(),
         read_only: false,
         overlay: true,
+        vendor: None,
+        product: None,
+        serial: None,
+        vendor_specific: None,
     });
     origami_machine::write_machine(dir, &file).unwrap();
     let overlay = dir

@@ -470,6 +470,10 @@ mod tests {
             image: base.to_string_lossy().into_owned(),
             read_only: false,
             overlay: true,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         });
         write_machine(&src, &file).unwrap();
 

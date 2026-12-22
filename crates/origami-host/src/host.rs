@@ -2,6 +2,7 @@
 
 use crate::broker::{pump, Broker, ConnId, Connection, InputError, Notice, Notifier, Reader};
 use crate::link::{Link, LinkSink};
+use crate::rfc2217::PortBridge;
 use origami_engine::{Control, RunState, Session, Stop};
 use origami_protocol::{
     BootOffsetData, Conn, ConsoleData, ErrorKind, Event, EventSender, Handler, Outcome, RawStream,
@@ -9,13 +10,14 @@ use origami_protocol::{
 };
 use serde_json::json;
 use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
 use std::net::Shutdown;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-/// The only console a QEMU machine has.
+/// Default line alias when a caller omits the UART name.
 const LINE: &str = "console";
 
 /// Bytes `serial-read` returns when the caller names no limit.
@@ -23,11 +25,25 @@ const READ_DEFAULT: usize = 64 * 1024;
 
 type Slot = Arc<ConsoleSlot>;
 
-/// One control connection's place at the console: its broker connection,
-/// made on first use, and the reader a `console` request set up.
+/// Specification for one brokered node-0 serial line.
+pub struct SerialLineSpec {
+    pub name: String,
+    pub primary: bool,
+    pub broker: Arc<Broker<LinkSink>>,
+    pub link: Arc<Link>,
+}
+
+struct SerialLine {
+    name: String,
+    primary: bool,
+    broker: Arc<Broker<LinkSink>>,
+    link: Arc<Link>,
+}
+
+/// One control connection's per-line broker connections and pending WS reader.
 struct ConsoleSlot {
-    conn: Mutex<Option<Connection<LinkSink>>>,
-    reader: Mutex<Option<Reader>>,
+    conns: Mutex<HashMap<String, Connection<LinkSink>>>,
+    pending_raw: Mutex<Option<(String, Reader)>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -85,6 +101,11 @@ pub struct Host {
     session: Arc<dyn Session>,
     broker: Arc<Broker<LinkSink>>,
     link: Arc<Link>,
+    primary_line: String,
+    lines: Vec<Arc<SerialLine>>,
+    bridges: Mutex<HashMap<String, PortBridge>>,
+    /// Configured `plp0` binding metadata (handled directly by QEMU chardev).
+    static_ports: Mutex<Vec<origami_machine::PortBinding>>,
     /// Removable drives by guest name; the first is the default.
     cdroms: Vec<String>,
     engine: String,
@@ -105,20 +126,13 @@ impl Host {
         link: Arc<Link>,
         cdroms: Vec<String>,
     ) -> Arc<Host> {
-        Arc::new_cyclic(|me| Host {
-            session,
+        let lines = vec![SerialLineSpec {
+            name: LINE.into(),
+            primary: true,
             broker,
             link,
-            cdroms,
-            engine: engine.into(),
-            dir: None,
-            meta: StatusMeta::default(),
-            ports: Mutex::default(),
-            shots: AtomicU64::new(0),
-            me: me.clone(),
-            slots: Mutex::default(),
-            events: Mutex::default(),
-        })
+        }];
+        Self::build(engine, None, StatusMeta::default(), session, lines, cdroms)
     }
 
     pub fn with_dir(
@@ -143,20 +157,218 @@ impl Host {
         link: Arc<Link>,
         cdroms: Vec<String>,
     ) -> Arc<Host> {
+        let lines = vec![SerialLineSpec {
+            name: LINE.into(),
+            primary: true,
+            broker,
+            link,
+        }];
+        Self::build(
+            engine,
+            Some(state_dir.to_path_buf()),
+            StatusMeta::from_dirs(base_dir, state_dir, ephemeral),
+            session,
+            lines,
+            cdroms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_lines(
+        engine: &str,
+        base_dir: &Path,
+        state_dir: &Path,
+        ephemeral: bool,
+        session: Arc<dyn Session>,
+        lines: Vec<SerialLineSpec>,
+        cdroms: Vec<String>,
+    ) -> Arc<Host> {
+        Self::build(
+            engine,
+            Some(state_dir.to_path_buf()),
+            StatusMeta::from_dirs(base_dir, state_dir, ephemeral),
+            session,
+            lines,
+            cdroms,
+        )
+    }
+
+    fn build(
+        engine: &str,
+        dir: Option<PathBuf>,
+        meta: StatusMeta,
+        session: Arc<dyn Session>,
+        specs: Vec<SerialLineSpec>,
+        cdroms: Vec<String>,
+    ) -> Arc<Host> {
+        let lines: Vec<Arc<SerialLine>> = specs
+            .into_iter()
+            .map(|s| {
+                Arc::new(SerialLine {
+                    name: s.name,
+                    primary: s.primary,
+                    broker: s.broker,
+                    link: s.link,
+                })
+            })
+            .collect();
+        let primary = lines
+            .iter()
+            .find(|l| l.primary)
+            .or_else(|| lines.first())
+            .expect("host requires at least one serial line");
+        let primary_line = primary.name.clone();
+        let broker = primary.broker.clone();
+        let link = primary.link.clone();
         Arc::new_cyclic(|me| Host {
             session,
             broker,
             link,
+            primary_line,
+            lines,
+            bridges: Mutex::default(),
+            static_ports: Mutex::default(),
             cdroms,
             engine: engine.into(),
-            dir: Some(state_dir.to_path_buf()),
-            meta: StatusMeta::from_dirs(base_dir, state_dir, ephemeral),
+            dir,
+            meta,
             ports: Mutex::default(),
             shots: AtomicU64::new(0),
             me: me.clone(),
             slots: Mutex::default(),
             events: Mutex::default(),
         })
+    }
+
+    pub fn set_static_ports(&self, ports: Vec<origami_machine::PortBinding>) {
+        *self.static_ports.lock().unwrap_or_else(|e| e.into_inner()) = ports;
+    }
+
+    /// Bind a brokered UART line to a Unix or TCP socket (`raw` or `rfc2217`).
+    pub fn bind_port(
+        &self,
+        name: &str,
+        socket: &str,
+        protocol: &str,
+    ) -> Result<serde_json::Value, Reply> {
+        if !matches!(protocol, "raw" | "rfc2217") {
+            return Err(Reply::err(
+                ErrorKind::BadRequest,
+                format!("protocol must be 'raw' or 'rfc2217' (got '{protocol}')"),
+            ));
+        }
+        if name == "plp0" {
+            return Err(Reply::err(
+                ErrorKind::Unsupported,
+                "plp0 parallel port must be configured before launch",
+            ));
+        }
+        let line = self.resolve_line(name)?;
+        let bridge = PortBridge::bind(socket, protocol, line.broker.clone())
+            .map_err(|e| Reply::err(ErrorKind::Io, format!("bind {name} to {socket}: {e}")))?;
+        let info = json!({
+            "name": line.name,
+            "socket": bridge.socket,
+            "protocol": bridge.protocol,
+            "active": true,
+        });
+        self.bridges
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(line.name.clone(), bridge);
+        Ok(info)
+    }
+
+    fn resolve_line(&self, name: &str) -> Result<Arc<SerialLine>, Reply> {
+        if name.is_empty() || name == LINE || name == self.primary_line {
+            return self
+                .lines
+                .iter()
+                .find(|l| l.primary)
+                .or_else(|| self.lines.first())
+                .cloned()
+                .ok_or_else(|| Reply::err(ErrorKind::BadRequest, "no console lines available"));
+        }
+        self.lines
+            .iter()
+            .find(|l| l.name == name)
+            .cloned()
+            .ok_or_else(|| Reply::err(ErrorKind::BadRequest, format!("no console named {name}")))
+    }
+
+    fn serial_list_json(&self) -> serde_json::Value {
+        let bridges = self.bridges.lock().unwrap_or_else(|e| e.into_inner());
+        let list: Vec<serde_json::Value> = self
+            .lines
+            .iter()
+            .map(|l| {
+                let bound = bridges.get(&l.name).map(|b| {
+                    let st = b.state();
+                    json!({
+                        "socket": b.socket,
+                        "protocol": b.protocol,
+                        "com_port_negotiated": st.com_port_negotiated,
+                        "baudrate": st.baudrate,
+                        "datasize": st.datasize,
+                        "parity": st.parity,
+                        "stopsize": st.stopsize,
+                        "break_on": st.break_on,
+                        "dtr": st.dtr,
+                        "rts": st.rts,
+                    })
+                });
+                let log = l
+                    .link
+                    .log_path()
+                    .file_name()
+                    .map(|n| format!("logs/{}", n.to_string_lossy()))
+                    .unwrap_or_default();
+                json!({
+                    "name": l.name,
+                    "primary": l.primary,
+                    "head": l.broker.ring().head(),
+                    "live_from": l.broker.live_from(),
+                    "boot_offset": l.broker.boot_offset(),
+                    "lease_holder": l.broker.holder().map(|c| c.0),
+                    "bound_socket": bound,
+                    "log": log,
+                })
+            })
+            .collect();
+        json!({ "lines": list })
+    }
+
+    fn port_list_json(&self) -> serde_json::Value {
+        let bridges = self.bridges.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ports: Vec<serde_json::Value> = bridges
+            .iter()
+            .map(|(name, b)| {
+                let st = b.state();
+                json!({
+                    "name": name,
+                    "socket": b.socket,
+                    "protocol": b.protocol,
+                    "active": true,
+                    "com_port_negotiated": st.com_port_negotiated,
+                    "baudrate": st.baudrate,
+                    "dtr": st.dtr,
+                    "rts": st.rts,
+                })
+            })
+            .collect();
+        let statics = self.static_ports.lock().unwrap_or_else(|e| e.into_inner());
+        for p in statics.iter() {
+            if !bridges.contains_key(&p.name) {
+                ports.push(json!({
+                    "name": p.name,
+                    "socket": p.socket,
+                    "protocol": p.protocol,
+                    "active": true,
+                }));
+            }
+        }
+        ports.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        json!({ "ports": ports })
     }
 
     pub fn set_ports(&self, control: u16, console: u16, qmp: u16) {
@@ -198,11 +410,11 @@ impl Host {
         }
     }
 
-    /// Broadcast a broker notice tagged with control connection `id`.
-    fn deliver(&self, id: u64, n: Notice) {
+    /// Broadcast a broker notice tagged with control connection `id` and `line`.
+    fn deliver(&self, id: u64, line: &str, n: Notice) {
         let ev = match n {
             Notice::InputDropped { holder } => Event::Notice {
-                line: LINE.into(),
+                line: line.into(),
                 text: format!(
                     "another client holds the console (connection {}); your input is ignored",
                     holder.0
@@ -210,7 +422,7 @@ impl Host {
                 conn: id,
             },
             Notice::LeaseBroken { ctrl_u } => Event::LeaseLost {
-                line: LINE.into(),
+                line: line.into(),
                 reason: "another client broke the lease".into(),
                 ctrl_u,
                 conn: id,
@@ -224,33 +436,34 @@ impl Host {
         slots
             .entry(conn.id)
             .or_insert_with(|| {
-                let (me, id) = (self.me.clone(), conn.id);
-                let notifier: Arc<dyn Notifier> = Arc::new(move |n: Notice| {
-                    if let Some(host) = me.upgrade() {
-                        host.deliver(id, n);
-                    }
-                });
                 Arc::new(ConsoleSlot {
-                    conn: Mutex::new(Some(self.broker.connect(Some(notifier)))),
-                    reader: Mutex::new(None),
+                    conns: Mutex::default(),
+                    pending_raw: Mutex::default(),
                 })
             })
             .clone()
     }
 
-    fn on_console<T>(
+    fn on_line<T>(
         &self,
         conn: &Conn,
+        line: &SerialLine,
         f: impl FnOnce(&Connection<LinkSink>) -> Result<T, InputError>,
     ) -> Result<T, Reply> {
-        self.link
+        line.link
             .ensure()
             .map_err(|e| Reply::err(ErrorKind::Io, format!("console: {e}")))?;
         let slot = self.slot(conn);
-        let guard = slot.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let c = guard
-            .as_ref()
-            .ok_or_else(|| Reply::err(ErrorKind::Io, "this connection is in raw console mode"))?;
+        let mut conns = slot.conns.lock().unwrap_or_else(|e| e.into_inner());
+        let c = conns.entry(line.name.clone()).or_insert_with(|| {
+            let (me, id, line_name) = (self.me.clone(), conn.id, line.name.clone());
+            let notifier: Arc<dyn Notifier> = Arc::new(move |n: Notice| {
+                if let Some(host) = me.upgrade() {
+                    host.deliver(id, &line_name, n);
+                }
+            });
+            line.broker.connect(Some(notifier))
+        });
         f(c).map_err(input_error)
     }
 
@@ -270,6 +483,7 @@ impl Host {
                     None
                 };
                 let ports = *self.ports.lock().unwrap_or_else(|e| e.into_inner());
+                let uarts: Vec<&str> = self.lines.iter().map(|l| l.name.as_str()).collect();
                 let mut status = json!({
                     "id": self.meta.id,
                     "name": self.meta.name,
@@ -282,6 +496,7 @@ impl Host {
                         "qmp": ports.qmp,
                         "forwards": self.meta.forwards,
                     },
+                    "uarts": uarts,
                     "state": state_name(&facts.state),
                     "qemu_pid": facts.pid,
                     "pid": std::process::id(),
@@ -306,8 +521,10 @@ impl Host {
                 }
                 ok(Reply::ok())
             }
-            Request::SerialSend { data } => {
-                let sent = self.on_console(conn, |c| c.send(data.as_bytes()))?;
+            Request::SerialList {} => ok(Reply::data(self.serial_list_json())),
+            Request::SerialSend { line, data } => {
+                let target = self.resolve_line(&line)?;
+                let sent = self.on_line(conn, &target, |c| c.send(data.as_bytes()))?;
                 match sent {
                     crate::broker::SendOutcome::Sent => ok(Reply::ok()),
                     crate::broker::SendOutcome::Dropped => ok(Reply::err(
@@ -316,14 +533,16 @@ impl Host {
                     )),
                 }
             }
-            Request::SerialRead { since, max } => {
-                let mut reader = self
+            Request::SerialRead { line, since, max } => {
+                let target = self.resolve_line(&line)?;
+                let mut reader = target
                     .broker
-                    .reader_at(since.unwrap_or(self.broker.ring().head()));
-                self.link_ensure()?;
+                    .reader_at(since.unwrap_or(target.broker.ring().head()));
+                self.link_ensure_line(&target)?;
                 let mut buf = vec![0u8; max.unwrap_or(READ_DEFAULT).min(1 << 20)];
                 let o = reader.read(&mut buf);
                 ok(Reply::data(json!({
+                    "line": target.name,
                     "data": String::from_utf8_lossy(&buf[..o.n]),
                     "next": reader.offset(),
                     "dropped": o.dropped,
@@ -331,17 +550,19 @@ impl Host {
                 })))
             }
             Request::WaitSerial {
+                line,
                 pattern,
                 timeout_ms,
                 since,
             } => {
-                let mut reader = self
+                let target = self.resolve_line(&line)?;
+                let mut reader = target
                     .broker
-                    .reader_at(since.unwrap_or(self.broker.ring().head()));
-                self.link_ensure()?;
+                    .reader_at(since.unwrap_or(target.broker.ring().head()));
+                self.link_ensure_line(&target)?;
                 match reader.wait_for(pattern.as_bytes(), Duration::from_millis(timeout_ms)) {
                     crate::broker::WaitResult::Found(offset) => {
-                        ok(Reply::data(json!({ "offset": offset })))
+                        ok(Reply::data(json!({ "line": target.name, "offset": offset })))
                     }
                     crate::broker::WaitResult::Timeout => {
                         ok(Reply::err(ErrorKind::Timeout, "the pattern did not appear"))
@@ -351,6 +572,17 @@ impl Host {
                     }
                 }
             }
+            Request::PortList {} => ok(Reply::data(self.port_list_json())),
+            Request::PortBind {
+                name,
+                socket,
+                protocol,
+            } => ok(Reply::data(self.bind_port(&name, &socket, &protocol)?)),
+            Request::Logs {
+                stream,
+                since,
+                lines,
+            } => ok(Reply::data(self.read_logs_json(&stream, since, lines)?)),
             Request::Screenshot { head, path } => {
                 self.session
                     .screendump(head as usize, Path::new(&path))
@@ -408,18 +640,13 @@ impl Host {
                 ok(Reply::data(BootOffsetData { boot_offset }))
             }
             Request::Console { line, lease, from } => {
-                if !line.is_empty() && line != LINE {
-                    return ok(Reply::err(
-                        ErrorKind::BadRequest,
-                        format!("no console named {line}"),
-                    ));
-                }
+                let target = self.resolve_line(&line)?;
                 // Place the reader before connecting: the guest may speak the
                 // moment the runner does.
-                let reader = self
+                let reader = target
                     .broker
-                    .reader_at(from.unwrap_or(self.broker.ring().head()));
-                let leased = self.on_console(conn, |c| {
+                    .reader_at(from.unwrap_or(target.broker.ring().head()));
+                let leased = self.on_line(conn, &target, |c| {
                     if lease {
                         c.lease()?;
                     }
@@ -428,28 +655,31 @@ impl Host {
                 let start = reader.offset();
                 *self
                     .slot(conn)
-                    .reader
+                    .pending_raw
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = Some(reader);
+                    .unwrap_or_else(|e| e.into_inner()) = Some((target.name.clone(), reader));
                 Ok(Outcome::Raw(Reply::data(ConsoleData {
                     start,
-                    live_from: self.broker.live_from(),
+                    live_from: target.broker.live_from(),
                     leased,
                     conn: conn.id,
                 })))
             }
-            Request::Lease { .. } => {
-                let g = self.on_console(conn, |c| c.lease())?;
+            Request::Lease { line } => {
+                let target = self.resolve_line(&line)?;
+                let g = self.on_line(conn, &target, |c| c.lease())?;
                 ok(Reply::data(
                     json!({"offset": g.offset, "input_seq": g.input_seq}),
                 ))
             }
-            Request::Release { .. } => {
-                let i = self.on_console(conn, |c| c.release())?;
+            Request::Release { line } => {
+                let target = self.resolve_line(&line)?;
+                let i = self.on_line(conn, &target, |c| c.release())?;
                 ok(Reply::data(json!({ "ctrl_u": i.ctrl_u })))
             }
-            Request::BreakLease { .. } => {
-                let old = self.broker.break_lease().map_err(input_error)?;
+            Request::BreakLease { line } => {
+                let target = self.resolve_line(&line)?;
+                let old = target.broker.break_lease().map_err(input_error)?;
                 ok(Reply::data(json!({ "broken": old.map(|c: ConnId| c.0) })))
             }
         }
@@ -459,6 +689,116 @@ impl Host {
         self.link
             .ensure()
             .map_err(|e| Reply::err(ErrorKind::Io, format!("console: {e}")))
+    }
+
+    fn link_ensure_line(&self, line: &SerialLine) -> Result<(), Reply> {
+        line.link
+            .ensure()
+            .map_err(|e| Reply::err(ErrorKind::Io, format!("console: {e}")))
+    }
+
+    fn log_path_for_stream(&self, stream: &str) -> Result<PathBuf, Reply> {
+        if stream.is_empty()
+            || stream.contains('/')
+            || stream.contains('\\')
+            || stream.contains("..")
+        {
+            return Err(Reply::err(
+                ErrorKind::BadRequest,
+                format!("invalid log stream '{stream}'"),
+            ));
+        }
+        let base = self
+            .dir
+            .as_deref()
+            .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "log directory is not set"))?;
+        let logs = base.join("logs");
+        let path = match stream {
+            "runner" => logs.join("runner.log"),
+            "shares" => logs.join("shares.log"),
+            "serial" => self.link.log_path().to_path_buf(),
+            other => self
+                .lines
+                .iter()
+                .find(|l| l.name == other)
+                .map_or_else(|| logs.join(format!("serial-{other}.log")), |l| l.link.log_path().to_path_buf()),
+        };
+        Ok(path)
+    }
+
+    fn read_logs_json(
+        &self,
+        stream: &str,
+        since: Option<u64>,
+        lines: Option<usize>,
+    ) -> Result<serde_json::Value, Reply> {
+        let path = self.log_path_for_stream(stream)?;
+        let mut file = match std::fs::File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(json!({
+                    "stream": stream,
+                    "path": path.display().to_string(),
+                    "lines": [],
+                    "content": "",
+                    "offset": 0,
+                    "next_offset": 0,
+                }));
+            }
+            Err(e) => {
+                return Err(Reply::err(
+                    ErrorKind::Io,
+                    format!("cannot read log {}: {e}", path.display()),
+                ))
+            }
+        };
+        let len = file.metadata().map_or(0, |m| m.len());
+        let (offset, content) = if let Some(since_off) = since {
+            let start = if since_off > len { 0 } else { since_off };
+            let mut buf = Vec::new();
+            file.seek(SeekFrom::Start(start))
+                .and_then(|_| file.take(1 << 20).read_to_end(&mut buf))
+                .map_err(|e| Reply::err(ErrorKind::Io, e.to_string()))?;
+            let next = start + buf.len() as u64;
+            let text = String::from_utf8_lossy(&buf).into_owned();
+            return Ok(json!({
+                "stream": stream,
+                "path": path.display().to_string(),
+                "lines": text.lines().collect::<Vec<_>>(),
+                "content": text,
+                "offset": start,
+                "next_offset": next,
+            }));
+        } else {
+            let mut buf = Vec::new();
+            let start = len.saturating_sub(1 << 20);
+            file.seek(SeekFrom::Start(start))
+                .and_then(|_| file.read_to_end(&mut buf))
+                .map_err(|e| Reply::err(ErrorKind::Io, e.to_string()))?;
+            (start, String::from_utf8_lossy(&buf).into_owned())
+        };
+        let all_lines: Vec<&str> = content.lines().collect();
+        let selected: &[&str] = match lines {
+            Some(n) if n < all_lines.len() => &all_lines[all_lines.len() - n..],
+            _ => &all_lines,
+        };
+        let out_content = if lines.is_some() && selected.len() < all_lines.len() {
+            let mut joined = selected.join("\n");
+            if content.ends_with('\n') && !joined.is_empty() {
+                joined.push('\n');
+            }
+            joined
+        } else {
+            content.clone()
+        };
+        Ok(json!({
+            "stream": stream,
+            "path": path.display().to_string(),
+            "lines": selected,
+            "content": out_content,
+            "offset": offset,
+            "next_offset": len,
+        }))
     }
 
     fn control(&self, c: Control) -> Result<Outcome, Reply> {
@@ -531,9 +871,20 @@ impl Handler for Host {
             .get(&conn.id)
             .cloned();
         let Some(slot) = slot else { return };
-        let reader = slot.reader.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let connection = slot.conn.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let (Some(reader), Some(connection)) = (reader, connection) else {
+        let pending = slot
+            .pending_raw
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let Some((line_name, reader)) = pending else {
+            return;
+        };
+        let connection = slot
+            .conns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&line_name);
+        let Some(connection) = connection else {
             return;
         };
         let (Ok(out), Ok(closer)) = (stream.try_clone_writer(), stream.try_clone_writer()) else {
@@ -542,6 +893,15 @@ impl Handler for Host {
         pump(connection, reader, stream, out, move || {
             let _ = closer.shutdown(Shutdown::Both);
         });
+    }
+
+    fn read_logs(
+        &self,
+        stream: &str,
+        since: Option<u64>,
+        lines: Option<usize>,
+    ) -> Result<serde_json::Value, Reply> {
+        self.read_logs_json(stream, since, lines)
     }
 
     fn screenshot_png(&self, head: u32) -> Result<Vec<u8>, Reply> {
@@ -695,4 +1055,191 @@ fn ppm_to_png(data: &[u8]) -> Result<Vec<u8>, String> {
             .map_err(|e| format!("PNG encode: {e}"))?;
     }
     Ok(out)
+}
+
+#[cfg(all(test, unix))]
+mod multi_uart_tests {
+    use super::*;
+    use crate::broker::{Broker, Config};
+    use crate::rfc2217;
+    use origami_engine::fake::FakeEngine;
+    use origami_engine::{Engine, LaunchPlan};
+    use origami_protocol::{Client, Server};
+    use std::io::Write;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    #[test]
+    fn multi_uart_http_ws_rfc2217_and_logs_sse_work_concurrently() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        std::fs::create_dir_all(dir.path().join("state")).unwrap();
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("runner.log"), "boot line 1\nboot line 2\n").unwrap();
+
+        let l1_sock = dir.path().join("l1.sock");
+        let a_sock = dir.path().join("ioc3_a.sock");
+        let b_sock = dir.path().join("ioc3_b.sock");
+        let l1_listener = UnixListener::bind(&l1_sock).unwrap();
+        let a_listener = UnixListener::bind(&a_sock).unwrap();
+        let b_listener = UnixListener::bind(&b_sock).unwrap();
+
+        let make_line = |name: &str, primary: bool, sock: &Path| {
+            let (link, tail) = Link::new_for_line(dir.path(), name, primary);
+            let (broker, writer) = Broker::new(Config::default(), &tail, LinkSink(link.clone()));
+            link.set_writer(writer);
+            link.set_socket(sock.to_path_buf());
+            SerialLineSpec {
+                name: name.into(),
+                primary,
+                broker,
+                link,
+            }
+        };
+        let specs = vec![
+            make_line("l1", true, &l1_sock),
+            make_line("ioc3_a", false, &a_sock),
+            make_line("ioc3_b", false, &b_sock),
+        ];
+
+        let alias = logs.join("serial.log");
+        assert!(std::fs::symlink_metadata(&alias)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            std::fs::read_link(&alias).unwrap(),
+            PathBuf::from("serial-l1.log")
+        );
+
+        let fake = FakeEngine::new();
+        let plan = LaunchPlan::new("fake", dir.path().to_path_buf(), json!({}));
+        let session = fake.launch(plan, Arc::new(|_| {})).unwrap();
+        let host = Host::with_lines(
+            "fake",
+            dir.path(),
+            dir.path(),
+            false,
+            session.clone(),
+            specs,
+            vec![],
+        );
+        let server = Server::bind("127.0.0.1:0", host.clone()).unwrap();
+        let port = server.local_addr().port();
+
+        let mut c = Client::connect(port, Duration::from_secs(3)).unwrap();
+        let list = c.call_data(&Request::SerialList {}).unwrap();
+        let names: Vec<&str> = list["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["l1", "ioc3_a", "ioc3_b"]);
+
+        let ws_client = Client::connect(port, Duration::from_secs(3)).unwrap();
+        let (_, mut ws_l1) = ws_client.console("l1", false, None).unwrap();
+        let (mut l1_peer, _) = l1_listener.accept().unwrap();
+
+        let ws_a_client = Client::connect(port, Duration::from_secs(3)).unwrap();
+        let (_, mut ws_a) = ws_a_client.console("ioc3_a", false, None).unwrap();
+        let (mut a_peer, _) = a_listener.accept().unwrap();
+
+        l1_peer.write_all(b"L1> ").unwrap();
+        a_peer.write_all(b"IRIX login: ").unwrap();
+
+        let mut buf = [0u8; 64];
+        let n1 = ws_l1.read(&mut buf).unwrap();
+        assert_eq!(&buf[..n1], b"L1> ");
+        let n2 = ws_a.read(&mut buf).unwrap();
+        assert_eq!(&buf[..n2], b"IRIX login: ");
+
+        let read_a = c
+            .call_data(&Request::SerialRead {
+                line: "ioc3_a".into(),
+                since: Some(0),
+                max: Some(64),
+            })
+            .unwrap();
+        assert_eq!(read_a["line"], "ioc3_a");
+        assert!(read_a["data"].as_str().unwrap().contains("IRIX login: "));
+
+        let bind_sock = dir.path().join("ioc3_b_rfc2217.sock");
+        let bound = c
+            .call_data(&Request::PortBind {
+                name: "ioc3_b".into(),
+                socket: bind_sock.display().to_string(),
+                protocol: "rfc2217".into(),
+            })
+            .unwrap();
+        assert_eq!(bound["protocol"], "rfc2217");
+        assert_eq!(bound["active"], true);
+
+        let mut rfc = UnixStream::connect(&bind_sock).unwrap();
+        rfc.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut greeting = [0u8; 15];
+        rfc.read_exact(&mut greeting).unwrap();
+        assert_eq!(greeting.to_vec(), rfc2217::server_greeting());
+
+        let mut negotiate = vec![rfc2217::IAC, rfc2217::DO, rfc2217::OPT_COM_PORT];
+        negotiate.extend_from_slice(&[
+            rfc2217::IAC,
+            rfc2217::SB,
+            rfc2217::OPT_COM_PORT,
+            rfc2217::CMD_SET_BAUDRATE,
+            0,
+            0x01,
+            0xc2,
+            0x00,
+            rfc2217::IAC,
+            rfc2217::SE,
+        ]);
+        rfc.write_all(&negotiate).unwrap();
+        let mut reply = [0u8; 10];
+        rfc.read_exact(&mut reply).unwrap();
+        assert_eq!(
+            reply,
+            [
+                rfc2217::IAC,
+                rfc2217::SB,
+                rfc2217::OPT_COM_PORT,
+                101,
+                0,
+                0x01,
+                0xc2,
+                0x00,
+                rfc2217::IAC,
+                rfc2217::SE,
+            ]
+        );
+        let _ = b_listener;
+        drop(rfc);
+
+        let log_json = c
+            .call_data(&Request::Logs {
+                stream: "runner".into(),
+                since: None,
+                lines: Some(1),
+            })
+            .unwrap();
+        assert_eq!(log_json["lines"], json!(["boot line 2"]));
+
+        let mut sse = Client::connect(port, Duration::from_secs(3)).unwrap();
+        sse.subscribe_logs("runner", None, None).unwrap();
+        let first = sse.next_sse_json(Duration::from_secs(2)).unwrap().unwrap();
+        assert!(first["content"].as_str().unwrap().contains("boot line 1"));
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(logs.join("runner.log"))
+                .unwrap();
+            writeln!(f, "appended live").unwrap();
+        }
+        let next = sse.next_sse_json(Duration::from_secs(2)).unwrap().unwrap();
+        assert!(next["content"].as_str().unwrap().contains("appended live"));
+
+        drop(ws_l1);
+        drop(ws_a);
+        drop(server);
+        session.stop(Stop::Force).unwrap();
+    }
 }

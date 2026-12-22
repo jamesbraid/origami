@@ -431,6 +431,10 @@ mod tests {
             image: "/base.chd".into(),
             read_only: false,
             overlay: true,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         });
         let ports = Ports {
             console: 0,

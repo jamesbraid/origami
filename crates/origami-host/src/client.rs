@@ -269,21 +269,50 @@ pub fn drive_eject(dir: &Path, drive: Option<&str>) -> Result<()> {
     )
 }
 
+/// List active brokered UARTs from a running machine.
+pub fn serial_list(dir: &Path) -> Result<serde_json::Value> {
+    call_json(dir, "serial list", &Request::SerialList {})
+}
+
 /// Read buffered serial output starting at `since` (default: tail).
 pub fn serial_read(
     dir: &Path,
     since: Option<u64>,
     max: Option<usize>,
 ) -> Result<serde_json::Value> {
-    call_json(dir, "serial read", &Request::SerialRead { since, max })
+    serial_read_line(dir, "", since, max)
+}
+
+/// Read buffered output from a named serial line starting at `since`.
+pub fn serial_read_line(
+    dir: &Path,
+    line: &str,
+    since: Option<u64>,
+    max: Option<usize>,
+) -> Result<serde_json::Value> {
+    call_json(
+        dir,
+        "serial read",
+        &Request::SerialRead {
+            line: line.to_owned(),
+            since,
+            max,
+        },
+    )
 }
 
 /// Write bytes to the running guest's console.
 pub fn serial_send(dir: &Path, data: &str) -> Result<()> {
+    serial_send_line(dir, "", data)
+}
+
+/// Write bytes to a named serial line on the running guest.
+pub fn serial_send_line(dir: &Path, line: &str, data: &str) -> Result<()> {
     call_unit(
         dir,
         "serial send",
         &Request::SerialSend {
+            line: line.to_owned(),
             data: data.to_owned(),
         },
     )
@@ -292,6 +321,17 @@ pub fn serial_send(dir: &Path, data: &str) -> Result<()> {
 /// Wait until `pattern` appears on the guest console or `timeout_ms` elapses.
 pub fn serial_wait(
     dir: &Path,
+    pattern: &str,
+    timeout_ms: u64,
+    since: Option<u64>,
+) -> Result<serde_json::Value> {
+    serial_wait_line(dir, "", pattern, timeout_ms, since)
+}
+
+/// Wait until `pattern` appears on a named serial line or `timeout_ms` elapses.
+pub fn serial_wait_line(
+    dir: &Path,
+    line: &str,
     pattern: &str,
     timeout_ms: u64,
     since: Option<u64>,
@@ -306,11 +346,103 @@ pub fn serial_wait(
     .map_err(|_| "the machine's runner does not answer")?;
     client
         .call_data(&Request::WaitSerial {
+            line: line.to_owned(),
             pattern: pattern.to_owned(),
             timeout_ms,
             since,
         })
         .map_err(|e| format!("serial wait: {e}").into())
+}
+
+/// List live peripheral port bindings on a running machine.
+pub fn port_list(dir: &Path) -> Result<serde_json::Value> {
+    call_json(dir, "port list", &Request::PortList {})
+}
+
+/// Bind a secondary UART line on a running machine to a Unix or TCP socket.
+pub fn port_bind(
+    dir: &Path,
+    name: &str,
+    socket: &str,
+    protocol: &str,
+) -> Result<serde_json::Value> {
+    call_json(
+        dir,
+        "port bind",
+        &Request::PortBind {
+            name: name.to_owned(),
+            socket: socket.to_owned(),
+            protocol: protocol.to_owned(),
+        },
+    )
+}
+
+/// Read logs via `GET /v1/logs` if a runner answers, or `Ok(None)` when stopped.
+pub fn logs_read(
+    dir: &Path,
+    stream: &str,
+    since: Option<u64>,
+    lines: Option<usize>,
+) -> Result<Option<serde_json::Value>> {
+    let record = match read(dir) {
+        Ok(record) => record,
+        Err(e)
+            if e.downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
+    let Some(mut client) = connect(&record) else {
+        return Ok(None);
+    };
+    let data = client
+        .call_data(&Request::Logs {
+            stream: stream.to_owned(),
+            since,
+            lines,
+        })
+        .map_err(|e| format!("logs: {e}"))?;
+    Ok(Some(data))
+}
+
+/// Follow logs via `GET /v1/logs?follow=true` SSE if a runner answers.
+/// Returns `Ok(false)` when no runner is active.
+pub fn logs_follow(
+    dir: &Path,
+    stream: &str,
+    lines: Option<usize>,
+    mut on_chunk: impl FnMut(&str),
+) -> Result<bool> {
+    let record = match read(dir) {
+        Ok(record) => record,
+        Err(e)
+            if e.downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+        {
+            return Ok(false);
+        }
+        Err(e) => return Err(e),
+    };
+    let Some(mut client) = connect(&record) else {
+        return Ok(false);
+    };
+    client
+        .subscribe_logs(stream, None, lines)
+        .map_err(|e| format!("logs follow: {e}"))?;
+    loop {
+        match client.next_sse_json(Duration::from_secs(30)) {
+            Ok(Some(ev)) => {
+                if let Some(content) = ev["content"].as_str() {
+                    on_chunk(content);
+                }
+            }
+            Ok(None) => continue,
+            Err(origami_protocol::ClientError::Closed) => return Ok(true),
+            Err(e) => return Err(format!("logs follow: {e}").into()),
+        }
+    }
 }
 
 fn call_json(dir: &Path, what: &str, req: &Request) -> Result<serde_json::Value> {

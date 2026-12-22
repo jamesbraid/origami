@@ -128,6 +128,10 @@ fn qemu_overlay_survives_core_archive_round_trip() {
         image: "drives/disk.chd".into(),
         read_only: false,
         overlay: true,
+        vendor: None,
+        product: None,
+        serial: None,
+        vendor_specific: None,
     });
     origami_machine::write_machine(source, &file).unwrap();
     let folder = source

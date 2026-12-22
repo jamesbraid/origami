@@ -12,13 +12,17 @@ fn samples() -> Vec<Request> {
         Request::Status {},
         Request::Quit {},
         Request::SerialSend {
+            line: "ioc3_a".into(),
             data: "ls\r".into(),
         },
         Request::SerialRead {
+            line: "ioc3_a".into(),
             since: Some(7),
             max: Some(100),
         },
+        Request::SerialList {},
         Request::WaitSerial {
+            line: "ioc3_a".into(),
             pattern: "login:".into(),
             timeout_ms: 5000,
             since: None,
@@ -51,6 +55,17 @@ fn samples() -> Vec<Request> {
         Request::Release { line: "a".into() },
         Request::BreakLease { line: "a".into() },
         Request::Cont {},
+        Request::PortList {},
+        Request::PortBind {
+            name: "ioc3_b".into(),
+            socket: "/tmp/dongle.sock".into(),
+            protocol: "rfc2217".into(),
+        },
+        Request::Logs {
+            stream: "runner".into(),
+            since: Some(0),
+            lines: Some(50),
+        },
     ]
 }
 
@@ -100,11 +115,12 @@ impl Handler for Echo {
                 });
                 Outcome::Reply(Reply::data(json!({"state": "running"})))
             }
-            Request::SerialSend { data } => {
+            Request::SerialSend { data, .. } => {
                 *self.last_send.lock().unwrap() = data;
                 Outcome::Reply(Reply::ok())
             }
-            Request::SerialRead { since, max } => Outcome::Reply(Reply::data(json!({
+            Request::SerialRead { line, since, max } => Outcome::Reply(Reply::data(json!({
+                "line": line,
                 "since": since,
                 "max": max,
             }))),
@@ -186,10 +202,12 @@ fn openapi_and_http_endpoints_work() {
 
     let read = c
         .call_data(&Request::SerialRead {
+            line: "ioc3_a".into(),
             since: Some(12),
             max: Some(64),
         })
         .unwrap();
+    assert_eq!(read["line"], "ioc3_a");
     assert_eq!(read["since"], 12);
     assert_eq!(read["max"], 64);
 

@@ -561,6 +561,10 @@ mod tests {
             image: "drives/disk.raw".into(),
             read_only: false,
             overlay: false,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         });
         file.drive.push(origami_machine::Drive {
             name: "CD".into(),
@@ -570,6 +574,10 @@ mod tests {
             image: "drives/.android-cd-2/drives/disc.iso".into(),
             read_only: true,
             overlay: false,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         });
         origami_machine::write_machine(source, &file).unwrap();
         let exported = root.path().join("staged/Indy");
@@ -642,6 +650,10 @@ mod tests {
             image: base.to_string_lossy().into_owned(),
             read_only: false,
             overlay: true,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         });
         origami_machine::write_machine(source, &file).unwrap();
         let folder = source
@@ -712,6 +724,10 @@ mod tests {
             image: "drives/disk.chd".into(),
             read_only: false,
             overlay: true,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         });
         origami_machine::write_machine(source, &file).unwrap();
         let folder = source
@@ -799,6 +815,10 @@ mod tests {
             image: "drives/disk.qcow2".into(),
             read_only: false,
             overlay: false,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         });
         origami_machine::write_machine(source, &file).unwrap();
         let exported = root.path().join("staged/Indy");
@@ -883,6 +903,10 @@ mod tests {
             image: root.path().join("missing-disk.raw").display().to_string(),
             read_only: false,
             overlay: false,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         });
         origami_machine::write_machine(&exported, &machine_file).unwrap();
         let run = second.import_snapshot(&exported, "External").unwrap();

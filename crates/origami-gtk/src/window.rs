@@ -740,6 +740,10 @@ fn change_cd(app: &Rc<App>, m: &Rc<MachineUi>, image: PathBuf) {
                             )
                         })?,
                         overlay: false,
+                        vendor: None,
+                        product: None,
+                        serial: None,
+                        vendor_specific: None,
                     };
                     machine
                         .apply_change(&Change::AttachDrive(request))

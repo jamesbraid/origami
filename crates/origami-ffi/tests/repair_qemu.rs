@@ -117,6 +117,10 @@ fn qemu_overlay_survives_missing_chd_repair() {
         image: base.display().to_string(),
         read_only: false,
         overlay: true,
+        vendor: None,
+        product: None,
+        serial: None,
+        vendor_specific: None,
     });
     origami_machine::write_machine(dir, &file).unwrap();
     let folder = dir

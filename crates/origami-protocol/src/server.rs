@@ -49,6 +49,19 @@ pub trait Handler: Send + Sync + 'static {
         ))
     }
 
+    /// Read log lines/bytes for `GET /v1/logs` (both JSON and SSE follow).
+    fn read_logs(
+        &self,
+        _stream: &str,
+        _since: Option<u64>,
+        _lines: Option<usize>,
+    ) -> Result<serde_json::Value, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "log reading is not supported",
+        ))
+    }
+
     /// Runs on the connection's thread after an [`Outcome::Raw`] upgrade, with
     /// the stream wrapped in RFC 6455 WebSocket binary frames.
     fn raw(&self, conn: &Conn, stream: RawStream) {
@@ -374,9 +387,34 @@ struct ScreenshotBody {
     path: String,
 }
 
+#[derive(Deserialize)]
+struct PortBindBody {
+    socket: String,
+    #[serde(default = "default_port_protocol")]
+    protocol: String,
+}
+
+fn default_port_protocol() -> String {
+    "raw".into()
+}
+
+fn norm_line(raw: &str) -> String {
+    let decoded = decode_component(raw);
+    if decoded == "console" {
+        String::new()
+    } else {
+        decoded
+    }
+}
+
 enum Route {
     OpenApi,
     Events,
+    LogsSse {
+        stream: String,
+        since: Option<u64>,
+        lines: Option<usize>,
+    },
     ScreenshotPng {
         head: u32,
     },
@@ -413,6 +451,51 @@ fn route(req: &HttpRequest) -> Result<Route, Reply> {
         ("GET", ["v1", "ping"]) => Ok(Route::Rpc(Request::Ping {})),
         ("GET", ["v1", "status"]) => Ok(Route::Rpc(Request::Status {})),
         ("GET", ["v1", "events"]) => Ok(Route::Events),
+        ("GET", ["v1", "logs"]) => {
+            let stream = req
+                .query_param("stream")
+                .unwrap_or_else(|| "runner".into());
+            let since = req
+                .query_param("since")
+                .map(|v| {
+                    v.parse::<u64>()
+                        .map_err(|_| Reply::err(ErrorKind::BadRequest, "invalid since offset"))
+                })
+                .transpose()?;
+            let lines = req
+                .query_param("lines")
+                .map(|v| {
+                    v.parse::<usize>()
+                        .map_err(|_| Reply::err(ErrorKind::BadRequest, "invalid lines count"))
+                })
+                .transpose()?;
+            let follow = req
+                .query_param("follow")
+                .is_some_and(|v| v == "true" || v == "1");
+            if follow {
+                Ok(Route::LogsSse {
+                    stream,
+                    since,
+                    lines,
+                })
+            } else {
+                Ok(Route::Rpc(Request::Logs {
+                    stream,
+                    since,
+                    lines,
+                }))
+            }
+        }
+        ("GET", ["v1", "port"]) => Ok(Route::Rpc(Request::PortList {})),
+        ("POST", ["v1", "port", name, "bind"]) => {
+            let body: PortBindBody = parse_body(&req.body)?;
+            Ok(Route::Rpc(Request::PortBind {
+                name: decode_component(name),
+                socket: body.socket,
+                protocol: body.protocol,
+            }))
+        }
+        ("GET", ["v1", "serial"]) => Ok(Route::Rpc(Request::SerialList {})),
         ("POST", ["v1", "lifecycle", action]) => match *action {
             "stop" => {
                 let body: Option<StopBody> = parse_optional_body(&req.body)?;
@@ -437,7 +520,7 @@ fn route(req: &HttpRequest) -> Result<Route, Reply> {
                 format!("unknown lifecycle action {other:?}"),
             )),
         },
-        ("GET", ["v1", "serial", _line]) => {
+        ("GET", ["v1", "serial", line]) => {
             let since = req
                 .query_param("since")
                 .map(|v| {
@@ -452,9 +535,13 @@ fn route(req: &HttpRequest) -> Result<Route, Reply> {
                         .map_err(|_| Reply::err(ErrorKind::BadRequest, "invalid max bytes"))
                 })
                 .transpose()?;
-            Ok(Route::Rpc(Request::SerialRead { since, max }))
+            Ok(Route::Rpc(Request::SerialRead {
+                line: norm_line(line),
+                since,
+                max,
+            }))
         }
-        ("POST", ["v1", "serial", _line, action]) => match *action {
+        ("POST", ["v1", "serial", line, action]) => match *action {
             "send" => {
                 let is_json = req
                     .header("content-type")
@@ -465,46 +552,29 @@ fn route(req: &HttpRequest) -> Result<Route, Reply> {
                 } else {
                     String::from_utf8_lossy(&req.body).into_owned()
                 };
-                Ok(Route::Rpc(Request::SerialSend { data }))
+                Ok(Route::Rpc(Request::SerialSend {
+                    line: norm_line(line),
+                    data,
+                }))
             }
             "wait" => {
                 let body: WaitSerialBody = parse_body(&req.body)?;
                 Ok(Route::Rpc(Request::WaitSerial {
+                    line: norm_line(line),
                     pattern: body.pattern,
                     timeout_ms: body.timeout_ms,
                     since: body.since,
                 }))
             }
-            "lease" => {
-                let line = decode_component(segs[2]);
-                Ok(Route::Rpc(Request::Lease {
-                    line: if line == "console" {
-                        String::new()
-                    } else {
-                        line
-                    },
-                }))
-            }
-            "release" => {
-                let line = decode_component(segs[2]);
-                Ok(Route::Rpc(Request::Release {
-                    line: if line == "console" {
-                        String::new()
-                    } else {
-                        line
-                    },
-                }))
-            }
-            "break-lease" => {
-                let line = decode_component(segs[2]);
-                Ok(Route::Rpc(Request::BreakLease {
-                    line: if line == "console" {
-                        String::new()
-                    } else {
-                        line
-                    },
-                }))
-            }
+            "lease" => Ok(Route::Rpc(Request::Lease {
+                line: norm_line(line),
+            })),
+            "release" => Ok(Route::Rpc(Request::Release {
+                line: norm_line(line),
+            })),
+            "break-lease" => Ok(Route::Rpc(Request::BreakLease {
+                line: norm_line(line),
+            })),
             other => Err(Reply::err(
                 ErrorKind::UnknownVerb,
                 format!("unknown serial action {other:?}"),
@@ -611,6 +681,57 @@ fn serve_sse(out: &mut Stream, sh: &Shared) {
     }
 }
 
+fn serve_logs_sse(
+    out: &mut Stream,
+    sh: &Shared,
+    stream: &str,
+    since: Option<u64>,
+    lines: Option<usize>,
+) {
+    let initial = match sh.handler.read_logs(stream, since, lines) {
+        Ok(v) => v,
+        Err(reply) => {
+            let _ = send_reply(out, &reply);
+            return;
+        }
+    };
+    if write_sse_head(out).is_err() {
+        return;
+    }
+    let mut offset = initial["next_offset"].as_u64().unwrap_or(0);
+    let has_content = initial["content"].as_str().is_some_and(|s| !s.is_empty());
+    if has_content && write_sse_event(out, "log", &initial.to_string()).is_err() {
+        return;
+    }
+    let mut last_send = std::time::Instant::now();
+    loop {
+        if sh.stop.load(Ordering::Acquire) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+        match sh.handler.read_logs(stream, Some(offset), None) {
+            Ok(chunk) => {
+                let next = chunk["next_offset"].as_u64().unwrap_or(offset);
+                let content = chunk["content"].as_str().unwrap_or("");
+                if !content.is_empty() || next < offset {
+                    if !content.is_empty() && write_sse_event(out, "log", &chunk.to_string()).is_err()
+                    {
+                        return;
+                    }
+                    offset = next;
+                    last_send = std::time::Instant::now();
+                } else if last_send.elapsed() >= SSE_KEEPALIVE {
+                    if write_chunk(out, b": keepalive\n\n").is_err() {
+                        return;
+                    }
+                    last_send = std::time::Instant::now();
+                }
+            }
+            Err(_) => return,
+        }
+    }
+}
+
 fn send_ws_accept(out: &mut Stream, key: &str, data: Option<&serde_json::Value>) -> io::Result<()> {
     let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
     let mut head = format!(
@@ -671,6 +792,18 @@ fn run(conn: &Conn, stream: Stream, out: &mut Stream, sh: &Shared) {
             }
             Route::Events => {
                 serve_sse(out, sh);
+                return;
+            }
+            Route::LogsSse {
+                stream,
+                since,
+                lines,
+            } => {
+                if !offered.contains(&Verb::Logs) {
+                    let _ = send_error(out, ErrorKind::Unsupported, "logs is not offered");
+                    return;
+                }
+                serve_logs_sse(out, sh, &stream, since, lines);
                 return;
             }
             Route::ScreenshotPng { head } => {

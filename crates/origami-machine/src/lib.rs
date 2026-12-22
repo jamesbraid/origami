@@ -383,6 +383,9 @@ pub struct MachineFile {
     /// Host folders the guest mounts over NFS.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub share: Vec<Share>,
+    /// Peripheral port bindings (`raw` or `rfc2217`) for secondary UARTs and `plp0`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub port: Vec<PortBinding>,
     /// The firmware images that seeded the stores, where known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub firmware: Option<model::FirmwareRecord>,
@@ -448,6 +451,7 @@ impl From<LegacyFile> for MachineFile {
             pipe: old.pipe,
             drive: old.drive,
             share: old.share,
+            port: Vec::new(),
             firmware: None,
             firstboot: None,
             engine: model::EngineChoice::qemu(&old.qemu.extra_args),
@@ -530,6 +534,109 @@ pub struct Share {
     pub path: PathBuf,
 }
 
+/// A peripheral socket binding for a secondary UART or parallel port (`plp0`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortBinding {
+    pub name: String,
+    pub socket: String,
+    #[serde(default = "default_port_protocol")]
+    pub protocol: String,
+}
+
+fn default_port_protocol() -> String {
+    "raw".into()
+}
+
+/// Parsed `--rtc` specification (`host`, `vm`, or ISO-8601 timestamp).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RtcSpec {
+    Host,
+    Vm,
+    /// Normalized `YYYY-MM-DDTHH:MM:SS` for QEMU `-rtc base=`.
+    DateTime(String),
+}
+
+impl RtcSpec {
+    pub fn qemu_rtc_arg(&self) -> String {
+        match self {
+            RtcSpec::Host => "base=localtime".into(),
+            RtcSpec::Vm => "clock=vm".into(),
+            RtcSpec::DateTime(ts) => format!("base={ts}"),
+        }
+    }
+}
+
+/// Parse `host`, `vm`, or an ISO-8601 date/datetime (`YYYY-MM-DD[THH:MM:SS[Z]]`).
+pub fn parse_rtc(value: &str) -> Result<RtcSpec> {
+    let trimmed = value.trim();
+    match trimmed {
+        "host" => return Ok(RtcSpec::Host),
+        "vm" => return Ok(RtcSpec::Vm),
+        _ => {}
+    }
+    let bad = || {
+        format!(
+            "invalid --rtc value '{value}': expected 'host', 'vm', or ISO-8601 YYYY-MM-DD[THH:MM:SS[Z]]"
+        )
+    };
+    let s = trimmed.strip_suffix('Z').unwrap_or(trimmed);
+    let (date, time) = match s.split_once('T') {
+        Some((d, t)) => (d, Some(t)),
+        None => {
+            if trimmed.ends_with('Z') {
+                return Err(bad().into());
+            }
+            (s, None)
+        }
+    };
+    let d_parts: Vec<&str> = date.split('-').collect();
+    if d_parts.len() != 3 || d_parts[0].len() != 4 || d_parts[1].len() != 2 || d_parts[2].len() != 2
+    {
+        return Err(bad().into());
+    }
+    let year: u32 = d_parts[0].parse().map_err(|_| bad())?;
+    let month: u32 = d_parts[1].parse().map_err(|_| bad())?;
+    let day: u32 = d_parts[2].parse().map_err(|_| bad())?;
+    if !(1..=9999).contains(&year) || !(1..=12).contains(&month) {
+        return Err(bad().into());
+    }
+    let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => unreachable!(),
+    };
+    if !(1..=max_day).contains(&day) {
+        return Err(bad().into());
+    }
+    let (hour, min, sec) = match time {
+        None => (0, 0, 0),
+        Some(t) => {
+            let t_parts: Vec<&str> = t.split(':').collect();
+            if t_parts.len() != 3
+                || t_parts[0].len() != 2
+                || t_parts[1].len() != 2
+                || t_parts[2].len() != 2
+            {
+                return Err(bad().into());
+            }
+            let h: u32 = t_parts[0].parse().map_err(|_| bad())?;
+            let m: u32 = t_parts[1].parse().map_err(|_| bad())?;
+            let sc: u32 = t_parts[2].parse().map_err(|_| bad())?;
+            if h > 23 || m > 59 || sc > 59 {
+                return Err(bad().into());
+            }
+            (h, m, sc)
+        }
+    };
+    Ok(RtcSpec::DateTime(format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}"
+    )))
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortForward {
@@ -578,6 +685,9 @@ pub struct Machine {
     /// differs from the machine list's primary console.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub console: Option<String>,
+    /// Guest RTC mode (`host`, `vm`, or ISO-8601 timestamp).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rtc: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -595,6 +705,14 @@ pub struct Drive {
     /// folding them into the image when the machine stops.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub overlay: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_specific: Option<String>,
 }
 
 /// `arg` quoted so a shell reads it back as one word.
@@ -1013,6 +1131,48 @@ pub fn validate_network(file: &MachineFile) -> Result<()> {
     Ok(())
 }
 
+/// Validate configured peripheral port bindings (`[[port]]`).
+pub fn validate_ports(offering: &Offering, ports: &[PortBinding]) -> Result<()> {
+    let mut names = std::collections::HashSet::new();
+    for port in ports {
+        if port.name.is_empty() {
+            return Err("port binding name must not be empty".into());
+        }
+        if !names.insert(&port.name) {
+            return Err(format!("duplicate port binding: {}", port.name).into());
+        }
+        if port.socket.trim().is_empty() {
+            return Err(format!("port {} needs a socket path or host:port", port.name).into());
+        }
+        if !matches!(port.protocol.as_str(), "raw" | "rfc2217") {
+            return Err(format!(
+                "port {} protocol must be 'raw' or 'rfc2217' (got '{}')",
+                port.name, port.protocol
+            )
+            .into());
+        }
+        let is_parallel = port.name == "plp0";
+        let is_uart = serial::console_choices(offering)
+            .iter()
+            .any(|c| c.name == port.name);
+        if !is_parallel && !is_uart {
+            let mut choices: Vec<String> = serial::console_choices(offering)
+                .into_iter()
+                .map(|c| c.name)
+                .collect();
+            choices.push("plp0".into());
+            return Err(format!(
+                "{} has no port '{}'; choose {}",
+                offering.topology,
+                port.name,
+                choices.join(", ")
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
 /// Check `file` against the rules every engine shares. The engine's own
 /// checks, such as its extra arguments, are its adapter's to run.
 pub fn validate<'a>(
@@ -1035,6 +1195,10 @@ pub fn validate<'a>(
         .map_err(|e| error::Kinded::new(error::Kind::Graphics, e.to_string()))?;
     settings::validate(machines, offering, &file.machine.inputs)?;
     serial::console_line(offering, file.machine.console.as_deref())?;
+    if let Some(rtc) = file.machine.rtc.as_deref() {
+        parse_rtc(rtc)?;
+    }
+    validate_ports(offering, &file.port)?;
     validate_network(file)?;
     shares::validate(file)?;
     let mut names = std::collections::HashSet::new();
@@ -1617,12 +1781,14 @@ mod tests {
                 processor: None,
                 memory_per_node: format!("{}MiB", onyx.memory.default),
                 console: None,
+                rtc: None,
             },
             identity: None,
             network: Network::default(),
             pipe: vec![],
             drive: vec![],
             share: vec![],
+            port: vec![],
             firmware: None,
             firstboot: None,
             engine: model::EngineChoice::qemu(&[]),
@@ -1832,5 +1998,76 @@ mod tests {
             let old = read_machine(dir.path()).unwrap_err();
             assert_eq!(kind_of(&old), Some(error::Kind::NeedsUpgrade), "{text}");
         }
+    }
+
+    #[test]
+    fn parse_rtc_accepts_host_vm_and_iso8601_and_rejects_bad_values() {
+        assert_eq!(parse_rtc("host").unwrap(), RtcSpec::Host);
+        assert_eq!(parse_rtc("host").unwrap().qemu_rtc_arg(), "base=localtime");
+        assert_eq!(parse_rtc("vm").unwrap(), RtcSpec::Vm);
+        assert_eq!(parse_rtc("vm").unwrap().qemu_rtc_arg(), "clock=vm");
+        assert_eq!(
+            parse_rtc("2001-09-09").unwrap().qemu_rtc_arg(),
+            "base=2001-09-09T00:00:00"
+        );
+        assert_eq!(
+            parse_rtc("2001-09-09T01:46:40Z").unwrap().qemu_rtc_arg(),
+            "base=2001-09-09T01:46:40"
+        );
+        for bad in ["bogus", "2001-02-29", "2001-13-01", "2001-01-01T25:00:00Z", "2001-01-01Z"] {
+            assert!(parse_rtc(bad).is_err(), "expected error for {bad}");
+        }
+    }
+
+    #[test]
+    fn validate_ports_allows_node0_uarts_and_plp0_only() {
+        let machines = test_machines();
+        let fuel = preset(&machines, "fuel-1").unwrap();
+        validate_ports(
+            fuel,
+            &[
+                PortBinding {
+                    name: "ioc3_b".into(),
+                    socket: "/tmp/dongle.sock".into(),
+                    protocol: "rfc2217".into(),
+                },
+                PortBinding {
+                    name: "plp0".into(),
+                    socket: "127.0.0.1:9100".into(),
+                    protocol: "raw".into(),
+                },
+            ],
+        )
+        .unwrap();
+        assert!(validate_ports(
+            fuel,
+            &[PortBinding {
+                name: "ioc3_b".into(),
+                socket: "/tmp/a".into(),
+                protocol: "telnet".into(),
+            }]
+        )
+        .is_err());
+        assert!(validate_ports(
+            fuel,
+            &[PortBinding {
+                name: "bogus".into(),
+                socket: "/tmp/a".into(),
+                protocol: "raw".into(),
+            }]
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn drive_inquiry_fields_are_optional_in_machine_toml() {
+        let text = "format = 5\n[engine]\nid = \"qemu\"\n[machine]\nmodel = \"origin200\"\nnodes = 1\ncpus_per_node = 1\nmemory_per_node = \"64MiB\"\n[[drive]]\nname = \"disk0\"\ntype = \"disk\"\nbus = 0\ntarget = 1\nimage = \"disks/os.raw\"\n";
+        let file = MachineFile::parse(text).unwrap();
+        assert_eq!(file.drive[0].vendor, None);
+        assert_eq!(file.drive[0].product, None);
+        assert_eq!(file.drive[0].serial, None);
+        assert_eq!(file.drive[0].vendor_specific, None);
+        assert!(file.port.is_empty());
+        assert_eq!(file.machine.rtc, None);
     }
 }

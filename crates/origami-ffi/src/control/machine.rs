@@ -436,6 +436,10 @@ pub(super) fn drive_request(
         },
         target,
         overlay,
+        vendor: None,
+        product: None,
+        serial: None,
+        vendor_specific: None,
     }
 }
 

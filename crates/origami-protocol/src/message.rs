@@ -12,6 +12,7 @@ pub enum Verb {
     Quit,
     SerialSend,
     SerialRead,
+    SerialList,
     WaitSerial,
     Screenshot,
     CdromLoad,
@@ -28,15 +29,19 @@ pub enum Verb {
     Release,
     BreakLease,
     Cont,
+    PortList,
+    PortBind,
+    Logs,
 }
 
 impl Verb {
-    pub const ALL: [Verb; 21] = [
+    pub const ALL: [Verb; 25] = [
         Verb::Ping,
         Verb::Status,
         Verb::Quit,
         Verb::SerialSend,
         Verb::SerialRead,
+        Verb::SerialList,
         Verb::WaitSerial,
         Verb::Screenshot,
         Verb::CdromLoad,
@@ -53,6 +58,9 @@ impl Verb {
         Verb::Release,
         Verb::BreakLease,
         Verb::Cont,
+        Verb::PortList,
+        Verb::PortBind,
+        Verb::Logs,
     ];
 
     pub fn name(self) -> &'static str {
@@ -62,6 +70,7 @@ impl Verb {
             Verb::Quit => "quit",
             Verb::SerialSend => "serial-send",
             Verb::SerialRead => "serial-read",
+            Verb::SerialList => "serial-list",
             Verb::WaitSerial => "wait-serial",
             Verb::Screenshot => "screenshot",
             Verb::CdromLoad => "cdrom-load",
@@ -78,6 +87,9 @@ impl Verb {
             Verb::Release => "release",
             Verb::BreakLease => "break-lease",
             Verb::Cont => "cont",
+            Verb::PortList => "port-list",
+            Verb::PortBind => "port-bind",
+            Verb::Logs => "logs",
         }
     }
 
@@ -99,17 +111,24 @@ pub enum Request {
     Status {},
     Quit {},
     SerialSend {
+        #[serde(default)]
+        line: String,
         data: String,
     },
     /// Output from absolute ring offset `since` (default: the broker's
     /// current tail), at most `max` bytes.
     SerialRead {
         #[serde(default)]
+        line: String,
+        #[serde(default)]
         since: Option<u64>,
         #[serde(default)]
         max: Option<usize>,
     },
+    SerialList {},
     WaitSerial {
+        #[serde(default)]
+        line: String,
         pattern: String,
         timeout_ms: u64,
         #[serde(default)]
@@ -171,6 +190,29 @@ pub enum Request {
     /// Resume a start made with `--hold`; the reply carries a
     /// [`BootOffsetData`].
     Cont {},
+    PortList {},
+    PortBind {
+        name: String,
+        socket: String,
+        #[serde(default = "default_port_protocol")]
+        protocol: String,
+    },
+    Logs {
+        #[serde(default = "default_log_stream")]
+        stream: String,
+        #[serde(default)]
+        since: Option<u64>,
+        #[serde(default)]
+        lines: Option<usize>,
+    },
+}
+
+fn default_port_protocol() -> String {
+    "raw".into()
+}
+
+fn default_log_stream() -> String {
+    "runner".into()
 }
 
 impl Request {
@@ -181,6 +223,7 @@ impl Request {
             Request::Quit {} => Verb::Quit,
             Request::SerialSend { .. } => Verb::SerialSend,
             Request::SerialRead { .. } => Verb::SerialRead,
+            Request::SerialList {} => Verb::SerialList,
             Request::WaitSerial { .. } => Verb::WaitSerial,
             Request::Screenshot { .. } => Verb::Screenshot,
             Request::CdromLoad { .. } => Verb::CdromLoad,
@@ -197,6 +240,9 @@ impl Request {
             Request::Release { .. } => Verb::Release,
             Request::BreakLease { .. } => Verb::BreakLease,
             Request::Cont {} => Verb::Cont,
+            Request::PortList {} => Verb::PortList,
+            Request::PortBind { .. } => Verb::PortBind,
+            Request::Logs { .. } => Verb::Logs,
         }
     }
 

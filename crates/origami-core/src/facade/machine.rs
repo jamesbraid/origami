@@ -952,7 +952,7 @@ impl Machine {
                     std::fs::write(folder.join("owner"), b"origami-android-cd-v1\n")?;
                     let copied = super::disks::copy_into(&source, &folder, control)?;
                     copied_file = Some(copied.clone());
-                    let request = crate::DriveRequest { file: copied, kind: crate::DriveKind::Cdrom, target, overlay: false };
+                    let request = crate::DriveRequest { file: copied, kind: crate::DriveKind::Cdrom, target, overlay: false, vendor: None, product: None, serial: None, vendor_specific: None };
                     control.publish(|| {
                         crate::apply_changes(machine.engine.as_ref(), machine.dir.path(), &[Change::AttachDrive(request)]).map_err(CoreError::machine)?;
                         committed = true;

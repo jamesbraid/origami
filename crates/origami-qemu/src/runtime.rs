@@ -343,6 +343,21 @@ impl RunSockets {
             events: at("events")?,
         })
     }
+
+    /// Socket path for an additional node-0 serial line beside `console`.
+    pub fn serial_socket(&self, index: usize) -> PathBuf {
+        let parent = self.console.parent().unwrap_or_else(|| Path::new("."));
+        let file = self
+            .console
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("console.sock");
+        let name = match file.strip_suffix("console.sock") {
+            Some(prefix) => format!("{prefix}s{index}.sock"),
+            None => format!("s{index}.sock"),
+        };
+        parent.join(name)
+    }
 }
 
 #[cfg(unix)]
@@ -844,9 +859,11 @@ pub fn check_extra_args(extra: &[String]) -> Result<()> {
             arg.as_str(),
             "-name" | "--name" | "-qmp" | "--qmp" | "-serial" | "--serial"
         ) || (matches!(arg.as_str(), "-chardev" | "--chardev")
-            && extra
-                .get(index + 1)
-                .is_some_and(|value| value.contains("id=origami-console")));
+            && extra.get(index + 1).is_some_and(|value| {
+                value.contains("id=origami-console")
+                    || value.contains("id=origami-serial-")
+                    || value.contains("id=origami-port-")
+            }));
         if owned {
             return Err(format!(
                 "extra QEMU argument {arg} is refused: Origami uses it to control the machine"
@@ -891,6 +908,7 @@ pub fn arguments_with(
         false,
         false,
         None,
+        None,
     )
 }
 
@@ -907,6 +925,7 @@ fn launch_arguments(
     android_ahb: bool,
     ipv4_only: bool,
     display_path: Option<&Path>,
+    rtc_override: Option<&str>,
 ) -> Result<Vec<String>> {
     let data = offering_data(offering)?;
     let mut machine = data.machine_options.clone();
@@ -1024,13 +1043,20 @@ fn launch_arguments(
         "-m".into(),
         (memory * offering.nodes).to_string(),
     ];
-    if let Some((shift, rtc)) = counted_clock {
+    let rtc_choice = rtc_override.or(file.machine.rtc.as_deref());
+    let rtc_arg = rtc_choice
+        .map(origami_machine::parse_rtc)
+        .transpose()?
+        .map(|spec| spec.qemu_rtc_arg());
+    if let Some((shift, default_rtc)) = counted_clock {
         args.extend([
             "-icount".into(),
             format!("shift={shift},align=off,sleep=off"),
             "-rtc".into(),
-            format!("clock={rtc}"),
+            rtc_arg.unwrap_or_else(|| format!("clock={default_rtc}")),
         ]);
+    } else if let Some(rtc) = rtc_arg {
+        args.extend(["-rtc".into(), rtc]);
     }
     args.extend(storage);
     match display {
@@ -1107,6 +1133,15 @@ fn launch_arguments(
         args.extend(["-serial".into(), "none".into()]);
     }
     args.extend(["-serial".into(), "stdio".into()]);
+    if let Some(plp) = file.port.iter().find(|p| p.name == "plp0") {
+        let chardev = bound_port_chardev("origami-port-plp0", &plp.socket)?;
+        args.extend([
+            "-chardev".into(),
+            chardev,
+            "-parallel".into(),
+            "chardev:origami-port-plp0".into(),
+        ]);
+    }
     let backend = match file.network.mode.as_str() {
         "none" => None,
         "user" => Some(user_network(dir, file, ipv4_only)?),
@@ -1264,10 +1299,24 @@ fn add_drive(
     } else {
         String::new()
     };
+    let mut inquiry = String::new();
+    let esc = |v: &str| v.replace(',', ",,");
+    if let Some(vendor) = drive.vendor.as_deref().filter(|s| !s.is_empty()) {
+        inquiry.push_str(&format!(",vendor={}", esc(vendor)));
+    }
+    if let Some(product) = drive.product.as_deref().filter(|s| !s.is_empty()) {
+        inquiry.push_str(&format!(",product={}", esc(product)));
+    }
+    if let Some(serial) = drive.serial.as_deref().filter(|s| !s.is_empty()) {
+        inquiry.push_str(&format!(",serial={}", esc(serial)));
+    }
+    if let Some(vs) = drive.vendor_specific.as_deref().filter(|s| !s.is_empty()) {
+        inquiry.push_str(&format!(",vendor-specific={}", esc(vs)));
+    }
     args.extend([
         "-device".into(),
         format!(
-            "{device},bus={bus},scsi-id={},lun=0,drive={id}{loop_names}",
+            "{device},bus={bus},scsi-id={},lun=0,drive={id}{loop_names}{inquiry}",
             drive.target
         ),
     ]);
@@ -1284,6 +1333,8 @@ pub struct Start {
     pub ephemeral: bool,
     /// Boot with drives detached (diskless to firmware).
     pub prom_only: bool,
+    /// Optional `--rtc` override (`host`, `vm`, or ISO-8601 timestamp).
+    pub rtc: Option<String>,
     /// `cli` or `app`, as `run.json` records it.
     pub started_by: &'static str,
     pub runtime: Option<Runtime>,
@@ -1429,6 +1480,9 @@ fn start_background_inner(
     }
     if start.prom_only {
         child.arg("--prom-only");
+    }
+    if let Some(rtc) = &start.rtc {
+        child.arg("--rtc").arg(rtc);
     }
     if let Some(runtime) = &start.runtime {
         child.args(runtime.runner_arguments());
@@ -1699,6 +1753,8 @@ pub struct LaunchOptions {
     pub ephemeral_dir: Option<PathBuf>,
     /// Boot with drives detached (diskless to firmware).
     pub prom_only: bool,
+    /// Optional `--rtc` override (`host`, `vm`, or ISO-8601 timestamp).
+    pub rtc: Option<String>,
     /// The command line runs it on the terminal: no starter is waiting, so a
     /// cancel found once the lock is held is left over from an earlier stop.
     pub foreground: bool,
@@ -1713,6 +1769,10 @@ pub struct Launched {
     pid: u32,
     /// QEMU's console chardev, QMP and event stream.
     pub sockets: RunSockets,
+    /// Name of the primary node-0 console line (`l1`, `ioc3_a`, ...).
+    pub primary_console: String,
+    /// Non-primary node-0 serial lines: `(name, tcp_port, unix_socket)`.
+    pub extra_consoles: Vec<(String, u16, Option<PathBuf>)>,
     #[cfg(unix)]
     pub private: Option<run_record::PrivatePaths>,
     pub name: String,
@@ -1991,6 +2051,7 @@ pub fn launch(
         android_ahb,
         user_network,
         display_path,
+        options.rtc.as_deref(),
     )?;
     args.splice(0..0, rt.data_arguments());
     let mode = file.network.mode.as_str();
@@ -2045,13 +2106,21 @@ pub fn launch(
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     );
+    let primary_console = origami_machine::serial::default_console(offering)?;
+    let primary_name = file
+        .machine
+        .console
+        .as_deref()
+        .unwrap_or(primary_console)
+        .to_owned();
     #[cfg(unix)]
     let sockets = private
         .as_ref()
         .map_or_else(|| RunSockets::of(state_dir), |p| Ok(RunSockets::from(p)))?;
     #[cfg(not(unix))]
     let sockets = RunSockets::of(state_dir)?;
-    background_arguments(&mut args, file, once, &sockets, true, &name, paused)?;
+    let extra_consoles =
+        background_arguments(&mut args, file, offering, once, &sockets, true, &name, paused)?;
     let removable = file
         .drive
         .iter()
@@ -2069,6 +2138,11 @@ pub fn launch(
     if ours {
         for path in [&sockets.console, &sockets.qmp, &sockets.events] {
             let _ = fs::remove_file(path);
+        }
+        for (_, _, sock) in &extra_consoles {
+            if let Some(path) = sock {
+                let _ = fs::remove_file(path);
+            }
         }
     }
     let mut command = packaged_command(&qemu);
@@ -2118,6 +2192,8 @@ pub fn launch(
             pid: child.id(),
             child: Some(child),
             sockets,
+            primary_console: primary_name,
+            extra_consoles,
             #[cfg(unix)]
             private: private.clone(),
             name,
@@ -2158,24 +2234,56 @@ pub fn launch(
     }
 }
 
-/// The options a background run adds to [`arguments_with`]: the console and
-/// QMP endpoints on Unix sockets, and an events-only QMP when `events` is
-/// given, the process name, `-S` for a start paused, and the unsupported
-/// options last.
+/// The options a background run adds to [`arguments_with`]: brokered
+/// chardevs for every node-0 serial line on Unix sockets, QMP endpoints
+/// (plus an events-only QMP when `events` is given), the process name, `-S`
+/// for a start paused, and the unsupported options last.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn background_arguments(
     args: &mut Vec<String>,
     file: &MachineFile,
+    offering: &Offering,
     once: &[String],
     sockets: &RunSockets,
     events: bool,
     name: &str,
     paused: bool,
-) -> Result<()> {
-    let serial = format!(
-        "socket,id=origami-console,path={},server=on,wait=off,logfile=logs/serial.log,logappend=on",
-        qemu_path_option(&sockets.console)
-    );
-    log_primary_serial(args, serial)?;
+) -> Result<Vec<(String, u16, Option<PathBuf>)>> {
+    strip_serial_args(args);
+    let primary_default = origami_machine::serial::default_console(offering)?;
+    let primary = file.machine.console.as_deref().unwrap_or(primary_default);
+    let mut extras = Vec::new();
+    let mut idx = 0usize;
+    for line in origami_machine::serial::console_choices(offering) {
+        let log = format!("logs/serial-{}.log", line.name);
+        if line.name == primary {
+            let serial = format!(
+                "socket,id=origami-console,path={},server=on,wait=off,logfile={log},logappend=on",
+                qemu_path_option(&sockets.console)
+            );
+            args.extend([
+                "-chardev".into(),
+                serial,
+                "-serial".into(),
+                "chardev:origami-console".into(),
+            ]);
+        } else {
+            idx += 1;
+            let sock = sockets.serial_socket(idx);
+            let id = format!("origami-serial-{}", line.name);
+            let chardev = format!(
+                "socket,id={id},path={},server=on,wait=off,logfile={log},logappend=on",
+                qemu_path_option(&sock)
+            );
+            args.extend([
+                "-chardev".into(),
+                chardev,
+                "-serial".into(),
+                format!("chardev:{id}"),
+            ]);
+            extras.push((line.name, 0, Some(sock)));
+        }
+    }
     let monitors = [Some(&sockets.qmp), events.then_some(&sockets.events)];
     for path in monitors.into_iter().flatten() {
         args.extend([
@@ -2191,7 +2299,41 @@ pub(crate) fn background_arguments(
     if paused {
         args.push("-S".into());
     }
-    append_extra_args(args, file, once)
+    append_extra_args(args, file, once)?;
+    Ok(extras)
+}
+
+fn strip_serial_args(args: &mut Vec<String>) {
+    let mut i = 0;
+    while i + 1 < args.len() {
+        if args[i] == "-serial" {
+            args.drain(i..i + 2);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn bound_port_chardev(id: &str, socket: &str) -> Result<String> {
+    if let Some(addr) = socket
+        .strip_prefix("tcp:")
+        .or_else(|| (!socket.starts_with('/') && !socket.starts_with("unix:") && socket.contains(':')).then_some(socket))
+    {
+        let parsed: std::net::SocketAddr = addr
+            .parse()
+            .map_err(|_| format!("invalid TCP port binding address '{socket}'"))?;
+        Ok(format!(
+            "socket,id={id},host={},port={},server=on,wait=off",
+            parsed.ip(),
+            parsed.port()
+        ))
+    } else {
+        let path = socket.strip_prefix("unix:").unwrap_or(socket);
+        Ok(format!(
+            "socket,id={id},path={},server=on,wait=off",
+            qemu_path_option(Path::new(path))
+        ))
+    }
 }
 
 #[cfg(unix)]
@@ -2231,6 +2373,7 @@ fn log_tail(path: &Path, start: u64) -> String {
     lines[lines.len().saturating_sub(6)..].join("\n")
 }
 
+#[cfg(test)]
 fn log_primary_serial(args: &mut Vec<String>, chardev: String) -> Result<()> {
     let serial = args
         .windows(2)
@@ -2463,6 +2606,7 @@ mod tests {
                 cpus_per_node: offering.cpus_per_node[0],
                 memory_per_node: format!("{}MiB", offering.memory.default),
                 console: None,
+                rtc: None,
                 processor: None,
             },
             identity: None,
@@ -2470,6 +2614,7 @@ mod tests {
             pipe: vec![],
             drive: vec![],
             share: vec![],
+            port: vec![],
             firmware: None,
             firstboot: None,
             engine: origami_machine::model::EngineChoice::qemu(&[]),
@@ -2579,7 +2724,10 @@ mod tests {
         let file = machine(offering);
         let mut args = vec!["-serial".into(), "stdio".into()];
         let sockets = RunSockets::from(&paths);
-        background_arguments(&mut args, &file, &[], &sockets, true, "test", false).unwrap();
+        background_arguments(
+            &mut args, &file, offering, &[], &sockets, true, "test", false,
+        )
+        .unwrap();
         let joined = args.join(" ");
         assert!(joined.contains("path=/private/"), "{joined}");
         assert!(joined.contains("unix:/private/"), "{joined}");
@@ -2594,11 +2742,15 @@ mod tests {
         let paths =
             run_record::PrivatePaths::new(Path::new("/private"), machine_dir.path()).unwrap();
         let machines = test_machines();
-        let file = machine(preset(&machines, "origin200-1").unwrap());
+        let offering = preset(&machines, "origin200-1").unwrap();
+        let file = machine(offering);
         for paused in [false, true] {
             let mut args = vec!["-serial".into(), "stdio".into()];
             let sockets = RunSockets::from(&paths);
-            background_arguments(&mut args, &file, &[], &sockets, true, "test", paused).unwrap();
+            background_arguments(
+                &mut args, &file, offering, &[], &sockets, true, "test", paused,
+            )
+            .unwrap();
             assert_eq!(args.iter().any(|arg| arg == "-S"), paused);
         }
     }
@@ -2664,6 +2816,7 @@ mod tests {
             false,
             true,
             None,
+            None,
         )
         .unwrap();
         let network = args.windows(2).find(|arg| arg[0] == "-netdev").unwrap();
@@ -2691,6 +2844,7 @@ mod tests {
             DriveCache::default(),
             false,
             true,
+            None,
             None,
         )
         .unwrap();
@@ -2745,6 +2899,7 @@ mod tests {
             DriveCache::default(),
             false,
             true,
+            None,
             None,
         )
         .unwrap();
@@ -2998,6 +3153,10 @@ mod tests {
                 image: "disk.qcow2".into(),
                 read_only: false,
                 overlay: false,
+                vendor: None,
+                product: None,
+                serial: None,
+                vendor_specific: None,
             });
             let args = arguments(
                 &machines,
@@ -3261,6 +3420,10 @@ mod tests {
                 image: "system.qcow2".into(),
                 read_only: false,
                 overlay: false,
+                vendor: None,
+                product: None,
+                serial: None,
+                vendor_specific: None,
             });
             let args = arguments(
                 &machines,
@@ -3301,6 +3464,10 @@ mod tests {
                 image: "/images/irix.chd".into(),
                 read_only: false,
                 overlay,
+                vendor: None,
+                product: None,
+                serial: None,
+                vendor_specific: None,
             });
             let args = arguments(
                 &machines,
@@ -3423,6 +3590,10 @@ mod tests {
             image: image.into(),
             read_only,
             overlay: false,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         };
         file.drive = vec![
             drive("a", "a.qcow2", false),
@@ -3441,6 +3612,7 @@ mod tests {
                 cache,
                 false,
                 false,
+                None,
                 None,
             )
             .unwrap();
@@ -3619,6 +3791,109 @@ mod tests {
     }
 
     #[test]
+    fn background_arguments_broker_every_node0_uart_without_serial_none() {
+        let machines = test_machines();
+        let fuel = preset(&machines, "fuel-1").unwrap();
+        let file = machine(fuel);
+        let mut args =
+            arguments(&machines, Path::new("/machine"), &file, fuel, Display::None).unwrap();
+        let sockets = RunSockets::of(Path::new("/machine")).unwrap();
+        let extras = background_arguments(
+            &mut args, &file, fuel, &[], &sockets, true, "test", false,
+        )
+        .unwrap();
+        assert_eq!(extras.len(), 2);
+        assert_eq!(extras[0].0, "ioc3_a");
+        assert_eq!(extras[1].0, "ioc3_b");
+        let serials: Vec<&str> = args
+            .windows(2)
+            .filter(|p| p[0] == "-serial")
+            .map(|p| p[1].as_str())
+            .collect();
+        assert_eq!(
+            serials,
+            [
+                "chardev:origami-console",
+                "chardev:origami-serial-ioc3_a",
+                "chardev:origami-serial-ioc3_b"
+            ]
+        );
+        assert!(!serials.contains(&"none"));
+        assert!(args
+            .iter()
+            .any(|a| a.contains("logfile=logs/serial-l1.log")));
+        assert!(args
+            .iter()
+            .any(|a| a.contains("logfile=logs/serial-ioc3_a.log")));
+        assert!(args
+            .iter()
+            .any(|a| a.contains("logfile=logs/serial-ioc3_b.log")));
+    }
+
+    #[test]
+    fn drive_inquiry_properties_and_rtc_and_parallel_port_emit_qemu_flags() {
+        let machines = test_machines();
+        let fuel = preset(&machines, "fuel-1").unwrap();
+        let mut file = machine(fuel);
+        file.machine.rtc = Some("2001-09-09T01:46:40Z".into());
+        file.drive.push(origami_machine::Drive {
+            name: "disk1".into(),
+            kind: "disk".into(),
+            bus: 0,
+            target: 1,
+            image: "stone.raw".into(),
+            read_only: false,
+            overlay: false,
+            vendor: Some("SGI".into()),
+            product: Some("ST373453FC".into()),
+            serial: Some("SW-0001".into()),
+            vendor_specific: Some("REV,A".into()),
+        });
+        file.port.push(origami_machine::PortBinding {
+            name: "plp0".into(),
+            socket: "/run/dongle.sock".into(),
+            protocol: "raw".into(),
+        });
+        let args =
+            arguments(&machines, Path::new("/machine"), &file, fuel, Display::None).unwrap();
+        assert!(args
+            .windows(2)
+            .any(|p| p == ["-rtc", "base=2001-09-09T01:46:40"]));
+        let dev = args
+            .iter()
+            .find(|a| a.starts_with("scsi-hd,"))
+            .expect("scsi-hd");
+        assert!(dev.contains(",vendor=SGI"), "{dev}");
+        assert!(dev.contains(",product=ST373453FC"), "{dev}");
+        assert!(dev.contains(",serial=SW-0001"), "{dev}");
+        assert!(dev.contains(",vendor-specific=REV,,A"), "{dev}");
+        assert!(args
+            .windows(2)
+            .any(|p| p == ["-parallel", "chardev:origami-port-plp0"]));
+        assert!(args
+            .iter()
+            .any(|a| a.starts_with("socket,id=origami-port-plp0,path=/run/dongle.sock")));
+
+        // Explicit --rtc override beats machine.toml.
+        let args = launch_arguments(
+            &machines,
+            Path::new("/machine"),
+            Path::new("/machine"),
+            &file,
+            fuel,
+            Display::None,
+            None,
+            DriveCache::default(),
+            false,
+            false,
+            None,
+            Some("host"),
+        )
+        .unwrap();
+        assert!(args.windows(2).any(|p| p == ["-rtc", "base=localtime"]));
+    }
+
+    #[test]
     fn vnc_port_maps_to_qemu_display_offset() {
         let machines = test_machines();
         let offer = preset(&machines, "origin200-1").unwrap();
@@ -3721,6 +3996,7 @@ mod tests {
             true,
             false,
             None,
+            None,
         )
         .unwrap();
         assert!(args
@@ -3745,6 +4021,7 @@ mod tests {
             false,
             false,
             Some(private),
+            None,
         )
         .unwrap();
         assert!(args
@@ -3825,6 +4102,7 @@ mod tests {
                 DriveCache::default(),
                 false,
                 false,
+                None,
                 None,
             )
             .unwrap();
@@ -3959,9 +4237,13 @@ mod tests {
         assert_eq!(sockets.console, dir.join("state/console.sock"));
         assert_eq!(sockets.events, dir.join("state/events.sock"));
         let machines = test_machines();
-        let file = machine(preset(&machines, "origin200-1").unwrap());
+        let offering = preset(&machines, "origin200-1").unwrap();
+        let file = machine(offering);
         let mut args = vec!["-serial".into(), "stdio".into()];
-        background_arguments(&mut args, &file, &[], &sockets, true, "test", false).unwrap();
+        background_arguments(
+            &mut args, &file, offering, &[], &sockets, true, "test", false,
+        )
+        .unwrap();
         let joined = args.join(" ");
         assert!(
             joined.contains("unix:/machines/o2/state/qmp.sock,server=on"),

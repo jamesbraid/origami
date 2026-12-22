@@ -327,6 +327,10 @@ pub(crate) fn attach_request(file: &Path, target: u32, overlay: bool) -> crate::
         kind: crate::DriveKind::Disk,
         target,
         overlay: overlay && origami_machine::is_chd(file),
+        vendor: None,
+        product: None,
+        serial: None,
+        vendor_specific: None,
     }
 }
 

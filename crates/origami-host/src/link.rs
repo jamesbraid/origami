@@ -25,7 +25,7 @@ pub const PRIME_BYTES: u64 = 1 << 20;
 pub struct Link {
     port: AtomicU16,
     log: PathBuf,
-    attached: PathBuf,
+    attached: Option<PathBuf>,
     /// Where the serial log stood when the runner began: later bytes are the
     /// guest's and reach the ring on first connect.
     log_from: u64,
@@ -43,8 +43,37 @@ impl Link {
     /// has not connected yet.
     pub fn new(dir: &Path) -> (Arc<Link>, Vec<u8>) {
         let log = dir.join("logs/serial.log");
-        let attached = origami_machine::control::console_attached_path(dir);
-        let _ = fs::remove_file(&attached);
+        Self::new_at(dir, log, true)
+    }
+
+    /// Create a link backed by `logs/serial-<line>.log`. On Unix, the primary
+    /// line keeps `logs/serial.log` symlinked to it (migrating a plain file
+    /// first so prior output is preserved).
+    pub fn new_for_line(dir: &Path, line: &str, primary: bool) -> (Arc<Link>, Vec<u8>) {
+        let logs = dir.join("logs");
+        let _ = fs::create_dir_all(&logs);
+        let filename = format!("serial-{line}.log");
+        let log = logs.join(&filename);
+        #[cfg(unix)]
+        if primary {
+            let alias = logs.join("serial.log");
+            let is_symlink = fs::symlink_metadata(&alias).is_ok_and(|m| m.file_type().is_symlink());
+            if !is_symlink && alias.is_file() && !log.exists() {
+                let _ = fs::rename(&alias, &log);
+            }
+            if is_symlink || !alias.exists() {
+                let _ = fs::remove_file(&alias);
+                let _ = std::os::unix::fs::symlink(&filename, &alias);
+            }
+        }
+        Self::new_at(dir, log, primary)
+    }
+
+    fn new_at(dir: &Path, log: PathBuf, primary: bool) -> (Arc<Link>, Vec<u8>) {
+        let attached = primary.then(|| origami_machine::control::console_attached_path(dir));
+        if let Some(path) = &attached {
+            let _ = fs::remove_file(path);
+        }
         let (tail, len) = read_tail(&log, PRIME_BYTES);
         let link = Arc::new(Link {
             port: AtomicU16::new(0),
@@ -58,6 +87,10 @@ impl Link {
             }),
         });
         (link, tail)
+    }
+
+    pub fn log_path(&self) -> &Path {
+        &self.log
     }
 
     /// The serial log's length when the runner began: this run's output
@@ -124,7 +157,9 @@ impl Link {
             }
         };
         writer.append(&missed);
-        let _ = fs::write(&self.attached, b"");
+        if let Some(path) = &self.attached {
+            let _ = fs::write(path, b"");
+        }
         g.stream = Some(stream);
         drop(g);
         thread::Builder::new()

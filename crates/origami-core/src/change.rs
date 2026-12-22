@@ -22,6 +22,10 @@ pub enum Change {
     SetGraphics(GraphicsRequest),
     /// The serial line the console uses; none for the machine's default.
     SetConsole(Option<String>),
+    /// Guest RTC mode (`host`, `vm`, or ISO-8601 timestamp); none clears it.
+    SetRtc(Option<String>),
+    /// Bind a secondary UART or parallel port (`plp0`) to a socket.
+    BindPort(origami_machine::PortBinding),
     /// Draw on the host GPU. Refused to turn on for a machine whose boards
     /// cannot, or that another engine runs.
     SetHostGpu(bool),
@@ -61,6 +65,8 @@ impl Change {
         match self {
             Self::SetGraphics(_) => "changing its graphics",
             Self::SetConsole(_) => "changing its console",
+            Self::SetRtc(_) => "changing its clock",
+            Self::BindPort(_) => "changing its port bindings",
             Self::SetHostGpu(_) => "changing its GPU-accelerated graphics",
             Self::SetNvram(_) => "reading or changing its NVRAM",
             Self::SetNetwork(_) | Self::AddForward(_) | Self::RemoveForward(_) => {
@@ -231,6 +237,33 @@ impl Staged<'_> {
                 self.dirty = true;
                 Ok(())
             }
+            Change::SetRtc(rtc) => {
+                if let Some(value) = rtc.as_deref() {
+                    origami_machine::parse_rtc(value)?;
+                }
+                self.file.machine.rtc = rtc.clone();
+                let label = rtc.as_deref().unwrap_or("default");
+                self.report.result(format!("rtc: {label}"));
+                self.dirty = true;
+                Ok(())
+            }
+            Change::BindPort(binding) => {
+                let catalogue = self.check()?;
+                let offer = self.offering(&catalogue)?;
+                origami_machine::validate_ports(offer, std::slice::from_ref(binding))?;
+                if let Some(existing) = self.file.port.iter_mut().find(|p| p.name == binding.name) {
+                    *existing = binding.clone();
+                } else {
+                    self.file.port.push(binding.clone());
+                }
+                self.check()?;
+                self.report.result(format!(
+                    "port {} -> {} ({})",
+                    binding.name, binding.socket, binding.protocol
+                ));
+                self.dirty = true;
+                Ok(())
+            }
             Change::SetHostGpu(on) => self.set_host_gpu(*on),
             Change::SetNvram(settings) => {
                 if self.store.is_none() {
@@ -307,6 +340,10 @@ impl Staged<'_> {
                     image,
                     read_only: request.kind == crate::DriveKind::Cdrom,
                     overlay: request.overlay,
+                    vendor: request.vendor.clone(),
+                    product: request.product.clone(),
+                    serial: request.serial.clone(),
+                    vendor_specific: request.vendor_specific.clone(),
                 });
                 self.check()?;
                 self.report.result(format!("attached {}", path.display()));
@@ -614,6 +651,10 @@ impl Staged<'_> {
             image: format!("drives/{}", path.file_name().unwrap().to_string_lossy()),
             read_only: false,
             overlay: false,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         });
         self.report.result(format!("created {}", path.display()));
         self.dirty = true;
@@ -670,12 +711,14 @@ mod tests {
                 processor: None,
                 memory_per_node: format!("{}MiB", offer.memory.default),
                 console: None,
+                rtc: None,
             },
             identity: None,
             network: Network::default(),
             pipe,
             drive: vec![],
             share: vec![],
+            port: vec![],
             firmware: None,
             firstboot: None,
             engine,

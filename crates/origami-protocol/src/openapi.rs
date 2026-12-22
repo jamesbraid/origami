@@ -43,6 +43,41 @@ pub fn schema() -> Value {
                     "responses": { "200": { "description": "Chunked text/event-stream" } }
                 }
             },
+            "/v1/logs": {
+                "get": {
+                    "summary": "Read or follow runner, shares, or serial UART logs",
+                    "parameters": [
+                        { "name": "stream", "in": "query", "schema": { "type": "string", "default": "runner" } },
+                        { "name": "since", "in": "query", "schema": { "type": "integer" } },
+                        { "name": "lines", "in": "query", "schema": { "type": "integer" } },
+                        { "name": "follow", "in": "query", "schema": { "type": "boolean", "default": false } }
+                    ],
+                    "responses": {
+                        "200": { "description": "Reply envelope with log content/offset, or text/event-stream when follow=true" }
+                    }
+                }
+            },
+            "/v1/port": {
+                "get": {
+                    "summary": "List bound peripheral ports",
+                    "responses": { "200": { "description": "Reply envelope with bound ports" } }
+                }
+            },
+            "/v1/port/{name}/bind": {
+                "post": {
+                    "summary": "Bind a secondary UART or parallel port (plp0) to a Unix or TCP socket (raw or rfc2217)",
+                    "parameters": [
+                        { "name": "name", "in": "path", "required": true, "schema": { "type": "string" } }
+                    ],
+                    "responses": { "200": { "description": "Reply envelope with binding metadata" } }
+                }
+            },
+            "/v1/serial": {
+                "get": {
+                    "summary": "List active UARTs with ring offsets, lease holders, and bound sockets",
+                    "responses": { "200": { "description": "Reply envelope with active UARTs" } }
+                }
+            },
             "/v1/lifecycle/{action}": {
                 "post": {
                     "summary": "Control machine lifecycle (stop, quit, reset, power-button, nmi, pause, resume, cont, audio-mute)",

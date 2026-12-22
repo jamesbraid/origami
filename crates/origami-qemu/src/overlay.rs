@@ -871,6 +871,10 @@ mod tests {
             image: "base.chd".into(),
             read_only: false,
             overlay: false,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         });
         assert!(prepare(Path::new("/unused"), dir.path(), &file, true, &|| false).is_err());
     }
@@ -921,6 +925,10 @@ mod tests {
                 image: "a.qcow2".into(),
                 read_only: false,
                 overlay: false,
+                vendor: None,
+                product: None,
+                serial: None,
+                vendor_specific: None,
             },
             origami_machine::Drive {
                 name: "disk2".into(),
@@ -930,6 +938,10 @@ mod tests {
                 image: "b.raw".into(),
                 read_only: false,
                 overlay: false,
+                vendor: None,
+                product: None,
+                serial: None,
+                vendor_specific: None,
             },
             origami_machine::Drive {
                 name: "cdrom4".into(),
@@ -939,6 +951,10 @@ mod tests {
                 image: "c.iso".into(),
                 read_only: true,
                 overlay: false,
+                vendor: None,
+                product: None,
+                serial: None,
+                vendor_specific: None,
             },
         ];
         let tool = FakeTool(Default::default());

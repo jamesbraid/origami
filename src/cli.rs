@@ -101,6 +101,11 @@ pub enum Action {
         #[command(subcommand)]
         action: SerialAction,
     },
+    /// List or bind secondary UART and parallel peripheral ports
+    Port {
+        #[command(subcommand)]
+        action: PortAction,
+    },
     /// Configure and drive guest OS installation
     Install {
         #[command(subcommand)]
@@ -133,6 +138,9 @@ pub enum ConfigAction {
         /// Serial console line (or "default" for the machine's default)
         #[arg(long, value_name = "PORT", group = "what")]
         console: Option<String>,
+        /// Guest RTC mode (`host`, `vm`, ISO-8601 timestamp, or "default")
+        #[arg(long, value_name = "ISO8601|host|vm", group = "what")]
+        rtc: Option<String>,
         /// Give a machine setting a new value, such as prid=0xe24; repeatable
         #[arg(long = "set", value_name = "NAME[.SLOT]=VALUE", value_parser = parse_setting, group = "what")]
         settings: Vec<(String, String)>,
@@ -189,6 +197,18 @@ pub enum DriveAction {
         /// Keep writes in an overlay file instead of modifying the base image
         #[arg(long)]
         overlay: bool,
+        /// SCSI INQUIRY vendor string override (max 8 bytes recommended)
+        #[arg(long, value_name = "STR")]
+        vendor: Option<String>,
+        /// SCSI INQUIRY product string override (max 16 bytes recommended)
+        #[arg(long, value_name = "STR")]
+        product: Option<String>,
+        /// SCSI INQUIRY serial string override
+        #[arg(long, value_name = "STR")]
+        serial: Option<String>,
+        /// SCSI INQUIRY vendor-specific string override
+        #[arg(long, value_name = "STR")]
+        vendor_specific: Option<String>,
     },
     /// Detach a drive without deleting its image
     Detach { name: String },
@@ -305,6 +325,37 @@ pub enum SerialAction {
         #[arg(long)]
         since: Option<u64>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PortAction {
+    /// List configured and live peripheral port bindings
+    Ls,
+    /// Bind a secondary UART or parallel port (plp0) to a Unix or TCP socket
+    Bind {
+        #[arg(value_name = "PORT")]
+        port: String,
+        #[arg(value_name = "SOCKET")]
+        socket: String,
+        /// Wire protocol (`raw` or `rfc2217`)
+        #[arg(long, value_enum, default_value = "raw")]
+        protocol: PortProtocol,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum PortProtocol {
+    Raw,
+    Rfc2217,
+}
+
+impl PortProtocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Raw => "raw",
+            Self::Rfc2217 => "rfc2217",
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -580,6 +631,9 @@ pub struct RunArgs {
     /// Boot with drives detached (diskless to firmware)
     #[arg(long)]
     pub prom_only: bool,
+    /// Guest RTC mode (`host`, `vm`, or ISO-8601 timestamp)
+    #[arg(long, value_name = "ISO8601|host|vm")]
+    pub rtc: Option<String>,
     /// Engine to run the machine with
     #[arg(long, value_enum)]
     pub engine: Option<EngineChoice>,
@@ -626,6 +680,9 @@ pub struct ServeArgs {
     /// Boot with drives detached (diskless to firmware)
     #[arg(long)]
     pub prom_only: bool,
+    /// Guest RTC mode (`host`, `vm`, or ISO-8601 timestamp)
+    #[arg(long, value_name = "ISO8601|host|vm")]
+    pub rtc: Option<String>,
     /// `cli` or `app`, for the run record
     #[arg(long, default_value = "cli")]
     pub started_by: String,

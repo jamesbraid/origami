@@ -65,6 +65,13 @@ impl std::fmt::Display for Exit {
     }
 }
 
+/// An additional node-0 serial line beyond the primary console.
+pub struct ExtraConsole {
+    pub name: String,
+    pub port: u16,
+    pub socket: Option<std::path::PathBuf>,
+}
+
 /// What an engine's launch gives the runner to host.
 pub struct Hosted {
     pub session: Arc<dyn Session>,
@@ -75,6 +82,12 @@ pub struct Hosted {
     pub engine_console: u16,
     /// The engine's console endpoint, when it is a Unix socket.
     pub engine_socket: Option<std::path::PathBuf>,
+    /// Name of the primary node-0 console line (`l1`, `ioc3_a`, ...).
+    pub primary_console: Option<String>,
+    /// Additional brokered node-0 serial lines.
+    pub extra_consoles: Vec<ExtraConsole>,
+    /// Peripheral port bindings configured in `machine.toml`.
+    pub port_bindings: Vec<origami_machine::PortBinding>,
     /// QMP's port; zero for an engine without one or one on `qmp_socket`.
     pub qmp_port: u16,
     pub qmp_socket: Option<std::path::PathBuf>,
@@ -201,6 +214,17 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
             engine: "qemu",
             engine_console: 0,
             engine_socket: Some(launched.sockets.console.clone()),
+            primary_console: Some(launched.primary_console.clone()),
+            extra_consoles: launched
+                .extra_consoles
+                .iter()
+                .map(|(name, port, socket)| ExtraConsole {
+                    name: name.clone(),
+                    port: *port,
+                    socket: socket.clone(),
+                })
+                .collect(),
+            port_bindings: a.file.port.clone(),
             qmp_port: 0,
             qmp_socket: Some(launched.sockets.qmp.clone()),
             events_port: 0,
@@ -331,9 +355,7 @@ fn host_impl(
     register: bool,
     start: impl FnOnce(Wake) -> Result<Hosted>,
 ) -> Result<Exit> {
-    let (link, tail) = Link::new(state_dir);
-    let (broker, writer) = Broker::new(Config::default(), &tail, LinkSink(link.clone()));
-    link.set_writer(writer);
+    let mut link_and_broker: Option<(Arc<Link>, Arc<Broker<LinkSink>>)> = None;
     let woken = Arc::new((Mutex::new(false), Condvar::new()));
     let wake: Wake = {
         let woken = woken.clone();
@@ -343,22 +365,69 @@ fn host_impl(
         })
     };
     let hosted = start(wake)?;
+    let (link, tail) = match &hosted.primary_console {
+        Some(name) if !name.is_empty() => Link::new_for_line(state_dir, name, true),
+        _ => Link::new(state_dir),
+    };
+    let (broker, writer) = Broker::new(Config::default(), &tail, LinkSink(link.clone()));
+    link.set_writer(writer);
+    let _ = link_and_broker.insert((link.clone(), broker.clone()));
     let session = hosted.session.clone();
     if let Some(path) = &hosted.engine_socket {
         link.set_socket(path.clone());
     } else {
         link.set_port(hosted.engine_console);
     }
-    let host = Host::with_dirs(
+    let primary_name = hosted
+        .primary_console
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "console".into());
+    let mut line_specs = vec![crate::host::SerialLineSpec {
+        name: primary_name,
+        primary: true,
+        broker: broker.clone(),
+        link: link.clone(),
+    }];
+    for extra in &hosted.extra_consoles {
+        let (x_link, x_tail) = Link::new_for_line(state_dir, &extra.name, false);
+        let (x_broker, x_writer) =
+            Broker::new(Config::default(), &x_tail, LinkSink(x_link.clone()));
+        x_link.set_writer(x_writer);
+        if let Some(path) = &extra.socket {
+            x_link.set_socket(path.clone());
+        } else {
+            x_link.set_port(extra.port);
+        }
+        line_specs.push(crate::host::SerialLineSpec {
+            name: extra.name.clone(),
+            primary: false,
+            broker: x_broker,
+            link: x_link,
+        });
+    }
+    let host = Host::with_lines(
         hosted.engine,
         dir,
         state_dir,
         ephemeral,
         session.clone(),
-        broker.clone(),
-        link.clone(),
+        line_specs,
         hosted.removable,
     );
+    let mut static_ports = Vec::new();
+    for binding in &hosted.port_bindings {
+        if binding.name == "plp0" {
+            static_ports.push(binding.clone());
+        } else if let Err(err) = host.bind_port(&binding.name, &binding.socket, &binding.protocol) {
+            eprintln!(
+                "origami: cannot bind port {}: {}",
+                binding.name,
+                err.error.unwrap_or_default()
+            );
+        }
+    }
+    host.set_static_ports(static_ports);
 
     let bound = (|| -> std::io::Result<_> {
         if let Some(path) = control_socket {
@@ -551,6 +620,9 @@ mod tests {
                     engine: "fake",
                     engine_console: 0,
                     engine_socket: None,
+                    primary_console: None,
+                    extra_consoles: Vec::new(),
+                    port_bindings: Vec::new(),
                     qmp_port: 0,
                     qmp_socket: None,
                     events_port: 0,
@@ -623,6 +695,9 @@ mod private_tests {
                     engine: "fake",
                     engine_console: 0,
                     engine_socket: Some(serial),
+                    primary_console: None,
+                    extra_consoles: Vec::new(),
+                    port_bindings: Vec::new(),
                     qmp_port: 0,
                     qmp_socket: None,
                     events_port: 0,
@@ -729,6 +804,9 @@ mod private_tests {
                     engine: "fake",
                     engine_console: 0,
                     engine_socket: Some(serial),
+                    primary_console: None,
+                    extra_consoles: Vec::new(),
+                    port_bindings: Vec::new(),
                     qmp_port: 0,
                     qmp_socket: None,
                     events_port: 0,

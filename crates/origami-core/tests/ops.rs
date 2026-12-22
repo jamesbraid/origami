@@ -140,6 +140,10 @@ fn attach(image: &Path, target: u32) -> Change {
         kind: DriveKind::Disk,
         target,
         overlay: false,
+        vendor: None,
+        product: None,
+        serial: None,
+        vendor_specific: None,
     })
 }
 

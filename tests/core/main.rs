@@ -108,6 +108,10 @@ fn a_failing_step_leaves_machine_toml_and_the_stores_untouched() {
             kind: DriveKind::Disk,
             target,
             overlay: false,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         })
     };
     let nvram = Change::SetNvram(vec![("console".into(), "d".into())]);

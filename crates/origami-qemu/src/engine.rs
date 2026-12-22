@@ -246,7 +246,7 @@ impl Engine for QemuEngine {
         args.extend(["-audio".into(), "none".into()]);
         let sockets = runtime::RunSockets::of(dir.path())?;
         runtime::background_arguments(
-            &mut args, &file, &w.once, &sockets, false, &w.name, w.paused,
+            &mut args, &file, offering, &w.once, &sockets, false, &w.name, w.paused,
         )?;
         let removable = file
             .drive

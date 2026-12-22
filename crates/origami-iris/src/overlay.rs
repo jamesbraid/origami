@@ -242,6 +242,10 @@ mod tests {
             image: "base.chd".into(),
             read_only: false,
             overlay: true,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         });
         let paths = prepare(dir.path(), &file).unwrap();
         assert_eq!(paths.len(), 1);
@@ -271,6 +275,10 @@ mod tests {
             image: "base.chd".into(),
             read_only: false,
             overlay: true,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         });
         let first = prepare(dir.path(), &file).unwrap().remove(0);
         std::fs::write(&first.diff, b"guest writes").unwrap();
@@ -308,6 +316,10 @@ mod tests {
             image: "base.chd".into(),
             read_only: false,
             overlay: true,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         });
         assert_eq!(prepare(dir.path(), &file).unwrap()[0].diff, old.diff);
         let root = dir.path().join("state/iris-overlays");

@@ -12,6 +12,10 @@ fn cd_request(file: &Path, target: u32) -> crate::DriveRequest {
         kind: crate::DriveKind::Cdrom,
         target,
         overlay: false,
+        vendor: None,
+        product: None,
+        serial: None,
+        vendor_specific: None,
     }
 }
 
@@ -164,6 +168,10 @@ fn stopped_android_cd_replacement_keeps_shared_old_copy_and_reclaims_unshared_co
             kind: crate::DriveKind::Cdrom,
             target: 2,
             overlay: false,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
         }))
         .unwrap();
     let interrupted = Path::new(&key).join("drives/.android-cd-4-replacement-a");
@@ -395,6 +403,10 @@ fn the_cd_change_says_why_there_is_no_drive_and_why_to_wait() {
                 kind: crate::DriveKind::Disk,
                 target,
                 overlay: false,
+                vendor: None,
+                product: None,
+                serial: None,
+                vendor_specific: None,
             }))
             .unwrap();
     }
