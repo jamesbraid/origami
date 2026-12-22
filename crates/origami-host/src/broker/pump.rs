@@ -166,14 +166,16 @@ impl RawPort {
     }
 
     pub fn shutdown(&mut self) {
+        // A repeat would dial whoever owns the freed port now.
+        let Some(accept) = self.accept.take() else {
+            return;
+        };
         self.stop.store(true, Ordering::Release);
         let _ = TcpStream::connect_timeout(&self.addr, Duration::from_secs(1));
         for s in self.live.lock().unwrap_or_else(|e| e.into_inner()).values() {
             let _ = s.shutdown(Shutdown::Both);
         }
-        if let Some(h) = self.accept.take() {
-            let _ = h.join();
-        }
+        let _ = accept.join();
     }
 }
 

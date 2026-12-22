@@ -544,3 +544,19 @@ fn perf_ring_append_throughput_and_reader_latency() {
     );
     assert!(p99 < 1_000_000, "p99 reader wake {} us", p99 / 1000);
 }
+
+#[test]
+fn a_raw_port_shut_down_twice_does_not_dial_the_port_s_next_owner() {
+    let (b, _w) = Broker::new(cfg(64), b"", Sink::default());
+    let mut port = RawPort::bind("127.0.0.1:0", b).unwrap();
+    let addr = port.local_addr();
+    port.shutdown();
+    // The OS can hand the freed port to another runner before this one drops.
+    let next = std::net::TcpListener::bind(addr).unwrap();
+    next.set_nonblocking(true).unwrap();
+    drop(port);
+    assert_eq!(
+        next.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
