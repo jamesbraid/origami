@@ -385,7 +385,125 @@ fn serve_iris(
 
 #[cfg(not(feature = "iris"))]
 fn serve_iris(_: &Path, _: Option<&Path>, _: &str, _: ServeOptions) -> Result<()> {
-    Err("this origami was built without iris; rebuild it with --features iris".into())
+    Err("this origami was built without iris; rebuild it with --features iris, or pass --iris <BIN> / set ORIGAMI_IRIS".into())
+}
+
+fn resolve_iris_bin(flag: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = flag {
+        return Some(p.to_path_buf());
+    }
+    std::env::var_os("ORIGAMI_IRIS")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serve_external_iris(
+    dir: &Path,
+    file: &origami_machine::MachineFile,
+    bin: &Path,
+    display: runtime::Display,
+    started_by: &str,
+    foreground: bool,
+    hold: bool,
+    no_audio: bool,
+    ephemeral: bool,
+    ephemeral_dir: Option<&Path>,
+    prom_only: bool,
+    rtc: Option<&str>,
+    gdb_port: Option<u16>,
+    extra_args: &[String],
+) -> Result<()> {
+    let eph = if let Some(path) = ephemeral_dir {
+        Some(control::EphemeralDir::attach(path)?)
+    } else if ephemeral {
+        control::reap_orphaned_ephemerals();
+        Some(control::EphemeralDir::create()?)
+    } else {
+        None
+    };
+    let is_ephemeral = eph.is_some();
+    let state_dir = eph.as_ref().map_or(dir, |e| e.path.as_path());
+    let lock = if is_ephemeral {
+        None
+    } else {
+        Some(control::lock_for_edit(dir, "starting it again")?)
+    };
+    let _signals = origami_qemu::interrupt::Interrupt::catch();
+    let shares = if !file.share.is_empty() && matches!(file.network.mode.as_str(), "user" | "private")
+    {
+        shares::start(dir, file)?
+    } else {
+        None
+    };
+    let guest_stream = shares.as_ref().map(|running| match &running.ports().guest {
+        shares::Listen::Tcp(port) => format!("tcp:127.0.0.1:{port}"),
+        shares::Listen::Unix(path) => format!("unix:{}", path.display()),
+    });
+    let show_display = !matches!(display, runtime::Display::None);
+    let opts = origami_iris::external::ExternalOptions {
+        bin: bin.to_path_buf(),
+        display: show_display,
+        hold,
+        no_audio,
+        ephemeral: is_ephemeral,
+        prom_only,
+        rtc: rtc.map(str::to_owned),
+        gdb_port,
+        guest_stream,
+        extra_args: extra_args.to_vec(),
+    };
+    let exit = origami_host::host_session(
+        dir,
+        state_dir,
+        is_ephemeral,
+        started_by,
+        foreground,
+        true,
+        |wake| {
+            let launched = origami_iris::external::launch(dir, state_dir, file, &opts, wake)?;
+            let debug_backend = Arc::new(origami_host::IrisDebugBackend::new_shared(
+                launched.monitor_port.clone(),
+                launched.gdb_port,
+                "mips64",
+            ));
+            Ok(origami_host::Hosted {
+                session: launched.session,
+                engine: origami_iris::ENGINE,
+                engine_console: 0,
+                engine_socket: Some(launched.primary_socket),
+                primary_console: Some(launched.primary_line),
+                extra_consoles: vec![origami_host::ExtraConsole {
+                    name: launched.secondary_line,
+                    port: 0,
+                    socket: Some(launched.secondary_socket),
+                }],
+                port_bindings: file.port.clone(),
+                qmp_port: 0,
+                qmp_socket: None,
+                events_port: 0,
+                events_socket: None,
+                gdb_port: launched.gdb_port,
+                debug_backend: Some(debug_backend),
+                name: format!("iris-{}", launched.pid),
+                engine_pid: launched.pid,
+                display_protocol: 0,
+                display_socket: None,
+                engine_version: None,
+                command_line: launched.command_line,
+                forwards: Vec::new(),
+                pcap: None,
+                removable: launched.removable,
+                connect_console: true,
+                keep: Box::new((launched.keep, lock, shares)),
+            })
+        },
+    )?;
+    drop(eph);
+    if !exit.success() {
+        return Err(format!("iris exited with {exit}").into());
+    }
+    Ok(())
 }
 
 /// The runtime a runner process serves with: the paths its parent passed, or the located product.
@@ -815,23 +933,28 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     }
                 }
             }
-            let loaded = origami_core::open(engines.of(dir), dir)?;
+            let loaded = match args.engine {
+                Some(choice) if choice == EngineChoice::Qemu => {
+                    origami_core::open(&engines.qemu, dir)?
+                }
+                _ => origami_core::open(engines.of(dir), dir)?,
+            };
             let (machines, file) = (&loaded.catalogue, &loaded.file);
+            let effective_engine = match args.engine {
+                Some(choice) => choice.as_str(),
+                None => file.engine.id.as_str(),
+            };
+            let iris = effective_engine == origami_iris::ENGINE;
+            let iris_bin = iris.then(|| resolve_iris_bin(args.iris.as_deref())).flatten();
             if let Some(choice) = args.engine {
-                if choice.as_str() != file.engine.id {
-                    return Err(format!(
-                        "machine uses engine '{}'; --engine {} override requires a matching machine",
-                        file.engine.id,
-                        choice.as_str()
-                    )
-                    .into());
+                if choice == EngineChoice::Iris && choice.as_str() != file.engine.id {
+                    origami_iris::external::resolve_profile(file)?;
                 }
             }
             let offer = loaded.offering()?;
             let display = args.display.resolve_for(!file.pipe.is_empty(), args.detach)?;
-            let iris = file.engine.id == origami_iris::ENGINE;
-            if iris && !args.engine_args.is_empty() {
-                return Err("--engine-arg does not apply to an iris machine".into());
+            if iris && iris_bin.is_none() && !args.engine_args.is_empty() {
+                return Err("--engine-arg does not apply to the linked-in iris engine".into());
             }
             if !json_out {
                 match display {
@@ -869,6 +992,8 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     icount: args.icount,
                     pcap_file: args.pcap.clone(),
                     gdb_port: args.gdb,
+                    engine: args.engine.map(|e| e.as_str().to_owned()),
+                    iris: iris_bin.clone(),
                     started_by: "cli",
                     runtime: qemu_override.then(|| rt.clone()),
                     options: Default::default(),
@@ -904,19 +1029,38 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     }
                 }
             } else if iris {
-                let shared = matches!(display, runtime::Display::Shm { .. });
-                serve_iris(
-                    dir,
-                    None,
-                    "cli",
-                    ServeOptions {
-                        foreground: true,
-                        hold: args.hold,
-                        display: shared,
-                        no_audio: args.no_audio,
-                        runner: Default::default(),
-                    },
-                )?;
+                if let Some(bin) = &iris_bin {
+                    serve_external_iris(
+                        dir,
+                        file,
+                        bin,
+                        display,
+                        "cli",
+                        true,
+                        args.hold,
+                        args.no_audio,
+                        args.ephemeral,
+                        None,
+                        args.prom_only,
+                        args.rtc.as_deref(),
+                        args.gdb,
+                        &args.engine_args,
+                    )?;
+                } else {
+                    let shared = matches!(display, runtime::Display::Shm { .. });
+                    serve_iris(
+                        dir,
+                        None,
+                        "cli",
+                        ServeOptions {
+                            foreground: true,
+                            hold: args.hold,
+                            display: shared,
+                            no_audio: args.no_audio,
+                            runner: Default::default(),
+                        },
+                    )?;
+                }
             } else {
                 let exit = origami_host::serve(origami_host::ServeArgs {
                     rt: &rt,
@@ -976,12 +1120,24 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     }
                 }
             }
-            let loaded = origami_core::open(engines.of(&dir), &dir)?;
+            let loaded = match args.engine {
+                Some(choice) if choice == EngineChoice::Qemu => {
+                    origami_core::open(&engines.qemu, &dir)?
+                }
+                _ => origami_core::open(engines.of(&dir), &dir)?,
+            };
             let (machines, file) = (&loaded.catalogue, &loaded.file);
+            let effective_engine = match args.engine {
+                Some(choice) => choice.as_str(),
+                None => file.engine.id.as_str(),
+            };
+            let iris_bin = (effective_engine == origami_iris::ENGINE)
+                .then(|| resolve_iris_bin(args.iris.as_deref()))
+                .flatten();
             let offer = loaded.offering()?;
             #[cfg(target_os = "android")]
             if args.private_sockets.is_none()
-                || (file.engine.id == origami_qemu::ENGINE && args.admission.is_none())
+                || (effective_engine == origami_qemu::ENGINE && args.admission.is_none())
             {
                 return Err(
                     origami_core::facade::AndroidError::OrigamiCouldntCheckTheMemoryAvailable
@@ -996,8 +1152,27 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         .text()
                 })?;
             }
-            if file.engine.id == origami_iris::ENGINE {
-                let shared = matches!(args.display.resolve(false)?, runtime::Display::Shm { .. });
+            if effective_engine == origami_iris::ENGINE {
+                let display = args.display.resolve(!file.pipe.is_empty())?;
+                if let Some(bin) = &iris_bin {
+                    return serve_external_iris(
+                        &dir,
+                        file,
+                        bin,
+                        display,
+                        &args.started_by,
+                        false,
+                        args.hold,
+                        args.no_audio,
+                        args.ephemeral,
+                        args.ephemeral_dir.as_deref(),
+                        args.prom_only,
+                        args.rtc.as_deref(),
+                        args.gdb,
+                        &args.engine_args,
+                    );
+                }
+                let shared = matches!(display, runtime::Display::Shm { .. });
                 return serve_iris(
                     &dir,
                     None,

@@ -95,6 +95,8 @@ pub struct Hosted {
     pub events_socket: Option<std::path::PathBuf>,
     /// Discovered loopback TCP port for the guest GDB stub, when enabled.
     pub gdb_port: Option<u16>,
+    /// Optional engine-specific live debugger backend.
+    pub debug_backend: Option<Arc<dyn crate::debug::DebugBackend>>,
     pub name: String,
     /// The engine process's id for the run record; zero when the engine runs
     /// inside the runner.
@@ -238,6 +240,7 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
             events_port: 0,
             events_socket: Some(launched.sockets.events.clone()),
             gdb_port: launched.gdb_port,
+            debug_backend: None,
             name: launched.name.clone(),
             engine_pid: launched.pid(),
             display_protocol: launched.display_protocol,
@@ -321,6 +324,35 @@ fn close_runner_log_fds(state_dir: &Path) {
 #[cfg(not(unix))]
 fn close_runner_log_fds(_state_dir: &Path) {}
 
+/// Host an external or in-process session with optional ephemeral state dir,
+/// interrupt watching, and session registration.
+pub fn host_session(
+    dir: &Path,
+    state_dir: &Path,
+    ephemeral: bool,
+    started_by: &str,
+    foreground: bool,
+    watch_interrupt: bool,
+    start: impl FnOnce(Wake) -> Result<Hosted>,
+) -> Result<Exit> {
+    apply_host_tuning();
+    let result = host_impl(
+        dir,
+        state_dir,
+        ephemeral,
+        started_by,
+        foreground,
+        None,
+        watch_interrupt,
+        true,
+        start,
+    );
+    if ephemeral {
+        close_runner_log_fds(state_dir);
+    }
+    result
+}
+
 /// Host the session `start` launches until it exits: the console broker,
 /// the control socket and the run record. `start` gets the wake to hand its
 /// engine.
@@ -330,6 +362,7 @@ pub fn host(
     foreground: bool,
     start: impl FnOnce(Wake) -> Result<Hosted>,
 ) -> Result<Exit> {
+    apply_host_tuning();
     host_impl(dir, dir, false, started_by, foreground, None, false, true, start)
 }
 
@@ -528,7 +561,9 @@ fn host_impl(
     let control_port = server.local_addr().port();
     host.set_ports(control_port, console_port, hosted.qmp_port);
     host.set_gdb_port(hosted.gdb_port);
-    if hosted.engine == "qemu" && (hosted.qmp_port != 0 || hosted.qmp_socket.is_some()) {
+    if let Some(backend) = hosted.debug_backend {
+        host.set_debug_backend(Some(backend));
+    } else if hosted.engine == "qemu" && (hosted.qmp_port != 0 || hosted.qmp_socket.is_some()) {
         let dbg_record = record::Record {
             pid: std::process::id(),
             qmp_port: hosted.qmp_port,
@@ -716,6 +751,7 @@ mod tests {
                     events_port: 0,
                     events_socket: None,
                     gdb_port: None,
+                    debug_backend: None,
                     name: "m".into(),
                     engine_pid: 0,
                     display_protocol: 0,
@@ -795,6 +831,7 @@ mod private_tests {
                     events_port: 0,
                     events_socket: None,
                     gdb_port: None,
+                    debug_backend: None,
                     name: "test".into(),
                     engine_pid: 0,
                     display_protocol: 0,
@@ -908,6 +945,7 @@ mod private_tests {
                     events_port: 0,
                     events_socket: None,
                     gdb_port: None,
+                    debug_backend: None,
                     name: "test".into(),
                     engine_pid: 0,
                     display_protocol: 0,
@@ -1009,6 +1047,7 @@ mod private_tests {
                     events_port: 0,
                     events_socket: None,
                     gdb_port: None,
+                    debug_backend: None,
                     name: "test".into(),
                     engine_pid: 0,
                     display_protocol: 0,
@@ -1086,6 +1125,7 @@ mod private_tests {
                     events_port: 0,
                     events_socket: None,
                     gdb_port: None,
+                    debug_backend: None,
                     name: "nopcap".into(),
                     engine_pid: 0,
                     display_protocol: 0,

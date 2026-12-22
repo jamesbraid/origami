@@ -1116,6 +1116,9 @@ pub struct RunArgs {
     /// Packaged QEMU runtime directory or raw Meson build directory
     #[arg(long, value_name = "DIR")]
     pub qemu: Option<PathBuf>,
+    /// External iris binary to run instead of the linked-in iris crate
+    #[arg(long, value_name = "BIN")]
+    pub iris: Option<PathBuf>,
     #[command(flatten)]
     pub display: DisplayArgs,
     /// Start the guest paused until resumed
@@ -1144,6 +1147,12 @@ pub struct ServeArgs {
     /// Packaged QEMU runtime directory or raw Meson build directory
     #[arg(long, value_name = "DIR")]
     pub qemu: Option<PathBuf>,
+    /// Engine to run the machine with
+    #[arg(long, value_enum)]
+    pub engine: Option<EngineChoice>,
+    /// External iris binary to run instead of the linked-in iris crate
+    #[arg(long, value_name = "BIN")]
+    pub iris: Option<PathBuf>,
     #[command(flatten)]
     pub display: DisplayArgs,
     /// Extra engine argument, appended after `[engine.private]` extra-args (repeatable)

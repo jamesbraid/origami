@@ -71,6 +71,7 @@ pub fn serve_with_options(
         return Err("private runner requires Unix sockets".into());
     }
     let (detect_disk_full, start_muted) = (runner.disk_full_detection, runner.start_muted);
+    origami_host::apply_host_tuning();
     install_panic_exit();
     let file = match machine_file {
         Some(path) => MachineFile::parse(&std::fs::read_to_string(path)?)?,
@@ -299,6 +300,7 @@ pub fn serve_with_options(
             events_port: 0,
             events_socket: None,
             gdb_port: None,
+            debug_backend: None,
             name,
             engine_pid: 0,
             display_protocol,

@@ -1514,6 +1514,10 @@ pub struct Start {
     pub pcap_file: Option<PathBuf>,
     /// Optional GDB stub TCP port (`0` selects an ephemeral loopback port).
     pub gdb_port: Option<u16>,
+    /// Optional runtime engine override (`qemu` or `iris`).
+    pub engine: Option<String>,
+    /// Optional external `iris` binary path (`--iris`).
+    pub iris: Option<PathBuf>,
     /// `cli` or `app`, as `run.json` records it.
     pub started_by: &'static str,
     pub runtime: Option<Runtime>,
@@ -1671,6 +1675,12 @@ fn start_background_inner(
     }
     if let Some(port) = start.gdb_port {
         child.arg("--gdb").arg(port.to_string());
+    }
+    if let Some(engine) = &start.engine {
+        child.arg("--engine").arg(engine);
+    }
+    if let Some(iris) = &start.iris {
+        child.arg("--iris").arg(iris);
     }
     if let Some(runtime) = &start.runtime {
         child.args(runtime.runner_arguments());

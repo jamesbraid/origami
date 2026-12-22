@@ -1,0 +1,1235 @@
+//! Subprocess driver for running an external `iris` fork binary under `origami`.
+//!
+//! Avoids linking the pinned `iris` crate so newer local forks work without
+//! updating `runtime.lock` or breaking default/Android builds.
+
+use crate::catalogue;
+use crate::SOCKET_PATH_MAX;
+use origami_engine::{
+    ConsoleInfo, ConsoleIo, Control, DisplayEndpoint, Facts, MachineId, Result, RunState, Session,
+    Stop, Wake,
+};
+use origami_machine::dir::MachineDir;
+use origami_machine::MachineFile;
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// CLI flags advertised by `<bin> --help`.
+#[derive(Clone, Debug, Default)]
+pub struct FlagSet {
+    pub flags: BTreeSet<String>,
+}
+
+impl FlagSet {
+    pub fn probe(bin: &Path) -> Result<Self> {
+        let out = Command::new(bin)
+            .arg("--help")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| format!("failed to run {} --help: {e}", bin.display()))?;
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(Self::parse(&text))
+    }
+
+    pub fn parse(help: &str) -> Self {
+        let mut flags = BTreeSet::new();
+        for token in help.split(|c: char| c.is_whitespace() || matches!(c, ',' | '[' | ']' | '=')) {
+            if let Some(rest) = token.strip_prefix("--") {
+                let name = rest.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+                if !name.is_empty() {
+                    flags.insert(format!("--{name}"));
+                }
+            }
+        }
+        Self { flags }
+    }
+
+    pub fn has(&self, flag: &str) -> bool {
+        self.flags.contains(flag)
+    }
+}
+
+/// Target Iris machine profile derived from an Origami `MachineFile`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileSpec {
+    pub profile: &'static str,
+    pub cpu: &'static str,
+    pub bank_sizes: Vec<u32>,
+    pub banks: usize,
+    /// Iris serial channel carrying the primary console (`"a"` or `"b"`).
+    pub console_channel: &'static str,
+    /// Origami UART name for the primary console.
+    pub primary_line: &'static str,
+    /// Origami UART name for the secondary console.
+    pub secondary_line: &'static str,
+    /// Storage key Iris expects (`"nvram"`, `"nveeprom"`, or `"none"`).
+    pub store_key: &'static str,
+    /// Default graphics board when display output is enabled.
+    pub board: Option<&'static str>,
+    /// Whether `board = "none"` is accepted when headless.
+    pub allows_no_graphics: bool,
+}
+
+impl ProfileSpec {
+    pub fn secondary_channel(&self) -> &'static str {
+        if self.console_channel == "a" {
+            "b"
+        } else {
+            "a"
+        }
+    }
+}
+
+/// Map an Origami preset/topology onto a compatible Iris profile.
+pub fn resolve_profile(file: &MachineFile) -> Result<ProfileSpec> {
+    let model = file.machine.model.to_ascii_lowercase();
+    let topo = file
+        .machine
+        .topology
+        .as_deref()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let key = if topo.is_empty() {
+        model.as_str()
+    } else {
+        topo.as_str()
+    };
+    let cpu_hint = file
+        .machine
+        .processor
+        .as_deref()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if key.starts_with("indy") {
+        return Ok(ProfileSpec {
+            profile: "indy_ip24",
+            cpu: if cpu_hint.contains("r5000") {
+                "r5000"
+            } else {
+                "r4400"
+            },
+            bank_sizes: vec![8, 16, 32, 64, 128],
+            banks: 2,
+            console_channel: "b",
+            primary_line: "tty1",
+            secondary_line: "tty2",
+            store_key: "nvram",
+            board: Some("newport"),
+            allows_no_graphics: false,
+        });
+    }
+    if key.starts_with("indigo2") && key.contains("ip28") {
+        return Ok(ProfileSpec {
+            profile: "indigo2_ip28",
+            cpu: "r10000",
+            bank_sizes: vec![8, 16, 32, 64, 128, 256, 512],
+            banks: 4,
+            console_channel: "b",
+            primary_line: "tty1",
+            secondary_line: "tty2",
+            store_key: "nveeprom",
+            board: Some("solidimpact"),
+            allows_no_graphics: false,
+        });
+    }
+    if key.starts_with("indigo2") {
+        return Ok(ProfileSpec {
+            profile: "indigo2_ip22",
+            cpu: if cpu_hint.contains("r5000") {
+                "r5000"
+            } else {
+                "r4400"
+            },
+            bank_sizes: vec![8, 16, 32, 64, 128],
+            banks: 2,
+            console_channel: "b",
+            primary_line: "tty1",
+            secondary_line: "tty2",
+            store_key: "nveeprom",
+            board: Some("newport"),
+            allows_no_graphics: false,
+        });
+    }
+    if key.starts_with("origin2000") {
+        return Ok(ProfileSpec {
+            profile: "origin2000_ip27",
+            cpu: if cpu_hint.contains("r12000") {
+                "r12000"
+            } else {
+                "r10000"
+            },
+            bank_sizes: vec![64, 128, 256, 512],
+            banks: 4,
+            console_channel: "a",
+            primary_line: "ioc3_a",
+            secondary_line: "ioc3_b",
+            store_key: "none",
+            board: None,
+            allows_no_graphics: true,
+        });
+    }
+    if key.starts_with("origin200") {
+        let is_r12k = cpu_hint.contains("r12000");
+        // The 180 MHz R10000 IP27 PROM disables 256 MiB banks, so cap at 128 MiB.
+        let bank_sizes = if is_r12k {
+            vec![64, 128, 256, 512]
+        } else {
+            vec![64, 128]
+        };
+        return Ok(ProfileSpec {
+            profile: "origin200_ip29",
+            cpu: if is_r12k { "r12000" } else { "r10000_180" },
+            bank_sizes,
+            banks: 4,
+            console_channel: "a",
+            primary_line: "ioc3_a",
+            secondary_line: "ioc3_b",
+            store_key: "none",
+            board: None,
+            allows_no_graphics: true,
+        });
+    }
+    if key.starts_with("onyx2") {
+        return Ok(ProfileSpec {
+            profile: "onyx2_ip27",
+            cpu: "r10000",
+            bank_sizes: vec![64, 128, 256, 512],
+            banks: 4,
+            console_channel: "a",
+            primary_line: "ioc3_a",
+            secondary_line: "ioc3_b",
+            store_key: "none",
+            board: Some("ir2"),
+            allows_no_graphics: true,
+        });
+    }
+    if key.starts_with("octane") {
+        let cpu = if cpu_hint.contains("r14000") {
+            "r14000"
+        } else if cpu_hint.contains("r12000") {
+            "r12000"
+        } else {
+            "r10000_195"
+        };
+        let board = if file.pipe.iter().any(|p| p.product == "v12") {
+            Some("v12")
+        } else if file.pipe.iter().any(|p| p.product == "si") {
+            Some("solidimpact")
+        } else {
+            None
+        };
+        return Ok(ProfileSpec {
+            profile: "octane_ip30",
+            cpu,
+            bank_sizes: vec![64, 128, 256, 512, 1024, 2048],
+            banks: 4,
+            console_channel: "a",
+            primary_line: "ioc3_a",
+            secondary_line: "ioc3_b",
+            store_key: "nvram",
+            board,
+            allows_no_graphics: true,
+        });
+    }
+    if key == "o2" || key.starts_with("o2-") {
+        return Ok(ProfileSpec {
+            profile: "o2_ip32",
+            cpu: if cpu_hint.contains("r12000") {
+                "r12000"
+            } else if cpu_hint.contains("r10000") {
+                "r10000"
+            } else {
+                "r5000"
+            },
+            bank_sizes: vec![32, 64, 128, 256],
+            banks: 4,
+            console_channel: "a",
+            primary_line: "ioc3_a",
+            secondary_line: "ioc3_b",
+            store_key: "nvram",
+            board: None,
+            allows_no_graphics: true,
+        });
+    }
+    if key.starts_with("fuel") {
+        return Ok(ProfileSpec {
+            profile: "fuel_ip34",
+            cpu: "r14000",
+            bank_sizes: vec![64, 128, 256, 512],
+            banks: 4,
+            console_channel: "a",
+            primary_line: "ioc3_a",
+            secondary_line: "ioc3_b",
+            store_key: "none",
+            board: Some("v12"),
+            allows_no_graphics: true,
+        });
+    }
+    if key.starts_with("tezro") {
+        return Ok(ProfileSpec {
+            profile: "tezro_ip53",
+            cpu: "r16000",
+            bank_sizes: vec![64, 128, 256, 512],
+            banks: 4,
+            console_channel: "a",
+            primary_line: "ioc3_a",
+            secondary_line: "ioc3_b",
+            store_key: "none",
+            board: Some("v12"),
+            allows_no_graphics: true,
+        });
+    }
+    if key.starts_with("origin3200") {
+        return Ok(ProfileSpec {
+            profile: "origin3200_ip35",
+            cpu: "r12000",
+            bank_sizes: vec![64, 128, 256, 512],
+            banks: 4,
+            console_channel: "a",
+            primary_line: "ioc3_a",
+            secondary_line: "ioc3_b",
+            store_key: "none",
+            board: None,
+            allows_no_graphics: true,
+        });
+    }
+    if key.starts_with("onyx3000") {
+        return Ok(ProfileSpec {
+            profile: "onyx3000_ip35",
+            cpu: "r12000",
+            bank_sizes: vec![64, 128, 256, 512],
+            banks: 4,
+            console_channel: "a",
+            primary_line: "ioc3_a",
+            secondary_line: "ioc3_b",
+            store_key: "none",
+            board: Some("v12"),
+            allows_no_graphics: true,
+        });
+    }
+    Err(format!(
+        "machine topology '{}' has no compatible Iris profile",
+        file.machine.topology.as_deref().unwrap_or(&file.machine.model)
+    )
+    .into())
+}
+
+/// Options for launching an external `iris` binary.
+#[derive(Clone, Debug)]
+pub struct ExternalOptions {
+    pub bin: PathBuf,
+    pub display: bool,
+    pub hold: bool,
+    pub no_audio: bool,
+    pub ephemeral: bool,
+    pub prom_only: bool,
+    pub rtc: Option<String>,
+    pub gdb_port: Option<u16>,
+    /// Optional network switch guest stream (`unix:...` or `tcp:...`).
+    pub guest_stream: Option<String>,
+    pub extra_args: Vec<String>,
+}
+
+/// Handles returned to the runner host after spawning the external `iris` child.
+pub struct ExternalLaunched {
+    pub session: Arc<ExternalIrisSession>,
+    pub primary_line: String,
+    pub primary_socket: PathBuf,
+    pub secondary_line: String,
+    pub secondary_socket: PathBuf,
+    pub monitor_port: Arc<AtomicU16>,
+    pub gdb_port: Option<u16>,
+    pub pid: u32,
+    pub command_line: Vec<String>,
+    pub removable: Vec<String>,
+    pub keep: Box<dyn std::any::Any + Send>,
+}
+
+fn quote(path: &Path) -> String {
+    quote_str(&path.display().to_string())
+}
+
+fn quote_str(text: &str) -> String {
+    toml::Value::String(text.into()).to_string()
+}
+
+fn find_prom(dir: &Path) -> Option<PathBuf> {
+    for rel in [
+        "state/iris-prom.bin",
+        "state/node0-flash.raw",
+        "state/prom.bin",
+    ] {
+        let candidate = dir.join(rel);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn prepare_store(dir: &Path, state_dir: &Path, spec: &ProfileSpec) -> Result<PathBuf> {
+    let (target_name, candidates): (&str, &[&str]) = if spec.store_key == "nveeprom" {
+        ("nveeprom.raw", &["nveeprom.raw"])
+    } else {
+        ("nvram.raw", &["nvram0.raw", "nvram.raw"])
+    };
+    let target = state_dir.join("state").join(target_name);
+    for src_name in candidates {
+        let src = dir.join("state").join(src_name);
+        if src.is_file() {
+            if src != target {
+                fs::copy(&src, &target)?;
+            }
+            return Ok(target);
+        }
+    }
+    // Leave missing NVRAM absent so Iris's Timekeeper/DS1744 initializes it cleanly.
+    Ok(target)
+}
+
+fn prepare_controller_store(dir: &Path, state_dir: &Path, spec: &ProfileSpec) -> Result<Option<PathBuf>> {
+    if !matches!(spec.profile, "origin200_ip29" | "origin2000_ip27" | "onyx2_ip27") {
+        return Ok(None);
+    }
+    let src = dir.join("state").join("module0-nvram.raw");
+    if !src.is_file() {
+        return Ok(None);
+    }
+    let target = state_dir.join("state").join("module0-nvram.raw");
+    if src != target {
+        fs::copy(&src, &target)?;
+    }
+    Ok(Some(target))
+}
+
+fn is_qcow2(path: &Path) -> bool {
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 4];
+    f.read_exact(&mut magic).is_ok() && magic == *b"QFI\xfb"
+}
+
+fn stage_disk_link(state_dir: &Path, target: u32, image: &Path, ext: &str) -> Result<PathBuf> {
+    let disk_dir = state_dir.join("state").join("disks");
+    fs::create_dir_all(&disk_dir)?;
+    let link = disk_dir.join(format!("disk-{target}.{ext}"));
+    if link.exists() || link.symlink_metadata().is_ok() {
+        let _ = fs::remove_file(&link);
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(image, &link)?;
+    #[cfg(not(unix))]
+    fs::copy(image, &link)?;
+    Ok(link)
+}
+
+/// Parse an ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SS[Z]`) into seconds since Unix epoch.
+fn parse_iso8601_utc(raw: &str) -> Option<i64> {
+    let s = raw.trim().strip_suffix('Z').unwrap_or(raw.trim());
+    let (date, time) = s.split_once('T')?;
+    let mut d = date.split('-');
+    let year: i64 = d.next()?.parse().ok()?;
+    let month: u32 = d.next()?.parse().ok()?;
+    let day: u32 = d.next()?.parse().ok()?;
+    if d.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let mut t = time.split(':');
+    let hour: i64 = t.next()?.parse().ok()?;
+    let min: i64 = t.next()?.parse().ok()?;
+    let sec_str = t.next()?;
+    let sec: i64 = sec_str.split('.').next()?.parse().ok()?;
+    if !(0..=23).contains(&hour) || !(0..=59).contains(&min) || !(0..=60).contains(&sec) {
+        return None;
+    }
+    // Howard Hinnant's civil-from-days inverse.
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = i64::from(month);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hour * 3_600 + min * 60 + sec)
+}
+
+pub struct TomlInputs<'a> {
+    pub file: &'a MachineFile,
+    pub spec: &'a ProfileSpec,
+    pub dir: &'a MachineDir,
+    pub state_dir: &'a Path,
+    pub serial_a: &'a Path,
+    pub serial_b: &'a Path,
+    pub nvram_path: &'a Path,
+    pub controller_store: Option<&'a Path>,
+    pub prom_path: Option<&'a Path>,
+    pub display: bool,
+    pub no_audio: bool,
+    pub ephemeral: bool,
+    pub prom_only: bool,
+    pub rtc: Option<&'a str>,
+    pub guest_stream: Option<&'a str>,
+}
+
+/// Generate a verified `iris.toml` for the external `iris` binary.
+pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
+    let memory = inp
+        .file
+        .machine
+        .memory_per_node
+        .strip_suffix("MiB")
+        .ok_or("memory_per_node must use MiB")?
+        .parse::<u32>()?;
+    let mut filled = catalogue::banks_for(memory, &inp.spec.bank_sizes, inp.spec.banks)
+        .ok_or_else(|| {
+            format!(
+                "{memory} MiB cannot be made from {} MiB banks for {}",
+                format!("{:?}", inp.spec.bank_sizes),
+                inp.spec.profile
+            )
+        })?;
+    filled.resize(4, 0);
+
+    let mut t = String::new();
+    match inp.prom_path {
+        Some(p) => writeln!(t, "prom = {}", quote(p))?,
+        None => writeln!(t, "prom = \"(embedded)\"")?,
+    }
+    if inp.spec.store_key == "nveeprom" {
+        writeln!(t, "nveeprom = {}", quote(inp.nvram_path))?;
+        let spare = inp.state_dir.join("state/iris-nvram.raw");
+        writeln!(t, "nvram = {}", quote(&spare))?;
+    } else {
+        writeln!(t, "nvram = {}", quote(inp.nvram_path))?;
+    }
+    writeln!(t, "banks = {filled:?}")?;
+    writeln!(t, "headless = {}", !inp.display)?;
+    writeln!(t, "no_audio = {}", inp.no_audio)?;
+    // Port 0 lets Iris bind a free loopback port and print it on stdout.
+    writeln!(t, "monitor_port = 0")?;
+    writeln!(t, "serial_socket_a = {}", quote(inp.serial_a))?;
+    writeln!(t, "serial_socket_b = {}", quote(inp.serial_b))?;
+    writeln!(
+        t,
+        "\n[machine]\nprofile = {}\ncpu = {}",
+        quote_str(inp.spec.profile),
+        quote_str(inp.spec.cpu)
+    )?;
+
+    if let Some(store) = inp.controller_store {
+        let section = match inp.spec.profile {
+            "origin2000_ip27" => "origin2000",
+            "onyx2_ip27" => "onyx2",
+            _ => "origin200",
+        };
+        writeln!(t, "\n[{section}]\ncontroller_store = {}", quote(store))?;
+    }
+
+    if inp.display {
+        if let Some(board) = inp.spec.board {
+            writeln!(t, "\n[graphics]\nboard = {}\nraster = \"cpu\"", quote_str(board))?;
+        }
+    } else if inp.spec.allows_no_graphics {
+        writeln!(t, "\n[graphics]\nboard = \"none\"")?;
+    }
+
+    if let Some(rtc) = inp.rtc {
+        if !matches!(rtc, "host" | "vm") {
+            let target = parse_iso8601_utc(rtc)
+                .ok_or_else(|| format!("invalid --rtc ISO-8601 timestamp: {rtc}"))?;
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
+            writeln!(t, "\n[rtc_offset]\nseconds = {}", target - now)?;
+        }
+    }
+
+    match (inp.file.network.mode.as_str(), inp.file.network.endpoint.as_deref(), inp.guest_stream) {
+        ("user" | "private", _, Some(stream)) => {
+            writeln!(t, "\n[network]\nmode = \"stream\"\nstream = {}", quote_str(stream))?;
+        }
+        ("none", _, _) => {
+            writeln!(t, "\n[network]\nmode = \"off\"")?;
+        }
+        ("private", Some(endpoint), _) => {
+            let peer = if endpoint.starts_with("tcp:") {
+                endpoint.to_owned()
+            } else {
+                format!("unix:{}", inp.dir.resolve(endpoint).display())
+            };
+            writeln!(t, "\n[network]\nmode = \"stream\"\nstream = {}", quote_str(&peer))?;
+        }
+        _ => {
+            writeln!(t, "\n[network]\nmode = \"nat\"")?;
+        }
+    }
+    let mac = inp
+        .file
+        .identity
+        .as_ref()
+        .map_or(crate::nvram::DEFAULT_MAC, |i| &i.mac);
+    writeln!(t, "mac = {}", quote_str(mac))?;
+
+    writeln!(t, "\n[scsi]")?;
+    if !inp.prom_only {
+        for drive in &inp.file.drive {
+            if drive.kind == "tape" {
+                continue;
+            }
+            let base = inp.dir.resolve(&drive.image);
+            if is_qcow2(&base) {
+                return Err(format!(
+                    "external iris does not support qcow2 image {}; attach a raw or CHD image",
+                    base.display()
+                )
+                .into());
+            }
+            let use_overlay = drive.kind != "cdrom" && (inp.ephemeral || drive.overlay);
+            // Symlink inside state_dir so Iris writes `.overlay`/`.dirty`/`.lock` there.
+            let drive_path = if use_overlay {
+                let ext = base
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("raw");
+                stage_disk_link(inp.state_dir, drive.target, &base, ext)?
+            } else {
+                base
+            };
+            writeln!(t, "\n[scsi.{}]\npath = {}", drive.target, quote(&drive_path))?;
+            if drive.kind == "cdrom" {
+                writeln!(t, "cdrom = true")?;
+            }
+            if use_overlay {
+                writeln!(t, "overlay = true")?;
+            }
+        }
+    }
+    Ok(t)
+}
+
+fn pick_socket_dir(state_dir: &Path) -> Result<(PathBuf, Option<tempfile::TempDir>)> {
+    let candidate = state_dir.join("state");
+    let longest = candidate.join("serial-a.sock");
+    if longest.as_os_str().len() <= SOCKET_PATH_MAX {
+        fs::create_dir_all(&candidate)?;
+        return Ok((candidate, None));
+    }
+    // Fall back to runtime_dir (never host /tmp when XDG_RUNTIME_DIR is set).
+    let base = origami_machine::control::runtime_dir().unwrap_or_else(|_| std::env::temp_dir());
+    let _ = fs::create_dir_all(&base);
+    let tmp = tempfile::Builder::new().prefix("oi-").tempdir_in(&base)?;
+    Ok((tmp.path().to_path_buf(), Some(tmp)))
+}
+
+fn parse_monitor_port(line: &str) -> Option<u16> {
+    let rest = line.split("Monitor listening on ").nth(1)?;
+    let addr = rest.split_whitespace().next()?;
+    addr.rsplit(':').next()?.parse::<u16>().ok()
+}
+
+fn send_monitor_cmd(port: u16, cmd: &str) -> Result<String> {
+    if port == 0 {
+        return Err("Iris monitor port is not ready".into());
+    }
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT)?;
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    read_until_prompt(&mut stream)?;
+    writeln!(stream, "{cmd}")?;
+    stream.flush()?;
+    let out = read_until_prompt(&mut stream)?;
+    let _ = writeln!(stream, "quit");
+    let _ = stream.flush();
+    Ok(out)
+}
+
+fn read_until_prompt(stream: &mut TcpStream) -> Result<String> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let mut iac = 0u8;
+    loop {
+        let n = stream.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        for &b in &chunk[..n] {
+            match iac {
+                1 => iac = if matches!(b, 251..=254) { 2 } else { 0 },
+                2 => iac = 0,
+                _ if b == 255 => iac = 1,
+                _ => buf.push(b),
+            }
+        }
+        if buf.ends_with(b"> ") {
+            buf.truncate(buf.len() - 2);
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(&buf).replace("\r\n", "\n"))
+}
+
+fn ci_call(socket: Option<&Path>, cmd: &str, args: Value) -> Result<Value> {
+    let path = socket.ok_or("Iris CI control socket is not enabled")?;
+    #[cfg(unix)]
+    {
+        let mut stream = std::os::unix::net::UnixStream::connect(path)?;
+        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+        stream.set_write_timeout(Some(IO_TIMEOUT))?;
+        let req = json!({ "cmd": cmd, "args": args });
+        writeln!(stream, "{req}")?;
+        stream.flush()?;
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line)?;
+        let resp: Value = serde_json::from_str(&line)?;
+        if resp.get("ok").and_then(Value::as_bool) != Some(true) {
+            let msg = resp
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("iris CI command failed");
+            return Err(msg.to_owned().into());
+        }
+        Ok(resp.get("data").cloned().unwrap_or(Value::Null))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, cmd, args);
+        Err("Iris CI Unix sockets are not supported on this platform".into())
+    }
+}
+
+struct ExitInfo {
+    code: Option<i32>,
+    last_error: Option<String>,
+}
+
+struct Inner {
+    child: Mutex<Child>,
+    exit: Mutex<Option<ExitInfo>>,
+    exited: Condvar,
+}
+
+/// Live session wrapping an external `iris` subprocess.
+pub struct ExternalIrisSession {
+    inner: Arc<Inner>,
+    monitor_port: Arc<AtomicU16>,
+    ci_socket: Option<PathBuf>,
+    removable: Vec<(String, u32)>,
+    paused: Mutex<bool>,
+    resets: AtomicU32,
+    wake: Wake,
+}
+
+impl ExternalIrisSession {
+    fn is_exited(&self) -> bool {
+        self.inner.exit.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    fn wait_exit(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut exit = self.inner.exit.lock().unwrap_or_else(|e| e.into_inner());
+        while exit.is_none() {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            exit = self
+                .inner
+                .exited
+                .wait_timeout(exit, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        true
+    }
+}
+
+impl Session for ExternalIrisSession {
+    fn id(&self) -> MachineId {
+        MachineId(0)
+    }
+
+    fn display(&self) -> DisplayEndpoint {
+        DisplayEndpoint::None
+    }
+
+    fn consoles(&self) -> Vec<ConsoleInfo> {
+        vec![ConsoleInfo {
+            name: "console".into(),
+            primary: true,
+        }]
+    }
+
+    fn open_console(&self, _name: &str) -> Result<Box<dyn ConsoleIo>> {
+        Err("the runner serves the console through its broker".into())
+    }
+
+    fn control(&self, c: Control) -> Result<()> {
+        let port = self.monitor_port.load(Ordering::Acquire);
+        match c {
+            Control::Pause => {
+                send_monitor_cmd(port, "machine-stop")?;
+                *self.paused.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                (self.wake)(MachineId(0));
+            }
+            Control::Resume => {
+                send_monitor_cmd(port, "machine-start")?;
+                *self.paused.lock().unwrap_or_else(|e| e.into_inner()) = false;
+                (self.wake)(MachineId(0));
+            }
+            Control::Reset => {
+                send_monitor_cmd(port, "reset")?;
+                self.resets.fetch_add(1, Ordering::Release);
+            }
+            Control::PowerButton => return Err("iris does not model a power button".into()),
+            Control::Nmi => return Err("iris does not model an NMI".into()),
+        }
+        Ok(())
+    }
+
+    fn media(&self, drive: &str, image: Option<&Path>) -> Result<()> {
+        let Some(&(_, target)) = self.removable.iter().find(|(n, _)| n == drive) else {
+            return Err(format!("{drive} is not a removable drive of this machine").into());
+        };
+        match image {
+            Some(path) => {
+                ci_call(
+                    self.ci_socket.as_deref(),
+                    "cdrom-load",
+                    json!({ "id": target, "path": path.display().to_string() }),
+                )?;
+            }
+            None => {
+                ci_call(
+                    self.ci_socket.as_deref(),
+                    "cdrom-eject",
+                    json!({ "id": target }),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn screendump(&self, head: usize, path: &Path) -> Result<()> {
+        ci_call(
+            self.ci_socket.as_deref(),
+            "screenshot",
+            json!({ "head": head, "path": path.display().to_string() }),
+        )?;
+        Ok(())
+    }
+
+    fn stop(&self, how: Stop) -> Result<()> {
+        if self.is_exited() {
+            return Ok(());
+        }
+        match how {
+            Stop::Clean { timeout } => {
+                let wait = timeout.unwrap_or(Duration::from_secs(10));
+                let asked = ci_call(self.ci_socket.as_deref(), "quit", json!({})).is_ok();
+                if !asked {
+                    #[cfg(unix)]
+                    if let Ok(child) = self.inner.child.lock() {
+                        // SAFETY: sends SIGTERM to our own child pid.
+                        unsafe {
+                            libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+                        }
+                    }
+                    #[cfg(not(unix))]
+                    if let Ok(mut child) = self.inner.child.lock() {
+                        let _ = child.kill();
+                    }
+                }
+                if !self.wait_exit(wait) {
+                    if let Ok(mut child) = self.inner.child.lock() {
+                        let _ = child.kill();
+                    }
+                    let _ = self.wait_exit(Duration::from_secs(5));
+                }
+            }
+            Stop::Force => {
+                if let Ok(mut child) = self.inner.child.lock() {
+                    let _ = child.kill();
+                }
+                let _ = self.wait_exit(Duration::from_secs(5));
+            }
+        }
+        Ok(())
+    }
+
+    fn resets(&self) -> u32 {
+        self.resets.load(Ordering::Acquire)
+    }
+
+    fn status(&self) -> Facts {
+        let pid = self.inner.child.lock().ok().map(|c| c.id());
+        if let Some(exit) = self.inner.exit.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            return Facts {
+                state: RunState::Exited {
+                    code: exit.code,
+                    signal: None,
+                    last_error: exit.last_error.clone(),
+                },
+                pid: None,
+            };
+        }
+        let state = if *self.paused.lock().unwrap_or_else(|e| e.into_inner()) {
+            RunState::Paused
+        } else {
+            RunState::Running
+        };
+        Facts { state, pid }
+    }
+}
+
+/// Generate `iris.toml`, spawn the external `iris` binary, and wait for its sockets.
+pub fn launch(
+    dir: &Path,
+    state_dir: &Path,
+    file: &MachineFile,
+    opts: &ExternalOptions,
+    wake: Wake,
+) -> Result<ExternalLaunched> {
+    if !opts.bin.is_file() {
+        return Err(format!("iris binary not found: {}", opts.bin.display()).into());
+    }
+    let flags = FlagSet::probe(&opts.bin)?;
+    let spec = resolve_profile(file)?;
+    fs::create_dir_all(state_dir.join("state"))?;
+    let (sock_dir, sock_tmp) = pick_socket_dir(state_dir)?;
+    let serial_a = sock_dir.join("serial-a.sock");
+    let serial_b = sock_dir.join("serial-b.sock");
+    let ci_socket = flags.has("--ci-socket").then(|| sock_dir.join("ci.sock"));
+    for s in [&serial_a, &serial_b] {
+        let _ = fs::remove_file(s);
+    }
+    if let Some(ci) = &ci_socket {
+        let _ = fs::remove_file(ci);
+    }
+
+    let nvram_path = prepare_store(dir, state_dir, &spec)?;
+    let controller_store = prepare_controller_store(dir, state_dir, &spec)?;
+    let prom_path = find_prom(dir);
+    let toml_text = render_external_toml(&TomlInputs {
+        file,
+        spec: &spec,
+        dir: &MachineDir::new(dir),
+        state_dir,
+        serial_a: &serial_a,
+        serial_b: &serial_b,
+        nvram_path: &nvram_path,
+        controller_store: controller_store.as_deref(),
+        prom_path: prom_path.as_deref(),
+        display: opts.display,
+        no_audio: opts.no_audio,
+        ephemeral: opts.ephemeral,
+        prom_only: opts.prom_only,
+        rtc: opts.rtc.as_deref(),
+        guest_stream: opts.guest_stream.as_deref(),
+    })?;
+    let config_path = state_dir.join("state/iris.toml");
+    fs::write(&config_path, &toml_text)?;
+
+    // Allocate an ephemeral GDB port by default so `debug regs`/`mem` work out of the box.
+    let gdb_port = if flags.has("--gdb-port") {
+        match opts.gdb_port {
+            Some(0) | None => Some(origami_machine::control::free_port()?),
+            Some(p) => Some(p),
+        }
+    } else {
+        None
+    };
+
+    let mut cmd = Command::new(&opts.bin);
+    let mut cmdline = vec![opts.bin.display().to_string()];
+    let mut push = |arg: String| {
+        cmd.arg(&arg);
+        cmdline.push(arg);
+    };
+    push("--config".into());
+    push(config_path.display().to_string());
+    if !opts.display && flags.has("--headless") {
+        push("--headless".into());
+    }
+    if opts.no_audio && flags.has("--noaudio") {
+        push("--noaudio".into());
+    }
+    if flags.has("--ci") {
+        push("--ci".into());
+    }
+    if let (true, Some(ci)) = (flags.has("--ci-socket"), &ci_socket) {
+        push("--ci-socket".into());
+        push(ci.display().to_string());
+    }
+    if flags.has("--monitor-port") {
+        push("--monitor-port".into());
+        push("0".into());
+    }
+    if let Some(port) = gdb_port {
+        push("--gdb-port".into());
+        push(port.to_string());
+    }
+    for extra in &opts.extra_args {
+        push(extra.clone());
+    }
+
+    // Keep Iris's CI overlay files inside state_dir instead of host /tmp.
+    let mut child = cmd
+        .env("TMPDIR", state_dir.join("state"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to spawn {}: {e}", opts.bin.display()))?;
+    let pid = child.id();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let monitor_port = Arc::new(AtomicU16::new(0));
+    let last_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+
+    if let Some(out) = stdout {
+        let mon = monitor_port.clone();
+        thread::Builder::new()
+            .name("iris-stdout".into())
+            .spawn(move || {
+                for line in BufReader::new(out).lines().map_while(|l| l.ok()) {
+                    if let Some(p) = parse_monitor_port(&line) {
+                        mon.store(p, Ordering::Release);
+                    }
+                    eprintln!("[iris] {line}");
+                }
+            })
+            .ok();
+    }
+    if let Some(err) = stderr {
+        let le = last_err.clone();
+        thread::Builder::new()
+            .name("iris-stderr".into())
+            .spawn(move || {
+                for line in BufReader::new(err).lines().map_while(|l| l.ok()) {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        *le.lock().unwrap_or_else(|e| e.into_inner()) = Some(trimmed.to_owned());
+                    }
+                    eprintln!("[iris] {line}");
+                }
+            })
+            .ok();
+    }
+
+    let inner = Arc::new(Inner {
+        child: Mutex::new(child),
+        exit: Mutex::new(None),
+        exited: Condvar::new(),
+    });
+    let watcher_inner = inner.clone();
+    let watcher_wake = wake.clone();
+    let watcher_err = last_err.clone();
+    thread::Builder::new()
+        .name("iris-wait".into())
+        .spawn(move || {
+            let status = loop {
+                let waited = watcher_inner
+                    .child
+                    .lock()
+                    .ok()
+                    .and_then(|mut c| c.try_wait().ok());
+                match waited {
+                    Some(Some(s)) => break Some(s),
+                    Some(None) => thread::sleep(Duration::from_millis(50)),
+                    None => break None,
+                }
+            };
+            let code = status.and_then(|s| s.code());
+            let err = if code == Some(0) {
+                None
+            } else {
+                watcher_err.lock().unwrap_or_else(|e| e.into_inner()).clone()
+            };
+            *watcher_inner.exit.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(ExitInfo { code, last_error: err });
+            watcher_inner.exited.notify_all();
+            watcher_wake(MachineId(0));
+        })
+        .ok();
+
+    let (primary_socket, secondary_socket) = if spec.console_channel == "a" {
+        (serial_a.clone(), serial_b.clone())
+    } else {
+        (serial_b.clone(), serial_a.clone())
+    };
+    // Wait until Iris binds the primary serial socket or exits early.
+    let deadline = Instant::now() + READY_TIMEOUT;
+    while !primary_socket.exists() {
+        if inner.exit.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            let msg = last_err
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .unwrap_or_else(|| "process exited before binding serial socket".into());
+            return Err(format!("external iris failed to start: {msg}").into());
+        }
+        if Instant::now() >= deadline {
+            if let Ok(mut c) = inner.child.lock() {
+                let _ = c.kill();
+            }
+            return Err(format!(
+                "external iris did not bind {} within {}s",
+                primary_socket.display(),
+                READY_TIMEOUT.as_secs()
+            )
+            .into());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let removable: Vec<(String, u32)> = file
+        .drive
+        .iter()
+        .filter(|d| d.kind == "cdrom")
+        .map(|d| (d.name.clone(), d.target))
+        .collect();
+    let session = Arc::new(ExternalIrisSession {
+        inner,
+        monitor_port: monitor_port.clone(),
+        ci_socket: ci_socket.clone(),
+        removable: removable.clone(),
+        paused: Mutex::new(opts.hold),
+        resets: AtomicU32::new(0),
+        wake,
+    });
+    // Iris --ci boots into "starting" state and waits for explicit CI `start`.
+    if !opts.hold && ci_socket.is_some() {
+        let ci_deadline = Instant::now() + Duration::from_secs(10);
+        while !ci_socket.as_ref().unwrap().exists() && Instant::now() < ci_deadline {
+            thread::sleep(Duration::from_millis(25));
+        }
+        ci_call(ci_socket.as_deref(), "start", json!({}))?;
+    } else if opts.hold {
+        let port_deadline = Instant::now() + Duration::from_secs(5);
+        while monitor_port.load(Ordering::Acquire) == 0 && Instant::now() < port_deadline {
+            thread::sleep(Duration::from_millis(25));
+        }
+        let port = monitor_port.load(Ordering::Acquire);
+        if port != 0 {
+            let _ = send_monitor_cmd(port, "machine-stop");
+        }
+    }
+
+    Ok(ExternalLaunched {
+        session,
+        primary_line: spec.primary_line.into(),
+        primary_socket,
+        secondary_line: spec.secondary_line.into(),
+        secondary_socket,
+        monitor_port,
+        gdb_port,
+        pid,
+        command_line: cmdline,
+        removable: removable.into_iter().map(|(n, _)| n).collect(),
+        keep: Box::new(sock_tmp),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use origami_machine::model::Machine;
+
+    #[test]
+    fn flag_probe_extracts_long_options() {
+        let flags = FlagSet::parse("  --config <FILE>\n  --headless\n  --ci-socket <PATH>\n  --gdb-port <P>\n");
+        assert!(flags.has("--config"));
+        assert!(flags.has("--headless"));
+        assert!(flags.has("--ci-socket"));
+        assert!(flags.has("--gdb-port"));
+        assert!(!flags.has("--bogus"));
+    }
+
+    #[test]
+    fn origin200_caps_r10000_180_banks_and_renders_valid_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("disk.raw");
+        fs::write(&raw, vec![0u8; 512]).unwrap();
+        let mut m = Machine::from_offering(
+            &catalogue::catalogue().offerings[0],
+            None,
+            None,
+            vec![],
+            Default::default(),
+        );
+        m.topology = Some("origin200".into());
+        m.product = "origin200".into();
+        m.memory.per_node_mib = 256;
+        let mut file = m.to_file();
+        file.drive.push(origami_machine::Drive {
+            name: "disk1".into(),
+            kind: "disk".into(),
+            bus: 0,
+            target: 1,
+            image: raw.display().to_string(),
+            read_only: false,
+            overlay: false,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
+        });
+        let spec = resolve_profile(&file).unwrap();
+        assert_eq!(spec.profile, "origin200_ip29");
+        assert_eq!(spec.primary_line, "ioc3_a");
+        let text = render_external_toml(&TomlInputs {
+            file: &file,
+            spec: &spec,
+            dir: &MachineDir::new(dir.path()),
+            state_dir: state.path(),
+            serial_a: Path::new("/s/a.sock"),
+            serial_b: Path::new("/s/b.sock"),
+            nvram_path: Path::new("/s/nvram.raw"),
+            controller_store: None,
+            prom_path: None,
+            display: false,
+            no_audio: true,
+            ephemeral: true,
+            prom_only: false,
+            rtc: Some("2005-01-01T00:00:00Z"),
+            guest_stream: None,
+        })
+        .unwrap();
+        assert!(text.contains("banks = [128, 128, 0, 0]"), "{text}");
+        assert!(text.contains("monitor_port = 0"), "{text}");
+        assert!(text.contains("serial_socket_a = \"/s/a.sock\""), "{text}");
+        assert!(text.contains("serial_socket_b = \"/s/b.sock\""), "{text}");
+        assert!(text.contains("overlay = true"), "{text}");
+        assert!(text.contains("[rtc_offset]"), "{text}");
+        assert!(!text.contains(&raw.display().to_string()), "ephemeral must symlink into state_dir");
+        text.parse::<toml::Table>().unwrap();
+    }
+
+    #[test]
+    fn parse_monitor_port_and_iso8601() {
+        assert_eq!(parse_monitor_port("Monitor listening on 127.0.0.1:41234"), Some(41234));
+        assert_eq!(parse_monitor_port("other line"), None);
+        assert_eq!(parse_iso8601_utc("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_iso8601_utc("2000-01-01T00:00:00Z"), Some(946_684_800));
+    }
+}

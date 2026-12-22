@@ -10,6 +10,7 @@ mod catalogue;
 pub mod config;
 pub mod display;
 mod engine;
+pub mod external;
 pub mod nvram;
 #[cfg(all(unix, any(test, feature = "runner")))]
 mod overlay;

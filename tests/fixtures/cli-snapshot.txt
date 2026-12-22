@@ -247,6 +247,9 @@ Options:
       --qemu <DIR>
           Packaged QEMU runtime directory or raw Meson build directory
 
+      --iris <BIN>
+          External iris binary to run instead of the linked-in iris crate
+
       --display <DISPLAY>
           Local window, VNC server, shared-memory display or no graphics
 
@@ -300,6 +303,20 @@ Options:
       --qemu <DIR>
           Packaged QEMU runtime directory or raw Meson build directory
 
+      --engine <ENGINE>
+          Engine to run the machine with
+          
+          [possible values: qemu, iris]
+
+      --json
+          Emit structured JSON on stdout
+
+      --iris <BIN>
+          External iris binary to run instead of the linked-in iris crate
+
+  -m, --machine <DIR_OR_ID>
+          Target machine directory, running session ID, or unique basename
+
       --display <DISPLAY>
           Local window, VNC server, shared-memory display or no graphics
 
@@ -308,12 +325,6 @@ Options:
           - vnc
           - shm:   Publish the display through shared memory for origami-gui
           - none
-
-      --json
-          Emit structured JSON on stdout
-
-  -m, --machine <DIR_OR_ID>
-          Target machine directory, running session ID, or unique basename
 
       --vnc-port <VNC_PORT>
           VNC TCP port (default 5900)

@@ -6,10 +6,11 @@ use origami_protocol::{ErrorKind, Reply};
 use origami_qemu::control::RawQmp;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -281,9 +282,10 @@ impl DebugBackend for QemuDebugBackend {
     }
 }
 
-/// Iris debug backend communicating over Iris's TCP monitor port.
+/// Iris debug backend talking over Iris's passive telnet monitor port
+/// and, when enabled, its MIPS64 GDB RSP stub for registers and memory.
 pub struct IrisDebugBackend {
-    monitor_port: u16,
+    monitor_port: Arc<AtomicU16>,
     gdb_port: Option<u16>,
     arch: String,
     lock: Mutex<()>,
@@ -291,6 +293,14 @@ pub struct IrisDebugBackend {
 
 impl IrisDebugBackend {
     pub fn new(monitor_port: u16, gdb_port: Option<u16>, arch: impl Into<String>) -> Self {
+        Self::new_shared(Arc::new(AtomicU16::new(monitor_port)), gdb_port, arch)
+    }
+
+    pub fn new_shared(
+        monitor_port: Arc<AtomicU16>,
+        gdb_port: Option<u16>,
+        arch: impl Into<String>,
+    ) -> Self {
         Self {
             monitor_port,
             gdb_port,
@@ -299,35 +309,198 @@ impl IrisDebugBackend {
         }
     }
 
+    fn current_monitor_port(&self) -> u16 {
+        self.monitor_port.load(Ordering::Acquire)
+    }
+
+    fn read_until_prompt(stream: &mut TcpStream) -> Result<String, String> {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        // Strip telnet IAC triplets while scanning for the monitor's `> ` prompt.
+        let mut iac = 0u8;
+        loop {
+            let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            for &b in &chunk[..n] {
+                match iac {
+                    1 => {
+                        iac = if matches!(b, 251..=254) { 2 } else { 0 };
+                    }
+                    2 => {
+                        iac = 0;
+                    }
+                    _ if b == 255 => {
+                        iac = 1;
+                    }
+                    _ => buf.push(b),
+                }
+            }
+            if buf.ends_with(b"> ") {
+                buf.truncate(buf.len() - 2);
+                break;
+            }
+        }
+        Ok(String::from_utf8_lossy(&buf).replace("\r\n", "\n"))
+    }
+
     fn send(&self, cmd: &str) -> Result<String, String> {
-        if self.monitor_port == 0 {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.send_unlocked(cmd)
+    }
+
+    fn send_unlocked(&self, cmd: &str) -> Result<String, String> {
+        let port = self.current_monitor_port();
+        if port == 0 {
             return Err("Iris monitor port is not enabled for this session".into());
         }
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let addr = SocketAddr::from(([127, 0, 0, 1], self.monitor_port));
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
         let mut stream =
             TcpStream::connect_timeout(&addr, DEBUG_TIMEOUT).map_err(|e| e.to_string())?;
         let _ = stream.set_read_timeout(Some(DEBUG_TIMEOUT));
         let _ = stream.set_write_timeout(Some(DEBUG_TIMEOUT));
+        // Drain ASCII banner and initial prompt.
+        let _ = Self::read_until_prompt(&mut stream)?;
         writeln!(stream, "{cmd}").map_err(|e| e.to_string())?;
         stream.flush().map_err(|e| e.to_string())?;
-        let mut reader = BufReader::new(stream);
-        let mut out = String::new();
-        let mut line = String::new();
-        while reader.read_line(&mut line).map_err(|e| e.to_string())? > 0 {
-            if line.trim_end() == "OK" || line.trim_end() == "END" {
-                break;
-            }
-            out.push_str(&line);
-            line.clear();
-        }
+        let out = Self::read_until_prompt(&mut stream)?;
+        let _ = writeln!(stream, "quit");
+        let _ = stream.flush();
         Ok(out)
     }
+
+    fn gdb_packet(stream: &mut TcpStream, payload: &str) -> Result<String, String> {
+        let sum = payload.bytes().fold(0u8, u8::wrapping_add);
+        write!(stream, "${payload}#{sum:02x}").map_err(|e| e.to_string())?;
+        stream.flush().map_err(|e| e.to_string())?;
+        let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+        let mut b = [0u8; 1];
+        loop {
+            reader.read_exact(&mut b).map_err(|e| e.to_string())?;
+            if b[0] == b'$' {
+                break;
+            }
+        }
+        let mut resp = Vec::new();
+        loop {
+            reader.read_exact(&mut b).map_err(|e| e.to_string())?;
+            if b[0] == b'#' {
+                break;
+            }
+            resp.push(b[0]);
+        }
+        let mut csum = [0u8; 2];
+        let _ = reader.read_exact(&mut csum);
+        let _ = stream.write_all(b"+");
+        let _ = stream.flush();
+        Ok(decode_gdb_rle(&resp))
+    }
+
+    fn with_gdb<T>(&self, f: impl FnOnce(&mut TcpStream) -> Result<T, String>) -> Result<T, String> {
+        let port = self
+            .gdb_port
+            .ok_or_else(|| "Iris GDB stub is not enabled (pass --gdb)".to_owned())?;
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let was_running = self
+            .current_monitor_port()
+            .ne(&0)
+            .then(|| {
+                self.send_unlocked("machine-status json")
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<Value>(s.trim()).ok())
+                    .and_then(|v| v.get("state").and_then(Value::as_str).map(|s| s == "running"))
+            })
+            .flatten()
+            .unwrap_or(false);
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let mut stream =
+            TcpStream::connect_timeout(&addr, DEBUG_TIMEOUT).map_err(|e| e.to_string())?;
+        let _ = stream.set_read_timeout(Some(DEBUG_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(DEBUG_TIMEOUT));
+        let _ = stream.set_nodelay(true);
+        let result = f(&mut stream);
+        let _ = Self::gdb_packet(&mut stream, "D");
+        drop(stream);
+        // Iris's GDB stub leaves the CPU halted on disconnect; restore run state.
+        if was_running {
+            let _ = self.send_unlocked("machine-start");
+        }
+        result
+    }
+}
+
+fn parse_gdb_mips64_regs(arch: &str, cpu: u32, hex: &str) -> Result<Value, String> {
+    const NAMES: [&str; 38] = [
+        "r0", "at", "v0", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3", "t4", "t5", "t6",
+        "t7", "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "t8", "t9", "k0", "k1", "gp", "sp",
+        "s8", "ra", "status", "lo", "hi", "badvaddr", "cause", "pc",
+    ];
+    let bytes = decode_hex_bytes(hex.trim())?;
+    if bytes.len() < 38 * 8 {
+        return Err(format!("short GDB register packet: {} bytes", bytes.len()));
+    }
+    let mut gpr = Vec::with_capacity(32);
+    let mut special = Vec::with_capacity(6);
+    for (idx, name) in NAMES.iter().enumerate() {
+        let start = idx * 8;
+        let val = u64::from_be_bytes(bytes[start..start + 8].try_into().unwrap());
+        let entry = json!({
+            "reg": name,
+            "bits": 64,
+            "value": format!("0x{val:x}"),
+        });
+        if idx < 32 {
+            gpr.push(entry);
+        } else {
+            special.push(entry);
+        }
+    }
+    Ok(json!({
+        "arch": arch,
+        "cpu": cpu,
+        "source": "iris:gdb",
+        "groups": {
+            "gpr": gpr,
+            "special": special,
+        },
+        "raw": format!("gdb g ({} bytes)", bytes.len()),
+    }))
+}
+
+fn decode_gdb_rle(raw: &[u8]) -> String {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'*' && i + 1 < raw.len() && !out.is_empty() {
+            let count = raw[i + 1].saturating_sub(29) as usize;
+            let prev = *out.last().unwrap();
+            out.extend(std::iter::repeat_n(prev, count));
+            i += 2;
+        } else {
+            out.push(raw[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn decode_hex_bytes(hex: &str) -> Result<Vec<u8>, String> {
+    if hex.len() % 2 != 0 {
+        return Err(format!("odd hex length: {}", hex.len()));
+    }
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    for pair in hex.as_bytes().chunks_exact(2) {
+        let s = std::str::from_utf8(pair).map_err(|_| "invalid hex utf8".to_owned())?;
+        let b = u8::from_str_radix(s, 16).map_err(|e| format!("invalid hex '{s}': {e}"))?;
+        out.push(b);
+    }
+    Ok(out)
 }
 
 impl DebugBackend for IrisDebugBackend {
     fn status(&self) -> Result<Value, String> {
-        if self.monitor_port == 0 {
+        if self.current_monitor_port() == 0 {
             return Ok(json!({
                 "running": true,
                 "gdb_port": self.gdb_port,
@@ -335,8 +508,13 @@ impl DebugBackend for IrisDebugBackend {
                 "cpus": [],
             }));
         }
-        let out = self.send("status")?;
-        let running = !out.to_ascii_lowercase().contains("paused");
+        let out = self.send("machine-status json")?;
+        let parsed = serde_json::from_str::<Value>(out.trim()).ok();
+        let running = parsed
+            .as_ref()
+            .and_then(|v| v.get("state").and_then(Value::as_str))
+            .map(|s| s == "running")
+            .unwrap_or_else(|| !out.to_ascii_lowercase().contains("paused"));
         Ok(json!({
             "running": running,
             "gdb_port": self.gdb_port,
@@ -347,50 +525,46 @@ impl DebugBackend for IrisDebugBackend {
     }
 
     fn pause(&self) -> Result<Value, String> {
-        let _ = self.send("pause")?;
+        let _ = self.send("machine-stop")?;
         Ok(json!({ "running": false }))
     }
 
     fn resume(&self) -> Result<Value, String> {
-        let _ = self.send("cont")?;
+        let _ = self.send("machine-start")?;
         Ok(json!({ "running": true }))
     }
 
     fn regs(&self, cpu: u32) -> Result<Value, String> {
-        let out = self.send(&format!("regs {cpu}"))?;
-        Ok(parse_registers_text(&self.arch, cpu, &out))
+        let hex = self.with_gdb(|s| Self::gdb_packet(s, "g"))?;
+        if hex.starts_with('E') {
+            return Err(format!("GDB register read failed: {hex}"));
+        }
+        parse_gdb_mips64_regs(&self.arch, cpu, &hex)
     }
 
-    fn mem(&self, _cpu: u32, space: &str, addr: u64, len: usize) -> Result<Vec<u8>, String> {
-        let cmd = if space == "physical" {
-            format!("xp {len} 0x{addr:x}")
-        } else {
-            format!("x {len} 0x{addr:x}")
-        };
-        let out = self.send(&cmd)?;
-        let bytes = parse_hex_dump(&out);
+    fn mem(&self, _cpu: u32, _space: &str, addr: u64, len: usize) -> Result<Vec<u8>, String> {
+        let hex = self.with_gdb(|s| Self::gdb_packet(s, &format!("m{addr:x},{len:x}")))?;
+        if hex.starts_with('E') {
+            return Err(format!("GDB memory read at 0x{addr:x} failed: {hex}"));
+        }
+        let bytes = decode_hex_bytes(hex.trim())?;
         if bytes.len() < len {
             return Err(format!(
-                "short monitor memory read at 0x{addr:x}: expected {len}, got {}",
+                "short GDB memory read at 0x{addr:x}: expected {len}, got {}",
                 bytes.len()
             ));
         }
         Ok(bytes[..len].to_vec())
     }
 
-    fn translate(&self, cpu: u32, addr: u64) -> Result<Value, DebugError> {
-        let out = self.send(&format!("tlb {cpu} 0x{addr:x}"))?;
-        Ok(json!({
-            "cpu": cpu,
-            "addr": format!("0x{addr:x}"),
-            "source": "iris:monitor",
-            "raw": out.trim_end(),
-        }))
+    fn translate(&self, _cpu: u32, _addr: u64) -> Result<Value, DebugError> {
+        Err(DebugError::Unsupported(
+            "Iris does not expose TLB translation over monitor or GDB".into(),
+        ))
     }
 
     fn jit(&self) -> Result<Value, String> {
-        let out = self.send("jit")?;
-        Ok(parse_jit_stats(&out))
+        Err("Iris does not expose JIT statistics over monitor".into())
     }
 
     fn raw(&self, command: &str, _hmp: bool) -> Result<Value, String> {
@@ -922,5 +1096,49 @@ CP0 Status  0x000000a0 Cause   0x0000801c EPC    0xc00000001fc4045c
         }
         let ok = parse_hmp_tlb(0, 0x8800_1000, "00: 0xffffffff88000000 -> 0x08000000\n").unwrap();
         assert_eq!(ok["source"], "hmp:info tlb");
+    }
+
+    #[test]
+    fn iris_monitor_client_handles_telnet_banner_and_prompt() {
+        use std::io::BufRead;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            s.write_all(b"\xff\xfb\x01banner\r\niris Monitor\r\n> ").unwrap();
+            s.flush().unwrap();
+            let mut line = String::new();
+            BufReader::new(s.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            assert_eq!(line.trim(), "machine-status json");
+            s.write_all(b"{\"state\":\"running\"}\r\n> ").unwrap();
+            s.flush().unwrap();
+        });
+        let backend = IrisDebugBackend::new(port, Some(12345), "mips64");
+        let st = backend.status().unwrap();
+        assert_eq!(st["running"], true);
+        assert_eq!(st["gdb_port"], 12345);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn iris_gdb_parser_decodes_big_endian_mips64_packet() {
+        let mut raw = vec![0u8; 72 * 8];
+        raw[16..24].copy_from_slice(&0x1234u64.to_be_bytes()); // v0
+        raw[37 * 8..38 * 8].copy_from_slice(&0xffffffff_bfc00000u64.to_be_bytes()); // pc
+        let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        let regs = parse_gdb_mips64_regs("mips64", 0, &hex).unwrap();
+        let gpr = regs["groups"]["gpr"].as_array().unwrap();
+        let special = regs["groups"]["special"].as_array().unwrap();
+        assert!(gpr.iter().any(|r| r["reg"] == "v0" && r["value"] == "0x1234"));
+        assert!(special
+            .iter()
+            .any(|r| r["reg"] == "pc" && r["value"] == "0xffffffffbfc00000"));
+    }
+
+    #[test]
+    fn gdb_rle_expands_repeated_hex_digits() {
+        assert_eq!(decode_gdb_rle(b"0* 12"), "000012");
     }
 }
