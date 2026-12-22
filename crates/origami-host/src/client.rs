@@ -762,6 +762,89 @@ pub fn input(dir: &Path, head: u32, steps: &[serde_json::Value]) -> Result<serde
         .map_err(|e| format!("input: {e}").into())
 }
 
+/// Fetch per-vCPU debug state and GDB stub port (`GET /v1/debug/status`).
+pub fn debug_status(dir: &Path) -> Result<serde_json::Value> {
+    let mut client = guest_client(dir, Duration::from_secs(10))?;
+    client
+        .debug_status()
+        .map_err(|e| format!("debug status: {e}").into())
+}
+
+/// Halt guest execution for debugging (`POST /v1/debug/pause`).
+pub fn debug_pause(dir: &Path) -> Result<serde_json::Value> {
+    let mut client = guest_client(dir, Duration::from_secs(10))?;
+    client
+        .debug_pause()
+        .map_err(|e| format!("debug pause: {e}").into())
+}
+
+/// Resume guest execution (`POST /v1/debug/resume`).
+pub fn debug_resume(dir: &Path) -> Result<serde_json::Value> {
+    let mut client = guest_client(dir, Duration::from_secs(10))?;
+    client
+        .debug_resume()
+        .map_err(|e| format!("debug resume: {e}").into())
+}
+
+/// Read structured register groups for `cpu` (`GET /v1/debug/regs`).
+pub fn debug_regs(dir: &Path, cpu: u32) -> Result<serde_json::Value> {
+    let mut client = guest_client(dir, Duration::from_secs(10))?;
+    client
+        .debug_regs(cpu)
+        .map_err(|e| format!("debug regs: {e}").into())
+}
+
+/// Read raw virtual or physical guest memory (`GET /v1/debug/mem`).
+pub fn debug_mem(
+    dir: &Path,
+    cpu: u32,
+    space: &str,
+    addr: u64,
+    len: usize,
+) -> Result<Vec<u8>> {
+    let mut client = guest_client(dir, Duration::from_secs(30))?;
+    client
+        .debug_mem(cpu, space, addr, len)
+        .map_err(|e| format!("debug mem: {e}").into())
+}
+
+/// Translate a virtual address or dump TLB entries (`GET /v1/debug/translate`).
+pub fn debug_translate(dir: &Path, cpu: u32, addr: u64) -> Result<serde_json::Value> {
+    let mut client = guest_client(dir, Duration::from_secs(10))?;
+    client
+        .debug_translate(cpu, addr)
+        .map_err(|e| format!("debug translate: {e}").into())
+}
+
+/// Read JIT translation health metrics (`GET /v1/debug/jit`).
+pub fn debug_jit(dir: &Path) -> Result<serde_json::Value> {
+    let mut client = guest_client(dir, Duration::from_secs(10))?;
+    client
+        .debug_jit()
+        .map_err(|e| format!("debug jit: {e}").into())
+}
+
+/// Run a multi-sample hang/livelock probe (`POST /v1/debug/hang`).
+pub fn debug_hang(
+    dir: &Path,
+    samples: u32,
+    interval_ms: u64,
+) -> Result<serde_json::Value> {
+    let timeout_ms = (u64::from(samples) * interval_ms).saturating_add(15_000);
+    let mut client = guest_client(dir, Duration::from_millis(timeout_ms))?;
+    client
+        .debug_hang(samples, interval_ms, Duration::from_millis(timeout_ms))
+        .map_err(|e| format!("debug hang: {e}").into())
+}
+
+/// Execute a multiplexed raw QMP/HMP or monitor command (`POST /v1/debug/raw`).
+pub fn debug_raw(dir: &Path, command: &str, hmp: bool) -> Result<serde_json::Value> {
+    let mut client = guest_client(dir, Duration::from_secs(15))?;
+    client
+        .debug_raw(command, hmp)
+        .map_err(|e| format!("debug raw: {e}").into())
+}
+
 fn call_json(dir: &Path, what: &str, req: &Request) -> Result<serde_json::Value> {
     let record = read(dir)?;
     let mut client = connect(&record).ok_or("the machine's runner does not answer")?;

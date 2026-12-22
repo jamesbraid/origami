@@ -12,7 +12,7 @@ pub fn schema() -> Value {
             "kind": { "type": "string" }
         }
     });
-    json!({
+    let mut doc = json!({
         "openapi": "3.1.0",
         "info": {
             "title": "Origami Runner Control API",
@@ -306,5 +306,87 @@ pub fn schema() -> Value {
                 "Reply": reply
             }
         }
-    })
+    });
+    if let Some(paths) = doc["paths"].as_object_mut() {
+        let debug_paths = json!({
+            "/v1/debug/status": {
+                "get": {
+                    "summary": "Per-vCPU run state, current PC, architecture, and GDB stub port",
+                    "responses": { "200": { "description": "Reply envelope with running, gdb_port, arch, and cpus" } }
+                }
+            },
+            "/v1/debug/pause": {
+                "post": {
+                    "summary": "Halt guest execution for debugging",
+                    "responses": { "200": { "description": "Reply envelope" } }
+                }
+            },
+            "/v1/debug/resume": {
+                "post": {
+                    "summary": "Resume halted guest execution",
+                    "responses": { "200": { "description": "Reply envelope" } }
+                }
+            },
+            "/v1/debug/regs": {
+                "get": {
+                    "summary": "Schema-driven register banks for a vCPU",
+                    "parameters": [
+                        { "name": "cpu", "in": "query", "schema": { "type": "integer", "default": 0 } }
+                    ],
+                    "responses": { "200": { "description": "Reply envelope with arch, cpu, and groups" } }
+                }
+            },
+            "/v1/debug/mem": {
+                "get": {
+                    "summary": "Read virtual or physical guest memory",
+                    "parameters": [
+                        { "name": "cpu", "in": "query", "schema": { "type": "integer", "default": 0 } },
+                        { "name": "space", "in": "query", "schema": { "type": "string", "enum": ["virtual", "physical"], "default": "virtual" } },
+                        { "name": "addr", "in": "query", "required": true, "schema": { "type": "string" } },
+                        { "name": "len", "in": "query", "schema": { "type": "integer", "default": 64 } }
+                    ],
+                    "responses": {
+                        "200": {
+                            "description": "Raw bytes (application/octet-stream) or JSON hex when Accept: application/json",
+                            "content": { "application/octet-stream": { "schema": { "type": "string", "format": "binary" } } }
+                        }
+                    }
+                }
+            },
+            "/v1/debug/translate": {
+                "get": {
+                    "summary": "Translate a virtual address or dump TLB entries",
+                    "parameters": [
+                        { "name": "cpu", "in": "query", "schema": { "type": "integer", "default": 0 } },
+                        { "name": "addr", "in": "query", "schema": { "type": "string", "default": "0x0" } }
+                    ],
+                    "responses": { "200": { "description": "Reply envelope with translation or TLB dump" } }
+                }
+            },
+            "/v1/debug/jit": {
+                "get": {
+                    "summary": "Engine translation rate, 1-instruction block storm flag, and host CPU stats",
+                    "responses": { "200": { "description": "Reply envelope with JIT metrics" } }
+                }
+            },
+            "/v1/debug/hang": {
+                "post": {
+                    "summary": "Run a spaced multi-sample hang and livelock probe",
+                    "responses": { "200": { "description": "Reply envelope with verdict, distinct_pcs, storm, and samples" } }
+                }
+            },
+            "/v1/debug/raw": {
+                "post": {
+                    "summary": "Send a multiplexed raw QMP/HMP or monitor command",
+                    "responses": { "200": { "description": "Reply envelope with raw engine reply" } }
+                }
+            }
+        });
+        if let Some(extra) = debug_paths.as_object() {
+            for (k, v) in extra {
+                paths.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    doc
 }

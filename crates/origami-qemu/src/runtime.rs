@@ -1406,6 +1406,8 @@ pub struct Start {
     pub rtc: Option<String>,
     /// Optional path to write classic libpcap packet captures.
     pub pcap_file: Option<PathBuf>,
+    /// Optional GDB stub TCP port (`0` selects an ephemeral loopback port).
+    pub gdb_port: Option<u16>,
     /// `cli` or `app`, as `run.json` records it.
     pub started_by: &'static str,
     pub runtime: Option<Runtime>,
@@ -1557,6 +1559,9 @@ fn start_background_inner(
     }
     if let Some(pcap) = &start.pcap_file {
         child.arg("--pcap").arg(pcap);
+    }
+    if let Some(port) = start.gdb_port {
+        child.arg("--gdb").arg(port.to_string());
     }
     if let Some(runtime) = &start.runtime {
         child.args(runtime.runner_arguments());
@@ -1831,6 +1836,8 @@ pub struct LaunchOptions {
     pub rtc: Option<String>,
     /// Optional path to write classic libpcap packet captures.
     pub pcap_file: Option<PathBuf>,
+    /// Optional GDB stub TCP port (`0` selects an ephemeral loopback port).
+    pub gdb_port: Option<u16>,
     /// The command line runs it on the terminal: no starter is waiting, so a
     /// cancel found once the lock is held is left over from an earlier stop.
     pub foreground: bool,
@@ -1845,6 +1852,8 @@ pub struct Launched {
     pid: u32,
     /// QEMU's console chardev, QMP and event stream.
     pub sockets: RunSockets,
+    /// Discovered loopback TCP port for QEMU's `-gdb` stub, when enabled.
+    pub gdb_port: Option<u16>,
     /// Name of the primary node-0 console line (`l1`, `ioc3_a`, ...).
     pub primary_console: String,
     /// Non-primary node-0 serial lines: `(name, tcp_port, unix_socket)`.
@@ -2225,6 +2234,14 @@ pub fn launch(
     let sockets = RunSockets::of(state_dir)?;
     let extra_consoles =
         background_arguments(&mut args, file, offering, once, &sockets, true, &name, paused)?;
+    if let Some(port) = options.gdb_port {
+        args.extend([
+            "-chardev".into(),
+            format!("socket,id=origami-gdb,host=127.0.0.1,port={port},server=on,wait=off"),
+            "-gdb".into(),
+            "chardev:origami-gdb".into(),
+        ]);
+    }
     let removable = file
         .drive
         .iter()
@@ -2294,41 +2311,47 @@ pub fn launch(
         drop(interrupt.take());
     }
     match wait {
-        ready::Wait::Ready if !cancelled() => Ok(Launched {
-            pid: child.id(),
-            child: Some(child),
-            sockets,
-            primary_console: primary_name,
-            extra_consoles,
-            #[cfg(unix)]
-            private: private.clone(),
-            name,
-            removable,
-            heads,
-            display: matches!(display, Display::Shm { .. } | Display::ShmV4 { .. }).then(|| {
+        ready::Wait::Ready if !cancelled() => {
+            let gdb_port = options.gdb_port.and_then(|requested| {
+                control::discover_gdb_port(&probe).or_else(|| (requested != 0).then_some(requested))
+            });
+            Ok(Launched {
+                pid: child.id(),
+                child: Some(child),
+                sockets,
+                gdb_port,
+                primary_console: primary_name,
+                extra_consoles,
                 #[cfg(unix)]
-                if let Some(paths) = &private {
-                    return paths.display.clone();
-                }
-                display_socket(state_dir)
-            }),
-            display_protocol: match display {
-                Display::Shm { .. } => 3,
-                Display::ShmV4 { .. } => 4,
-                _ => 0,
-            },
-            command_line: std::iter::once(qemu.display().to_string())
-                .chain(args.iter().cloned())
-                .collect(),
-            forwards: resolved_forwards,
-            pcap,
-            host_audio,
-            #[cfg(unix)]
-            display_listener,
-            _lock: lock,
-            _marker: marker,
-            _share_net: share_net,
-        }),
+                private: private.clone(),
+                name,
+                removable,
+                heads,
+                display: matches!(display, Display::Shm { .. } | Display::ShmV4 { .. }).then(|| {
+                    #[cfg(unix)]
+                    if let Some(paths) = &private {
+                        return paths.display.clone();
+                    }
+                    display_socket(state_dir)
+                }),
+                display_protocol: match display {
+                    Display::Shm { .. } => 3,
+                    Display::ShmV4 { .. } => 4,
+                    _ => 0,
+                },
+                command_line: std::iter::once(qemu.display().to_string())
+                    .chain(args.iter().cloned())
+                    .collect(),
+                forwards: resolved_forwards,
+                pcap,
+                host_audio,
+                #[cfg(unix)]
+                display_listener,
+                _lock: lock,
+                _marker: marker,
+                _share_net: share_net,
+            })
+        }
         ready::Wait::Exited(status) => {
             let hint = network_hint(file).map_or(String::new(), |hint| format!("\n{hint}"));
             Err(format!("QEMU exited before QMP was ready ({status}){hint}").into())

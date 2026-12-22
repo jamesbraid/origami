@@ -298,6 +298,7 @@ pub fn serve_with_options(
             qmp_socket: None,
             events_port: 0,
             events_socket: None,
+            gdb_port: None,
             name,
             engine_pid: 0,
             display_protocol,

@@ -124,6 +124,122 @@ fn verified_qmp_in(record: &Record, greeting: Duration, reply: Duration) -> Resu
     Ok(qmp)
 }
 
+/// Verified raw JSON QMP session for dynamic debug commands (`x-query-*`, HMP).
+pub struct RawQmp {
+    reader: BufReader<Stream>,
+    writer: Stream,
+}
+
+impl RawQmp {
+    pub fn connect(record: &Record, timeout: Duration) -> Result<Self> {
+        use std::io::{BufRead, Write};
+        let stream = connect(record, timeout)?;
+        let mut raw = Self {
+            reader: BufReader::new(stream.try_clone()?),
+            writer: stream,
+        };
+        let mut line = String::new();
+        raw.reader.read_line(&mut line)?;
+        if !line.contains("\"QMP\"") {
+            return Err("unexpected QMP greeting".into());
+        }
+        raw.writer.write_all(b"{\"execute\":\"qmp_capabilities\"}\n")?;
+        raw.writer.flush()?;
+        let _ = raw.read_reply()?;
+        let name = raw.execute("query-name", None)?;
+        if name.get("name").and_then(|v| v.as_str()) != Some(record.name.as_str()) {
+            return Err(OtherRun("QMP endpoint belongs to another machine process").into());
+        }
+        Ok(raw)
+    }
+
+    pub fn execute(
+        &mut self,
+        command: &str,
+        arguments: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        use std::io::Write;
+        let mut payload = serde_json::json!({ "execute": command });
+        if let Some(args) = arguments {
+            payload["arguments"] = args;
+        }
+        let encoded = serde_json::to_vec(&payload)?;
+        self.writer.write_all(&encoded)?;
+        self.writer.write_all(b"\n")?;
+        self.writer.flush()?;
+        self.read_reply()
+    }
+
+    pub fn hmp(&mut self, command_line: &str) -> Result<String> {
+        let reply = self.execute(
+            "human-monitor-command",
+            Some(serde_json::json!({ "command-line": command_line })),
+        )?;
+        match reply {
+            serde_json::Value::String(s) => Ok(s),
+            other => Ok(other.to_string()),
+        }
+    }
+
+    fn read_reply(&mut self) -> Result<serde_json::Value> {
+        use std::io::BufRead;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if self.reader.read_line(&mut line)? == 0 {
+                return Err("QMP connection closed".into());
+            }
+            let val: serde_json::Value = serde_json::from_str(&line)?;
+            if val.get("event").is_some() {
+                continue;
+            }
+            if let Some(err) = val.get("error") {
+                let desc = err
+                    .get("desc")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("QMP error");
+                return Err(desc.to_owned().into());
+            }
+            if let Some(ret) = val.get("return") {
+                return Ok(ret.clone());
+            }
+        }
+    }
+}
+
+/// Extract the bound loopback TCP port for QEMU's GDB stub from `query-chardev`.
+pub fn parse_gdb_port(chardevs: &serde_json::Value) -> Option<u16> {
+    let arr = chardevs.as_array()?;
+    for entry in arr {
+        let label = entry.get("label").and_then(|v| v.as_str()).unwrap_or("");
+        let filename = entry.get("filename").and_then(|v| v.as_str()).unwrap_or("");
+        if label.starts_with("compat_monitor") || !label.contains("gdb") {
+            continue;
+        }
+        if let Some(port) = extract_tcp_port(filename) {
+            return Some(port);
+        }
+    }
+    None
+}
+
+fn extract_tcp_port(filename: &str) -> Option<u16> {
+    let after = filename
+        .strip_prefix("disconnected:")
+        .unwrap_or(filename)
+        .strip_prefix("tcp:")?;
+    let host_port = after.split(',').next()?;
+    let port_str = host_port.rsplit_once(':')?.1;
+    port_str.parse::<u16>().ok().filter(|&p| p != 0)
+}
+
+/// Discover QEMU's bound GDB stub TCP port over QMP `query-chardev`.
+pub fn discover_gdb_port(record: &Record) -> Option<u16> {
+    let mut qmp = RawQmp::connect(record, PROBE_TIMEOUT).ok()?;
+    let chardevs = qmp.execute("query-chardev", None).ok()?;
+    parse_gdb_port(&chardevs)
+}
+
 #[derive(serde::Serialize)]
 struct HostAudioMute {
     path: &'static str,

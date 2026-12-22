@@ -1,0 +1,8 @@
+[package]
+name = "origami-debug"
+version = "0.0.0"
+description = "Pure-Rust ELF symbol resolver and OS kernel crash decoder"
+publish = false
+edition = "2021"
+rust-version = "1.95"
+license = "BSD-3-Clause"

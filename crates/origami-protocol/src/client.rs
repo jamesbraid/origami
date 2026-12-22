@@ -502,6 +502,111 @@ impl Client {
         into_data(parse_reply(&resp.body)?)
     }
 
+    /// Fetch per-vCPU debug state and GDB stub port (`GET /v1/debug/status`).
+    pub fn debug_status(&mut self) -> Result<Value, ClientError> {
+        let resp = self.http_call("GET", "/v1/debug/status", &[], &[], self.default_timeout)?;
+        into_data(parse_reply(&resp.body)?)
+    }
+
+    /// Halt guest execution (`POST /v1/debug/pause`).
+    pub fn debug_pause(&mut self) -> Result<Value, ClientError> {
+        let resp = self.http_call("POST", "/v1/debug/pause", &[], &[], self.default_timeout)?;
+        into_data(parse_reply(&resp.body)?)
+    }
+
+    /// Resume guest execution (`POST /v1/debug/resume`).
+    pub fn debug_resume(&mut self) -> Result<Value, ClientError> {
+        let resp = self.http_call("POST", "/v1/debug/resume", &[], &[], self.default_timeout)?;
+        into_data(parse_reply(&resp.body)?)
+    }
+
+    /// Read structured register groups for `cpu` (`GET /v1/debug/regs`).
+    pub fn debug_regs(&mut self, cpu: u32) -> Result<Value, ClientError> {
+        let target = format!("/v1/debug/regs?cpu={cpu}");
+        let resp = self.http_call("GET", &target, &[], &[], self.default_timeout)?;
+        into_data(parse_reply(&resp.body)?)
+    }
+
+    /// Read raw virtual or physical guest memory (`GET /v1/debug/mem`).
+    pub fn debug_mem(
+        &mut self,
+        cpu: u32,
+        space: &str,
+        addr: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, ClientError> {
+        let target = format!(
+            "/v1/debug/mem?cpu={cpu}&space={}&addr=0x{addr:x}&len={len}",
+            encode_component(space)
+        );
+        let resp = self.http_call(
+            "GET",
+            &target,
+            &[("Accept", "application/octet-stream")],
+            &[],
+            self.default_timeout,
+        )?;
+        if resp.status != 200 {
+            let reply = parse_reply(&resp.body)?;
+            return Err(into_data(reply).err().unwrap_or_else(|| {
+                ClientError::Protocol(format!("HTTP {} on debug mem", resp.status))
+            }));
+        }
+        Ok(resp.body)
+    }
+
+    /// Translate a virtual address or dump TLB entries (`GET /v1/debug/translate`).
+    pub fn debug_translate(&mut self, cpu: u32, addr: u64) -> Result<Value, ClientError> {
+        let target = format!("/v1/debug/translate?cpu={cpu}&addr=0x{addr:x}");
+        let resp = self.http_call("GET", &target, &[], &[], self.default_timeout)?;
+        into_data(parse_reply(&resp.body)?)
+    }
+
+    /// Read JIT translation health metrics (`GET /v1/debug/jit`).
+    pub fn debug_jit(&mut self) -> Result<Value, ClientError> {
+        let resp = self.http_call("GET", "/v1/debug/jit", &[], &[], self.default_timeout)?;
+        into_data(parse_reply(&resp.body)?)
+    }
+
+    /// Run a multi-sample hang/livelock probe (`POST /v1/debug/hang`).
+    pub fn debug_hang(
+        &mut self,
+        samples: u32,
+        interval_ms: u64,
+        timeout: Duration,
+    ) -> Result<Value, ClientError> {
+        let raw = serde_json::to_vec(&json!({
+            "samples": samples,
+            "interval_ms": interval_ms,
+        }))
+        .expect("debug hang body serializes");
+        let resp = self.http_call(
+            "POST",
+            "/v1/debug/hang",
+            &[("Content-Type", "application/json")],
+            &raw,
+            timeout,
+        )?;
+        into_data(parse_reply(&resp.body)?)
+    }
+
+    /// Execute a multiplexed raw QMP/HMP or monitor command (`POST /v1/debug/raw`).
+    pub fn debug_raw(&mut self, command: &str, hmp: bool) -> Result<Value, ClientError> {
+        let raw = serde_json::to_vec(&json!({
+            "command": command,
+            "hmp": hmp,
+        }))
+        .expect("debug raw body serializes");
+        let resp = self.http_call(
+            "POST",
+            "/v1/debug/raw",
+            &[("Content-Type", "application/json")],
+            &raw,
+            self.default_timeout,
+        )?;
+        into_data(parse_reply(&resp.body)?)
+    }
+
     /// Classify the active guest console prompt (`GET /v1/guest/state`).
     pub fn guest_state(&mut self, line: &str) -> Result<Value, ClientError> {
         let target = if line.is_empty() {

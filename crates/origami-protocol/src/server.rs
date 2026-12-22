@@ -123,6 +123,57 @@ pub struct InputRequest {
     pub steps: Vec<serde_json::Value>,
 }
 
+/// Parameters for `GET /v1/debug/mem`.
+#[derive(Clone, Debug)]
+pub struct DebugMemParams {
+    pub cpu: u32,
+    pub space: String,
+    pub addr: u64,
+    pub len: usize,
+    pub want_json: bool,
+}
+
+/// Parameters for `GET /v1/debug/translate`.
+#[derive(Clone, Debug)]
+pub struct DebugTranslateParams {
+    pub cpu: u32,
+    pub addr: u64,
+}
+
+/// Parameters for `POST /v1/debug/hang`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct DebugHangParams {
+    #[serde(default = "default_hang_samples")]
+    pub samples: u32,
+    #[serde(default = "default_hang_interval_ms")]
+    pub interval_ms: u64,
+}
+
+impl Default for DebugHangParams {
+    fn default() -> Self {
+        Self {
+            samples: default_hang_samples(),
+            interval_ms: default_hang_interval_ms(),
+        }
+    }
+}
+
+fn default_hang_samples() -> u32 {
+    3
+}
+
+fn default_hang_interval_ms() -> u64 {
+    250
+}
+
+/// Parameters for `POST /v1/debug/raw`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct DebugRawParams {
+    pub command: String,
+    #[serde(default)]
+    pub hmp: bool,
+}
+
 /// What a handler decided for one request.
 pub enum Outcome {
     Reply(Reply),
@@ -176,6 +227,78 @@ pub trait Handler: Send + Sync + 'static {
         Err(Reply::err(
             ErrorKind::Unsupported,
             "display input injection is not supported",
+        ))
+    }
+
+    /// Per-vCPU state, architecture, and GDB stub port for `GET /v1/debug/status`.
+    fn debug_status(&self) -> Result<serde_json::Value, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "debug status is not supported",
+        ))
+    }
+
+    /// Halt guest execution for `POST /v1/debug/pause`.
+    fn debug_pause(&self) -> Result<serde_json::Value, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "debug pause is not supported",
+        ))
+    }
+
+    /// Resume guest execution for `POST /v1/debug/resume`.
+    fn debug_resume(&self) -> Result<serde_json::Value, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "debug resume is not supported",
+        ))
+    }
+
+    /// Read structured register groups for `GET /v1/debug/regs`.
+    fn debug_regs(&self, _cpu: u32) -> Result<serde_json::Value, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "debug regs is not supported",
+        ))
+    }
+
+    /// Read virtual or physical guest memory for `GET /v1/debug/mem`.
+    fn debug_mem(&self, _params: DebugMemParams) -> Result<Vec<u8>, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "debug mem is not supported",
+        ))
+    }
+
+    /// Translate a virtual address or dump TLB entries for `GET /v1/debug/translate`.
+    fn debug_translate(&self, _params: DebugTranslateParams) -> Result<serde_json::Value, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "debug translate is not supported",
+        ))
+    }
+
+    /// Read JIT translation health metrics for `GET /v1/debug/jit`.
+    fn debug_jit(&self) -> Result<serde_json::Value, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "debug jit is not supported",
+        ))
+    }
+
+    /// Run a multi-sample hang/livelock probe for `POST /v1/debug/hang`.
+    fn debug_hang(&self, _params: DebugHangParams) -> Result<serde_json::Value, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "debug hang is not supported",
+        ))
+    }
+
+    /// Execute a multiplexed raw QMP/HMP or monitor command for `POST /v1/debug/raw`.
+    fn debug_raw(&self, _params: DebugRawParams) -> Result<serde_json::Value, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "debug raw is not supported",
         ))
     }
 
@@ -626,6 +749,15 @@ enum Route {
     ScreenPixel(ScreenPixelParams),
     ScreenWait(ScreenWaitParams),
     Input(InputRequest),
+    DebugStatus,
+    DebugPause,
+    DebugResume,
+    DebugRegs { cpu: u32 },
+    DebugMem(DebugMemParams),
+    DebugTranslate(DebugTranslateParams),
+    DebugJit,
+    DebugHang(DebugHangParams),
+    DebugRaw(DebugRawParams),
     NetPcap,
     DriveEjectExtract {
         drive: Option<String>,
@@ -924,6 +1056,77 @@ fn route(req: &HttpRequest) -> Result<Route, Reply> {
             let input_req: InputRequest = parse_body(&req.body)?;
             Ok(Route::Input(input_req))
         }
+        ("GET", ["v1", "debug", "status"]) => Ok(Route::DebugStatus),
+        ("POST", ["v1", "debug", "pause"]) => Ok(Route::DebugPause),
+        ("POST", ["v1", "debug", "resume"]) => Ok(Route::DebugResume),
+        ("GET", ["v1", "debug", "regs"]) => {
+            let cpu = parse_opt_u32_param(req, "cpu")?.unwrap_or(0);
+            Ok(Route::DebugRegs { cpu })
+        }
+        ("GET", ["v1", "debug", "mem"]) => {
+            let cpu = parse_opt_u32_param(req, "cpu")?.unwrap_or(0);
+            let space = req
+                .query_param("space")
+                .unwrap_or_else(|| "virtual".into());
+            if !matches!(space.as_str(), "virtual" | "physical") {
+                return Err(Reply::err(
+                    ErrorKind::BadRequest,
+                    "space must be 'virtual' or 'physical'",
+                ));
+            }
+            let addr_raw = req
+                .query_param("addr")
+                .ok_or_else(|| Reply::err(ErrorKind::BadRequest, "missing required query param 'addr'"))?;
+            let addr = parse_u64_radix(&addr_raw)
+                .ok_or_else(|| Reply::err(ErrorKind::BadRequest, "invalid addr"))?;
+            let len = req
+                .query_param("len")
+                .map(|v| {
+                    parse_u64_radix(&v)
+                        .and_then(|n| usize::try_from(n).ok())
+                        .ok_or_else(|| Reply::err(ErrorKind::BadRequest, "invalid len"))
+                })
+                .transpose()?
+                .unwrap_or(64);
+            if len == 0 || len > 16 * 1024 * 1024 {
+                return Err(Reply::err(
+                    ErrorKind::BadRequest,
+                    "len must be between 1 and 16777216 bytes",
+                ));
+            }
+            let want_json = req
+                .header("accept")
+                .is_some_and(|a| a.to_ascii_lowercase().contains("application/json"));
+            Ok(Route::DebugMem(DebugMemParams {
+                cpu,
+                space,
+                addr,
+                len,
+                want_json,
+            }))
+        }
+        ("GET", ["v1", "debug", "translate"]) => {
+            let cpu = parse_opt_u32_param(req, "cpu")?.unwrap_or(0);
+            let addr = req
+                .query_param("addr")
+                .map(|v| {
+                    parse_u64_radix(&v)
+                        .ok_or_else(|| Reply::err(ErrorKind::BadRequest, "invalid addr"))
+                })
+                .transpose()?
+                .unwrap_or(0);
+            Ok(Route::DebugTranslate(DebugTranslateParams { cpu, addr }))
+        }
+        ("GET", ["v1", "debug", "jit"]) => Ok(Route::DebugJit),
+        ("POST", ["v1", "debug", "hang"]) => {
+            let params: DebugHangParams =
+                parse_optional_body(&req.body)?.unwrap_or_default();
+            Ok(Route::DebugHang(params))
+        }
+        ("POST", ["v1", "debug", "raw"]) => {
+            let params: DebugRawParams = parse_body(&req.body)?;
+            Ok(Route::DebugRaw(params))
+        }
         ("POST", ["v1", "screen", "shot"]) => {
             let body: ScreenshotBody = parse_body(&req.body)?;
             Ok(Route::Rpc(Request::Screenshot {
@@ -1109,6 +1312,27 @@ fn send_ws_accept(out: &mut Stream, key: &str, data: Option<&serde_json::Value>)
     head.push_str("\r\n");
     out.write_all(head.as_bytes())?;
     out.flush()
+}
+
+fn parse_opt_u32_param(req: &HttpRequest, name: &str) -> Result<Option<u32>, Reply> {
+    req.query_param(name)
+        .map(|v| {
+            v.parse::<u32>()
+                .map_err(|_| Reply::err(ErrorKind::BadRequest, format!("invalid {name}")))
+        })
+        .transpose()
+}
+
+fn parse_u64_radix(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16).ok()
+    } else {
+        trimmed.parse::<u64>().ok()
+    }
 }
 
 fn parse_crop(raw: &str) -> Result<(u32, u32, u32, u32), Reply> {
@@ -1473,6 +1697,133 @@ fn run(conn: &Conn, stream: Stream, out: &mut Stream, sh: &Shared) {
             Route::Input(input_req) => {
                 let _busy = Busy::enter(&sh.busy);
                 let reply = match handler.input(input_req) {
+                    Ok(data) => Reply::data(data),
+                    Err(r) => r,
+                };
+                if send_reply(out, &reply).is_err() || close_after {
+                    return;
+                }
+            }
+            Route::DebugStatus => {
+                let _busy = Busy::enter(&sh.busy);
+                let reply = match handler.debug_status() {
+                    Ok(data) => Reply::data(data),
+                    Err(r) => r,
+                };
+                if send_reply(out, &reply).is_err() || close_after {
+                    return;
+                }
+            }
+            Route::DebugPause => {
+                let _busy = Busy::enter(&sh.busy);
+                let reply = match handler.debug_pause() {
+                    Ok(data) => Reply::data(data),
+                    Err(r) => r,
+                };
+                if send_reply(out, &reply).is_err() || close_after {
+                    return;
+                }
+            }
+            Route::DebugResume => {
+                let _busy = Busy::enter(&sh.busy);
+                let reply = match handler.debug_resume() {
+                    Ok(data) => Reply::data(data),
+                    Err(r) => r,
+                };
+                if send_reply(out, &reply).is_err() || close_after {
+                    return;
+                }
+            }
+            Route::DebugRegs { cpu } => {
+                let _busy = Busy::enter(&sh.busy);
+                let reply = match handler.debug_regs(cpu) {
+                    Ok(data) => Reply::data(data),
+                    Err(r) => r,
+                };
+                if send_reply(out, &reply).is_err() || close_after {
+                    return;
+                }
+            }
+            Route::DebugMem(params) => {
+                let _busy = Busy::enter(&sh.busy);
+                let want_json = params.want_json;
+                let cpu = params.cpu;
+                let space = params.space.clone();
+                let addr = params.addr;
+                match handler.debug_mem(params) {
+                    Ok(bytes) if want_json => {
+                        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+                        let reply = Reply::data(serde_json::json!({
+                            "cpu": cpu,
+                            "space": space,
+                            "addr": format!("0x{addr:x}"),
+                            "len": bytes.len(),
+                            "hex": hex,
+                        }));
+                        if send_reply(out, &reply).is_err() || close_after {
+                            return;
+                        }
+                    }
+                    Ok(bytes) => {
+                        let addr_hdr = format!("0x{addr:x}");
+                        let len_hdr = bytes.len().to_string();
+                        if write_response_with_headers(
+                            out,
+                            200,
+                            &[
+                                ("Content-Type", "application/octet-stream"),
+                                ("X-Origami-Space", &space),
+                                ("X-Origami-Addr", &addr_hdr),
+                                ("X-Origami-Len", &len_hdr),
+                            ],
+                            &bytes,
+                        )
+                        .is_err()
+                            || close_after
+                        {
+                            return;
+                        }
+                    }
+                    Err(reply) => {
+                        if send_reply(out, &reply).is_err() || close_after {
+                            return;
+                        }
+                    }
+                }
+            }
+            Route::DebugTranslate(params) => {
+                let _busy = Busy::enter(&sh.busy);
+                let reply = match handler.debug_translate(params) {
+                    Ok(data) => Reply::data(data),
+                    Err(r) => r,
+                };
+                if send_reply(out, &reply).is_err() || close_after {
+                    return;
+                }
+            }
+            Route::DebugJit => {
+                let _busy = Busy::enter(&sh.busy);
+                let reply = match handler.debug_jit() {
+                    Ok(data) => Reply::data(data),
+                    Err(r) => r,
+                };
+                if send_reply(out, &reply).is_err() || close_after {
+                    return;
+                }
+            }
+            Route::DebugHang(params) => {
+                let _busy = Busy::enter(&sh.busy);
+                let reply = match handler.debug_hang(params) {
+                    Ok(data) => Reply::data(data),
+                    Err(r) => r,
+                };
+                if send_reply(out, &reply).is_err() || close_after {
+                    return;
+                }
+            }
+            Route::DebugRaw(params) => {
+                let _busy = Busy::enter(&sh.busy);
+                let reply = match handler.debug_raw(params) {
                     Ok(data) => Reply::data(data),
                     Err(r) => r,
                 };

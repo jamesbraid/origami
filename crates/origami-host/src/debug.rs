@@ -1,0 +1,737 @@
+//! Cross-engine debugging backends (QEMU QMP/HMP and Iris TCP monitor)
+//! plus multi-sample hang and livelock triage.
+
+use origami_machine::control::Record;
+use origami_qemu::control::RawQmp;
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+const DEBUG_TIMEOUT: Duration = Duration::from_secs(5);
+const MEM_HMP_CHUNK: usize = 256;
+
+/// Live debugger backend attached to a running VM runner.
+pub trait DebugBackend: Send + Sync {
+    fn status(&self) -> Result<Value, String>;
+    fn pause(&self) -> Result<Value, String>;
+    fn resume(&self) -> Result<Value, String>;
+    fn regs(&self, cpu: u32) -> Result<Value, String>;
+    fn mem(&self, cpu: u32, space: &str, addr: u64, len: usize) -> Result<Vec<u8>, String>;
+    fn translate(&self, cpu: u32, addr: u64) -> Result<Value, String>;
+    fn jit(&self) -> Result<Value, String>;
+    fn raw(&self, command: &str, hmp: bool) -> Result<Value, String>;
+}
+
+/// QEMU debug backend talking over a fresh QMP connection per call so the
+/// guest GDB stub stays uncontended.
+pub struct QemuDebugBackend {
+    record: Record,
+    gdb_port: Option<u16>,
+    arch: String,
+    state_dir: Option<PathBuf>,
+    qmp_lock: Mutex<()>,
+}
+
+impl QemuDebugBackend {
+    pub fn new(
+        record: Record,
+        gdb_port: Option<u16>,
+        arch: impl Into<String>,
+        state_dir: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            record,
+            gdb_port,
+            arch: arch.into(),
+            state_dir,
+            qmp_lock: Mutex::new(()),
+        }
+    }
+
+    fn with_qmp<T>(&self, f: impl FnOnce(&mut RawQmp) -> Result<T, String>) -> Result<T, String> {
+        let _guard = self.qmp_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut qmp = RawQmp::connect(&self.record, DEBUG_TIMEOUT).map_err(|e| e.to_string())?;
+        f(&mut qmp)
+    }
+
+    fn mem_via_file(
+        &self,
+        qmp: &mut RawQmp,
+        space: &str,
+        addr: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, String> {
+        let dir = self
+            .state_dir
+            .as_deref()
+            .ok_or_else(|| "no state directory available for memory dump".to_owned())?;
+        let path = dir.join(format!(
+            ".dbg-mem-{}-{}.bin",
+            std::process::id(),
+            addr ^ (len as u64)
+        ));
+        let cmd = if space == "physical" {
+            format!("pmemsave 0x{addr:x} {len} \"{}\"", path.display())
+        } else {
+            format!("memsave 0x{addr:x} {len} \"{}\"", path.display())
+        };
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let _ = qmp.hmp(&cmd).map_err(|e| e.to_string())?;
+        let bytes = std::fs::read(&path).map_err(|e| format!("read memory dump: {e}"))?;
+        if bytes.len() != len {
+            return Err(format!("expected {len} bytes at 0x{addr:x}, got {}", bytes.len()));
+        }
+        Ok(bytes)
+    }
+}
+
+impl DebugBackend for QemuDebugBackend {
+    fn status(&self) -> Result<Value, String> {
+        self.with_qmp(|qmp| {
+            let st = qmp.execute("query-status", None).map_err(|e| e.to_string())?;
+            let running = st.get("running").and_then(Value::as_bool).unwrap_or(false);
+            let cpus_raw = qmp
+                .execute("query-cpus-fast", None)
+                .ok()
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default();
+            let reg_text = qmp.hmp("info registers -a").unwrap_or_default();
+            let pc_by_cpu = parse_all_pcs(&reg_text);
+            let mut cpus = Vec::with_capacity(cpus_raw.len());
+            for (idx, cpu) in cpus_raw.iter().enumerate() {
+                let index = cpu
+                    .get("cpu-index")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(idx as u64) as u32;
+                let thread_id = cpu.get("thread-id").and_then(Value::as_u64);
+                let pc = pc_by_cpu
+                    .get(index as usize)
+                    .copied()
+                    .flatten()
+                    .map(|p| format!("0x{p:x}"));
+                cpus.push(json!({
+                    "index": index,
+                    "pc": pc,
+                    "halted": !running,
+                    "thread_id": thread_id,
+                }));
+            }
+            let gdb_port = self.gdb_port.or_else(|| {
+                qmp.execute("query-chardev", None)
+                    .ok()
+                    .and_then(|v| origami_qemu::control::parse_gdb_port(&v))
+            });
+            Ok(json!({
+                "running": running,
+                "gdb_port": gdb_port,
+                "arch": self.arch,
+                "cpus": cpus,
+            }))
+        })
+    }
+
+    fn pause(&self) -> Result<Value, String> {
+        self.with_qmp(|qmp| {
+            let _ = qmp.execute("stop", None).map_err(|e| e.to_string())?;
+            Ok(json!({ "running": false }))
+        })
+    }
+
+    fn resume(&self) -> Result<Value, String> {
+        self.with_qmp(|qmp| {
+            let _ = qmp.execute("cont", None).map_err(|e| e.to_string())?;
+            Ok(json!({ "running": true }))
+        })
+    }
+
+    fn regs(&self, cpu: u32) -> Result<Value, String> {
+        self.with_qmp(|qmp| {
+            let _ = qmp.hmp(&format!("cpu {cpu}"));
+            let text = qmp.hmp("info registers").map_err(|e| e.to_string())?;
+            Ok(parse_registers_text(&self.arch, cpu, &text))
+        })
+    }
+
+    fn mem(&self, cpu: u32, space: &str, addr: u64, len: usize) -> Result<Vec<u8>, String> {
+        self.with_qmp(|qmp| {
+            let _ = qmp.hmp(&format!("cpu {cpu}"));
+            if len > MEM_HMP_CHUNK && self.state_dir.is_some() {
+                return self.mem_via_file(qmp, space, addr, len);
+            }
+            let verb = if space == "physical" { "xp" } else { "x" };
+            let mut out = Vec::with_capacity(len);
+            let mut offset = 0usize;
+            while offset < len {
+                let chunk = (len - offset).min(MEM_HMP_CHUNK);
+                let cur = addr.wrapping_add(offset as u64);
+                let text = qmp
+                    .hmp(&format!("{verb} /{chunk}bx 0x{cur:x}"))
+                    .map_err(|e| e.to_string())?;
+                let parsed = parse_hex_dump(&text);
+                if parsed.len() < chunk {
+                    return Err(format!(
+                        "short memory read at 0x{cur:x}: expected {chunk} bytes, got {}",
+                        parsed.len()
+                    ));
+                }
+                out.extend_from_slice(&parsed[..chunk]);
+                offset += chunk;
+            }
+            Ok(out)
+        })
+    }
+
+    fn translate(&self, cpu: u32, addr: u64) -> Result<Value, String> {
+        self.with_qmp(|qmp| {
+            let _ = qmp.hmp(&format!("cpu {cpu}"));
+            if let Ok(val) = qmp.execute(
+                "x-query-mips-tlb",
+                Some(json!({ "cpu": cpu, "vaddr": addr })),
+            ) {
+                return Ok(json!({
+                    "cpu": cpu,
+                    "addr": format!("0x{addr:x}"),
+                    "source": "qmp:x-query-mips-tlb",
+                    "entries": val,
+                }));
+            }
+            if let Ok(val) = qmp.execute("x-query-mips-tlb", None) {
+                return Ok(json!({
+                    "cpu": cpu,
+                    "addr": format!("0x{addr:x}"),
+                    "source": "qmp:x-query-mips-tlb",
+                    "entries": val,
+                }));
+            }
+            let text = qmp
+                .hmp("info tlb")
+                .or_else(|_| qmp.hmp("info mem"))
+                .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "cpu": cpu,
+                "addr": format!("0x{addr:x}"),
+                "source": "hmp:info tlb",
+                "raw": text.trim_end(),
+            }))
+        })
+    }
+
+    fn jit(&self) -> Result<Value, String> {
+        self.with_qmp(|qmp| {
+            if let Ok(val) = qmp.execute("x-query-jit", None) {
+                let storm = val.get("storm").and_then(Value::as_bool).unwrap_or(false);
+                return Ok(json!({
+                    "source": "qmp:x-query-jit",
+                    "storm": storm,
+                    "metrics": val,
+                }));
+            }
+            let text = qmp.hmp("info jit").map_err(|e| e.to_string())?;
+            Ok(parse_jit_stats(&text))
+        })
+    }
+
+    fn raw(&self, command: &str, hmp: bool) -> Result<Value, String> {
+        self.with_qmp(|qmp| {
+            if hmp {
+                let out = qmp.hmp(command).map_err(|e| e.to_string())?;
+                return Ok(json!({ "hmp": true, "command": command, "output": out }));
+            }
+            let trimmed = command.trim();
+            let (exec, args) = if trimmed.starts_with('{') {
+                let v: Value =
+                    serde_json::from_str(trimmed).map_err(|e| format!("bad QMP JSON: {e}"))?;
+                let exec = v
+                    .get("execute")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "QMP JSON missing 'execute' field".to_owned())?
+                    .to_owned();
+                let args = v.get("arguments").cloned();
+                (exec, args)
+            } else {
+                (trimmed.to_owned(), None)
+            };
+            let ret = qmp.execute(&exec, args).map_err(|e| e.to_string())?;
+            Ok(json!({ "hmp": false, "execute": exec, "return": ret }))
+        })
+    }
+}
+
+/// Iris debug backend communicating over Iris's TCP monitor port.
+pub struct IrisDebugBackend {
+    monitor_port: u16,
+    gdb_port: Option<u16>,
+    arch: String,
+    lock: Mutex<()>,
+}
+
+impl IrisDebugBackend {
+    pub fn new(monitor_port: u16, gdb_port: Option<u16>, arch: impl Into<String>) -> Self {
+        Self {
+            monitor_port,
+            gdb_port,
+            arch: arch.into(),
+            lock: Mutex::new(()),
+        }
+    }
+
+    fn send(&self, cmd: &str) -> Result<String, String> {
+        if self.monitor_port == 0 {
+            return Err("Iris monitor port is not enabled for this session".into());
+        }
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let addr = SocketAddr::from(([127, 0, 0, 1], self.monitor_port));
+        let mut stream =
+            TcpStream::connect_timeout(&addr, DEBUG_TIMEOUT).map_err(|e| e.to_string())?;
+        let _ = stream.set_read_timeout(Some(DEBUG_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(DEBUG_TIMEOUT));
+        writeln!(stream, "{cmd}").map_err(|e| e.to_string())?;
+        stream.flush().map_err(|e| e.to_string())?;
+        let mut reader = BufReader::new(stream);
+        let mut out = String::new();
+        let mut line = String::new();
+        while reader.read_line(&mut line).map_err(|e| e.to_string())? > 0 {
+            if line.trim_end() == "OK" || line.trim_end() == "END" {
+                break;
+            }
+            out.push_str(&line);
+            line.clear();
+        }
+        Ok(out)
+    }
+}
+
+impl DebugBackend for IrisDebugBackend {
+    fn status(&self) -> Result<Value, String> {
+        if self.monitor_port == 0 {
+            return Ok(json!({
+                "running": true,
+                "gdb_port": self.gdb_port,
+                "arch": self.arch,
+                "cpus": [],
+            }));
+        }
+        let out = self.send("status")?;
+        let running = !out.to_ascii_lowercase().contains("paused");
+        Ok(json!({
+            "running": running,
+            "gdb_port": self.gdb_port,
+            "arch": self.arch,
+            "cpus": [],
+            "raw": out.trim_end(),
+        }))
+    }
+
+    fn pause(&self) -> Result<Value, String> {
+        let _ = self.send("pause")?;
+        Ok(json!({ "running": false }))
+    }
+
+    fn resume(&self) -> Result<Value, String> {
+        let _ = self.send("cont")?;
+        Ok(json!({ "running": true }))
+    }
+
+    fn regs(&self, cpu: u32) -> Result<Value, String> {
+        let out = self.send(&format!("regs {cpu}"))?;
+        Ok(parse_registers_text(&self.arch, cpu, &out))
+    }
+
+    fn mem(&self, _cpu: u32, space: &str, addr: u64, len: usize) -> Result<Vec<u8>, String> {
+        let cmd = if space == "physical" {
+            format!("xp {len} 0x{addr:x}")
+        } else {
+            format!("x {len} 0x{addr:x}")
+        };
+        let out = self.send(&cmd)?;
+        let bytes = parse_hex_dump(&out);
+        if bytes.len() < len {
+            return Err(format!(
+                "short monitor memory read at 0x{addr:x}: expected {len}, got {}",
+                bytes.len()
+            ));
+        }
+        Ok(bytes[..len].to_vec())
+    }
+
+    fn translate(&self, cpu: u32, addr: u64) -> Result<Value, String> {
+        let out = self.send(&format!("tlb {cpu} 0x{addr:x}"))?;
+        Ok(json!({
+            "cpu": cpu,
+            "addr": format!("0x{addr:x}"),
+            "source": "iris:monitor",
+            "raw": out.trim_end(),
+        }))
+    }
+
+    fn jit(&self) -> Result<Value, String> {
+        let out = self.send("jit")?;
+        Ok(parse_jit_stats(&out))
+    }
+
+    fn raw(&self, command: &str, _hmp: bool) -> Result<Value, String> {
+        let out = self.send(command)?;
+        Ok(json!({ "command": command, "output": out }))
+    }
+}
+
+/// Sample `status`, `regs(0)`, and `jit` multiple times to distinguish
+/// a hung PC, a livelock/translation storm, and normal progress.
+pub fn analyze_hang(
+    backend: &dyn DebugBackend,
+    samples: u32,
+    interval_ms: u64,
+) -> Result<Value, String> {
+    let count = samples.clamp(1, 20) as usize;
+    let interval = Duration::from_millis(interval_ms.min(5_000));
+    let start = Instant::now();
+    let mut records = Vec::with_capacity(count);
+    let mut distinct_pcs = BTreeSet::new();
+    let mut storm = false;
+    let mut any_running = false;
+    let mut arch = "unknown".to_owned();
+    let mut last_pc: Option<u64> = None;
+
+    for idx in 0..count {
+        if idx > 0 && !interval.is_zero() {
+            thread::sleep(interval);
+        }
+        let st = backend.status()?;
+        let regs = backend.regs(0).ok();
+        let jit = backend.jit().ok();
+        if let Some(a) = st.get("arch").and_then(Value::as_str) {
+            arch = a.to_owned();
+        }
+        let running = st.get("running").and_then(Value::as_bool).unwrap_or(false);
+        any_running |= running;
+        let pc_str = st
+            .get("cpus")
+            .and_then(Value::as_array)
+            .and_then(|c| c.first())
+            .and_then(|c| c.get("pc"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| regs.as_ref().and_then(extract_pc_from_regs));
+        if let Some(pc) = pc_str.as_deref().and_then(parse_hex_u64) {
+            distinct_pcs.insert(pc);
+            last_pc = Some(pc);
+        }
+        let sample_storm = jit
+            .as_ref()
+            .and_then(|j| j.get("storm"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        storm |= sample_storm;
+        records.push(json!({
+            "index": idx,
+            "elapsed_ms": start.elapsed().as_millis() as u64,
+            "running": running,
+            "pc": pc_str,
+            "storm": sample_storm,
+            "jit": jit,
+            "regs": regs,
+        }));
+    }
+
+    let verdict = if storm {
+        "livelock"
+    } else if distinct_pcs.len() <= 1 && count >= 2 {
+        "hung"
+    } else if distinct_pcs.len() == 2 && count >= 3 && any_running {
+        "livelock"
+    } else {
+        "progressing"
+    };
+
+    let tlb = if matches!(verdict, "hung" | "livelock") {
+        last_pc.and_then(|pc| backend.translate(0, pc).ok())
+    } else {
+        None
+    };
+
+    Ok(json!({
+        "verdict": verdict,
+        "arch": arch,
+        "running": any_running,
+        "distinct_pcs": distinct_pcs.len(),
+        "pcs": distinct_pcs.iter().map(|p| format!("0x{p:x}")).collect::<Vec<_>>(),
+        "storm": storm,
+        "tlb": tlb,
+        "samples": records,
+    }))
+}
+
+fn extract_pc_from_regs(regs: &Value) -> Option<String> {
+    let groups = regs.get("groups")?.as_object()?;
+    for items in groups.values() {
+        let Some(arr) = items.as_array() else {
+            continue;
+        };
+        for entry in arr {
+            let name = entry
+                .get("reg")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if matches!(name.as_str(), "pc" | "epc" | "rip" | "eip") {
+                if let Some(v) = entry.get("value").and_then(Value::as_str) {
+                    return Some(v.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_hex_u64(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16).ok()
+    } else if s.chars().all(|c| c.is_ascii_hexdigit()) && !s.is_empty() {
+        u64::from_str_radix(s, 16).ok()
+    } else {
+        None
+    }
+}
+
+fn parse_all_pcs(text: &str) -> Vec<Option<u64>> {
+    let mut pcs = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("pc=") {
+            let tok = rest.split_whitespace().next().unwrap_or("");
+            pcs.push(parse_hex_u64(tok));
+        } else if let Some(pos) = trimmed.find("PC=") {
+            let tok = trimmed[pos + 3..].split_whitespace().next().unwrap_or("");
+            pcs.push(parse_hex_u64(tok));
+        }
+    }
+    pcs
+}
+
+/// Parse HMP `info registers` output into grouped register records.
+pub fn parse_registers_text(arch: &str, cpu: u32, text: &str) -> Value {
+    let mut gpr = Vec::new();
+    let mut special = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        for tok in tokens {
+            let Some((name, val_raw)) = tok.split_once('=') else {
+                continue;
+            };
+            let cleaned = val_raw.trim_end_matches(|c: char| !c.is_ascii_hexdigit() && c != 'x');
+            if cleaned.is_empty() {
+                continue;
+            }
+            let Some(num) = parse_hex_u64(cleaned) else {
+                continue;
+            };
+            let digits = cleaned
+                .strip_prefix("0x")
+                .or_else(|| cleaned.strip_prefix("0X"))
+                .unwrap_or(cleaned)
+                .len();
+            let bits = if digits > 8 { 64 } else { 32 };
+            let entry = json!({
+                "reg": name.to_ascii_lowercase(),
+                "bits": bits,
+                "value": format!("0x{num:x}"),
+            });
+            let lower = name.to_ascii_lowercase();
+            if lower.starts_with('r') && lower[1..].chars().all(|c| c.is_ascii_digit())
+                || matches!(
+                    lower.as_str(),
+                    "zero" | "at" | "v0" | "v1" | "a0" | "a1" | "a2" | "a3" | "gp" | "sp" | "fp" | "ra"
+                )
+            {
+                gpr.push(entry);
+            } else {
+                special.push(entry);
+            }
+        }
+    }
+    json!({
+        "arch": arch,
+        "cpu": cpu,
+        "groups": {
+            "gpr": gpr,
+            "special": special,
+        },
+        "raw": text.trim_end(),
+    })
+}
+
+/// Parse HMP `x`/`xp` byte dumps (`0xaddr: 0x01 0x02 ...`) into raw bytes.
+pub fn parse_hex_dump(text: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let Some((_, rest)) = line.split_once(':') else {
+            continue;
+        };
+        for tok in rest.split_whitespace() {
+            let hex = tok
+                .strip_prefix("0x")
+                .or_else(|| tok.strip_prefix("0X"))
+                .unwrap_or(tok);
+            if hex.len() == 2 {
+                if let Ok(b) = u8::from_str_radix(hex, 16) {
+                    out.push(b);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Parse HMP `info jit` output into structured health metrics.
+pub fn parse_jit_stats(text: &str) -> Value {
+    let mut translations: Option<u64> = None;
+    let mut one_insn_blocks: Option<u64> = None;
+    let mut host_cpu_pct: Option<f64> = None;
+    for line in text.lines() {
+        let lower = line.to_ascii_lowercase();
+        let num = line
+            .split(|c: char| !c.is_ascii_digit() && c != '.')
+            .rfind(|s| !s.is_empty());
+        if lower.contains("translation count") || lower.contains("tb count") {
+            if let Some(n) = num.and_then(|s| s.parse::<u64>().ok()) {
+                translations = Some(n);
+            }
+        } else if lower.contains("1-insn") || lower.contains("single-insn") {
+            if let Some(n) = num.and_then(|s| s.parse::<u64>().ok()) {
+                one_insn_blocks = Some(n);
+            }
+        } else if lower.contains("host cpu") {
+            if let Some(n) = num.and_then(|s| s.parse::<f64>().ok()) {
+                host_cpu_pct = Some(n);
+            }
+        }
+    }
+    let storm = match (translations, one_insn_blocks) {
+        (Some(total), Some(single)) if total > 0 => (single as f64) / (total as f64) > 0.5,
+        _ => false,
+    };
+    json!({
+        "source": "hmp:info jit",
+        "translations": translations,
+        "one_insn_blocks": one_insn_blocks,
+        "host_cpu_pct": host_cpu_pct,
+        "storm": storm,
+        "raw": text.trim_end(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SyntheticBackend {
+        pcs: Vec<u64>,
+        storm: bool,
+        idx: AtomicUsize,
+    }
+
+    impl DebugBackend for SyntheticBackend {
+        fn status(&self) -> Result<Value, String> {
+            let i = self.idx.fetch_add(1, Ordering::Relaxed);
+            let pc = self.pcs[i.min(self.pcs.len() - 1)];
+            Ok(json!({
+                "running": true,
+                "gdb_port": 4444,
+                "arch": "mips64",
+                "cpus": [{ "index": 0, "pc": format!("0x{pc:x}"), "halted": false }],
+            }))
+        }
+
+        fn pause(&self) -> Result<Value, String> {
+            Ok(json!({ "running": false }))
+        }
+
+        fn resume(&self) -> Result<Value, String> {
+            Ok(json!({ "running": true }))
+        }
+
+        fn regs(&self, cpu: u32) -> Result<Value, String> {
+            Ok(json!({ "arch": "mips64", "cpu": cpu, "groups": { "gpr": [], "special": [] } }))
+        }
+
+        fn mem(&self, _cpu: u32, _space: &str, _addr: u64, len: usize) -> Result<Vec<u8>, String> {
+            Ok(vec![0xaa; len])
+        }
+
+        fn translate(&self, cpu: u32, addr: u64) -> Result<Value, String> {
+            Ok(json!({ "cpu": cpu, "addr": format!("0x{addr:x}"), "entries": [] }))
+        }
+
+        fn jit(&self) -> Result<Value, String> {
+            Ok(json!({ "translations": 100, "one_insn_blocks": if self.storm { 90 } else { 5 }, "storm": self.storm }))
+        }
+
+        fn raw(&self, command: &str, hmp: bool) -> Result<Value, String> {
+            Ok(json!({ "command": command, "hmp": hmp }))
+        }
+    }
+
+    #[test]
+    fn hang_analyzer_classifies_stuck_livelock_and_progressing_guests() {
+        let stuck = SyntheticBackend {
+            pcs: vec![0x8800_1234, 0x8800_1234, 0x8800_1234],
+            storm: false,
+            idx: AtomicUsize::new(0),
+        };
+        let report = analyze_hang(&stuck, 3, 0).unwrap();
+        assert_eq!(report["verdict"], "hung");
+        assert_eq!(report["distinct_pcs"], 1);
+        assert_eq!(report["pcs"][0], "0x88001234");
+        assert!(report["tlb"].is_object());
+
+        let storm = SyntheticBackend {
+            pcs: vec![0x8800_1000, 0x8800_1004, 0x8800_1008],
+            storm: true,
+            idx: AtomicUsize::new(0),
+        };
+        assert_eq!(analyze_hang(&storm, 3, 0).unwrap()["verdict"], "livelock");
+
+        let ok = SyntheticBackend {
+            pcs: vec![0x8800_1000, 0x8800_1200, 0x8800_1800],
+            storm: false,
+            idx: AtomicUsize::new(0),
+        };
+        assert_eq!(analyze_hang(&ok, 3, 0).unwrap()["verdict"], "progressing");
+    }
+
+    #[test]
+    fn register_and_hex_dump_parsers_handle_hmp_text() {
+        let regs = parse_registers_text(
+            "mips64",
+            0,
+            "pc=0x88001000 r0=0x00000000 r29=0xffffffff88100000 sr=0x20000083",
+        );
+        assert_eq!(regs["groups"]["gpr"].as_array().unwrap().len(), 2);
+        assert_eq!(regs["groups"]["special"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            parse_hex_dump("0000000088001000: 0xde 0xad 0xbe 0xef\n"),
+            vec![0xde, 0xad, 0xbe, 0xef]
+        );
+        let jit = parse_jit_stats("translation count 100\n1-insn blocks 75\nhost cpu 98.5%\n");
+        assert_eq!(jit["storm"], true);
+        assert_eq!(jit["translations"], 100);
+        assert_eq!(jit["one_insn_blocks"], 75);
+    }
+}

@@ -1,13 +1,14 @@
 mod cli;
 mod disk;
 mod guest_interact;
+mod mcp;
 mod vnc;
 
 use clap::Parser;
 use cli::{
-    Action, ConfigAction, DiskAction, DriveAction, EngineChoice, ForwardAction, GuestAction,
-    InputAction, InstallAction, NetAction, NvramAction, PortAction, ScreenAction, SerialAction,
-    SerialEncodingArg, ShareAction,
+    Action, ConfigAction, DebugAction, DiskAction, DriveAction, EngineChoice, ForwardAction,
+    GuestAction, InputAction, InstallAction, NetAction, NvramAction, PortAction, ScreenAction,
+    SerialAction, SerialEncodingArg, ShareAction,
 };
 use origami_core::facade::{connect_install_console, InstallStart};
 use origami_core::{Change, DriveRequest, InstallAddon, InstallInit, Report, Status, Stream};
@@ -494,6 +495,54 @@ fn read_logs(
 }
 
 fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<()> {
+    if matches!(action, Action::Mcp) {
+        return mcp::McpServer::new().serve_stdio();
+    }
+    if matches!(
+        action,
+        Action::Debug {
+            action: DebugAction::Sym { .. }
+        }
+    ) {
+        let Action::Debug {
+            action: DebugAction::Sym { elf, target },
+        } = action
+        else {
+            unreachable!();
+        };
+        let image = origami_debug::ElfImage::from_path(&elf)?;
+        if let Some(addr) = mcp::parse_u64_radix(&target) {
+            let m = image.lookup_addr(addr);
+            if json_out {
+                emit_json(&json!({
+                    "query": target,
+                    "addr": format!("0x{addr:x}"),
+                    "match": m.as_ref().map(ToString::to_string),
+                    "symbol": m.as_ref().map(|s| &s.symbol.name),
+                    "offset": m.as_ref().map(|s| s.offset),
+                }));
+            } else if let Some(found) = m {
+                println!("{found}");
+            } else {
+                println!("no symbol at 0x{addr:x}");
+            }
+        } else {
+            let sym = image.lookup_name(&target);
+            if json_out {
+                emit_json(&json!({
+                    "query": target,
+                    "name": sym.map(|s| &s.name),
+                    "addr": sym.map(|s| format!("0x{:x}", s.addr)),
+                    "size": sym.map(|s| s.size),
+                }));
+            } else if let Some(s) = sym {
+                println!("{} = 0x{:x} (size {})", s.name, s.addr, s.size);
+            } else {
+                return Err(format!("symbol '{target}' not found in {}", elf.display()).into());
+            }
+        }
+        return Ok(());
+    }
     if matches!(action, Action::Ps) {
         let sessions = origami_host::client::list_sessions()?;
         if json_out {
@@ -567,7 +616,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
     };
     let engines = Engines::new(&rt)?;
     match action {
-        Action::Ps | Action::Disk { .. } => unreachable!(),
+        Action::Ps | Action::Disk { .. } | Action::Mcp => unreachable!(),
         Action::Presets { preset, all } => {
             let engine = preset
                 .as_deref()
@@ -750,6 +799,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     prom_only: args.prom_only,
                     rtc: args.rtc.clone(),
                     pcap_file: args.pcap.clone(),
+                    gdb_port: args.gdb,
                     started_by: "cli",
                     runtime: qemu_override.then(|| rt.clone()),
                     options: Default::default(),
@@ -818,6 +868,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         prom_only: args.prom_only,
                         rtc: args.rtc.clone(),
                         pcap_file: args.pcap.clone(),
+                        gdb_port: args.gdb,
                         foreground: true,
                         runner: Default::default(),
                     },
@@ -910,6 +961,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     prom_only: args.prom_only,
                     rtc: args.rtc.clone(),
                     pcap_file: args.pcap.clone(),
+                    gdb_port: args.gdb,
                     foreground: false,
                     runner: args.runner_options(),
                 },
@@ -1946,6 +1998,257 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 println!("sent {n} input event(s)");
             }
         }
+        Action::Debug { action } => {
+            let target = resolve_target(machine_arg, json_out)?;
+            match action {
+                DebugAction::Sym { .. } => unreachable!(),
+                DebugAction::Status => {
+                    let data = origami_host::client::debug_status(&target.control_dir)?;
+                    if json_out {
+                        emit_json(&data);
+                    } else {
+                        let running = data["running"].as_bool().unwrap_or(false);
+                        let arch = data["arch"].as_str().unwrap_or("unknown");
+                        let gdb = data["gdb_port"]
+                            .as_u64()
+                            .map_or_else(|| "off".into(), |p| p.to_string());
+                        println!("state={} arch={arch} gdb_port={gdb}", if running { "running" } else { "paused" });
+                        if let Some(cpus) = data["cpus"].as_array() {
+                            for cpu in cpus {
+                                let idx = cpu["index"].as_u64().unwrap_or(0);
+                                let pc = cpu["pc"].as_str().unwrap_or("-");
+                                let halted = cpu["halted"].as_bool().unwrap_or(false);
+                                println!("  cpu {idx}: pc={pc} halted={halted}");
+                            }
+                        }
+                    }
+                }
+                DebugAction::Pause => {
+                    let data = origami_host::client::debug_pause(&target.control_dir)?;
+                    if json_out {
+                        emit_json(&data);
+                    } else {
+                        println!("paused");
+                    }
+                }
+                DebugAction::Resume => {
+                    let data = origami_host::client::debug_resume(&target.control_dir)?;
+                    if json_out {
+                        emit_json(&data);
+                    } else {
+                        println!("running");
+                    }
+                }
+                DebugAction::Regs { cpu } => {
+                    let data = origami_host::client::debug_regs(&target.control_dir, cpu)?;
+                    if json_out {
+                        emit_json(&data);
+                    } else if let Some(raw) = data["raw"].as_str() {
+                        println!("{raw}");
+                    } else {
+                        emit_json(&data);
+                    }
+                }
+                DebugAction::Mem {
+                    addr,
+                    len,
+                    physical,
+                    cpu,
+                    output,
+                } => {
+                    let parsed_addr = mcp::parse_u64_radix(&addr)
+                        .ok_or_else(|| format!("invalid address '{addr}'"))?;
+                    let space = if physical { "physical" } else { "virtual" };
+                    let bytes = origami_host::client::debug_mem(
+                        &target.control_dir,
+                        cpu,
+                        space,
+                        parsed_addr,
+                        len,
+                    )?;
+                    if let Some(path) = output {
+                        std::fs::write(&path, &bytes)?;
+                        if json_out {
+                            emit_json(&json!({
+                                "cpu": cpu,
+                                "space": space,
+                                "addr": format!("0x{parsed_addr:x}"),
+                                "len": bytes.len(),
+                                "output": path.display().to_string(),
+                            }));
+                        } else {
+                            println!("wrote {} bytes to {}", bytes.len(), path.display());
+                        }
+                    } else if json_out {
+                        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+                        emit_json(&json!({
+                            "cpu": cpu,
+                            "space": space,
+                            "addr": format!("0x{parsed_addr:x}"),
+                            "len": bytes.len(),
+                            "hex": hex,
+                        }));
+                    } else {
+                        for (i, chunk) in bytes.chunks(16).enumerate() {
+                            print!("{:08x}:", parsed_addr + (i * 16) as u64);
+                            for b in chunk {
+                                print!(" {b:02x}");
+                            }
+                            println!();
+                        }
+                    }
+                }
+                DebugAction::Tlb { addr, cpu } => {
+                    let parsed_addr = mcp::parse_u64_radix(&addr)
+                        .ok_or_else(|| format!("invalid address '{addr}'"))?;
+                    let data = origami_host::client::debug_translate(
+                        &target.control_dir,
+                        cpu,
+                        parsed_addr,
+                    )?;
+                    if json_out {
+                        emit_json(&data);
+                    } else if let Some(raw) = data["raw"].as_str() {
+                        println!("{raw}");
+                    } else {
+                        emit_json(&data);
+                    }
+                }
+                DebugAction::Jit => {
+                    let data = origami_host::client::debug_jit(&target.control_dir)?;
+                    if json_out {
+                        emit_json(&data);
+                    } else {
+                        let storm = data["storm"].as_bool().unwrap_or(false);
+                        println!("storm={storm}");
+                        if let Some(raw) = data["raw"].as_str() {
+                            println!("{raw}");
+                        } else {
+                            emit_json(&data);
+                        }
+                    }
+                }
+                DebugAction::Hang {
+                    samples,
+                    interval_ms,
+                } => {
+                    let data = origami_host::client::debug_hang(
+                        &target.control_dir,
+                        samples,
+                        interval_ms,
+                    )?;
+                    if json_out {
+                        emit_json(&data);
+                    } else {
+                        let verdict = data["verdict"].as_str().unwrap_or("unknown");
+                        let distinct = data["distinct_pcs"].as_u64().unwrap_or(0);
+                        let storm = data["storm"].as_bool().unwrap_or(false);
+                        println!("verdict={verdict} distinct_pcs={distinct} storm={storm}");
+                        if let Some(pcs) = data["pcs"].as_array() {
+                            let list: Vec<&str> = pcs.iter().filter_map(Value::as_str).collect();
+                            if !list.is_empty() {
+                                println!("pcs: {}", list.join(", "));
+                            }
+                        }
+                    }
+                }
+                DebugAction::Crash { elf, eframe, cpu } => {
+                    let image = origami_debug::ElfImage::from_path(&elf)?;
+                    let eframe_addr = eframe
+                        .as_deref()
+                        .map(|s| {
+                            mcp::parse_u64_radix(s)
+                                .ok_or_else(|| format!("invalid eframe address '{s}'"))
+                        })
+                        .transpose()?;
+                    let report = origami_debug::decode_crash(&image, eframe_addr, |addr, len| {
+                        origami_host::client::debug_mem(
+                            &target.control_dir,
+                            cpu,
+                            "virtual",
+                            addr,
+                            len,
+                        )
+                        .map_err(|e| e.to_string())
+                    })?;
+                    if json_out {
+                        emit_json(&json!({
+                            "os": format!("{:?}", report.os_hint),
+                            "log_text": report.log_text,
+                            "resolved_epc": report.resolved_epc.as_ref().map(ToString::to_string),
+                            "frame": report.frame.as_ref().map(|f| json!({
+                                "sr": format!("0x{:x}", f.sr),
+                                "cause": format!("0x{:x}", f.cause),
+                                "epc": format!("0x{:x}", f.epc),
+                                "badvaddr": format!("0x{:x}", f.badvaddr),
+                                "sp": format!("0x{:x}", f.sp()),
+                                "ra": format!("0x{:x}", f.ra()),
+                            })),
+                        }));
+                    } else {
+                        println!("os: {:?}", report.os_hint);
+                        if let Some(frame) = &report.frame {
+                            println!(
+                                "epc=0x{:x} ({}) cause=0x{:x} sr=0x{:x} badvaddr=0x{:x}",
+                                frame.epc,
+                                report
+                                    .resolved_epc
+                                    .as_ref()
+                                    .map_or_else(|| "unknown".into(), ToString::to_string),
+                                frame.cause,
+                                frame.sr,
+                                frame.badvaddr,
+                            );
+                        }
+                        if !report.log_text.is_empty() {
+                            println!("{}", report.log_text);
+                        }
+                    }
+                }
+                DebugAction::Gdb { elf, print } => {
+                    let st = origami_host::client::debug_status(&target.control_dir)?;
+                    let port = st["gdb_port"].as_u64().ok_or(
+                        "no GDB stub port is active on this runner; start with `origami run --gdb`",
+                    )? as u16;
+                    let target_cmd = format!("target remote 127.0.0.1:{port}");
+                    if print {
+                        if json_out {
+                            emit_json(&json!({
+                                "gdb_port": port,
+                                "connect": target_cmd,
+                                "elf": elf.as_ref().map(|p| p.display().to_string()),
+                            }));
+                        } else {
+                            println!("{target_cmd}");
+                        }
+                        return Ok(());
+                    }
+                    let gdb_bin = ["gdb-multiarch", "gdb"]
+                        .into_iter()
+                        .find(|b| which_in_path(b))
+                        .ok_or("neither gdb-multiarch nor gdb found on PATH; pass --print")?;
+                    let mut cmd = std::process::Command::new(gdb_bin);
+                    if let Some(path) = &elf {
+                        cmd.arg(path);
+                    }
+                    cmd.args(["-ex", &target_cmd]);
+                    let status = cmd.status()?;
+                    if !status.success() {
+                        std::process::exit(status.code().unwrap_or(1));
+                    }
+                }
+                DebugAction::Raw { command, hmp } => {
+                    let data = origami_host::client::debug_raw(&target.control_dir, &command, hmp)?;
+                    if json_out {
+                        emit_json(&data);
+                    } else if let Some(out) = data["output"].as_str() {
+                        print!("{out}");
+                    } else {
+                        emit_json(&data);
+                    }
+                }
+            }
+        }
         Action::Install { action } => {
             let target = resolve_target(machine_arg, json_out)?;
             let dir = &target.dir;
@@ -2045,6 +2348,13 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
         }
     }
     Ok(())
+}
+
+fn which_in_path(bin: &str) -> bool {
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path).any(|dir| dir.join(bin).is_file())
 }
 
 fn find_ssh_host_port(status: &Value, guest_port: u16) -> Option<u16> {

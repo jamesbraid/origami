@@ -93,6 +93,8 @@ pub struct Hosted {
     pub qmp_socket: Option<std::path::PathBuf>,
     pub events_port: u16,
     pub events_socket: Option<std::path::PathBuf>,
+    /// Discovered loopback TCP port for the guest GDB stub, when enabled.
+    pub gdb_port: Option<u16>,
     pub name: String,
     /// The engine process's id for the run record; zero when the engine runs
     /// inside the runner.
@@ -235,6 +237,7 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
             qmp_socket: Some(launched.sockets.qmp.clone()),
             events_port: 0,
             events_socket: Some(launched.sockets.events.clone()),
+            gdb_port: launched.gdb_port,
             name: launched.name.clone(),
             engine_pid: launched.pid(),
             display_protocol: launched.display_protocol,
@@ -486,6 +489,24 @@ fn host_impl(
     let console_port = raw.as_ref().map_or(0, |raw| raw.local_addr().port());
     let control_port = server.local_addr().port();
     host.set_ports(control_port, console_port, hosted.qmp_port);
+    host.set_gdb_port(hosted.gdb_port);
+    if hosted.engine == "qemu" && (hosted.qmp_port != 0 || hosted.qmp_socket.is_some()) {
+        let dbg_record = record::Record {
+            pid: std::process::id(),
+            qmp_port: hosted.qmp_port,
+            qmp_socket: hosted.qmp_socket.clone(),
+            qemu_pid: hosted.engine_pid,
+            name: hosted.name.clone(),
+            ..Default::default()
+        };
+        let backend = crate::debug::QemuDebugBackend::new(
+            dbg_record,
+            hosted.gdb_port,
+            "mips64",
+            Some(state_dir.to_path_buf()),
+        );
+        host.set_debug_backend(Some(Arc::new(backend)));
+    }
     host.set_events(server.events());
     let mut reg_server = register.then(|| register_unix(state_dir, &host)).flatten();
     #[cfg(windows)]
@@ -656,6 +677,7 @@ mod tests {
                     qmp_socket: None,
                     events_port: 0,
                     events_socket: None,
+                    gdb_port: None,
                     name: "m".into(),
                     engine_pid: 0,
                     display_protocol: 0,
@@ -734,6 +756,7 @@ mod private_tests {
                     qmp_socket: None,
                     events_port: 0,
                     events_socket: None,
+                    gdb_port: None,
                     name: "test".into(),
                     engine_pid: 0,
                     display_protocol: 0,
@@ -846,6 +869,7 @@ mod private_tests {
                     qmp_socket: None,
                     events_port: 0,
                     events_socket: None,
+                    gdb_port: None,
                     name: "test".into(),
                     engine_pid: 0,
                     display_protocol: 0,
@@ -946,6 +970,7 @@ mod private_tests {
                     qmp_socket: None,
                     events_port: 0,
                     events_socket: None,
+                    gdb_port: None,
                     name: "test".into(),
                     engine_pid: 0,
                     display_protocol: 0,
@@ -1022,6 +1047,7 @@ mod private_tests {
                     qmp_socket: None,
                     events_port: 0,
                     events_socket: None,
+                    gdb_port: None,
                     name: "nopcap".into(),
                     engine_pid: 0,
                     display_protocol: 0,

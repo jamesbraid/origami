@@ -1,14 +1,16 @@
 //! What the runner answers on its control socket.
 
 use crate::broker::{pump, Broker, ConnId, Connection, InputError, Notice, Notifier, Reader};
+use crate::debug::{analyze_hang, DebugBackend};
 use crate::input::{wait_screen, InputExecutor, RgbFrame, ScreenSource};
 use crate::link::{Link, LinkSink};
 use crate::rfc2217::PortBridge;
 use origami_engine::{Control, RunState, Session, Stop};
 use origami_protocol::{
-    BootOffsetData, Conn, ConsoleData, ErrorKind, Event, EventSender, GuestBootParams,
-    GuestExecParams, GuestFileParams, GuestFileStream, Handler, InputRequest, Outcome, PcapSource,
-    RawStream, Reply, Request, ScreenPixelParams, ScreenShotParams, ScreenWaitParams, Verb,
+    BootOffsetData, Conn, ConsoleData, DebugHangParams, DebugMemParams, DebugRawParams,
+    DebugTranslateParams, ErrorKind, Event, EventSender, GuestBootParams, GuestExecParams,
+    GuestFileParams, GuestFileStream, Handler, InputRequest, Outcome, PcapSource, RawStream, Reply,
+    Request, ScreenPixelParams, ScreenShotParams, ScreenWaitParams, Verb,
 };
 use serde_json::json;
 use std::collections::HashMap;
@@ -121,6 +123,8 @@ pub struct Host {
     pcap: Mutex<Option<PcapSource>>,
     screen_source: Mutex<Option<Arc<dyn ScreenSource>>>,
     input_executor: Mutex<InputExecutor>,
+    debug_backend: Mutex<Option<Arc<dyn DebugBackend>>>,
+    gdb_port: Mutex<Option<u16>>,
     shots: AtomicU64,
     me: Weak<Host>,
     slots: Mutex<HashMap<u64, Slot>>,
@@ -249,6 +253,8 @@ impl Host {
             pcap: Mutex::default(),
             screen_source: Mutex::default(),
             input_executor: Mutex::new(InputExecutor::default()),
+            debug_backend: Mutex::default(),
+            gdb_port: Mutex::default(),
             shots: AtomicU64::new(0),
             me: me.clone(),
             slots: Mutex::default(),
@@ -415,6 +421,27 @@ impl Host {
         *self.input_executor.lock().unwrap_or_else(|e| e.into_inner()) = executor;
     }
 
+    pub fn set_debug_backend(&self, backend: Option<Arc<dyn DebugBackend>>) {
+        *self.debug_backend.lock().unwrap_or_else(|e| e.into_inner()) = backend;
+    }
+
+    pub fn set_gdb_port(&self, port: Option<u16>) {
+        *self.gdb_port.lock().unwrap_or_else(|e| e.into_inner()) = port;
+    }
+
+    fn debug_backend(&self) -> Result<Arc<dyn DebugBackend>, Reply> {
+        self.debug_backend
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                Reply::err(
+                    ErrorKind::Unsupported,
+                    "debug backend is not attached to this runner",
+                )
+            })
+    }
+
     fn capture_rgb_frame(&self, head: u32) -> Result<RgbFrame, Reply> {
         let source = self
             .screen_source
@@ -561,6 +588,7 @@ impl Host {
                 };
                 drop(resolved_guard);
                 let uarts: Vec<&str> = self.lines.iter().map(|l| l.name.as_str()).collect();
+                let gdb_port = *self.gdb_port.lock().unwrap_or_else(|e| e.into_inner());
                 let mut status = json!({
                     "id": self.meta.id,
                     "name": self.meta.name,
@@ -571,9 +599,11 @@ impl Host {
                         "control": ports.control,
                         "console": ports.console,
                         "qmp": ports.qmp,
+                        "gdb": gdb_port,
                         "forwards": forwards,
                         "forward_rules": forward_rules,
                     },
+                    "gdb_port": gdb_port,
                     "uarts": uarts,
                     "state": state_name(&facts.state),
                     "qemu_pid": facts.pid,
@@ -1777,6 +1807,65 @@ impl Handler for Host {
             .unwrap_or_else(|e| e.into_inner())
             .execute(source.as_ref(), req.head, &req.steps)
             .map_err(|e| Reply::err(ErrorKind::BadRequest, e))
+    }
+
+    fn debug_status(&self) -> Result<serde_json::Value, Reply> {
+        let backend = self.debug_backend()?;
+        let mut val = backend.status().map_err(|e| Reply::err(ErrorKind::Engine, e))?;
+        if val.get("gdb_port").is_none_or(serde_json::Value::is_null) {
+            if let Some(port) = *self.gdb_port.lock().unwrap_or_else(|e| e.into_inner()) {
+                val["gdb_port"] = json!(port);
+            }
+        }
+        Ok(val)
+    }
+
+    fn debug_pause(&self) -> Result<serde_json::Value, Reply> {
+        self.debug_backend()?
+            .pause()
+            .map_err(|e| Reply::err(ErrorKind::Engine, e))
+    }
+
+    fn debug_resume(&self) -> Result<serde_json::Value, Reply> {
+        self.debug_backend()?
+            .resume()
+            .map_err(|e| Reply::err(ErrorKind::Engine, e))
+    }
+
+    fn debug_regs(&self, cpu: u32) -> Result<serde_json::Value, Reply> {
+        self.debug_backend()?
+            .regs(cpu)
+            .map_err(|e| Reply::err(ErrorKind::Engine, e))
+    }
+
+    fn debug_mem(&self, params: DebugMemParams) -> Result<Vec<u8>, Reply> {
+        self.debug_backend()?
+            .mem(params.cpu, &params.space, params.addr, params.len)
+            .map_err(|e| Reply::err(ErrorKind::Engine, e))
+    }
+
+    fn debug_translate(&self, params: DebugTranslateParams) -> Result<serde_json::Value, Reply> {
+        self.debug_backend()?
+            .translate(params.cpu, params.addr)
+            .map_err(|e| Reply::err(ErrorKind::Engine, e))
+    }
+
+    fn debug_jit(&self) -> Result<serde_json::Value, Reply> {
+        self.debug_backend()?
+            .jit()
+            .map_err(|e| Reply::err(ErrorKind::Engine, e))
+    }
+
+    fn debug_hang(&self, params: DebugHangParams) -> Result<serde_json::Value, Reply> {
+        let backend = self.debug_backend()?;
+        analyze_hang(backend.as_ref(), params.samples, params.interval_ms)
+            .map_err(|e| Reply::err(ErrorKind::Engine, e))
+    }
+
+    fn debug_raw(&self, params: DebugRawParams) -> Result<serde_json::Value, Reply> {
+        self.debug_backend()?
+            .raw(&params.command, params.hmp)
+            .map_err(|e| Reply::err(ErrorKind::Engine, e))
     }
 
     fn closed(&self, conn: &Conn) {

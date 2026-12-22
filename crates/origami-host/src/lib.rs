@@ -4,6 +4,7 @@
 
 pub mod broker;
 pub mod client;
+pub mod debug;
 pub mod display_bridge;
 pub mod guest;
 mod host;
@@ -16,6 +17,7 @@ pub mod serial_xfer;
 mod tty;
 
 pub use client::SessionInfo;
+pub use debug::{analyze_hang, DebugBackend, IrisDebugBackend, QemuDebugBackend};
 pub use display_bridge::DisplayBridge;
 pub use host::{Host, SerialLineSpec};
 pub use input::{InputExecutor, PacingPolicy, RgbFrame, ScreenSource, SteerOpts};

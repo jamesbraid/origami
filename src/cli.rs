@@ -139,6 +139,13 @@ pub enum Action {
         #[command(subcommand)]
         action: InputAction,
     },
+    /// Inspect CPU state, memory, hangs, symbols, crashes, and GDB stub
+    Debug {
+        #[command(subcommand)]
+        action: DebugAction,
+    },
+    /// Serve the 7-tool MCP JSON-RPC 2.0 server over stdio
+    Mcp,
     /// Configure and drive guest OS installation
     Install {
         #[command(subcommand)]
@@ -376,6 +383,82 @@ pub enum DiskAction {
         /// Destination file on the host
         #[arg(value_name = "HOST_DEST")]
         dest: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DebugAction {
+    /// Show per-vCPU run state, current PC, architecture, and GDB stub port
+    Status,
+    /// Halt guest execution for debugging
+    Pause,
+    /// Resume halted guest execution
+    Resume,
+    /// Dump structured register banks for a vCPU
+    Regs {
+        #[arg(long, default_value_t = 0)]
+        cpu: u32,
+    },
+    /// Read virtual or physical guest memory
+    Mem {
+        #[arg(value_name = "ADDR")]
+        addr: String,
+        #[arg(long, default_value_t = 64)]
+        len: usize,
+        #[arg(long)]
+        physical: bool,
+        #[arg(long, default_value_t = 0)]
+        cpu: u32,
+        #[arg(short = 'o', long = "output", value_name = "FILE")]
+        output: Option<PathBuf>,
+    },
+    /// Translate a virtual address or dump TLB entries
+    Tlb {
+        #[arg(long, default_value = "0x0")]
+        addr: String,
+        #[arg(long, default_value_t = 0)]
+        cpu: u32,
+    },
+    /// Show JIT translation rate, 1-instruction block storm flag, and host CPU stats
+    Jit,
+    /// Run a spaced multi-sample hang and livelock probe
+    Hang {
+        #[arg(long, default_value_t = 3)]
+        samples: u32,
+        #[arg(long, default_value_t = 250)]
+        interval_ms: u64,
+    },
+    /// Resolve an address or symbol name in a local ELF32/ELF64 binary
+    Sym {
+        #[arg(value_name = "ELF")]
+        elf: PathBuf,
+        #[arg(value_name = "ADDR_OR_NAME")]
+        target: String,
+    },
+    /// Decode IRIX putbuf/eframe_s or Linux __log_buf crash state from live memory
+    Crash {
+        #[arg(value_name = "ELF")]
+        elf: PathBuf,
+        #[arg(long, value_name = "ADDR")]
+        eframe: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        cpu: u32,
+    },
+    /// Print or launch gdb attached to the runner's uncontended GDB stub port
+    Gdb {
+        #[arg(long, value_name = "ELF")]
+        elf: Option<PathBuf>,
+        /// Print the target remote command instead of launching gdb
+        #[arg(long)]
+        print: bool,
+    },
+    /// Send a multiplexed raw QMP/HMP or monitor command
+    Raw {
+        #[arg(value_name = "COMMAND")]
+        command: String,
+        /// Interpret COMMAND as an HMP command line instead of QMP JSON
+        #[arg(long)]
+        hmp: bool,
     },
 }
 
@@ -1041,6 +1124,9 @@ pub struct RunArgs {
     /// Write classic libpcap packet captures of forwarded network frames
     #[arg(long, value_name = "FILE")]
     pub pcap: Option<PathBuf>,
+    /// Enable QEMU GDB stub on TCP PORT (default ephemeral loopback port when flag is passed)
+    #[arg(long, value_name = "PORT", num_args = 0..=1, default_missing_value = "0")]
+    pub gdb: Option<u16>,
     /// Extra engine argument, appended after `[engine.private]` extra-args (repeatable)
     #[arg(long = "engine-arg", value_name = "ARG", allow_hyphen_values = true)]
     pub engine_args: Vec<String>,
@@ -1079,6 +1165,9 @@ pub struct ServeArgs {
     /// Write classic libpcap packet captures of forwarded network frames
     #[arg(long, value_name = "FILE")]
     pub pcap: Option<PathBuf>,
+    /// Enable QEMU GDB stub on TCP PORT (default ephemeral loopback port when flag is passed)
+    #[arg(long, value_name = "PORT", num_args = 0..=1, default_missing_value = "0")]
+    pub gdb: Option<u16>,
     /// `cli` or `app`, for the run record
     #[arg(long, default_value = "cli")]
     pub started_by: String,

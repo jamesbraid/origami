@@ -23,8 +23,8 @@ pub use message::{
     BootOffsetData, ConsoleData, ErrorKind, Event, PingData, Reply, Request, Verb, PROTOCOL,
 };
 pub use server::{
-    Conn, EventSender, GuestBootParams, GuestExecParams, GuestFileParams, GuestFileStream, Handler,
-    InputRequest, Outcome, PcapSource, ScreenPixelParams, ScreenShotParams, ScreenWaitParams,
-    Server,
+    Conn, DebugHangParams, DebugMemParams, DebugRawParams, DebugTranslateParams, EventSender,
+    GuestBootParams, GuestExecParams, GuestFileParams, GuestFileStream, Handler, InputRequest,
+    Outcome, PcapSource, ScreenPixelParams, ScreenShotParams, ScreenWaitParams, Server,
 };
 pub use stream::Stream;

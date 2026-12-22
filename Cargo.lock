@@ -4908,6 +4908,7 @@ dependencies = [
  "libc",
  "libtest-mimic",
  "origami-core",
+ "origami-debug",
  "origami-display",
  "origami-display-producer",
  "origami-engine",
@@ -4962,6 +4963,10 @@ dependencies = [
  "serde_json",
  "toml",
 ]
+
+[[package]]
+name = "origami-debug"
+version = "0.0.0"
 
 [[package]]
 name = "origami-display"
