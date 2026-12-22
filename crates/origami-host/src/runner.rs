@@ -160,13 +160,26 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
     apply_host_tuning();
     // Hold SIGINT/SIGTERM for the runner's full lifetime so exit flushes disks.
     let _signals = origami_qemu::interrupt::Interrupt::catch();
+    let ephemeral = if let Some(path) = &a.options.ephemeral_dir {
+        Some(record::EphemeralDir::attach(path)?)
+    } else if a.options.ephemeral {
+        record::reap_orphaned_ephemerals();
+        Some(record::EphemeralDir::create()?)
+    } else {
+        None
+    };
+    let state_dir = ephemeral.as_ref().map_or(a.dir, |e| e.path.as_path());
+    let mut options = a.options.clone();
+    if let Some(eph) = &ephemeral {
+        options.ephemeral = true;
+        options.ephemeral_dir = Some(eph.path.clone());
+    }
     #[cfg(unix)]
-    let paths = a
-        .options
+    let paths = options
         .runner
         .sockets
         .private_dir()
-        .map(|root| record::PrivatePaths::new(root, a.dir))
+        .map(|root| record::PrivatePaths::new(root, state_dir))
         .transpose()?;
     let start = |wake| {
         let mut launched = runtime::launch(
@@ -177,7 +190,7 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
             a.offering,
             a.display,
             a.once,
-            &a.options,
+            &options,
             a.interrupt,
         )?;
         let session = QemuEngine::new(a.rt.clone()).adopt(&mut launched, wake);
@@ -202,11 +215,36 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
             keep: Box::new(launched),
         })
     };
+    let is_ephemeral = ephemeral.is_some();
     #[cfg(unix)]
     if let Some(paths) = paths {
-        return host_impl(a.dir, a.started_by, false, Some(&paths.control), true, false, start);
+        let result = host_impl(
+            a.dir,
+            state_dir,
+            is_ephemeral,
+            a.started_by,
+            false,
+            Some(&paths.control),
+            true,
+            false,
+            start,
+        );
+        drop(ephemeral);
+        return result;
     }
-    host_impl(a.dir, a.started_by, a.foreground, None, true, true, start)
+    let result = host_impl(
+        a.dir,
+        state_dir,
+        is_ephemeral,
+        a.started_by,
+        a.foreground,
+        None,
+        true,
+        true,
+        start,
+    );
+    drop(ephemeral);
+    result
 }
 
 /// Host the session `start` launches until it exits: the console broker,
@@ -218,7 +256,7 @@ pub fn host(
     foreground: bool,
     start: impl FnOnce(Wake) -> Result<Hosted>,
 ) -> Result<Exit> {
-    host_impl(dir, started_by, foreground, None, false, true, start)
+    host_impl(dir, dir, false, started_by, foreground, None, false, true, start)
 }
 
 #[cfg(unix)]
@@ -228,7 +266,17 @@ pub fn host_private(
     control_socket: &Path,
     start: impl FnOnce(Wake) -> Result<Hosted>,
 ) -> Result<Exit> {
-    host_impl(dir, started_by, false, Some(control_socket), false, false, start)
+    host_impl(
+        dir,
+        dir,
+        false,
+        started_by,
+        false,
+        Some(control_socket),
+        false,
+        false,
+        start,
+    )
 }
 
 fn register_unix(dir: &Path, host: &Arc<Host>) -> Option<Server> {
@@ -271,8 +319,11 @@ fn register_unix(dir: &Path, host: &Arc<Host>) -> Option<Server> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn host_impl(
     dir: &Path,
+    state_dir: &Path,
+    ephemeral: bool,
     started_by: &str,
     foreground: bool,
     control_socket: Option<&Path>,
@@ -280,7 +331,7 @@ fn host_impl(
     register: bool,
     start: impl FnOnce(Wake) -> Result<Hosted>,
 ) -> Result<Exit> {
-    let (link, tail) = Link::new(dir);
+    let (link, tail) = Link::new(state_dir);
     let (broker, writer) = Broker::new(Config::default(), &tail, LinkSink(link.clone()));
     link.set_writer(writer);
     let woken = Arc::new((Mutex::new(false), Condvar::new()));
@@ -298,9 +349,11 @@ fn host_impl(
     } else {
         link.set_port(hosted.engine_console);
     }
-    let host = Host::with_dir(
+    let host = Host::with_dirs(
         hosted.engine,
         dir,
+        state_dir,
+        ephemeral,
         session.clone(),
         broker.clone(),
         link.clone(),
@@ -336,12 +389,13 @@ fn host_impl(
     let control_port = server.local_addr().port();
     host.set_ports(control_port, console_port, hosted.qmp_port);
     host.set_events(server.events());
-    let mut reg_server = register.then(|| register_unix(dir, &host)).flatten();
+    let mut reg_server = register.then(|| register_unix(state_dir, &host)).flatten();
     #[cfg(windows)]
     let _win_reg = if register {
-        match record::runtime_dir()
-            .and_then(|rt_dir| record::register_windows(&rt_dir, dir, control_port))
-        {
+        match record::runtime_dir().and_then(|rt_dir| {
+            let id = record::session_id(state_dir)?;
+            record::register_windows_for_id(&rt_dir, &id, dir, control_port)
+        }) {
             Ok(reg) => Some(reg),
             Err(e) => {
                 eprintln!("origami: cannot register runner: {e}");
@@ -372,14 +426,19 @@ fn host_impl(
         engine_version: hosted.engine_version.clone(),
         command_line: hosted.command_line.clone(),
     };
-    record::clear_exit(dir);
-    if let Err(e) = record::write(dir, &rec) {
+    record::clear_exit(state_dir);
+    if let Err(e) = record::write(state_dir, &rec) {
         let _ = session.stop(Stop::Force);
         return Err(e);
     }
     let counting = (hosted.events_port != 0 || hosted.events_socket.is_some())
         .then(|| {
-            crate::resets::Watch::start(dir, hosted.events_port, hosted.events_socket, rec.clone())
+            crate::resets::Watch::start(
+                state_dir,
+                hosted.events_port,
+                hosted.events_socket,
+                rec.clone(),
+            )
         })
         .flatten();
     if hosted.connect_console {
@@ -399,7 +458,7 @@ fn host_impl(
         let resets = session.resets();
         if resets != rec.resets {
             rec.resets = resets;
-            if let Err(e) = record::write(dir, &rec) {
+            if let Err(e) = record::write(state_dir, &rec) {
                 eprintln!("origami: cannot record a guest reset: {e}");
             }
         }
@@ -413,13 +472,13 @@ fn host_impl(
                 code,
                 signal,
                 last_error,
-                requested: record::read_stop_note(dir),
+                requested: record::read_stop_note(state_dir),
             };
         }
         if watch_interrupt && !stopping && origami_qemu::interrupt::raised() {
             stopping = true;
             eprintln!("origami: signal received; stopping cleanly");
-            record::note_stop(dir, "stop");
+            record::note_stop(state_dir, "stop");
             let session = session.clone();
             let _ = std::thread::Builder::new()
                 .name("signal-stop".into())
@@ -449,10 +508,10 @@ fn host_impl(
     if let Some(counting) = counting {
         counting.finish();
     }
-    let _ = record::write_exit(dir, &ended);
+    let _ = record::write_exit(state_dir, &ended);
     // Remove the record before the lock goes: anyone who sees the machine
     // stopped must not find a record of it.
-    record::clear_if_current(dir, &rec);
+    record::clear_if_current(state_dir, &rec);
     host.state_changed("exited");
     if let Some(mut reg) = reg_server.take() {
         reg.shutdown();

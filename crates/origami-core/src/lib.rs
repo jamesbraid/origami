@@ -12,6 +12,7 @@
 #[cfg(any(test, feature = "selftest"))]
 pub mod behaviour;
 mod change;
+mod clone;
 mod create;
 mod first_boot;
 pub mod hinv;
@@ -23,6 +24,7 @@ mod status;
 mod upgrade;
 
 pub use change::{apply_change, apply_changes, nvram_read, Change};
+pub use clone::clone_machine;
 pub use create::create;
 pub use first_boot::apply_first_boot;
 pub use inspect::{check, directory, listing, open, show, validate, Loaded};

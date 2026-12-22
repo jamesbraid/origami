@@ -262,6 +262,49 @@ pub fn assign(
     generate(offering, &claims(machines, dir)).map(Some)
 }
 
+/// Choose a fresh identity for a cloned machine that does not collide with
+/// siblings of `dst` or with `old`.
+pub fn fresh_identity(
+    machines: &Machines,
+    dst: &Path,
+    offering: &Offering,
+    old: Option<&crate::Identity>,
+) -> Result<crate::Identity> {
+    let mut all_claims = claims(machines, dst);
+    let reach = u64::from(span(offering));
+    if let Some(old_mac) = old.and_then(|id| number(&id.mac)) {
+        all_claims.push(Claim {
+            dir: dst.to_path_buf(),
+            first: old_mac,
+            last: old_mac + reach,
+        });
+    }
+    let old_emu_id = old.and_then(|id| id.emu_id).filter(|id| *id != 0);
+    let mut held: std::collections::HashSet<u32> = crate::emu_id::taken(dst)
+        .into_iter()
+        .map(|(_, s)| s)
+        .collect();
+    if let Some(id) = old_emu_id {
+        held.insert(id);
+    }
+    if from_emu_id(offering, 1).is_ok() {
+        for emu_id in (1..=crate::emu_id::LAST_MINTED).filter(|id| !held.contains(id)) {
+            let mac = from_emu_id(offering, emu_id)?;
+            if check_claims(&all_claims, span(offering), &mac).is_ok() {
+                return Ok(crate::Identity {
+                    mac,
+                    emu_id: Some(emu_id),
+                });
+            }
+        }
+    }
+    let mac = generate(offering, &all_claims)?;
+    let emu_id = old_emu_id.and_then(|_| {
+        (1..=crate::emu_id::LAST_MINTED).find(|id| !held.contains(id))
+    });
+    Ok(crate::Identity { mac, emu_id })
+}
+
 /// One warning for each neighbouring machine whose addresses overlap `file`'s.
 pub fn duplicate_warnings(machines: &Machines, dir: &Path, file: &MachineFile) -> Vec<String> {
     let Some(first) = file.identity.as_ref().and_then(|id| number(&id.mac)) else {

@@ -649,3 +649,239 @@ fn serve_handles_sigterm_with_clean_shutdown() {
     assert_eq!(exit.requested.as_deref(), Some("stop"));
     assert!(fake_log(&machine).contains(&"exit".to_string()));
 }
+
+#[cfg(unix)]
+struct RestoreMode {
+    paths: Vec<(PathBuf, u32)>,
+}
+
+#[cfg(unix)]
+impl Drop for RestoreMode {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        for (path, mode) in self.paths.iter().rev() {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(*mode));
+        }
+    }
+}
+
+#[cfg(unix)]
+fn parse_ephemeral_dir(stdout: &str) -> PathBuf {
+    stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("ephemeral: "))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| panic!("missing ephemeral: line in:\n{stdout}"))
+}
+
+#[cfg(unix)]
+#[test]
+fn two_concurrent_ephemeral_runs_share_read_only_base_and_reap_orphans() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let xdg = root.join("xdg");
+    let eph_root = root.join("eph");
+    std::fs::create_dir_all(&xdg).unwrap();
+    let rt_dir = xdg.join("origami");
+    origami_machine::control::prepare_runtime_dir(&rt_dir).unwrap();
+    origami_machine::control::prepare_runtime_dir(&eph_root).unwrap();
+
+    let machine = create(root, "ro-base", "origin200-1", &[]);
+    let raw = machine.join("drives/disk.raw");
+    std::fs::create_dir_all(raw.parent().unwrap()).unwrap();
+    std::fs::write(&raw, vec![0u8; 4096]).unwrap();
+    ok(
+        root,
+        &[
+            "drive-attach",
+            machine.to_str().unwrap(),
+            raw.to_str().unwrap(),
+            "--type",
+            "disk",
+            "--target",
+            "1",
+        ],
+    );
+
+    // Remove any edit lock left by drive-attach before freezing the base dir.
+    let _ = std::fs::remove_file(machine.join("state/machine.lock"));
+
+    // Make the base machine directory and its state/drives read-only (0555).
+    let mut restore = RestoreMode { paths: Vec::new() };
+    for dir in [
+        machine.join("state"),
+        machine.join("drives"),
+        machine.join("logs"),
+        machine.clone(),
+    ] {
+        if dir.exists() {
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+            restore.paths.push((dir.clone(), mode));
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+    }
+
+    let start_eph = || {
+        let out = support::origami(root)
+            .env("XDG_RUNTIME_DIR", &xdg)
+            .env("ORIGAMI_EPHEMERAL_DIR", &eph_root)
+            .args(["run", machine.to_str().unwrap(), "--ephemeral"])
+            .args(START)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        parse_ephemeral_dir(&String::from_utf8_lossy(&out.stdout))
+    };
+
+    let eph1 = start_eph();
+    let eph2 = start_eph();
+    let _g1 = Running::new(root, &eph1);
+    let _g2 = Running::new(root, &eph2);
+    assert_ne!(eph1, eph2);
+    assert!(eph1.join("ephemeral.lock").is_file());
+    assert!(eph2.join("ephemeral.lock").is_file());
+    assert!(!machine.join("state/machine.lock").exists());
+    assert!(!machine.join("state/run.json").exists());
+
+    // Both ephemeral runs appear simultaneously in ps with distinct IDs.
+    let sessions = origami_host::client::list_sessions_in(&rt_dir).unwrap();
+    assert_eq!(sessions.len(), 2, "{sessions:?}");
+    assert_ne!(sessions[0].id, sessions[1].id);
+    assert!(sessions.iter().all(|s| s.ephemeral));
+
+    // Clean stop removes eph1 immediately.
+    origami_host::client::stop(&eph1).unwrap();
+    wait_until("eph1 removed after clean stop", TIMEOUT, || !eph1.exists());
+    assert!(eph2.exists());
+
+    // SIGKILLing eph2 leaves an orphan directory until the next origami ps reaps it.
+    let rec2 = record(&eph2);
+    kill_runner(rec2.pid);
+    wait_until("killed ephemeral runner to release lock", TIMEOUT, || {
+        !control::is_locked(&eph2).unwrap_or(false)
+    });
+    assert!(eph2.exists(), "SIGKILL should leave orphan until ps reaps it");
+
+    let ps_out = support::origami(root)
+        .env("XDG_RUNTIME_DIR", &xdg)
+        .env("ORIGAMI_EPHEMERAL_DIR", &eph_root)
+        .arg("ps")
+        .output()
+        .unwrap();
+    assert!(ps_out.status.success());
+    assert!(!eph2.exists(), "origami ps must delete orphaned ephemeral dir");
+
+    // Clean up eph2's orphaned fake QEMU process now that eph2 is deleted.
+    if rec2.qemu_pid != 0 {
+        kill_runner(rec2.qemu_pid);
+    }
+    drop(restore);
+}
+
+#[cfg(unix)]
+#[test]
+fn run_prom_only_detaches_all_drives() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let machine = create(root, "prom-only", "origin200-1", &[]);
+    let raw = root.join("disk.raw");
+    std::fs::write(&raw, vec![0u8; 4096]).unwrap();
+    ok(
+        root,
+        &[
+            "drive-attach",
+            machine.to_str().unwrap(),
+            raw.to_str().unwrap(),
+            "--type",
+            "disk",
+            "--target",
+            "1",
+        ],
+    );
+    let _guard = Running::new(root, &machine);
+    ok(
+        root,
+        &[
+            "run",
+            machine.to_str().unwrap(),
+            "--prom-only",
+            "--background",
+            "--display",
+            "none",
+        ],
+    );
+    let argv = fake_argv(&machine);
+    assert!(
+        !argv.iter().any(|a| a == "-drive"),
+        "expected no drives in --prom-only argv: {argv:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn clone_produces_standalone_bootable_copy_after_source_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let src = create(root, "src-vm", "origin200-1", &[]);
+    let raw = src.join("drives/disk.raw");
+    std::fs::create_dir_all(raw.parent().unwrap()).unwrap();
+    std::fs::write(&raw, vec![0u8; 4096]).unwrap();
+    ok(
+        root,
+        &[
+            "drive-attach",
+            src.to_str().unwrap(),
+            raw.to_str().unwrap(),
+            "--type",
+            "disk",
+            "--target",
+            "1",
+            "--overlay",
+        ],
+    );
+    let src_mac = origami_machine::read_machine(&src)
+        .unwrap()
+        .identity
+        .unwrap()
+        .mac;
+
+    let dst = root.join("cloned-vm");
+    let kept = root.join("kept-mac-vm");
+    ok(root, &["clone", src.to_str().unwrap(), dst.to_str().unwrap()]);
+    ok(
+        root,
+        &[
+            "clone",
+            src.to_str().unwrap(),
+            kept.to_str().unwrap(),
+            "--keep-mac",
+        ],
+    );
+    let dst_mac = origami_machine::read_machine(&dst)
+        .unwrap()
+        .identity
+        .unwrap()
+        .mac;
+    let kept_mac = origami_machine::read_machine(&kept)
+        .unwrap()
+        .identity
+        .unwrap()
+        .mac;
+    assert_ne!(dst_mac, src_mac);
+    assert_eq!(kept_mac, src_mac);
+
+    // Delete source completely; clone must still validate and boot.
+    std::fs::remove_dir_all(&src).unwrap();
+    ok(root, &["validate", dst.to_str().unwrap()]);
+    let _guard = Running::new(root, &dst);
+    ok(
+        root,
+        &["run", dst.to_str().unwrap(), "--background", "--display", "none"],
+    );
+    assert!(ok(root, &["status", dst.to_str().unwrap()]).contains("running"));
+}

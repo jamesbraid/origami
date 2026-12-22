@@ -38,6 +38,16 @@ pub enum Action {
     /// Create a machine configuration and acquire its verified PROM
     #[command(after_help = "Example: origami create o200 --preset origin200-1")]
     Create(Box<CreateArgs>),
+    /// Clone a stopped machine into a standalone copy
+    Clone {
+        #[arg(value_name = "SRC_DIR")]
+        src: PathBuf,
+        #[arg(value_name = "DST_DIR")]
+        dst: PathBuf,
+        /// Preserve the source machine's MAC address and machine ID
+        #[arg(long)]
+        keep_mac: bool,
+    },
     /// Check a machine configuration
     Validate(MachineArgs),
     /// Upgrade a stopped machine created by an earlier Origami
@@ -455,6 +465,12 @@ pub struct RunArgs {
     /// otherwise)
     #[arg(long)]
     pub no_audio: bool,
+    /// Boot against disposable overlays outside the machine directory
+    #[arg(long)]
+    pub ephemeral: bool,
+    /// Boot with drives detached (diskless to firmware)
+    #[arg(long)]
+    pub prom_only: bool,
 }
 
 /// What the background runner process is started with.
@@ -466,6 +482,15 @@ pub struct ServeArgs {
     pub hold: bool,
     #[arg(long)]
     pub no_audio: bool,
+    /// Boot against disposable overlays outside the machine directory
+    #[arg(long)]
+    pub ephemeral: bool,
+    /// Existing ephemeral scratch directory allocated by a background starter
+    #[arg(long, hide = true, value_name = "DIR")]
+    pub ephemeral_dir: Option<PathBuf>,
+    /// Boot with drives detached (diskless to firmware)
+    #[arg(long)]
+    pub prom_only: bool,
     /// `cli` or `app`, for the run record
     #[arg(long, default_value = "cli")]
     pub started_by: String,

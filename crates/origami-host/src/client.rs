@@ -26,6 +26,8 @@ pub struct SessionInfo {
     pub ports: Vec<String>,
     pub dir: String,
     pub pid: u32,
+    pub ephemeral: bool,
+    pub state_dir: Option<String>,
 }
 
 impl SessionInfo {
@@ -53,18 +55,22 @@ impl SessionInfo {
             ports,
             dir: s("dir"),
             pid: v["pid"].as_u64().unwrap_or(0) as u32,
+            ephemeral: v["ephemeral"].as_bool().unwrap_or(false),
+            state_dir: v["state_dir"].as_str().map(str::to_owned),
         }
     }
 }
 
 /// Probe active runners registered in the user runtime directory, unlinking
-/// stale entries left behind by killed processes.
+/// stale entries left behind by killed processes and reaping orphaned ephemerals.
 pub fn list_sessions() -> Result<Vec<SessionInfo>> {
+    origami_machine::control::reap_orphaned_ephemerals();
     list_sessions_in(&origami_machine::control::runtime_dir()?)
 }
 
 /// Probe active runners registered in `runtime_dir` concurrently.
 pub fn list_sessions_in(runtime_dir: &Path) -> Result<Vec<SessionInfo>> {
+    origami_machine::control::reap_orphaned_ephemerals_in(&runtime_dir.join("ephemeral"));
     let entries = match std::fs::read_dir(runtime_dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),

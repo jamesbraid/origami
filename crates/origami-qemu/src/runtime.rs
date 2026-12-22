@@ -749,6 +749,7 @@ pub fn arguments_with(
     launch_arguments(
         machines,
         dir,
+        dir,
         file,
         offering,
         display,
@@ -764,6 +765,7 @@ pub fn arguments_with(
 fn launch_arguments(
     machines: &Machines,
     dir: &Path,
+    state_dir: &Path,
     file: &MachineFile,
     offering: &Offering,
     display: Display,
@@ -808,8 +810,8 @@ fn launch_arguments(
     if let Display::Shm { gpu } = display {
         machine.push_str(&format!(
             ",display-shm={},display-shm-socket={}",
-            shm_name(dir),
-            qemu_path_option(&display_socket(dir))
+            shm_name(state_dir),
+            qemu_path_option(&display_socket(state_dir))
         ));
         if let Some(gpu) = gpu {
             machine.push_str(&format!(",display-shm-gpu={}", gpu.hex()));
@@ -828,7 +830,7 @@ fn launch_arguments(
             format!(
                 "driver=raw,node-name={},file.driver=file,file.filename={}{}",
                 item.name,
-                qemu_path_option(&state_path(dir, item)),
+                qemu_path_option(&state_path(state_dir, item)),
                 if item.read_only { ",read-only=on" } else { "" }
             ),
         ]);
@@ -845,7 +847,7 @@ fn launch_arguments(
             .ok_or("the O2 launch recipe needs a boot PROM store and firmware size")?;
         machine.push_str(&format!(
             ",rom-image={},rom-size={},rom-offset=0,rom-pad-byte=255",
-            qemu_path_option(&state_path(dir, flash.0)),
+            qemu_path_option(&state_path(state_dir, flash.0)),
             flash.1.size
         ));
     }
@@ -1091,16 +1093,14 @@ fn add_drive(
     cache: DriveCache,
 ) {
     let path = resolve(dir, &drive.image);
-    let format = if path.extension().is_some_and(|ext| ext == "qcow2") {
-        "qcow2"
-    } else if origami_machine::is_chd(&path) {
-        "chd"
-    } else {
-        "raw"
-    };
+    let format = origami_machine::disk_format(&path);
     // A CHD disk takes guest writes into <image>.diff.chd and folds them
     // back at a clean exit; overlay=on keeps the diff instead.
-    let overlay = if drive.overlay { ",overlay=on" } else { "" };
+    let overlay = if drive.overlay && format == "chd" {
+        ",overlay=on"
+    } else {
+        ""
+    };
     let cache = drive_cache(format, drive.read_only, cache);
     let id = format!("drive{index}");
     args.extend([
@@ -1147,6 +1147,10 @@ pub struct Start {
     pub hold: bool,
     /// Give the guest no sound.
     pub no_audio: bool,
+    /// Boot with temporary overlays and state outside the base directory.
+    pub ephemeral: bool,
+    /// Boot with drives detached (diskless to firmware).
+    pub prom_only: bool,
     /// `cli` or `app`, as `run.json` records it.
     pub started_by: &'static str,
     pub runtime: Option<Runtime>,
@@ -1213,17 +1217,48 @@ pub fn start_background_with(
     start: &Start,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<u32> {
-    if !runner_released(dir, Duration::from_secs(5))? {
+    start_background_inner(exe, dir, display, once, start, cancelled).map(|(pid, _)| pid)
+}
+
+/// Like [`start_background_with`], also returning the allocated ephemeral state
+/// directory when `start.ephemeral` is set.
+pub fn start_background_ephemeral(
+    exe: &Path,
+    dir: &Path,
+    display: Display,
+    once: &[String],
+    start: &Start,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(u32, Option<PathBuf>)> {
+    start_background_inner(exe, dir, display, once, start, cancelled)
+}
+
+fn start_background_inner(
+    exe: &Path,
+    dir: &Path,
+    display: Display,
+    once: &[String],
+    start: &Start,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(u32, Option<PathBuf>)> {
+    let mut ephemeral = if start.ephemeral {
+        run_record::reap_orphaned_ephemerals();
+        Some(run_record::EphemeralDir::create()?)
+    } else {
+        None
+    };
+    let state_dir = ephemeral.as_ref().map_or(dir, |e| e.path.as_path());
+    if !start.ephemeral && !runner_released(dir, Duration::from_secs(5))? {
         return Err(origami_machine::error::Kinded::new(
             origami_machine::error::Kind::Busy,
             "machine is already running",
         )
         .into());
     }
-    fs::create_dir_all(dir.join("logs"))?;
-    let cancel_file = start_cancel_file(dir);
+    fs::create_dir_all(state_dir.join("logs"))?;
+    let cancel_file = start_cancel_file(state_dir);
     let _ = fs::remove_file(&cancel_file);
-    let log_path = dir.join("logs/runner.log");
+    let log_path = state_dir.join("logs/runner.log");
     crate::quiet::rotate(&log_path);
     let log = OpenOptions::new()
         .create(true)
@@ -1256,6 +1291,12 @@ pub fn start_background_with(
         .arg(dir)
         .arg("--display")
         .arg(display_name);
+    if let Some(eph) = &ephemeral {
+        child.arg("--ephemeral").arg("--ephemeral-dir").arg(&eph.path);
+    }
+    if start.prom_only {
+        child.arg("--prom-only");
+    }
     if let Some(runtime) = &start.runtime {
         child.args(runtime.runner_arguments());
     }
@@ -1297,13 +1338,13 @@ pub fn start_background_with(
         };
     }
     let tied = start.options.lifetime == Lifetime::TiedToHost;
-    let prev_name = run_record::read(dir).ok().map(|r| r.name);
+    let prev_name = run_record::read(state_dir).ok().map(|r| r.name);
     let io = ChildIo::new(Io::Null, Io::File(log.try_clone()?), Io::File(log));
     let mut child = ManagedChild::spawn(child, io, tied)?;
     let pid = child.id();
     let wait = ready::wait_for_qmp(
         || {
-            run_record::read(dir).is_ok_and(|record| {
+            run_record::read(state_dir).is_ok_and(|record| {
                 // Wrappers that do not exec leave `record.pid` != wrapper pid.
                 let fresh = if using_runner {
                     record.pid != 0 && Some(record.name.as_str()) != prev_name.as_deref()
@@ -1323,7 +1364,7 @@ pub fn start_background_with(
         ready::Wait::Ready if !cancelled() => {
             let _ = fs::remove_file(&cancel_file);
             let runner_pid = if using_runner {
-                run_record::read(dir).map_or(pid, |r| r.pid)
+                run_record::read(state_dir).map_or(pid, |r| r.pid)
             } else {
                 pid
             };
@@ -1334,7 +1375,11 @@ pub fn start_background_with(
                         let _ = child.wait();
                     })?;
             }
-            Ok(runner_pid)
+            let eph_path = ephemeral.as_mut().map(|eph| {
+                eph.disarm_cleanup();
+                eph.path.clone()
+            });
+            Ok((runner_pid, eph_path))
         }
         ready::Wait::Exited(status) => Err(format!(
             "machine failed to start ({status}):\n{}\nfull log: {}",
@@ -1346,11 +1391,11 @@ pub fn start_background_with(
             // The runner stops its QEMU and exits when it finds the file. One that
             // greeted first has no wait left to end, so stop its machine here.
             let runner_pid = if using_runner {
-                run_record::read(dir).map_or(pid, |r| r.pid)
+                run_record::read(state_dir).map_or(pid, |r| r.pid)
             } else {
                 pid
             };
-            end_cancelled_runner(&mut child, dir, runner_pid, &cancel_file, CANCEL_GRACE)?;
+            end_cancelled_runner(&mut child, state_dir, runner_pid, &cancel_file, CANCEL_GRACE)?;
             let _ = fs::remove_file(&cancel_file);
             Err("the start was cancelled".into())
         }
@@ -1515,6 +1560,12 @@ pub struct LaunchOptions {
     pub hold: bool,
     /// Give the guest no sound. Audio is on unless this is set.
     pub no_audio: bool,
+    /// Boot with temporary overlays and state outside the base directory.
+    pub ephemeral: bool,
+    /// Isolated scratch directory allocated for an ephemeral run.
+    pub ephemeral_dir: Option<PathBuf>,
+    /// Boot with drives detached (diskless to firmware).
+    pub prom_only: bool,
     /// The command line runs it on the terminal: no starter is waiting, so a
     /// cancel found once the lock is held is left over from an earlier stop.
     pub foreground: bool,
@@ -1589,7 +1640,9 @@ pub fn launch(
     options: &LaunchOptions,
     mut interrupt: Option<crate::interrupt::Interrupt>,
 ) -> Result<Launched> {
-    let cancel_file = start_cancel_file(dir);
+    let state_dir = options.ephemeral_dir.as_deref().unwrap_or(dir);
+    let ephemeral = options.ephemeral || options.ephemeral_dir.is_some();
+    let cancel_file = start_cancel_file(state_dir);
     let held = interrupt.is_some();
     // A foreground run has no starter whose cancel it could be before it holds
     // the lock, so a file it finds then is left over.
@@ -1650,18 +1703,21 @@ pub fn launch(
     check()?;
     // A machine without its storage is not started, and gains nothing.
     origami_machine::stores::check_state(dir, offering)?;
-    let lock = run_record::lock_for_edit(dir, "starting it again")?;
+    if ephemeral {
+        run_record::copy_stores_for_ephemeral(dir, state_dir, &offering.storage)?;
+    }
+    let lock = run_record::lock_for_edit(state_dir, "starting it again")?;
     if options.foreground {
         let _ = fs::remove_file(&cancel_file);
         file_counts.set(true);
     }
-    let marker = RunnerMarker::write(dir)?;
+    let marker = RunnerMarker::write(state_dir)?;
     #[cfg(unix)]
     let private = options
         .runner
         .sockets
         .private_dir()
-        .map(|root| run_record::PrivatePaths::new(root, dir))
+        .map(|root| run_record::PrivatePaths::new(root, state_dir))
         .transpose()?;
     let user_network =
         private_user_network(offering, options.runner.sockets.private_dir().is_some())?;
@@ -1688,11 +1744,11 @@ pub fn launch(
     // lives exactly as long as the guest.
     #[cfg(unix)]
     let share_net = match options.runner.sockets.private_dir() {
-        Some(root) => origami_machine::shares::start_private(dir, file, root)?,
-        None => origami_machine::shares::start(dir, file)?,
+        Some(root) => origami_machine::shares::start_private(state_dir, file, root)?,
+        None => origami_machine::shares::start(state_dir, file)?,
     };
     #[cfg(not(unix))]
-    let share_net = origami_machine::shares::start(dir, file)?;
+    let share_net = origami_machine::shares::start(state_dir, file)?;
     check()?;
     // A hosted private network is the NIC's own peer; any other switch sits
     // beside the machine's network.
@@ -1714,13 +1770,48 @@ pub fn launch(
         }
         None => file,
     };
+    let mut prom_file;
+    let file = if options.prom_only {
+        prom_file = file.clone();
+        prom_file.drive.clear();
+        &prom_file
+    } else {
+        file
+    };
     #[cfg(unix)]
-    let private_file = private
-        .as_ref()
-        .map(|_| crate::overlay::prepare(&rt.qemu_img(), dir, file, &cancelled))
-        .transpose()?;
+    let overlay_file = if ephemeral {
+        Some(crate::overlay::prepare_ephemeral(
+            &rt.qemu_img(),
+            state_dir,
+            dir,
+            file,
+            &cancelled,
+        )?)
+    } else if private.is_some() {
+        Some(crate::overlay::prepare(
+            &rt.qemu_img(),
+            dir,
+            file,
+            true,
+            &cancelled,
+        )?)
+    } else if file
+        .drive
+        .iter()
+        .any(|d| d.overlay && !d.read_only && !origami_machine::is_chd(&resolve(dir, &d.image)))
+    {
+        Some(crate::overlay::prepare(
+            &rt.qemu_img(),
+            dir,
+            file,
+            false,
+            &cancelled,
+        )?)
+    } else {
+        None
+    };
     #[cfg(unix)]
-    let file = private_file.as_ref().unwrap_or(file);
+    let file = overlay_file.as_ref().unwrap_or(file);
     #[cfg(unix)]
     let (display, display_listener) = match display {
         // A child that inherits no descriptor binds the socket itself.
@@ -1733,7 +1824,7 @@ pub fn launch(
         Display::Shm { .. } if protocol == ShmProtocol::V4 => {
             let path = private
                 .as_ref()
-                .map_or_else(|| display_socket(dir), |p| p.display.clone());
+                .map_or_else(|| display_socket(state_dir), |p| p.display.clone());
             let listener = DisplayListener::bind(path)?;
             use std::os::fd::AsRawFd;
             (
@@ -1758,6 +1849,7 @@ pub fn launch(
     let mut args = launch_arguments(
         machines,
         dir,
+        state_dir,
         file,
         offering,
         display,
@@ -1823,9 +1915,9 @@ pub fn launch(
     #[cfg(unix)]
     let sockets = private
         .as_ref()
-        .map_or_else(|| RunSockets::of(dir), |p| Ok(RunSockets::from(p)))?;
+        .map_or_else(|| RunSockets::of(state_dir), |p| Ok(RunSockets::from(p)))?;
     #[cfg(not(unix))]
-    let sockets = RunSockets::of(dir)?;
+    let sockets = RunSockets::of(state_dir)?;
     background_arguments(&mut args, file, once, &sockets, true, &name, paused)?;
     let removable = file
         .drive
@@ -1848,7 +1940,7 @@ pub fn launch(
     }
     let mut command = packaged_command(&qemu);
     // QEMU's error output goes through `quiet::relay`, which collapses repeats.
-    command.args(&args).current_dir(dir);
+    command.args(&args).current_dir(state_dir);
     // The listening socket is made close-on-exec; QEMU is told its number.
     #[cfg(unix)]
     if let Display::ShmV4 { fd: Some(fd) } = display {
@@ -1903,7 +1995,7 @@ pub fn launch(
                 if let Some(paths) = &private {
                     return paths.display.clone();
                 }
-                display_socket(dir)
+                display_socket(state_dir)
             }),
             display_protocol: match display {
                 Display::Shm { .. } => 3,
@@ -2430,6 +2522,7 @@ mod tests {
         let args = launch_arguments(
             &machines,
             Path::new("octane"),
+            Path::new("octane"),
             &file,
             offering,
             Display::None,
@@ -2456,6 +2549,7 @@ mod tests {
         };
         let args = launch_arguments(
             &machines,
+            Path::new("octane"),
             Path::new("octane"),
             &file,
             offering,
@@ -2509,6 +2603,7 @@ mod tests {
         file.network.endpoint = Some("/private/switch/guest".into());
         let args = launch_arguments(
             &machines,
+            Path::new("octane"),
             Path::new("octane"),
             &file,
             offering,
@@ -3133,6 +3228,7 @@ mod tests {
             let args = launch_arguments(
                 &machines,
                 Path::new("/m"),
+                Path::new("/m"),
                 &file,
                 offer,
                 Display::None,
@@ -3411,6 +3507,7 @@ mod tests {
         let args = launch_arguments(
             &machines,
             dir,
+            dir,
             &machine(offer),
             offer,
             Display::ShmV4 { fd: Some(7) },
@@ -3433,6 +3530,7 @@ mod tests {
         let private = Path::new("/data/s/abc/d");
         let args = launch_arguments(
             &machines,
+            Path::new("/machines/one"),
             Path::new("/machines/one"),
             &machine(offer),
             offer,
@@ -3513,6 +3611,7 @@ mod tests {
             );
             let args = launch_arguments(
                 &machines,
+                dir.path(),
                 dir.path(),
                 &machine(offer),
                 offer,

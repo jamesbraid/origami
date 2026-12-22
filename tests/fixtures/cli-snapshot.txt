@@ -11,6 +11,7 @@ Commands:
   machines                List machine presets, or show one preset's graphics and processor choices
   version                 Show version and Git identity for each bundled executable
   create                  Create a machine configuration and acquire its verified PROM
+  clone                   Clone a stopped machine into a standalone copy
   validate                Check a machine configuration
   upgrade                 Upgrade a stopped machine created by an earlier Origami
   show                    Show a machine configuration
@@ -56,6 +57,7 @@ Commands:
   machines                List machine presets, or show one preset's graphics and processor choices
   version                 Show version and Git identity for each bundled executable
   create                  Create a machine configuration and acquire its verified PROM
+  clone                   Clone a stopped machine into a standalone copy
   validate                Check a machine configuration
   upgrade                 Upgrade a stopped machine created by an earlier Origami
   show                    Show a machine configuration
@@ -154,6 +156,21 @@ Hardware options:
       --set <NAME[.SLOT]=VALUE>  Give a machine input its preset takes, such as board-id-word=0x4000, prid=0xe24 or, for a list, chassis-eeprom.0=FILE; repeatable. origami machines PRESET lists them
 
 Example: origami create o200 --preset origin200-1
+--- stderr
+=== origami clone --help
+exit 0
+--- stdout
+Clone a stopped machine into a standalone copy
+
+Usage: origami clone [OPTIONS] <SRC_DIR> <DST_DIR>
+
+Arguments:
+  <SRC_DIR>  
+  <DST_DIR>  
+
+Options:
+      --keep-mac  Preserve the source machine's MAC address and machine ID
+  -h, --help      Print help
 --- stderr
 === origami validate --help
 exit 0
@@ -265,6 +282,12 @@ Options:
       --no-audio
           Give the guest no sound (audio goes to the host's default output otherwise)
 
+      --ephemeral
+          Boot against disposable overlays outside the machine directory
+
+      --prom-only
+          Boot with drives detached (diskless to firmware)
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -307,6 +330,12 @@ Options:
 
       --no-audio
           
+
+      --ephemeral
+          Boot against disposable overlays outside the machine directory
+
+      --prom-only
+          Boot with drives detached (diskless to firmware)
 
       --started-by <STARTED_BY>
           `cli` or `app`, for the run record

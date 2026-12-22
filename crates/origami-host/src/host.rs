@@ -37,12 +37,16 @@ struct StatusMeta {
     dir: String,
     preset: String,
     forwards: Vec<String>,
+    ephemeral: bool,
+    state_dir: Option<String>,
 }
 
 impl StatusMeta {
-    fn from_dir(dir: &Path) -> Self {
-        let (id, canonical) = origami_machine::control::session_identity(dir)
-            .unwrap_or_else(|_| (String::new(), dir.to_path_buf()));
+    fn from_dirs(base_dir: &Path, state_dir: &Path, ephemeral: bool) -> Self {
+        let (_, canonical) = origami_machine::control::session_identity(base_dir)
+            .unwrap_or_else(|_| (String::new(), base_dir.to_path_buf()));
+        let (id, canonical_state) = origami_machine::control::session_identity(state_dir)
+            .unwrap_or_else(|_| (String::new(), state_dir.to_path_buf()));
         let name = canonical
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -64,6 +68,8 @@ impl StatusMeta {
             dir: canonical.display().to_string(),
             preset,
             forwards,
+            ephemeral,
+            state_dir: ephemeral.then(|| canonical_state.display().to_string()),
         }
     }
 }
@@ -123,14 +129,28 @@ impl Host {
         link: Arc<Link>,
         cdroms: Vec<String>,
     ) -> Arc<Host> {
+        Self::with_dirs(engine, dir, dir, false, session, broker, link, cdroms)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_dirs(
+        engine: &str,
+        base_dir: &Path,
+        state_dir: &Path,
+        ephemeral: bool,
+        session: Arc<dyn Session>,
+        broker: Arc<Broker<LinkSink>>,
+        link: Arc<Link>,
+        cdroms: Vec<String>,
+    ) -> Arc<Host> {
         Arc::new_cyclic(|me| Host {
             session,
             broker,
             link,
             cdroms,
             engine: engine.into(),
-            dir: Some(dir.to_path_buf()),
-            meta: StatusMeta::from_dir(dir),
+            dir: Some(state_dir.to_path_buf()),
+            meta: StatusMeta::from_dirs(base_dir, state_dir, ephemeral),
             ports: Mutex::default(),
             shots: AtomicU64::new(0),
             me: me.clone(),
@@ -250,11 +270,12 @@ impl Host {
                     None
                 };
                 let ports = *self.ports.lock().unwrap_or_else(|e| e.into_inner());
-                ok(Reply::data(json!({
+                let mut status = json!({
                     "id": self.meta.id,
                     "name": self.meta.name,
                     "dir": self.meta.dir,
                     "preset": self.meta.preset,
+                    "ephemeral": self.meta.ephemeral,
                     "ports": {
                         "control": ports.control,
                         "console": ports.console,
@@ -267,7 +288,11 @@ impl Host {
                     "engine": self.engine,
                     "boot_offset": self.broker.boot_offset(),
                     "problem": problem,
-                })))
+                });
+                if let Some(state_dir) = &self.meta.state_dir {
+                    status["state_dir"] = json!(state_dir);
+                }
+                ok(Reply::data(status))
             }
             Request::Quit {} => {
                 self.stop_clean(None)?;

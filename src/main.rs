@@ -264,6 +264,15 @@ fn command(action: Action) -> Result<()> {
                 &spec,
             )?)
         }
+        Action::Clone { src, dst, keep_mac } => {
+            let src = origami_core::directory(&src)?;
+            emit(&origami_core::clone_machine(
+                engines.of(&src),
+                &src,
+                &dst,
+                keep_mac,
+            )?);
+        }
         Action::Validate(args) => {
             let dir = origami_core::directory(&args.dir)?;
             emit(&origami_core::validate(engines.of(&dir), &dir)?);
@@ -315,10 +324,12 @@ fn command(action: Action) -> Result<()> {
         }
         Action::Run(args) => {
             let dir = origami_core::directory(&args.launch.machine.dir)?;
-            match origami_core::apply_first_boot(engines.of(&dir), &dir) {
-                Ok(report) => emit(&report),
-                Err(error) => {
-                    eprintln!("warning: could not apply the first-boot settings: {error}")
+            if !args.ephemeral {
+                match origami_core::apply_first_boot(engines.of(&dir), &dir) {
+                    Ok(report) => emit(&report),
+                    Err(error) => {
+                        eprintln!("warning: could not apply the first-boot settings: {error}")
+                    }
                 }
             }
             let loaded = origami_core::open(engines.of(&dir), &dir)?;
@@ -356,6 +367,8 @@ fn command(action: Action) -> Result<()> {
                 let start = runtime::Start {
                     hold: args.hold,
                     no_audio: args.no_audio,
+                    ephemeral: args.ephemeral,
+                    prom_only: args.prom_only,
                     started_by: "cli",
                     runtime: None,
                     options: Default::default(),
@@ -363,7 +376,7 @@ fn command(action: Action) -> Result<()> {
                 // Ctrl-C cancels a start that is still waiting for QEMU.
                 let interrupt = origami_qemu::interrupt::Interrupt::catch();
                 let cancelled = origami_qemu::interrupt::raised;
-                let pid = runtime::start_background_with(
+                let started = runtime::start_background_ephemeral(
                     &std::env::current_exe()?,
                     &dir,
                     display,
@@ -372,13 +385,17 @@ fn command(action: Action) -> Result<()> {
                     &cancelled,
                 );
                 drop(interrupt);
-                let pid = pid?;
+                let (pid, eph_dir) = started?;
                 // A signal that came as the machine did still cancels the start.
                 if origami_qemu::interrupt::raised() {
-                    origami_host::client::force_stop(&dir)?;
+                    let stop_dir = eph_dir.as_deref().unwrap_or(&dir);
+                    origami_host::client::force_stop(stop_dir)?;
                     return Err("the start was cancelled".into());
                 }
                 println!("running: pid {pid}");
+                if let Some(eph_dir) = eph_dir {
+                    println!("ephemeral: {}", eph_dir.display());
+                }
             } else if iris {
                 let shared = matches!(display, runtime::Display::Shm { .. });
                 serve_iris(
@@ -408,6 +425,9 @@ fn command(action: Action) -> Result<()> {
                     options: runtime::LaunchOptions {
                         hold: args.hold,
                         no_audio: args.no_audio,
+                        ephemeral: args.ephemeral,
+                        ephemeral_dir: None,
+                        prom_only: args.prom_only,
                         foreground: true,
                         runner: Default::default(),
                     },
@@ -438,10 +458,12 @@ fn command(action: Action) -> Result<()> {
                     },
                 );
             }
-            match origami_core::apply_first_boot(engines.of(&dir), &dir) {
-                Ok(report) => emit(&report),
-                Err(error) => {
-                    eprintln!("warning: could not apply the first-boot settings: {error}")
+            if !args.ephemeral && args.ephemeral_dir.is_none() {
+                match origami_core::apply_first_boot(engines.of(&dir), &dir) {
+                    Ok(report) => emit(&report),
+                    Err(error) => {
+                        eprintln!("warning: could not apply the first-boot settings: {error}")
+                    }
                 }
             }
             let loaded = origami_core::open(engines.of(&dir), &dir)?;
@@ -494,6 +516,9 @@ fn command(action: Action) -> Result<()> {
                 options: runtime::LaunchOptions {
                     hold: args.hold,
                     no_audio: args.no_audio,
+                    ephemeral: args.ephemeral,
+                    ephemeral_dir: args.ephemeral_dir.clone(),
+                    prom_only: args.prom_only,
                     foreground: false,
                     runner: args.runner_options(),
                 },

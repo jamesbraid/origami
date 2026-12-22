@@ -136,21 +136,40 @@ fn a_file_that_is_not_a_hard_disk_chd_is_refused() {
 }
 
 #[test]
-fn overlay_is_refused_for_other_image_formats() {
+fn overlay_is_allowed_for_raw_and_qcow2_disks_and_refused_for_cdrom() {
     let root = tempfile::tempdir().unwrap();
     let machine = machine(root.path());
-    let image = root.path().join("disk.img");
-    fs::write(&image, b"raw").unwrap();
-    let before = drives(&machine);
+    let raw = root.path().join("disk.img");
+    let qcow2 = root.path().join("disk.qcow2");
+    let iso = root.path().join("disc.iso");
+    fs::write(&raw, b"raw").unwrap();
+    fs::write(&qcow2, b"qcow2").unwrap();
+    fs::write(&iso, b"iso").unwrap();
     let out = attach(
         root.path(),
         &machine,
-        &image,
+        &raw,
         &["--type", "disk", "--target", "1", "--overlay"],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = attach(
+        root.path(),
+        &machine,
+        &qcow2,
+        &["--type", "disk", "--target", "2", "--overlay"],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let before = drives(&machine);
+    assert!(before.contains("disk.img") && before.contains("disk.qcow2"));
+    let out = attach(
+        root.path(),
+        &machine,
+        &iso,
+        &["--type", "cdrom", "--target", "4", "--overlay"],
     );
     assert!(!out.status.success());
     assert!(
-        stderr(&out).contains("overlay applies to CHD"),
+        stderr(&out).contains("overlay applies to disk images"),
         "{}",
         stderr(&out)
     );

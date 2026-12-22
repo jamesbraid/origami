@@ -617,6 +617,23 @@ pub fn is_chd(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("chd"))
 }
 
+/// Whether `path` names a qcow2 image.
+pub fn is_qcow2(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("qcow2"))
+}
+
+/// QEMU block format name for a disk image path.
+pub fn disk_format(path: &Path) -> &'static str {
+    if is_qcow2(path) {
+        "qcow2"
+    } else if is_chd(path) {
+        "chd"
+    } else {
+        "raw"
+    }
+}
+
 /// Refuse a file that is not a version 5 CHD hard disk with 512-byte
 /// sectors, the only kind QEMU's chd driver opens. The check reads the
 /// header only: the magic, the version and the unit size.
@@ -1102,8 +1119,8 @@ pub fn validate<'a>(
                 .into());
             }
             check_chd(&image)?;
-        } else if drive.overlay {
-            return Err(format!("overlay applies to CHD images, not {}", drive.image).into());
+        } else if drive.overlay && drive.kind != "disk" {
+            return Err(format!("overlay applies to disk images, not {}", drive.kind).into());
         }
     }
     Ok(offering)

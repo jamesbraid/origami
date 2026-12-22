@@ -409,13 +409,268 @@ pub fn prepare_runtime_dir(dir: &Path) -> io::Result<()> {
 /// Socket path `<runtime_dir>/<id>.sock`, rejecting paths longer than 100 bytes.
 #[cfg(unix)]
 pub fn runtime_socket(runtime_dir: &Path, machine_dir: &Path) -> io::Result<std::path::PathBuf> {
+    runtime_socket_for_id(runtime_dir, &session_id(machine_dir)?)
+}
+
+/// Socket path `<runtime_dir>/<id>.sock` for an explicit session id.
+#[cfg(unix)]
+pub fn runtime_socket_for_id(runtime_dir: &Path, id: &str) -> io::Result<std::path::PathBuf> {
     use std::os::unix::ffi::OsStrExt;
-    let id = session_id(machine_dir)?;
     let path = runtime_dir.join(format!("{id}.sock"));
     if path.as_os_str().as_bytes().len() > 100 {
         return Err(io::Error::other("runtime socket path is too long"));
     }
     Ok(path)
+}
+
+/// Root directory holding per-run ephemeral scratch directories.
+pub fn ephemeral_root() -> Result<std::path::PathBuf> {
+    if let Some(custom) = std::env::var_os("ORIGAMI_EPHEMERAL_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        if !custom.is_absolute() {
+            return Err("ORIGAMI_EPHEMERAL_DIR must be an absolute path".into());
+        }
+        return Ok(custom);
+    }
+    Ok(runtime_dir()?.join("ephemeral"))
+}
+
+const EPHEMERAL_LOCK: &str = "ephemeral.lock";
+
+/// Per-run scratch dir guarded by a shared lock on `ephemeral.lock`;
+/// reaping tests an exclusive `try_lock()` so live runs stay intact.
+pub struct EphemeralDir {
+    pub path: std::path::PathBuf,
+    pub id: String,
+    lock: Option<fs::File>,
+    cleanup: bool,
+}
+
+impl EphemeralDir {
+    pub fn create() -> Result<Self> {
+        Self::create_in(&ephemeral_root()?)
+    }
+
+    pub fn create_in(root: &Path) -> Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        prepare_runtime_dir(root)?;
+        let path = loop {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let candidate = root.join(format!("eph-{}-{nanos}-{seq}", std::process::id()));
+            #[cfg(unix)]
+            let created = {
+                use std::os::unix::fs::DirBuilderExt;
+                fs::DirBuilder::new().mode(0o700).create(&candidate)
+            };
+            #[cfg(not(unix))]
+            let created = fs::create_dir(&candidate);
+            match created {
+                Ok(()) => break candidate,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        };
+        let setup = (|| -> Result<Self> {
+            for sub in ["state", "logs"] {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    fs::DirBuilder::new().mode(0o700).create(path.join(sub))?;
+                }
+                #[cfg(not(unix))]
+                fs::create_dir(path.join(sub))?;
+            }
+            let lock = open_ephemeral_lock(&path.join(EPHEMERAL_LOCK), true)?;
+            lock.lock_shared()?;
+            let id = session_id(&path)?;
+            Ok(Self {
+                path: dunce::canonicalize(&path)?,
+                id,
+                lock: Some(lock),
+                cleanup: true,
+            })
+        })();
+        if setup.is_err() {
+            let _ = fs::remove_dir_all(&path);
+        }
+        setup
+    }
+
+    /// Join an existing ephemeral directory created by a background starter.
+    pub fn attach(path: &Path) -> Result<Self> {
+        let meta = fs::symlink_metadata(path)?;
+        if !meta.is_dir() {
+            return Err("ephemeral directory must be a real directory".into());
+        }
+        let canonical = dunce::canonicalize(path)?;
+        let lock = open_ephemeral_lock(&canonical.join(EPHEMERAL_LOCK), false)?;
+        lock.lock_shared()?;
+        for sub in ["state", "logs"] {
+            let sub_path = canonical.join(sub);
+            if !sub_path.exists() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    fs::DirBuilder::new().mode(0o700).create(&sub_path)?;
+                }
+                #[cfg(not(unix))]
+                fs::create_dir(&sub_path)?;
+            }
+        }
+        let id = session_id(&canonical)?;
+        Ok(Self {
+            path: canonical,
+            id,
+            lock: Some(lock),
+            cleanup: true,
+        })
+    }
+
+    /// Leave deletion to the runner process once it has started.
+    pub fn disarm_cleanup(&mut self) {
+        self.cleanup = false;
+    }
+
+    pub fn remove_now(mut self) {
+        self.cleanup = true;
+        drop(self);
+    }
+}
+
+impl Drop for EphemeralDir {
+    fn drop(&mut self) {
+        if self.cleanup {
+            #[cfg(windows)]
+            if let Some(lock) = self.lock.take() {
+                let _ = lock.unlock();
+            }
+            let _ = fs::remove_dir_all(&self.path);
+        }
+        if let Some(lock) = self.lock.take() {
+            let _ = lock.unlock();
+        }
+    }
+}
+
+fn open_ephemeral_lock(path: &Path, create_new: bool) -> io::Result<fs::File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true);
+    if create_new {
+        opts.create_new(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+        if create_new {
+            opts.mode(0o600);
+        }
+    }
+    let meta = if create_new {
+        None
+    } else {
+        let md = fs::symlink_metadata(path)?;
+        if !md.is_file() {
+            return Err(io::Error::other("ephemeral lock must be a regular file"));
+        }
+        Some(md)
+    };
+    let file = opts.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("ephemeral lock must be a regular file"));
+    }
+    let _ = meta;
+    Ok(file)
+}
+
+/// Reap orphaned ephemeral directories under `ephemeral_root()`.
+pub fn reap_orphaned_ephemerals() -> usize {
+    ephemeral_root()
+        .map(|root| reap_orphaned_ephemerals_in(&root))
+        .unwrap_or(0)
+}
+
+/// Reap subdirectories in `root` whose `ephemeral.lock` accepts an exclusive `try_lock()`.
+pub fn reap_orphaned_ephemerals_in(root: &Path) -> usize {
+    let Ok(meta) = fs::symlink_metadata(root) else {
+        return 0;
+    };
+    if !meta.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return 0;
+    };
+    let mut reaped = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(entry_meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !entry_meta.is_dir() {
+            continue;
+        }
+        let lock_path = path.join(EPHEMERAL_LOCK);
+        let Ok(lock_meta) = fs::symlink_metadata(&lock_path) else {
+            continue;
+        };
+        if !lock_meta.is_file() {
+            continue;
+        }
+        let Ok(file) = open_ephemeral_lock(&lock_path, false) else {
+            continue;
+        };
+        if file.try_lock().is_ok() {
+            #[cfg(windows)]
+            {
+                let _ = file.unlock();
+                drop(file);
+                if fs::remove_dir_all(&path).is_ok() {
+                    reaped += 1;
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                if fs::remove_dir_all(&path).is_ok() {
+                    reaped += 1;
+                }
+                let _ = file.unlock();
+            }
+        }
+    }
+    reaped
+}
+
+/// Copy a machine's flash/NVRAM stores into an ephemeral scratch directory as writable files.
+pub fn copy_stores_for_ephemeral(
+    base_dir: &Path,
+    ephemeral_dir: &Path,
+    storage: &[crate::StorageItem],
+) -> Result<()> {
+    let state = ephemeral_dir.join("state");
+    fs::create_dir_all(&state)?;
+    for item in storage {
+        let src = crate::stores::state_path(base_dir, item);
+        let dst = crate::stores::state_path(ephemeral_dir, item);
+        let mut input = fs::File::open(&src)?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut output = opts.open(&dst)?;
+        io::copy(&mut input, &mut output)?;
+        io::Write::flush(&mut output)?;
+    }
+    Ok(())
 }
 
 /// Metadata written alongside `<id>.lock` in the Windows runtime directory.
@@ -452,8 +707,17 @@ pub fn register_windows(
     machine_dir: &Path,
     port: u16,
 ) -> Result<WindowsRegistration> {
+    register_windows_for_id(runtime_dir, &session_id(machine_dir)?, machine_dir, port)
+}
+
+#[cfg(windows)]
+pub fn register_windows_for_id(
+    runtime_dir: &Path,
+    id: &str,
+    machine_dir: &Path,
+    port: u16,
+) -> Result<WindowsRegistration> {
     prepare_runtime_dir(runtime_dir)?;
-    let id = session_id(machine_dir)?;
     let lock_path = runtime_dir.join(format!("{id}.lock"));
     let json_path = runtime_dir.join(format!("{id}.json"));
     let file = OpenOptions::new()
@@ -469,7 +733,7 @@ pub fn register_windows(
         std::fs::TryLockError::Error(error) => error,
     })?;
     let entry = RuntimeEntry {
-        id,
+        id: id.to_owned(),
         pid: std::process::id(),
         port,
         dir: dunce::canonicalize(machine_dir)?,
@@ -702,6 +966,69 @@ mod tests {
         go.write_all(b"x").unwrap();
         assert!(child.join().unwrap().unwrap().success());
         again.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ephemeral_dir_cleans_on_drop_and_reaps_only_unlocked_orphans() {
+        let root = tempfile::tempdir().unwrap();
+        let eph_root = root.path().join("ephemeral");
+
+        let live = EphemeralDir::create_in(&eph_root).unwrap();
+        let live_path = live.path.clone();
+        assert!(live_path.join("state").is_dir());
+        assert!(live_path.join("logs").is_dir());
+        assert!(live_path.join("ephemeral.lock").is_file());
+
+        // Orphaned dir whose lock is free.
+        let orphan = eph_root.join("orphan");
+        fs::create_dir_all(orphan.join("state")).unwrap();
+        fs::write(orphan.join("ephemeral.lock"), b"").unwrap();
+
+        // Directory without ephemeral.lock must be untouched.
+        let unmanaged = eph_root.join("unmanaged");
+        fs::create_dir_all(&unmanaged).unwrap();
+
+        // Symlink to an external dir must be untouched.
+        let external = root.path().join("external");
+        fs::create_dir_all(&external).unwrap();
+        fs::write(external.join("ephemeral.lock"), b"").unwrap();
+        let link = eph_root.join("link");
+        std::os::unix::fs::symlink(&external, &link).unwrap();
+
+        assert_eq!(reap_orphaned_ephemerals_in(&eph_root), 1);
+        assert!(live_path.exists(), "live ephemeral dir must survive reap");
+        assert!(!orphan.exists(), "unlocked orphan must be reaped");
+        assert!(unmanaged.exists(), "dir without lock must survive reap");
+        assert!(external.exists(), "symlink target must survive reap");
+        assert!(link.symlink_metadata().is_ok(), "symlink must survive reap");
+
+        drop(live);
+        assert!(!live_path.exists(), "clean drop removes ephemeral dir");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ephemeral_store_copy_makes_read_only_stores_writable() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().join("base");
+        let eph = root.path().join("eph");
+        fs::create_dir_all(base.join("state")).unwrap();
+        let store_path = base.join("state/nvram.raw");
+        fs::write(&store_path, b"nvram-bytes").unwrap();
+        fs::set_permissions(&store_path, fs::Permissions::from_mode(0o444)).unwrap();
+        let storage = [crate::StorageItem {
+            name: "nvram".into(),
+            size: 11,
+            initial: "nvram".into(),
+            read_only: false,
+        }];
+        copy_stores_for_ephemeral(&base, &eph, &storage).unwrap();
+        let copied = eph.join("state/nvram.raw");
+        assert_eq!(fs::read(&copied).unwrap(), b"nvram-bytes");
+        assert_ne!(fs::metadata(&copied).unwrap().permissions().mode() & 0o200, 0);
+        fs::set_permissions(&store_path, fs::Permissions::from_mode(0o644)).unwrap();
     }
 }
 

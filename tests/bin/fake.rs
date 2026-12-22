@@ -971,6 +971,8 @@ fn qemu_img(args: &[String]) -> Result<(), String> {
         }
         Some("create") => {
             let mut format = "raw".to_owned();
+            let mut backing_format: Option<String> = None;
+            let mut backing_file: Option<String> = None;
             let mut positional = Vec::new();
             let mut index = 1;
             while index < args.len() {
@@ -979,10 +981,37 @@ fn qemu_img(args: &[String]) -> Result<(), String> {
                         format = args.get(index + 1).ok_or("-f needs a format")?.clone();
                         index += 1;
                     }
+                    "-F" => {
+                        backing_format =
+                            Some(args.get(index + 1).ok_or("-F needs a format")?.clone());
+                        index += 1;
+                    }
+                    "-b" => {
+                        backing_file = Some(args.get(index + 1).ok_or("-b needs a file")?.clone());
+                        index += 1;
+                    }
                     other if other.starts_with('-') => {}
                     other => positional.push(other.to_owned()),
                 }
                 index += 1;
+            }
+            if let Some(base) = backing_file {
+                let [path] = positional.as_slice() else {
+                    return Err("usage: create [-f FORMAT] -F FMT -b BASE FILE".into());
+                };
+                let (bfmt, size) = fake_image_info(&base)?;
+                let bfmt = backing_format.unwrap_or_else(|| bfmt.to_owned());
+                fs::write(path, qcow2_header(size))
+                    .map_err(|error| format!("{path}: {error}"))?;
+                let meta = json!({
+                    "backing-filename": base,
+                    "backing-filename-format": bfmt,
+                    "virtual-size": size,
+                });
+                fs::write(fake_backing_meta(path), serde_json::to_vec(&meta).unwrap())
+                    .map_err(|error| format!("{path}: {error}"))?;
+                println!("Formatting '{path}', fmt={format} size={size} backing_file={base}");
+                return Ok(());
             }
             let [path, size] = positional.as_slice() else {
                 return Err("usage: create [-f FORMAT] FILE SIZE".into());
@@ -1003,33 +1032,110 @@ fn qemu_img(args: &[String]) -> Result<(), String> {
         }
         Some("info") => {
             let path = args.last().ok_or("usage: info FILE")?;
-            let mut head = [0u8; 32];
-            let mut file = fs::File::open(path).map_err(|error| format!("{path}: {error}"))?;
-            let length = file.metadata().map_err(|error| error.to_string())?.len();
-            let read = file.read(&mut head).map_err(|error| error.to_string())?;
-            let (format, size) = if read >= 32 && head[..4] == *b"QFI\xfb" {
-                (
-                    "qcow2",
-                    u64::from_be_bytes(head[24..32].try_into().unwrap()),
-                )
-            } else {
-                ("raw", length)
-            };
-            if args
+            let chain = args.iter().any(|arg| arg == "--backing-chain");
+            let json_out = args
                 .iter()
-                .any(|arg| arg.starts_with("--output=json") || arg == "json")
-            {
-                println!(
-                    "{}",
-                    json!({"filename": path, "format": format, "virtual-size": size})
-                );
+                .any(|arg| arg.starts_with("--output=json") || arg == "json");
+            let (format, size) = fake_image_info(path)?;
+            let meta = fs::read(fake_backing_meta(path))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            let mut obj = json!({"filename": path, "format": format, "virtual-size": size});
+            let mut full_backing = None;
+            if let Some(meta) = meta {
+                if let Some(bf) = meta["backing-filename"].as_str() {
+                    obj["backing-filename"] = json!(bf);
+                    let resolved = if Path::new(bf).is_absolute() {
+                        PathBuf::from(bf)
+                    } else {
+                        Path::new(path).parent().unwrap_or(Path::new(".")).join(bf)
+                    };
+                    obj["full-backing-filename"] = json!(resolved.to_string_lossy());
+                    full_backing = Some(resolved);
+                }
+                if let Some(bfmt) = meta["backing-filename-format"].as_str() {
+                    obj["backing-filename-format"] = json!(bfmt);
+                }
+            }
+            if json_out && chain {
+                let mut entries = vec![obj];
+                if let Some(base) = full_backing {
+                    let (bfmt, bsize) = fake_image_info(&base.to_string_lossy())?;
+                    entries.push(json!({
+                        "filename": base.to_string_lossy(),
+                        "format": bfmt,
+                        "virtual-size": bsize,
+                    }));
+                }
+                println!("{}", Value::Array(entries));
+            } else if json_out {
+                println!("{obj}");
             } else {
                 println!("image: {path}\nfile format: {format}\nvirtual size: {size} bytes");
             }
             Ok(())
         }
+        Some("rebase") => {
+            let mut backing_format: Option<String> = None;
+            let mut backing_file: Option<String> = None;
+            let mut positional = Vec::new();
+            let mut index = 1;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "-f" => index += 1,
+                    "-F" => {
+                        backing_format =
+                            Some(args.get(index + 1).ok_or("-F needs a format")?.clone());
+                        index += 1;
+                    }
+                    "-b" => {
+                        backing_file = Some(args.get(index + 1).ok_or("-b needs a file")?.clone());
+                        index += 1;
+                    }
+                    other if other.starts_with('-') => {}
+                    other => positional.push(other.to_owned()),
+                }
+                index += 1;
+            }
+            let [path] = positional.as_slice() else {
+                return Err("usage: rebase -u [-f FMT] -F BFMT -b BASE FILE".into());
+            };
+            let (_, size) = fake_image_info(path)?;
+            let meta = json!({
+                "backing-filename": backing_file.ok_or("rebase needs -b")?,
+                "backing-filename-format": backing_format.unwrap_or_else(|| "raw".into()),
+                "virtual-size": size,
+            });
+            fs::write(fake_backing_meta(path), serde_json::to_vec(&meta).unwrap())
+                .map_err(|error| format!("{path}: {error}"))?;
+            Ok(())
+        }
         other => Err(format!("unsupported command {other:?}")),
     }
+}
+
+fn fake_backing_meta(path: &str) -> String {
+    format!("{path}.fake-backing.json")
+}
+
+fn fake_image_info(path: &str) -> Result<(&'static str, u64), String> {
+    let mut head = [0u8; 32];
+    let mut file = fs::File::open(path).map_err(|error| format!("{path}: {error}"))?;
+    let length = file.metadata().map_err(|error| error.to_string())?.len();
+    let read = file.read(&mut head).map_err(|error| error.to_string())?;
+    Ok(if read >= 32 && head[..4] == *b"QFI\xfb" {
+        (
+            "qcow2",
+            u64::from_be_bytes(head[24..32].try_into().unwrap()),
+        )
+    } else if Path::new(path)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("chd"))
+    {
+        ("chd", length.max(512))
+    } else {
+        ("raw", length)
+    })
 }
 
 fn parse_size(text: &str) -> Result<u64, String> {
