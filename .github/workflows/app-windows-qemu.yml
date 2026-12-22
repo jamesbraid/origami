@@ -1,12 +1,7 @@
 name: app-windows-qemu
-# The Windows app against the core's real QEMU engine (manual; the tag needs a Windows archive with the
-# shared-memory display). The archive's SHA-256 is pinned below from the release's SHA256SUMS.
+# The Windows app against the core's real QEMU engine (manual), using the QEMU archive runtime.lock pins.
 on:
   workflow_dispatch:
-    inputs:
-      tag:
-        description: QEMU release tag
-        default: sgi-origami-11.1.90-2
 
 concurrency:
   group: app-windows-qemu-${{ github.ref }}
@@ -39,8 +34,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      TAG: ${{ github.event.inputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,17 +45,16 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: qemu.zip
-          key: qemu-windows-zip-${{ inputs.tag }}
+          key: qemu-windows-zip-${{ hashFiles('runtime.lock') }}
       - name: Fetch the QEMU archive and lay out the runtime
         shell: powershell
         run: |
-          if ($env:TAG -notmatch '^sgi-origami-[0-9.]+-[0-9]+$') { throw "bad tag" }
-          $url = "https://github.com/jamesbraid/qemu-sgi-origami/releases/download/$env:TAG/$env:TAG-windows-x86_64.zip"
+          $line = Select-String -Path runtime.lock -Pattern '^windows-x86_64\s*=.*/qemu-sgi-origami/' | Select-Object -First 1
+          if (-not $line -or $line.Line -notmatch 'url = "([^"]+)", sha256 = "([0-9a-f]{64})"') { throw "runtime.lock has no windows-x86_64 QEMU archive" }
+          $url = $Matches[1]; $pinned = $Matches[2]
           if (-not (Test-Path qemu.zip)) { Invoke-WebRequest $url -OutFile qemu.zip -UseBasicParsing }
           $sha = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes("$PWD\qemu.zip"))).Replace("-","").ToLower()
-          # From the release's SHA256SUMS; a new tag adds its line here.
-          $pinned = @{ "sgi-origami-11.1.90-2" = "42e82fb531ac960c60603fbee69f76c1bd810fc57928221393f9af33659c59f9" }
-          if ($pinned[$env:TAG] -ne $sha) { throw "QEMU archive $env:TAG has sha256 $sha, not the pinned one" }
+          if ($sha -ne $pinned) { throw "QEMU archive $url has sha256 $sha, not the $pinned runtime.lock pins" }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           [IO.Compression.ZipFile]::ExtractToDirectory("$PWD\qemu.zip", "$PWD\qemu")
           # The core looks for QEMU in libexec/origami and its data in share/origami/qemu.
