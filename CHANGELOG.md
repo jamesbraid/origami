@@ -2,6 +2,16 @@
 
 ## 0.8.1 - 2026-12-DD
 
+GPU-accelerated graphics now has a switch in every app.
+
+New:
+- **GPU-accelerated graphics.** IMPACT, VPro and InfiniteReality boards can
+  draw their 3D on your computer's GPU. Turn it on under Graphics in a
+  machine's settings, on macOS, Linux, Windows and Android; it takes effect
+  at the machine's next start. If the GPU cannot be used, the machine stops
+  at start instead of drawing in software. The engine had this in 0.8.0,
+  with no control in the apps.
+
 Fixed:
 - The mouse set to follow now works on every machine. On the Onyx2 the guest
   showed no pointer and the mouse did not reach it (QEMU sgi-origami
