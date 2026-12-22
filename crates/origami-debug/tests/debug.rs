@@ -408,11 +408,11 @@ fn elf64_be_irix_putbuf_eframe_and_crash_report() {
         *slot = 0x1000_0000_0000_0000 + (i as u64 + 1);
     }
     words[31] = 0x2000_0083; // sr
-    words[32] = 0x0000_0008; // cause (TLBL)
-    words[33] = epc_addr;
+    words[32] = 0x5555_6666_7777_8888; // lo
+    words[33] = 0x1111_2222_3333_4444; // hi
     words[34] = 0xdead_beef_cafe_babe; // badvaddr
-    words[35] = 0x1111_2222_3333_4444; // hi
-    words[36] = 0x5555_6666_7777_8888; // lo
+    words[35] = 0x0000_0008; // cause (TLBL)
+    words[36] = epc_addr; // epc
     regions.insert(eframe_addr, encode_eframe(&words, true, true));
 
     let reader = mem_reader(regions);
@@ -624,17 +624,68 @@ fn elf64_le_linux_log_buf_variants() {
 }
 
 #[test]
+fn irix_putbuf_pointer_and_putbufndx_cursor() {
+    let ptr_addr = 0xa800_0000_0040_0000u64;
+    let buf_addr = 0xa800_0000_005c_9c00u64;
+    let sz_addr = 0xa800_0000_0040_0008u64;
+    let ndx_addr = 0xa800_0000_0040_0010u64;
+
+    let elf = ElfImage::parse(&build_elf(
+        true,
+        true,
+        EM_MIPS,
+        0xa800_0000_0010_0000,
+        SHT_SYMTAB,
+        &[],
+        &[
+            SymSpec {
+                name: "putbuf",
+                addr: ptr_addr,
+                size: 8,
+                kind: 1,
+                shndx: 1,
+            },
+            SymSpec {
+                name: "putbufsz",
+                addr: sz_addr,
+                size: 4,
+                kind: 1,
+                shndx: 1,
+            },
+            SymSpec {
+                name: "putbufndx",
+                addr: ndx_addr,
+                size: 4,
+                kind: 1,
+                shndx: 1,
+            },
+        ],
+    ))
+    .unwrap();
+
+    let mut regions = HashMap::new();
+    regions.insert(ptr_addr, buf_addr.to_be_bytes().to_vec());
+    regions.insert(buf_addr, b"END_START_".to_vec());
+    regions.insert(sz_addr, 10u32.to_be_bytes().to_vec());
+    regions.insert(ndx_addr, 4u32.to_be_bytes().to_vec());
+    assert_eq!(
+        decode_irix_putbuf(&elf, mem_reader(regions)).unwrap(),
+        "START_END_"
+    );
+}
+
+#[test]
 fn decode_eframe_s_32bit_be_and_bounds_check() {
     let mut words = [0u64; EFRAME_WORD_COUNT];
     words[0] = 0x01; // at
     words[28] = 0x887f_fff0; // sp
     words[30] = 0x8800_1234; // ra
     words[31] = 0x0000_ff01; // sr
-    words[32] = 0x0000_0010; // cause
-    words[33] = 0x8800_5678; // epc
+    words[32] = 0xcccc_dddd; // lo
+    words[33] = 0xaaaa_bbbb; // hi
     words[34] = 0x0000_0000; // badvaddr
-    words[35] = 0xaaaa_bbbb; // hi
-    words[36] = 0xcccc_dddd; // lo
+    words[35] = 0x0000_0010; // cause
+    words[36] = 0x8800_5678; // epc
 
     let raw = encode_eframe(&words, false, true);
     let frame = decode_eframe_s(&raw, false, true).unwrap();

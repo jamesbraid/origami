@@ -13,8 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Commands strictly shorter than this byte count run inline with nonces.
-pub const INLINE_CMD_LIMIT: usize = 200;
+/// Commands strictly shorter than this byte count run inline with short wrappers
+/// so the full line stays under IRIX's `MAX_CANON = 256` limit.
+pub const INLINE_CMD_LIMIT: usize = 140;
 
 /// Tail window scanned by Stage 1 prompt classification.
 pub const CLASSIFY_TAIL_BYTES: usize = 4096;
@@ -335,7 +336,7 @@ impl From<InputError> for GuestError {
 fn next_nonce() -> String {
     static SEQ: AtomicU64 = AtomicU64::new(1);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("{}_{}", std::process::id(), n)
+    format!("{:x}_{:x}", std::process::id(), n)
 }
 
 fn split_marker(marker: &str) -> String {
@@ -749,40 +750,56 @@ pub fn normalize_shell<S: InputSink>(
     }
 }
 
+fn probe_line<S: InputSink>(
+    session: &mut LeaseSession<S>,
+    cmd: &str,
+    timeout: Duration,
+) -> Result<String, GuestError> {
+    let start = session.ring_head();
+    session.send_str(cmd)?;
+    session.send_str("\r")?;
+    let prompt_off = session.wait_pattern(NORMALIZED_PROMPT, timeout, start)?;
+    Ok(normalize_crlf(&session.read_range(start, prompt_off)))
+}
+
+fn probe_tool<S: InputSink>(
+    session: &mut LeaseSession<S>,
+    tool: &str,
+    key: &str,
+    timeout: Duration,
+) -> Result<bool, GuestError> {
+    let cmd = format!("(command -v {tool}||which {tool})>/dev/null 2>&1&&echo {key}=1||echo {key}=0");
+    let raw = probe_line(session, &cmd, timeout)?;
+    Ok(parse_probe_bool(&raw, key))
+}
+
 fn probe_shell_info<S: InputSink>(
     session: &mut LeaseSession<S>,
     timeout: Duration,
 ) -> Result<ShellInfo, GuestError> {
-    let id = next_nonce();
-    let beg = format!("__ORIGAMI_PB_{id}__");
-    let end = format!("__ORIGAMI_PE_{id}__");
-    let start = session.ring_head();
-    let cmd = format!(
-        "echo {}; uname -s 2>/dev/null || echo unknown; \
-(command -v gzip >/dev/null 2>&1 || which gzip >/dev/null 2>&1) && echo GZIP=1 || echo GZIP=0; \
-(command -v uuencode >/dev/null 2>&1 || which uuencode >/dev/null 2>&1) && echo UU=1 || echo UU=0; \
-(command -v base64 >/dev/null 2>&1 || which base64 >/dev/null 2>&1) && echo B64=1 || echo B64=0; \
-(command -v cksum >/dev/null 2>&1 || which cksum >/dev/null 2>&1) && echo CKSUM=1 || echo CKSUM=0; \
-echo {}\r",
-        split_marker(&beg),
-        split_marker(&end),
-    );
-    session.send_str(&cmd)?;
-    let end_off = session.wait_pattern(&end, timeout.min(Duration::from_secs(15)), start)?;
-    let raw = session.read_range(start, end_off + end.len() as u64);
-    let body = extract_between(&raw, &beg, &end)?;
-    let os = body
+    let deadline = Instant::now() + timeout.min(Duration::from_secs(15));
+    // Run each probe on its own short line (< 80 bytes) so IRIX MAX_CANON=256 never truncates it.
+    let os_raw = probe_line(
+        session,
+        "uname -s 2>/dev/null || echo unknown",
+        remaining(deadline)?,
+    )?;
+    let os = os_raw
         .lines()
         .map(str::trim)
-        .find(|l| !l.is_empty() && !l.contains('='))
+        .find(|l| !l.is_empty() && !l.contains("uname"))
         .unwrap_or("unknown")
         .to_owned();
+    let has_gzip = probe_tool(session, "gzip", "GZIP", remaining(deadline)?)?;
+    let has_uuencode = probe_tool(session, "uuencode", "UU", remaining(deadline)?)?;
+    let has_base64 = probe_tool(session, "base64", "B64", remaining(deadline)?)?;
+    let has_cksum = probe_tool(session, "cksum", "CKSUM", remaining(deadline)?)?;
     Ok(ShellInfo {
         os,
-        has_gzip: parse_probe_bool(body, "GZIP"),
-        has_uuencode: parse_probe_bool(body, "UU"),
-        has_base64: parse_probe_bool(body, "B64"),
-        has_cksum: parse_probe_bool(body, "CKSUM"),
+        has_gzip,
+        has_uuencode,
+        has_base64,
+        has_cksum,
     })
 }
 
@@ -819,8 +836,8 @@ fn exec_inline<S: InputSink>(
 ) -> Result<ExecResult, GuestError> {
     let started = Instant::now();
     let id = next_nonce();
-    let beg = format!("__ORIGAMI_XB_{id}__");
-    let end = format!("__ORIGAMI_XE_{id}__");
+    let beg = format!("_OB_{id}_");
+    let end = format!("_OE_{id}_");
     let start = session.ring_head();
     let cmd = if command.contains('\n') {
         format!(
@@ -1222,6 +1239,11 @@ mod tests {
             while let Some(pos) = r.pending.find(|c| c == '\r' || c == '\n') {
                 let line = r.pending[..pos].to_owned();
                 r.pending.drain(..=pos);
+                assert!(
+                    line.len() < 256,
+                    "guest line exceeded IRIX MAX_CANON=256 ({} bytes): {line:?}",
+                    line.len()
+                );
                 emit.push_str(&format!("{line}\r\n"));
                 match r.state {
                     "arcs-menu" if line.trim() == "1" => {
@@ -1249,17 +1271,20 @@ mod tests {
                             emit.push_str("$ ");
                         } else if line.contains("PS1='ORIGAMI''sh> '") {
                             emit.push_str(NORMALIZED_PROMPT);
-                        } else if line.replace("''", "").contains("__ORIGAMI_PB_") {
+                        } else if line.starts_with("uname -s") {
+                            emit.push_str(&format!("IRIX64\r\n{NORMALIZED_PROMPT}"));
+                        } else if line.contains("&&echo GZIP=1") {
+                            emit.push_str(&format!("GZIP=0\r\n{NORMALIZED_PROMPT}"));
+                        } else if line.contains("&&echo UU=1") {
+                            emit.push_str(&format!("UU=1\r\n{NORMALIZED_PROMPT}"));
+                        } else if line.contains("&&echo B64=1") {
+                            emit.push_str(&format!("B64=1\r\n{NORMALIZED_PROMPT}"));
+                        } else if line.contains("&&echo CKSUM=1") {
+                            emit.push_str(&format!("CKSUM=1\r\n{NORMALIZED_PROMPT}"));
+                        } else if line.replace("''", "").contains("_OB_") {
                             let stripped = line.replace("''", "");
-                            let pb = extract_tok(&stripped, "__ORIGAMI_PB_");
-                            let pe = extract_tok(&stripped, "__ORIGAMI_PE_");
-                            emit.push_str(&format!(
-                                "{pb}\r\nIRIX64\r\nGZIP=0\r\nUU=1\r\nB64=1\r\nCKSUM=1\r\n{pe}\r\n{NORMALIZED_PROMPT}"
-                            ));
-                        } else if line.replace("''", "").contains("__ORIGAMI_XB_") {
-                            let stripped = line.replace("''", "");
-                            let xb = extract_tok(&stripped, "__ORIGAMI_XB_");
-                            let xe = extract_tok(&stripped, "__ORIGAMI_XE_");
+                            let xb = extract_tok(&stripped, "_OB_");
+                            let xe = extract_tok(&stripped, "_OE_");
                             if line.contains("ps -ef") {
                                 let out = if r.dm_running {
                                     "root 100 1 0 /usr/bin/X11/xdm\r\n"
@@ -1366,5 +1391,12 @@ mod tests {
         assert_eq!(desk["display_manager"], "running");
         assert_eq!(desk["started_dm"], true);
         assert_eq!(desk["visual_confirm"], "pending_4b_hook");
+
+        // A command right below INLINE_CMD_LIMIT must stay well under MAX_CANON=256.
+        let near_limit = format!("echo {}", "a".repeat(INLINE_CMD_LIMIT - 6));
+        assert_eq!(near_limit.len(), INLINE_CMD_LIMIT - 1);
+        let ok = exec(&mut sess, &near_limit, &LoginOpts::default(), Duration::from_secs(5))
+            .unwrap();
+        assert!(!ok.staged);
     }
 }

@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-const SEND_CHUNK: usize = 512;
+const SEND_CHUNK: usize = 128;
 const READ_WINDOW: usize = 256 * 1024;
 const WAIT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -122,7 +122,7 @@ impl SerialChannel for ClientSerialChannel {
 fn next_nonce() -> String {
     static SEQ: AtomicU64 = AtomicU64::new(1);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("{}_{}", std::process::id(), n)
+    format!("{:x}_{:x}", std::process::id(), n)
 }
 
 fn validate_remote_path(path: &str, encoding: SerialEncoding) -> Result<()> {
@@ -195,18 +195,26 @@ fn parse_cksum(text: &str) -> Result<(u32, u64)> {
     Err(format!("could not parse guest cksum output: {:?}", text.trim()).into())
 }
 
+fn send_line_wait(
+    ch: &mut impl SerialChannel,
+    line: &str,
+    marker: &str,
+    timeout: Duration,
+) -> Result<(u64, u64)> {
+    let start = ch.head()?;
+    ch.send(line)?;
+    ch.send("\n")?;
+    let end = ch.wait_for(marker, timeout, start)?;
+    Ok((start, end))
+}
+
 fn probe_encoding(ch: &mut impl SerialChannel) -> Result<SerialEncoding> {
     let id = next_nonce();
     let beg = format!("__ORIGAMI_EB_{id}__");
     let end = format!("__ORIGAMI_EE_{id}__");
-    let start = ch.head()?;
-    let cmd = format!(
-        "echo {}; (echo YQ== | base64 -d >/dev/null 2>&1 && echo B64) || echo UU; echo {}\n",
-        split_marker(&beg),
-        split_marker(&end)
-    );
-    ch.send(&cmd)?;
-    let end_off = ch.wait_for(&end, Duration::from_secs(15), start)?;
+    let (start, _) = send_line_wait(ch, &format!("echo {}", split_marker(&beg)), &beg, Duration::from_secs(10))?;
+    ch.send("(echo YQ== | base64 -d >/dev/null 2>&1 && echo B64) || echo UU\n")?;
+    let (_, end_off) = send_line_wait(ch, &format!("echo {}", split_marker(&end)), &end, Duration::from_secs(15))?;
     let output = read_range(ch, start, end_off + end.len() as u64)?;
     let body = extract_between(&output, &beg, &end)?;
     if body.lines().any(|l| l.trim() == "B64") {
@@ -280,70 +288,101 @@ pub fn put_bytes(
     };
 
     let id = next_nonce();
+    let stty_ack = format!("__ORIGAMI_ST_{id}__");
     let eof = format!("__ORIGAMI_EOF_{id}__");
     let ckb = format!("__ORIGAMI_CKB_{id}__");
     let cke = format!("__ORIGAMI_CKE_{id}__");
     let quoted = shell_quote(remote_path);
 
-    let (prologue, encoded) = match (encoding, gzip) {
+    let (cmd_line, gz_path, encoded) = match (encoding, gzip) {
         (SerialEncoding::Base64, false) => (
-            format!(
-                "_ostty=$(stty -g 2>/dev/null); stty -echo -icanon 2>/dev/null\nbase64 -d <<'{eof}' > {quoted}\n"
-            ),
+            format!("base64 -d <<'{eof}' > {quoted}\n"),
+            None,
             encode_base64(&wire),
         ),
         (SerialEncoding::Base64, true) => (
-            format!(
-                "_ostty=$(stty -g 2>/dev/null); stty -echo -icanon 2>/dev/null\nbase64 -d <<'{eof}' | gzip -d > {quoted}\n"
-            ),
+            format!("base64 -d <<'{eof}' | gzip -d > {quoted}\n"),
+            None,
             encode_base64(&wire),
         ),
         (SerialEncoding::Uuencode, false) => (
-            format!(
-                "_ostty=$(stty -g 2>/dev/null); stty -echo -icanon 2>/dev/null\nuudecode <<'{eof}'\n"
-            ),
+            format!("uudecode <<'{eof}'\n"),
+            None,
             encode_uu(&wire, remote_path),
         ),
         (SerialEncoding::Uuencode, true) => {
-            let gz_path = format!("{remote_path}.gz");
-            let gz_quoted = shell_quote(&gz_path);
-            (
-                format!(
-                    "_ostty=$(stty -g 2>/dev/null); stty -echo -icanon 2>/dev/null\nuudecode <<'{eof}' && gzip -dc {gz_quoted} > {quoted} && rm -f {gz_quoted}\n"
-                ),
-                encode_uu(&wire, &gz_path),
-            )
+            let gz = format!("{remote_path}.gz");
+            let enc = encode_uu(&wire, &gz);
+            (format!("uudecode <<'{eof}'\n"), Some(gz), enc)
         }
         (SerialEncoding::Auto, _) => unreachable!("encoding already resolved"),
     };
 
-    let start = ch.head()?;
-    ch.send(&prologue)?;
-    send_chunked(ch, &encoded)?;
-    let epilogue = format!(
-        "\n{eof}\n[ -n \"$_ostty\" ] && stty \"$_ostty\" 2>/dev/null || stty echo icanon 2>/dev/null\necho {}; cksum {quoted}; echo {}\n",
-        split_marker(&ckb),
-        split_marker(&cke)
+    // Wait for ack after stty (Bourne backticks + SVR4 min 1 time 0) before sending payload.
+    let stty_cmd = format!(
+        "_ostty=`stty -g 2>/dev/null`; stty -echo -icanon min 1 time 0 2>/dev/null; echo {}\n",
+        split_marker(&stty_ack)
     );
-    ch.send(&epilogue)?;
+    let stty_start = ch.head()?;
+    ch.send(&stty_cmd)?;
+    ch.wait_for(&stty_ack, Duration::from_secs(10), stty_start)?;
 
+    let restore_cmd = "[ -n \"$_ostty\" ] && stty \"$_ostty\" 2>/dev/null || stty echo icanon 2>/dev/null\n";
+    let eof_line = if encoded.ends_with('\n') {
+        format!("{eof}\n")
+    } else {
+        format!("\n{eof}\n")
+    };
     let timeout = WAIT_TIMEOUT + Duration::from_millis((encoded.len() as u64) / 8);
-    let end_off = ch.wait_for(&cke, timeout, start)?;
-    let output = read_range(ch, start, end_off + cke.len() as u64)?;
-    let cksum_block = extract_between(&output, &ckb, &cke)?;
-    let (remote_crc, remote_len) = parse_cksum(cksum_block)?;
-    if (remote_crc, remote_len) != (expected_crc, expected_len) {
-        return Err(format!(
-            "checksum mismatch after serial put to {remote_path}: expected {expected_crc} {expected_len}, guest reported {remote_crc} {remote_len}"
-        )
-        .into());
+    let mut eof_sent = false;
+    let mut restored = false;
+
+    let res = (|| -> Result<XferResult> {
+        ch.send(&cmd_line)?;
+        send_chunked(ch, &encoded)?;
+        ch.send(&eof_line)?;
+        eof_sent = true;
+
+        ch.send(restore_cmd)?;
+        restored = true;
+
+        if let Some(gz) = &gz_path {
+            let gz_quoted = shell_quote(gz);
+            ch.send(&format!("gzip -dc {gz_quoted} > {quoted}\n"))?;
+            ch.send(&format!("rm -f {gz_quoted}\n"))?;
+        }
+
+        let ckb_start = ch.head()?;
+        ch.send(&format!("echo {}\n", split_marker(&ckb)))?;
+        let ckb_off = ch.wait_for(&ckb, timeout, ckb_start)?;
+        ch.send(&format!("cksum {quoted}\n"))?;
+        ch.send(&format!("echo {}\n", split_marker(&cke)))?;
+        let cke_off = ch.wait_for(&cke, timeout, ckb_off)?;
+        // Read from ckb_start because broker wait_for returns the offset past the matched marker.
+        let output = read_range(ch, ckb_start, cke_off + cke.len() as u64)?;
+        let cksum_block = extract_between(&output, &ckb, &cke)?;
+        let (remote_crc, remote_len) = parse_cksum(cksum_block)?;
+        if (remote_crc, remote_len) != (expected_crc, expected_len) {
+            return Err(format!(
+                "checksum mismatch after serial put to {remote_path}: expected {expected_crc} {expected_len}, guest reported {remote_crc} {remote_len}"
+            )
+            .into());
+        }
+        Ok(XferResult {
+            crc: expected_crc,
+            bytes: expected_len,
+            encoding,
+            gzip,
+        })
+    })();
+
+    if !restored {
+        if !eof_sent {
+            let _ = ch.send(&eof_line);
+        }
+        let _ = ch.send(restore_cmd);
     }
-    Ok(XferResult {
-        crc: expected_crc,
-        bytes: expected_len,
-        encoding,
-        gzip,
-    })
+    res
 }
 
 pub fn get_file(
@@ -371,6 +410,7 @@ pub fn get_bytes(
     validate_remote_path(remote_path, encoding)?;
 
     let id = next_nonce();
+    let stty_ack = format!("__ORIGAMI_ST_{id}__");
     let beg = format!("__ORIGAMI_BEG_{id}__");
     let end = format!("__ORIGAMI_END_{id}__");
     let ckb = format!("__ORIGAMI_CKB_{id}__");
@@ -385,45 +425,62 @@ pub fn get_bytes(
         (SerialEncoding::Auto, _) => unreachable!("encoding already resolved"),
     };
 
-    let start = ch.head()?;
-    let cmd = format!(
-        "echo {}; {encode_cmd}; echo {}; echo {}; cksum {quoted}; echo {}\n",
-        split_marker(&beg),
-        split_marker(&end),
-        split_marker(&ckb),
-        split_marker(&cke),
+    // Suppress echo so echoed command lines never pollute base64/uuencode payloads.
+    let stty_cmd = format!(
+        "_ostty=`stty -g 2>/dev/null`; stty -echo 2>/dev/null; echo {}\n",
+        split_marker(&stty_ack)
     );
-    ch.send(&cmd)?;
+    let stty_start = ch.head()?;
+    ch.send(&stty_cmd)?;
+    ch.wait_for(&stty_ack, Duration::from_secs(10), stty_start)?;
+    let restore_cmd = "[ -n \"$_ostty\" ] && stty \"$_ostty\" 2>/dev/null || stty echo 2>/dev/null\n";
 
-    let end_off = ch.wait_for(&cke, WAIT_TIMEOUT, start)?;
-    let output = read_range(ch, start, end_off + cke.len() as u64)?;
-    let payload_block = extract_between(&output, &beg, &end)?;
-    let cksum_block = extract_between(&output, &ckb, &cke)?;
-    let (remote_crc, remote_len) = parse_cksum(cksum_block)?;
+    let res = (|| -> Result<(Vec<u8>, XferResult)> {
+        // Emit each command on its own short line to stay well under IRIX MAX_CANON=256.
+        let (beg_start, _) =
+            send_line_wait(ch, &format!("echo {}", split_marker(&beg)), &beg, WAIT_TIMEOUT)?;
+        ch.send(&format!("{encode_cmd}\n"))?;
+        let (_, end_off) =
+            send_line_wait(ch, &format!("echo {}", split_marker(&end)), &end, WAIT_TIMEOUT)?;
+        let (ckb_start, _) =
+            send_line_wait(ch, &format!("echo {}", split_marker(&ckb)), &ckb, WAIT_TIMEOUT)?;
+        ch.send(&format!("cksum {quoted}\n"))?;
+        let (_, cke_off) =
+            send_line_wait(ch, &format!("echo {}", split_marker(&cke)), &cke, WAIT_TIMEOUT)?;
 
-    let wire = match encoding {
-        SerialEncoding::Base64 => decode_base64(payload_block)?,
-        SerialEncoding::Uuencode => decode_uu(payload_block)?,
-        SerialEncoding::Auto => unreachable!("encoding already resolved"),
-    };
-    let decoded = if gzip { gzip_decompress(&wire)? } else { wire };
+        let payload_out = read_range(ch, beg_start, end_off + end.len() as u64)?;
+        let cksum_out = read_range(ch, ckb_start, cke_off + cke.len() as u64)?;
+        let payload_block = extract_between(&payload_out, &beg, &end)?;
+        let cksum_block = extract_between(&cksum_out, &ckb, &cke)?;
+        let (remote_crc, remote_len) = parse_cksum(cksum_block)?;
 
-    let (local_crc, local_len) = cksum_bytes(&decoded);
-    if (local_crc, local_len) != (remote_crc, remote_len) {
-        return Err(format!(
-            "checksum mismatch after serial get from {remote_path}: guest reported {remote_crc} {remote_len}, decoded {local_crc} {local_len}"
-        )
-        .into());
-    }
-    Ok((
-        decoded,
-        XferResult {
-            crc: local_crc,
-            bytes: local_len,
-            encoding,
-            gzip,
-        },
-    ))
+        let wire = match encoding {
+            SerialEncoding::Base64 => decode_base64(payload_block)?,
+            SerialEncoding::Uuencode => decode_uu(payload_block)?,
+            SerialEncoding::Auto => unreachable!("encoding already resolved"),
+        };
+        let decoded = if gzip { gzip_decompress(&wire)? } else { wire };
+
+        let (local_crc, local_len) = cksum_bytes(&decoded);
+        if (local_crc, local_len) != (remote_crc, remote_len) {
+            return Err(format!(
+                "checksum mismatch after serial get from {remote_path}: guest reported {remote_crc} {remote_len}, decoded {local_crc} {local_len}"
+            )
+            .into());
+        }
+        Ok((
+            decoded,
+            XferResult {
+                crc: local_crc,
+                bytes: local_len,
+                encoding,
+                gzip,
+            },
+        ))
+    })();
+
+    let _ = ch.send(restore_cmd);
+    res
 }
 
 const B64_ALPHA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -606,8 +663,10 @@ mod tests {
         files: HashMap<String, Vec<u8>>,
         buf: String,
         pending_input: String,
+        heredoc: Option<(String, String, String)>,
         corrupt_next_cksum: bool,
         stty_disabled: bool,
+        max_line_len: usize,
     }
 
     impl FakeShell {
@@ -617,8 +676,10 @@ mod tests {
                 files: HashMap::new(),
                 buf: String::new(),
                 pending_input: String::new(),
+                heredoc: None,
                 corrupt_next_cksum: false,
                 stty_disabled: false,
+                max_line_len: 0,
             }
         }
 
@@ -627,137 +688,109 @@ mod tests {
         }
 
         fn handle_command_buffer(&mut self) {
-            // Wait until the epilogue `echo __ORIGAMI_...__` line arrives.
-            if self.pending_input.contains("base64 -d <<'")
-                || self.pending_input.contains("uudecode <<'")
-            {
-                let Some(eof_start) = self.pending_input.find("<<'") else {
-                    return;
-                };
-                let after = &self.pending_input[eof_start + 3..];
-                let Some(eof_end) = after.find('\'') else {
-                    return;
-                };
-                let eof = after[..eof_end].to_owned();
-                let line_eof = format!("\n{eof}\n");
-                let Some(pos) = self.pending_input.find(&line_eof) else {
-                    return;
-                };
-                let after_eof = &self.pending_input[pos + line_eof.len()..];
-                if !after_eof.replace("''", "").contains("__ORIGAMI_CKE_")
-                    || !after_eof.ends_with('\n')
-                {
-                    return;
+            while let Some(pos) = self.pending_input.find('\n') {
+                let line = self.pending_input[..pos].trim_end_matches('\r').to_owned();
+                self.pending_input.drain(..=pos);
+                if line.len() > self.max_line_len {
+                    self.max_line_len = line.len();
                 }
-                if self.pending_input.contains("stty -echo -icanon") {
-                    self.stty_disabled = true;
-                }
-                let script = std::mem::take(&mut self.pending_input);
-                let first_nl = script.find('\n').unwrap();
-                let second_nl = script[first_nl + 1..].find('\n').unwrap() + first_nl + 1;
-                let cmd_line = &script[first_nl + 1..second_nl];
-                let payload = &script[second_nl + 1..pos];
-                let rest = &script[pos + line_eof.len()..];
 
-                if cmd_line.starts_with("base64 -d") {
-                    let wire = decode_base64(payload).unwrap();
-                    let raw = if cmd_line.contains("gzip -d") {
-                        gzip_decompress(&wire).unwrap()
+                if let Some((eof, cmd_line, mut payload)) = self.heredoc.take() {
+                    if line == eof {
+                        if cmd_line.starts_with("base64 -d") {
+                            let wire = decode_base64(&payload).unwrap();
+                            let raw = if cmd_line.contains("gzip -d") {
+                                gzip_decompress(&wire).unwrap()
+                            } else {
+                                wire
+                            };
+                            let target = extract_redirect_target(&cmd_line);
+                            self.files.insert(target, raw);
+                        } else if cmd_line.starts_with("uudecode") {
+                            let begin_line =
+                                payload.lines().find(|l| l.starts_with("begin ")).unwrap();
+                            let uu_target =
+                                begin_line.split_whitespace().nth(2).unwrap().to_owned();
+                            let wire = decode_uu(&payload).unwrap();
+                            self.files.insert(uu_target, wire);
+                        }
                     } else {
-                        wire
-                    };
-                    let target = extract_redirect_target(cmd_line);
-                    self.files.insert(target.clone(), raw);
-                    self.emit_cksum_markers(&target, rest);
-                } else if cmd_line.starts_with("uudecode") {
-                    let begin_line = payload.lines().find(|l| l.starts_with("begin ")).unwrap();
-                    let uu_target = begin_line.split_whitespace().nth(2).unwrap().to_owned();
-                    let wire = decode_uu(payload).unwrap();
-                    if cmd_line.contains("gzip -dc") {
-                        let raw = gzip_decompress(&wire).unwrap();
-                        let final_target = extract_redirect_target(cmd_line);
-                        self.files.insert(final_target.clone(), raw);
-                        self.emit_cksum_markers(&final_target, rest);
-                    } else {
-                        self.files.insert(uu_target.clone(), wire);
-                        self.emit_cksum_markers(&uu_target, rest);
+                        payload.push_str(&line);
+                        payload.push('\n');
+                        self.heredoc = Some((eof, cmd_line, payload));
                     }
+                    continue;
                 }
-                if rest.contains("stty echo icanon") {
+
+                // Echo with split quotes preserved when tty echo is on.
+                if !self.stty_disabled {
+                    self.emit(&format!("{line}\n"));
+                }
+
+                if line.contains("stty -echo") {
+                    self.stty_disabled = true;
+                    if let Some(m) = try_extract_echo_marker(&line, "__ORIGAMI_ST_") {
+                        self.emit(&format!("{m}\n"));
+                    }
+                } else if line.contains("stty echo") {
                     self.stty_disabled = false;
+                } else if line.starts_with("base64 -d <<'") || line.starts_with("uudecode <<'") {
+                    let after = line.split("<<'").nth(1).unwrap();
+                    let eof = after.split('\'').next().unwrap().to_owned();
+                    self.heredoc = Some((eof, line, String::new()));
+                } else if line.starts_with("gzip -dc '") {
+                    let gz_path = line.split('\'').nth(1).unwrap().to_owned();
+                    let target = extract_redirect_target(&line);
+                    let wire = self.files.get(&gz_path).unwrap().clone();
+                    let raw = gzip_decompress(&wire).unwrap();
+                    self.files.insert(target, raw);
+                } else if line.starts_with("rm -f '") {
+                    let gz_path = line.split('\'').nth(1).unwrap().to_owned();
+                    self.files.remove(&gz_path);
+                } else if line.contains("echo B64") {
+                    self.emit(if self.has_base64 { "B64\n" } else { "UU\n" });
+                } else if line.starts_with("gzip -c '") {
+                    let target = line.split('\'').nth(1).unwrap();
+                    let raw = self.files.get(target).unwrap();
+                    let wire = gzip_compress(raw).unwrap();
+                    let encoded = if line.contains("base64") {
+                        encode_base64(&wire)
+                    } else {
+                        encode_uu(&wire, "origami.bin")
+                    };
+                    self.emit(&encoded);
+                } else if line.starts_with("base64 '") {
+                    let target = line.split('\'').nth(1).unwrap();
+                    let raw = self.files.get(target).unwrap();
+                    self.emit(&encode_base64(raw));
+                } else if line.starts_with("uuencode '") {
+                    let target = line.split('\'').nth(1).unwrap();
+                    let raw = self.files.get(target).unwrap();
+                    self.emit(&encode_uu(raw, "origami.bin"));
+                } else if line.starts_with("cksum '") {
+                    let target = line.split('\'').nth(1).unwrap();
+                    let (mut crc, len) = cksum_bytes(self.files.get(target).unwrap());
+                    if self.corrupt_next_cksum {
+                        crc ^= 0xDEAD;
+                        self.corrupt_next_cksum = false;
+                    }
+                    self.emit(&format!("{crc} {len} {target}\n"));
+                } else if let Some(m) = try_extract_echo_marker(&line, "__ORIGAMI_") {
+                    self.emit(&format!("{m}\n"));
                 }
-                return;
             }
-
-            if !self.pending_input.ends_with('\n') {
-                return;
-            }
-            let cmd = std::mem::take(&mut self.pending_input);
-            // Echo with split quotes preserved, mimicking a real PTY.
-            self.emit(&cmd);
-
-            if cmd.contains("echo B64") {
-                let beg = extract_echo_marker(&cmd, "__ORIGAMI_EB_");
-                let end = extract_echo_marker(&cmd, "__ORIGAMI_EE_");
-                self.emit(&format!("{beg}\n"));
-                self.emit(if self.has_base64 { "B64\n" } else { "UU\n" });
-                self.emit(&format!("{end}\n"));
-                return;
-            }
-
-            if cmd.replace("''", "").contains("__ORIGAMI_BEG") {
-                let beg = extract_echo_marker(&cmd, "__ORIGAMI_BEG_");
-                let end = extract_echo_marker(&cmd, "__ORIGAMI_END_");
-                let ckb = extract_echo_marker(&cmd, "__ORIGAMI_CKB_");
-                let cke = extract_echo_marker(&cmd, "__ORIGAMI_CKE_");
-                let target = extract_quoted_path(&cmd);
-                let raw = self.files.get(&target).unwrap().clone();
-                let is_gz = cmd.contains("gzip -c");
-                let wire = if is_gz { gzip_compress(&raw).unwrap() } else { raw.clone() };
-                let encoded = if cmd.contains("base64") {
-                    encode_base64(&wire)
-                } else {
-                    encode_uu(&wire, "origami.bin")
-                };
-                self.emit(&format!("{beg}\n{encoded}{end}\n"));
-                let (mut crc, len) = cksum_bytes(&raw);
-                if self.corrupt_next_cksum {
-                    crc ^= 1;
-                    self.corrupt_next_cksum = false;
-                }
-                self.emit(&format!("{ckb}\n{crc} {len} {target}\n{cke}\n"));
-            }
-        }
-
-        fn emit_cksum_markers(&mut self, target: &str, rest: &str) {
-            let ckb = extract_echo_marker(rest, "__ORIGAMI_CKB_");
-            let cke = extract_echo_marker(rest, "__ORIGAMI_CKE_");
-            let (mut crc, len) = cksum_bytes(self.files.get(target).unwrap());
-            if self.corrupt_next_cksum {
-                crc ^= 0xDEAD;
-                self.corrupt_next_cksum = false;
-            }
-            self.emit(&format!("{ckb}\n{crc} {len} {target}\n{cke}\n"));
         }
     }
 
-    fn extract_echo_marker(cmd: &str, prefix: &str) -> String {
+    fn try_extract_echo_marker(cmd: &str, prefix: &str) -> Option<String> {
         let stripped = cmd.replace("''", "");
-        let start = stripped.find(prefix).unwrap();
+        let start = stripped.find(prefix)?;
         let rest = &stripped[start..];
-        let end = rest.find(';').or_else(|| rest.find('\n')).unwrap_or(rest.len());
-        rest[..end].trim().to_owned()
-    }
-
-    fn extract_quoted_path(cmd: &str) -> String {
-        let start = cmd.find('\'').unwrap();
-        let rest = &cmd[start + 1..];
-        // Skip split-quote markers by taking the last single-quoted path before `; echo`.
-        let _ = rest;
-        let parts: Vec<&str> = cmd.split("cksum '").collect();
-        let after = parts[1];
-        let end = after.find('\'').unwrap();
-        after[..end].to_owned()
+        let end = rest
+            .find(';')
+            .or_else(|| rest.find('\n'))
+            .unwrap_or(rest.len());
+        Some(rest[..end].trim().to_owned())
     }
 
     fn extract_redirect_target(cmd: &str) -> String {
@@ -826,6 +859,11 @@ mod tests {
             let (got, get) = get_bytes(&mut sh, "/tmp_guest/blob.bin", enc, gz).unwrap();
             assert_eq!(got, big);
             assert_eq!((get.crc, get.bytes), (want_crc, want_len));
+            assert!(
+                sh.max_line_len < 200,
+                "serial_xfer sent a line of {} bytes (must be < 200)",
+                sh.max_line_len
+            );
         }
     }
 
@@ -836,9 +874,65 @@ mod tests {
         sh.corrupt_next_cksum = true;
         let err = put_bytes(&mut sh, payload, "/a/b", SerialEncoding::Base64, false).unwrap_err();
         assert!(err.to_string().contains("checksum mismatch"), "{err}");
+        assert!(!sh.stty_disabled, "tty must be restored after checksum mismatch");
 
         sh.corrupt_next_cksum = true;
         let err = get_bytes(&mut sh, "/a/b", SerialEncoding::Base64, false).unwrap_err();
         assert!(err.to_string().contains("checksum mismatch"), "{err}");
+    }
+
+    #[test]
+    fn serial_put_restores_stty_on_send_error() {
+        struct FailAfterStty {
+            buf: String,
+            sent: Vec<String>,
+            fail_next: bool,
+            restored: bool,
+        }
+        impl SerialChannel for FailAfterStty {
+            fn head(&mut self) -> Result<u64> {
+                Ok(self.buf.len() as u64)
+            }
+            fn send(&mut self, data: &str) -> Result<()> {
+                self.sent.push(data.to_owned());
+                if data.contains("stty -echo -icanon") {
+                    let stripped = data.replace("''", "");
+                    let s = stripped.find("__ORIGAMI_ST_").unwrap();
+                    let m = stripped[s..].trim();
+                    self.buf.push_str(&format!("{m}\n"));
+                    self.fail_next = true;
+                    return Ok(());
+                }
+                if data.contains("stty echo icanon") {
+                    self.restored = true;
+                    return Ok(());
+                }
+                if self.fail_next {
+                    self.fail_next = false;
+                    return Err("uart write failed".into());
+                }
+                Ok(())
+            }
+            fn read_from(&mut self, since: u64, max: usize) -> Result<(String, u64)> {
+                let s = (since as usize).min(self.buf.len());
+                let e = (s + max).min(self.buf.len());
+                Ok((self.buf[s..e].to_owned(), e as u64))
+            }
+            fn wait_for(&mut self, pattern: &str, _timeout: Duration, since: u64) -> Result<u64> {
+                let s = (since as usize).min(self.buf.len());
+                self.buf[s..]
+                    .find(pattern)
+                    .map(|rel| (s + rel) as u64)
+                    .ok_or_else(|| format!("pattern {pattern:?} not found").into())
+            }
+        }
+        let mut ch = FailAfterStty {
+            buf: String::new(),
+            sent: Vec::new(),
+            fail_next: false,
+            restored: false,
+        };
+        assert!(put_bytes(&mut ch, b"abc", "/x", SerialEncoding::Base64, false).is_err());
+        assert!(ch.restored, "stty must be restored on send error");
     }
 }

@@ -53,7 +53,7 @@ impl DebugBackend for LoopDebugBackend {
         Ok(vec![fill; len])
     }
 
-    fn translate(&self, cpu: u32, addr: u64) -> Result<Value, String> {
+    fn translate(&self, cpu: u32, addr: u64) -> Result<Value, origami_host::DebugError> {
         Ok(json!({
             "cpu": cpu,
             "addr": format!("0x{addr:x}"),

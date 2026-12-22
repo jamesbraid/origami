@@ -4,7 +4,7 @@ use crate::elf::{ElfImage, Symbol, SymbolMatch};
 use crate::{read_u32, read_u64, read_word, DebugError};
 
 /// Number of machine-word slots in an `eframe_s` decoded by [`decode_eframe_s`].
-/// Layout: `at`..`ra` (31 words), `sr`, `cause`, `epc`, `badvaddr`, `hi`, `lo`.
+/// Layout (IRIX `sys/reg.h`): `at`..`ra` (31 words), `sr`, `lo`, `hi`, `badvaddr`, `cause`, `epc`.
 pub const EFRAME_WORD_COUNT: usize = 37;
 
 const MAX_RING_BUF_LEN: usize = 64 * 1024 * 1024;
@@ -76,8 +76,8 @@ pub fn eframe_byte_len(is_64bit: bool) -> usize {
     EFRAME_WORD_COUNT * if is_64bit { 8 } else { 4 }
 }
 
-/// Decodes a MIPS `eframe_s` laid out as 37 consecutive machine words:
-/// `at`..`ra` (regs 1..=31), `sr`, `cause`, `epc`, `badvaddr`, `hi`, `lo`.
+/// Decodes a MIPS `eframe_s` laid out as 37 consecutive machine words (IRIX `sys/reg.h`):
+/// `at`..`ra` (regs 1..=31), `sr`, `lo`, `hi`, `badvaddr`, `cause`, `epc`.
 pub fn decode_eframe_s(
     bytes: &[u8],
     is_64bit: bool,
@@ -94,11 +94,11 @@ pub fn decode_eframe_s(
         regs[slot + 1] = read_word(bytes, slot * word_size, is_64bit, big_endian)?;
     }
     let sr = read_word(bytes, 31 * word_size, is_64bit, big_endian)?;
-    let cause = read_word(bytes, 32 * word_size, is_64bit, big_endian)?;
-    let epc = read_word(bytes, 33 * word_size, is_64bit, big_endian)?;
+    let lo = read_word(bytes, 32 * word_size, is_64bit, big_endian)?;
+    let hi = read_word(bytes, 33 * word_size, is_64bit, big_endian)?;
     let badvaddr = read_word(bytes, 34 * word_size, is_64bit, big_endian)?;
-    let hi = read_word(bytes, 35 * word_size, is_64bit, big_endian)?;
-    let lo = read_word(bytes, 36 * word_size, is_64bit, big_endian)?;
+    let cause = read_word(bytes, 35 * word_size, is_64bit, big_endian)?;
+    let epc = read_word(bytes, 36 * word_size, is_64bit, big_endian)?;
 
     Ok(ExceptionFrame {
         regs,
@@ -119,10 +119,19 @@ where
         .lookup_name("putbuf")
         .ok_or(DebugError::MissingSymbol("putbuf"))?;
     let buf_len = resolve_ring_len(elf, &read_mem, buf_sym, &["putbufsz"])?;
-    let raw = read_exact(&read_mem, buf_sym.addr, buf_len)?;
+    let word_size = if elf.is_64bit() { 8 } else { 4 };
+    // Real IRIX 6.5 kernels declare `putbuf` as a `char *` pointer rather than an inline array.
+    let buf_addr = if buf_sym.size == word_size as u64 {
+        let ptr_bytes = read_exact(&read_mem, buf_sym.addr, word_size)?;
+        read_word(&ptr_bytes, 0, elf.is_64bit(), elf.is_big_endian())?
+    } else {
+        buf_sym.addr
+    };
+    let raw = read_exact(&read_mem, buf_addr, buf_len)?;
 
     let cursor_sym = elf
-        .lookup_name("putbufwpos")
+        .lookup_name("putbufndx")
+        .or_else(|| elf.lookup_name("putbufwpos"))
         .or_else(|| elf.lookup_name("putbuf_w"))
         .or_else(|| elf.lookup_name("putbufrpos"));
 

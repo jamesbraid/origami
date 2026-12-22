@@ -543,16 +543,47 @@ impl EphemeralDir {
     }
 }
 
+/// Remove all entries in `dir` except `EPHEMERAL_LOCK` while holding the lock.
+fn remove_ephemeral_contents(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name() == EPHEMERAL_LOCK {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+/// Delete `ephemeral.lock` and the empty dir after closing the lock fd so NFS never silly-renames it.
+fn finish_ephemeral_removal(dir: &Path) -> bool {
+    match fs::remove_file(dir.join(EPHEMERAL_LOCK)) {
+        Ok(()) => (),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(_) => return false,
+    }
+    fs::remove_dir(dir).is_ok()
+}
+
 impl Drop for EphemeralDir {
     fn drop(&mut self) {
         if self.cleanup {
-            #[cfg(windows)]
+            remove_ephemeral_contents(&self.path);
             if let Some(lock) = self.lock.take() {
                 let _ = lock.unlock();
+                drop(lock);
             }
-            let _ = fs::remove_dir_all(&self.path);
-        }
-        if let Some(lock) = self.lock.take() {
+            let _ = finish_ephemeral_removal(&self.path);
+        } else if let Some(lock) = self.lock.take() {
             let _ = lock.unlock();
         }
     }
@@ -627,20 +658,11 @@ pub fn reap_orphaned_ephemerals_in(root: &Path) -> usize {
             continue;
         };
         if file.try_lock().is_ok() {
-            #[cfg(windows)]
-            {
-                let _ = file.unlock();
-                drop(file);
-                if fs::remove_dir_all(&path).is_ok() {
-                    reaped += 1;
-                }
-            }
-            #[cfg(not(windows))]
-            {
-                if fs::remove_dir_all(&path).is_ok() {
-                    reaped += 1;
-                }
-                let _ = file.unlock();
+            remove_ephemeral_contents(&path);
+            let _ = file.unlock();
+            drop(file);
+            if finish_ephemeral_removal(&path) {
+                reaped += 1;
             }
         }
     }
@@ -999,12 +1021,37 @@ mod tests {
         assert_eq!(reap_orphaned_ephemerals_in(&eph_root), 1);
         assert!(live_path.exists(), "live ephemeral dir must survive reap");
         assert!(!orphan.exists(), "unlocked orphan must be reaped");
+        assert!(!orphan.join("ephemeral.lock").exists(), "orphan lock must be removed");
         assert!(unmanaged.exists(), "dir without lock must survive reap");
         assert!(external.exists(), "symlink target must survive reap");
         assert!(link.symlink_metadata().is_ok(), "symlink must survive reap");
 
         drop(live);
         assert!(!live_path.exists(), "clean drop removes ephemeral dir");
+        assert!(!live_path.join("ephemeral.lock").exists(), "clean drop removes lock file");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ephemeral_drop_and_reap_remove_lock_file_and_nested_contents() {
+        let root = tempfile::tempdir().unwrap();
+        let eph_root = root.path().join("ephemeral");
+        let eph = EphemeralDir::create_in(&eph_root).unwrap();
+        let p = eph.path.clone();
+        fs::write(p.join("state/nvram.raw"), b"abc").unwrap();
+        fs::write(p.join("logs/serial.log"), b"log").unwrap();
+        fs::write(p.join("extra"), b"x").unwrap();
+        eph.remove_now();
+        assert!(!p.exists());
+        assert!(!p.join("ephemeral.lock").exists());
+
+        let orphan = eph_root.join("eph-orphan");
+        fs::create_dir_all(orphan.join("state")).unwrap();
+        fs::write(orphan.join("state/run.json"), b"{}").unwrap();
+        fs::write(orphan.join("ephemeral.lock"), b"").unwrap();
+        assert_eq!(reap_orphaned_ephemerals_in(&eph_root), 1);
+        assert!(!orphan.exists());
+        assert!(!orphan.join("ephemeral.lock").exists());
     }
 
     #[cfg(unix)]

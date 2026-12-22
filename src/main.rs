@@ -172,14 +172,77 @@ fn find_ancestor_machine(start: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-fn resolve_value(value: &str) -> Result<Target> {
-    let candidate = Path::new(value);
-    if candidate.join("machine.toml").is_file() {
-        let dir = origami_core::directory(candidate)?;
+fn same_canonical_dir(a: &Path, b: &str) -> bool {
+    let bp = Path::new(b);
+    if bp == a {
+        return true;
+    }
+    dunce::canonicalize(bp).is_ok_and(|bc| bc == a)
+}
+
+fn resolve_machine_dir_with(
+    dir: PathBuf,
+    is_locked: impl FnOnce(&Path) -> bool,
+    is_running: impl FnOnce(&Path) -> bool,
+    list_sessions: impl FnOnce() -> Vec<origami_host::SessionInfo>,
+) -> Result<Target> {
+    // Fast path: a held machine.lock means the persistent runner owns this dir.
+    if is_locked(&dir) {
         return Ok(Target {
             control_dir: dir.clone(),
             dir,
         });
+    }
+    let sessions = list_sessions();
+    let matches: Vec<_> = sessions
+        .iter()
+        .filter(|s| s.ephemeral && same_canonical_dir(&dir, &s.dir))
+        .collect();
+    if matches.is_empty() {
+        return Ok(Target {
+            control_dir: dir.clone(),
+            dir,
+        });
+    }
+    if control::path(&dir).is_file() && is_running(&dir) {
+        return Ok(Target {
+            control_dir: dir.clone(),
+            dir,
+        });
+    }
+    match matches.as_slice() {
+        [s] => {
+            let control_dir = s
+                .state_dir
+                .as_deref()
+                .map_or_else(|| dir.clone(), PathBuf::from);
+            Ok(Target { dir, control_dir })
+        }
+        many => {
+            let ids: Vec<&str> = many.iter().map(|s| s.id.as_str()).collect();
+            Err(format!(
+                "multiple ephemeral sessions match '{}': {} (pass -m <ID>)",
+                dir.display(),
+                ids.join(", ")
+            )
+            .into())
+        }
+    }
+}
+
+fn resolve_machine_dir(dir: PathBuf) -> Result<Target> {
+    resolve_machine_dir_with(
+        dir,
+        |d| control::is_locked(d).unwrap_or(false),
+        |d| origami_host::client::running(d).is_ok_and(|r| r.is_some()),
+        || origami_host::client::list_sessions().unwrap_or_default(),
+    )
+}
+
+fn resolve_value(value: &str) -> Result<Target> {
+    let candidate = Path::new(value);
+    if candidate.join("machine.toml").is_file() {
+        return resolve_machine_dir(origami_core::directory(candidate)?);
     }
     let sessions = origami_host::client::list_sessions().unwrap_or_default();
     if let Some(s) = sessions.iter().find(|s| s.id == value) {
@@ -276,11 +339,7 @@ fn resolve_target(explicit: Option<&str>, json_out: bool) -> Result<Target> {
     }
     if let Ok(cwd) = std::env::current_dir() {
         if let Some(found) = find_ancestor_machine(&cwd) {
-            let dir = origami_core::directory(&found)?;
-            return Ok(Target {
-                control_dir: dir.clone(),
-                dir,
-            });
+            return resolve_machine_dir(origami_core::directory(&found)?);
         }
     }
     if let Ok(value) = std::env::var("ORIGAMI_MACHINE") {
@@ -733,7 +792,16 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
             }
         }
         Action::Run(args) => {
-            let target = resolve_target(machine_arg, json_out)?;
+            let target = match machine_arg {
+                Some(value) if args.ephemeral && Path::new(value).join("machine.toml").is_file() => {
+                    let dir = origami_core::directory(Path::new(value))?;
+                    Target {
+                        control_dir: dir.clone(),
+                        dir,
+                    }
+                }
+                _ => resolve_target(machine_arg, json_out)?,
+            };
             let dir = &target.dir;
             if !args.ephemeral {
                 match origami_core::apply_first_boot(engines.of(dir), dir) {
@@ -2446,5 +2514,63 @@ mod tests {
             }
         });
         assert_eq!(find_ssh_host_port(&fallback, 22), Some(55022));
+    }
+
+    #[test]
+    fn resolve_machine_dir_handles_single_and_multiple_ephemeral_sessions() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(base.path()).unwrap();
+        let eph = |id: &str, state_dir: &str| origami_host::SessionInfo {
+            id: id.into(),
+            name: "octane".into(),
+            engine: "qemu".into(),
+            preset: "octane".into(),
+            state: "running".into(),
+            ports: Vec::new(),
+            dir: dir.display().to_string(),
+            pid: 123,
+            ephemeral: true,
+            state_dir: Some(state_dir.into()),
+        };
+
+        let none = super::resolve_machine_dir_with(
+            dir.clone(),
+            |_| false,
+            |_| panic!("should not probe QMP when no ephemeral session matches"),
+            Vec::new,
+        )
+        .unwrap();
+        assert_eq!(none.dir, dir);
+        assert_eq!(none.control_dir, dir);
+
+        let one = super::resolve_machine_dir_with(
+            dir.clone(),
+            |_| false,
+            |_| false,
+            || vec![eph("eph1", "/run/state-1")],
+        )
+        .unwrap();
+        assert_eq!(one.dir, dir);
+        assert_eq!(one.control_dir, std::path::PathBuf::from("/run/state-1"));
+
+        let err = super::resolve_machine_dir_with(
+            dir.clone(),
+            |_| false,
+            |_| false,
+            || vec![eph("eph1", "/run/state-1"), eph("eph2", "/run/state-2")],
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(err.contains("eph1") && err.contains("eph2"), "{err}");
+
+        let persistent = super::resolve_machine_dir_with(
+            dir.clone(),
+            |_| true,
+            |_| panic!("should not probe QMP when machine.lock is held"),
+            || panic!("should not probe sessions when machine.lock is held"),
+        )
+        .unwrap();
+        assert_eq!(persistent.control_dir, dir);
     }
 }

@@ -2,6 +2,7 @@
 //! plus multi-sample hang and livelock triage.
 
 use origami_machine::control::Record;
+use origami_protocol::{ErrorKind, Reply};
 use origami_qemu::control::RawQmp;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -15,6 +16,38 @@ use std::time::{Duration, Instant};
 const DEBUG_TIMEOUT: Duration = Duration::from_secs(5);
 const MEM_HMP_CHUNK: usize = 256;
 
+/// Error returned by [`DebugBackend`] operations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DebugError {
+    Unsupported(String),
+    Engine(String),
+}
+
+impl DebugError {
+    pub fn into_reply(self) -> Reply {
+        match self {
+            Self::Unsupported(msg) => Reply::err(ErrorKind::Unsupported, msg),
+            Self::Engine(msg) => Reply::err(ErrorKind::Engine, msg),
+        }
+    }
+}
+
+impl std::fmt::Display for DebugError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported(msg) | Self::Engine(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for DebugError {}
+
+impl From<String> for DebugError {
+    fn from(msg: String) -> Self {
+        Self::Engine(msg)
+    }
+}
+
 /// Live debugger backend attached to a running VM runner.
 pub trait DebugBackend: Send + Sync {
     fn status(&self) -> Result<Value, String>;
@@ -22,7 +55,7 @@ pub trait DebugBackend: Send + Sync {
     fn resume(&self) -> Result<Value, String>;
     fn regs(&self, cpu: u32) -> Result<Value, String>;
     fn mem(&self, cpu: u32, space: &str, addr: u64, len: usize) -> Result<Vec<u8>, String>;
-    fn translate(&self, cpu: u32, addr: u64) -> Result<Value, String>;
+    fn translate(&self, cpu: u32, addr: u64) -> Result<Value, DebugError>;
     fn jit(&self) -> Result<Value, String>;
     fn raw(&self, command: &str, hmp: bool) -> Result<Value, String>;
 }
@@ -192,50 +225,41 @@ impl DebugBackend for QemuDebugBackend {
         })
     }
 
-    fn translate(&self, cpu: u32, addr: u64) -> Result<Value, String> {
+    fn translate(&self, cpu: u32, addr: u64) -> Result<Value, DebugError> {
         self.with_qmp(|qmp| {
             let _ = qmp.hmp(&format!("cpu {cpu}"));
             if let Ok(val) = qmp.execute(
                 "x-query-mips-tlb",
                 Some(json!({ "cpu": cpu, "vaddr": addr })),
             ) {
-                return Ok(json!({
+                return Ok(Ok(json!({
                     "cpu": cpu,
                     "addr": format!("0x{addr:x}"),
                     "source": "qmp:x-query-mips-tlb",
                     "entries": val,
-                }));
+                })));
             }
             if let Ok(val) = qmp.execute("x-query-mips-tlb", None) {
-                return Ok(json!({
+                return Ok(Ok(json!({
                     "cpu": cpu,
                     "addr": format!("0x{addr:x}"),
                     "source": "qmp:x-query-mips-tlb",
                     "entries": val,
-                }));
+                })));
             }
             let text = qmp
                 .hmp("info tlb")
                 .or_else(|_| qmp.hmp("info mem"))
                 .map_err(|e| e.to_string())?;
-            Ok(json!({
-                "cpu": cpu,
-                "addr": format!("0x{addr:x}"),
-                "source": "hmp:info tlb",
-                "raw": text.trim_end(),
-            }))
+            Ok(parse_hmp_tlb(cpu, addr, &text))
         })
+        .map_err(DebugError::Engine)?
     }
 
     fn jit(&self) -> Result<Value, String> {
         self.with_qmp(|qmp| {
             if let Ok(val) = qmp.execute("x-query-jit", None) {
-                let storm = val.get("storm").and_then(Value::as_bool).unwrap_or(false);
-                return Ok(json!({
-                    "source": "qmp:x-query-jit",
-                    "storm": storm,
-                    "metrics": val,
-                }));
+                return Ok(parse_qmp_jit(&val));
             }
             let text = qmp.hmp("info jit").map_err(|e| e.to_string())?;
             Ok(parse_jit_stats(&text))
@@ -365,7 +389,7 @@ impl DebugBackend for IrisDebugBackend {
         Ok(bytes[..len].to_vec())
     }
 
-    fn translate(&self, cpu: u32, addr: u64) -> Result<Value, String> {
+    fn translate(&self, cpu: u32, addr: u64) -> Result<Value, DebugError> {
         let out = self.send(&format!("tlb {cpu} 0x{addr:x}"))?;
         Ok(json!({
             "cpu": cpu,
@@ -520,7 +544,85 @@ fn parse_all_pcs(text: &str) -> Vec<Option<u64>> {
     pcs
 }
 
-/// Parse HMP `info registers` output into grouped register records.
+fn is_gpr_name(lower: &str) -> bool {
+    (lower.starts_with('r') && lower.len() > 1 && lower[1..].chars().all(|c| c.is_ascii_digit()))
+        || matches!(
+            lower,
+            "zero"
+                | "at"
+                | "v0"
+                | "v1"
+                | "a0"
+                | "a1"
+                | "a2"
+                | "a3"
+                | "a4"
+                | "a5"
+                | "a6"
+                | "a7"
+                | "t0"
+                | "t1"
+                | "t2"
+                | "t3"
+                | "t4"
+                | "t5"
+                | "t6"
+                | "t7"
+                | "t8"
+                | "t9"
+                | "s0"
+                | "s1"
+                | "s2"
+                | "s3"
+                | "s4"
+                | "s5"
+                | "s6"
+                | "s7"
+                | "s8"
+                | "k0"
+                | "k1"
+                | "gp"
+                | "sp"
+                | "fp"
+                | "ra"
+        )
+}
+
+fn push_reg_entry(gpr: &mut Vec<Value>, special: &mut Vec<Value>, name: &str, val_raw: &str, force_gpr: bool) {
+    let cleaned = val_raw.trim_end_matches(|c: char| !c.is_ascii_hexdigit() && c != 'x' && c != 'X');
+    if cleaned.is_empty() {
+        return;
+    }
+    let Some(num) = parse_hex_u64(cleaned) else {
+        return;
+    };
+    let digits = cleaned
+        .strip_prefix("0x")
+        .or_else(|| cleaned.strip_prefix("0X"))
+        .unwrap_or(cleaned)
+        .len();
+    let bits = if digits > 8 { 64 } else { 32 };
+    let lower = name.to_ascii_lowercase();
+    let entry = json!({
+        "reg": lower,
+        "bits": bits,
+        "value": format!("0x{num:x}"),
+    });
+    if force_gpr || is_gpr_name(&lower) {
+        gpr.push(entry);
+    } else {
+        special.push(entry);
+    }
+}
+
+fn is_reg_ident(tok: &str) -> bool {
+    let mut chars = tok.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Parse HMP `info registers` output into grouped register records, handling both
+/// `name=value` and QEMU MIPS64 space-separated `GPRxx:` / `CP0` formats.
 pub fn parse_registers_text(arch: &str, cpu: u32, text: &str) -> Value {
     let mut gpr = Vec::new();
     let mut special = Vec::new();
@@ -529,39 +631,36 @@ pub fn parse_registers_text(arch: &str, cpu: u32, text: &str) -> Value {
         if line.is_empty() {
             continue;
         }
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        for tok in tokens {
-            let Some((name, val_raw)) = tok.split_once('=') else {
-                continue;
-            };
-            let cleaned = val_raw.trim_end_matches(|c: char| !c.is_ascii_hexdigit() && c != 'x');
-            if cleaned.is_empty() {
+        if line.starts_with("GPR") {
+            if let Some((_, rest)) = line.split_once(':') {
+                let mut iter = rest.split_whitespace();
+                while let (Some(name), Some(val)) = (iter.next(), iter.next()) {
+                    if is_reg_ident(name) {
+                        push_reg_entry(&mut gpr, &mut special, name, val, true);
+                    }
+                }
                 continue;
             }
-            let Some(num) = parse_hex_u64(cleaned) else {
-                continue;
-            };
-            let digits = cleaned
-                .strip_prefix("0x")
-                .or_else(|| cleaned.strip_prefix("0X"))
-                .unwrap_or(cleaned)
-                .len();
-            let bits = if digits > 8 { 64 } else { 32 };
-            let entry = json!({
-                "reg": name.to_ascii_lowercase(),
-                "bits": bits,
-                "value": format!("0x{num:x}"),
-            });
-            let lower = name.to_ascii_lowercase();
-            if lower.starts_with('r') && lower[1..].chars().all(|c| c.is_ascii_digit())
-                || matches!(
-                    lower.as_str(),
-                    "zero" | "at" | "v0" | "v1" | "a0" | "a1" | "a2" | "a3" | "gp" | "sp" | "fp" | "ra"
-                )
-            {
-                gpr.push(entry);
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let is_cp0 = tokens.first() == Some(&"CP0");
+        let mut i = usize::from(is_cp0);
+        while i < tokens.len() {
+            let tok = tokens[i];
+            if let Some((name, val_raw)) = tok.split_once('=') {
+                push_reg_entry(&mut gpr, &mut special, name, val_raw, false);
+                i += 1;
+            } else if i + 1 < tokens.len() && is_reg_ident(tok) {
+                let val_tok = tokens[i + 1];
+                let has_0x = val_tok.starts_with("0x") || val_tok.starts_with("0X");
+                if is_cp0 || has_0x {
+                    push_reg_entry(&mut gpr, &mut special, tok, val_tok, false);
+                    i += 2;
+                } else {
+                    i += 1;
+                }
             } else {
-                special.push(entry);
+                i += 1;
             }
         }
     }
@@ -573,6 +672,45 @@ pub fn parse_registers_text(arch: &str, cpu: u32, text: &str) -> Value {
             "special": special,
         },
         "raw": text.trim_end(),
+    })
+}
+
+/// Convert HMP `info tlb` text into a structured reply, turning QEMU's unavailable
+/// messages into [`DebugError::Unsupported`] instead of a fake success.
+pub fn parse_hmp_tlb(cpu: u32, addr: u64, text: &str) -> Result<Value, DebugError> {
+    let trimmed = text.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("not available until machine initialization has completed")
+        || lower.contains("unknown command")
+        || lower.contains("not supported")
+    {
+        return Err(DebugError::Unsupported(format!(
+            "TLB translation unavailable: {trimmed}"
+        )));
+    }
+    Ok(json!({
+        "cpu": cpu,
+        "addr": format!("0x{addr:x}"),
+        "source": "hmp:info tlb",
+        "raw": text.trim_end(),
+    }))
+}
+
+/// Parse QMP `x-query-jit` JSON, delegating `human-readable-text` to [`parse_jit_stats`].
+pub fn parse_qmp_jit(val: &Value) -> Value {
+    if let Some(text) = val.get("human-readable-text").and_then(Value::as_str) {
+        let mut parsed = parse_jit_stats(text);
+        if let Some(obj) = parsed.as_object_mut() {
+            obj.insert("source".into(), json!("qmp:x-query-jit"));
+            obj.insert("metrics".into(), val.clone());
+        }
+        return parsed;
+    }
+    let storm = val.get("storm").and_then(Value::as_bool).unwrap_or(false);
+    json!({
+        "source": "qmp:x-query-jit",
+        "storm": storm,
+        "metrics": val,
     })
 }
 
@@ -603,8 +741,13 @@ pub fn parse_jit_stats(text: &str) -> Value {
     let mut translations: Option<u64> = None;
     let mut one_insn_blocks: Option<u64> = None;
     let mut host_cpu_pct: Option<f64> = None;
+    let mut one_insn_per_tb = false;
     for line in text.lines() {
-        let lower = line.to_ascii_lowercase();
+        let lower = line.trim().to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("one-insn-per-tb:") {
+            one_insn_per_tb = matches!(rest.trim(), "on" | "true" | "yes" | "1");
+            continue;
+        }
         let num = line
             .split(|c: char| !c.is_ascii_digit() && c != '.')
             .rfind(|s| !s.is_empty());
@@ -622,15 +765,17 @@ pub fn parse_jit_stats(text: &str) -> Value {
             }
         }
     }
-    let storm = match (translations, one_insn_blocks) {
-        (Some(total), Some(single)) if total > 0 => (single as f64) / (total as f64) > 0.5,
-        _ => false,
-    };
+    let storm = one_insn_per_tb
+        || match (translations, one_insn_blocks) {
+            (Some(total), Some(single)) if total > 0 => (single as f64) / (total as f64) > 0.5,
+            _ => false,
+        };
     json!({
         "source": "hmp:info jit",
         "translations": translations,
         "one_insn_blocks": one_insn_blocks,
         "host_cpu_pct": host_cpu_pct,
+        "one_insn_per_tb": one_insn_per_tb,
         "storm": storm,
         "raw": text.trim_end(),
     })
@@ -675,7 +820,7 @@ mod tests {
             Ok(vec![0xaa; len])
         }
 
-        fn translate(&self, cpu: u32, addr: u64) -> Result<Value, String> {
+        fn translate(&self, cpu: u32, addr: u64) -> Result<Value, DebugError> {
             Ok(json!({ "cpu": cpu, "addr": format!("0x{addr:x}"), "entries": [] }))
         }
 
@@ -733,5 +878,59 @@ mod tests {
         assert_eq!(jit["storm"], true);
         assert_eq!(jit["translations"], 100);
         assert_eq!(jit["one_insn_blocks"], 75);
+    }
+
+    #[test]
+    fn register_parser_handles_real_qemu_mips64_space_separated_output() {
+        let sample = "\
+GPR00: r0 0000000000000000 at 000000000000000f v0 0000000053435241 v1 000000000000003d
+GPR28: gp ffffffff80100000 sp ffffffff80200000 s8 ffffffff80200010 ra ffffffff80001234
+CP0 Status  0x000000a0 Cause   0x0000801c EPC    0xc00000001fc4045c
+    BadVAddr 0x0000000000000000 Count 0x00001234 Compare 0x00000000
+";
+        let regs = parse_registers_text("mips64", 0, sample);
+        let gpr = regs["groups"]["gpr"].as_array().unwrap();
+        let special = regs["groups"]["special"].as_array().unwrap();
+        assert_eq!(gpr.len(), 8);
+        assert!(gpr.iter().any(|e| e["reg"] == "at" && e["value"] == "0xf"));
+        assert!(gpr.iter().any(|e| e["reg"] == "v0" && e["value"] == "0x53435241"));
+        assert!(gpr.iter().any(|e| e["reg"] == "ra" && e["value"] == "0xffffffff80001234"));
+        assert!(special.iter().any(|e| e["reg"] == "status" && e["value"] == "0xa0"));
+        assert!(special.iter().any(|e| e["reg"] == "cause" && e["value"] == "0x801c"));
+        assert!(special.iter().any(|e| e["reg"] == "epc" && e["value"] == "0xc00000001fc4045c"));
+        assert!(special.iter().any(|e| e["reg"] == "badvaddr" && e["value"] == "0x0"));
+    }
+
+    #[test]
+    fn qmp_jit_parses_human_readable_text_and_one_insn_storm() {
+        let off = parse_qmp_jit(&json!({
+            "human-readable-text": "Accelerator settings:\none-insn-per-tb: off\ntranslation count 100\n1-insn blocks 2\n"
+        }));
+        assert_eq!(off["source"], "qmp:x-query-jit");
+        assert_eq!(off["storm"], false);
+        assert_eq!(off["one_insn_per_tb"], false);
+        assert_eq!(off["translations"], 100);
+
+        let on = parse_qmp_jit(&json!({
+            "human-readable-text": "Accelerator settings:\none-insn-per-tb: on\n"
+        }));
+        assert_eq!(on["source"], "qmp:x-query-jit");
+        assert_eq!(on["storm"], true);
+        assert_eq!(on["one_insn_per_tb"], true);
+    }
+
+    #[test]
+    fn hmp_tlb_turns_unavailable_messages_into_unsupported_error() {
+        for msg in [
+            "TLB dump not available until machine initialization has completed\n",
+            "unknown command: 'info tlb'\n",
+            "info tlb is not supported on this target\n",
+        ] {
+            let err = parse_hmp_tlb(0, 0x8800_1000, msg).unwrap_err();
+            assert!(matches!(err, DebugError::Unsupported(_)), "msg={msg:?} err={err:?}");
+            assert_eq!(err.into_reply().kind, Some(ErrorKind::Unsupported));
+        }
+        let ok = parse_hmp_tlb(0, 0x8800_1000, "00: 0xffffffff88000000 -> 0x08000000\n").unwrap();
+        assert_eq!(ok["source"], "hmp:info tlb");
     }
 }

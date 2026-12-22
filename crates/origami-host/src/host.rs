@@ -1,7 +1,7 @@
 //! What the runner answers on its control socket.
 
 use crate::broker::{pump, Broker, ConnId, Connection, InputError, Notice, Notifier, Reader};
-use crate::debug::{analyze_hang, DebugBackend};
+use crate::debug::{analyze_hang, DebugBackend, DebugError};
 use crate::input::{wait_screen, InputExecutor, RgbFrame, ScreenSource};
 use crate::link::{Link, LinkSink};
 use crate::rfc2217::PortBridge;
@@ -1847,7 +1847,7 @@ impl Handler for Host {
     fn debug_translate(&self, params: DebugTranslateParams) -> Result<serde_json::Value, Reply> {
         self.debug_backend()?
             .translate(params.cpu, params.addr)
-            .map_err(|e| Reply::err(ErrorKind::Engine, e))
+            .map_err(DebugError::into_reply)
     }
 
     fn debug_jit(&self) -> Result<serde_json::Value, Reply> {
@@ -2283,6 +2283,8 @@ mod multi_uart_tests {
 
             let mut state = "arcs-menu";
             let mut dm_running = false;
+            let mut stty_disabled = false;
+            let mut heredoc: Option<(String, String, String)> = None;
             let mut files: HashMap<String, Vec<u8>> = HashMap::new();
             let mut pending = String::new();
             let mut buf = [0u8; 4096];
@@ -2302,58 +2304,37 @@ mod multi_uart_tests {
                     Err(_) => break,
                 }
 
-                // Handle serial_xfer heredoc puts (base64).
-                if pending.contains("base64 -d <<'") {
-                    let Some(eof_s) = pending.find("<<'") else {
-                        continue;
-                    };
-                    let after = &pending[eof_s + 3..];
-                    let Some(eof_e) = after.find('\'') else {
-                        continue;
-                    };
-                    let eof = after[..eof_e].to_owned();
-                    let line_eof = format!("\n{eof}\n");
-                    let Some(pos) = pending.find(&line_eof) else {
-                        continue;
-                    };
-                    let after_eof = &pending[pos + line_eof.len()..];
-                    if !after_eof.replace("''", "").contains("__ORIGAMI_CKE_")
-                        || !(after_eof.ends_with('\n') || after_eof.ends_with('\r'))
-                    {
-                        continue;
-                    }
-                    let script = std::mem::take(&mut pending);
-                    let nl1 = script.find('\n').unwrap();
-                    let nl2 = script[nl1 + 1..].find('\n').unwrap() + nl1 + 1;
-                    let cmd_line = &script[nl1 + 1..nl2];
-                    let payload = &script[nl2 + 1..pos];
-                    let rest = &script[pos + line_eof.len()..];
-                    let target = cmd_line
-                        .split("> '")
-                        .nth(1)
-                        .unwrap()
-                        .split('\'')
-                        .next()
-                        .unwrap()
-                        .to_owned();
-                    let raw = crate::serial_xfer::decode_base64(payload).unwrap();
-                    files.insert(target.clone(), raw.clone());
-                    let (crc, len) = origami_media::cksum::cksum_bytes(&raw);
-                    let ckb = extract_guest_marker(rest, "__ORIGAMI_CKB_");
-                    let cke = extract_guest_marker(rest, "__ORIGAMI_CKE_");
-                    let out = format!("{ckb}\r\n{crc} {len} {target}\r\n{cke}\r\nORIGAMIsh> ");
-                    let _ = peer.write_all(out.as_bytes());
-                    continue;
-                }
-
-                // Process normal interactive lines terminated by CR or LF.
+                // Process interactive lines terminated by CR or LF.
                 while let Some(pos) = pending.find(|c| c == '\r' || c == '\n') {
                     let line = pending[..pos].to_owned();
                     pending.drain(..=pos);
+                    if let Some((eof, cmd_line, mut payload)) = heredoc.take() {
+                        if line == eof {
+                            let target = cmd_line
+                                .split("> '")
+                                .nth(1)
+                                .unwrap()
+                                .split('\'')
+                                .next()
+                                .unwrap()
+                                .to_owned();
+                            let raw = crate::serial_xfer::decode_base64(&payload).unwrap();
+                            files.insert(target, raw);
+                        } else {
+                            payload.push_str(&line);
+                            payload.push('\n');
+                            heredoc = Some((eof, cmd_line, payload));
+                        }
+                        continue;
+                    }
                     if line.is_empty() && state == "shell" {
                         continue;
                     }
-                    let mut out = format!("{line}\r\n");
+                    let mut out = if stty_disabled {
+                        String::new()
+                    } else {
+                        format!("{line}\r\n")
+                    };
                     match state {
                         "arcs-menu" if line.trim() == "5" => {
                             state = "arcs-monitor";
@@ -2377,36 +2358,46 @@ mod multi_uart_tests {
                                 out.push_str("$ ");
                             } else if line.contains("PS1='ORIGAMI''sh> '") {
                                 out.push_str(crate::guest::NORMALIZED_PROMPT);
-                            } else if stripped.contains("__ORIGAMI_PB_") {
-                                let pb = extract_guest_marker(&stripped, "__ORIGAMI_PB_");
-                                let pe = extract_guest_marker(&stripped, "__ORIGAMI_PE_");
-                                out.push_str(&format!(
-                                    "{pb}\r\nIRIX64\r\nGZIP=0\r\nUU=1\r\nB64=1\r\nCKSUM=1\r\n{pe}\r\n{}",
-                                    crate::guest::NORMALIZED_PROMPT
-                                ));
-                            } else if stripped.contains("__ORIGAMI_BEG_") {
-                                let beg = extract_guest_marker(&stripped, "__ORIGAMI_BEG_");
-                                let end = extract_guest_marker(&stripped, "__ORIGAMI_END_");
-                                let ckb = extract_guest_marker(&stripped, "__ORIGAMI_CKB_");
-                                let cke = extract_guest_marker(&stripped, "__ORIGAMI_CKE_");
-                                let target = line
-                                    .split("cksum '")
-                                    .nth(1)
-                                    .unwrap()
-                                    .split('\'')
-                                    .next()
-                                    .unwrap()
-                                    .to_owned();
-                                let raw = files.get(&target).cloned().unwrap_or_default();
-                                let enc = crate::serial_xfer::encode_base64(&raw);
+                            } else if line.starts_with("uname -s") {
+                                out.push_str(&format!("IRIX64\r\n{}", crate::guest::NORMALIZED_PROMPT));
+                            } else if line.contains("&&echo GZIP=1") {
+                                out.push_str(&format!("GZIP=0\r\n{}", crate::guest::NORMALIZED_PROMPT));
+                            } else if line.contains("&&echo UU=1") {
+                                out.push_str(&format!("UU=1\r\n{}", crate::guest::NORMALIZED_PROMPT));
+                            } else if line.contains("&&echo B64=1") {
+                                out.push_str(&format!("B64=1\r\n{}", crate::guest::NORMALIZED_PROMPT));
+                            } else if line.contains("&&echo CKSUM=1") {
+                                out.push_str(&format!("CKSUM=1\r\n{}", crate::guest::NORMALIZED_PROMPT));
+                            } else if line.contains("stty -echo") {
+                                stty_disabled = true;
+                                if stripped.contains("__ORIGAMI_ST_") {
+                                    let st = extract_guest_marker(&stripped, "__ORIGAMI_ST_");
+                                    out.push_str(&format!("{st}\r\n"));
+                                }
+                            } else if line.contains("stty echo") {
+                                stty_disabled = false;
+                            } else if line.starts_with("base64 -d <<'") {
+                                let after = line.split("<<'").nth(1).unwrap();
+                                let eof = after.split('\'').next().unwrap().to_owned();
+                                heredoc = Some((eof, line, String::new()));
+                            } else if line.starts_with("base64 '") {
+                                let target = line.split('\'').nth(1).unwrap();
+                                let raw = files.get(target).cloned().unwrap_or_default();
+                                out.push_str(&crate::serial_xfer::encode_base64(&raw));
+                            } else if line.starts_with("cksum '") {
+                                let target = line.split('\'').nth(1).unwrap();
+                                let raw = files.get(target).cloned().unwrap_or_default();
                                 let (crc, len) = origami_media::cksum::cksum_bytes(&raw);
-                                out.push_str(&format!(
-                                    "{beg}\r\n{enc}{end}\r\n{ckb}\r\n{crc} {len} {target}\r\n{cke}\r\n{}",
-                                    crate::guest::NORMALIZED_PROMPT
-                                ));
-                            } else if stripped.contains("__ORIGAMI_XB_") {
-                                let xb = extract_guest_marker(&stripped, "__ORIGAMI_XB_");
-                                let xe = extract_guest_marker(&stripped, "__ORIGAMI_XE_");
+                                out.push_str(&format!("{crc} {len} {target}\r\n"));
+                            } else if stripped.starts_with("echo __ORIGAMI_") {
+                                let m = extract_guest_marker(&stripped, "__ORIGAMI_");
+                                out.push_str(&format!("{m}\r\n"));
+                                if m.starts_with("__ORIGAMI_CKE_") {
+                                    out.push_str(crate::guest::NORMALIZED_PROMPT);
+                                }
+                            } else if stripped.contains("_OB_") {
+                                let xb = extract_guest_marker(&stripped, "_OB_");
+                                let xe = extract_guest_marker(&stripped, "_OE_");
                                 if line.contains("ps -ef") {
                                     let ps_out = if dm_running {
                                         "root 100 1 0 /usr/bin/X11/xdm\r\n"

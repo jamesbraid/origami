@@ -344,7 +344,7 @@ impl<S: InputSink> Connection<S> {
             holder => {
                 b.write(&mut g, data)?;
                 if holder.is_some() {
-                    g.partial = data.last() != Some(&b'\r');
+                    g.partial = !matches!(data.last(), Some(b'\r' | b'\n'));
                 }
                 Ok(SendOutcome::Sent)
             }
