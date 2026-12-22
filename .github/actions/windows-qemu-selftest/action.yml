@@ -111,3 +111,5 @@ runs:
         if (Test-Path selftest-out\app-stderr.log) { "=== app stderr"; Get-Content selftest-out\app-stderr.log -Tail 80 }
         Get-Process qemu-system-mips64,origami -ErrorAction SilentlyContinue | Where-Object { $_.Id -notin (Get-Content "$env:RUNNER_TEMP\before.txt") } | Stop-Process -Force
         Start-Sleep 2
+        # A killed QEMU leaves its Unix sockets, which nothing on Windows can stat, upload-artifact included.
+        cmd /c "del /f /q /s selftest-out\library\*.sock >nul 2>&1 & exit /b 0"
