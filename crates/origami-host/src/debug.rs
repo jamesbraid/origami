@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const DEBUG_TIMEOUT: Duration = Duration::from_secs(5);
+const DEBUG_TIMEOUT: Duration = Duration::from_secs(15);
 const MEM_HMP_CHUNK: usize = 256;
 
 /// Error returned by [`DebugBackend`] operations.
@@ -228,18 +228,7 @@ impl DebugBackend for QemuDebugBackend {
     fn translate(&self, cpu: u32, addr: u64) -> Result<Value, DebugError> {
         self.with_qmp(|qmp| {
             let _ = qmp.hmp(&format!("cpu {cpu}"));
-            if let Ok(val) = qmp.execute(
-                "x-query-mips-tlb",
-                Some(json!({ "cpu": cpu, "vaddr": addr })),
-            ) {
-                return Ok(Ok(json!({
-                    "cpu": cpu,
-                    "addr": format!("0x{addr:x}"),
-                    "source": "qmp:x-query-mips-tlb",
-                    "entries": val,
-                })));
-            }
-            if let Ok(val) = qmp.execute("x-query-mips-tlb", None) {
+            if let Ok(val) = qmp.execute("x-query-mips-tlb", Some(json!({ "cpu-index": cpu }))) {
                 return Ok(Ok(json!({
                     "cpu": cpu,
                     "addr": format!("0x{addr:x}"),
@@ -748,10 +737,11 @@ pub fn parse_jit_stats(text: &str) -> Value {
             one_insn_per_tb = matches!(rest.trim(), "on" | "true" | "yes" | "1");
             continue;
         }
+        let trimmed = lower.trim();
         let num = line
             .split(|c: char| !c.is_ascii_digit() && c != '.')
             .rfind(|s| !s.is_empty());
-        if lower.contains("translation count") || lower.contains("tb count") {
+        if trimmed.starts_with("translation count") || trimmed.starts_with("tb count") {
             if let Some(n) = num.and_then(|s| s.parse::<u64>().ok()) {
                 translations = Some(n);
             }
@@ -904,12 +894,12 @@ CP0 Status  0x000000a0 Cause   0x0000801c EPC    0xc00000001fc4045c
     #[test]
     fn qmp_jit_parses_human_readable_text_and_one_insn_storm() {
         let off = parse_qmp_jit(&json!({
-            "human-readable-text": "Accelerator settings:\none-insn-per-tb: off\ntranslation count 100\n1-insn blocks 2\n"
+            "human-readable-text": "Accelerator settings:\none-insn-per-tb: off\n\nTranslation buffer state:\nTB count            176511\ncross page TB count 0 (0%)\n"
         }));
         assert_eq!(off["source"], "qmp:x-query-jit");
         assert_eq!(off["storm"], false);
         assert_eq!(off["one_insn_per_tb"], false);
-        assert_eq!(off["translations"], 100);
+        assert_eq!(off["translations"], 176511);
 
         let on = parse_qmp_jit(&json!({
             "human-readable-text": "Accelerator settings:\none-insn-per-tb: on\n"

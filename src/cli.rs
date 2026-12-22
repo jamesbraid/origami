@@ -1107,6 +1107,9 @@ pub struct RunArgs {
     /// Guest RTC mode (`host`, `vm`, or ISO-8601 timestamp)
     #[arg(long, value_name = "ISO8601|host|vm")]
     pub rtc: Option<String>,
+    /// Enable TCG instruction counting with shift SHIFT (0..=10)
+    #[arg(long, value_name = "SHIFT", value_parser = clap::value_parser!(u32).range(0..=10))]
+    pub icount: Option<u32>,
     /// Engine to run the machine with
     #[arg(long, value_enum)]
     pub engine: Option<EngineChoice>,
@@ -1162,6 +1165,9 @@ pub struct ServeArgs {
     /// Guest RTC mode (`host`, `vm`, or ISO-8601 timestamp)
     #[arg(long, value_name = "ISO8601|host|vm")]
     pub rtc: Option<String>,
+    /// Enable TCG instruction counting with shift SHIFT (0..=10)
+    #[arg(long, value_name = "SHIFT", value_parser = clap::value_parser!(u32).range(0..=10))]
+    pub icount: Option<u32>,
     /// Write classic libpcap packet captures of forwarded network frames
     #[arg(long, value_name = "FILE")]
     pub pcap: Option<PathBuf>,

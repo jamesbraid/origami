@@ -818,7 +818,7 @@ pub fn debug_translate(dir: &Path, cpu: u32, addr: u64) -> Result<serde_json::Va
 
 /// Read JIT translation health metrics (`GET /v1/debug/jit`).
 pub fn debug_jit(dir: &Path) -> Result<serde_json::Value> {
-    let mut client = guest_client(dir, Duration::from_secs(10))?;
+    let mut client = guest_client(dir, Duration::from_secs(20))?;
     client
         .debug_jit()
         .map_err(|e| format!("debug jit: {e}").into())

@@ -100,6 +100,70 @@ pub fn version(qemu: &Path) -> Option<String> {
 /// How long a QEMU gets to answer the probe.
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How the target QEMU accepts vendor-specific SCSI INQUIRY bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VendorSpecificProp {
+    None,
+    /// Legacy `vendor-specific=<str>` directly on `scsi-hd`.
+    ScsiHd,
+    /// `inquiry-vendor-specific=<str>` on the `scsi-hd-inquiry` device type.
+    ScsiHdInquiry,
+}
+
+/// Probe `qemu` once for its vendor-specific SCSI INQUIRY device support.
+pub fn vendor_specific_prop(qemu: &Path) -> VendorSpecificProp {
+    static KNOWN: std::sync::Mutex<Vec<(PathBuf, VendorSpecificProp)>> =
+        std::sync::Mutex::new(Vec::new());
+    if let Some((_, found)) = KNOWN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(path, _)| path == qemu)
+    {
+        return *found;
+    }
+    let found = crate::catalogue::ask_machineless(qemu, Some(PROBE_TIMEOUT), |qmp| {
+        let types = qmp
+            .execute(&QomListTypes {
+                implements: "device",
+                abstract_: false,
+            })
+            .map_err(|error| error.to_string())?;
+        let has_inquiry = types.as_array().is_some_and(|arr| {
+            arr.iter()
+                .any(|ty| ty.get("name").and_then(|n| n.as_str()) == Some("scsi-hd-inquiry"))
+        });
+        if has_inquiry
+            && qmp
+                .execute(&qapi::qmp::device_list_properties {
+                    typename: "scsi-hd-inquiry".into(),
+                })
+                .is_ok_and(|props| {
+                    props
+                        .iter()
+                        .any(|p| p.name == "inquiry-vendor-specific")
+                })
+        {
+            return Ok(VendorSpecificProp::ScsiHdInquiry);
+        }
+        if qmp
+            .execute(&qapi::qmp::device_list_properties {
+                typename: "scsi-hd".into(),
+            })
+            .is_ok_and(|props| props.iter().any(|p| p.name == "vendor-specific"))
+        {
+            return Ok(VendorSpecificProp::ScsiHd);
+        }
+        Ok(VendorSpecificProp::None)
+    })
+    .unwrap_or(VendorSpecificProp::None);
+    KNOWN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((qemu.to_path_buf(), found));
+    found
+}
+
 /// Ask `qemu` whether it has the `display-shm` device type. Version 3 only for
 /// one that lacks it; one that cannot be asked gets 4, as the bundled QEMU has
 /// no version 3 (not remembered).
@@ -978,6 +1042,8 @@ pub fn arguments_with(
         false,
         None,
         None,
+        None,
+        VendorSpecificProp::ScsiHd,
     )
 }
 
@@ -995,6 +1061,8 @@ fn launch_arguments(
     ipv4_only: bool,
     display_path: Option<&Path>,
     rtc_override: Option<&str>,
+    icount_override: Option<u32>,
+    vendor_specific_prop: VendorSpecificProp,
 ) -> Result<Vec<String>> {
     let data = offering_data(offering)?;
     let mut machine = data.machine_options.clone();
@@ -1079,11 +1147,22 @@ fn launch_arguments(
         .parse()?;
     // A machine that starts with instruction counting runs on virtual time:
     // counting needs one TCG thread, and the guest's clock follows the count.
-    let counted_clock = offering.clock.as_ref().and_then(|clock| {
-        clock
-            .default_icount_shift
-            .map(|shift| (shift, clock.default_rtc.as_deref().unwrap_or("vm")))
-    });
+    let counted_clock = icount_override
+        .map(|shift| {
+            let default_rtc = offering
+                .clock
+                .as_ref()
+                .and_then(|clock| clock.default_rtc.as_deref())
+                .unwrap_or("vm");
+            (shift, default_rtc)
+        })
+        .or_else(|| {
+            offering.clock.as_ref().and_then(|clock| {
+                clock
+                    .default_icount_shift
+                    .map(|shift| (shift, clock.default_rtc.as_deref().unwrap_or("vm")))
+            })
+        });
     if counted_clock.is_none()
         && idle_park_by_default(offering)
         && file.engine.idle_detect_default()
@@ -1194,7 +1273,15 @@ fn launch_arguments(
         ]);
     }
     for (index, drive) in file.drive.iter().enumerate() {
-        add_drive(&mut args, dir, offering, drive, index, drive_cache);
+        add_drive(
+            &mut args,
+            dir,
+            offering,
+            drive,
+            index,
+            drive_cache,
+            vendor_specific_prop,
+        )?;
     }
     // Lines before the console get no backend, so each device can tell it
     // has none. Later lines are left off.
@@ -1328,7 +1415,8 @@ fn add_drive(
     drive: &Drive,
     index: usize,
     cache: DriveCache,
-) {
+    vendor_specific_prop: VendorSpecificProp,
+) -> Result<()> {
     let path = resolve(dir, &drive.image);
     let format = origami_machine::disk_format(&path);
     // A CHD disk takes guest writes into <image>.diff.chd and folds them
@@ -1348,7 +1436,7 @@ fn add_drive(
             if drive.read_only { "on" } else { "off" }
         ),
     ]);
-    let device = match drive.kind.as_str() {
+    let mut device = match drive.kind.as_str() {
         "cdrom" => "scsi-cd",
         "tape" => "scsi-tape",
         _ => "scsi-hd",
@@ -1380,7 +1468,22 @@ fn add_drive(
         inquiry.push_str(&format!(",serial={}", esc(serial)));
     }
     if let Some(vs) = drive.vendor_specific.as_deref().filter(|s| !s.is_empty()) {
-        inquiry.push_str(&format!(",vendor-specific={}", esc(vs)));
+        match vendor_specific_prop {
+            VendorSpecificProp::ScsiHdInquiry if device == "scsi-hd" => {
+                device = "scsi-hd-inquiry";
+                inquiry.push_str(&format!(",inquiry-vendor-specific={}", esc(vs)));
+            }
+            VendorSpecificProp::ScsiHd => {
+                inquiry.push_str(&format!(",vendor-specific={}", esc(vs)));
+            }
+            _ => {
+                return Err(format!(
+                    "drive '{}' sets vendor-specific INQUIRY data, but this QEMU does not advertise a vendor-specific property on {device}",
+                    drive.name
+                )
+                .into());
+            }
+        }
     }
     args.extend([
         "-device".into(),
@@ -1389,6 +1492,7 @@ fn add_drive(
             drive.target
         ),
     ]);
+    Ok(())
 }
 
 /// Who started a runner, and how.
@@ -1404,6 +1508,8 @@ pub struct Start {
     pub prom_only: bool,
     /// Optional `--rtc` override (`host`, `vm`, or ISO-8601 timestamp).
     pub rtc: Option<String>,
+    /// Optional `--icount` TCG shift override (`0..=10`).
+    pub icount: Option<u32>,
     /// Optional path to write classic libpcap packet captures.
     pub pcap_file: Option<PathBuf>,
     /// Optional GDB stub TCP port (`0` selects an ephemeral loopback port).
@@ -1556,6 +1662,9 @@ fn start_background_inner(
     }
     if let Some(rtc) = &start.rtc {
         child.arg("--rtc").arg(rtc);
+    }
+    if let Some(shift) = start.icount {
+        child.arg("--icount").arg(shift.to_string());
     }
     if let Some(pcap) = &start.pcap_file {
         child.arg("--pcap").arg(pcap);
@@ -1834,6 +1943,8 @@ pub struct LaunchOptions {
     pub prom_only: bool,
     /// Optional `--rtc` override (`host`, `vm`, or ISO-8601 timestamp).
     pub rtc: Option<String>,
+    /// Optional `--icount` TCG shift override (`0..=10`).
+    pub icount: Option<u32>,
     /// Optional path to write classic libpcap packet captures.
     pub pcap_file: Option<PathBuf>,
     /// Optional GDB stub TCP port (`0` selects an ephemeral loopback port).
@@ -2152,6 +2263,15 @@ pub fn launch(
     let display_path = private.as_ref().map(|paths| paths.display.as_path());
     #[cfg(not(unix))]
     let display_path = None;
+    let needs_vs = file
+        .drive
+        .iter()
+        .any(|d| d.vendor_specific.as_deref().is_some_and(|s| !s.is_empty()));
+    let vs_prop = if needs_vs {
+        vendor_specific_prop(&qemu)
+    } else {
+        VendorSpecificProp::None
+    };
     let mut args = launch_arguments(
         machines,
         dir,
@@ -2165,6 +2285,8 @@ pub fn launch(
         user_network,
         display_path,
         options.rtc.as_deref(),
+        options.icount,
+        vs_prop,
     )?;
     args.splice(0..0, rt.data_arguments());
     let mode = file.network.mode.as_str();
@@ -2399,6 +2521,29 @@ pub(crate) fn background_arguments(
                 "-serial".into(),
                 "chardev:origami-console".into(),
             ]);
+        } else if let Some(binding) = file.port.iter().find(|p| p.name == line.name) {
+            // Wire bound secondary UARTs directly into QEMU so guest ioctls reach the peer.
+            let id = format!("origami-serial-{}", line.name);
+            if binding.protocol == "rfc2217" {
+                let raw_id = format!("{id}-raw");
+                let raw_chardev = bound_port_chardev(&raw_id, &binding.socket)?;
+                args.extend([
+                    "-chardev".into(),
+                    raw_chardev,
+                    "-chardev".into(),
+                    format!("rfc2217,id={id},chardev={raw_id},logfile={log},logappend=on"),
+                    "-serial".into(),
+                    format!("chardev:{id}"),
+                ]);
+            } else {
+                let raw_chardev = bound_port_chardev(&id, &binding.socket)?;
+                args.extend([
+                    "-chardev".into(),
+                    format!("{raw_chardev},logfile={log},logappend=on"),
+                    "-serial".into(),
+                    format!("chardev:{id}"),
+                ]);
+            }
         } else {
             idx += 1;
             let sock = sockets.serial_socket(idx);
@@ -2949,6 +3094,8 @@ mod tests {
             true,
             None,
             None,
+            None,
+            VendorSpecificProp::ScsiHd,
         )
         .unwrap();
         let network = args.windows(2).find(|arg| arg[0] == "-netdev").unwrap();
@@ -2978,6 +3125,8 @@ mod tests {
             true,
             None,
             None,
+            None,
+            VendorSpecificProp::ScsiHd,
         )
         .unwrap();
         assert!(args
@@ -3033,6 +3182,8 @@ mod tests {
             true,
             None,
             None,
+            None,
+            VendorSpecificProp::ScsiHd,
         )
         .unwrap();
         assert!(args
@@ -3746,6 +3897,8 @@ mod tests {
                 false,
                 None,
                 None,
+                None,
+                VendorSpecificProp::ScsiHd,
             )
             .unwrap();
             args.into_iter()
@@ -3960,6 +4113,28 @@ mod tests {
         assert!(args
             .iter()
             .any(|a| a.contains("logfile=logs/serial-ioc3_b.log")));
+
+        // Bound secondary UART bypasses the broker socket and uses QEMU's native rfc2217 chardev.
+        let mut bound = file.clone();
+        bound.port.push(origami_machine::PortBinding {
+            name: "ioc3_b".into(),
+            socket: "/run/dongle.sock".into(),
+            protocol: "rfc2217".into(),
+        });
+        let mut bargs =
+            arguments(&machines, Path::new("/machine"), &bound, fuel, Display::None).unwrap();
+        let bextras = background_arguments(
+            &mut bargs, &bound, fuel, &[], &sockets, true, "test", false,
+        )
+        .unwrap();
+        assert_eq!(bextras.len(), 1);
+        assert_eq!(bextras[0].0, "ioc3_a");
+        assert!(bargs
+            .iter()
+            .any(|a| a.starts_with("socket,id=origami-serial-ioc3_b-raw,path=/run/dongle.sock")));
+        assert!(bargs.iter().any(|a| {
+            a == "rfc2217,id=origami-serial-ioc3_b,chardev=origami-serial-ioc3_b-raw,logfile=logs/serial-ioc3_b.log,logappend=on"
+        }));
     }
 
     #[test]
@@ -4020,9 +4195,41 @@ mod tests {
             false,
             None,
             Some("host"),
+            Some(3),
+            VendorSpecificProp::ScsiHdInquiry,
         )
         .unwrap();
         assert!(args.windows(2).any(|p| p == ["-rtc", "base=localtime"]));
+        assert!(args
+            .windows(2)
+            .any(|p| p == ["-icount", "shift=3,align=off,sleep=off"]));
+        assert!(args.windows(2).any(|p| p == ["-accel", "tcg,thread=single"]));
+        assert!(!args.iter().any(|a| a.contains("idle-detect")));
+        let inq_dev = args
+            .iter()
+            .find(|a| a.starts_with("scsi-hd-inquiry,"))
+            .expect("scsi-hd-inquiry");
+        assert!(inq_dev.contains(",inquiry-vendor-specific=REV,,A"), "{inq_dev}");
+
+        // Unsupported QEMU returns a clear error instead of emitting a bad flag.
+        let err = launch_arguments(
+            &machines,
+            Path::new("/machine"),
+            Path::new("/machine"),
+            &file,
+            fuel,
+            Display::None,
+            None,
+            DriveCache::default(),
+            false,
+            false,
+            None,
+            None,
+            None,
+            VendorSpecificProp::None,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("vendor-specific"), "{err}");
     }
 
     #[test]
@@ -4129,6 +4336,8 @@ mod tests {
             false,
             None,
             None,
+            None,
+            VendorSpecificProp::ScsiHd,
         )
         .unwrap();
         assert!(args
@@ -4154,6 +4363,8 @@ mod tests {
             false,
             Some(private),
             None,
+            None,
+            VendorSpecificProp::ScsiHd,
         )
         .unwrap();
         assert!(args
@@ -4236,6 +4447,8 @@ mod tests {
                 false,
                 None,
                 None,
+                None,
+                VendorSpecificProp::ScsiHd,
             )
             .unwrap();
             assert!(args

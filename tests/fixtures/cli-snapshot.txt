@@ -236,6 +236,9 @@ Options:
       --rtc <ISO8601|host|vm>
           Guest RTC mode (`host`, `vm`, or ISO-8601 timestamp)
 
+      --icount <SHIFT>
+          Enable TCG instruction counting with shift SHIFT (0..=10)
+
       --engine <ENGINE>
           Engine to run the machine with
           
@@ -335,6 +338,9 @@ Options:
 
       --rtc <ISO8601|host|vm>
           Guest RTC mode (`host`, `vm`, or ISO-8601 timestamp)
+
+      --icount <SHIFT>
+          Enable TCG instruction counting with shift SHIFT (0..=10)
 
       --pcap <FILE>
           Write classic libpcap packet captures of forwarded network frames

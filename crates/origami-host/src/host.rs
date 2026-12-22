@@ -285,6 +285,26 @@ impl Host {
                 "plp0 parallel port must be configured before launch",
             ));
         }
+        if self
+            .static_ports
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|p| p.name == name)
+            && !self.lines.iter().any(|l| l.name == name)
+        {
+            return Err(Reply::err(
+                ErrorKind::Unsupported,
+                format!("port {name} is bound directly to QEMU; stop the machine to rebind it"),
+            ));
+        }
+        if self.engine == "qemu" && protocol == "rfc2217" {
+            // QEMU forwards guest ioctl baud/framing/control only through its native rfc2217 chardev.
+            return Err(Reply::err(
+                ErrorKind::Unsupported,
+                "rfc2217 requires launch-time binding on QEMU so guest modem-control changes are forwarded; stop the machine, bind the port, and restart",
+            ));
+        }
         let line = self.resolve_line(name)?;
         let bridge = PortBridge::bind(socket, protocol, line.broker.clone())
             .map_err(|e| Reply::err(ErrorKind::Io, format!("bind {name} to {socket}: {e}")))?;

@@ -588,15 +588,21 @@ pub fn peripheral_dongle_and_identity(
         Err(e) => failures.push(format!("rtc check exec: {e}")),
     }
 
-    // Check SCSI INQUIRY strings in `hinv`.
-    match sb.json(["guest", "exec", "-m", &id, "hinv -v"]) {
+    // Check SCSI INQUIRY strings via `fx -x` (stock `hinv -v` omits vendor/product).
+    match sb.json([
+        "guest",
+        "exec",
+        "-m",
+        &id,
+        "printf 'dksc\\n0\\n1\\n0\\n..\\n' | fx -x 2>&1",
+    ]) {
         Ok(v) => {
             let out = v["stdout"].as_str().unwrap_or("");
             if !out.contains("ORIGAMI") || !out.contains("WFDISK") {
-                failures.push(format!("SCSI INQUIRY missing from hinv -v: {out}"));
+                failures.push(format!("SCSI INQUIRY missing from fx -x: {out}"));
             }
         }
-        Err(e) => failures.push(format!("hinv -v exec: {e}")),
+        Err(e) => failures.push(format!("fx -x exec: {e}")),
     }
 
     // Connect mock RFC 2217 dongle client and verify ioctl baud/framing/packet exchange.
@@ -610,6 +616,10 @@ pub fn peripheral_dongle_and_identity(
             let stop_flag = stop_flag.clone();
             thread::spawn(move || run_mock_dongle(sock, stats, stop_flag))
         };
+        let _ = wait_until("mock dongle connected", Duration::from_secs(2), || {
+            stats.lock().unwrap().connected
+        });
+        thread::sleep(Duration::from_millis(200));
         let tty_cmd = "stty -F /dev/ttyd2 19200 cs8 -parenb -cstopb raw 2>/dev/null || stty 19200 cs8 -parenb -cstopb raw < /dev/ttyd2; printf '%.80s' 'DONGLE_REQ_0123456789012345678901234567890123456789012345678901234567890123456789' > /dev/ttyd2";
         let _ = sb.json(["guest", "exec", "-m", &id, tty_cmd]);
         thread::sleep(Duration::from_millis(800));
@@ -660,7 +670,7 @@ pub fn live_triage_and_nonlocking_gdb(
         "mem",
         "-m",
         id,
-        "0xa800000000000000",
+        "0x0",
         "--len",
         "64",
         "--physical",
@@ -713,7 +723,14 @@ pub fn live_triage_and_nonlocking_gdb(
                 let _ = gdb.flush();
                 let mut buf = [0u8; 256];
                 let _ = gdb.read(&mut buf);
+                // QEMU's all-stop gdbstub halts on RSP attach; resume while keeping TCP open.
+                let _ = gdb.write_all(b"$c#63");
+                let _ = gdb.flush();
+                let _ = gdb.read(&mut buf);
 
+                if let Err(e) = s.sandbox.json(["debug", "regs", "-m", id]) {
+                    failures.push(format!("debug regs while gdb connected: {e}"));
+                }
                 let payload = deterministic_bytes(512, 501);
                 let src = s.sandbox.root.join("gdb_concurrent.bin");
                 fs::write(&src, &payload).map_err(|e| e.to_string())?;

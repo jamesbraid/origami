@@ -1,4 +1,5 @@
-//! Pure-Rust synchronous RFC 2217 (Telnet COM-PORT-OPTION) codec and socket bridge.
+//! Pure-Rust synchronous RFC 2217 (Telnet COM-PORT-OPTION) codec and fallback bridge.
+//! QEMU uses `-chardev rfc2217` directly so guest UART ioctls reach the peer.
 
 use crate::broker::{Broker, Reader};
 use crate::link::LinkSink;
