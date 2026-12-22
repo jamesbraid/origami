@@ -52,8 +52,6 @@ impl Harness for FakeHarness {
     fn wiring(&self, name: &str) -> Wiring {
         Wiring {
             display: DisplayRequest::Shared { gpu: None },
-            console_port: 0,
-            control_port: 0,
             name: name.into(),
             paused: false,
             shares: None,

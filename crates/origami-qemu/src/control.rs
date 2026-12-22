@@ -32,8 +32,8 @@ impl std::fmt::Display for OtherRun {
 
 impl std::error::Error for OtherRun {}
 
-/// A restarted machine reuses the private QMP path: only the QEMU the record
-/// names may listen there. TCP ports are fresh for each run and name-checked.
+/// A restarted machine reuses the QMP path: only the QEMU the record names
+/// may listen there.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn listener_is(stream: &std::os::unix::net::UnixStream, pid: u32) -> Result<()> {
     use std::os::fd::AsRawFd;
@@ -62,19 +62,12 @@ fn listener_is(stream: &std::os::unix::net::UnixStream, pid: u32) -> Result<()> 
 
 fn connect(record: &Record, read_timeout: Duration) -> Result<Stream> {
     let stream = if let Some(path) = &record.qmp_socket {
-        #[cfg(unix)]
-        {
-            let stream = std::os::unix::net::UnixStream::connect(path)?;
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            if record.qemu_pid != 0 {
-                listener_is(&stream, record.qemu_pid)?;
-            }
-            Stream::Unix(stream)
+        let stream = Stream::connect_unix(path, Duration::from_secs(2))?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let (Stream::Unix(socket), true) = (&stream, record.qemu_pid != 0) {
+            listener_is(socket, record.qemu_pid)?;
         }
-        #[cfg(not(unix))]
-        {
-            return Err(format!("Unix QMP socket is unsupported: {}", path.display()).into());
-        }
+        stream
     } else {
         let address = SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, record.qmp_port);
         let stream = TcpStream::connect_timeout(&address.into(), Duration::from_secs(2))?;
@@ -322,7 +315,7 @@ fn wait_until(dir: &Path) -> Result<()> {
 /// not answer `stop`.
 pub fn force_stop(dir: &Path) -> Result<()> {
     let record = read(dir)?;
-    if record.control_socket.is_some() || record.qmp_socket.is_some() {
+    if record.control_socket.is_some() {
         return force_stop_private(dir, &record);
     }
     // The lock alone does not say QEMU is up: an edit command holds it too.
@@ -468,13 +461,17 @@ fn last_line_since(path: &Path, start: u64) -> String {
 /// Copy this process's standard streams to and from QEMU's own console
 /// chardev, for a machine whose runner is gone. Nothing else shares it.
 pub fn console_direct(record: &Record) -> Result<()> {
-    let port = if record.engine_console != 0 {
-        record.engine_console
+    let mut stream = if let Some(path) = &record.engine_socket {
+        Stream::connect_unix(path, Duration::from_secs(2))?
     } else {
-        record.console_port
+        let port = if record.engine_console != 0 {
+            record.engine_console
+        } else {
+            record.console_port
+        };
+        let address = SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, port);
+        Stream::Tcp(TcpStream::connect(address)?)
     };
-    let address = SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, port);
-    let mut stream = TcpStream::connect(address)?;
     let mut input = stream.try_clone()?;
     std::thread::spawn(move || {
         let _ = io::copy(&mut io::stdin(), &mut input);

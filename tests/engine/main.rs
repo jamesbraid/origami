@@ -6,7 +6,6 @@ mod support;
 
 use origami_engine::contract::{self, Harness};
 use origami_engine::{Control, DisplayRequest, Engine, LaunchPlan, Session, Wake, Wiring};
-use origami_machine::control::free_port;
 use origami_machine::dir::MachineDir;
 use origami_machine::stores::FirmwareSet;
 use origami_qemu::{QemuEngine, Runtime};
@@ -100,8 +99,6 @@ impl Harness for QemuHarness {
     fn wiring(&self, name: &str) -> Wiring {
         Wiring {
             display: DisplayRequest::None,
-            console_port: free_port().unwrap(),
-            control_port: free_port().unwrap(),
             name: format!("sgi-contract-{}-{name}", std::process::id()),
             paused: false,
             shares: None,
@@ -162,12 +159,6 @@ impl Harness for QemuHarness {
 fn the_qemu_adapter_meets_the_contract() {
     let _env = FakeEnv::lock();
     contract::run(&QemuHarness::new());
-}
-
-#[test]
-fn a_taken_port_does_not_fail_the_launch() {
-    let _env = FakeEnv::lock();
-    contract::launch_survives_a_taken_port(&QemuHarness::new());
 }
 
 /// A QEMU that never opens QMP is waited for until the start is cancelled,

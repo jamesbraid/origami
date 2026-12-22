@@ -71,11 +71,11 @@ pub struct Hosted {
     /// The engine id the control socket reports.
     pub engine: &'static str,
     /// The loopback port of the engine's console line, which only the runner
-    /// connects to.
+    /// connects to; zero when `engine_socket` serves it.
     pub engine_console: u16,
-    /// Private engine console endpoint, when it does not use TCP.
+    /// The engine's console endpoint, when it is a Unix socket.
     pub engine_socket: Option<std::path::PathBuf>,
-    /// QMP's port; zero for an engine without one.
+    /// QMP's port; zero for an engine without one or one on `qmp_socket`.
     pub qmp_port: u16,
     pub qmp_socket: Option<std::path::PathBuf>,
     pub events_port: u16,
@@ -128,21 +128,12 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
         Ok(Hosted {
             session,
             engine: "qemu",
-            engine_console: launched.engine_console,
-            #[cfg(unix)]
-            engine_socket: launched.private.as_ref().map(|p| p.console.clone()),
-            #[cfg(not(unix))]
-            engine_socket: None,
-            qmp_port: launched.qmp_port,
-            #[cfg(unix)]
-            qmp_socket: launched.private.as_ref().map(|p| p.qmp.clone()),
-            #[cfg(not(unix))]
-            qmp_socket: None,
-            events_port: launched.events_port,
-            #[cfg(unix)]
-            events_socket: launched.private.as_ref().map(|p| p.events.clone()),
-            #[cfg(not(unix))]
-            events_socket: None,
+            engine_console: 0,
+            engine_socket: Some(launched.sockets.console.clone()),
+            qmp_port: 0,
+            qmp_socket: Some(launched.sockets.qmp.clone()),
+            events_port: 0,
+            events_socket: Some(launched.sockets.events.clone()),
             name: launched.name.clone(),
             engine_pid: launched.pid(),
             display_protocol: launched.display_protocol,
@@ -202,14 +193,11 @@ fn host_impl(
     };
     let hosted = start(wake)?;
     let session = hosted.session.clone();
-    #[cfg(unix)]
     if let Some(path) = &hosted.engine_socket {
         link.set_socket(path.clone());
     } else {
         link.set_port(hosted.engine_console);
     }
-    #[cfg(not(unix))]
-    link.set_port(hosted.engine_console);
     let host = Host::new(
         hosted.engine,
         session.clone(),
@@ -253,6 +241,7 @@ fn host_impl(
         control_port: server.local_addr().port(),
         control_socket: control_socket.map(Path::to_path_buf),
         engine_console: hosted.engine_console,
+        engine_socket: hosted.engine_socket,
         started_by: started_by.into(),
         display_protocol: hosted.display_protocol,
         serial_from: link.serial_from(),

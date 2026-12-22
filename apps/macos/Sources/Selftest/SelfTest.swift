@@ -993,16 +993,16 @@ func runSelfTest(library: String, out: String) {
             _ = host
         } else { check("qemu-crash-shows-stopped-unexpectedly", false, ["error": "could not start or read run.json"]) }
         // A QMP quit nobody on the host asked for is the guest powering itself off, which the core calls a clean stop.
-        if let (host, m) = freshlyStarted(), let port = record()?["qmp_port"] as? Int {
+        if let (host, m) = freshlyStarted(), let path = record()?["qmp_socket"] as? String {
             let script = """
             import json, socket, sys
-            s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=20); f = s.makefile("rw"); f.readline()
+            s = socket.socket(socket.AF_UNIX); s.settimeout(20); s.connect(sys.argv[1]); f = s.makefile("rw"); f.readline()
             for c in ("qmp_capabilities", "quit"):
                 f.write(json.dumps({"execute": c}) + "\\n"); f.flush(); f.readline()
             """
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            p.arguments = ["-c", script, "\(port)"]
+            p.arguments = ["-c", script, path]
             try? p.run(); p.waitUntilExit()
             check("guest-power-off-is-a-clean-stop", waitFor(20) { m.state == .stopped && m.failure == nil },
                   ["state": m.state.word, "failure": m.failure ?? "none", "core_state": "\(String(describing: m.coreView?.state))",

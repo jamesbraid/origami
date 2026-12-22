@@ -37,15 +37,11 @@ impl LaunchPlan {
     }
 }
 
-/// The ports and paths the host chose for a launch.
+/// What the host chose for a launch. An engine makes its own console and
+/// control sockets in the machine directory.
 #[derive(Clone, Debug)]
 pub struct Wiring {
     pub display: DisplayRequest,
-    /// The loopback port the engine serves the primary console on.
-    pub console_port: u16,
-    /// The loopback port of the engine's control channel (QMP for QEMU). An
-    /// engine with no use for one ignores it.
-    pub control_port: u16,
     /// Names the engine's process, so the host finds it again.
     pub name: String,
     /// Start with the guest halted, until a `Control::Resume`.

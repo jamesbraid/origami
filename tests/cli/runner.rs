@@ -9,7 +9,6 @@ use origami_machine::control;
 use origami_protocol::{Client, ConsoleData, ErrorKind, Request};
 use serde_json::Value;
 use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::process::Command;
@@ -97,7 +96,7 @@ fn wait_for_text(rx: &mpsc::Receiver<String>, text: &str) -> String {
 }
 
 #[test]
-fn the_run_record_names_every_port_and_who_started_the_machine() {
+fn the_run_record_names_every_endpoint_and_who_started_the_machine() {
     let root = tempfile::tempdir().unwrap();
     let (machine, _guard) = started(root.path(), &[]);
     let text = std::fs::read_to_string(machine.join("state/run.json")).unwrap();
@@ -116,17 +115,25 @@ fn the_run_record_names_every_port_and_who_started_the_machine() {
     }
     assert_eq!(json["started_by"], "cli");
     let r = record(&machine);
-    let mut ports = [r.qmp_port, r.console_port, r.control_port, r.engine_console];
+    let mut ports = [r.console_port, r.control_port];
     assert!(ports.iter().all(|port| *port != 0));
     ports.sort();
-    assert!(ports.windows(2).all(|pair| pair[0] != pair[1]), "{ports:?}");
+    assert!(ports[0] != ports[1], "{ports:?}");
     assert_ne!(r.pid, r.qemu_pid);
-    // QEMU, not the runner, listens on the QMP port and the console chardev.
+    // QEMU listens on these sockets itself, so no port is chosen and handed
+    // over for another process to take first.
+    let (qmp, console) = (r.qmp_socket.unwrap(), r.engine_socket.unwrap());
+    assert_eq!((r.qmp_port, r.engine_console), (0, 0));
+    assert!(qmp.ends_with("state/qmp.sock") && console.ends_with("state/console.sock"));
     let argv = fake_argv(&machine);
-    assert!(argv.contains(&format!("tcp:127.0.0.1:{},server=on,wait=off", r.qmp_port)));
+    assert!(argv.contains(&format!("unix:{},server=on,wait=off", qmp.display())));
     assert!(argv
         .iter()
-        .any(|arg| arg.contains(&format!("port={},server=on", r.engine_console))));
+        .any(|arg| arg.contains(&format!("path={},server=on", console.display()))));
+    assert!(
+        !argv.iter().any(|arg| arg.contains("127.0.0.1")),
+        "QEMU was given a loopback address to listen on: {argv:?}"
+    );
     // The runner says which QEMU it started, when, and with what.
     assert_eq!(r.engine_version.as_deref(), Some("0.0.0 (origami fake)"));
     let now = std::time::SystemTime::now()
@@ -143,6 +150,24 @@ fn the_run_record_names_every_port_and_who_started_the_machine() {
     // An older origami's reader sees the fields it knew.
     let old: Value = serde_json::from_str(&text).unwrap();
     assert!(old["console_port"].is_u64() && old["qmp_port"].is_u64());
+}
+
+/// Whatever listens where QEMU is about to is a leftover or a stranger, and
+/// the start probe, which dials at once, must never reach it.
+#[cfg(unix)]
+#[test]
+fn the_start_probe_never_dials_a_listener_left_at_the_qmp_path() {
+    let root = tempfile::tempdir().unwrap();
+    let machine = create(root.path(), "machine", "origin200-1", &[]);
+    std::fs::create_dir_all(machine.join("state")).unwrap();
+    let stranger = std::os::unix::net::UnixListener::bind(machine.join("state/qmp.sock")).unwrap();
+    stranger.set_nonblocking(true).unwrap();
+    let _guard = Running::new(root.path(), &machine);
+    let mut args = vec!["run", machine.to_str().unwrap()];
+    args.extend(START);
+    ok(root.path(), &args);
+    let dialled = stranger.accept().map(|_| ()).map_err(|e| e.kind());
+    assert_eq!(dialled, Err(std::io::ErrorKind::WouldBlock));
 }
 
 #[test]
@@ -175,7 +200,8 @@ fn a_second_console_client_does_not_hang() {
     // The first client is in, so QEMU's chardev is taken: a direct
     // connection now would wait in the backlog and hear nothing.
     wait_for_text(&out, "console login: ");
-    let mut direct = TcpStream::connect(("127.0.0.1", r.engine_console)).unwrap();
+    let mut direct =
+        origami_protocol::Stream::connect_unix(&r.engine_socket.unwrap(), TIMEOUT).unwrap();
     direct
         .set_read_timeout(Some(Duration::from_millis(500)))
         .unwrap();

@@ -17,9 +17,9 @@ use origami_machine::model::Machine;
 use origami_machine::stores::{FirmwareSet, StorePreparer};
 use origami_machine::supervisor::{ChildIo, Io, ManagedChild};
 use origami_machine::Offering;
+use origami_protocol::Stream;
 use qapi::qmp;
 use serde::{Deserialize, Serialize};
-use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::path::{Path, PathBuf};
 #[cfg(all(test, unix))]
 use std::process::Command;
@@ -74,8 +74,9 @@ struct QemuPlan {
     program: PathBuf,
     args: Vec<String>,
     keymap: PathBuf,
-    qmp_port: u16,
-    console_port: u16,
+    /// QEMU's QMP and console sockets.
+    qmp: PathBuf,
+    console: PathBuf,
     name: String,
     /// The display v3 socket, when the plan has one.
     display: Option<PathBuf>,
@@ -243,14 +244,9 @@ impl Engine for QemuEngine {
         args.splice(0..0, self.rt.data_arguments());
         // A plan touches no program, so it cannot ask QEMU for a backend.
         args.extend(["-audio".into(), "none".into()]);
+        let sockets = runtime::RunSockets::of(dir.path())?;
         runtime::background_arguments(
-            &mut args,
-            &file,
-            &w.once,
-            w.console_port,
-            w.control_port,
-            &w.name,
-            w.paused,
+            &mut args, &file, &w.once, &sockets, false, &w.name, w.paused,
         )?;
         let removable = file
             .drive
@@ -263,8 +259,8 @@ impl Engine for QemuEngine {
             program: self.rt.qemu(),
             args,
             keymap: self.rt.data().join("keymaps/en-us"),
-            qmp_port: w.control_port,
-            console_port: w.console_port,
+            qmp: sockets.qmp,
+            console: sockets.console,
             name: w.name.clone(),
             display: matches!(display, Display::Shm { .. })
                 .then(|| runtime::display_socket(dir.path())),
@@ -291,96 +287,82 @@ impl Engine for QemuEngine {
         if plan.engine() != ENGINE {
             return Err(format!("a {} plan is not a QEMU plan", plan.engine()).into());
         }
-        let mut spec: QemuPlan = serde_json::from_value(plan.payload().clone())?;
+        let spec: QemuPlan = serde_json::from_value(plan.payload().clone())?;
         if !spec.program.is_file() {
             return Err(format!("packaged QEMU missing: {}", spec.program.display()).into());
         }
         if !spec.keymap.is_file() {
             return Err(format!("packaged QEMU keymap missing: {}", spec.keymap.display()).into());
         }
-        std::fs::create_dir_all(plan.dir().join("logs"))?;
-        let mut attempts = 1;
-        'launch: loop {
-            let mut command = runtime::packaged_command(&spec.program);
-            command.args(&spec.args).current_dir(plan.dir());
-            let io = ChildIo::new(Io::Null, Io::Inherit, Io::Pipe);
-            let mut child = ManagedChild::spawn(command, io, false)?;
-            let last_error = Arc::new(Mutex::new(None));
-            let pump = child.take_stderr().map(|stderr| {
-                let last_error = last_error.clone();
-                std::thread::spawn(move || {
-                    let mut collapse = crate::quiet::Collapse::default();
-                    let mut out = |line: &str| eprintln!("{line}");
-                    crate::quiet::lines_lossy(stderr, |line| {
-                        collapse.line(&line, &mut out);
-                        if !line.trim().is_empty() {
-                            *last_error.lock().unwrap() = Some(line);
-                        }
-                    });
-                    collapse.flush(&mut out);
-                })
-            });
-            let record = Record {
-                pid: std::process::id(),
-                qmp_port: spec.qmp_port,
-                console_port: spec.console_port,
-                name: spec.name.clone(),
-                qemu_pid: child.id(),
-                ..Default::default()
-            };
-            let wait = ready::wait_for_qmp(
-                || control::verified_qmp_starting(&record).is_ok(),
-                || child.try_wait().map_err(Into::into),
-                || cancelled(),
-            )?;
-            match wait {
-                ready::Wait::Ready => {}
-                ready::Wait::Exited(status) => {
-                    if let Some(pump) = pump {
-                        let _ = pump.join();
-                    }
-                    let last = last_error.lock().unwrap().clone().unwrap_or_default();
-                    // Another process can take a port between free_port and QEMU's bind.
-                    if runtime::port_was_taken(&last) && attempts < runtime::PORT_ATTEMPTS {
-                        attempts += 1;
-                        let new = runtime::fresh_ports()?;
-                        runtime::retarget_ports(
-                            &mut spec.args,
-                            (spec.console_port, spec.qmp_port),
-                            new,
-                        );
-                        (spec.console_port, spec.qmp_port) = new;
-                        continue 'launch;
-                    }
-                    let detail = if last.is_empty() {
-                        String::new()
-                    } else {
-                        format!(": {last}")
-                    };
-                    return Err(
-                        format!("QEMU exited before QMP was ready ({status}){detail}").into(),
-                    );
-                }
-                ready::Wait::Cancelled => {
-                    // Nothing has greeted yet, so QMP cannot ask QEMU to quit.
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err("the start was cancelled".into());
-                }
-            }
-            return Ok(self.start_session(
-                child,
-                pump,
-                last_error,
-                record,
-                spec.display,
-                spec.removable,
-                spec.heads,
-                wake,
-                None,
-                HostAudio::of(&spec.args),
-            ));
+        for sub in ["logs", "state"] {
+            std::fs::create_dir_all(plan.dir().join(sub))?;
         }
+        let mut command = runtime::packaged_command(&spec.program);
+        command.args(&spec.args).current_dir(plan.dir());
+        let io = ChildIo::new(Io::Null, Io::Inherit, Io::Pipe);
+        let mut child = ManagedChild::spawn(command, io, false)?;
+        let last_error = Arc::new(Mutex::new(None));
+        let pump = child.take_stderr().map(|stderr| {
+            let last_error = last_error.clone();
+            std::thread::spawn(move || {
+                let mut collapse = crate::quiet::Collapse::default();
+                let mut out = |line: &str| eprintln!("{line}");
+                crate::quiet::lines_lossy(stderr, |line| {
+                    collapse.line(&line, &mut out);
+                    if !line.trim().is_empty() {
+                        *last_error.lock().unwrap() = Some(line);
+                    }
+                });
+                collapse.flush(&mut out);
+            })
+        });
+        let record = Record {
+            pid: std::process::id(),
+            qmp_socket: Some(spec.qmp.clone()),
+            engine_socket: Some(spec.console.clone()),
+            name: spec.name.clone(),
+            qemu_pid: child.id(),
+            ..Default::default()
+        };
+        let wait = ready::wait_for_qmp(
+            || control::verified_qmp_starting(&record).is_ok(),
+            || child.try_wait().map_err(Into::into),
+            || cancelled(),
+        )?;
+        match wait {
+            ready::Wait::Ready => {}
+            ready::Wait::Exited(status) => {
+                if let Some(pump) = pump {
+                    let _ = pump.join();
+                }
+                let last = last_error.lock().unwrap().clone().unwrap_or_default();
+                let detail = if last.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {last}")
+                };
+                return Err(format!("QEMU exited before QMP was ready ({status}){detail}").into());
+            }
+            ready::Wait::Cancelled => {
+                // Nothing has greeted yet, so QMP cannot ask QEMU to quit.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("the start was cancelled".into());
+            }
+        }
+        Ok(self.start_session(
+            child,
+            pump,
+            last_error,
+            record,
+            spec.display,
+            spec.removable,
+            spec.heads,
+            wake,
+            None,
+            HostAudio::of(&spec.args),
+            runtime::RunSockets::of(plan.dir())?,
+        ))
     }
 }
 
@@ -390,10 +372,8 @@ impl QemuEngine {
     pub fn adopt(&self, launched: &mut runtime::Launched, wake: Wake) -> Arc<dyn Session> {
         let record = Record {
             pid: std::process::id(),
-            qmp_port: launched.qmp_port,
-            #[cfg(unix)]
-            qmp_socket: launched.private.as_ref().map(|p| p.qmp.clone()),
-            console_port: launched.engine_console,
+            qmp_socket: Some(launched.sockets.qmp.clone()),
+            engine_socket: Some(launched.sockets.console.clone()),
             name: launched.name.clone(),
             qemu_pid: launched.pid(),
             ..Default::default()
@@ -409,6 +389,7 @@ impl QemuEngine {
             wake,
             launched.take_display_guard(),
             launched.host_audio,
+            launched.sockets.clone(),
         )
     }
 
@@ -425,6 +406,7 @@ impl QemuEngine {
         wake: Wake,
         guard: Option<Box<dyn std::any::Any + Send>>,
         host_audio: crate::audio::HostAudio,
+        sockets: runtime::RunSockets,
     ) -> Arc<dyn Session> {
         let id = MachineId(self.next_id.fetch_add(1, Ordering::Relaxed));
         let inner = Arc::new(Inner {
@@ -450,7 +432,7 @@ impl QemuEngine {
             quit_asked: Mutex::new(false),
         });
         std::thread::spawn(move || {
-            monitor(&inner, pump, &last_error, &wake, id);
+            monitor(&inner, pump, &last_error, &sockets, &wake, id);
             // Nothing may connect to a machine that has exited.
             drop(guard);
         });
@@ -579,6 +561,7 @@ fn monitor(
     inner: &Inner,
     pump: Option<std::thread::JoinHandle<()>>,
     last_error: &Mutex<Option<String>>,
+    sockets: &runtime::RunSockets,
     wake: &Wake,
     id: MachineId,
 ) {
@@ -602,6 +585,11 @@ fn monitor(
     };
     // The runner's stderr is runner.log: say why QEMU ended, not only what it printed.
     eprintln!("origami: {}", exit_text(&exit));
+    // QEMU leaves its listening sockets behind, and Windows tools cannot even stat one.
+    // Removed before the exit is told, so a restart's new sockets are never the ones removed.
+    for path in [&sockets.console, &sockets.qmp, &sockets.events] {
+        let _ = std::fs::remove_file(path);
+    }
     *inner.exit.lock().unwrap() = Some(exit);
     inner.exited.notify_all();
     wake(id);
@@ -640,6 +628,36 @@ pub(crate) fn screendump_target(
         Some((device, head)) => Ok((Some(device.clone()), Some(i64::from(*head)))),
         None if heads.is_empty() && head == 0 => Ok((None, None)),
         None => Err(format!("head {head} does not exist").into()),
+    }
+}
+
+/// QEMU's console chardev, which serves one client.
+struct SocketConsole(Stream);
+
+impl std::io::Read for SocketConsole {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl std::io::Write for SocketConsole {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl ConsoleIo for SocketConsole {
+    fn split(
+        self: Box<Self>,
+    ) -> std::io::Result<(
+        Box<dyn std::io::Read + Send>,
+        Box<dyn std::io::Write + Send>,
+    )> {
+        let reader = self.0.try_clone()?;
+        Ok((Box::new(SocketConsole(reader)), self))
     }
 }
 
@@ -745,9 +763,13 @@ impl Session for QemuSession {
         if self.console_taken.swap(true, Ordering::SeqCst) {
             return Err("the console is already open".into());
         }
-        let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.record.console_port);
-        match TcpStream::connect_timeout(&address.into(), Duration::from_secs(5)) {
-            Ok(stream) => Ok(Box::new(stream)),
+        let socket = self
+            .record
+            .engine_socket
+            .as_deref()
+            .ok_or("no console socket")?;
+        match Stream::connect_unix(socket, Duration::from_secs(5)) {
+            Ok(stream) => Ok(Box::new(SocketConsole(stream))),
             Err(error) => {
                 self.console_taken.store(false, Ordering::SeqCst);
                 Err(error.into())
@@ -824,12 +846,8 @@ impl Session for QemuSession {
             Stop::Force => {
                 {
                     let mut child = self.inner.child.lock().unwrap();
-                    if self.record.qmp_socket.is_some() {
-                        if child.try_wait()?.is_none() {
-                            child.kill()?;
-                        }
-                    } else {
-                        let _ = child.kill();
+                    if child.try_wait()?.is_none() {
+                        child.kill()?;
                     }
                 }
                 if self.wait_exit(Some(Duration::from_secs(30))) {
@@ -974,6 +992,47 @@ mod tests {
         // No named device: only the primary console, and no head to give.
         assert_eq!(screendump_target(&[], 0).unwrap(), (None, None));
         assert!(screendump_target(&[], 1).is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_exit_monitor_removes_the_run_sockets_before_it_reports_the_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let sockets = runtime::RunSockets {
+            console: dir.path().join("console.sock"),
+            qmp: dir.path().join("qmp.sock"),
+            events: dir.path().join("events.sock"),
+        };
+        for path in [&sockets.console, &sockets.qmp, &sockets.events] {
+            std::fs::write(path, b"").unwrap();
+        }
+        let inner = Inner {
+            child: Mutex::new(Command::new("true").spawn().unwrap().into()),
+            exit: Mutex::new(None),
+            exited: Condvar::new(),
+            polled: Polled::new((RunState::Running, None)),
+            gate: Mutex::new(()),
+        };
+        let seen = Arc::new(Mutex::new(None));
+        let wake: Wake = {
+            let (seen, paths) = (seen.clone(), sockets.clone());
+            Arc::new(move |_| {
+                *seen.lock().unwrap() =
+                    Some(paths.qmp.exists() || paths.console.exists() || paths.events.exists());
+            })
+        };
+
+        monitor(
+            &inner,
+            None,
+            &Mutex::new(None),
+            &sockets,
+            &wake,
+            MachineId(1),
+        );
+
+        assert_eq!(*seen.lock().unwrap(), Some(false));
+        assert!(inner.exit.lock().unwrap().is_some());
     }
 
     /// A UI thread asks for the status every frame, so a QMP that accepts and

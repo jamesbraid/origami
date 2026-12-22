@@ -85,10 +85,7 @@ fn connect(port: u16, socket: Option<&Path>, stop: &AtomicBool) -> Option<Stream
     let deadline = Instant::now() + Duration::from_secs(10);
     while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
         let connected = match socket {
-            #[cfg(unix)]
-            Some(path) => std::os::unix::net::UnixStream::connect(path).map(Stream::Unix),
-            #[cfg(not(unix))]
-            Some(_) => return None,
+            Some(path) => Stream::connect_unix(path, Duration::from_secs(2)),
             None => TcpStream::connect(("127.0.0.1", port)).map(Stream::Tcp),
         };
         if let Ok(s) = connected {

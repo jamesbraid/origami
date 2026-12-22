@@ -35,14 +35,11 @@ fn a_machine_runs_in_the_background_and_stops() {
 
     // The runner gave QEMU the control endpoints the product relies on.
     let argv = fake_argv(&machine);
-    assert!(
-        argv.iter().any(|arg| arg.starts_with("tcp:127.0.0.1:")),
-        "{argv:?}"
-    );
+    assert!(argv.iter().any(|arg| arg.starts_with("unix:")), "{argv:?}");
     assert!(support::has_option(&argv, "-display", "none"), "{argv:?}");
     assert!(
         argv.iter()
-            .any(|arg| arg.starts_with("socket,id=origami-console,host=127.0.0.1,port=")),
+            .any(|arg| arg.starts_with("socket,id=origami-console,path=")),
         "{argv:?}"
     );
 

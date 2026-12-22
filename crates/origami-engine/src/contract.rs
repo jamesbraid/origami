@@ -414,22 +414,6 @@ pub fn lifecycle(h: &dyn Harness) {
     wait_until("the forced exit wake", || woken.load(Ordering::SeqCst) >= 2);
 }
 
-/// A launch whose console port is already taken still starts, on another.
-pub fn launch_survives_a_taken_port(h: &dyn Harness) {
-    let fixture = fixture(h, "taken-port", true);
-    let mut wiring = h.wiring("taken-port");
-    // Bind first and hand that port over, so no other test can take it in between.
-    let held = std::net::TcpListener::bind("127.0.0.1:0").expect("hold");
-    wiring.console_port = held.local_addr().expect("held port").port();
-    let plan = h
-        .engine()
-        .plan(&fixture.machine, &fixture.dir, &wiring)
-        .expect("plan");
-    let (wake, _) = counter();
-    let session = h.engine().launch(plan, wake).expect("launch");
-    session.stop(Stop::Force).expect("force stop");
-}
-
 /// A plan to launch a machine of the suite's making, and its directory, for a
 /// test of one launch.
 pub fn plan_for(h: &dyn Harness, name: &str) -> (LaunchPlan, MachineDir) {

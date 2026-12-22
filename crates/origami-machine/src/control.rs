@@ -9,9 +9,10 @@ use std::path::Path;
 pub struct Record {
     /// The runner's process id.
     pub pid: u32,
-    /// QEMU's own QMP endpoint. The runner never holds it open.
+    /// QEMU's own QMP endpoint on loopback, in a record an older origami
+    /// wrote; zero when `qmp_socket` names it. The runner never holds it open.
     pub qmp_port: u16,
-    /// QEMU's private QMP socket, when it does not use TCP.
+    /// QEMU's QMP socket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qmp_socket: Option<std::path::PathBuf>,
     /// The runner's raw console port. An older origami's record has QEMU's
@@ -31,6 +32,9 @@ pub struct Record {
     /// when absent.
     #[serde(default)]
     pub engine_console: u16,
+    /// The same chardev when it is a Unix socket, which is every QEMU run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_socket: Option<std::path::PathBuf>,
     /// `cli` or `app`; empty in a record an older origami wrote.
     #[serde(default)]
     pub started_by: String,
@@ -103,6 +107,9 @@ pub fn clear_exit(dir: &Path) {
     let _ = fs::remove_file(stop_note_path(dir));
 }
 
+/// A loopback port nothing held a moment ago. Another process can take it
+/// before the caller binds it, so use it only for an engine that must bind a
+/// TCP port itself.
 pub fn free_port() -> Result<u16> {
     Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
 }

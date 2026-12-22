@@ -1008,8 +1008,10 @@ def first_light(quick=False, gpu=False):
 def qmp(machine_dir, command, **arguments):
     """One QMP command to a running machine; the reply."""
     import socket
-    port = json.load(open(os.path.join(machine_dir, "state", "run.json")))["qmp_port"]
-    with socket.create_connection(("127.0.0.1", port), timeout=10) as c:
+    path = json.load(open(os.path.join(machine_dir, "state", "run.json")))["qmp_socket"]
+    with socket.socket(socket.AF_UNIX) as c:
+        c.settimeout(10)
+        c.connect(path)
         f = c.makefile("rw")
         f.readline()
         for cmd in ({"execute": "qmp_capabilities"}, {"execute": command, "arguments": arguments}):

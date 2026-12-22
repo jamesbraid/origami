@@ -2042,8 +2042,6 @@ impl MachineInner {
         }
         let wiring = Wiring {
             display: DisplayRequest::Shared { gpu: None },
-            console_port: origami_machine::control::free_port().map_err(CoreError::machine)?,
-            control_port: origami_machine::control::free_port().map_err(CoreError::machine)?,
             name: format!("origami-{}", self.name),
             paused: false,
             shares: None,

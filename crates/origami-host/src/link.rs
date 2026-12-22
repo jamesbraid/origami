@@ -35,7 +35,6 @@ pub struct Link {
 struct Inner {
     writer: Option<RingWriter>,
     stream: Option<Stream>,
-    #[cfg(unix)]
     socket: Option<PathBuf>,
 }
 
@@ -55,7 +54,6 @@ impl Link {
             inner: Mutex::new(Inner {
                 writer: None,
                 stream: None,
-                #[cfg(unix)]
                 socket: None,
             }),
         });
@@ -78,7 +76,6 @@ impl Link {
         self.port.store(port, Ordering::Release);
     }
 
-    #[cfg(unix)]
     pub fn set_socket(&self, path: PathBuf) {
         self.lock().socket = Some(path);
     }
@@ -94,10 +91,7 @@ impl Link {
             return Ok(());
         }
         let port = self.port.load(Ordering::Acquire);
-        #[cfg(unix)]
         let socket = g.socket.clone();
-        #[cfg(not(unix))]
-        let socket: Option<PathBuf> = None;
         if port == 0 && socket.is_none() {
             return Err(io::Error::other("the console endpoint is not known yet"));
         }
@@ -109,8 +103,7 @@ impl Link {
         // one logged in between is lost to the ring, never to the log.
         let (missed, _) = read_range(&self.log, self.log_from);
         let connected = match socket {
-            #[cfg(unix)]
-            Some(path) => std::os::unix::net::UnixStream::connect(path).map(Stream::Unix),
+            Some(path) => Stream::connect_unix(&path, Duration::from_secs(2)),
             _ => TcpStream::connect_timeout(&addr.into(), Duration::from_secs(2)).map(Stream::Tcp),
         };
         let stream = match connected {

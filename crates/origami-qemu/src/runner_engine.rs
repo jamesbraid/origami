@@ -1454,7 +1454,7 @@ fn qmp_quiet(dir: &Path) -> bool {
 }
 
 fn has_private_qmp(dir: &Path) -> bool {
-    machine_control::read(dir).is_ok_and(|record| record.qmp_socket.is_some())
+    machine_control::read(dir).is_ok_and(|record| record.control_socket.is_some())
 }
 
 const NOTE_POLL: Duration = Duration::from_millis(50);
@@ -1875,8 +1875,6 @@ mod tests {
             origami_machine::model::Machine::from_file(&crate::test_machines(), &file).unwrap();
         let wiring = Wiring {
             display: origami_engine::DisplayRequest::None,
-            console_port: 0,
-            control_port: 0,
             name: "m".into(),
             paused: false,
             shares: None,
@@ -1974,6 +1972,7 @@ mod tests {
         let record = machine_control::Record {
             pid: std::process::id(),
             qmp_socket: Some(path.join("unavailable-qmp")),
+            control_socket: Some(path.join("unavailable-control")),
             ..Default::default()
         };
         machine_control::write(path, &record).unwrap();
@@ -2021,6 +2020,7 @@ mod tests {
             pid: std::process::id(),
             qmp_port: port,
             qmp_socket: private_qmp.then(|| dir.join("unavailable-qmp")),
+            control_socket: private_qmp.then(|| dir.join("unavailable-control")),
             ..Default::default()
         };
         machine_control::write(&dir, &record).unwrap();

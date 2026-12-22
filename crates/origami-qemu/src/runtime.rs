@@ -296,12 +296,64 @@ pub fn display_socket(dir: &Path) -> PathBuf {
     if own.as_os_str().len() <= SOCKET_PATH_MAX {
         return own;
     }
-    let base = if cfg!(windows) {
+    socket_tmp().join(format!("{}.sock", shm_name(dir)))
+}
+
+fn socket_tmp() -> PathBuf {
+    if cfg!(windows) {
         std::env::temp_dir()
     } else {
         PathBuf::from("/tmp")
-    };
-    base.join(format!("{}.sock", shm_name(dir)))
+    }
+}
+
+/// The Unix sockets QEMU listens on for a run: its console chardev, QMP, and
+/// a second QMP that only hears events.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunSockets {
+    pub console: PathBuf,
+    pub qmp: PathBuf,
+    pub events: PathBuf,
+}
+
+impl RunSockets {
+    /// `state/{console,qmp,events}.sock`, or a short name in the temporary
+    /// directory when that path is too long for a socket. Errors when even
+    /// that is too long.
+    pub fn of(dir: &Path) -> Result<Self> {
+        let dir = &plain_path(dir);
+        let at = |name: &str| -> Result<PathBuf> {
+            let own = dir.join("state").join(format!("{name}.sock"));
+            if own.as_os_str().len() <= SOCKET_PATH_MAX {
+                return Ok(own);
+            }
+            let short = socket_tmp().join(format!("{}-{name}.sock", shm_name(dir)));
+            if short.as_os_str().len() > SOCKET_PATH_MAX {
+                return Err(format!(
+                    "the temporary directory is too deep for a socket: {}",
+                    short.display()
+                )
+                .into());
+            }
+            Ok(short)
+        };
+        Ok(Self {
+            console: at("console")?,
+            qmp: at("qmp")?,
+            events: at("events")?,
+        })
+    }
+}
+
+#[cfg(unix)]
+impl From<&run_record::PrivatePaths> for RunSockets {
+    fn from(paths: &run_record::PrivatePaths) -> Self {
+        Self {
+            console: paths.console.clone(),
+            qmp: paths.qmp.clone(),
+            events: paths.events.clone(),
+        }
+    }
 }
 
 /// The display device id and head number of each graphic head, in head order.
@@ -1426,10 +1478,8 @@ pub struct LaunchOptions {
 pub struct Launched {
     child: Option<ManagedChild>,
     pid: u32,
-    pub qmp_port: u16,
-    pub events_port: u16,
-    /// QEMU's console chardev, which only the runner connects to.
-    pub engine_console: u16,
+    /// QEMU's console chardev, QMP and event stream.
+    pub sockets: RunSockets,
     #[cfg(unix)]
     pub private: Option<run_record::PrivatePaths>,
     pub name: String,
@@ -1474,8 +1524,8 @@ impl Launched {
     }
 }
 
-/// Start QEMU for the machine in `dir`, with its console and QMP on private
-/// loopback ports, and return once QMP answers. The caller serves the
+/// Start QEMU for the machine in `dir`, with its console and QMP on Unix
+/// sockets, and return once QMP answers. The caller serves the
 /// machine's console and control sockets and writes the run record. A cancel
 /// file or a signal `interrupt` caught ends the start; it is dropped once QEMU answers.
 #[allow(clippy::too_many_arguments)]
@@ -1722,24 +1772,12 @@ pub fn launch(
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     );
     #[cfg(unix)]
-    let (mut engine_console, mut qmp_port, mut events_port) = if let Some(paths) = &private {
-        private_background_arguments(&mut args, file, once, paths, &name, paused)?;
-        (0, 0, 0)
-    } else {
-        let (console, qmp) = fresh_ports()?;
-        background_arguments(&mut args, file, once, console, qmp, &name, paused)?;
-        let events = fresh_port_apart(&[console, qmp])?;
-        args.extend(["-qmp".into(), qmp_endpoint(events)]);
-        (console, qmp, events)
-    };
+    let sockets = private
+        .as_ref()
+        .map_or_else(|| RunSockets::of(dir), |p| Ok(RunSockets::from(p)))?;
     #[cfg(not(unix))]
-    let (mut engine_console, mut qmp_port, mut events_port) = {
-        let (console, qmp) = fresh_ports()?;
-        background_arguments(&mut args, file, once, console, qmp, &name, paused)?;
-        let events = fresh_port_apart(&[console, qmp])?;
-        args.extend(["-qmp".into(), qmp_endpoint(events)]);
-        (console, qmp, events)
-    };
+    let sockets = RunSockets::of(dir)?;
+    background_arguments(&mut args, file, once, &sockets, true, &name, paused)?;
     let removable = file
         .drive
         .iter()
@@ -1748,136 +1786,130 @@ pub fn launch(
         .map(|(index, drive)| (drive.name.clone(), format!("drive{index}")))
         .collect();
     let heads = head_devices(machines, offering, file);
-    let mut attempts = 1;
-    'launch: loop {
-        check()?;
-        let mut command = packaged_command(&qemu);
-        // QEMU's error output goes through `quiet::relay`, which collapses repeats.
-        command.args(&args).current_dir(dir);
-        // The listening socket is made close-on-exec; QEMU is told its number.
-        #[cfg(unix)]
-        if let Display::ShmV4 { fd: Some(fd) } = display {
-            use std::os::unix::process::CommandExt;
-            // SAFETY: only async-signal-safe fcntl runs between fork and exec.
-            unsafe {
-                command.pre_exec(move || {
-                    if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
+    check()?;
+    // Whatever is at these paths is a dead run's leftover, which the probe must not dial.
+    #[cfg(unix)]
+    let ours = private.is_none();
+    #[cfg(not(unix))]
+    let ours = true;
+    if ours {
+        for path in [&sockets.console, &sockets.qmp, &sockets.events] {
+            let _ = fs::remove_file(path);
         }
-        let mut child = ManagedChild::spawn(
-            command,
-            ChildIo::new(Io::Null, Io::Inherit, Io::Pipe),
-            options.runner.lifetime == Lifetime::TiedToHost,
-        )?;
-        let relay = child
-            .take_stderr()
-            .map(|stderr| std::thread::spawn(move || crate::quiet::relay(stderr)));
-        let probe = run_record::Record {
-            pid: std::process::id(),
-            qmp_port,
-            #[cfg(unix)]
-            qmp_socket: private.as_ref().map(|p| p.qmp.clone()),
-            console_port: engine_console,
-            name: name.clone(),
-            qemu_pid: child.id(),
-            ..Default::default()
-        };
-        let wait = ready::wait_for_qmp(
-            || control::verified_qmp_starting(&probe).is_ok(),
-            || child.try_wait().map_err(Into::into),
-            cancelled,
-        )?;
-        // Signals act as usual again once QEMU has answered, and one that came
-        // with the greeting still counts. A retry keeps them held.
-        if matches!(wait, ready::Wait::Ready) {
-            drop(interrupt.take());
-        }
-        match wait {
-            ready::Wait::Ready if !cancelled() => {
-                return Ok(Launched {
-                    pid: child.id(),
-                    child: Some(child),
-                    qmp_port,
-                    events_port,
-                    engine_console,
-                    #[cfg(unix)]
-                    private: private.clone(),
-                    name,
-                    removable,
-                    heads,
-                    display: matches!(display, Display::Shm { .. } | Display::ShmV4 { .. }).then(
-                        || {
-                            #[cfg(unix)]
-                            if let Some(paths) = &private {
-                                return paths.display.clone();
-                            }
-                            display_socket(dir)
-                        },
-                    ),
-                    display_protocol: match display {
-                        Display::Shm { .. } => 3,
-                        Display::ShmV4 { .. } => 4,
-                        _ => 0,
-                    },
-                    command_line: std::iter::once(qemu.display().to_string())
-                        .chain(args.iter().cloned())
-                        .collect(),
-                    host_audio,
-                    #[cfg(unix)]
-                    display_listener,
-                    _lock: lock,
-                    _marker: marker,
-                    _share_net: share_net,
-                });
-            }
-            ready::Wait::Exited(status) => {
-                // Another process can take a port between free_port and QEMU's bind.
-                let last = relay
-                    .and_then(|r| r.join().ok().flatten())
-                    .unwrap_or_default();
-                if qmp_port != 0 && port_was_taken(&last) && attempts < PORT_ATTEMPTS {
-                    attempts += 1;
-                    let new = fresh_ports()?;
-                    retarget_ports(&mut args, (engine_console, qmp_port), new);
-                    (engine_console, qmp_port) = new;
-                    let events = fresh_port_apart(&[engine_console, qmp_port])?;
-                    retarget_ports(&mut args, (0, events_port), (0, events));
-                    events_port = events;
-                    continue 'launch;
+    }
+    let mut command = packaged_command(&qemu);
+    // QEMU's error output goes through `quiet::relay`, which collapses repeats.
+    command.args(&args).current_dir(dir);
+    // The listening socket is made close-on-exec; QEMU is told its number.
+    #[cfg(unix)]
+    if let Display::ShmV4 { fd: Some(fd) } = display {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: only async-signal-safe fcntl runs between fork and exec.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
                 }
-                let hint = network_hint(file).map_or(String::new(), |hint| format!("\n{hint}"));
-                return Err(format!("QEMU exited before QMP was ready ({status}){hint}").into());
-            }
-            ready::Wait::Ready | ready::Wait::Cancelled => {
-                // A cancelled start ends QEMU outright, greeted or not.
-                child.kill()?;
-                child.wait()?;
-                return Err("the start was cancelled".into());
-            }
+                Ok(())
+            });
+        }
+    }
+    let mut child = ManagedChild::spawn(
+        command,
+        ChildIo::new(Io::Null, Io::Inherit, Io::Pipe),
+        options.runner.lifetime == Lifetime::TiedToHost,
+    )?;
+    if let Some(stderr) = child.take_stderr() {
+        std::thread::spawn(move || crate::quiet::relay(stderr));
+    }
+    let probe = run_record::Record {
+        pid: std::process::id(),
+        qmp_socket: Some(sockets.qmp.clone()),
+        name: name.clone(),
+        qemu_pid: child.id(),
+        ..Default::default()
+    };
+    let wait = ready::wait_for_qmp(
+        || control::verified_qmp_starting(&probe).is_ok(),
+        || child.try_wait().map_err(Into::into),
+        cancelled,
+    )?;
+    // Signals act as usual again once QEMU has answered, and one that came
+    // with the greeting still counts.
+    if matches!(wait, ready::Wait::Ready) {
+        drop(interrupt.take());
+    }
+    match wait {
+        ready::Wait::Ready if !cancelled() => Ok(Launched {
+            pid: child.id(),
+            child: Some(child),
+            sockets,
+            #[cfg(unix)]
+            private: private.clone(),
+            name,
+            removable,
+            heads,
+            display: matches!(display, Display::Shm { .. } | Display::ShmV4 { .. }).then(|| {
+                #[cfg(unix)]
+                if let Some(paths) = &private {
+                    return paths.display.clone();
+                }
+                display_socket(dir)
+            }),
+            display_protocol: match display {
+                Display::Shm { .. } => 3,
+                Display::ShmV4 { .. } => 4,
+                _ => 0,
+            },
+            command_line: std::iter::once(qemu.display().to_string())
+                .chain(args.iter().cloned())
+                .collect(),
+            host_audio,
+            #[cfg(unix)]
+            display_listener,
+            _lock: lock,
+            _marker: marker,
+            _share_net: share_net,
+        }),
+        ready::Wait::Exited(status) => {
+            let hint = network_hint(file).map_or(String::new(), |hint| format!("\n{hint}"));
+            Err(format!("QEMU exited before QMP was ready ({status}){hint}").into())
+        }
+        ready::Wait::Ready | ready::Wait::Cancelled => {
+            // A cancelled start ends QEMU outright, greeted or not.
+            child.kill()?;
+            child.wait()?;
+            Err("the start was cancelled".into())
         }
     }
 }
 
 /// The options a background run adds to [`arguments_with`]: the console and
-/// QMP endpoints on loopback ports, the process name, `-S` for a start
-/// paused, and the unsupported options last.
+/// QMP endpoints on Unix sockets, and an events-only QMP when `events` is
+/// given, the process name, `-S` for a start paused, and the unsupported
+/// options last.
 pub(crate) fn background_arguments(
     args: &mut Vec<String>,
     file: &MachineFile,
     once: &[String],
-    console_port: u16,
-    qmp_port: u16,
+    sockets: &RunSockets,
+    events: bool,
     name: &str,
     paused: bool,
 ) -> Result<()> {
-    log_primary_serial(args, console_chardev(console_port))?;
+    let serial = format!(
+        "socket,id=origami-console,path={},server=on,wait=off,logfile=logs/serial.log,logappend=on",
+        qemu_path_option(&sockets.console)
+    );
+    log_primary_serial(args, serial)?;
+    let monitors = [Some(&sockets.qmp), events.then_some(&sockets.events)];
+    for path in monitors.into_iter().flatten() {
+        args.extend([
+            "-qmp".into(),
+            format!("unix:{},server=on,wait=off", qemu_path_option(path)),
+        ]);
+    }
     args.extend([
-        "-qmp".into(),
-        qmp_endpoint(qmp_port),
         "-name".into(),
         // Names the vCPU threads ("CPU 0/TCG"); macOS reports no usable ids.
         format!("{name},debug-threads=on"),
@@ -1910,80 +1942,6 @@ fn check_private_launch(
         "user" if allow_user_network => Ok(()),
         "private" if allow_user_network && file.network.endpoint.is_none() => Ok(()),
         _ => Err("private runner requires offline, user, or hosted private networking".into()),
-    }
-}
-
-#[cfg(unix)]
-fn private_background_arguments(
-    args: &mut Vec<String>,
-    file: &MachineFile,
-    once: &[String],
-    paths: &run_record::PrivatePaths,
-    name: &str,
-    paused: bool,
-) -> Result<()> {
-    let serial = format!(
-        "socket,id=origami-console,path={},server=on,wait=off,logfile=logs/serial.log,logappend=on",
-        qemu_path_option(&paths.console)
-    );
-    log_primary_serial(args, serial)?;
-    for path in [&paths.qmp, &paths.events] {
-        args.extend([
-            "-qmp".into(),
-            format!("unix:{},server=on,wait=off", qemu_path_option(path)),
-        ]);
-    }
-    args.extend(["-name".into(), format!("{name},debug-threads=on")]);
-    if paused {
-        args.push("-S".into());
-    }
-    append_extra_args(args, file, once)
-}
-
-pub(crate) const PORT_ATTEMPTS: u32 = 4;
-
-fn console_chardev(port: u16) -> String {
-    format!("socket,id=origami-console,host=127.0.0.1,port={port},server=on,wait=off,logfile=logs/serial.log,logappend=on")
-}
-
-fn qmp_endpoint(port: u16) -> String {
-    format!("tcp:127.0.0.1:{port},server=on,wait=off")
-}
-
-/// Fresh loopback ports for a launch that lost the race for its first pair.
-pub(crate) fn fresh_ports() -> Result<(u16, u16)> {
-    let console = run_record::free_port()?;
-    let mut qmp = run_record::free_port()?;
-    while qmp == console {
-        qmp = run_record::free_port()?;
-    }
-    Ok((console, qmp))
-}
-
-fn fresh_port_apart(taken: &[u16]) -> Result<u16> {
-    loop {
-        let port = run_record::free_port()?;
-        if !taken.contains(&port) {
-            return Ok(port);
-        }
-    }
-}
-
-/// Whether QEMU's last error says a port it was told to listen on was taken.
-pub(crate) fn port_was_taken(last_error: &str) -> bool {
-    // Windows words the same failure differently (WSAEADDRINUSE, 10048).
-    last_error.contains("Address already in use")
-        || last_error.contains("Only one usage of each socket address")
-}
-
-/// Swap the ports [`background_arguments`] wrote for new ones.
-pub(crate) fn retarget_ports(args: &mut [String], old: (u16, u16), new: (u16, u16)) {
-    for arg in args {
-        if *arg == console_chardev(old.0) {
-            *arg = console_chardev(new.0);
-        } else if *arg == qmp_endpoint(old.1) {
-            *arg = qmp_endpoint(new.1);
-        }
     }
 }
 
@@ -2346,7 +2304,8 @@ mod tests {
         let offering = preset(&machines, "origin200-1").unwrap();
         let file = machine(offering);
         let mut args = vec!["-serial".into(), "stdio".into()];
-        private_background_arguments(&mut args, &file, &[], &paths, "test", false).unwrap();
+        let sockets = RunSockets::from(&paths);
+        background_arguments(&mut args, &file, &[], &sockets, true, "test", false).unwrap();
         let joined = args.join(" ");
         assert!(joined.contains("path=/private/"), "{joined}");
         assert!(joined.contains("unix:/private/"), "{joined}");
@@ -2364,7 +2323,8 @@ mod tests {
         let file = machine(preset(&machines, "origin200-1").unwrap());
         for paused in [false, true] {
             let mut args = vec!["-serial".into(), "stdio".into()];
-            private_background_arguments(&mut args, &file, &[], &paths, "test", paused).unwrap();
+            let sockets = RunSockets::from(&paths);
+            background_arguments(&mut args, &file, &[], &sockets, true, "test", paused).unwrap();
             assert_eq!(args.iter().any(|arg| arg == "-S"), paused);
         }
     }
@@ -3636,6 +3596,45 @@ mod tests {
         ));
         assert_eq!(display_socket(&edge).as_os_str().len(), SOCKET_PATH_MAX);
         assert!(display_socket(&edge).starts_with(&edge));
+    }
+
+    #[test]
+    fn a_run_listens_on_sockets_in_its_directory_and_no_port() {
+        let dir = Path::new("/machines/o2");
+        let sockets = RunSockets::of(dir).unwrap();
+        assert_eq!(sockets.qmp, dir.join("state/qmp.sock"));
+        assert_eq!(sockets.console, dir.join("state/console.sock"));
+        assert_eq!(sockets.events, dir.join("state/events.sock"));
+        let machines = test_machines();
+        let file = machine(preset(&machines, "origin200-1").unwrap());
+        let mut args = vec!["-serial".into(), "stdio".into()];
+        background_arguments(&mut args, &file, &[], &sockets, true, "test", false).unwrap();
+        let joined = args.join(" ");
+        assert!(
+            joined.contains("unix:/machines/o2/state/qmp.sock,server=on"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("path=/machines/o2/state/console.sock,server=on"),
+            "{joined}"
+        );
+        assert!(
+            !joined.contains("127.0.0.1") && !joined.contains("tcp:"),
+            "{joined}"
+        );
+    }
+
+    #[test]
+    fn run_sockets_of_a_deep_directory_get_short_distinct_names() {
+        let long = PathBuf::from(format!("/machines/{}", "x".repeat(120)));
+        let other = PathBuf::from(format!("/machines/{}", "y".repeat(120)));
+        let sockets = RunSockets::of(&long).unwrap();
+        let all = [&sockets.console, &sockets.qmp, &sockets.events];
+        assert!(all.iter().all(|p| p.as_os_str().len() <= SOCKET_PATH_MAX));
+        let names: std::collections::HashSet<_> =
+            all.iter().map(|p| p.file_name().unwrap()).collect();
+        assert_eq!(names.len(), 3);
+        assert_ne!(sockets, RunSockets::of(&other).unwrap());
     }
 
     #[test]

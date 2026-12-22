@@ -5,7 +5,6 @@
 use origami_engine::contract::{self, Harness};
 use origami_engine::{Control, DisplayRequest, Engine, LaunchPlan, Session, Wake, Wiring};
 use origami_iris::IrisEngine;
-use origami_machine::control::free_port;
 use origami_machine::dir::MachineDir;
 use origami_machine::stores::FirmwareSet;
 use std::io::{Read, Write};
@@ -79,8 +78,6 @@ impl Harness for IrisHarness {
     fn wiring(&self, name: &str) -> Wiring {
         Wiring {
             display: DisplayRequest::None,
-            console_port: free_port().unwrap(),
-            control_port: free_port().unwrap(),
             name: name.into(),
             paused: false,
             shares: None,
