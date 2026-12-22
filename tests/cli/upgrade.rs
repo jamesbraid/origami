@@ -171,7 +171,7 @@ fn origin200_upgrades_once_and_keeps_its_nvram_drives_and_forwards() {
 
     // Other commands send the machine to upgrade and leave it alone.
     let before = snapshot(&machine);
-    let output = origami(root.path(), &["validate", path]);
+    let output = origami(root.path(), &["config", "validate", "-m", path]);
     assert!(!output.status.success());
     assert!(
         // macOS reports temporary directories through the /private symlink.
@@ -184,7 +184,7 @@ fn origin200_upgrades_once_and_keeps_its_nvram_drives_and_forwards() {
     );
     assert_eq!(snapshot(&machine), before);
 
-    let output = origami(root.path(), &["upgrade", path]);
+    let output = origami(root.path(), &["config", "upgrade", "-m", path]);
     assert!(output.status.success(), "{}", stderr(&output));
     let state = |name: &str| fs::read(machine.join("state").join(name)).unwrap();
     assert_eq!(state("nvram0.raw"), [0x5a; 32768]);
@@ -199,14 +199,14 @@ fn origin200_upgrades_once_and_keeps_its_nvram_drives_and_forwards() {
         text.contains("[[pipe]]\nslot = \"pci-5\"\nfamily = \"psitech\"\nproduct = \"rad4\""),
         "{text}"
     );
-    let output = origami(root.path(), &["show", path]);
+    let output = origami(root.path(), &["config", "show", "-m", path]);
     assert!(output.status.success(), "{}", stderr(&output));
     let shown = String::from_utf8_lossy(&output.stdout);
     assert!(shown.contains("forward ssh: tcp 127.0.0.1:2222 -> guest:22"));
     assert!(shown.contains("system: disk at scsi.0:1 (drives/system.qcow2)"));
 
     let before = snapshot(&machine);
-    let output = origami(root.path(), &["upgrade", path]);
+    let output = origami(root.path(), &["config", "upgrade", "-m", path]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(String::from_utf8_lossy(&output.stdout).contains("needs no upgrade"));
     assert_eq!(snapshot(&machine), before);
@@ -222,7 +222,7 @@ fn origin2000_and_onyx2_read_the_io_prom_given() {
         let path = machine.to_str().unwrap();
         let output = origami(
             root.path(),
-            &["upgrade", path, "--io-prom", io_prom.to_str().unwrap()],
+            &["config", "upgrade", "-m", path, "--io-prom", io_prom.to_str().unwrap()],
         );
         assert!(output.status.success(), "{name}: {}", stderr(&output));
         let arguments = support::init_args(root.path());
@@ -238,7 +238,7 @@ fn origin2000_and_onyx2_read_the_io_prom_given() {
             fs::read(machine.join("state/nvram0.raw")).unwrap(),
             [0x5a; 32768]
         );
-        let output = origami(root.path(), &["validate", path]);
+        let output = origami(root.path(), &["config", "validate", "-m", path]);
         assert!(output.status.success(), "{name}: {}", stderr(&output));
     }
 }
@@ -260,7 +260,7 @@ fn a_failed_upgrade_changes_nothing_and_a_later_one_keeps_every_old_file() {
     let upgrade = || {
         origami(
             root.path(),
-            &["upgrade", path, "--io-prom", io_prom.to_str().unwrap()],
+            &["config", "upgrade", "-m", path, "--io-prom", io_prom.to_str().unwrap()],
         )
     };
     let before = snapshot(&machine);
@@ -281,7 +281,7 @@ fn a_failed_upgrade_changes_nothing_and_a_later_one_keeps_every_old_file() {
     let state = |name: &str| fs::read(machine.join("state").join(name)).unwrap();
     assert_eq!(state("nvram0-clock.raw"), [0; 16]);
     assert_eq!(state("io0-flash.raw"), [0; 1048576]);
-    let output = origami(root.path(), &["show", path]);
+    let output = origami(root.path(), &["config", "show", "-m", path]);
     assert!(output.status.success(), "{}", stderr(&output));
     let shown = String::from_utf8_lossy(&output.stdout);
     assert!(shown.contains("network: private"), "{shown}");
@@ -300,7 +300,7 @@ fn a_machine_without_a_topology_takes_the_one_it_ran_on() {
     let path = machine.to_str().unwrap();
     let output = origami(
         root.path(),
-        &["upgrade", path, "--io-prom", io_prom.to_str().unwrap()],
+        &["config", "upgrade", "-m", path, "--io-prom", io_prom.to_str().unwrap()],
     );
     assert!(output.status.success(), "{}", stderr(&output));
     let text = fs::read_to_string(machine.join("machine.toml")).unwrap();
@@ -309,7 +309,7 @@ fn a_machine_without_a_topology_takes_the_one_it_ran_on() {
         fs::read(machine.join("state/node3-flash.raw")).unwrap(),
         [4; 1048576]
     );
-    let output = origami(root.path(), &["validate", path]);
+    let output = origami(root.path(), &["config", "validate", "-m", path]);
     assert!(output.status.success(), "{}", stderr(&output));
 }
 
@@ -327,7 +327,7 @@ fn io_prom_without_a_file_or_cached_copy_names_the_option() {
     fs::write(root.path().join("cache"), b"").unwrap();
     fs::write(root.path().join("home"), b"").unwrap();
     let before = snapshot(&machine);
-    let output = origami(root.path(), &["upgrade", machine.to_str().unwrap()]);
+    let output = origami(root.path(), &["config", "upgrade", "-m", machine.to_str().unwrap()]);
     assert!(!output.status.success());
     assert!(
         stderr(&output).contains("--io-prom FILE"),
@@ -351,7 +351,7 @@ fn nvram_already_under_its_new_name_stays_in_place() {
     fs::write(machine.join("drives/system.qcow2"), b"disk").unwrap();
     let nvram = machine.join("state/nvram0.raw");
     let inode = fs::metadata(&nvram).unwrap().ino();
-    let output = origami(root.path(), &["upgrade", machine.to_str().unwrap()]);
+    let output = origami(root.path(), &["config", "upgrade", "-m", machine.to_str().unwrap()]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(fs::metadata(&nvram).unwrap().ino(), inode);
     assert_eq!(fs::read(&nvram).unwrap(), [0x5a; 32768]);
@@ -365,7 +365,7 @@ fn nvram_already_under_its_new_name_stays_in_place() {
     );
     fs::write(machine.join("drives/system.qcow2"), b"disk").unwrap();
     let before = snapshot(&machine);
-    let output = origami(root.path(), &["upgrade", machine.to_str().unwrap()]);
+    let output = origami(root.path(), &["config", "upgrade", "-m", machine.to_str().unwrap()]);
     assert!(!output.status.success());
     assert!(
         stderr(&output).contains("nvram0.raw is not 32768 bytes"),
@@ -392,7 +392,7 @@ fn upgrade_refuses_a_machine_that_holds_its_lock() {
         .unwrap();
     lock.try_lock().unwrap();
     let before = snapshot(&machine);
-    let output = origami(root.path(), &["upgrade", machine.to_str().unwrap()]);
+    let output = origami(root.path(), &["config", "upgrade", "-m", machine.to_str().unwrap()]);
     assert!(!output.status.success());
     assert!(
         stderr(&output).contains("stop the machine"),
@@ -480,7 +480,7 @@ fn format2_origin200_gains_module_nvram_and_keeps_everything_else() {
     let path = machine.to_str().unwrap();
 
     let before = snapshot(&machine);
-    let output = origami(root.path(), &["validate", path]);
+    let output = origami(root.path(), &["config", "validate", "-m", path]);
     assert!(!output.status.success());
     assert!(
         stderr(&output).contains(&format!(
@@ -494,7 +494,7 @@ fn format2_origin200_gains_module_nvram_and_keeps_everything_else() {
 
     let output = origami(
         root.path(),
-        &["upgrade", path, "--prom", prom.to_str().unwrap()],
+        &["config", "upgrade", "-m", path, "--prom", prom.to_str().unwrap()],
     );
     assert!(output.status.success(), "{}", stderr(&output));
     let arguments = support::init_args(root.path());
@@ -532,7 +532,7 @@ fn format2_origin200_gains_module_nvram_and_keeps_everything_else() {
             .parse::<toml::Table>()
             .unwrap()
     );
-    let output = origami(root.path(), &["show", path]);
+    let output = origami(root.path(), &["config", "show", "-m", path]);
     assert!(output.status.success(), "{}", stderr(&output));
     let shown = String::from_utf8_lossy(&output.stdout);
     assert!(shown.contains("forward ssh: tcp 127.0.0.1:2222 -> guest:22"));
@@ -540,7 +540,7 @@ fn format2_origin200_gains_module_nvram_and_keeps_everything_else() {
 
     // A second run needs no PROM and changes nothing.
     no_downloads(root.path());
-    let output = origami(root.path(), &["upgrade", path]);
+    let output = origami(root.path(), &["config", "upgrade", "-m", path]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(String::from_utf8_lossy(&output.stdout).contains("needs no upgrade"));
     assert_eq!(snapshot(&machine), after);
@@ -557,14 +557,14 @@ fn an_interrupted_format2_upgrade_finishes_without_a_prom() {
     fs::write(machine.join("state.format3/module0-nvram.raw"), b"partial").unwrap();
     no_downloads(root.path());
     let path = machine.to_str().unwrap();
-    let output = origami(root.path(), &["upgrade", path]);
+    let output = origami(root.path(), &["config", "upgrade", "-m", path]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(!machine.join("state.format3").exists());
     assert_eq!(
         fs::read(machine.join("state/module0-nvram.raw")).unwrap(),
         [0x11; 2048]
     );
-    let output = origami(root.path(), &["validate", path]);
+    let output = origami(root.path(), &["config", "validate", "-m", path]);
     assert!(output.status.success(), "{}", stderr(&output));
 }
 
@@ -579,7 +579,7 @@ fn a_format2_upgrade_without_a_prom_names_the_option_and_changes_nothing() {
     );
     no_downloads(root.path());
     let before = snapshot(&machine);
-    let output = origami(root.path(), &["upgrade", machine.to_str().unwrap()]);
+    let output = origami(root.path(), &["config", "upgrade", "-m", machine.to_str().unwrap()]);
     assert!(!output.status.success());
     assert!(
         stderr(&output).contains("--prom FILE"),
@@ -606,7 +606,9 @@ fn a_format2_machine_missing_guest_state_is_refused() {
     let output = origami(
         root.path(),
         &[
+            "config",
             "upgrade",
+            "-m",
             machine.to_str().unwrap(),
             "--prom",
             prom.to_str().unwrap(),
@@ -649,7 +651,9 @@ fn format2_origin2000_reads_both_proms_and_a_fuel_needs_none() {
     let output = origami(
         root.path(),
         &[
+            "config",
             "upgrade",
+            "-m",
             path,
             "--prom",
             prom.to_str().unwrap(),
@@ -670,7 +674,7 @@ fn format2_origin2000_reads_both_proms_and_a_fuel_needs_none() {
             .len(),
         2048
     );
-    let output = origami(root.path(), &["validate", path]);
+    let output = origami(root.path(), &["config", "validate", "-m", path]);
     assert!(output.status.success(), "{}", stderr(&output));
 
     // A Fuel has no module controller NVRAM, so only its format changes.
@@ -687,7 +691,7 @@ fn format2_origin2000_reads_both_proms_and_a_fuel_needs_none() {
     );
     no_downloads(root.path());
     let before = snapshot(&fuel);
-    let output = origami(root.path(), &["upgrade", fuel.to_str().unwrap()]);
+    let output = origami(root.path(), &["config", "upgrade", "-m", fuel.to_str().unwrap()]);
     assert!(output.status.success(), "{}", stderr(&output));
     // Its old topology left out the VPro board every Fuel has.
     assert!(
@@ -726,7 +730,7 @@ fn format3_graphics_become_pipes_or_the_upgrade_is_refused() {
         )
     };
     let machine = format3(root.path(), "impact", &rack("esi"));
-    let output = origami(root.path(), &["upgrade", machine.to_str().unwrap()]);
+    let output = origami(root.path(), &["config", "upgrade", "-m", machine.to_str().unwrap()]);
     assert!(output.status.success(), "{}", stderr(&output));
     let text = fs::read_to_string(machine.join("machine.toml")).unwrap();
     assert!(text.starts_with("format = 5"), "{text}");
@@ -738,7 +742,7 @@ fn format3_graphics_become_pipes_or_the_upgrade_is_refused() {
 
     let machine = format3(root.path(), "kona", &rack("infinite-reality"));
     let before = snapshot(&machine);
-    let output = origami(root.path(), &["upgrade", machine.to_str().unwrap()]);
+    let output = origami(root.path(), &["config", "upgrade", "-m", machine.to_str().unwrap()]);
     assert!(!output.status.success());
     assert_eq!(
         stderr(&output).trim(),
@@ -812,7 +816,7 @@ fn a_current_machine_gains_the_pipe_flash_and_keeps_its_state() {
     let before = snapshot(&dir);
 
     // QEMU does not reopen the state without the store, and says how to add it.
-    let output = origami(root.path(), &["validate", path]);
+    let output = origami(root.path(), &["config", "validate", "-m", path]);
     assert!(!output.status.success());
     assert!(
         stderr(&output).contains("io3-kona-flash.raw. Add it with origami upgrade"),
@@ -823,7 +827,9 @@ fn a_current_machine_gains_the_pipe_flash_and_keeps_its_state() {
     let output = origami(
         root.path(),
         &[
+            "config",
             "upgrade",
+            "-m",
             path,
             "--prom",
             prom.to_str().unwrap(),
@@ -871,13 +877,13 @@ fn a_current_machine_gains_the_pipe_flash_and_keeps_its_state() {
         ]
     );
     assert!(!dir.join("state.pipe-flash").exists());
-    let output = origami(root.path(), &["validate", path]);
+    let output = origami(root.path(), &["config", "validate", "-m", path]);
     assert!(output.status.success(), "{}", stderr(&output));
 
     // A second upgrade finds nothing to add and leaves the flash alone.
     fs::write(dir.join("state/io3-kona-flash.raw"), vec![0xaa; 524288]).unwrap();
     let before = snapshot(&dir);
-    let output = origami(root.path(), &["upgrade", path]);
+    let output = origami(root.path(), &["config", "upgrade", "-m", path]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("is current"),
@@ -897,10 +903,10 @@ fn a_current_machine_without_a_pipe_has_nothing_to_add() {
          model = \"origin2000\"\nnodes = 4\ncpus_per_node = 2\n\
          memory_per_node = \"64MiB\"\ngraphics = \"none\"\n",
     );
-    let output = origami(root.path(), &["upgrade", dir.to_str().unwrap()]);
+    let output = origami(root.path(), &["config", "upgrade", "-m", dir.to_str().unwrap()]);
     assert!(output.status.success(), "{}", stderr(&output));
     let before = snapshot(&dir);
-    let output = origami(root.path(), &["upgrade", dir.to_str().unwrap()]);
+    let output = origami(root.path(), &["config", "upgrade", "-m", dir.to_str().unwrap()]);
     assert!(String::from_utf8_lossy(&output.stdout).contains("is current"));
     assert_eq!(snapshot(&dir), before);
 }
@@ -922,7 +928,9 @@ fn a_format3_machine_gains_the_pipe_flash_with_its_upgrade() {
     let output = origami(
         root.path(),
         &[
+            "config",
             "upgrade",
+            "-m",
             dir.to_str().unwrap(),
             "--prom",
             prom.to_str().unwrap(),
@@ -1181,7 +1189,7 @@ fn every_earlier_topology_name_upgrades_to_the_one_the_catalogue_now_has() {
         let name = format!("{} board {:?}", case.topology, case.board);
         let renamed = case.now != case.topology;
 
-        let output = origami(root.path(), &["validate", path]);
+        let output = origami(root.path(), &["config", "validate", "-m", path]);
         if renamed || case.board.is_some() {
             // The machine list no longer reads this file as it is, and the
             // refusal says how to move on.
@@ -1196,7 +1204,7 @@ fn every_earlier_topology_name_upgrades_to_the_one_the_catalogue_now_has() {
         }
 
         let before = snapshot(&dir);
-        let output = origami(root.path(), &["upgrade", path]);
+        let output = origami(root.path(), &["config", "upgrade", "-m", path]);
         let stdout = String::from_utf8_lossy(&output.stdout);
         if !renamed && case.board.is_none() {
             // Nothing is renamed, but the file is still format 4.
@@ -1205,7 +1213,7 @@ fn every_earlier_topology_name_upgrades_to_the_one_the_catalogue_now_has() {
                 stdout.contains("machine.toml is now format 5"),
                 "{name}: {stdout}"
             );
-            let output = origami(root.path(), &["upgrade", path]);
+            let output = origami(root.path(), &["config", "upgrade", "-m", path]);
             assert!(
                 String::from_utf8_lossy(&output.stdout).contains("is current"),
                 "{name}"
@@ -1248,9 +1256,9 @@ fn every_earlier_topology_name_upgrades_to_the_one_the_catalogue_now_has() {
                 assert_eq!(&after[file], bytes, "{name}: {}", file.display());
             }
         }
-        let output = origami(root.path(), &["validate", path]);
+        let output = origami(root.path(), &["config", "validate", "-m", path]);
         assert!(output.status.success(), "{name}: {}", stderr(&output));
-        let output = origami(root.path(), &["upgrade", path]);
+        let output = origami(root.path(), &["config", "upgrade", "-m", path]);
         assert!(
             String::from_utf8_lossy(&output.stdout).contains("is current"),
             "{name}"
@@ -1269,7 +1277,7 @@ fn a_cpu_input_of_an_earlier_list_becomes_the_settings_prid() {
     let toml = toml.replace("\n[identity]", &format!("{extra}\n[identity]"));
     fs::write(dir.join("machine.toml"), toml).unwrap();
     catalogue_state(&dir, id);
-    let output = origami(root.path(), &["upgrade", dir.to_str().unwrap()]);
+    let output = origami(root.path(), &["config", "upgrade", "-m", dir.to_str().unwrap()]);
     assert!(output.status.success(), "{}", stderr(&output));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -1281,7 +1289,7 @@ fn a_cpu_input_of_an_earlier_list_becomes_the_settings_prid() {
     assert!(text.contains("prid = \"0xf14\""), "{text}");
     assert!(text.contains("board-id-word = \"0x4000\""), "{text}");
     assert!(!text.contains("r14000-prid"), "{text}");
-    let output = origami(root.path(), &["validate", dir.to_str().unwrap()]);
+    let output = origami(root.path(), &["config", "validate", "-m", dir.to_str().unwrap()]);
     assert!(output.status.success(), "{}", stderr(&output));
 }
 
@@ -1322,7 +1330,7 @@ fn removed_topologies_and_inputs_are_refused_with_their_reason() {
             if !extra.is_empty() && command == "validate" {
                 continue;
             }
-            let output = origami(root.path(), &[command, dir.to_str().unwrap()]);
+            let output = origami(root.path(), &["config", command, "-m", dir.to_str().unwrap()]);
             assert!(!output.status.success(), "{removed} {command}");
             assert!(
                 stderr(&output).contains(reason),
@@ -1347,7 +1355,7 @@ fn an_unreleased_builds_identity_serial_becomes_the_emu_id() {
     catalogue_state(&dir, "origin200.1.r10000-180mhz-1mb");
     let path = dir.to_str().unwrap();
     // Until it is upgraded the file is refused, naming the command.
-    let output = origami(root.path(), &["show", path]);
+    let output = origami(root.path(), &["config", "show", "-m", path]);
     assert!(!output.status.success());
     assert!(
         stderr(&output).contains("[identity] serial")
@@ -1355,7 +1363,7 @@ fn an_unreleased_builds_identity_serial_becomes_the_emu_id() {
         "{}",
         stderr(&output)
     );
-    let output = origami(root.path(), &["upgrade", path]);
+    let output = origami(root.path(), &["config", "upgrade", "-m", path]);
     assert!(output.status.success(), "{}", stderr(&output));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -1366,7 +1374,7 @@ fn an_unreleased_builds_identity_serial_becomes_the_emu_id() {
     assert!(text.contains("emu-id = 42"), "{text}");
     assert!(!text.contains("serial"), "{text}");
     assert!(text.contains("mac = \"08:00:69:e1:02:a0\""), "{text}");
-    let output = origami(root.path(), &["show", path]);
+    let output = origami(root.path(), &["config", "show", "-m", path]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(String::from_utf8_lossy(&output.stdout).contains("emu-id: 42\n"));
 }
@@ -1393,9 +1401,9 @@ fn a_format4_machine_upgrades_to_format5_and_keeps_the_old_file() {
     catalogue_state(&dir, ORIGIN200_ID);
     let path = dir.to_str().unwrap();
 
-    let shown = origami(root.path(), &["show", path]);
+    let shown = origami(root.path(), &["config", "show", "-m", path]);
     assert!(shown.status.success(), "{}", stderr(&shown));
-    let output = origami(root.path(), &["upgrade", path]);
+    let output = origami(root.path(), &["config", "upgrade", "-m", path]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("machine.toml is now format 5"),
@@ -1413,10 +1421,10 @@ fn a_format4_machine_upgrades_to_format5_and_keeps_the_old_file() {
         assert!(!text.contains(gone), "{text}");
     }
     // The machine is the same one to the commands that read it.
-    let again = origami(root.path(), &["show", path]);
+    let again = origami(root.path(), &["config", "show", "-m", path]);
     assert_eq!(again.stdout, shown.stdout);
     let before = snapshot(&dir);
-    let output = origami(root.path(), &["upgrade", path]);
+    let output = origami(root.path(), &["config", "upgrade", "-m", path]);
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("is current"),
         "{}",
@@ -1439,7 +1447,7 @@ fn a_machine_of_a_newer_format_is_refused_and_left_alone() {
     .unwrap();
     let before = snapshot(&dir);
     for command in ["show", "validate", "upgrade"] {
-        let output = origami(root.path(), &[command, dir.to_str().unwrap()]);
+        let output = origami(root.path(), &["config", command, "-m", dir.to_str().unwrap()]);
         assert!(!output.status.success(), "{command}");
         assert!(
             stderr(&output).contains("machine format 6")
@@ -1461,7 +1469,7 @@ fn a_failed_format4_upgrade_changes_nothing() {
     fs::write(dir.join("machine.toml"), old).unwrap();
     catalogue_state(&dir, ORIGIN200_ID);
     let before = snapshot(&dir);
-    let output = origami(root.path(), &["upgrade", dir.to_str().unwrap()]);
+    let output = origami(root.path(), &["config", "upgrade", "-m", dir.to_str().unwrap()]);
     assert!(!output.status.success());
     assert!(
         stderr(&output).contains("its machine.toml is unchanged"),

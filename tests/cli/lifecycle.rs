@@ -1,17 +1,25 @@
 //! Starting, watching and stopping a machine: the background runner and the
 //! fake QEMU it supervises, including the ways QEMU misbehaves.
 
-use crate::support::{self, create, fail, fake_argv, fake_log, ok, run, wait_until, Running};
+use crate::support::{self, create, fail, fake_argv, fake_log, ok, wait_until, Running};
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-const START: &[&str] = &["--background", "--display", "none"];
+const START: &[&str] = &["-d", "--display", "none"];
 
 fn start(root: &std::path::Path, machine: &std::path::Path) -> String {
-    let mut args = vec!["run", machine.to_str().unwrap()];
+    let mut args = vec!["run", "-m", machine.to_str().unwrap()];
     args.extend(START);
     ok(root, &args)
+}
+
+fn status_line(root: &Path, path: &str) -> String {
+    let out = ok(root, &["info", "-m", path]);
+    out.lines()
+        .find_map(|line| line.strip_prefix("status: "))
+        .unwrap_or_else(|| panic!("no status line in:\n{out}"))
+        .to_owned()
 }
 
 #[test]
@@ -20,7 +28,7 @@ fn a_machine_runs_in_the_background_and_stops() {
     let root = root.path();
     let machine = create(root, "machine", "origin200-1", &[]);
     let path = machine.to_str().unwrap();
-    assert!(ok(root, &["status", path]).starts_with("stopped"));
+    assert!(status_line(root, path).starts_with("stopped"));
 
     let _guard = Running::new(root, &machine);
     let started = start(root, &machine);
@@ -29,8 +37,8 @@ fn a_machine_runs_in_the_background_and_stops() {
         .strip_prefix("running: pid ")
         .unwrap_or_else(|| panic!("unexpected output {started:?}"));
     assert_eq!(
-        ok(root, &["status", path]).trim(),
-        format!("running: pid {pid}")
+        status_line(root, path).trim(),
+        format!("running (pid {pid})")
     );
 
     // The runner gave QEMU the control endpoints the product relies on.
@@ -43,8 +51,8 @@ fn a_machine_runs_in_the_background_and_stops() {
         "{argv:?}"
     );
 
-    assert_eq!(ok(root, &["stop", path]).trim(), "stopped");
-    assert_eq!(ok(root, &["status", path]).trim(), "stopped");
+    assert_eq!(ok(root, &["stop", "-m", path]).trim(), "stopped");
+    assert_eq!(status_line(root, path).trim(), "stopped");
     assert!(fake_log(&machine).contains(&"exit".to_string()));
     assert!(!machine.join("state/run.json").exists());
 }
@@ -55,12 +63,12 @@ fn reset_resets_the_guest_and_leaves_the_machine_running() {
     let root = root.path();
     let machine = create(root, "machine", "origin200-1", &[]);
     let path = machine.to_str().unwrap();
-    assert!(!fail(root, &["reset", path]).is_empty());
+    assert!(!fail(root, &["reset", "-m", path]).is_empty());
     let _guard = Running::new(root, &machine);
     start(root, &machine);
-    assert_eq!(ok(root, &["reset", path]).trim(), "reset");
+    assert_eq!(ok(root, &["reset", "-m", path]).trim(), "reset");
     assert!(fake_log(&machine).contains(&"qmp system_reset".to_string()));
-    assert!(ok(root, &["status", path]).starts_with("running"));
+    assert!(status_line(root, path).starts_with("running"));
 }
 
 /// `stop --force` is for a QEMU that will not quit: it ends the process
@@ -73,13 +81,13 @@ fn stop_force_kills_qemu_without_a_clean_exit() {
     let path = machine.to_str().unwrap();
     let _guard = Running::new(root, &machine);
     start(root, &machine);
-    assert_eq!(ok(root, &["stop", "--force", path]).trim(), "stopped");
-    assert!(ok(root, &["status", path]).starts_with("stopped"));
+    assert_eq!(ok(root, &["stop", "--force", "-m", path]).trim(), "stopped");
+    assert!(status_line(root, path).starts_with("stopped"));
     assert!(!fake_log(&machine).contains(&"exit".to_string()));
     assert!(!machine.join("state/run.json").exists());
     // It can be started again.
     start(root, &machine);
-    assert!(ok(root, &["status", path]).starts_with("running"));
+    assert!(status_line(root, path).starts_with("running"));
 }
 
 #[test]
@@ -90,10 +98,10 @@ fn a_running_machine_cannot_be_started_again() {
     let _guard = Running::new(root, &machine);
     start(root, &machine);
     let path = machine.to_str().unwrap();
-    let error = fail(root, &["run", path, "--background", "--display", "none"]);
+    let error = fail(root, &["run", "-m", path, "-d", "--display", "none"]);
     assert!(error.contains("already running"), "{error}");
     // Nor can it be edited under QEMU.
-    let error = fail(root, &["network-set", path, "--mode", "none"]);
+    let error = fail(root, &["net", "set", "-m", path, "--mode", "none"]);
     assert!(error.contains("stop the machine"), "{error}");
 }
 
@@ -109,7 +117,7 @@ fn stop_waits_for_qemu_to_finish_folding() {
     let _guard = Running::new(root, &machine);
     let output = support::origami(root)
         .env("ORIGAMI_FAKE", "fold=2500")
-        .args(["run", path, "--background", "--display", "none"])
+        .args(["run", "-m", path, "-d", "--display", "none"])
         .output()
         .unwrap();
     assert!(
@@ -120,7 +128,7 @@ fn stop_waits_for_qemu_to_finish_folding() {
 
     let asked = Instant::now();
     let output = support::origami(root)
-        .args(["stop", path])
+        .args(["stop", "-m", path])
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -135,7 +143,7 @@ fn stop_waits_for_qemu_to_finish_folding() {
         String::from_utf8_lossy(&output.stderr)
     );
     // It is stopped now, not stopping.
-    assert!(ok(root, &["status", path]).starts_with("stopped"));
+    assert!(status_line(root, path).starts_with("stopped"));
     assert!(fake_log(&machine).contains(&"exit".to_string()));
 }
 
@@ -147,7 +155,7 @@ fn qemu_that_exits_before_it_is_ready_is_reported_with_its_message() {
     let path = machine.to_str().unwrap();
     let output = support::origami(root)
         .env("ORIGAMI_FAKE", "exit-early")
-        .args(["run", path, "--background", "--display", "none"])
+        .args(["run", "-m", path, "-d", "--display", "none"])
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -161,7 +169,7 @@ fn qemu_that_exits_before_it_is_ready_is_reported_with_its_message() {
         error.contains("full log:") && error.contains("runner.log"),
         "{error}"
     );
-    assert!(ok(root, &["status", path]).starts_with("stopped"));
+    assert!(status_line(root, path).starts_with("stopped"));
     // The failure left nothing behind that blocks the next start.
     start(root, &machine);
     let _guard = Running::new(root, &machine);
@@ -173,7 +181,7 @@ fn starting(root: &Path, machine: &Path, fake: &str, mode: &[&str]) -> std::proc
     use std::process::Stdio;
     support::origami(root)
         .env("ORIGAMI_FAKE", fake)
-        .args(["run", machine.to_str().unwrap(), "--display", "none"])
+        .args(["run", "-m", machine.to_str().unwrap(), "--display", "none"])
         .args(mode)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -211,7 +219,7 @@ fn qemu_that_greets_late_is_a_started_machine() {
         root,
         &machine,
         &format!("starting={}", go.display()),
-        &["--background"],
+        &["-d"],
     );
     std::thread::sleep(Duration::from_secs(5));
     assert!(
@@ -225,7 +233,7 @@ fn qemu_that_greets_late_is_a_started_machine() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(ok(root, &["status", path]).starts_with("running"));
+    assert!(status_line(root, path).starts_with("running"));
 }
 
 /// A QEMU that dies while starting is reported when it dies.
@@ -242,7 +250,7 @@ fn qemu_that_exits_while_starting_is_reported_at_once() {
         root,
         &machine,
         &format!("starting={}", go.display()),
-        &["--background"],
+        &["-d"],
     );
     std::thread::sleep(Duration::from_secs(1));
     assert!(run.try_wait().unwrap().is_none());
@@ -255,7 +263,7 @@ fn qemu_that_exits_while_starting_is_reported_at_once() {
         "{error}"
     );
     assert!(started.elapsed() < Duration::from_secs(30), "{error}");
-    assert!(ok(root, &["status", path]).starts_with("stopped"));
+    assert!(status_line(root, path).starts_with("stopped"));
 }
 
 /// Cancelling a start is the only bound on a QEMU that never greets: it ends
@@ -281,7 +289,7 @@ fn interrupting_a_foreground_start_stops_a_qemu_that_never_opens_qmp() {
 
 #[cfg(unix)]
 fn cancelled_start(fake: &str) {
-    cancelled_start_in(&["--background"], fake);
+    cancelled_start_in(&["-d"], fake);
 }
 
 #[cfg(unix)]
@@ -311,7 +319,7 @@ fn cancelled_start_in(mode: &[&str], fake: &str) {
     wait_until("QEMU to stop", Duration::from_secs(15), || !alive(qemu));
     assert!(cancelled.elapsed() < Duration::from_secs(15));
     assert!(!machine.join("state/run.json").exists());
-    assert!(ok(root, &["status", path]).starts_with("stopped"));
+    assert!(status_line(root, path).starts_with("stopped"));
 }
 
 /// A start whose starter is gone has no run record for `stop` to find. The
@@ -324,7 +332,7 @@ fn stop_cancels_a_start_whose_starter_is_gone() {
         let root = root.path();
         let machine = create(root, "machine", "origin200-1", &[]);
         let path = machine.to_str().unwrap();
-        let run = starting(root, &machine, "no-qmp,lifetime=60", &["--background"]);
+        let run = starting(root, &machine, "no-qmp,lifetime=60", &["-d"]);
         wait_until("QEMU to start", Duration::from_secs(20), || {
             fake_log(&machine)
                 .iter()
@@ -334,14 +342,14 @@ fn stop_cancels_a_start_whose_starter_is_gone() {
         // The starter dies without a word, as a crashed app does.
         unsafe { libc::kill(run.id() as i32, libc::SIGKILL) };
         run.wait_with_output().unwrap();
-        assert!(ok(root, &["status", path]).starts_with("running: foreground or starting"));
-        let mut stop = vec!["stop", path];
+        assert!(status_line(root, path).starts_with("running: foreground or starting"));
+        let mut stop = vec!["stop", "-m", path];
         if force {
             stop.push("--force");
         }
         assert_eq!(ok(root, &stop).trim(), "stopped");
         wait_until("QEMU to stop", Duration::from_secs(15), || !alive(qemu));
-        assert!(ok(root, &["status", path]).starts_with("stopped"));
+        assert!(status_line(root, path).starts_with("stopped"));
         assert!(!machine.join("state/start-cancelled").exists());
     }
 }
@@ -354,7 +362,7 @@ fn another_command_does_not_eat_a_start_s_cancel() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let machine = create(root, "machine", "origin200-1", &[]);
-    let run = starting(root, &machine, "hang,lifetime=60", &["--background"]);
+    let run = starting(root, &machine, "hang,lifetime=60", &["-d"]);
     wait_until("QEMU to start", Duration::from_secs(20), || {
         fake_log(&machine)
             .iter()
@@ -386,7 +394,7 @@ fn stop_leaves_a_machine_that_is_being_edited_alone() {
     let path = machine.to_str().unwrap();
     let edit = origami_machine::control::lock_for_edit(&machine, "test").unwrap();
     let mut stop = support::origami(root)
-        .args(["stop", path])
+        .args(["stop", "-m", path])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -427,7 +435,7 @@ fn a_stale_runner_name_does_not_make_an_edit_a_start() {
     fs::write(machine.join("state/runner.pid"), unrelated.id().to_string()).unwrap();
     let edit = origami_machine::control::lock_for_edit(&machine, "test").unwrap();
     let mut stop = support::origami(root)
-        .args(["stop", path])
+        .args(["stop", "-m", path])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -454,7 +462,7 @@ fn a_stale_runner_name_does_not_make_an_edit_a_start() {
 #[cfg(unix)]
 #[test]
 fn a_stale_cancel_does_not_cancel_the_next_start() {
-    for mode in [&["--background"][..], &[][..]] {
+    for mode in [&["-d"][..], &[][..]] {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
         let machine = create(root, "machine", "origin200-1", &[]);
@@ -463,7 +471,7 @@ fn a_stale_cancel_does_not_cancel_the_next_start() {
         let _guard = Running::new(root, &machine);
         let run = starting(root, &machine, "lifetime=60", mode);
         wait_until("the machine to run", Duration::from_secs(20), || {
-            ok(root, &["status", path]).starts_with("running: pid")
+            status_line(root, path).starts_with("running (pid")
         });
         drop(run);
     }
@@ -477,7 +485,7 @@ fn a_machine_whose_qemu_crashes_is_stopped_and_can_start_again() {
     let path = machine.to_str().unwrap();
     let output = support::origami(root)
         .env("ORIGAMI_FAKE", "crash-after=3")
-        .args(["run", path, "--background", "--display", "none"])
+        .args(["run", "-m", path, "-d", "--display", "none"])
         .output()
         .unwrap();
     assert!(
@@ -485,14 +493,14 @@ fn a_machine_whose_qemu_crashes_is_stopped_and_can_start_again() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(ok(root, &["status", path]).starts_with("running"));
+    assert!(status_line(root, path).starts_with("running"));
     wait_until(
         "the crashed machine to read as stopped",
         Duration::from_secs(20),
-        || ok(root, &["status", path]).starts_with("stopped"),
+        || status_line(root, path).starts_with("stopped"),
     );
     assert!(!machine.join("state/run.json").exists());
-    let status = ok(root, &["status", path]);
+    let status = status_line(root, path);
     assert!(
         status.starts_with("stopped unexpectedly (crashed"),
         "{status}"
@@ -508,8 +516,7 @@ fn a_machine_whose_qemu_crashes_is_stopped_and_can_start_again() {
 fn status_reports_a_machine_whose_qemu_exits_while_it_looks() {
     use std::io::{BufRead, BufReader, Write};
     let root = tempfile::tempdir().unwrap();
-    let dir = root.path().join("machine");
-    fs::create_dir_all(dir.join("state")).unwrap();
+    let dir = create(root.path(), "machine", "origin200-1", &[]);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let record = origami_machine::control::Record {
         pid: 4242,
@@ -540,13 +547,10 @@ fn status_reports_a_machine_whose_qemu_exits_while_it_looks() {
             }
         })
     };
-    let status = ok(root.path(), &["status", dir.to_str().unwrap()]);
+    let status = status_line(root.path(), dir.to_str().unwrap());
     qemu.join().unwrap();
-    assert_eq!(status.trim(), "running: pid 4242");
-    assert_eq!(
-        ok(root.path(), &["status", dir.to_str().unwrap()]).trim(),
-        "stopped"
-    );
+    assert_eq!(status, "running (pid 4242)");
+    assert_eq!(status_line(root.path(), dir.to_str().unwrap()), "stopped");
 }
 
 #[test]
@@ -569,13 +573,13 @@ fn a_run_record_left_by_a_dead_machine_is_not_a_running_machine() {
         ),
     )
     .unwrap();
-    assert!(ok(root, &["status", path]).starts_with("stopped"));
-    let error = fail(root, &["stop", path]);
+    assert!(status_line(root, path).starts_with("stopped"));
+    let error = fail(root, &["stop", "-m", path]);
     assert!(!error.is_empty());
     // The stale record does not stop a start from replacing it.
     let _guard = Running::new(root, &machine);
     start(root, &machine);
-    assert!(ok(root, &["status", path]).starts_with("running"));
+    assert!(status_line(root, path).starts_with("running"));
 }
 
 #[test]
@@ -605,11 +609,10 @@ fn the_console_reaches_the_guest() {
 fn the_machine_list_and_version_come_from_the_runtime() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
-    let machines = ok(root, &["machines"]);
+    let machines = ok(root, &["presets"]);
     assert!(machines.contains("origin200-1"), "{machines}");
     let version = ok(root, &["--version"]);
     assert!(version.starts_with("Origami "), "{version}");
-    let version = String::from_utf8_lossy(&run(root, &["version"]).stdout).into_owned();
     assert!(version.contains("QEMU 0.0.0 (origami fake)\n"), "{version}");
     assert!(
         version.contains("Instigator 0.0.0 (origami fake)\n"),
@@ -622,7 +625,10 @@ fn show_command_points_qemu_at_its_data_directory() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let machine = create(root, "machine", "origin200-1", &[]);
-    let shown = ok(root, &["show-command", machine.to_str().unwrap()]);
+    let shown = ok(
+        root,
+        &["info", "--command", "-m", machine.to_str().unwrap()],
+    );
     assert!(shown.contains(" -L "), "{shown}");
     let data = Path::new("share").join("origami").join("qemu");
     assert!(shown.contains(&data.display().to_string()), "{shown}");
@@ -634,7 +640,7 @@ fn stopping_a_machine_that_is_not_running_says_so() {
     let root = root.path();
     let machine = create(root, "machine", "origin200-1", &[]);
     let path = machine.to_str().unwrap();
-    for args in [["stop", path, ""], ["stop", "--force", path]] {
+    for args in [["stop", "-m", path, ""], ["stop", "--force", "-m", path]] {
         let args: Vec<&str> = args.into_iter().filter(|a| !a.is_empty()).collect();
         assert_eq!(ok(root, &args).trim(), "not running");
     }

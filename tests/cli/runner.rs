@@ -16,13 +16,13 @@ use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::Duration;
 
-const START: &[&str] = &["--background", "--display", "none"];
+const START: &[&str] = &["-d", "--display", "none"];
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 fn started(root: &Path, extra: &[&str]) -> (PathBuf, Running) {
     let machine = create(root, "machine", "origin200-1", &[]);
     let guard = Running::new(root, &machine);
-    let mut args = vec!["run", machine.to_str().unwrap()];
+    let mut args = vec!["run", "-m", machine.to_str().unwrap()];
     args.extend(START);
     args.extend(extra);
     ok(root, &args);
@@ -163,7 +163,7 @@ fn the_start_probe_never_dials_a_listener_left_at_the_qmp_path() {
     let stranger = std::os::unix::net::UnixListener::bind(machine.join("state/qmp.sock")).unwrap();
     stranger.set_nonblocking(true).unwrap();
     let _guard = Running::new(root.path(), &machine);
-    let mut args = vec!["run", machine.to_str().unwrap()];
+    let mut args = vec!["run", "-m", machine.to_str().unwrap()];
     args.extend(START);
     ok(root.path(), &args);
     let dialled = stranger.accept().map(|_| ()).map_err(|e| e.kind());
@@ -176,7 +176,7 @@ fn each_reset_of_the_guest_is_counted_in_the_run_record() {
     let (machine, _guard) = started(root.path(), &[]);
     assert_eq!(record(&machine).resets, 0);
     for want in 1..=2 {
-        ok(root.path(), &["reset", machine.to_str().unwrap()]);
+        ok(root.path(), &["reset", "-m", machine.to_str().unwrap()]);
         wait_until("the reset to be counted", TIMEOUT, || {
             record(&machine).resets == want
         });
@@ -189,7 +189,7 @@ fn a_second_console_client_does_not_hang() {
     let (machine, _guard) = started(root.path(), &[]);
     let r = record(&machine);
     let mut first = support::origami(root.path())
-        .args(["console", machine.to_str().unwrap()])
+        .args(["console", "-m", machine.to_str().unwrap()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -247,10 +247,13 @@ fn stop_falls_back_to_qmp_when_the_runner_is_killed() {
     });
     let path = machine.to_str().unwrap();
     assert_eq!(
-        ok(root.path(), &["status", path]).trim(),
+        ok(root.path(), &["info", "-m", path])
+            .lines()
+            .find_map(|l| l.strip_prefix("status: "))
+            .unwrap_or(""),
         format!("runner gone, QEMU pid {} still running", r.qemu_pid)
     );
-    assert_eq!(ok(root.path(), &["stop", path]).trim(), "stopped");
+    assert_eq!(ok(root.path(), &["stop", "-m", path]).trim(), "stopped");
     wait_until("QEMU to exit", TIMEOUT, || {
         fake_log(&machine).contains(&"exit".to_string())
     });
@@ -267,7 +270,7 @@ fn a_runnerless_console_reconnects_to_qemu_with_a_warning() {
         !control::is_locked(&machine).unwrap()
     });
     let mut console = support::origami(root.path())
-        .args(["console", machine.to_str().unwrap()])
+        .args(["console", "-m", machine.to_str().unwrap()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -281,7 +284,7 @@ fn a_runnerless_console_reconnects_to_qemu_with_a_warning() {
     // Stopping still works, over QMP.
     let path = machine.to_str().unwrap();
     drop(console);
-    assert_eq!(ok(root.path(), &["stop", path]).trim(), "stopped");
+    assert_eq!(ok(root.path(), &["stop", "-m", path]).trim(), "stopped");
 }
 
 #[test]
@@ -290,7 +293,7 @@ fn a_second_console_beside_a_running_install_does_not_hang() {
     let root = root.path();
     let machine = create(root, "machine", "origin200-1", &[]);
     let path = machine.to_str().unwrap();
-    ok(root, &["install-init", path, "--profile", "minimal"]);
+    ok(root, &["install", "init", "-m", path, "--profile", "minimal"]);
     // The recorded install, held back long enough to attach a second client.
     let script = root.join("slow-install.txt");
     std::fs::write(
@@ -303,14 +306,14 @@ fn a_second_console_beside_a_running_install_does_not_hang() {
     .unwrap();
     let output = support::origami(root)
         .env("ORIGAMI_FAKE", format!("guest-file={}", script.display()))
-        .args(["run", path])
+        .args(["run", "-m", path])
         .args(START)
         .output()
         .unwrap();
     assert!(output.status.success());
     let _guard = Running::new(root, &machine);
     let mut install = support::origami(root)
-        .args(["install-apply", path])
+        .args(["install", "apply", "-m", path])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -320,7 +323,7 @@ fn a_second_console_beside_a_running_install_does_not_hang() {
     let install_err = lines_of(install.0.stderr.take().unwrap());
     std::thread::sleep(Duration::from_millis(500));
     let mut console = support::origami(root)
-        .args(["console", path])
+        .args(["console", "-m", path])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -466,7 +469,7 @@ fn a_viewer_is_told_on_stderr_that_an_installer_holds_the_console() {
     let root = tempfile::tempdir().unwrap();
     let (machine, _guard) = started(root.path(), &[]);
     let mut viewer = support::origami(root.path())
-        .args(["console", machine.to_str().unwrap()])
+        .args(["console", "-m", machine.to_str().unwrap()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -513,7 +516,7 @@ fn three_concurrent_runs_appear_in_ps_and_sigkill_evicts_dead_socket() {
         let guard = Running::new(root, &machine);
         let out = support::origami(root)
             .env("XDG_RUNTIME_DIR", &xdg)
-            .args(["run", machine.to_str().unwrap()])
+            .args(["run", "-m", machine.to_str().unwrap()])
             .args(START)
             .output()
             .unwrap();
@@ -598,7 +601,7 @@ fn origami_runner_wrapper_receives_machine_env_and_launches_serve() {
     let out = support::origami(root)
         .env("XDG_RUNTIME_DIR", &xdg)
         .env("ORIGAMI_RUNNER", &wrapper)
-        .args(["run", machine.to_str().unwrap()])
+        .args(["run", "-m", machine.to_str().unwrap()])
         .args(START)
         .output()
         .unwrap();
@@ -615,7 +618,7 @@ fn origami_runner_wrapper_receives_machine_env_and_launches_serve() {
     assert!(env_text.contains("CPUS=2\n"), "{env_text}");
     assert!(env_text.contains("MEM=256\n"), "{env_text}");
     assert!(env_text.contains(" serve "), "{env_text}");
-    assert!(ok(root, &["status", machine.to_str().unwrap()]).contains("running"));
+    assert!(ok(root, &["info", "-m", machine.to_str().unwrap()]).contains("running"));
 }
 
 #[cfg(unix)]
@@ -694,7 +697,9 @@ fn two_concurrent_ephemeral_runs_share_read_only_base_and_reap_orphans() {
     ok(
         root,
         &[
-            "drive-attach",
+            "drive",
+            "attach",
+            "-m",
             machine.to_str().unwrap(),
             raw.to_str().unwrap(),
             "--type",
@@ -726,7 +731,7 @@ fn two_concurrent_ephemeral_runs_share_read_only_base_and_reap_orphans() {
         let out = support::origami(root)
             .env("XDG_RUNTIME_DIR", &xdg)
             .env("ORIGAMI_EPHEMERAL_DIR", &eph_root)
-            .args(["run", machine.to_str().unwrap(), "--ephemeral"])
+            .args(["run", "-m", machine.to_str().unwrap(), "--ephemeral"])
             .args(START)
             .output()
             .unwrap();
@@ -794,7 +799,9 @@ fn run_prom_only_detaches_all_drives() {
     ok(
         root,
         &[
-            "drive-attach",
+            "drive",
+            "attach",
+            "-m",
             machine.to_str().unwrap(),
             raw.to_str().unwrap(),
             "--type",
@@ -808,9 +815,10 @@ fn run_prom_only_detaches_all_drives() {
         root,
         &[
             "run",
+            "-m",
             machine.to_str().unwrap(),
             "--prom-only",
-            "--background",
+            "-d",
             "--display",
             "none",
         ],
@@ -834,7 +842,9 @@ fn clone_produces_standalone_bootable_copy_after_source_removed() {
     ok(
         root,
         &[
-            "drive-attach",
+            "drive",
+            "attach",
+            "-m",
             src.to_str().unwrap(),
             raw.to_str().unwrap(),
             "--type",
@@ -877,11 +887,11 @@ fn clone_produces_standalone_bootable_copy_after_source_removed() {
 
     // Delete source completely; clone must still validate and boot.
     std::fs::remove_dir_all(&src).unwrap();
-    ok(root, &["validate", dst.to_str().unwrap()]);
+    ok(root, &["config", "validate", "-m", dst.to_str().unwrap()]);
     let _guard = Running::new(root, &dst);
     ok(
         root,
-        &["run", dst.to_str().unwrap(), "--background", "--display", "none"],
+        &["run", "-m", dst.to_str().unwrap(), "-d", "--display", "none"],
     );
-    assert!(ok(root, &["status", dst.to_str().unwrap()]).contains("running"));
+    assert!(ok(root, &["info", "-m", dst.to_str().unwrap()]).contains("running"));
 }

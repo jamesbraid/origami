@@ -18,13 +18,7 @@ fn start(root: &Path, machine: &Path) -> Running {
     let guard = Running::new(root, machine);
     ok(
         root,
-        &[
-            "run",
-            machine.to_str().unwrap(),
-            "--background",
-            "--display",
-            "none",
-        ],
+        &["run", "-m", machine.to_str().unwrap(), "-d", "--display", "none"],
     );
     guard
 }
@@ -41,17 +35,7 @@ fn user_networking_forwards_ports_on_loopback() {
     let path = machine.to_str().unwrap();
     ok(
         root,
-        &[
-            "network-forward-add",
-            path,
-            "web",
-            "--protocol",
-            "tcp",
-            "--host-port",
-            "8080",
-            "--guest-port",
-            "80",
-        ],
+        &["net", "forward", "add", "-m", path, "web", "8080:80/tcp"],
     );
     let _guard = start(root, &machine);
     let argv = fake_argv(&machine);
@@ -67,7 +51,7 @@ fn a_machine_with_no_network_gets_no_netdev() {
     let machine = machine(root);
     ok(
         root,
-        &["network-set", machine.to_str().unwrap(), "--mode", "none"],
+        &["net", "set", "-m", machine.to_str().unwrap(), "--mode", "none"],
     );
     let _guard = start(root, &machine);
     let argv = fake_argv(&machine);
@@ -84,7 +68,9 @@ fn a_private_network_dials_the_endpoint_over_tcp() {
     ok(
         root,
         &[
-            "network-set",
+            "net",
+            "set",
+            "-m",
             machine.to_str().unwrap(),
             "--mode",
             "private",
@@ -116,7 +102,9 @@ fn a_private_network_dials_a_unix_socket_endpoint() {
     ok(
         root,
         &[
-            "network-set",
+            "net",
+            "set",
+            "-m",
             machine.to_str().unwrap(),
             "--mode",
             "private",
@@ -148,7 +136,9 @@ fn a_tap_network_names_the_host_interface() {
     ok(
         root,
         &[
-            "network-set",
+            "net",
+            "set",
+            "-m",
             machine.to_str().unwrap(),
             "--mode",
             "tap",
@@ -173,7 +163,9 @@ fn a_vmnet_network_dials_the_socket_vmnet_socket() {
     ok(
         root,
         &[
-            "network-set",
+            "net",
+            "set",
+            "-m",
             machine.to_str().unwrap(),
             "--mode",
             "vmnet",
@@ -197,7 +189,10 @@ fn a_share_puts_a_switch_between_the_guest_and_its_network() {
     let path = machine.to_str().unwrap();
     let code = root.join("code");
     fs::create_dir(&code).unwrap();
-    ok(root, &["share", path, "src", code.to_str().unwrap()]);
+    ok(
+        root,
+        &["share", "add", "-m", path, "src", code.to_str().unwrap()],
+    );
     let _guard = start(root, &machine);
     let argv = fake_argv(&machine);
     assert!(

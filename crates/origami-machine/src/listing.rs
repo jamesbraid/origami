@@ -223,7 +223,7 @@ pub fn table(machines: &Machines) -> Result<String> {
         ));
     }
     out.push_str("\nEverything here is experimental.\n");
-    out.push_str("Details and graphics choices: origami machines PRESET\n");
+    out.push_str("Details and graphics choices: origami presets PRESET\n");
     Ok(out)
 }
 
@@ -502,7 +502,7 @@ o2                           O2                       1  none
 tezro                        Tezro                    4  VPro V12
 
 Everything here is experimental.
-Details and graphics choices: origami machines PRESET
+Details and graphics choices: origami presets PRESET
 "
         );
     }

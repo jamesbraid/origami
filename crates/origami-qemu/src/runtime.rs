@@ -674,7 +674,7 @@ fn idle_park_by_default(offering: &Offering) -> bool {
 }
 
 /// Append the unsupported QEMU options last, so they override what the CLI
-/// generated: first those in machine.toml, then this run's `--qemu-arg`s.
+/// generated: first those in machine.toml, then this run's `--engine-arg`s.
 pub fn append_extra_args(
     args: &mut Vec<String>,
     file: &MachineFile,
@@ -1317,7 +1317,7 @@ fn start_background_inner(
         child.arg("--started-by").arg(start.started_by);
     }
     for arg in once {
-        child.arg(format!("--qemu-arg={arg}"));
+        child.arg(format!("--engine-arg={arg}"));
     }
     // Windows passes every inheritable handle to a child, including this
     // process's own standard streams, so a caller reading them would wait

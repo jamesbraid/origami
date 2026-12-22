@@ -8,13 +8,18 @@ use std::path::PathBuf;
 #[command(
     name = "origami",
     about = "Experimental SGI emulation",
-    arg_required_else_help = true,
-    args_conflicts_with_subcommands = true
+    arg_required_else_help = true
 )]
 pub struct Cli {
     /// Show version and Git identity for each bundled executable
-    #[arg(short = 'V', long, exclusive = true)]
+    #[arg(short = 'V', long, conflicts_with = "machine")]
     pub version: bool,
+    /// Emit structured JSON on stdout
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Target machine directory, running session ID, or unique basename
+    #[arg(short = 'm', long = "machine", global = true, value_name = "DIR_OR_ID")]
+    pub machine: Option<String>,
     #[command(subcommand)]
     pub command: Option<Action>,
 }
@@ -24,8 +29,8 @@ pub enum Action {
     /// List running machines
     Ps,
     /// List machine presets, or show one preset's graphics and processor choices
-    #[command(after_help = "Example: origami machines octane2-vpro")]
-    Machines {
+    #[command(after_help = "Example: origami presets octane2-vpro")]
+    Presets {
         /// Show this preset in detail
         #[arg(value_name = "PRESET", conflicts_with = "all")]
         preset: Option<String>,
@@ -33,8 +38,6 @@ pub enum Action {
         #[arg(long)]
         all: bool,
     },
-    /// Show version and Git identity for each bundled executable
-    Version,
     /// Create a machine configuration and acquire its verified PROM
     #[command(after_help = "Example: origami create o200 --preset origin200-1")]
     Create(Box<CreateArgs>),
@@ -48,12 +51,104 @@ pub enum Action {
         #[arg(long)]
         keep_mac: bool,
     },
+    /// Show machine configuration and live runtime status
+    Info(InfoArgs),
+    /// Start a guest
+    #[command(
+        after_help = "Examples:\n  origami run -m o200\n  origami run -m o200 -d\n  origami run -m o200 --display vnc --vnc-port 5900"
+    )]
+    Run(RunArgs),
+    /// Host a guest in the foreground with its control socket
+    Serve(ServeArgs),
+    /// Stop a background guest
+    Stop(StopArgs),
+    /// Reset a running guest, as its reset button would
+    Reset,
+    /// Pause a running guest
+    Pause,
+    /// Resume a paused guest
+    Resume,
+    /// Connect to a background guest's serial console
+    Console {
+        /// Serial line to connect (default: primary console)
+        #[arg(short = 'l', long, value_name = "UART")]
+        line: Option<String>,
+    },
+    /// Show runner, serial, or share logs
+    Logs(LogsArgs),
+    /// Inspect or modify machine configuration
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+    /// List, attach, or load drives and removable media
+    Drive {
+        #[command(subcommand)]
+        action: DriveAction,
+    },
+    /// Configure networking and port forwards
+    Net {
+        #[command(subcommand)]
+        action: NetAction,
+    },
+    /// List, add, or remove NFS shares
+    Share {
+        #[command(subcommand)]
+        action: ShareAction,
+    },
+    /// Inspect, read, send, or wait on serial console lines
+    Serial {
+        #[command(subcommand)]
+        action: SerialAction,
+    },
+    /// Configure and drive guest OS installation
+    Install {
+        #[command(subcommand)]
+        action: InstallAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigAction {
+    /// Show machine configuration
+    Show,
+    /// Change a stopped machine's processor, memory, console, or settings
+    #[command(
+        after_help = "Example: origami config set -m o200 --memory-per-node 512 --set prid=0xe24",
+        group = clap::ArgGroup::new("what").required(true).multiple(true)
+    )]
+    Set {
+        /// Target engine
+        #[arg(long, value_enum, group = "what")]
+        engine: Option<EngineChoice>,
+        /// Processor module (changing module requires a new machine)
+        #[arg(long, value_name = "ID", group = "what")]
+        processor: Option<String>,
+        /// CPUs per node, where the processor module offers more than one
+        #[arg(long, value_name = "N", group = "what")]
+        cpus_per_node: Option<u32>,
+        /// Memory per node in MiB
+        #[arg(long, value_name = "MiB", group = "what")]
+        memory_per_node: Option<u32>,
+        /// Serial console line (or "default" for the machine's default)
+        #[arg(long, value_name = "PORT", group = "what")]
+        console: Option<String>,
+        /// Give a machine setting a new value, such as prid=0xe24; repeatable
+        #[arg(long = "set", value_name = "NAME[.SLOT]=VALUE", value_parser = parse_setting, group = "what")]
+        settings: Vec<(String, String)>,
+    },
+    /// List or change a stopped machine's PROM environment in its NVRAM
+    #[command(after_help = "Examples:\n  origami config nvram -m octane\n  \
+                      origami config nvram -m octane get console\n  \
+                      origami config nvram -m octane set console=d AutoLoad=Yes")]
+    Nvram {
+        #[command(subcommand)]
+        action: Option<NvramAction>,
+    },
     /// Check a machine configuration
-    Validate(MachineArgs),
+    Validate,
     /// Upgrade a stopped machine created by an earlier Origami
     Upgrade {
-        #[arg(value_name = "DIR")]
-        dir: PathBuf,
         /// Local boot PROM instead of a download, for a machine that needs one
         #[arg(long, value_name = "FILE")]
         prom: Option<PathBuf>,
@@ -61,161 +156,161 @@ pub enum Action {
         #[arg(long, value_name = "FILE")]
         io_prom: Option<PathBuf>,
     },
-    /// Show a machine configuration
-    Show(MachineArgs),
-    /// Print the QEMU command without starting the guest
-    ShowCommand(LaunchArgs),
-    /// Start a guest
-    #[command(
-        after_help = "Examples:\n  origami run o200\n  origami run o200 --display vnc --vnc-port 5900"
-    )]
-    Run(RunArgs),
-    /// Host a guest in the foreground with its control socket
-    Serve(ServeArgs),
-    /// Show whether a machine is running
-    Status(MachineArgs),
-    /// Connect to a background guest's serial console
-    Console(MachineArgs),
-    /// Stop a background guest
-    Stop(StopArgs),
-    /// Reset a running guest, as its reset button would
-    Reset(MachineArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum NvramAction {
+    /// Show one variable
+    Get { name: String },
+    /// Set variables and recompute the checksum
+    Set {
+        #[arg(value_name = "NAME=VALUE", required = true, value_parser = parse_setting)]
+        settings: Vec<(String, String)>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DriveAction {
+    /// List configured drives
+    Ls,
     /// Create and attach a new system disk
-    DriveCreate {
-        #[arg(value_name = "DIR")]
-        dir: PathBuf,
+    Create {
         #[arg(value_name = "SIZE-MiB", value_parser = clap::value_parser!(u64).range(1..=131072))]
         size: u64,
     },
-    /// Attach an existing disk, CD or tape image; a disk may be a CHD
-    DriveAttach {
-        #[arg(value_name = "DIR")]
-        dir: PathBuf,
+    /// Attach an existing disk, CD, or tape image
+    Attach {
         #[arg(value_name = "FILE")]
         file: PathBuf,
         #[arg(long = "type", value_enum)]
         kind: DriveKind,
         #[arg(long)]
         target: u32,
-        /// Keep a CHD disk's writes in its .diff.chd file instead of
-        /// folding them into the image when the machine stops
+        /// Keep writes in an overlay file instead of modifying the base image
         #[arg(long)]
         overlay: bool,
     },
     /// Detach a drive without deleting its image
-    DriveDetach {
-        #[arg(value_name = "DIR")]
-        dir: PathBuf,
-        name: String,
-    },
-    /// Change a stopped machine's graphics, where its topology allows that
-    #[command(after_help = "No graphics can change after a machine is created yet; \
-                      create a new machine instead.")]
-    GraphicsSet {
-        #[arg(value_name = "DIR")]
-        dir: PathBuf,
-        #[command(flatten)]
-        graphics: GraphicsArgs,
-    },
-    /// Change a stopped machine's CPUs per node, memory or settings
-    #[command(
-        after_help = "Example: origami machine-set o200 --memory-per-node 512 --set prid=0xe24",
-        group = clap::ArgGroup::new("what").required(true).multiple(true)
-    )]
-    MachineSet {
-        #[arg(value_name = "DIR")]
-        dir: PathBuf,
-        /// The processor module the machine was made with; another needs a
-        /// new machine, because its node flash records the module
-        #[arg(long, value_name = "ID", group = "what")]
-        processor: Option<String>,
-        /// CPUs per node, where the machine's processor module comes in more than one
-        #[arg(long, value_name = "N", group = "what")]
-        cpus_per_node: Option<u32>,
-        /// Memory per node in MiB
-        #[arg(long, value_name = "MiB", group = "what")]
-        memory_per_node: Option<u32>,
-        /// Give a machine setting a new value, such as prid=0xe24; repeatable
-        #[arg(long = "set", value_name = "NAME[.SLOT]=VALUE", value_parser = parse_setting, group = "what")]
-        settings: Vec<(String, String)>,
-    },
-    /// Choose the serial port a stopped guest's console uses
-    ConsoleSet {
-        #[arg(value_name = "DIR")]
-        dir: PathBuf,
-        /// Serial line to connect, named as in QEMU's machine list (such as l1
-        /// or ioc3_a); omit to use the machine's default console
+    Detach { name: String },
+    /// Hot-load media into a removable drive on a running guest
+    Load {
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+        /// Removable drive name (default: first CD-ROM)
         #[arg(long)]
-        port: Option<String>,
+        drive: Option<String>,
     },
-    /// List or change a stopped machine's PROM environment in its NVRAM
-    #[command(after_help = "Examples:\n  origami nvram octane\n  \
-                      origami nvram octane get console\n  \
-                      origami nvram octane set console=d AutoLoad=Yes")]
-    Nvram(NvramArgs),
+    /// Eject media from a removable drive on a running guest
+    Eject {
+        /// Removable drive name (default: first CD-ROM)
+        #[arg(long)]
+        drive: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum NetAction {
     /// Change networking on a stopped guest
-    NetworkSet {
-        #[arg(value_name = "DIR")]
-        dir: PathBuf,
+    Set {
         #[arg(long, value_enum)]
         mode: NetworkMode,
-        /// Instigator's private network endpoint, or the socket_vmnet socket;
-        /// a private network without one is hosted by `run`
+        /// Instigator's private network endpoint, or the socket_vmnet socket
         #[arg(long, required_if_eq("mode", "vmnet"))]
         endpoint: Option<String>,
         /// Tap device on Linux, or TAP-Windows6 adapter name on Windows
         #[arg(long, required_if_eq("mode", "tap"))]
         interface: Option<String>,
-        /// Where shares are served on a tap or vmnet network, such as
-        /// 192.168.1.50/24: a free address on that network
+        /// Address on a tap or vmnet network where shares are served, such as 192.168.1.50/24
         #[arg(long, value_name = "ADDRESS/PREFIX")]
         share_address: Option<String>,
-        /// The private /24 that user and private networking use, such as
-        /// 10.42.0.0/24 (default 10.98.0.0/24); it stays set across mode changes
+        /// Private /24 for user and private networking (default 10.98.0.0/24)
         #[arg(long, value_name = "A.B.C.0/24")]
         subnet: Option<String>,
         /// Machine MAC, when it has none yet
         #[arg(long)]
         mac: Option<String>,
     },
+    /// Manage loopback port forwards
+    Forward {
+        #[command(subcommand)]
+        action: ForwardAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ForwardAction {
+    /// List configured port forwards
+    Ls,
     /// Forward a host loopback port to a guest port
-    NetworkForwardAdd {
-        #[arg(value_name = "DIR")]
-        dir: PathBuf,
+    #[command(after_help = "Example: origami net forward add -m o200 ssh 2222:22/tcp")]
+    Add {
         name: String,
-        #[arg(long, value_enum)]
-        protocol: Protocol,
-        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
-        host_port: u16,
-        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
-        guest_port: u16,
+        /// Port mapping as [HOST:]GUEST[/tcp|/udp]
+        #[arg(value_name = "[HOST:]GUEST[/PROTO]", value_parser = parse_forward_spec)]
+        spec: ForwardSpec,
     },
     /// Remove a port forward
-    NetworkForwardRemove {
-        #[arg(value_name = "DIR")]
-        dir: PathBuf,
-        name: String,
-    },
-    /// Share a host folder with the guest over NFS, or remove a share
-    #[command(
-        after_help = "Examples:\n  origami share o200 src ~/code\n  origami share o200 src --remove"
-    )]
-    Share {
-        #[arg(value_name = "DIR")]
-        dir: PathBuf,
+    Rm { name: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ShareAction {
+    /// List configured NFS shares
+    Ls,
+    /// Share a host folder with the guest over NFS
+    Add {
         /// The name the guest mounts, as ADDRESS:/NAME
         name: String,
         /// The host folder to share
-        #[arg(value_name = "HOSTDIR", required_unless_present = "remove")]
-        host_dir: Option<PathBuf>,
-        /// Remove the share
-        #[arg(long, conflicts_with = "host_dir")]
-        remove: bool,
+        #[arg(value_name = "HOSTDIR")]
+        host_dir: PathBuf,
     },
+    /// Remove a share
+    Rm { name: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SerialAction {
+    /// List serial lines for the machine
+    Ls,
+    /// Read buffered output from a running guest's serial console
+    Read {
+        /// Serial line (default: primary console)
+        #[arg(short = 'l', long, value_name = "UART")]
+        line: Option<String>,
+        /// Start at this absolute byte offset (default: tail)
+        #[arg(long)]
+        since: Option<u64>,
+        /// Maximum bytes to read
+        #[arg(long)]
+        max: Option<usize>,
+    },
+    /// Send text to a running guest's serial console
+    Send {
+        data: String,
+        /// Serial line (default: primary console)
+        #[arg(short = 'l', long, value_name = "UART")]
+        line: Option<String>,
+    },
+    /// Wait until a pattern appears on a running guest's serial console
+    Wait {
+        pattern: String,
+        /// Serial line (default: primary console)
+        #[arg(short = 'l', long, value_name = "UART")]
+        line: Option<String>,
+        /// Timeout in milliseconds
+        #[arg(long, default_value_t = 30_000)]
+        timeout_ms: u64,
+        /// Start searching at this absolute byte offset (default: tail)
+        #[arg(long)]
+        since: Option<u64>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum InstallAction {
     /// Configure install media and private networking without starting the guest
-    InstallInit {
-        #[arg(value_name = "DIR")]
-        dir: PathBuf,
+    Init {
         #[arg(long, value_name = "DIR")]
         media_root: Option<PathBuf>,
         /// Machine MAC, when it has none yet
@@ -228,9 +323,7 @@ pub enum Action {
         release: Release,
     },
     /// Add an optional package source to an installation
-    InstallAddon {
-        #[arg(value_name = "DIR")]
-        dir: PathBuf,
+    Addon {
         /// Add-on name; mipspro and rad4 need no --source
         #[arg(long)]
         name: String,
@@ -247,58 +340,47 @@ pub enum Action {
         media_root: Option<PathBuf>,
     },
     /// Check install media without installing IRIX; remote media are only probed
-    InstallCheck {
-        #[command(flatten)]
-        machine: MachineArgs,
-        /// Also read remote media and assemble the install tree, as install-serve does
+    Check {
+        /// Also read remote media and assemble the install tree, as install serve does
         #[arg(long)]
         full: bool,
     },
     /// Serve installation media until stopped
-    InstallServe(MachineArgs),
+    Serve,
     /// At Inst>, install the selected profile and its add-ons, then restart
-    InstallApply {
-        #[arg(value_name = "DIR")]
-        dir: PathBuf,
-    },
+    Apply,
 }
 
 #[derive(Debug, Args)]
-pub struct MachineArgs {
-    /// Machine directory
-    #[arg(value_name = "DIR")]
-    pub dir: PathBuf,
+pub struct InfoArgs {
+    /// Print the resolved engine command instead of machine info
+    #[arg(long)]
+    pub command: bool,
+    #[command(flatten)]
+    pub display: DisplayArgs,
+    /// Extra engine argument (repeatable; unsupported and not validated)
+    #[arg(long = "engine-arg", value_name = "ARG", allow_hyphen_values = true)]
+    pub engine_args: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct LogsArgs {
+    /// Log stream to read (runner, serial, shares, or a UART name)
+    #[arg(short = 's', long, default_value = "runner", value_name = "STREAM")]
+    pub stream: String,
+    /// Follow appended output
+    #[arg(short = 'f', long)]
+    pub follow: bool,
+    /// Number of trailing lines to show
+    #[arg(short = 'n', long, value_name = "LINES")]
+    pub lines: Option<usize>,
 }
 
 #[derive(Debug, Args)]
 pub struct StopArgs {
-    /// Machine directory
-    #[arg(value_name = "DIR")]
-    pub dir: PathBuf,
-    /// Kill QEMU instead of asking it to quit. The guest does not sync its
-    /// disks and a CHD disk's changes stay in its .diff.chd file
-    #[arg(long)]
+    /// Kill the engine instead of asking it to quit
+    #[arg(short = 'f', long)]
     pub force: bool,
-}
-
-#[derive(Debug, Args)]
-pub struct NvramArgs {
-    /// Machine directory
-    #[arg(value_name = "DIR")]
-    pub dir: PathBuf,
-    #[command(subcommand)]
-    pub action: Option<NvramAction>,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum NvramAction {
-    /// Show one variable
-    Get { name: String },
-    /// Set variables and recompute the checksum
-    Set {
-        #[arg(value_name = "NAME=VALUE", required = true, value_parser = parse_setting)]
-        settings: Vec<(String, String)>,
-    },
 }
 
 #[derive(Debug, Args)]
@@ -306,9 +388,12 @@ pub struct CreateArgs {
     /// Destination machine directory
     #[arg(value_name = "DIR")]
     pub dir: PathBuf,
-    /// Machine preset from origami machines
+    /// Machine preset from origami presets
     #[arg(long)]
     pub preset: String,
+    /// Engine to create the machine for
+    #[arg(long, value_enum)]
+    pub engine: Option<EngineChoice>,
     #[command(flatten)]
     pub options: CreateOptions,
 }
@@ -342,7 +427,7 @@ pub struct CreateOptions {
     /// Local IO PROM for presets with a BASEIO or GIGAchannel board
     #[arg(long, value_name = "FILE")]
     pub io_prom: Option<PathBuf>,
-    /// Processor module, for presets that offer a choice (see origami machines)
+    /// Processor module, for presets that offer a choice (see origami presets)
     #[arg(long, value_name = "ID")]
     pub processor: Option<String>,
     /// Memory per node in MiB
@@ -353,17 +438,14 @@ pub struct CreateOptions {
     /// The machine's Ethernet address, for its identity and onboard network
     #[arg(long, help_heading = "Hardware options")]
     pub mac: Option<String>,
-    /// The machine's emu-id, 1 to 2999, which its host id and, unless --mac
-    /// is given, its Ethernet address derive from. Without it `create` takes
-    /// the lowest free number; 3000 and up are reserved for harness and CI
-    /// machines
+    /// The machine's emu-id, 1 to 2999, which derives the host id and default MAC
     #[arg(long, help_heading = "Hardware options", value_name = "N")]
     pub emu_id: Option<u32>,
     #[command(flatten)]
     pub hardware: HardwareArgs,
 }
 
-/// A graphics pipe as `origami machines` lists them.
+/// A graphics pipe as `origami presets` lists them.
 #[derive(Debug, Default, Args)]
 #[command(next_help_heading = "Graphics options")]
 pub struct GraphicsArgs {
@@ -375,8 +457,7 @@ pub struct GraphicsArgs {
     /// or the machine's usual slot
     #[arg(long, value_name = "SLOT")]
     pub graphics_slot: Option<String>,
-    /// How many pipes of that product the machine fits, such as 4 for an Onyx
-    /// 3400; see origami machines PRESET for its limit
+    /// How many pipes of that product the machine fits; see origami presets PRESET
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub graphics_pipes: Option<u32>,
     /// A pipe setting other than its default, such as rm-count=1; repeatable
@@ -410,7 +491,7 @@ impl GraphicsArgs {
 pub struct HardwareArgs {
     /// Give a machine input its preset takes, such as board-id-word=0x4000,
     /// prid=0xe24 or, for a list, chassis-eeprom.0=FILE; repeatable.
-    /// origami machines PRESET lists them
+    /// origami presets PRESET lists them
     #[arg(long = "set", value_name = "NAME[.SLOT]=VALUE", value_parser = parse_setting)]
     pub settings: Vec<(String, String)>,
 }
@@ -423,6 +504,47 @@ fn parse_setting(text: &str) -> Result<(String, String), String> {
         return Err(format!("expected NAME=VALUE, got {text}"));
     }
     Ok((key.into(), value.into()))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForwardSpec {
+    pub host_port: u16,
+    pub guest_port: u16,
+    pub protocol: Protocol,
+}
+
+fn parse_forward_spec(text: &str) -> Result<ForwardSpec, String> {
+    let (ports, protocol) = match text.rsplit_once('/') {
+        Some((ports, proto)) => {
+            let protocol = match proto {
+                "tcp" => Protocol::Tcp,
+                "udp" => Protocol::Udp,
+                other => return Err(format!("expected protocol tcp or udp, got {other}")),
+            };
+            (ports, protocol)
+        }
+        None => (text, Protocol::Tcp),
+    };
+    let (host_port, guest_str) = match ports.split_once(':') {
+        Some((host, guest)) => {
+            let host_port: u16 = host
+                .parse()
+                .map_err(|_| format!("invalid host port in '{text}'"))?;
+            (host_port, guest)
+        }
+        None => (0, ports),
+    };
+    let guest_port: u16 = guest_str
+        .parse()
+        .map_err(|_| format!("invalid guest port in '{text}'"))?;
+    if guest_port == 0 {
+        return Err("guest port must be between 1 and 65535".into());
+    }
+    Ok(ForwardSpec {
+        host_port,
+        guest_port,
+        protocol,
+    })
 }
 
 impl HardwareArgs {
@@ -438,46 +560,43 @@ impl HardwareArgs {
 }
 
 #[derive(Debug, Args)]
-pub struct LaunchArgs {
-    #[command(flatten)]
-    pub machine: MachineArgs,
-    #[command(flatten)]
-    pub display: DisplayArgs,
-    /// Extra QEMU argument, appended after the `extra-args` in the
-    /// `[engine.private]` table of machine.toml (repeatable; unsupported and
-    /// not validated)
-    #[arg(long = "qemu-arg", value_name = "ARG", allow_hyphen_values = true)]
-    pub qemu_args: Vec<String>,
-}
-
-#[derive(Debug, Args)]
 pub struct RunArgs {
-    #[command(flatten)]
-    pub launch: LaunchArgs,
-    /// Run with console and installer control connections
-    #[arg(long)]
-    pub background: bool,
-    /// Start the guest paused, until a client sends `cont` on the control
-    /// socket (an install takes the console first)
-    #[arg(long, hide = true)]
-    pub hold: bool,
-    /// Give the guest no sound (audio goes to the host's default output
-    /// otherwise)
-    #[arg(long)]
-    pub no_audio: bool,
+    /// Run detached with control socket (defaults to --display shm when graphics are enabled)
+    #[arg(short = 'd', long)]
+    pub detach: bool,
     /// Boot against disposable overlays outside the machine directory
     #[arg(long)]
     pub ephemeral: bool,
     /// Boot with drives detached (diskless to firmware)
     #[arg(long)]
     pub prom_only: bool,
+    /// Engine to run the machine with
+    #[arg(long, value_enum)]
+    pub engine: Option<EngineChoice>,
+    #[command(flatten)]
+    pub display: DisplayArgs,
+    /// Start the guest paused until resumed
+    #[arg(long)]
+    pub hold: bool,
+    /// Give the guest no sound
+    #[arg(long)]
+    pub no_audio: bool,
+    /// Extra engine argument, appended after `[engine.private]` extra-args (repeatable)
+    #[arg(long = "engine-arg", value_name = "ARG", allow_hyphen_values = true)]
+    pub engine_args: Vec<String>,
 }
 
 /// What the background runner process is started with.
 #[derive(Debug, Args)]
 pub struct ServeArgs {
+    /// Machine directory
+    #[arg(value_name = "DIR")]
+    pub dir: PathBuf,
     #[command(flatten)]
-    pub launch: LaunchArgs,
+    pub display: DisplayArgs,
+    /// Extra engine argument, appended after `[engine.private]` extra-args (repeatable)
+    #[arg(long = "engine-arg", value_name = "ARG", allow_hyphen_values = true)]
+    pub engine_args: Vec<String>,
     #[arg(long)]
     pub hold: bool,
     #[arg(long)]
@@ -557,10 +676,221 @@ impl ServeArgs {
     }
 }
 
+#[derive(Debug, Default, Args)]
+pub struct DisplayArgs {
+    /// Local window, VNC server, shared-memory display or no graphics
+    #[arg(long, value_enum)]
+    pub display: Option<DisplayMode>,
+    /// VNC TCP port (default 5900)
+    #[arg(long, requires = "display", value_parser = clap::value_parser!(u16).range(5900..))]
+    pub vnc_port: Option<u16>,
+    /// With --display shm: the Vulkan deviceUUID (32 hex digits) of the
+    /// viewer's adapter, so QEMU exports scanout memory the viewer imports
+    /// without a copy
+    #[arg(long, value_name = "UUID", requires = "display")]
+    pub display_gpu: Option<GpuUuid>,
+}
+
+impl DisplayArgs {
+    pub fn resolve(&self, graphics: bool) -> origami_machine::Result<Display> {
+        self.resolve_for(graphics, false)
+    }
+
+    pub fn resolve_for(&self, graphics: bool, detached: bool) -> origami_machine::Result<Display> {
+        let mode = self.display.unwrap_or(if !graphics {
+            DisplayMode::None
+        } else if detached {
+            DisplayMode::Shm
+        } else {
+            DisplayMode::Local
+        });
+        if self.vnc_port.is_some() && mode != DisplayMode::Vnc {
+            return Err("--vnc-port requires --display vnc".into());
+        }
+        if self.display_gpu.is_some() && mode != DisplayMode::Shm {
+            return Err("--display-gpu requires --display shm".into());
+        }
+        Ok(match mode {
+            DisplayMode::Local => Display::Local,
+            DisplayMode::None => Display::None,
+            DisplayMode::Shm => Display::Shm {
+                gpu: self.display_gpu,
+            },
+            DisplayMode::Vnc => Display::Vnc {
+                port: self.vnc_port.unwrap_or(5900),
+            },
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum EngineChoice {
+    Qemu,
+    Iris,
+}
+
+impl EngineChoice {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Qemu => "qemu",
+            Self::Iris => "iris",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum DisplayMode {
+    Local,
+    Vnc,
+    /// Publish the display through shared memory for origami-gui
+    Shm,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum DriveKind {
+    Disk,
+    Cdrom,
+    Tape,
+}
+
+impl From<DriveKind> for origami_core::DriveKind {
+    fn from(kind: DriveKind) -> Self {
+        match kind {
+            DriveKind::Disk => Self::Disk,
+            DriveKind::Cdrom => Self::Cdrom,
+            DriveKind::Tape => Self::Tape,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum NetworkMode {
+    User,
+    None,
+    Private,
+    Tap,
+    Vmnet,
+}
+
+impl From<NetworkMode> for origami_core::NetworkMode {
+    fn from(mode: NetworkMode) -> Self {
+        match mode {
+            NetworkMode::User => Self::User,
+            NetworkMode::None => Self::None,
+            NetworkMode::Private => Self::Private,
+            NetworkMode::Tap => Self::Tap,
+            NetworkMode::Vmnet => Self::Vmnet,
+        }
+    }
+}
+
+/// The network change `net set` asks for, once its options agree with the mode.
+pub fn network_change(
+    mode: NetworkMode,
+    endpoint: Option<String>,
+    interface: Option<String>,
+    share_address: Option<String>,
+    subnet: Option<String>,
+    mac: Option<String>,
+) -> Result<NetworkChange, String> {
+    use NetworkMode::{Private, Tap, User, Vmnet};
+    if subnet.is_some() && !matches!(mode, User | Private) {
+        return Err("--subnet requires --mode user or private".into());
+    }
+    if endpoint.is_some() && !matches!(mode, Private | Vmnet) {
+        return Err("--endpoint requires --mode private or vmnet".into());
+    }
+    if interface.is_some() && mode != Tap {
+        return Err("--interface requires --mode tap".into());
+    }
+    if mac.is_some() && !matches!(mode, Private | Tap | Vmnet) {
+        return Err("--mac requires --mode private, tap or vmnet".into());
+    }
+    Ok(NetworkChange {
+        mode: mode.into(),
+        endpoint,
+        interface,
+        share_address,
+        subnet,
+        mac,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Protocol {
+    Tcp,
+    Udp,
+}
+
+impl Protocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tcp => "tcp",
+            Self::Udp => "udp",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum Release {
+    #[value(name = "5.3")]
+    R5_3,
+    #[value(name = "6.2")]
+    R6_2,
+    #[value(name = "6.5.22")]
+    R6_5_22,
+    #[value(name = "6.5.30")]
+    R6_5_30,
+}
+
+impl Release {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::R5_3 => "5.3",
+            Self::R6_2 => "6.2",
+            Self::R6_5_22 => "6.5.22",
+            Self::R6_5_30 => "6.5.30",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum Profile {
+    Minimal,
+    Standard,
+    #[value(hide = true)]
+    Base,
+    #[value(hide = true)]
+    Desktop,
+    #[value(hide = true)]
+    Development,
+}
+
+impl Profile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Minimal | Self::Base => "minimal",
+            Self::Standard | Self::Desktop => "standard",
+            Self::Development => "development",
+        }
+    }
+
+    /// The name an earlier release used, when this is one.
+    pub fn old_name(self) -> Option<&'static str> {
+        match self {
+            Self::Base => Some("base"),
+            Self::Desktop => Some("desktop"),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Action, Cli};
+    use super::{parse_forward_spec, Action, Cli, DisplayArgs, ForwardSpec, Protocol};
     use clap::Parser;
+    use origami_qemu::runtime::Display;
 
     #[test]
     fn a_runner_reads_back_the_options_its_starter_wrote() {
@@ -610,185 +940,66 @@ mod tests {
             Some(digest.as_str())
         );
     }
-}
 
-#[derive(Debug, Default, Args)]
-pub struct DisplayArgs {
-    /// Local window, VNC server, shared-memory display or no graphics
-    #[arg(long, value_enum)]
-    pub display: Option<DisplayMode>,
-    /// VNC TCP port (default 5900)
-    #[arg(long, requires = "display", value_parser = clap::value_parser!(u16).range(5900..))]
-    pub vnc_port: Option<u16>,
-    /// With --display shm: the Vulkan deviceUUID (32 hex digits) of the
-    /// viewer's adapter, so QEMU exports scanout memory the viewer imports
-    /// without a copy
-    #[arg(long, value_name = "UUID", requires = "display")]
-    pub display_gpu: Option<GpuUuid>,
-}
-
-impl DisplayArgs {
-    pub fn resolve(&self, graphics: bool) -> origami_machine::Result<Display> {
-        let mode = self.display.unwrap_or(if graphics {
-            DisplayMode::Local
-        } else {
-            DisplayMode::None
-        });
-        if self.vnc_port.is_some() && mode != DisplayMode::Vnc {
-            return Err("--vnc-port requires --display vnc".into());
-        }
-        if self.display_gpu.is_some() && mode != DisplayMode::Shm {
-            return Err("--display-gpu requires --display shm".into());
-        }
-        Ok(match mode {
-            DisplayMode::Local => Display::Local,
-            DisplayMode::None => Display::None,
-            DisplayMode::Shm => Display::Shm {
-                gpu: self.display_gpu,
-            },
-            DisplayMode::Vnc => Display::Vnc {
-                port: self.vnc_port.unwrap_or(5900),
-            },
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub enum DisplayMode {
-    Local,
-    Vnc,
-    /// Publish the display through shared memory for origami-gui
-    Shm,
-    None,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub enum DriveKind {
-    Disk,
-    Cdrom,
-    Tape,
-}
-impl From<DriveKind> for origami_core::DriveKind {
-    fn from(kind: DriveKind) -> Self {
-        match kind {
-            DriveKind::Disk => Self::Disk,
-            DriveKind::Cdrom => Self::Cdrom,
-            DriveKind::Tape => Self::Tape,
-        }
-    }
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub enum NetworkMode {
-    User,
-    None,
-    Private,
-    Tap,
-    Vmnet,
-}
-impl From<NetworkMode> for origami_core::NetworkMode {
-    fn from(mode: NetworkMode) -> Self {
-        match mode {
-            NetworkMode::User => Self::User,
-            NetworkMode::None => Self::None,
-            NetworkMode::Private => Self::Private,
-            NetworkMode::Tap => Self::Tap,
-            NetworkMode::Vmnet => Self::Vmnet,
-        }
-    }
-}
-
-/// The network change `network-set` asks for, once its options agree with
-/// the mode.
-pub fn network_change(
-    mode: NetworkMode,
-    endpoint: Option<String>,
-    interface: Option<String>,
-    share_address: Option<String>,
-    subnet: Option<String>,
-    mac: Option<String>,
-) -> Result<NetworkChange, String> {
-    use NetworkMode::{Private, Tap, User, Vmnet};
-    if subnet.is_some() && !matches!(mode, User | Private) {
-        return Err("--subnet requires --mode user or private".into());
-    }
-    if endpoint.is_some() && !matches!(mode, Private | Vmnet) {
-        return Err("--endpoint requires --mode private or vmnet".into());
-    }
-    if interface.is_some() && mode != Tap {
-        return Err("--interface requires --mode tap".into());
-    }
-    if mac.is_some() && !matches!(mode, Private | Tap | Vmnet) {
-        return Err("--mac requires --mode private, tap or vmnet".into());
-    }
-    Ok(NetworkChange {
-        mode: mode.into(),
-        endpoint,
-        interface,
-        share_address,
-        subnet,
-        mac,
-    })
-}
-#[derive(Clone, Copy, Debug, ValueEnum)]
-pub enum Protocol {
-    Tcp,
-    Udp,
-}
-impl Protocol {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Tcp => "tcp",
-            Self::Udp => "udp",
-        }
-    }
-}
-#[derive(Clone, Copy, Debug, ValueEnum)]
-pub enum Release {
-    #[value(name = "5.3")]
-    R5_3,
-    #[value(name = "6.2")]
-    R6_2,
-    #[value(name = "6.5.22")]
-    R6_5_22,
-    #[value(name = "6.5.30")]
-    R6_5_30,
-}
-impl Release {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::R5_3 => "5.3",
-            Self::R6_2 => "6.2",
-            Self::R6_5_22 => "6.5.22",
-            Self::R6_5_30 => "6.5.30",
-        }
-    }
-}
-#[derive(Clone, Copy, Debug, ValueEnum)]
-pub enum Profile {
-    Minimal,
-    Standard,
-    #[value(hide = true)]
-    Base,
-    #[value(hide = true)]
-    Desktop,
-    #[value(hide = true)]
-    Development,
-}
-impl Profile {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Minimal | Self::Base => "minimal",
-            Self::Standard | Self::Desktop => "standard",
-            Self::Development => "development",
-        }
+    #[test]
+    fn detached_runs_default_to_shm_when_graphics_are_present() {
+        let args = DisplayArgs::default();
+        assert_eq!(args.resolve_for(true, true).unwrap(), Display::Shm { gpu: None });
+        assert_eq!(args.resolve_for(true, false).unwrap(), Display::Local);
+        assert_eq!(args.resolve_for(false, true).unwrap(), Display::None);
     }
 
-    /// The name an earlier release used, when this is one.
-    pub fn old_name(self) -> Option<&'static str> {
-        match self {
-            Self::Base => Some("base"),
-            Self::Desktop => Some("desktop"),
-            _ => None,
+    #[test]
+    fn forward_spec_parses_host_guest_and_protocol() {
+        assert_eq!(
+            parse_forward_spec("2222:22/tcp").unwrap(),
+            ForwardSpec {
+                host_port: 2222,
+                guest_port: 22,
+                protocol: Protocol::Tcp,
+            }
+        );
+        assert_eq!(
+            parse_forward_spec("22/udp").unwrap(),
+            ForwardSpec {
+                host_port: 0,
+                guest_port: 22,
+                protocol: Protocol::Udp,
+            }
+        );
+        assert!(parse_forward_spec("0").is_err());
+        assert!(parse_forward_spec("22/icmp").is_err());
+    }
+
+    #[test]
+    fn legacy_flat_commands_are_removed() {
+        for legacy in [
+            "machines",
+            "show",
+            "show-command",
+            "validate",
+            "upgrade",
+            "status",
+            "drive-create",
+            "drive-attach",
+            "drive-detach",
+            "graphics-set",
+            "machine-set",
+            "console-set",
+            "nvram",
+            "network-set",
+            "network-forward-add",
+            "network-forward-remove",
+            "install-init",
+            "install-addon",
+            "install-check",
+            "install-serve",
+            "install-apply",
+        ] {
+            assert!(
+                Cli::try_parse_from(["origami", legacy]).is_err(),
+                "legacy command {legacy} should not parse"
+            );
         }
     }
 }

@@ -28,7 +28,7 @@ fn create_fixes_the_processor_module_in_machine_toml() {
         origami(root, &args)
     };
 
-    let machines = origami(root, &["machines", "origin200-1"]).unwrap();
+    let machines = origami(root, &["presets", "origin200-1"]).unwrap();
     assert!(
         machines.contains("r10000-180mhz-1mb (default)"),
         "{machines}"
@@ -61,9 +61,9 @@ fn create_fixes_the_processor_module_in_machine_toml() {
     assert_eq!(file.machine.population, [2]);
     let args = support::init_args(root);
     assert!(args.contains(",processor=r12000-270mhz-4mb\n"), "{args}");
-    let valid = origami(root, &["validate", dir]).unwrap();
+    let valid = origami(root, &["config", "validate", "-m", dir]).unwrap();
     assert_eq!(valid, "valid: origin200 (2 CPUs, r12000-270mhz-4mb)\n");
-    let show = origami(root, &["show", dir]).unwrap();
+    let show = origami(root, &["config", "show", "-m", dir]).unwrap();
     assert!(
         show.contains("processor: 270 MHz R12000, 4 MB secondary cache (r12000-270mhz-4mb)"),
         "{show}"
@@ -73,7 +73,7 @@ fn create_fixes_the_processor_module_in_machine_toml() {
     let toml = machine.join("machine.toml");
     let text = fs::read_to_string(&toml).unwrap();
     fs::write(&toml, text.replace("population = [2]", "population = [1]")).unwrap();
-    let error = origami(root, &["validate", dir]).unwrap_err();
+    let error = origami(root, &["config", "validate", "-m", dir]).unwrap_err();
     assert!(
         error.contains("does not offer r12000-270mhz-4mb"),
         "{error}"
@@ -86,6 +86,6 @@ fn create_fixes_the_processor_module_in_machine_toml() {
         .replace("cpus_per_node = 2", "cpus_per_node = 1")
         .replace("1792MiB", "64MiB");
     fs::write(&toml, text).unwrap();
-    let valid = origami(root, &["validate", dir]).unwrap();
+    let valid = origami(root, &["config", "validate", "-m", dir]).unwrap();
     assert_eq!(valid, "valid: origin200-1 (1 CPU)\n");
 }

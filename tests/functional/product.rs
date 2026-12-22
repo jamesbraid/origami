@@ -114,8 +114,10 @@ impl Product {
     }
 
     pub fn is_stopped(&self, machine: &Path) -> bool {
-        self.origami([OsStr::new("status"), machine.as_os_str()])
-            .map(|o| String::from_utf8_lossy(&o.stdout).starts_with("stopped"))
+        self.origami([OsStr::new("info"), OsStr::new("-m"), machine.as_os_str(), OsStr::new("--json")])
+            .ok()
+            .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+            .and_then(|v| v["status"]["summary"].as_str().map(|s| s.starts_with("stopped")))
             .unwrap_or(false)
     }
 }
@@ -131,7 +133,7 @@ impl Drop for RunningGuard<'_> {
         if !self.product.is_stopped(&self.machine) {
             let _ = self
                 .product
-                .origami([OsStr::new("stop"), self.machine.as_os_str()]);
+                .origami([OsStr::new("stop"), OsStr::new("-m"), self.machine.as_os_str()]);
         }
     }
 }

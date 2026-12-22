@@ -605,7 +605,7 @@
 
 == origami-core/src/facade/lease.rs
 "another client holds the console: {message}; break its lease first"
-"install commands require a background run; start with origami run DIR --background"
+"install commands require a background run; start with origami run -m DIR -d"
 "the console closed"
 "the console is not taking input"
 "the held machine's runner did not come up"
@@ -1575,7 +1575,7 @@
 "add-on {}: {error}"
 "admin source {host}:/{STANDARD_INSTALL_SCRIPT}.cmds\n"
 "an inst command failed; post-install commands did not finish; guest remains running"
-"cannot read {}: {error}. Configure installation first with origami install-init {} --mac MAC --profile standard"
+"cannot read {}: {error}. Configure installation first with origami install init -m {} --mac MAC --profile standard"
 "chkconfig -f autoconfig_ipaddress on"
 "duplicate add-on name: {}"
 "from {host}:/{release}/dist"
@@ -1587,7 +1587,7 @@
 "inst returned without finishing the post-install commands; guest remains running"
 "install default"
 "install media configuration already exists: {}"
-"install profile {profile} was removed. Remove install/media.toml, run install-init with --profile standard, then add MIPSpro with install-addon DIR --name mipspro"
+"install profile {profile} was removed. Remove install/media.toml, run origami install init with --profile standard, then add MIPSpro with origami install addon -m DIR --name mipspro"
 "installation needs the machine's MAC"
 "installation requires a private network"
 "instigator: post-install commands finished"
@@ -1703,7 +1703,7 @@
 ", {} {} MHz, {} MB cache"
 "CPU"
 "CPUS"
-"Details and graphics choices: origami machines PRESET\n"
+"Details and graphics choices: origami presets PRESET\n"
 "Fuel"
 "GIGAchannel"
 "Indigo2"
@@ -1925,8 +1925,8 @@
 "share socket root must be private and owned by this user"
 "share {} needs an absolute path"
 "share {}: {} is not a directory"
-"shares need user networking: origami network-set DIR --mode user"
-"shares on a {} network need an address on it: origami network-set DIR --mode {} --share-address ADDRESS/PREFIX"
+"shares need user networking: origami net set -m DIR --mode user"
+"shares on a {} network need an address on it: origami net set -m DIR --mode {} --share-address ADDRESS/PREFIX"
 
 == origami-machine/src/spawn_backend/android_spawn.rs
 "ORIGAMI_SPAWN_SERVICE"

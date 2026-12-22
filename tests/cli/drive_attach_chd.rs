@@ -44,7 +44,9 @@ fn chd(root: &Path, name: &str, unit: u32) -> PathBuf {
 
 fn attach(root: &Path, machine: &Path, image: &Path, extra: &[&str]) -> Output {
     let mut args = vec![
-        "drive-attach",
+        "drive",
+        "attach",
+        "-m",
         machine.to_str().unwrap(),
         image.to_str().unwrap(),
     ];

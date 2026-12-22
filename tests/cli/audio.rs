@@ -22,7 +22,7 @@ fn run(root: &Path, fake: &str, extra: &[&str]) -> (Vec<String>, String) {
     let _guard = Running::new(root, &machine);
     let output = support::origami(root)
         .env("ORIGAMI_FAKE", fake)
-        .args(["run", machine.to_str().unwrap(), "--background"])
+        .args(["run", "-m", machine.to_str().unwrap(), "-d"])
         .args(["--display", "none"])
         .args(extra)
         .output()
@@ -71,6 +71,9 @@ fn no_audio_turns_it_off_without_a_note() {
 fn show_command_leaves_the_host_backend_to_the_run() {
     let root = tempfile::tempdir().unwrap();
     let machine = create(root.path(), "machine", "origin200-1", &[]);
-    let line = ok(root.path(), &["show-command", machine.to_str().unwrap()]);
+    let line = ok(
+        root.path(),
+        &["info", "--command", "-m", machine.to_str().unwrap()],
+    );
     assert!(!line.contains("-audio"), "{line}");
 }

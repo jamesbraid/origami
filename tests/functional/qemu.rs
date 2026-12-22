@@ -107,19 +107,25 @@ fn attempt(
 
     let m = machine.as_os_str();
     product.ok([
-        OsStr::new("network-set"),
+        OsStr::new("net"),
+        OsStr::new("set"),
+        OsStr::new("-m"),
         m,
         OsStr::new("--mode"),
         OsStr::new("user"),
     ])?;
     product.ok([
         OsStr::new("share"),
+        OsStr::new("add"),
+        OsStr::new("-m"),
         m,
         OsStr::new(checks::SHARE),
         share_dir.as_os_str(),
     ])?;
     product.ok(vec![
-        "drive-attach".to_string(),
+        "drive".to_string(),
+        "attach".into(),
+        "-m".into(),
         machine.display().to_string(),
         iso.display().to_string(),
         "--type".into(),
@@ -128,7 +134,9 @@ fn attempt(
         family.cd_target.to_string(),
     ])?;
     product.ok(vec![
-        "drive-attach".to_string(),
+        "drive".to_string(),
+        "attach".into(),
+        "-m".into(),
         machine.display().to_string(),
         image.display().to_string(),
         "--type".into(),
@@ -142,10 +150,11 @@ fn attempt(
     for attempt in 1..=2 {
         product.ok(vec![
             "run".to_string(),
+            "-m".into(),
             machine.display().to_string(),
             "--display".into(),
             "none".into(),
-            "--background".into(),
+            "-d".into(),
         ])?;
         let guard = RunningGuard {
             product,
@@ -221,8 +230,17 @@ fn halt(con: &mut Console, product: &Product, machine: &Path) -> bool {
     while Instant::now() < end {
         if product.is_stopped(machine) {
             return product
-                .ok([OsStr::new("status"), machine.as_os_str()])
-                .is_ok_and(|said| said.trim() == "stopped (the guest powered off)");
+                .ok([
+                    OsStr::new("info"),
+                    OsStr::new("-m"),
+                    machine.as_os_str(),
+                    OsStr::new("--json"),
+                ])
+                .ok()
+                .and_then(|said| serde_json::from_str::<serde_json::Value>(&said).ok())
+                .is_some_and(|v| {
+                    v["status"]["summary"].as_str() == Some("stopped (the guest powered off)")
+                });
         }
         std::thread::sleep(Duration::from_secs(5));
     }

@@ -597,7 +597,7 @@ settings under Vmnet "/var/run/socket_vmnet" None: Ok(
 add share under Bridged: Err(
     CoreError {
         kind: Invalid,
-        message: "shares on a vmnet network need an address on it: origami network-set DIR --mode vmnet --share-address ADDRESS/PREFIX",
+        message: "shares on a vmnet network need an address on it: origami net set -m DIR --mode vmnet --share-address ADDRESS/PREFIX",
         detail: None,
         fix: None,
     },
@@ -605,7 +605,7 @@ add share under Bridged: Err(
 add share under Off: Err(
     CoreError {
         kind: Invalid,
-        message: "shares need user networking: origami network-set DIR --mode user",
+        message: "shares need user networking: origami net set -m DIR --mode user",
         detail: None,
         fix: None,
     },
@@ -678,7 +678,7 @@ install plan: Ok(
 install guide: Err(
     CoreError {
         kind: NotFound,
-        message: "cannot read <library>/indy/install/media.toml: <os error>. Configure installation first with origami install-init <library>/indy --mac MAC --profile standard",
+        message: "cannot read <library>/indy/install/media.toml: <os error>. Configure installation first with origami install init -m <library>/indy --mac MAC --profile standard",
         detail: None,
         fix: None,
     },

@@ -60,7 +60,11 @@ fn origami(root: &Path, args: &[&OsStr]) -> Output {
 
 /// `origami command machine`, or why it failed.
 fn run(root: &Path, command: &str, machine: &Path, extra: &[&str]) -> Result<Output, String> {
-    let mut args = vec![command.as_ref(), machine.as_os_str()];
+    let mut args: Vec<&OsStr> = command.split_whitespace().map(OsStr::new).collect();
+    if command != "create" {
+        args.push(OsStr::new("-m"));
+    }
+    args.push(machine.as_os_str());
     args.extend(extra.iter().map(OsStr::new));
     let output = origami(root, &args);
     if output.status.success() {
@@ -82,7 +86,7 @@ fn start_and_stop(root: &Path, machine: &Path) -> Result<(), String> {
     // one machine runs at a time, from its start until it is stopped and reaped.
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _turn = cfg!(windows).then(|| ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner()));
-    let start = ["--background", "--display", "none", "--qemu-arg=-S"];
+    let start = ["-d", "--display", "none", "--engine-arg=-S"];
     run(root, "run", machine, &start).map_err(|error| {
         let log = fs::read_to_string(machine.join("logs/runner.log")).unwrap_or_default();
         format!("{error}\n{log}")
@@ -101,8 +105,11 @@ fn start_and_stop(root: &Path, machine: &Path) -> Result<(), String> {
     }
     run(root, "stop", machine, &[])?;
     let stopped = |machine: &Path| {
-        run(root, "status", machine, &[])
-            .map(|output| String::from_utf8_lossy(&output.stdout).starts_with("stopped"))
+        run(root, "info", machine, &[]).map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|l| l.starts_with("status: stopped"))
+        })
     };
     for _ in 0..200 {
         if stopped(machine)? {
@@ -207,7 +214,7 @@ fn check_preset(root: &Path, name: &str, offering: &origami_machine::Offering) -
     }
     // The machine has the system disk its machine list offers, so QEMU
     // is also handed that drive.
-    match run(root, "drive-create", &machine, &["16"]) {
+    match run(root, "drive create", &machine, &["16"]) {
         Ok(_) => {
             let image = machine.join("drives/system.qcow2");
             let head = fs::read(&image).unwrap_or_default();
@@ -218,8 +225,8 @@ fn check_preset(root: &Path, name: &str, offering: &origami_machine::Offering) -
         Err(error) if error.contains("no system disk target") => {}
         Err(error) => failures.push(format!("{name}: {error}")),
     }
-    let result = run(root, "validate", &machine, &[])
-        .and_then(|_| run(root, "show-command", &machine, &[]))
+    let result = run(root, "config validate", &machine, &[])
+        .and_then(|_| run(root, "info", &machine, &["--command"]))
         .and_then(|shown| {
             // Only an Origin 3000, whose I-brick has no PS/2, gets USB
             // input; Fuel and Tezro keep theirs.
@@ -368,26 +375,18 @@ fn each_network_mode_starts_paused() {
         if !network.is_empty() {
             set = network;
         }
-        let result = run(root, "network-set", &machine, &set)
+        let result = run(root, "net set", &machine, &set)
             .and_then(|_| {
                 if name == "user" {
                     run(
                         root,
-                        "network-forward-add",
+                        "net forward add",
                         &machine,
-                        &[
-                            "web",
-                            "--protocol",
-                            "tcp",
-                            "--host-port",
-                            &forward_port,
-                            "--guest-port",
-                            "80",
-                        ],
+                        &["web", &format!("{forward_port}:80/tcp")],
                     )
                     .map(drop)
                 } else if name == "shared" {
-                    run(root, "share", &machine, &["src", code.to_str().unwrap()]).map(drop)
+                    run(root, "share add", &machine, &["src", code.to_str().unwrap()]).map(drop)
                 } else {
                     Ok(())
                 }
@@ -415,11 +414,11 @@ fn qemu_refusing_an_argument_fails_the_start() {
         "run",
         &machine,
         &[
-            "--background",
+            "-d",
             "--display",
             "none",
-            "--qemu-arg=-S",
-            "--qemu-arg=-no-such-option",
+            "--engine-arg=-S",
+            "--engine-arg=-no-such-option",
         ],
     )
     .unwrap_err();
@@ -578,13 +577,13 @@ fn machines_with_the_051_topology_names_upgrade_and_start() {
         let before =
             fs::read(machine.join(format!("state/{}.raw", offering.storage[0].name))).unwrap();
 
-        let error = run(root, "validate", &machine, &[]).unwrap_err();
+        let error = run(root, "config validate", &machine, &[]).unwrap_err();
         assert!(
             error.contains(&format!("topology '{old}' is now '{new}'")),
             "{error}"
         );
-        run(root, "upgrade", &machine, &[]).unwrap();
-        run(root, "validate", &machine, &[]).unwrap();
+        run(root, "config upgrade", &machine, &[]).unwrap();
+        run(root, "config validate", &machine, &[]).unwrap();
         let after =
             fs::read(machine.join(format!("state/{}.raw", offering.storage[0].name))).unwrap();
         assert!(
@@ -630,7 +629,7 @@ fn format1_origin2000_without_a_topology_upgrades_and_starts() {
 
     run(
         root,
-        "upgrade",
+        "config upgrade",
         &machine,
         &["--io-prom", io_prom.to_str().unwrap()],
     )
@@ -643,6 +642,6 @@ fn format1_origin2000_without_a_topology_upgrades_and_starts() {
         fs::read(machine.join("state/nvram0.raw")).unwrap(),
         [0x5a; 32768]
     );
-    run(root, "validate", &machine, &[]).unwrap();
+    run(root, "config validate", &machine, &[]).unwrap();
     start_and_stop(root, &machine).unwrap();
 }

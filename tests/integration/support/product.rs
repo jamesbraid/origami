@@ -174,11 +174,18 @@ impl Product {
         Ok(out)
     }
 
-    /// True when `origami status` says the machine is not running.
+    /// True when `origami info` says the machine is not running.
     pub fn stopped(&self, machine: &Path) -> bool {
-        self.origami([OsStr::new("status"), machine.as_os_str()])
-            .map(|o| o.stdout.starts_with("stopped"))
-            .unwrap_or(false)
+        self.origami([
+            OsStr::new("info"),
+            OsStr::new("-m"),
+            machine.as_os_str(),
+            OsStr::new("--json"),
+        ])
+        .ok()
+        .and_then(|o| serde_json::from_str::<serde_json::Value>(&o.stdout).ok())
+        .and_then(|v| v["status"]["summary"].as_str().map(|s| s.starts_with("stopped")))
+        .unwrap_or(false)
     }
 }
 

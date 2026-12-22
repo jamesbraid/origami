@@ -80,7 +80,7 @@ pub fn address(file: &MachineFile) -> Result<Address> {
             let text = file.network.share_address.as_deref().ok_or_else(|| {
                 format!(
                     "shares on a {} network need an address on it: \
-                     origami network-set DIR --mode {} --share-address ADDRESS/PREFIX",
+                     origami net set -m DIR --mode {} --share-address ADDRESS/PREFIX",
                     file.network.mode, file.network.mode
                 )
             })?;
@@ -117,7 +117,7 @@ pub fn address(file: &MachineFile) -> Result<Address> {
     Ok(Address { ip, prefix, mac })
 }
 
-const NEEDS_NETWORK: &str = "shares need user networking: origami network-set DIR --mode user";
+const NEEDS_NETWORK: &str = "shares need user networking: origami net set -m DIR --mode user";
 
 fn parse_address(text: &str) -> Result<(Ipv4Addr, u8)> {
     let bad = || format!("share address '{text}' must look like 192.168.1.50/24");
@@ -421,7 +421,7 @@ mod tests {
         let none = address(&file("none")).unwrap_err().to_string();
         assert_eq!(
             none,
-            "shares need user networking: origami network-set DIR --mode user"
+            "shares need user networking: origami net set -m DIR --mode user"
         );
         let tap = address(&file("tap")).unwrap_err().to_string();
         assert!(tap.contains("--share-address"), "{tap}");

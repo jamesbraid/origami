@@ -37,7 +37,9 @@ fn machine(name: &str) -> PathBuf {
     ok(
         &dir,
         &[
-            "install-init",
+            "install",
+            "init",
+            "-m",
             machine.to_str().unwrap(),
             "--profile",
             "minimal",
@@ -61,8 +63,9 @@ fn run(machine: &Path, guest: &str, extra: &[&str]) -> Running {
         .env("ORIGAMI_FAKE", setting)
         .args([
             "run",
+            "-m",
             machine.to_str().unwrap(),
-            "--background",
+            "-d",
             "--display",
             "none",
         ])
@@ -121,7 +124,7 @@ fn an_install_holds_the_lease_and_a_viewer_beside_it_is_read_only() {
     wait_for_lease_held(&install);
 
     let mut viewer = support::origami(machine.parent().unwrap())
-        .args(["console", key])
+        .args(["console", "-m", key])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

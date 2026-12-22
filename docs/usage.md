@@ -34,18 +34,21 @@ it into a separate directory and keep machine directories, firmware and disk
 images outside the package.
 
 `origami --help` lists every command. `origami COMMAND --help` shows a
-command's options and an example.
+command's options and an example. Every command accepts `--json` for
+structured output and `-m DIR_OR_ID` to pick a machine. Commands that act on
+an existing machine resolve it from `-m`, then `machine.toml` in the current
+directory (or an ancestor), then `ORIGAMI_MACHINE`.
 
 ## List machines
 
 ```sh
-origami machines
+origami presets
 ```
 
 This lists the starter presets with each one's machine, CPU count and
-graphics. `origami machines PRESET` shows one preset in detail: its memory,
+graphics. `origami presets PRESET` shows one preset in detail: its memory,
 every board it takes and the slots, what it refuses and why, and the
-processor modules and settings. `origami machines --all` shows them all.
+processor modules and settings. `origami presets --all` shows them all.
 
 | Preset | Machine | Graphics |
 |---|---|---|
@@ -97,19 +100,19 @@ Common options:
   with 256 MiB.
 - `--processor ID` picks a processor module where the machine has a choice,
   such as `r12000-270mhz-4mb` on an Origin 200 or `r14000-600mhz-8mb` on an
-  Origin 3200. `origami machines PRESET` lists them.
+  Origin 3200. `origami presets PRESET` lists them.
 - `--set NAME=VALUE` gives a machine input the preset takes, such as
   `--set prid=0xe24` or `--set chassis-eeprom.0=chassis.bin`. A list takes a
   slot after a dot, and a slot below the one named that is not given is left
-  empty. `origami machines PRESET` lists each input with its kind of value, its
-  slots and its default; QEMU checks the value itself. The machine's address
+  empty. `origami presets PRESET` lists each input with its kind of value, its
+  slots and its default. QEMU checks the value itself. The machine's address
   and serial have their own options and are not inputs.
 - `--graphics`, `--graphics-slot`, `--graphics-pipes` and
   `--graphics-setting` change the graphics. See [Graphics](#graphics).
 - `--mac 08:00:69:12:34:56` sets the machine's Ethernet address. Without it,
   `create` derives one from the emu-id.
 - `--emu-id N` sets the machine's emu-id, 1 to 2999. Without it, `create` takes
-  the lowest number that no machine beside the new one holds; 3000 to 4095 are
+  the lowest number that no machine beside the new one holds. 3000 to 4095 are
   reserved for harness and CI machines. QEMU builds the guest's system serial,
   host id and Ethernet address from it: emu-id 42 gives the address
   `08:00:69:e1:02:a0`, and a host id of `69e102a0` on an Octane, Octane2,
@@ -117,7 +120,7 @@ Common options:
   `machine.toml`, so a copied machine directory keeps it. `run` starts a
   machine whose emu-id a running machine beside it holds, but warns: the two
   guests have the same host id and Ethernet address, which clash on a network
-  they share, so a copy wants its own `emu-id` in `[identity]`. `origami upgrade` gives an older
+  they share, so a copy wants its own `emu-id` in `[identity]`. `origami config upgrade` gives an older
   machine an emu-id and keeps its MAC.
 
 ```sh
@@ -130,7 +133,7 @@ origami create my-onyx2 --preset onyx2-infinite-reality --graphics-setting rm-co
 Give a new machine an empty system disk, size in MiB:
 
 ```sh
-origami drive-create my-origin 4096
+origami drive create -m my-origin 4096
 ```
 
 Or attach a copy of an existing IRIX disk as the system disk. Use a disk
@@ -138,35 +141,36 @@ prepared for the same kind of machine. The guest writes to it, so keep the
 original safe.
 
 An Origin 3000 disk installed on one Origin 3000 preset boots on the others.
-A new machine stops at the PROM menu, so run `origami nvram DIR set
+A new machine stops at the PROM menu, so run `origami config nvram -m DIR set
 AutoLoad=Yes` to start the disk without a keypress.
 
 ```sh
-origami drive-attach my-origin /path/to/copied-guest-disk.qcow2 --type disk --target 1
+origami drive attach -m my-origin /path/to/copied-guest-disk.qcow2 --type disk --target 1
 ```
 
-CD-ROM and tape images attach the same way. `drive-detach` removes the
+CD-ROM and tape images attach the same way. `drive detach` removes the
 attachment and leaves the image file in place.
 
 ```sh
-origami drive-attach my-origin /path/to/irix-install.iso --type cdrom --target 4
-origami drive-attach my-origin /path/to/tape.image --type tape --target 5
-origami drive-detach my-origin cdrom4
+origami drive attach -m my-origin /path/to/irix-install.iso --type cdrom --target 4
+origami drive attach -m my-origin /path/to/tape.image --type tape --target 5
+origami drive detach -m my-origin cdrom4
 ```
 
 A disk can also be a MAME CHD image (`.chd`, as `chdman` writes for a hard
-disk), compressed or not. Attach it as a disk only; CD-ROM and tape CHDs are
+disk), compressed or not. Attach it as a disk only. CD-ROM and tape CHDs are
 refused:
 
 ```sh
-origami drive-attach my-origin /path/to/irix.chd --type disk --target 1
+origami drive attach -m my-origin /path/to/irix.chd --type disk --target 1
 ```
 
 A compressed CHD is never written. The guest's writes go to `irix.diff.chd`
 beside it, and a diff that is already there is attached again at the next
 start. When the machine stops cleanly the diff is folded back into the image,
 recompressed, and the diff is deleted. `--overlay` keeps the diff instead and
-never folds it, which leaves the image as it was. An uncompressed CHD is
+never folds it, which leaves the image as it was (it works on `.chd`, `.qcow2`,
+and raw disk images). An uncompressed CHD is
 written in place. It takes a diff only with `--overlay`, and a diff names its
 image by SHA-1, so QEMU refuses `--overlay` at start on an image that records
 none (`chdman createhd --compression none` records none).
@@ -189,15 +193,15 @@ Stop the machine before changing its drives.
 ## Run it
 
 ```sh
-origami run my-origin
+origami run -m my-origin
 ```
 
 A foreground run uses your terminal as the serial console and opens a
 window for any graphics. Other display choices:
 
 ```sh
-origami run my-origin --display vnc --vnc-port 5991
-origami run my-origin --display none
+origami run -m my-origin --display vnc --vnc-port 5991
+origami run -m my-origin --display none
 ```
 
 A machine with several heads, such as an Onyx 3400 with more than one pipe,
@@ -206,35 +210,42 @@ VNC server for each, on consecutive ports from `--vnc-port`. `run` prints which
 head is on which port. A head's window opens once the guest starts its video,
 on top of the first one under some window managers: drag it aside.
 
-A background run returns to the shell and keeps the machine going:
+A detached run returns to the shell and keeps the machine going (it defaults
+to `--display shm` when the machine has graphics):
 
 ```sh
-origami run my-origin --display none --background
-origami status my-origin
-origami console my-origin
-origami stop my-origin
+origami run -m my-origin -d --display none
+origami ps
+origami info -m my-origin
+origami console -m my-origin
+origami logs -m my-origin -s serial -n 50
+origami pause -m my-origin
+origami resume -m my-origin
+origami stop -m my-origin
 ```
 
-`console` attaches to the background run's serial console, and `stop` asks
+`console` attaches to the detached run's serial console, and `stop` asks
 QEMU to quit and returns once it has exited, which can take minutes while a
-CHD disk folds its changes back into the image. Both need a background run.
-`origami reset my-origin` resets the running guest as its reset button would.
-`origami stop --force my-origin` kills QEMU instead, for one that does not
+CHD disk folds its changes back into the image. Both need a detached run.
+`origami reset -m my-origin` resets the running guest as its reset button would.
+`origami stop -f -m my-origin` kills QEMU instead, for one that does not
 answer a quit: the guest gets no chance to sync its disks and a CHD disk's
 changes stay in its `.diff.chd` unfolded. A machine accepts one serial console
 connection at a time, so `console` fails while `origami-gui` has it open.
-During a fold `status` reports the machine as running, and running `stop`
+During a fold `info` reports the machine as running, and running `stop`
 again keeps waiting for the same exit. Every run appends the serial output to
-`my-origin/logs/serial.log`. A machine runs only once at a time. A second
-launch is refused.
+`my-origin/logs/serial.log`. A machine runs only once at a time unless you pass
+`--ephemeral`, which runs against disposable overlays outside the machine
+directory.
 
 On a cold start an installed guest boots straight to IRIX. Press Esc while
 the PROM prints "Starting up the system" to stop at its System Maintenance
 Menu instead.
 
-`origami validate my-origin` checks the configuration without starting it.
-`origami show my-origin` prints it. `origami show-command my-origin` prints
-the QEMU command a run would use.
+`origami config validate -m my-origin` checks the configuration without
+starting it. `origami config show -m my-origin` prints it.
+`origami info --command -m my-origin` prints the QEMU command a run would use.
+`origami clone SRC DST` makes a standalone copy.
 
 ## The O2
 
@@ -251,15 +262,15 @@ size and no `--processor`.
 QEMU asks for four board inputs that no measurement has settled. The preset
 sets them to the values an O2 was booted to IRIX with: `password-clear-input=1`,
 and a ROM part with its protection `disabled` and both boot blocks `unlocked`.
-`origami machines o2` lists them and `--set NAME=VALUE` changes one.
+`origami presets o2` lists them and `--set NAME=VALUE` changes one.
 
 The drives sit on the first onboard SCSI controller, which QEMU calls
-`aic0.0`, so `drive-attach --type disk --target 1` works as on the other
+`aic0.0`, so `drive attach --type disk --target 1` works as on the other
 machines. A run counts instructions (`-icount shift=3`, with the virtual-time
 clock): the O2 takes about five minutes to reach the IRIX login.
 
 A new O2's PROM talks on the graphics head, not the serial line, and
-`origami nvram` does not know the O2's NVRAM yet. Run with `--display vnc` or
+`origami config nvram` does not know the O2's NVRAM yet. Run with `--display vnc` or
 `--display local` to see the PROM menu and the console, and set the PROM's
 `console` variable to `d` at its Command Monitor to move the console to
 serial line A.
@@ -273,7 +284,7 @@ machine's console.
 
 The Origin 3000 presets install the same way over their serial console.
 `onyx3000-vpro` and `onyx3400-infinite-reality` start their PROM on serial.
-To install on the graphics console, run `origami nvram DIR set console=g`
+To install on the graphics console, run `origami config nvram -m DIR set console=g`
 first. The steps use an Octane2 with VPro graphics, whose PROM and installer
 run in the machine's window. `origin200-rad4` has no PROM console on its RAD4
 card, so it installs over the serial console and uses RAD4 once X starts.
@@ -286,16 +297,16 @@ Start from a stopped machine with an empty system disk:
 
 ```sh
 origami create my-octane --preset octane2-vpro
-origami drive-create my-octane 4096
-origami install-init my-octane
-origami install-check my-octane
+origami drive create -m my-octane 4096
+origami install init -m my-octane
+origami install check -m my-octane
 ```
 
-`install-init` writes the media list to `my-octane/install/media.toml` and
-switches the machine to the private installation network. `install-check`
+`install init` writes the media list to `my-octane/install/media.toml` and
+switches the machine to the private installation network. `install check`
 opens no network ports. It assembles local media in full and sends each
 remote URL one HEAD request, reporting every URL that does not answer.
-`install-check --full` also reads the remote media, as `install-serve` does
+`install check --full` also reads the remote media, as `install serve` does
 at start.
 
 - `--profile standard`, the default, installs all ten IRIX 6.5.30 discs.
@@ -312,8 +323,8 @@ at start.
 Add-ons install after IRIX. Stop the machine before changing them.
 
 ```sh
-origami install-addon my-octane --name mipspro
-origami install-addon my-octane --name tablet --source /path/to/tablet.tardist --install PRODUCT.SUBSYSTEM
+origami install addon -m my-octane --name mipspro
+origami install addon -m my-octane --name tablet --source /path/to/tablet.tardist --install PRODUCT.SUBSYSTEM
 ```
 
 `mipspro` is the MIPSpro 7.4.4 compiler update from the public archive,
@@ -324,14 +335,14 @@ URL. Repeat `--install` for each package selection.
 ### 3. Serve and boot
 
 ```sh
-origami install-serve my-octane      # leave running in its own terminal
-origami run my-octane                # second terminal
+origami install serve -m my-octane   # leave running in its own terminal
+origami run -m my-octane             # second terminal
 ```
 
-`install-serve` logs to `server.log` in `my-octane/install/instigator-*/`.
+`install serve` logs to `server.log` in `my-octane/install/instigator-*/`.
 The server is `10.98.0.2`. It gives the machine `10.98.0.65` by bootp.
 
-A new Octane2 tries to boot the blank disk and stops at `Unable to boot;
+A new Octane2 tries to boot the blank disk and stops at `Unable to boot.
 press any key to continue:`. Press a key for the System Maintenance Menu.
 The graphical menu shows no numbers, but the number keys work.
 
@@ -393,15 +404,15 @@ window manager gives keyboard focus to the window under the pointer.
 
 ![The first desktop after login](images/install-first-desktop.png)
 
-> **Automated install (serial console only).** `install-apply` types step
-> 6 for you. Start the machine with a background run, do steps 4 and 5
+> **Automated install (serial console only).** `install apply` types step
+> 6 for you. Start the machine with a detached run, do steps 4 and 5
 > through `origami console`, disconnect at `Inst>`, then run
-> `origami install-apply my-octane` from another terminal. It stops and
+> `origami install apply -m my-octane` from another terminal. It stops and
 > leaves the guest running on a conflict or failed command.
 >
 > ```sh
-> origami run my-octane --display none --background
-> origami console my-octane
+> origami run -m my-octane --display none -d
+> origami console -m my-octane
 > ```
 
 ### IRIX 5.3 and 6.2
@@ -409,7 +420,7 @@ window manager gives keyboard focus to the window under the pointer.
 On an Indy or Indigo2 the steps differ from the ones above:
 
 - The formatter is `boot -f bootp():/5.3/stand/fx.ARCS` (`/6.2/` for 6.2), and
-  **Remote Directory** is menu entry `2`.
+  Remote Directory is menu entry `2`.
 - IRIX 5.3's default label cuts a separate `/usr` partition that its miniroot
   does not mount. At `fx>` type `/r/ro`, answer `y`, then `/l/sy`, then `/exi`.
   IRIX 6.2's default label is right: `/l/sy`, `/exi`.
@@ -418,26 +429,26 @@ On an Indy or Indigo2 the steps differ from the ones above:
   hostname and address. It pages a startup-script notice: press the space bar
   to the question and answer `2` to skip it.
 - `Inst>` has no `admin source`. Type `from 10.98.0.2:/5.3/dist` (`/6.2/dist`),
-  `install default` and `go`. IRIX 5.3 asks for a hostname at `from`; IRIX 6.2
+  `install default` and `go`. IRIX 5.3 asks for a hostname at `from`. IRIX 6.2
   asks the startup-script question again. Wait for `Installations and removals
-  were successful.`, then `quit` and `y`. `install-apply` types all of this.
+  were successful.`, then `quit` and `y`. `install apply` types all of this.
 - The first boot reaches a serial or graphics login as `root`, with no password.
 
 ### 7. After installation
 
 Shut IRIX down as root with `halt -p`, then stop the machine: close
-its window, press Ctrl-C in a foreground run, or run `origami stop
+its window, press Ctrl-C in a foreground run, or run `origami stop -m
 my-octane`. Switch it back to QEMU's user networking and start it again:
 
 ```sh
-origami network-set my-octane --mode user
-origami run my-octane
+origami net set -m my-octane --mode user
+origami run -m my-octane
 ```
 
 The guest gets its address, route and DNS server from QEMU by DHCP and
 takes its hostname from the machine directory's name when that is valid.
 It boots straight to IRIX on every start. To make the PROM wait at its
-menu, run `nvram AutoLoad No` as root, or use `origami nvram` below.
+menu, run `nvram AutoLoad No` as root, or use `origami config nvram` below.
 
 A RAD4 guest boots to PsiTech's unbuffered X server. As root,
 `chkconfig rad4X_buffered_server on` selects the buffered server, and
@@ -454,9 +465,9 @@ server are `10.98.0.2` and the guest is `10.98.0.65`. User networking adds
 a DNS server at `10.98.0.3`. A guest moved between modes keeps its address.
 
 To use another private /24, such as when `10.98.0.0/24` clashes with a VPN,
-run `origami network-set my-origin --mode user --subnet 10.42.0.0/24`. The
+run `origami net set -m my-origin --mode user --subnet 10.42.0.0/24`. The
 host, DNS server, share stack and guest take `.2`, `.3`, `.4` and `.65` of
-it, in user and private modes and in installs, and a later `network-set`
+it, in user and private modes and in installs, and a later `net set`
 keeps it. A guest that booted on the old subnet keeps its old address until
 you run `rm /var/adm/proclaim.lease_info* /etc/resolv.conf` as root in IRIX,
 once, and restart it. Leave `resolv.conf` behind and the old DNS server in it
@@ -465,8 +476,8 @@ can stop IRIX's name service starting, so lookups fail until the next restart.
 ### Forward a port
 
 ```sh
-origami network-forward-add my-origin ssh --protocol tcp --host-port 2222 --guest-port 22
-origami network-forward-remove my-origin ssh
+origami net forward add -m my-origin ssh 2222:22/tcp
+origami net forward rm -m my-origin ssh
 ```
 
 Forwards listen on the host's loopback address only and reach the guest at
@@ -476,11 +487,11 @@ other modes.
 ### Share a host folder
 
 ```sh
-origami share my-octane src ~/code
-origami run my-octane
+origami share add -m my-octane src ~/code
+origami run -m my-octane
 ```
 
-`share` prints the commands to run as root in IRIX, once the guest is up
+`share add` prints the commands to run as root in IRIX, once the guest is up
 with `nfs.sw.nfs` installed:
 
 ```sh
@@ -489,9 +500,9 @@ mount 10.98.0.4:/src /mnt/src
 ```
 
 Guest files are owned by root and land on the host as you. Remove a share
-with `origami share my-octane src --remove`. Shares work in user, private,
+with `origami share rm -m my-octane src`. Shares work in user, private,
 tap and vmnet modes. On tap and vmnet, add `--share-address ADDRESS/PREFIX`
-to `network-set`: a free address on that network. User and private networks
+to `net set`: a free address on that network. User and private networks
 serve shares at `10.98.0.4`, and a private network at `10.98.0.2` as well.
 
 A private network with no `--endpoint`, or none listening, is hosted by
@@ -507,9 +518,9 @@ Origami needs no administrator rights, but the host device must be created
 once, as an administrator, beforehand.
 
 ```sh
-origami network-set my-origin --mode tap --interface tap0                    # Linux
-origami network-set my-origin --mode tap --interface "OpenVPN TAP-Windows6"  # Windows
-origami network-set my-origin --mode vmnet --endpoint /opt/homebrew/var/run/socket_vmnet  # macOS
+origami net set -m my-origin --mode tap --interface tap0                    # Linux
+origami net set -m my-origin --mode tap --interface "OpenVPN TAP-Windows6"  # Windows
+origami net set -m my-origin --mode vmnet --endpoint /opt/homebrew/var/run/socket_vmnet  # macOS
 ```
 
 - **Linux:** create a tap device owned by your user and add it to a bridge
@@ -540,7 +551,7 @@ A guest that has already run on another network, including the installation
 network, keeps that network's address and DHCP lease. On a new network its
 DHCP client loops on the server's offers and the guest stays at the old
 address. As root in IRIX, run `rm /var/adm/proclaim.lease_info* /etc/resolv.conf`
-once, shut down and start it again; it then takes an address from the new
+once, shut down and start it again. It then takes an address from the new
 network's DHCP server.
 
 ### Use an NFS server on your network
@@ -558,7 +569,7 @@ unprivileged ports on the export or use tap mode.
 ## Graphics
 
 Each preset comes with its graphics, and `create` can choose others.
-`origami machines PRESET` lists what each machine takes, which settings a board
+`origami presets PRESET` lists what each machine takes, which settings a board
 leaves open, and what QEMU only approximates.
 
 - `--graphics PRODUCT` picks a board, such as `si`, `esi`, `v12`, `ir2`,
@@ -613,8 +624,8 @@ A Fuel whose PROM has `console=d` set talks on IOC3 port A. Choose the line
 while the machine is stopped:
 
 ```sh
-origami console-set my-fuel --port ioc3_a
-origami console-set my-fuel
+origami config set -m my-fuel --console ioc3_a
+origami config set -m my-fuel --console default
 ```
 
 The second form returns to the default. An unknown name lists the lines the
@@ -626,7 +637,7 @@ A machine made by an older release must be upgraded once before other
 commands accept it. Stop the machine, then run the new release's CLI:
 
 ```sh
-origami upgrade my-origin
+origami config upgrade -m my-origin
 ```
 
 The upgrade keeps flash, NVRAM, drives, network settings and the MAC. A
@@ -647,7 +658,7 @@ the old disk.
 
 ## Working around a problem
 
-`origami show-command DIR` prints the full QEMU command on one line, ready to
+`origami info --command -m DIR` prints the full QEMU command on one line, ready to
 copy, edit and run. To append options instead, add them to `machine.toml`:
 
 ```toml
@@ -655,10 +666,10 @@ copy, edit and run. To append options instead, add them to `machine.toml`:
 extra-args = ["-d", "guest_errors", "-D", "qemu.log"]
 ```
 
-or pass them for one run with `--qemu-arg`, also accepted by `show-command`:
+or pass them for one run with `--engine-arg`, also accepted by `info --command`:
 
 ```sh
-origami run my-onyx --qemu-arg=-d --qemu-arg=guest_errors
+origami run -m my-onyx --engine-arg=-d --engine-arg=guest_errors
 ```
 
 They go after Origami's own options. `-name`, `-qmp`, `-serial` and the
@@ -666,13 +677,13 @@ console `-chardev` are refused.
 
 ## PROM environment
 
-`origami nvram` reads and changes the PROM's environment while the machine is
+`origami config nvram` reads and changes the PROM's environment while the machine is
 stopped. Boot the machine once first so the PROM writes its defaults.
 
 ```sh
-origami nvram my-octane                    # list
-origami nvram my-octane get console
-origami nvram my-octane set console=d AutoLoad=Yes
+origami config nvram -m my-octane          # list
+origami config nvram -m my-octane get console
+origami config nvram -m my-octane set console=d AutoLoad=Yes
 ```
 
 `console` is `d` for serial or `g` for graphics. Octane and Octane2 keep their
@@ -681,7 +692,7 @@ Monitor.
 
 ## Troubleshooting
 
-Include the output of `origami version` with any bug report.
+Include the output of `origami --version` with any bug report.
 
 ### Black graphics console and a silent serial line
 
@@ -693,7 +704,7 @@ graphics.
 To keep the graphics and use a serial console, set the PROM variable
 `console` to `d`: `setenv console d` in the command monitor, or
 `nvram console d` as root in IRIX. On a Fuel, then also run
-`origami console-set DIR --port ioc3_a`.
+`origami config set -m DIR --console ioc3_a`.
 
 ### QEMU cannot find `libpulse.so.0` on Linux
 
@@ -705,7 +716,7 @@ on Arch.
 
 Origami never rebuilds a missing flash or NVRAM file, because that would
 discard what the guest saved. The one exception is a pipe flash
-(`SLOT-kona-flash.raw`) from before 0.5.1: `origami upgrade` adds it. Restore it from a backup, or create a new
+(`SLOT-kona-flash.raw`) from before 0.5.1: `origami config upgrade` adds it. Restore it from a backup, or create a new
 machine and attach the old disk.
 
 ### Silent console after editing `processor`

@@ -56,7 +56,9 @@ fn tap_windows_probe() {
             "origin200-1".as_ref(),
         ])?;
         product.origami_ok([
-            "network-set".as_ref(),
+            "net".as_ref(),
+            "set".as_ref(),
+            "-m".as_ref(),
             machine.as_os_str(),
             "--mode".as_ref(),
             "tap".as_ref(),
@@ -65,10 +67,11 @@ fn tap_windows_probe() {
         ])?;
         let run = product.origami([
             "run".as_ref(),
+            "-m".as_ref(),
             machine.as_os_str(),
             "--display".as_ref(),
             "none".as_ref(),
-            "--background".as_ref(),
+            "-d".as_ref(),
         ])?;
         if run.code != 0 {
             return Err(format!("QEMU would not start on the adapter: {}", run.text()).into());
@@ -81,6 +84,6 @@ fn tap_windows_probe() {
         Ok(json!({"adapter": adapter, "seconds": started.elapsed().as_secs()}))
     };
     let result = probe();
-    let _ = product.origami(["stop".as_ref(), machine.as_os_str()]);
+    let _ = product.origami(["stop".as_ref(), "-m".as_ref(), machine.as_os_str()]);
     check(&product, "tap-windows-probe", result);
 }

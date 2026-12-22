@@ -48,14 +48,21 @@ fn body(
     {
         let clone = Guest::create(product, machine, "clone", MAC_A)?;
         let n = product.origami([
-            "network-set".as_ref(),
+            "net".as_ref(),
+            "set".as_ref(),
+            "-m".as_ref(),
             clone.dir.as_os_str(),
             "--mode".as_ref(),
             "tap".as_ref(),
             "--interface".as_ref(),
             lab.taps[1].as_ref(),
         ])?;
-        let v = product.origami(["validate".as_ref(), clone.dir.as_os_str()])?;
+        let v = product.origami([
+            "config".as_ref(),
+            "validate".as_ref(),
+            "-m".as_ref(),
+            clone.dir.as_os_str(),
+        ])?;
         results["clone_with_same_mac"] = json!({
             "network_set": [n.code, n.text()],
             "validate": [v.code, v.text()],

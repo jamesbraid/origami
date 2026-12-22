@@ -1,21 +1,27 @@
 mod cli;
 
 use clap::Parser;
-use cli::{Action, NvramAction};
+use cli::{
+    Action, ConfigAction, DriveAction, EngineChoice, ForwardAction, InstallAction, NetAction,
+    NvramAction, SerialAction, ShareAction,
+};
 use origami_core::facade::{connect_install_console, InstallStart};
 use origami_core::{Change, DriveRequest, InstallAddon, InstallInit, Report, Status, Stream};
 use origami_engine::Engine;
 use origami_iris::{IrisEngine, ServeOptions};
 use origami_machine::{control, graphics, install, shares, Result};
 use origami_qemu::{runtime, verify_android_launch_contract, AndroidLaunchContract, QemuEngine};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 fn main() -> ExitCode {
     // Rust ignores SIGPIPE, so printing to a closed pipe such as
-    // `origami machines | head` panics. Exit the way other Unix tools do.
+    // `origami presets | head` panics. Exit the way other Unix tools do.
     #[cfg(unix)]
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
@@ -25,22 +31,39 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let cli = cli::Cli::parse();
-    let action = if cli.version {
-        Action::Version
+    let json_out = cli.json;
+    let machine_arg = cli.machine.as_deref();
+    let result = if cli.version {
+        let rt = runtime::Runtime::locate();
+        rt.map(|rt| version_report(&rt, json_out))
+    } else if let Some(action) = cli.command {
+        command(action, machine_arg, json_out)
     } else {
-        cli.command.expect("Clap requires a command")
+        Err("missing subcommand; run `origami --help`".into())
     };
-    match command(action) {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("origami: {error}");
+            if json_out {
+                let text = json!({ "ok": false, "error": error.to_string() });
+                eprintln!("{text}");
+            } else {
+                eprintln!("origami: {error}");
+            }
             ExitCode::FAILURE
         }
     }
 }
 
 /// Print what an operation had to say, warnings on the error stream.
-fn emit(report: &Report) {
+fn emit(report: &Report, json_out: bool) {
+    if json_out {
+        println!(
+            "{}",
+            serde_json::to_string(report).expect("report serializes")
+        );
+        return;
+    }
     for (stream, text) in report.rendered() {
         match stream {
             Stream::Out => println!("{text}"),
@@ -49,8 +72,12 @@ fn emit(report: &Report) {
     }
 }
 
+fn emit_json(value: &Value) {
+    println!("{}", serde_json::to_string(value).expect("json serializes"));
+}
+
 /// The versions the apps show: the app, each engine this build has and Instigator.
-fn version_report(rt: &runtime::Runtime) {
+fn version_report(rt: &runtime::Runtime, json_out: bool) {
     let engines: Vec<Arc<dyn Engine>> = vec![
         Arc::new(QemuEngine::new(rt.clone())),
         #[cfg(feature = "iris")]
@@ -61,7 +88,24 @@ fn version_report(rt: &runtime::Runtime) {
         (path, version)
     });
     let parts = origami_core::facade::components(&engines, instigator);
-    print!("{}", origami_core::facade::version_text(&parts));
+    let text = origami_core::facade::version_text(&parts);
+    if json_out {
+        let components: Vec<Value> = parts
+            .iter()
+            .map(|p| {
+                json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "version": p.version,
+                    "source": p.source,
+                    "path": p.path.as_ref().map(|p| p.display().to_string()),
+                })
+            })
+            .collect();
+        emit_json(&json!({ "text": text, "components": components }));
+    } else {
+        print!("{text}");
+    }
 }
 
 /// The engines this executable runs machines on.
@@ -76,6 +120,13 @@ impl Engines {
             qemu: QemuEngine::new(rt.clone()),
             iris: IrisEngine::new(std::env::current_exe()?),
         })
+    }
+
+    fn by_choice(&self, choice: EngineChoice) -> &dyn Engine {
+        match choice {
+            EngineChoice::Qemu => &self.qemu,
+            EngineChoice::Iris => &self.iris,
+        }
     }
 
     /// The engine the machine in `dir` names; QEMU where the file cannot be
@@ -102,14 +153,153 @@ impl Engines {
     }
 }
 
+/// Resolved target machine directory and (when matched to an ephemeral runner)
+/// its live control directory.
+struct Target {
+    dir: PathBuf,
+    control_dir: PathBuf,
+}
+
+fn find_ancestor_machine(start: &Path) -> Option<PathBuf> {
+    start
+        .ancestors()
+        .find(|dir| dir.join("machine.toml").is_file())
+        .map(Path::to_path_buf)
+}
+
+fn resolve_value(value: &str) -> Result<Target> {
+    let candidate = Path::new(value);
+    if candidate.join("machine.toml").is_file() {
+        let dir = origami_core::directory(candidate)?;
+        return Ok(Target {
+            control_dir: dir.clone(),
+            dir,
+        });
+    }
+    let sessions = origami_host::client::list_sessions().unwrap_or_default();
+    if let Some(s) = sessions.iter().find(|s| s.id == value) {
+        let dir = PathBuf::from(&s.dir);
+        let control_dir = s.state_dir.as_deref().map_or_else(|| dir.clone(), PathBuf::from);
+        return Ok(Target { dir, control_dir });
+    }
+    let by_name: Vec<_> = sessions.iter().filter(|s| s.name == value).collect();
+    if by_name.len() == 1 {
+        let s = by_name[0];
+        let dir = PathBuf::from(&s.dir);
+        let control_dir = s.state_dir.as_deref().map_or_else(|| dir.clone(), PathBuf::from);
+        return Ok(Target { dir, control_dir });
+    }
+    if by_name.len() > 1 {
+        let matches: Vec<String> = by_name
+            .iter()
+            .map(|s| format!("{} ({})", s.id, s.dir))
+            .collect();
+        return Err(format!(
+            "machine name '{value}' matches multiple running sessions: {}",
+            matches.join(", ")
+        )
+        .into());
+    }
+    Err(origami_core::directory(candidate)
+        .err()
+        .unwrap_or_else(|| format!("no machine.toml in '{value}' and no matching running session").into()))
+}
+
+fn format_ps_table(sessions: &[origami_host::SessionInfo]) -> String {
+    let rows: Vec<[String; 7]> = sessions
+        .iter()
+        .map(|s| {
+            let ports = if s.ports.is_empty() {
+                "-".into()
+            } else {
+                s.ports.join(",")
+            };
+            [
+                s.id.clone(),
+                s.name.clone(),
+                s.engine.clone(),
+                s.preset.clone(),
+                s.state.clone(),
+                ports,
+                s.dir.clone(),
+            ]
+        })
+        .collect();
+    let headers = ["ID", "NAME", "ENGINE", "PRESET", "STATE", "PORTS", "DIR"];
+    let mut widths = headers.map(str::len);
+    for row in &rows {
+        for (i, cell) in row.iter().enumerate() {
+            widths[i] = widths[i].max(cell.len());
+        }
+    }
+    let fmt_row = |cols: &[&str; 7]| {
+        format!(
+            "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {:<w4$}  {:<w5$}  {}\n",
+            cols[0],
+            cols[1],
+            cols[2],
+            cols[3],
+            cols[4],
+            cols[5],
+            cols[6],
+            w0 = widths[0],
+            w1 = widths[1],
+            w2 = widths[2],
+            w3 = widths[3],
+            w4 = widths[4],
+            w5 = widths[5],
+        )
+    };
+    let mut out = fmt_row(&headers);
+    for row in &rows {
+        out.push_str(&fmt_row(&[
+            row[0].as_str(),
+            row[1].as_str(),
+            row[2].as_str(),
+            row[3].as_str(),
+            row[4].as_str(),
+            row[5].as_str(),
+            row[6].as_str(),
+        ]));
+    }
+    out
+}
+
+fn resolve_target(explicit: Option<&str>, json_out: bool) -> Result<Target> {
+    if let Some(value) = explicit {
+        return resolve_value(value);
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if let Some(found) = find_ancestor_machine(&cwd) {
+            let dir = origami_core::directory(&found)?;
+            return Ok(Target {
+                control_dir: dir.clone(),
+                dir,
+            });
+        }
+    }
+    if let Ok(value) = std::env::var("ORIGAMI_MACHINE") {
+        if !value.is_empty() {
+            return resolve_value(&value);
+        }
+    }
+    let sessions = origami_host::client::list_sessions().unwrap_or_default();
+    if json_out {
+        return Err(
+            "no target machine specified; pass -m <DIR_OR_ID>, cd into a machine directory, or set ORIGAMI_MACHINE"
+                .into(),
+        );
+    }
+    let table = format_ps_table(&sessions);
+    Err(format!(
+        "no target machine specified; pass -m <DIR_OR_ID>, cd into a machine directory, or set ORIGAMI_MACHINE\n\n{table}"
+    )
+    .into())
+}
+
 /// Apply one edit to the machine in `dir` and print what it says.
-fn change(engines: &Engines, dir: &Path, change: Change) -> Result<()> {
-    let dir = origami_core::directory(dir)?;
-    emit(&origami_core::apply_change(
-        engines.of(&dir),
-        &dir,
-        &change,
-    )?);
+fn change(engines: &Engines, dir: &Path, change: Change, json_out: bool) -> Result<()> {
+    emit(&origami_core::apply_change(engines.of(dir), dir, &change)?, json_out);
     Ok(())
 }
 
@@ -122,7 +312,6 @@ fn serve_iris(
     started_by: &str,
     options: ServeOptions,
 ) -> Result<()> {
-    use std::io::Write;
     origami_host::apply_host_tuning();
     let exit = origami_iris::runner::serve_with_options(dir, machine_file, started_by, options)?;
     let _ = std::io::stdout().flush();
@@ -173,195 +362,308 @@ fn serve_runtime(args: &cli::ServeArgs) -> Result<runtime::Runtime> {
     )
 }
 
-fn print_ps(sessions: &[origami_host::SessionInfo]) {
-    let rows: Vec<[String; 7]> = sessions
-        .iter()
-        .map(|s| {
-            let ports = if s.ports.is_empty() {
-                "-".into()
-            } else {
-                s.ports.join(",")
-            };
-            [
-                s.id.clone(),
-                s.name.clone(),
-                s.engine.clone(),
-                s.preset.clone(),
-                s.state.clone(),
-                ports,
-                s.dir.clone(),
-            ]
-        })
-        .collect();
-    let headers = ["ID", "NAME", "ENGINE", "PRESET", "STATE", "PORTS", "DIR"];
-    let mut widths = headers.map(str::len);
-    for row in &rows {
-        for (i, cell) in row.iter().enumerate() {
-            widths[i] = widths[i].max(cell.len());
+fn live_status(control_dir: &Path) -> Result<Value> {
+    if let Some(record) = origami_host::client::running(control_dir)? {
+        if origami_host::client::runner_gone(control_dir, &record)? {
+            return Ok(json!({
+                "state": "runner-gone",
+                "summary": format!("runner gone, QEMU pid {} still running", record.qemu_pid),
+                "pid": record.pid,
+                "qemu_pid": record.qemu_pid,
+            }));
         }
+        let mut val = origami_host::client::status_json(control_dir)?
+            .unwrap_or_else(|| json!({ "state": "running", "pid": record.pid }));
+        if val.get("summary").is_none() {
+            let pid = val["pid"].as_u64().unwrap_or(record.pid as u64);
+            val["summary"] = json!(format!("running (pid {pid})"));
+        }
+        return Ok(val);
     }
-    let print_row = |cols: &[&str; 7]| {
-        println!(
-            "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {:<w4$}  {:<w5$}  {}",
-            cols[0],
-            cols[1],
-            cols[2],
-            cols[3],
-            cols[4],
-            cols[5],
-            cols[6],
-            w0 = widths[0],
-            w1 = widths[1],
-            w2 = widths[2],
-            w3 = widths[3],
-            w4 = widths[4],
-            w5 = widths[5],
-        );
-    };
-    print_row(&headers);
-    for row in &rows {
-        let refs = [
-            row[0].as_str(),
-            row[1].as_str(),
-            row[2].as_str(),
-            row[3].as_str(),
-            row[4].as_str(),
-            row[5].as_str(),
-            row[6].as_str(),
-        ];
-        print_row(&refs);
+    if control::is_locked(control_dir)? {
+        let report = Status::Starting.report();
+        let summary = report.lines.first().map_or("starting", |l| l.text.as_str());
+        return Ok(json!({ "state": "starting", "summary": summary }));
     }
+    let exit = control::read_exit(control_dir);
+    let report = Status::Stopped(exit).report();
+    let summary = report.lines.first().map_or("stopped", |l| l.text.as_str());
+    Ok(json!({ "state": "stopped", "summary": summary }))
 }
 
-fn command(action: Action) -> Result<()> {
+fn read_logs(
+    control_dir: &Path,
+    stream: &str,
+    lines: Option<usize>,
+    follow: bool,
+    json_out: bool,
+) -> Result<()> {
+    let filename = match stream {
+        "runner" => "runner.log".to_owned(),
+        "serial" => "serial.log".to_owned(),
+        "shares" => "shares.log".to_owned(),
+        other if other.contains('/') || other.contains('\\') || other.contains("..") => {
+            return Err(format!("invalid log stream '{other}'").into());
+        }
+        other => format!("serial-{other}.log"),
+    };
+    let path = control_dir.join("logs").join(&filename);
+    let content = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read log {}: {e}", path.display()))?;
+    let all_lines: Vec<&str> = content.lines().collect();
+    let selected: &[&str] = match lines {
+        Some(n) if n < all_lines.len() => &all_lines[all_lines.len() - n..],
+        _ => &all_lines,
+    };
+    if json_out && !follow {
+        emit_json(&json!({
+            "stream": stream,
+            "path": path.display().to_string(),
+            "lines": selected,
+        }));
+        return Ok(());
+    }
+    if json_out && follow {
+        return Err("--follow cannot be combined with --json".into());
+    }
+    for line in selected {
+        println!("{line}");
+    }
+    if follow {
+        let mut pos = content.len() as u64;
+        let mut buf = [0u8; 8192];
+        loop {
+            std::thread::sleep(Duration::from_millis(200));
+            let Ok(mut file) = std::fs::File::open(&path) else {
+                continue;
+            };
+            let Ok(len) = file.metadata().map(|m| m.len()) else {
+                continue;
+            };
+            if len < pos {
+                pos = 0;
+            }
+            if len == pos || file.seek(SeekFrom::Start(pos)).is_err() {
+                continue;
+            }
+            while let Ok(n) = file.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                pos += n as u64;
+                let _ = std::io::stdout().write_all(&buf[..n]);
+                let _ = std::io::stdout().flush();
+            }
+        }
+    }
+    Ok(())
+}
+
+fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<()> {
     if matches!(action, Action::Ps) {
-        print_ps(&origami_host::client::list_sessions()?);
+        let sessions = origami_host::client::list_sessions()?;
+        if json_out {
+            let rows: Vec<Value> = sessions
+                .iter()
+                .map(|s| {
+                    json!({
+                        "id": s.id,
+                        "name": s.name,
+                        "engine": s.engine,
+                        "preset": s.preset,
+                        "state": s.state,
+                        "ports": s.ports,
+                        "dir": s.dir,
+                        "pid": s.pid,
+                        "ephemeral": s.ephemeral,
+                        "state_dir": s.state_dir,
+                    })
+                })
+                .collect();
+            emit_json(&Value::Array(rows));
+        } else {
+            print!("{}", format_ps_table(&sessions));
+        }
         return Ok(());
     }
     let rt = match &action {
         Action::Serve(args) => serve_runtime(args)?,
         _ => runtime::Runtime::locate()?,
     };
-    if matches!(action, Action::Version) {
-        version_report(&rt);
-        return Ok(());
-    }
     let engines = Engines::new(&rt)?;
     match action {
-        Action::Ps | Action::Version => unreachable!(),
-        // The list is QEMU's. iris's machines are experimental: named, they
-        // show and create like any other.
-        Action::Machines { preset, all } => {
+        Action::Ps => unreachable!(),
+        Action::Presets { preset, all } => {
             let engine = preset
                 .as_deref()
                 .map_or(&engines.qemu as &dyn Engine, |p| engines.offering(p));
-            print!("{}", origami_core::listing(engine, preset.as_deref(), all)?);
+            let text = origami_core::listing(engine, preset.as_deref(), all)?;
+            if json_out {
+                let catalogue = engine.catalogue()?;
+                let presets: Vec<Value> = origami_machine::profiles::presets(&catalogue)
+                    .into_iter()
+                    .filter(|(name, _)| preset.as_deref().is_none_or(|p| p == *name))
+                    .map(|(name, offering)| {
+                        json!({
+                            "preset": name,
+                            "id": offering.id,
+                            "topology": offering.topology,
+                            "cpus": offering.cpus,
+                            "nodes": offering.nodes,
+                            "processor": offering.processor.id,
+                            "memory_per_node_mib": origami_machine::profiles::default_memory(offering),
+                        })
+                    })
+                    .collect();
+                emit_json(&json!({ "presets": presets, "text": text }));
+            } else {
+                print!("{text}");
+            }
         }
         Action::Create(args) => {
             let spec = args.spec()?;
-            emit(&origami_core::create(
-                engines.offering(&args.preset),
-                &spec,
-            )?)
+            let engine: &dyn Engine = match args.engine {
+                Some(choice) => {
+                    let chosen = engines.by_choice(choice);
+                    let cat = chosen.catalogue()?;
+                    origami_machine::preset(&cat, &args.preset).map_err(|_| {
+                        format!(
+                            "engine {} does not offer preset '{}'",
+                            choice.as_str(),
+                            args.preset
+                        )
+                    })?;
+                    chosen
+                }
+                None => engines.offering(&args.preset),
+            };
+            emit(&origami_core::create(engine, &spec)?, json_out);
         }
         Action::Clone { src, dst, keep_mac } => {
             let src = origami_core::directory(&src)?;
-            emit(&origami_core::clone_machine(
-                engines.of(&src),
-                &src,
-                &dst,
-                keep_mac,
-            )?);
+            emit(
+                &origami_core::clone_machine(engines.of(&src), &src, &dst, keep_mac)?,
+                json_out,
+            );
         }
-        Action::Validate(args) => {
-            let dir = origami_core::directory(&args.dir)?;
-            emit(&origami_core::validate(engines.of(&dir), &dir)?);
-        }
-        Action::Upgrade { dir, prom, io_prom } => {
-            let dir = origami_core::directory(&dir)?;
-            match origami_core::upgrade(engines.of(&dir), &dir, prom.as_deref(), io_prom.as_deref())
-            {
-                Ok(report) => emit(&report),
+        Action::Info(args) => {
+            let target = resolve_target(machine_arg, json_out)?;
+            if args.command {
+                let loaded = origami_core::open(engines.of(&target.dir), &target.dir)?;
+                let (machines, file) = (&loaded.catalogue, &loaded.file);
+                if file.engine.id != origami_machine::model::QEMU_ENGINE {
+                    return Err(
+                        format!("{} machines have no QEMU command", file.engine.id).into(),
+                    );
+                }
+                let offer = loaded.offering()?;
+                let display = args.display.resolve(!file.pipe.is_empty())?;
+                let exe = rt.qemu();
+                let ports = (!file.share.is_empty() && file.network.mode != "private")
+                    .then(shares::Ports::placeholder);
+                let mut arguments = runtime::arguments_with(
+                    machines,
+                    &target.dir,
+                    file,
+                    offer,
+                    display,
+                    ports.as_ref(),
+                )?;
+                arguments.splice(0..0, rt.data_arguments());
+                runtime::append_extra_args(&mut arguments, file, &args.engine_args)?;
+                let mut line = runtime::shell_quote(&exe.display().to_string());
+                for arg in &arguments {
+                    line.push(' ');
+                    line.push_str(&runtime::shell_quote(arg));
+                }
+                if json_out {
+                    emit_json(&json!({
+                        "executable": exe.display().to_string(),
+                        "args": arguments,
+                        "command": line,
+                    }));
+                } else {
+                    println!("{line}");
+                }
+                return Ok(());
+            }
+            let report = match origami_core::show(engines.of(&target.dir), &target.dir) {
+                Ok(report) => report,
                 Err(incomplete) => {
-                    emit(&incomplete.report);
+                    emit(&incomplete.report, json_out);
                     return Err(incomplete.error);
                 }
-            }
-        }
-        Action::Show(args) => {
-            let dir = origami_core::directory(&args.dir)?;
-            match origami_core::show(engines.of(&dir), &dir) {
-                Ok(report) => emit(&report),
-                Err(incomplete) => {
-                    emit(&incomplete.report);
-                    return Err(incomplete.error);
+            };
+            let status = live_status(&target.control_dir)?;
+            if json_out {
+                emit_json(&json!({
+                    "dir": target.dir.display().to_string(),
+                    "config": report,
+                    "status": status,
+                }));
+            } else {
+                emit(&report, false);
+                if let Some(summary) = status["summary"].as_str() {
+                    println!("status: {summary}");
                 }
             }
-        }
-        Action::ShowCommand(args) => {
-            let dir = origami_core::directory(&args.machine.dir)?;
-            let loaded = origami_core::open(engines.of(&dir), &dir)?;
-            let (machines, file) = (&loaded.catalogue, &loaded.file);
-            if file.engine.id != origami_machine::model::QEMU_ENGINE {
-                return Err(format!("{} machines have no QEMU command", file.engine.id).into());
-            }
-            let offer = loaded.offering()?;
-            let display = args.display.resolve(!file.pipe.is_empty())?;
-            let exe = rt.qemu();
-            let ports = (!file.share.is_empty() && file.network.mode != "private")
-                .then(shares::Ports::placeholder);
-            let arguments =
-                runtime::arguments_with(machines, &dir, file, offer, display, ports.as_ref())?;
-            let mut arguments = arguments;
-            arguments.splice(0..0, rt.data_arguments());
-            runtime::append_extra_args(&mut arguments, file, &args.qemu_args)?;
-            // One line, runnable as printed: one shell word per argument.
-            print!("{}", runtime::shell_quote(&exe.display().to_string()));
-            for arg in arguments {
-                print!(" {}", runtime::shell_quote(&arg));
-            }
-            println!();
         }
         Action::Run(args) => {
-            let dir = origami_core::directory(&args.launch.machine.dir)?;
+            let target = resolve_target(machine_arg, json_out)?;
+            let dir = &target.dir;
             if !args.ephemeral {
-                match origami_core::apply_first_boot(engines.of(&dir), &dir) {
-                    Ok(report) => emit(&report),
+                match origami_core::apply_first_boot(engines.of(dir), dir) {
+                    Ok(report) => {
+                        if !json_out {
+                            emit(&report, false);
+                        }
+                    }
                     Err(error) => {
                         eprintln!("warning: could not apply the first-boot settings: {error}")
                     }
                 }
             }
-            let loaded = origami_core::open(engines.of(&dir), &dir)?;
+            let loaded = origami_core::open(engines.of(dir), dir)?;
             let (machines, file) = (&loaded.catalogue, &loaded.file);
-            let offer = loaded.offering()?;
-            let display = args.launch.display.resolve(!file.pipe.is_empty())?;
-            let iris = file.engine.id == origami_iris::ENGINE;
-            if iris && !args.launch.qemu_args.is_empty() {
-                return Err("--qemu-arg does not apply to an iris machine".into());
+            if let Some(choice) = args.engine {
+                if choice.as_str() != file.engine.id {
+                    return Err(format!(
+                        "machine uses engine '{}'; --engine {} override requires a matching machine",
+                        file.engine.id,
+                        choice.as_str()
+                    )
+                    .into());
+                }
             }
-            match display {
-                runtime::Display::Vnc { port } => {
-                    let servers = runtime::vnc_ports(machines, offer, file, port)?;
-                    if servers.len() > 1 {
-                        for (head, port) in servers {
-                            println!("vnc 127.0.0.1:{port}: {} head {}", head.slot, head.head);
+            let offer = loaded.offering()?;
+            let display = args.display.resolve_for(!file.pipe.is_empty(), args.detach)?;
+            let iris = file.engine.id == origami_iris::ENGINE;
+            if iris && !args.engine_args.is_empty() {
+                return Err("--engine-arg does not apply to an iris machine".into());
+            }
+            if !json_out {
+                match display {
+                    runtime::Display::Vnc { port } => {
+                        let servers = runtime::vnc_ports(machines, offer, file, port)?;
+                        if servers.len() > 1 {
+                            for (head, port) in servers {
+                                println!("vnc 127.0.0.1:{port}: {} head {}", head.slot, head.head);
+                            }
                         }
                     }
-                }
-                runtime::Display::Local => {
-                    let heads = graphics::heads(machines, &offer.topology, &file.pipe);
-                    if heads.len() > 1 {
-                        println!("{} windows, one for each head", heads.len());
+                    runtime::Display::Local => {
+                        let heads = graphics::heads(machines, &offer.topology, &file.pipe);
+                        if heads.len() > 1 {
+                            println!("{} windows, one for each head", heads.len());
+                        }
                     }
+                    runtime::Display::Shm { .. }
+                    | runtime::Display::ShmV4 { .. }
+                    | runtime::Display::None => (),
                 }
-                runtime::Display::Shm { .. }
-                | runtime::Display::ShmV4 { .. }
-                | runtime::Display::None => (),
             }
-            if args.background {
-                // The runner process warns into its log; say it here too.
-                for warning in origami_machine::emu_id::running_twin_warnings(&dir, file) {
+            if args.detach {
+                for warning in origami_machine::emu_id::running_twin_warnings(dir, file) {
                     eprintln!("warning: {warning}");
                 }
                 let start = runtime::Start {
@@ -373,33 +675,40 @@ fn command(action: Action) -> Result<()> {
                     runtime: None,
                     options: Default::default(),
                 };
-                // Ctrl-C cancels a start that is still waiting for QEMU.
                 let interrupt = origami_qemu::interrupt::Interrupt::catch();
                 let cancelled = origami_qemu::interrupt::raised;
                 let started = runtime::start_background_ephemeral(
                     &std::env::current_exe()?,
-                    &dir,
+                    dir,
                     display,
-                    &args.launch.qemu_args,
+                    &args.engine_args,
                     &start,
                     &cancelled,
                 );
                 drop(interrupt);
                 let (pid, eph_dir) = started?;
-                // A signal that came as the machine did still cancels the start.
                 if origami_qemu::interrupt::raised() {
-                    let stop_dir = eph_dir.as_deref().unwrap_or(&dir);
+                    let stop_dir = eph_dir.as_deref().unwrap_or(dir);
                     origami_host::client::force_stop(stop_dir)?;
                     return Err("the start was cancelled".into());
                 }
-                println!("running: pid {pid}");
-                if let Some(eph_dir) = eph_dir {
-                    println!("ephemeral: {}", eph_dir.display());
+                if json_out {
+                    emit_json(&json!({
+                        "running": true,
+                        "pid": pid,
+                        "dir": dir.display().to_string(),
+                        "ephemeral_dir": eph_dir.as_ref().map(|p| p.display().to_string()),
+                    }));
+                } else {
+                    println!("running: pid {pid}");
+                    if let Some(eph_dir) = eph_dir {
+                        println!("ephemeral: {}", eph_dir.display());
+                    }
                 }
             } else if iris {
                 let shared = matches!(display, runtime::Display::Shm { .. });
                 serve_iris(
-                    &dir,
+                    dir,
                     None,
                     "cli",
                     ServeOptions {
@@ -414,11 +723,11 @@ fn command(action: Action) -> Result<()> {
                 let exit = origami_host::serve(origami_host::ServeArgs {
                     rt: &rt,
                     machines,
-                    dir: &dir,
+                    dir,
                     file,
                     offering: offer,
                     display,
-                    once: &args.launch.qemu_args,
+                    once: &args.engine_args,
                     started_by: "cli",
                     foreground: true,
                     interrupt: Some(origami_qemu::interrupt::Interrupt::catch()),
@@ -441,10 +750,9 @@ fn command(action: Action) -> Result<()> {
             }
         }
         Action::Serve(args) => {
-            let launch = &args.launch;
-            let dir = origami_core::directory(&launch.machine.dir)?;
+            let dir = origami_core::directory(&args.dir)?;
             if args.machine_file.is_some() {
-                let shared = matches!(launch.display.resolve(false)?, runtime::Display::Shm { .. });
+                let shared = matches!(args.display.resolve(false)?, runtime::Display::Shm { .. });
                 return serve_iris(
                     &dir,
                     args.machine_file.as_deref(),
@@ -460,7 +768,7 @@ fn command(action: Action) -> Result<()> {
             }
             if !args.ephemeral && args.ephemeral_dir.is_none() {
                 match origami_core::apply_first_boot(engines.of(&dir), &dir) {
-                    Ok(report) => emit(&report),
+                    Ok(report) => emit(&report, json_out),
                     Err(error) => {
                         eprintln!("warning: could not apply the first-boot settings: {error}")
                     }
@@ -487,7 +795,7 @@ fn command(action: Action) -> Result<()> {
                 })?;
             }
             if file.engine.id == origami_iris::ENGINE {
-                let shared = matches!(launch.display.resolve(false)?, runtime::Display::Shm { .. });
+                let shared = matches!(args.display.resolve(false)?, runtime::Display::Shm { .. });
                 return serve_iris(
                     &dir,
                     None,
@@ -501,7 +809,7 @@ fn command(action: Action) -> Result<()> {
                     },
                 );
             }
-            let display = launch.display.resolve(!file.pipe.is_empty())?;
+            let display = args.display.resolve(!file.pipe.is_empty())?;
             let exit = origami_host::serve(origami_host::ServeArgs {
                 rt: &rt,
                 machines,
@@ -509,7 +817,7 @@ fn command(action: Action) -> Result<()> {
                 file,
                 offering: offer,
                 display,
-                once: &launch.qemu_args,
+                once: &args.engine_args,
                 started_by: &args.started_by,
                 foreground: false,
                 interrupt: Some(origami_qemu::interrupt::Interrupt::catch()),
@@ -527,264 +835,479 @@ fn command(action: Action) -> Result<()> {
                 return Err(format!("QEMU exited with {exit}").into());
             }
         }
-        Action::Status(args) => {
-            let dir = origami_core::directory(&args.dir)?;
-            if let Some(record) = origami_host::client::running(&dir)? {
-                if origami_host::client::runner_gone(&dir, &record)? {
-                    emit(&Report::one(format!(
-                        "runner gone, QEMU pid {} still running",
-                        record.qemu_pid
-                    )));
-                } else {
-                    emit(&Status::Running { pid: record.pid }.report());
-                }
-            } else if control::is_locked(&dir)? {
-                emit(&Status::Starting.report());
-            } else {
-                emit(&Status::Stopped(control::read_exit(&dir)).report());
-            }
-        }
-        Action::Console(args) => {
-            origami_host::client::console(&origami_core::directory(&args.dir)?)?
-        }
         Action::Stop(args) => {
-            let dir = origami_core::directory(&args.dir)?;
-            // A machine that never ran, or has ended, has no run record. One
-            // whose lock is held is starting, with no one left to cancel it.
-            let no_record = control::read(&dir).is_err_and(|e| {
+            let target = resolve_target(machine_arg, json_out)?;
+            let dir = &target.control_dir;
+            let no_record = control::read(dir).is_err_and(|e| {
                 e.downcast_ref::<std::io::Error>()
                     .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
             });
-            let cancelled = if no_record && control::is_locked(&dir)? {
-                Some(runtime::cancel_start(&dir)?)
+            let cancelled = if no_record && control::is_locked(dir)? {
+                Some(runtime::cancel_start(dir)?)
             } else {
                 None
             };
             if no_record && cancelled.is_none() {
-                emit(&Report::one("not running"));
+                emit(&Report::one("not running"), json_out);
             } else if cancelled == Some(runtime::StartCancel::Edited) {
                 return Err("the machine is being changed; try again when that is done".into());
             } else if cancelled == Some(runtime::StartCancel::Cancelled) {
-                emit(&Report::one("stopped"));
+                emit(&Report::one("stopped"), json_out);
             } else {
                 if args.force {
-                    origami_host::client::force_stop(&dir)?;
+                    origami_host::client::force_stop(dir)?;
                 } else {
-                    origami_host::client::stop(&dir)?;
+                    origami_host::client::stop(dir)?;
                 }
-                emit(&Report::one("stopped"));
+                emit(&Report::one("stopped"), json_out);
             }
         }
-        Action::Reset(args) => {
-            origami_host::client::reset(&origami_core::directory(&args.dir)?)?;
-            emit(&Report::one("reset"));
+        Action::Reset => {
+            let target = resolve_target(machine_arg, json_out)?;
+            origami_host::client::reset(&target.control_dir)?;
+            emit(&Report::one("reset"), json_out);
         }
-        Action::GraphicsSet { dir, graphics } => {
-            change(&engines, &dir, Change::SetGraphics(graphics.request()?))?
+        Action::Pause => {
+            let target = resolve_target(machine_arg, json_out)?;
+            origami_host::client::pause(&target.control_dir)?;
+            emit(&Report::one("paused"), json_out);
         }
-        Action::DriveCreate { dir, size } => {
-            change(&engines, &dir, Change::CreateDisk { size_mib: size })?
+        Action::Resume => {
+            let target = resolve_target(machine_arg, json_out)?;
+            origami_host::client::resume(&target.control_dir)?;
+            emit(&Report::one("resumed"), json_out);
         }
-        Action::DriveAttach {
-            dir,
-            file,
-            kind,
-            target,
-            overlay,
-        } => change(
-            &engines,
-            &dir,
-            Change::AttachDrive(DriveRequest {
-                file,
-                kind: kind.into(),
-                target,
-                overlay,
-            }),
-        )?,
-        Action::DriveDetach { dir, name } => change(&engines, &dir, Change::DetachDrive(name))?,
-        Action::MachineSet {
-            dir,
-            processor,
-            cpus_per_node,
-            memory_per_node,
-            settings,
-        } => {
-            let dir = origami_core::directory(&dir)?;
-            let mut changes = vec![];
-            if processor.is_some() || cpus_per_node.is_some() {
-                changes.push(Change::SetProcessor {
-                    module: processor,
-                    cpus_per_node,
-                });
-            }
-            changes.extend(memory_per_node.map(Change::SetMemory));
-            if !settings.is_empty() {
-                let mut named = BTreeMap::new();
-                for (name, value) in settings {
-                    if named.insert(name.clone(), value).is_some() {
-                        return Err(format!("--set {name} given twice").into());
-                    }
-                }
-                changes.push(Change::SetSettings(named));
-            }
-            emit(&origami_core::apply_changes(
-                engines.of(&dir),
-                &dir,
-                &changes,
-            )?);
+        Action::Console { line } => {
+            let target = resolve_target(machine_arg, json_out)?;
+            origami_host::client::console_line(&target.control_dir, line.as_deref().unwrap_or(""))?;
         }
-        Action::ConsoleSet { dir, port } => change(&engines, &dir, Change::SetConsole(port))?,
-        Action::Nvram(args) => {
-            let dir = origami_core::directory(&args.dir)?;
-            match args.action {
-                None => emit(&origami_core::nvram_read(engines.of(&dir), &dir, None)?),
-                Some(NvramAction::Get { name }) => emit(&origami_core::nvram_read(
-                    engines.of(&dir),
-                    &dir,
-                    Some(&name),
-                )?),
-                Some(NvramAction::Set { settings }) => emit(&origami_core::apply_change(
-                    engines.of(&dir),
-                    &dir,
-                    &Change::SetNvram(settings),
-                )?),
-            }
-        }
-        Action::NetworkSet {
-            dir,
-            mode,
-            endpoint,
-            interface,
-            share_address,
-            subnet,
-            mac,
-        } => change(
-            &engines,
-            &dir,
-            Change::SetNetwork(cli::network_change(
-                mode,
-                endpoint,
-                interface,
-                share_address,
-                subnet,
-                mac,
-            )?),
-        )?,
-        Action::Share {
-            dir,
-            name,
-            host_dir,
-            remove,
-        } => {
-            let dir = origami_core::directory(&dir)?;
-            let edit = if remove {
-                Change::RemoveShare(name)
-            } else {
-                Change::AddShare {
-                    name,
-                    host_dir: host_dir.ok_or("share needs a host folder")?,
-                }
-            };
-            emit(&origami_core::apply_change(engines.of(&dir), &dir, &edit)?);
-        }
-        Action::NetworkForwardAdd {
-            dir,
-            name,
-            protocol,
-            host_port,
-            guest_port,
-        } => change(
-            &engines,
-            &dir,
-            Change::AddForward(origami_machine::PortForward {
-                name,
-                protocol: protocol.as_str().into(),
-                host_port,
-                guest_port,
-            }),
-        )?,
-        Action::NetworkForwardRemove { dir, name } => {
-            change(&engines, &dir, Change::RemoveForward(name))?
-        }
-        Action::InstallInit {
-            dir,
-            media_root,
-            mac,
-            profile,
-            release,
-        } => {
-            if let Some(old) = profile.old_name() {
-                return Err(
-                    format!("--profile {old} is now --profile {}", profile.as_str()).into(),
-                );
-            }
-            let dir = origami_core::directory(&dir)?;
-            let init = InstallInit {
-                media_root,
-                mac,
-                release: release.as_str().into(),
-                profile: profile.as_str().into(),
-            };
-            emit(&origami_core::install_init(engines.of(&dir), &dir, &init)?);
-        }
-        Action::InstallAddon {
-            dir,
-            name,
-            source,
-            install: selections,
-            base,
-            dist,
-            media_root,
-        } => {
-            let dir = origami_core::directory(&dir)?;
-            let addon = InstallAddon {
-                name,
-                source,
-                install: selections,
-                base,
-                dist,
-                media_root,
-            };
-            emit(&origami_core::install_addon(
-                engines.of(&dir),
-                &dir,
-                &addon,
-            )?);
-        }
-        Action::InstallApply { dir } => {
-            let dir = origami_core::directory(&dir)?;
-            let loaded = origami_core::open(engines.of(&dir), &dir)?;
-            // The lease turns other viewers read-only until this ends.
-            install::apply(
-                &dir,
-                &loaded.file,
-                &|dir| {
-                    let attached = InstallStart::Attached;
-                    connect_install_console(dir, attached, Arc::new(|| false))
-                },
-                &mut std::io::stdout(),
-                false,
+        Action::Logs(args) => {
+            let target = resolve_target(machine_arg, json_out)?;
+            read_logs(
+                &target.control_dir,
+                &args.stream,
+                args.lines,
+                args.follow,
+                json_out,
             )?;
         }
-        Action::InstallCheck { machine, full } => {
-            let dir = origami_core::directory(&machine.dir)?;
-            emit(&origami_core::install_check(
-                engines.of(&dir),
-                &dir,
-                full,
-                || rt.instigator().map(Path::to_path_buf),
-            )?);
+        Action::Config { action } => {
+            let target = resolve_target(machine_arg, json_out)?;
+            let dir = &target.dir;
+            match action {
+                ConfigAction::Show => match origami_core::show(engines.of(dir), dir) {
+                    Ok(report) => emit(&report, json_out),
+                    Err(incomplete) => {
+                        emit(&incomplete.report, json_out);
+                        return Err(incomplete.error);
+                    }
+                },
+                ConfigAction::Set {
+                    engine,
+                    processor,
+                    cpus_per_node,
+                    memory_per_node,
+                    console,
+                    settings,
+                } => {
+                    if let Some(choice) = engine {
+                        let current = origami_machine::read_machine(dir)?.engine.id;
+                        if choice.as_str() != current {
+                            return Err(format!(
+                                "changing engine from '{current}' to '{}' after creation is not supported yet",
+                                choice.as_str()
+                            )
+                            .into());
+                        }
+                    }
+                    let mut changes = vec![];
+                    if processor.is_some() || cpus_per_node.is_some() {
+                        changes.push(Change::SetProcessor {
+                            module: processor,
+                            cpus_per_node,
+                        });
+                    }
+                    changes.extend(memory_per_node.map(Change::SetMemory));
+                    if let Some(port) = console {
+                        let selected = if port == "default" { None } else { Some(port) };
+                        changes.push(Change::SetConsole(selected));
+                    }
+                    if !settings.is_empty() {
+                        let mut named = BTreeMap::new();
+                        for (name, value) in settings {
+                            if named.insert(name.clone(), value).is_some() {
+                                return Err(format!("--set {name} given twice").into());
+                            }
+                        }
+                        changes.push(Change::SetSettings(named));
+                    }
+                    if changes.is_empty() {
+                        emit(&Report::one("no changes"), json_out);
+                    } else {
+                        emit(
+                            &origami_core::apply_changes(engines.of(dir), dir, &changes)?,
+                            json_out,
+                        );
+                    }
+                }
+                ConfigAction::Nvram { action } => match action {
+                    None => emit(
+                        &origami_core::nvram_read(engines.of(dir), dir, None)?,
+                        json_out,
+                    ),
+                    Some(NvramAction::Get { name }) => emit(
+                        &origami_core::nvram_read(engines.of(dir), dir, Some(&name))?,
+                        json_out,
+                    ),
+                    Some(NvramAction::Set { settings }) => emit(
+                        &origami_core::apply_change(
+                            engines.of(dir),
+                            dir,
+                            &Change::SetNvram(settings),
+                        )?,
+                        json_out,
+                    ),
+                },
+                ConfigAction::Validate => {
+                    emit(&origami_core::validate(engines.of(dir), dir)?, json_out);
+                }
+                ConfigAction::Upgrade { prom, io_prom } => {
+                    match origami_core::upgrade(
+                        engines.of(dir),
+                        dir,
+                        prom.as_deref(),
+                        io_prom.as_deref(),
+                    ) {
+                        Ok(report) => emit(&report, json_out),
+                        Err(incomplete) => {
+                            emit(&incomplete.report, json_out);
+                            return Err(incomplete.error);
+                        }
+                    }
+                }
+            }
         }
-        Action::InstallServe(args) => {
-            let dir = origami_core::directory(&args.dir)?;
-            let loaded = origami_core::open(engines.of(&dir), &dir)?;
-            let status = install::serve(|| Ok(rt.instigator()?.to_path_buf()), &dir, &loaded.file)?;
-            if !status.success() {
-                return Err(format!("Instigator exited with {status}").into());
+        Action::Drive { action } => {
+            let target = resolve_target(machine_arg, json_out)?;
+            let dir = &target.dir;
+            match action {
+                DriveAction::Ls => {
+                    let loaded = origami_core::open(engines.of(dir), dir)?;
+                    let offer = loaded.offering()?;
+                    if json_out {
+                        let drives: Vec<Value> = loaded
+                            .file
+                            .drive
+                            .iter()
+                            .map(|d| {
+                                json!({
+                                    "name": d.name,
+                                    "kind": d.kind,
+                                    "bus": offer.scsi_bus_name(d.bus),
+                                    "target": d.target,
+                                    "image": d.image,
+                                    "overlay": d.overlay,
+                                })
+                            })
+                            .collect();
+                        emit_json(&json!({ "drives": drives }));
+                    } else {
+                        for d in &loaded.file.drive {
+                            println!(
+                                "{}: {} at {}:{} ({})",
+                                d.name,
+                                d.kind,
+                                offer.scsi_bus_name(d.bus),
+                                d.target,
+                                d.image
+                            );
+                        }
+                    }
+                }
+                DriveAction::Create { size } => {
+                    change(&engines, dir, Change::CreateDisk { size_mib: size }, json_out)?;
+                }
+                DriveAction::Attach {
+                    file,
+                    kind,
+                    target: scsi_target,
+                    overlay,
+                } => {
+                    change(
+                        &engines,
+                        dir,
+                        Change::AttachDrive(DriveRequest {
+                            file,
+                            kind: kind.into(),
+                            target: scsi_target,
+                            overlay,
+                        }),
+                        json_out,
+                    )?;
+                }
+                DriveAction::Detach { name } => {
+                    change(&engines, dir, Change::DetachDrive(name), json_out)?;
+                }
+                DriveAction::Load { file, drive } => {
+                    let abs = dunce::canonicalize(&file).unwrap_or_else(|_| file.clone());
+                    origami_host::client::drive_load(&target.control_dir, &abs, drive.as_deref())?;
+                    emit(&Report::one(format!("loaded {}", file.display())), json_out);
+                }
+                DriveAction::Eject { drive } => {
+                    origami_host::client::drive_eject(&target.control_dir, drive.as_deref())?;
+                    emit(&Report::one("ejected"), json_out);
+                }
+            }
+        }
+        Action::Net { action } => {
+            let target = resolve_target(machine_arg, json_out)?;
+            let dir = &target.dir;
+            match action {
+                NetAction::Set {
+                    mode,
+                    endpoint,
+                    interface,
+                    share_address,
+                    subnet,
+                    mac,
+                } => change(
+                    &engines,
+                    dir,
+                    Change::SetNetwork(cli::network_change(
+                        mode,
+                        endpoint,
+                        interface,
+                        share_address,
+                        subnet,
+                        mac,
+                    )?),
+                    json_out,
+                )?,
+                NetAction::Forward { action } => match action {
+                    ForwardAction::Ls => {
+                        let file = origami_machine::read_machine(dir)?;
+                        if json_out {
+                            emit_json(&serde_json::to_value(&file.network.forward)?);
+                        } else {
+                            for f in &file.network.forward {
+                                println!(
+                                    "{}: {} 127.0.0.1:{} -> guest:{}",
+                                    f.name, f.protocol, f.host_port, f.guest_port
+                                );
+                            }
+                        }
+                    }
+                    ForwardAction::Add { name, spec } => {
+                        if spec.host_port == 0 {
+                            return Err(
+                                "ephemeral host port (0) is not yet supported; specify HOST:GUEST"
+                                    .into(),
+                            );
+                        }
+                        change(
+                            &engines,
+                            dir,
+                            Change::AddForward(origami_machine::PortForward {
+                                name,
+                                protocol: spec.protocol.as_str().into(),
+                                host_port: spec.host_port,
+                                guest_port: spec.guest_port,
+                            }),
+                            json_out,
+                        )?;
+                    }
+                    ForwardAction::Rm { name } => {
+                        change(&engines, dir, Change::RemoveForward(name), json_out)?;
+                    }
+                },
+            }
+        }
+        Action::Share { action } => {
+            let target = resolve_target(machine_arg, json_out)?;
+            let dir = &target.dir;
+            match action {
+                ShareAction::Ls => {
+                    let file = origami_machine::read_machine(dir)?;
+                    if json_out {
+                        let list: Vec<Value> = file
+                            .share
+                            .iter()
+                            .map(|s| json!({ "name": s.name, "path": s.path.display().to_string() }))
+                            .collect();
+                        emit_json(&json!({ "shares": list }));
+                    } else {
+                        for s in &file.share {
+                            println!("{}: {}", s.name, s.path.display());
+                        }
+                    }
+                }
+                ShareAction::Add { name, host_dir } => {
+                    change(
+                        &engines,
+                        dir,
+                        Change::AddShare { name, host_dir },
+                        json_out,
+                    )?;
+                }
+                ShareAction::Rm { name } => {
+                    change(&engines, dir, Change::RemoveShare(name), json_out)?;
+                }
+            }
+        }
+        Action::Serial { action } => {
+            let target = resolve_target(machine_arg, json_out)?;
+            match action {
+                SerialAction::Ls => {
+                    let loaded = origami_core::open(engines.of(&target.dir), &target.dir)?;
+                    let offer = loaded.offering()?;
+                    let default_line = origami_machine::serial::default_console(offer)?;
+                    let active = loaded
+                        .file
+                        .machine
+                        .console
+                        .as_deref()
+                        .unwrap_or(default_line);
+                    let choices = origami_machine::serial::console_choices(offer);
+                    if json_out {
+                        let lines: Vec<Value> = choices
+                            .iter()
+                            .map(|p| json!({ "name": p.name, "primary": p.primary, "active": p.name == active }))
+                            .collect();
+                        emit_json(&json!({ "active": active, "default": default_line, "lines": lines }));
+                    } else {
+                        for port in &choices {
+                            let mark = if port.name == active { " (console)" } else { "" };
+                            println!("{}{mark}", port.name);
+                        }
+                    }
+                }
+                SerialAction::Read { line, since, max } => {
+                    check_serial_line(line.as_deref())?;
+                    let data = origami_host::client::serial_read(&target.control_dir, since, max)?;
+                    if json_out {
+                        emit_json(&data);
+                    } else if let Some(text) = data["data"].as_str() {
+                        print!("{text}");
+                        let _ = std::io::stdout().flush();
+                    }
+                }
+                SerialAction::Send { data, line } => {
+                    check_serial_line(line.as_deref())?;
+                    origami_host::client::serial_send(&target.control_dir, &data)?;
+                    emit(&Report::one("sent"), json_out);
+                }
+                SerialAction::Wait {
+                    pattern,
+                    line,
+                    timeout_ms,
+                    since,
+                } => {
+                    check_serial_line(line.as_deref())?;
+                    let data = origami_host::client::serial_wait(
+                        &target.control_dir,
+                        &pattern,
+                        timeout_ms,
+                        since,
+                    )?;
+                    if json_out {
+                        emit_json(&data);
+                    } else if let Some(offset) = data["offset"].as_u64() {
+                        println!("matched at offset {offset}");
+                    }
+                }
+            }
+        }
+        Action::Install { action } => {
+            let target = resolve_target(machine_arg, json_out)?;
+            let dir = &target.dir;
+            match action {
+                InstallAction::Init {
+                    media_root,
+                    mac,
+                    profile,
+                    release,
+                } => {
+                    if let Some(old) = profile.old_name() {
+                        return Err(format!(
+                            "--profile {old} is now --profile {}",
+                            profile.as_str()
+                        )
+                        .into());
+                    }
+                    let init = InstallInit {
+                        media_root,
+                        mac,
+                        release: release.as_str().into(),
+                        profile: profile.as_str().into(),
+                    };
+                    emit(
+                        &origami_core::install_init(engines.of(dir), dir, &init)?,
+                        json_out,
+                    );
+                }
+                InstallAction::Addon {
+                    name,
+                    source,
+                    install: selections,
+                    base,
+                    dist,
+                    media_root,
+                } => {
+                    let addon = InstallAddon {
+                        name,
+                        source,
+                        install: selections,
+                        base,
+                        dist,
+                        media_root,
+                    };
+                    emit(
+                        &origami_core::install_addon(engines.of(dir), dir, &addon)?,
+                        json_out,
+                    );
+                }
+                InstallAction::Check { full } => {
+                    emit(
+                        &origami_core::install_check(engines.of(dir), dir, full, || {
+                            rt.instigator().map(Path::to_path_buf)
+                        })?,
+                        json_out,
+                    );
+                }
+                InstallAction::Serve => {
+                    let loaded = origami_core::open(engines.of(dir), dir)?;
+                    let status =
+                        install::serve(|| Ok(rt.instigator()?.to_path_buf()), dir, &loaded.file)?;
+                    if !status.success() {
+                        return Err(format!("Instigator exited with {status}").into());
+                    }
+                }
+                InstallAction::Apply => {
+                    let loaded = origami_core::open(engines.of(dir), dir)?;
+                    install::apply(
+                        &target.control_dir,
+                        &loaded.file,
+                        &|dir| {
+                            let attached = InstallStart::Attached;
+                            connect_install_console(dir, attached, Arc::new(|| false))
+                        },
+                        &mut std::io::stdout(),
+                        false,
+                    )?;
+                }
             }
         }
     }
     Ok(())
+}
+
+fn check_serial_line(line: Option<&str>) -> Result<()> {
+    match line {
+        None | Some("") | Some("console") => Ok(()),
+        Some(other) => {
+            Err(format!("only the primary 'console' line is brokered yet (got '{other}')").into())
+        }
+    }
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ fn missing_machine_directory_names_the_path_and_create_command() {
     let root = tempfile::tempdir().unwrap();
     let missing = root.path().join("missing machine");
     let output = Command::new(env!("CARGO_BIN_EXE_origami"))
-        .arg("validate")
+        .args(["config", "validate", "-m"])
         .arg(&missing)
         .output()
         .unwrap();
@@ -41,7 +41,7 @@ fn install_configuration_errors_name_the_file_and_initialization_command() {
         .unwrap_err()
         .to_string();
     assert!(error.contains(path.to_str().unwrap()), "{error}");
-    assert!(error.contains("origami install-init"), "{error}");
+    assert!(error.contains("origami install init"), "{error}");
     fs::create_dir(root.path().join("install")).unwrap();
     fs::write(&path, "format = [").unwrap();
     let error = origami_machine::install::read_media(root.path())

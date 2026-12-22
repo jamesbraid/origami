@@ -24,7 +24,9 @@ fn machine_set_changes_cpus_memory_and_settings_together_or_not_at_all() {
     let said = origami(
         root,
         &[
-            "machine-set",
+            "config",
+            "set",
+            "-m",
             dir,
             "--cpus-per-node",
             "2",
@@ -42,7 +44,7 @@ fn machine_set_changes_cpus_memory_and_settings_together_or_not_at_all() {
     assert_eq!(file.machine.cpus_per_node, 2);
     assert_eq!(file.machine.memory_per_node, "192MiB");
     assert_eq!(file.machine.inputs["prid"], "0xe24");
-    origami(root, &["validate", dir]).unwrap();
+    origami(root, &["config", "validate", "-m", dir]).unwrap();
 
     // A bad value anywhere leaves the file as the last good change left it.
     let good = fs::read_to_string(&toml).unwrap();
@@ -53,11 +55,11 @@ fn machine_set_changes_cpus_memory_and_settings_together_or_not_at_all() {
         &["--processor", "r12000-270mhz-4mb"],
         &["--set", "no-such-setting=1"],
     ] {
-        let mut args = vec!["machine-set", dir, "--memory-per-node", "256"];
+        let mut args = vec!["config", "set", "-m", dir, "--memory-per-node", "256"];
         args.extend(bad);
         origami(root, &args).unwrap_err();
         assert_eq!(fs::read_to_string(&toml).unwrap(), good, "{bad:?}");
     }
-    let error = origami(root, &["machine-set", dir]).unwrap_err();
+    let error = origami(root, &["config", "set", "-m", dir]).unwrap_err();
     assert!(error.contains("required"), "{error}");
 }

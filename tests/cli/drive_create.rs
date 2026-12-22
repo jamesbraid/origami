@@ -35,7 +35,9 @@ fn drive_create_rejects_an_occupied_system_target_before_writing() {
     let attach = run(
         root.path(),
         &[
-            "drive-attach",
+            "drive",
+            "attach",
+            "-m",
             machine.to_str().unwrap(),
             sentinel.to_str().unwrap(),
             "--type",
@@ -55,7 +57,7 @@ fn drive_create_rejects_an_occupied_system_target_before_writing() {
     let sentinel_before = fs::read(&sentinel).unwrap();
     let create_disk = run(
         root.path(),
-        &["drive-create", machine.to_str().unwrap(), "16"],
+        &["drive", "create", "-m", machine.to_str().unwrap(), "16"],
     );
 
     let stderr = String::from_utf8_lossy(&create_disk.stderr);

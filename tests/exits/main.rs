@@ -139,10 +139,11 @@ fn each_ending_reads_the_same_in_the_core_and_in_status() {
                 if seen.last() != Some(&view.exit_reason) {
                     seen.push(view.exit_reason);
                 }
-                if !support::run(root, &["status", dir.to_str().unwrap()])
-                    .stdout
-                    .starts_with(b"running")
-                {
+                let out = support::run(root, &["info", "-m", dir.to_str().unwrap(), "--json"]);
+                let state = serde_json::from_slice::<serde_json::Value>(&out.stdout)
+                    .ok()
+                    .and_then(|v| v["status"]["state"].as_str().map(str::to_owned));
+                if state.as_deref() != Some("running") {
                     break;
                 }
             }
@@ -150,7 +151,9 @@ fn each_ending_reads_the_same_in_the_core_and_in_status() {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(seen, [Some(reason)], "{name}");
-        let said = support::ok(root, &["status", dir.to_str().unwrap()]);
-        assert!(said.starts_with(status), "{name}: {said}");
+        let said = support::ok(root, &["info", "-m", dir.to_str().unwrap(), "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&said).unwrap();
+        let summary = v["status"]["summary"].as_str().unwrap_or("");
+        assert!(summary.starts_with(status), "{name}: {summary}");
     }
 }

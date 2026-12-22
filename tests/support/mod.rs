@@ -248,6 +248,7 @@ impl Drop for Running {
     fn drop(&mut self) {
         let stop = origami(&self.root)
             .arg("stop")
+            .arg("-m")
             .arg(&self.dir)
             .output()
             .is_ok_and(|output| output.status.success());

@@ -3,128 +3,100 @@ exit 0
 --- stdout
 Experimental SGI emulation
 
-Usage: origami
-       origami <COMMAND>
+Usage: origami [OPTIONS] [COMMAND]
 
 Commands:
-  ps                      List running machines
-  machines                List machine presets, or show one preset's graphics and processor choices
-  version                 Show version and Git identity for each bundled executable
-  create                  Create a machine configuration and acquire its verified PROM
-  clone                   Clone a stopped machine into a standalone copy
-  validate                Check a machine configuration
-  upgrade                 Upgrade a stopped machine created by an earlier Origami
-  show                    Show a machine configuration
-  show-command            Print the QEMU command without starting the guest
-  run                     Start a guest
-  serve                   Host a guest in the foreground with its control socket
-  status                  Show whether a machine is running
-  console                 Connect to a background guest's serial console
-  stop                    Stop a background guest
-  reset                   Reset a running guest, as its reset button would
-  drive-create            Create and attach a new system disk
-  drive-attach            Attach an existing disk, CD or tape image; a disk may be a CHD
-  drive-detach            Detach a drive without deleting its image
-  graphics-set            Change a stopped machine's graphics, where its topology allows that
-  machine-set             Change a stopped machine's CPUs per node, memory or settings
-  console-set             Choose the serial port a stopped guest's console uses
-  nvram                   List or change a stopped machine's PROM environment in its NVRAM
-  network-set             Change networking on a stopped guest
-  network-forward-add     Forward a host loopback port to a guest port
-  network-forward-remove  Remove a port forward
-  share                   Share a host folder with the guest over NFS, or remove a share
-  install-init            Configure install media and private networking without starting the guest
-  install-addon           Add an optional package source to an installation
-  install-check           Check install media without installing IRIX; remote media are only probed
-  install-serve           Serve installation media until stopped
-  install-apply           At Inst>, install the selected profile and its add-ons, then restart
-  help                    Print this message or the help of the given subcommand(s)
+  ps       List running machines
+  presets  List machine presets, or show one preset's graphics and processor choices
+  create   Create a machine configuration and acquire its verified PROM
+  clone    Clone a stopped machine into a standalone copy
+  info     Show machine configuration and live runtime status
+  run      Start a guest
+  serve    Host a guest in the foreground with its control socket
+  stop     Stop a background guest
+  reset    Reset a running guest, as its reset button would
+  pause    Pause a running guest
+  resume   Resume a paused guest
+  console  Connect to a background guest's serial console
+  logs     Show runner, serial, or share logs
+  config   Inspect or modify machine configuration
+  drive    List, attach, or load drives and removable media
+  net      Configure networking and port forwards
+  share    List, add, or remove NFS shares
+  serial   Inspect, read, send, or wait on serial console lines
+  install  Configure and drive guest OS installation
+  help     Print this message or the help of the given subcommand(s)
 
 Options:
-  -V, --version  Show version and Git identity for each bundled executable
-  -h, --help     Print help
+  -V, --version              Show version and Git identity for each bundled executable
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
 --- stderr
 === origami help
 exit 0
 --- stdout
 Experimental SGI emulation
 
-Usage: origami
-       origami <COMMAND>
+Usage: origami [OPTIONS] [COMMAND]
 
 Commands:
-  ps                      List running machines
-  machines                List machine presets, or show one preset's graphics and processor choices
-  version                 Show version and Git identity for each bundled executable
-  create                  Create a machine configuration and acquire its verified PROM
-  clone                   Clone a stopped machine into a standalone copy
-  validate                Check a machine configuration
-  upgrade                 Upgrade a stopped machine created by an earlier Origami
-  show                    Show a machine configuration
-  show-command            Print the QEMU command without starting the guest
-  run                     Start a guest
-  serve                   Host a guest in the foreground with its control socket
-  status                  Show whether a machine is running
-  console                 Connect to a background guest's serial console
-  stop                    Stop a background guest
-  reset                   Reset a running guest, as its reset button would
-  drive-create            Create and attach a new system disk
-  drive-attach            Attach an existing disk, CD or tape image; a disk may be a CHD
-  drive-detach            Detach a drive without deleting its image
-  graphics-set            Change a stopped machine's graphics, where its topology allows that
-  machine-set             Change a stopped machine's CPUs per node, memory or settings
-  console-set             Choose the serial port a stopped guest's console uses
-  nvram                   List or change a stopped machine's PROM environment in its NVRAM
-  network-set             Change networking on a stopped guest
-  network-forward-add     Forward a host loopback port to a guest port
-  network-forward-remove  Remove a port forward
-  share                   Share a host folder with the guest over NFS, or remove a share
-  install-init            Configure install media and private networking without starting the guest
-  install-addon           Add an optional package source to an installation
-  install-check           Check install media without installing IRIX; remote media are only probed
-  install-serve           Serve installation media until stopped
-  install-apply           At Inst>, install the selected profile and its add-ons, then restart
-  help                    Print this message or the help of the given subcommand(s)
+  ps       List running machines
+  presets  List machine presets, or show one preset's graphics and processor choices
+  create   Create a machine configuration and acquire its verified PROM
+  clone    Clone a stopped machine into a standalone copy
+  info     Show machine configuration and live runtime status
+  run      Start a guest
+  serve    Host a guest in the foreground with its control socket
+  stop     Stop a background guest
+  reset    Reset a running guest, as its reset button would
+  pause    Pause a running guest
+  resume   Resume a paused guest
+  console  Connect to a background guest's serial console
+  logs     Show runner, serial, or share logs
+  config   Inspect or modify machine configuration
+  drive    List, attach, or load drives and removable media
+  net      Configure networking and port forwards
+  share    List, add, or remove NFS shares
+  serial   Inspect, read, send, or wait on serial console lines
+  install  Configure and drive guest OS installation
+  help     Print this message or the help of the given subcommand(s)
 
 Options:
-  -V, --version  Show version and Git identity for each bundled executable
-  -h, --help     Print help
+  -V, --version              Show version and Git identity for each bundled executable
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
 --- stderr
 === origami ps --help
 exit 0
 --- stdout
 List running machines
 
-Usage: origami ps
+Usage: origami ps [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
 --- stderr
-=== origami machines --help
+=== origami presets --help
 exit 0
 --- stdout
 List machine presets, or show one preset's graphics and processor choices
 
-Usage: origami machines [OPTIONS] [PRESET]
+Usage: origami presets [OPTIONS] [PRESET]
 
 Arguments:
   [PRESET]  Show this preset in detail
 
 Options:
-      --all   Show every preset in detail
-  -h, --help  Print help
+      --all                  Show every preset in detail
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
 
-Example: origami machines octane2-vpro
---- stderr
-=== origami version --help
-exit 0
---- stdout
-Show version and Git identity for each bundled executable
-
-Usage: origami version
-
-Options:
-  -h, --help  Print help
+Example: origami presets octane2-vpro
 --- stderr
 === origami create --help
 exit 0
@@ -137,23 +109,26 @@ Arguments:
   <DIR>  Destination machine directory
 
 Options:
-      --preset <PRESET>        Machine preset from origami machines
+      --preset <PRESET>        Machine preset from origami presets
+      --engine <ENGINE>        Engine to create the machine for [possible values: qemu, iris]
+      --json                   Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>    Target machine directory, running session ID, or unique basename
       --prom <FILE>            Local boot PROM instead of a download
       --io-prom <FILE>         Local IO PROM for presets with a BASEIO or GIGAchannel board
-      --processor <ID>         Processor module, for presets that offer a choice (see origami machines)
+      --processor <ID>         Processor module, for presets that offer a choice (see origami presets)
       --memory-per-node <MiB>  Memory per node in MiB
   -h, --help                   Print help
 
 Graphics options:
       --graphics <PRODUCT>             Graphics product, such as si, v12 or ir2, or none for no graphics; omit for the preset's
       --graphics-slot <SLOT>           Slot for the pipe, such as io3 or widget-11; omit for the preset's or the machine's usual slot
-      --graphics-pipes <N>             How many pipes of that product the machine fits, such as 4 for an Onyx 3400; see origami machines PRESET for its limit
+      --graphics-pipes <N>             How many pipes of that product the machine fits; see origami presets PRESET
       --graphics-setting <NAME=VALUE>  A pipe setting other than its default, such as rm-count=1; repeatable
 
 Hardware options:
       --mac <MAC>                The machine's Ethernet address, for its identity and onboard network
-      --emu-id <N>               The machine's emu-id, 1 to 2999, which its host id and, unless --mac is given, its Ethernet address derive from. Without it `create` takes the lowest free number; 3000 and up are reserved for harness and CI machines
-      --set <NAME[.SLOT]=VALUE>  Give a machine input its preset takes, such as board-id-word=0x4000, prid=0xe24 or, for a list, chassis-eeprom.0=FILE; repeatable. origami machines PRESET lists them
+      --emu-id <N>               The machine's emu-id, 1 to 2999, which derives the host id and default MAC
+      --set <NAME[.SLOT]=VALUE>  Give a machine input its preset takes, such as board-id-word=0x4000, prid=0xe24 or, for a list, chassis-eeprom.0=FILE; repeatable. origami presets PRESET lists them
 
 Example: origami create o200 --preset origin200-1
 --- stderr
@@ -169,62 +144,22 @@ Arguments:
   <DST_DIR>  
 
 Options:
-      --keep-mac  Preserve the source machine's MAC address and machine ID
-  -h, --help      Print help
+      --keep-mac             Preserve the source machine's MAC address and machine ID
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
 --- stderr
-=== origami validate --help
+=== origami info --help
 exit 0
 --- stdout
-Check a machine configuration
+Show machine configuration and live runtime status
 
-Usage: origami validate <DIR>
-
-Arguments:
-  <DIR>  Machine directory
+Usage: origami info [OPTIONS]
 
 Options:
-  -h, --help  Print help
---- stderr
-=== origami upgrade --help
-exit 0
---- stdout
-Upgrade a stopped machine created by an earlier Origami
+      --command
+          Print the resolved engine command instead of machine info
 
-Usage: origami upgrade [OPTIONS] <DIR>
-
-Arguments:
-  <DIR>  
-
-Options:
-      --prom <FILE>     Local boot PROM instead of a download, for a machine that needs one
-      --io-prom <FILE>  Local IO PROM for a machine with a BASEIO or GIGAchannel board
-  -h, --help            Print help
---- stderr
-=== origami show --help
-exit 0
---- stdout
-Show a machine configuration
-
-Usage: origami show <DIR>
-
-Arguments:
-  <DIR>  Machine directory
-
-Options:
-  -h, --help  Print help
---- stderr
-=== origami show-command --help
-exit 0
---- stdout
-Print the QEMU command without starting the guest
-
-Usage: origami show-command [OPTIONS] <DIR>
-
-Arguments:
-  <DIR>
-          Machine directory
-
-Options:
       --display <DISPLAY>
           Local window, VNC server, shared-memory display or no graphics
 
@@ -234,14 +169,20 @@ Options:
           - shm:   Publish the display through shared memory for origami-gui
           - none
 
+      --json
+          Emit structured JSON on stdout
+
+  -m, --machine <DIR_OR_ID>
+          Target machine directory, running session ID, or unique basename
+
       --vnc-port <VNC_PORT>
           VNC TCP port (default 5900)
 
       --display-gpu <UUID>
           With --display shm: the Vulkan deviceUUID (32 hex digits) of the viewer's adapter, so QEMU exports scanout memory the viewer imports without a copy
 
-      --qemu-arg <ARG>
-          Extra QEMU argument, appended after the `extra-args` in the `[engine.private]` table of machine.toml (repeatable; unsupported and not validated)
+      --engine-arg <ARG>
+          Extra engine argument (repeatable; unsupported and not validated)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -251,13 +192,29 @@ exit 0
 --- stdout
 Start a guest
 
-Usage: origami run [OPTIONS] <DIR>
-
-Arguments:
-  <DIR>
-          Machine directory
+Usage: origami run [OPTIONS]
 
 Options:
+  -d, --detach
+          Run detached with control socket (defaults to --display shm when graphics are enabled)
+
+      --ephemeral
+          Boot against disposable overlays outside the machine directory
+
+      --json
+          Emit structured JSON on stdout
+
+  -m, --machine <DIR_OR_ID>
+          Target machine directory, running session ID, or unique basename
+
+      --prom-only
+          Boot with drives detached (diskless to firmware)
+
+      --engine <ENGINE>
+          Engine to run the machine with
+          
+          [possible values: qemu, iris]
+
       --display <DISPLAY>
           Local window, VNC server, shared-memory display or no graphics
 
@@ -273,27 +230,22 @@ Options:
       --display-gpu <UUID>
           With --display shm: the Vulkan deviceUUID (32 hex digits) of the viewer's adapter, so QEMU exports scanout memory the viewer imports without a copy
 
-      --qemu-arg <ARG>
-          Extra QEMU argument, appended after the `extra-args` in the `[engine.private]` table of machine.toml (repeatable; unsupported and not validated)
-
-      --background
-          Run with console and installer control connections
+      --hold
+          Start the guest paused until resumed
 
       --no-audio
-          Give the guest no sound (audio goes to the host's default output otherwise)
+          Give the guest no sound
 
-      --ephemeral
-          Boot against disposable overlays outside the machine directory
-
-      --prom-only
-          Boot with drives detached (diskless to firmware)
+      --engine-arg <ARG>
+          Extra engine argument, appended after `[engine.private]` extra-args (repeatable)
 
   -h, --help
           Print help (see a summary with '-h')
 
 Examples:
-  origami run o200
-  origami run o200 --display vnc --vnc-port 5900
+  origami run -m o200
+  origami run -m o200 -d
+  origami run -m o200 --display vnc --vnc-port 5900
 --- stderr
 === origami serve --help
 exit 0
@@ -316,14 +268,20 @@ Options:
           - shm:   Publish the display through shared memory for origami-gui
           - none
 
+      --json
+          Emit structured JSON on stdout
+
       --vnc-port <VNC_PORT>
           VNC TCP port (default 5900)
 
       --display-gpu <UUID>
           With --display shm: the Vulkan deviceUUID (32 hex digits) of the viewer's adapter, so QEMU exports scanout memory the viewer imports without a copy
 
-      --qemu-arg <ARG>
-          Extra QEMU argument, appended after the `extra-args` in the `[engine.private]` table of machine.toml (repeatable; unsupported and not validated)
+  -m, --machine <DIR_OR_ID>
+          Target machine directory, running session ID, or unique basename
+
+      --engine-arg <ARG>
+          Extra engine argument, appended after `[engine.private]` extra-args (repeatable)
 
       --hold
           
@@ -348,328 +306,199 @@ Options:
   -h, --help
           Print help (see a summary with '-h')
 --- stderr
-=== origami status --help
-exit 0
---- stdout
-Show whether a machine is running
-
-Usage: origami status <DIR>
-
-Arguments:
-  <DIR>  Machine directory
-
-Options:
-  -h, --help  Print help
---- stderr
-=== origami console --help
-exit 0
---- stdout
-Connect to a background guest's serial console
-
-Usage: origami console <DIR>
-
-Arguments:
-  <DIR>  Machine directory
-
-Options:
-  -h, --help  Print help
---- stderr
 === origami stop --help
 exit 0
 --- stdout
 Stop a background guest
 
-Usage: origami stop [OPTIONS] <DIR>
-
-Arguments:
-  <DIR>  Machine directory
+Usage: origami stop [OPTIONS]
 
 Options:
-      --force  Kill QEMU instead of asking it to quit. The guest does not sync its disks and a CHD disk's changes stay in its .diff.chd file
-  -h, --help   Print help
+  -f, --force                Kill the engine instead of asking it to quit
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
 --- stderr
 === origami reset --help
 exit 0
 --- stdout
 Reset a running guest, as its reset button would
 
-Usage: origami reset <DIR>
-
-Arguments:
-  <DIR>  Machine directory
+Usage: origami reset [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
 --- stderr
-=== origami drive-create --help
+=== origami pause --help
 exit 0
 --- stdout
-Create and attach a new system disk
+Pause a running guest
 
-Usage: origami drive-create <DIR> <SIZE-MiB>
-
-Arguments:
-  <DIR>       
-  <SIZE-MiB>  
+Usage: origami pause [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
 --- stderr
-=== origami drive-attach --help
+=== origami resume --help
 exit 0
 --- stdout
-Attach an existing disk, CD or tape image; a disk may be a CHD
+Resume a paused guest
 
-Usage: origami drive-attach [OPTIONS] --type <KIND> --target <TARGET> <DIR> <FILE>
-
-Arguments:
-  <DIR>   
-  <FILE>  
+Usage: origami resume [OPTIONS]
 
 Options:
-      --type <KIND>      [possible values: disk, cdrom, tape]
-      --target <TARGET>  
-      --overlay          Keep a CHD disk's writes in its .diff.chd file instead of folding them into the image when the machine stops
-  -h, --help             Print help
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
 --- stderr
-=== origami drive-detach --help
+=== origami console --help
 exit 0
 --- stdout
-Detach a drive without deleting its image
+Connect to a background guest's serial console
 
-Usage: origami drive-detach <DIR> <NAME>
-
-Arguments:
-  <DIR>   
-  <NAME>  
+Usage: origami console [OPTIONS]
 
 Options:
-  -h, --help  Print help
+  -l, --line <UART>          Serial line to connect (default: primary console)
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
 --- stderr
-=== origami graphics-set --help
+=== origami logs --help
 exit 0
 --- stdout
-Change a stopped machine's graphics, where its topology allows that
+Show runner, serial, or share logs
 
-Usage: origami graphics-set [OPTIONS] <DIR>
-
-Arguments:
-  <DIR>  
+Usage: origami logs [OPTIONS]
 
 Options:
-  -h, --help  Print help
-
-Graphics options:
-      --graphics <PRODUCT>             Graphics product, such as si, v12 or ir2, or none for no graphics; omit for the preset's
-      --graphics-slot <SLOT>           Slot for the pipe, such as io3 or widget-11; omit for the preset's or the machine's usual slot
-      --graphics-pipes <N>             How many pipes of that product the machine fits, such as 4 for an Onyx 3400; see origami machines PRESET for its limit
-      --graphics-setting <NAME=VALUE>  A pipe setting other than its default, such as rm-count=1; repeatable
-
-No graphics can change after a machine is created yet; create a new machine instead.
+  -s, --stream <STREAM>      Log stream to read (runner, serial, shares, or a UART name) [default: runner]
+  -f, --follow               Follow appended output
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -n, --lines <LINES>        Number of trailing lines to show
+  -h, --help                 Print help
 --- stderr
-=== origami machine-set --help
+=== origami config --help
 exit 0
 --- stdout
-Change a stopped machine's CPUs per node, memory or settings
+Inspect or modify machine configuration
 
-Usage: origami machine-set <--processor <ID>|--cpus-per-node <N>|--memory-per-node <MiB>|--set <NAME[.SLOT]=VALUE>> <DIR>
-
-Arguments:
-  <DIR>  
-
-Options:
-      --processor <ID>           The processor module the machine was made with; another needs a new machine, because its node flash records the module
-      --cpus-per-node <N>        CPUs per node, where the machine's processor module comes in more than one
-      --memory-per-node <MiB>    Memory per node in MiB
-      --set <NAME[.SLOT]=VALUE>  Give a machine setting a new value, such as prid=0xe24; repeatable
-  -h, --help                     Print help
-
-Example: origami machine-set o200 --memory-per-node 512 --set prid=0xe24
---- stderr
-=== origami console-set --help
-exit 0
---- stdout
-Choose the serial port a stopped guest's console uses
-
-Usage: origami console-set [OPTIONS] <DIR>
-
-Arguments:
-  <DIR>  
-
-Options:
-      --port <PORT>  Serial line to connect, named as in QEMU's machine list (such as l1 or ioc3_a); omit to use the machine's default console
-  -h, --help         Print help
---- stderr
-=== origami nvram --help
-exit 0
---- stdout
-List or change a stopped machine's PROM environment in its NVRAM
-
-Usage: origami nvram <DIR> [COMMAND]
+Usage: origami config [OPTIONS] <COMMAND>
 
 Commands:
-  get   Show one variable
-  set   Set variables and recompute the checksum
-  help  Print this message or the help of the given subcommand(s)
-
-Arguments:
-  <DIR>  Machine directory
+  show      Show machine configuration
+  set       Change a stopped machine's processor, memory, console, or settings
+  nvram     List or change a stopped machine's PROM environment in its NVRAM
+  validate  Check a machine configuration
+  upgrade   Upgrade a stopped machine created by an earlier Origami
+  help      Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
-
-Examples:
-  origami nvram octane
-  origami nvram octane get console
-  origami nvram octane set console=d AutoLoad=Yes
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
 --- stderr
-=== origami network-set --help
+=== origami drive --help
 exit 0
 --- stdout
-Change networking on a stopped guest
+List, attach, or load drives and removable media
 
-Usage: origami network-set [OPTIONS] --mode <MODE> <DIR>
+Usage: origami drive [OPTIONS] <COMMAND>
 
-Arguments:
-  <DIR>  
+Commands:
+  ls      List configured drives
+  create  Create and attach a new system disk
+  attach  Attach an existing disk, CD, or tape image
+  detach  Detach a drive without deleting its image
+  load    Hot-load media into a removable drive on a running guest
+  eject   Eject media from a removable drive on a running guest
+  help    Print this message or the help of the given subcommand(s)
 
 Options:
-      --mode <MODE>                     [possible values: user, none, private, tap, vmnet]
-      --endpoint <ENDPOINT>             Instigator's private network endpoint, or the socket_vmnet socket; a private network without one is hosted by `run`
-      --interface <INTERFACE>           Tap device on Linux, or TAP-Windows6 adapter name on Windows
-      --share-address <ADDRESS/PREFIX>  Where shares are served on a tap or vmnet network, such as 192.168.1.50/24: a free address on that network
-      --subnet <A.B.C.0/24>             The private /24 that user and private networking use, such as 10.42.0.0/24 (default 10.98.0.0/24); it stays set across mode changes
-      --mac <MAC>                       Machine MAC, when it has none yet
-  -h, --help                            Print help
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
 --- stderr
-=== origami network-forward-add --help
+=== origami net --help
 exit 0
 --- stdout
-Forward a host loopback port to a guest port
+Configure networking and port forwards
 
-Usage: origami network-forward-add --protocol <PROTOCOL> --host-port <HOST_PORT> --guest-port <GUEST_PORT> <DIR> <NAME>
+Usage: origami net [OPTIONS] <COMMAND>
 
-Arguments:
-  <DIR>   
-  <NAME>  
-
-Options:
-      --protocol <PROTOCOL>      [possible values: tcp, udp]
-      --host-port <HOST_PORT>    
-      --guest-port <GUEST_PORT>  
-  -h, --help                     Print help
---- stderr
-=== origami network-forward-remove --help
-exit 0
---- stdout
-Remove a port forward
-
-Usage: origami network-forward-remove <DIR> <NAME>
-
-Arguments:
-  <DIR>   
-  <NAME>  
+Commands:
+  set      Change networking on a stopped guest
+  forward  Manage loopback port forwards
+  help     Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
 --- stderr
 === origami share --help
 exit 0
 --- stdout
-Share a host folder with the guest over NFS, or remove a share
+List, add, or remove NFS shares
 
-Usage: origami share [OPTIONS] <DIR> <NAME> [HOSTDIR]
+Usage: origami share [OPTIONS] <COMMAND>
 
-Arguments:
-  <DIR>      
-  <NAME>     The name the guest mounts, as ADDRESS:/NAME
-  [HOSTDIR]  The host folder to share
+Commands:
+  ls    List configured NFS shares
+  add   Share a host folder with the guest over NFS
+  rm    Remove a share
+  help  Print this message or the help of the given subcommand(s)
 
 Options:
-      --remove  Remove the share
-  -h, --help    Print help
-
-Examples:
-  origami share o200 src ~/code
-  origami share o200 src --remove
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
 --- stderr
-=== origami install-init --help
+=== origami serial --help
 exit 0
 --- stdout
-Configure install media and private networking without starting the guest
+Inspect, read, send, or wait on serial console lines
 
-Usage: origami install-init [OPTIONS] <DIR>
+Usage: origami serial [OPTIONS] <COMMAND>
 
-Arguments:
-  <DIR>  
+Commands:
+  ls    List serial lines for the machine
+  read  Read buffered output from a running guest's serial console
+  send  Send text to a running guest's serial console
+  wait  Wait until a pattern appears on a running guest's serial console
+  help  Print this message or the help of the given subcommand(s)
 
 Options:
-      --media-root <DIR>   
-      --mac <MAC>          Machine MAC, when it has none yet
-      --profile <PROFILE>  [default: standard] [possible values: minimal, standard]
-      --release <RELEASE>  IRIX release to install [default: 6.5.30] [possible values: 5.3, 6.2, 6.5.22, 6.5.30]
-  -h, --help               Print help
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
 --- stderr
-=== origami install-addon --help
+=== origami install --help
 exit 0
 --- stdout
-Add an optional package source to an installation
+Configure and drive guest OS installation
 
-Usage: origami install-addon [OPTIONS] --name <NAME> <DIR>
+Usage: origami install [OPTIONS] <COMMAND>
 
-Arguments:
-  <DIR>  
-
-Options:
-      --name <NAME>           Add-on name; mipspro and rad4 need no --source
-      --source <PATH-OR-URL>  
-      --install <INSTALL>     
-      --base <BASE>           
-      --dist <DIST>           
-      --media-root <DIR>      Local media for a named add-on, the directory containing mipspro/
-  -h, --help                  Print help
---- stderr
-=== origami install-check --help
-exit 0
---- stdout
-Check install media without installing IRIX; remote media are only probed
-
-Usage: origami install-check [OPTIONS] <DIR>
-
-Arguments:
-  <DIR>  Machine directory
+Commands:
+  init   Configure install media and private networking without starting the guest
+  addon  Add an optional package source to an installation
+  check  Check install media without installing IRIX; remote media are only probed
+  serve  Serve installation media until stopped
+  apply  At Inst>, install the selected profile and its add-ons, then restart
+  help   Print this message or the help of the given subcommand(s)
 
 Options:
-      --full  Also read remote media and assemble the install tree, as install-serve does
-  -h, --help  Print help
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
 --- stderr
-=== origami install-serve --help
-exit 0
---- stdout
-Serve installation media until stopped
-
-Usage: origami install-serve <DIR>
-
-Arguments:
-  <DIR>  Machine directory
-
-Options:
-  -h, --help  Print help
---- stderr
-=== origami install-apply --help
-exit 0
---- stdout
-At Inst>, install the selected profile and its add-ons, then restart
-
-Usage: origami install-apply <DIR>
-
-Arguments:
-  <DIR>  
-
-Options:
-  -h, --help  Print help
---- stderr
-=== origami machines
+=== origami presets
 exit 0
 --- stdout
 PRESET                       MACHINE               CPUS  GRAPHICS
@@ -697,9 +526,9 @@ o2                           O2                       1  none
 tezro                        Tezro                    4  VPro V12
 
 Everything here is experimental.
-Details and graphics choices: origami machines PRESET
+Details and graphics choices: origami presets PRESET
 --- stderr
-=== origami machines --all
+=== origami presets --all
 exit 0
 --- stdout
 origin200-1: Origin 200, 1 CPU, 256 MiB per node, no graphics
@@ -1238,7 +1067,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
 Processor modules (create --processor ID): r16000-700mhz-4mb (default),
   r16000-800mhz-4mb-rev22, r16000-800mhz-8mb-rev22
 --- stderr
-=== origami machines origin200-1
+=== origami presets origin200-1
 exit 0
 --- stdout
 origin200-1: Origin 200, 1 CPU, 256 MiB per node, no graphics
@@ -1261,12 +1090,12 @@ Settings (create --set NAME[.SLOT]=VALUE):
 Processor modules (create --processor ID): r10000-180mhz-1mb (default),
   r10000-180mhz-2mb, r10000-225mhz-2mb, r12000-270mhz-4mb
 --- stderr
-=== origami machines no-such-preset
+=== origami presets no-such-preset
 exit 1
 --- stdout
 --- stderr
 origami: unknown or unimplemented preset: no-such-preset
-=== origami show <ROOT>/origin200_1
+=== origami info -m <ROOT>/origin200_1
 exit 0
 --- stdout
 origin200: 1 CPU, 1 node, 256MiB per node
@@ -1278,23 +1107,19 @@ network: user (ef0, IOC3)
 subnet: 10.98.0.0/24
 identity MAC: 08:00:69:e1:00:10
 emu-id: 1
+status: stopped
 --- stderr
-=== origami show-command <ROOT>/origin200_1
+=== origami info --command -m <ROOT>/origin200_1
 exit 0
 --- stdout
 <ROOT>/prefix/libexec/origami/qemu-system-mips64 -L <ROOT>/prefix/libexec/origami/../../share/origami/qemu -nodefaults -accel tcg -M origin200,topology=origin200,nodes=1,population=1,mac=08:00:69:e1:00:10,emu-id=1,debug-leds=off,node0-flash=node0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock,module0-nvram=module0-nvram,idle-detect=on -cpu R10000 -smp 1 -m 256 -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=<ROOT>/origin200_1/state/node0-flash.raw -blockdev driver=raw,node-name=nvram0,file.driver=file,file.filename=<ROOT>/origin200_1/state/nvram0.raw -blockdev driver=raw,node-name=nvram0-clock,file.driver=file,file.filename=<ROOT>/origin200_1/state/nvram0-clock.raw -blockdev driver=raw,node-name=module0-nvram,file.driver=file,file.filename=<ROOT>/origin200_1/state/module0-nvram.raw -display none -serial stdio -netdev user,id=net0,net=10.98.0.0/24,host=10.98.0.2,dhcpstart=10.98.0.65 -net nic,model=sgi-ioc3-eth,netdev=net0
 --- stderr
-=== origami validate <ROOT>/origin200_1
+=== origami config validate -m <ROOT>/origin200_1
 exit 0
 --- stdout
 valid: origin200-1 (1 CPU)
 --- stderr
-=== origami status <ROOT>/origin200_1
-exit 0
---- stdout
-stopped
---- stderr
-=== origami show <ROOT>/origin2000_8
+=== origami info -m <ROOT>/origin2000_8
 exit 0
 --- stdout
 origin2000: 8 CPUs, 4 nodes, 256MiB per node
@@ -1306,23 +1131,19 @@ network: user (ef0, IOC3)
 subnet: 10.98.0.0/24
 identity MAC: 08:00:69:e1:00:20
 emu-id: 2
+status: stopped
 --- stderr
-=== origami show-command <ROOT>/origin2000_8
+=== origami info --command -m <ROOT>/origin2000_8
 exit 0
 --- stdout
 <ROOT>/prefix/libexec/origami/qemu-system-mips64 -L <ROOT>/prefix/libexec/origami/../../share/origami/qemu -nodefaults -accel tcg,thread=multi -M origin2000,topology=origin2000-rack,nodes=4,population=2:2:2:2,mac=08:00:69:e1:00:20,emu-id=2,node0-flash=node0-flash,node1-flash=node1-flash,node2-flash=node2-flash,node3-flash=node3-flash,io0-flash=io0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock,module0-nvram=module0-nvram,idle-detect=on -cpu R10000 -smp 8 -m 1024 -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=<ROOT>/origin2000_8/state/node0-flash.raw -blockdev driver=raw,node-name=node1-flash,file.driver=file,file.filename=<ROOT>/origin2000_8/state/node1-flash.raw -blockdev driver=raw,node-name=node2-flash,file.driver=file,file.filename=<ROOT>/origin2000_8/state/node2-flash.raw -blockdev driver=raw,node-name=node3-flash,file.driver=file,file.filename=<ROOT>/origin2000_8/state/node3-flash.raw -blockdev driver=raw,node-name=io0-flash,file.driver=file,file.filename=<ROOT>/origin2000_8/state/io0-flash.raw -blockdev driver=raw,node-name=nvram0,file.driver=file,file.filename=<ROOT>/origin2000_8/state/nvram0.raw -blockdev driver=raw,node-name=nvram0-clock,file.driver=file,file.filename=<ROOT>/origin2000_8/state/nvram0-clock.raw -blockdev driver=raw,node-name=module0-nvram,file.driver=file,file.filename=<ROOT>/origin2000_8/state/module0-nvram.raw -display none -serial stdio -netdev user,id=net0,net=10.98.0.0/24,host=10.98.0.2,dhcpstart=10.98.0.65 -net nic,model=sgi-ioc3-eth,netdev=net0
 --- stderr
-=== origami validate <ROOT>/origin2000_8
+=== origami config validate -m <ROOT>/origin2000_8
 exit 0
 --- stdout
 valid: origin2000-8 (8 CPUs)
 --- stderr
-=== origami status <ROOT>/origin2000_8
-exit 0
---- stdout
-stopped
---- stderr
-=== origami show <ROOT>/origin300_2
+=== origami info -m <ROOT>/origin300_2
 exit 0
 --- stdout
 origin300: 2 CPUs, 1 node, 512MiB per node
@@ -1334,23 +1155,19 @@ network: user (ef0, IOC3)
 subnet: 10.98.0.0/24
 identity MAC: 08:00:69:e1:00:30
 emu-id: 3
+status: stopped
 --- stderr
-=== origami show-command <ROOT>/origin300_2
+=== origami info --command -m <ROOT>/origin300_2
 exit 0
 --- stdout
 <ROOT>/prefix/libexec/origami/qemu-system-mips64 -L <ROOT>/prefix/libexec/origami/../../share/origami/qemu -nodefaults -accel tcg,thread=multi -M origin300,topology=origin300,nodes=1,population=2,mac=08:00:69:e1:00:30,emu-id=3,node0-flash=node0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock,idle-detect=on -cpu R14000 -smp 2 -m 512 -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=<ROOT>/origin300_2/state/node0-flash.raw -blockdev driver=raw,node-name=nvram0,file.driver=file,file.filename=<ROOT>/origin300_2/state/nvram0.raw -blockdev driver=raw,node-name=nvram0-clock,file.driver=file,file.filename=<ROOT>/origin300_2/state/nvram0-clock.raw -display none -serial stdio -netdev user,id=net0,net=10.98.0.0/24,host=10.98.0.2,dhcpstart=10.98.0.65 -net nic,model=sgi-ioc3-eth,netdev=net0
 --- stderr
-=== origami validate <ROOT>/origin300_2
+=== origami config validate -m <ROOT>/origin300_2
 exit 0
 --- stdout
 valid: origin300-2 (2 CPUs)
 --- stderr
-=== origami status <ROOT>/origin300_2
-exit 0
---- stdout
-stopped
---- stderr
-=== origami show <ROOT>/octane_impact
+=== origami info -m <ROOT>/octane_impact
 exit 0
 --- stdout
 octane: 1 CPU, 1 node, 128MiB per node
@@ -1363,23 +1180,19 @@ network: user (ef0, IOC3)
 subnet: 10.98.0.0/24
 identity MAC: 08:00:69:e1:00:40
 emu-id: 4
+status: stopped
 --- stderr
-=== origami show-command <ROOT>/octane_impact
+=== origami info --command -m <ROOT>/octane_impact
 exit 0
 --- stdout
 <ROOT>/prefix/libexec/origami/qemu-system-mips64 -L <ROOT>/prefix/libexec/origami/../../share/origami/qemu -nodefaults -accel tcg -M octane,topology=octane,nodes=1,mac=08:00:69:e1:00:40,emu-id=4,node0-flash=node0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock,idle-detect=on -cpu R10000 -smp 1 -m 128 -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=<ROOT>/octane_impact/state/node0-flash.raw -blockdev driver=raw,node-name=nvram0,file.driver=file,file.filename=<ROOT>/octane_impact/state/nvram0.raw -blockdev driver=raw,node-name=nvram0-clock,file.driver=file,file.filename=<ROOT>/octane_impact/state/nvram0-clock.raw -display sdl,window-close=off -device sgi-mgras,slot=widget-11,product=si,id=widget-11 -serial stdio -netdev user,id=net0,net=10.98.0.0/24,host=10.98.0.2,dhcpstart=10.98.0.65 -net nic,model=sgi-ioc3-eth,netdev=net0
 --- stderr
-=== origami validate <ROOT>/octane_impact
+=== origami config validate -m <ROOT>/octane_impact
 exit 0
 --- stdout
 valid: octane-impact (1 CPU)
 --- stderr
-=== origami status <ROOT>/octane_impact
-exit 0
---- stdout
-stopped
---- stderr
-=== origami show <ROOT>/octane2_vpro
+=== origami info -m <ROOT>/octane2_vpro
 exit 0
 --- stdout
 octane2: 1 CPU, 1 node, 256MiB per node
@@ -1392,23 +1205,19 @@ network: user (ef0, IOC3)
 subnet: 10.98.0.0/24
 identity MAC: 08:00:69:e1:00:50
 emu-id: 5
+status: stopped
 --- stderr
-=== origami show-command <ROOT>/octane2_vpro
+=== origami info --command -m <ROOT>/octane2_vpro
 exit 0
 --- stdout
 <ROOT>/prefix/libexec/origami/qemu-system-mips64 -L <ROOT>/prefix/libexec/origami/../../share/origami/qemu -nodefaults -accel tcg -M octane2,topology=octane2,nodes=1,mac=08:00:69:e1:00:50,emu-id=5,node0-flash=node0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock,idle-detect=on -cpu R12000 -smp 1 -m 256 -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=<ROOT>/octane2_vpro/state/node0-flash.raw -blockdev driver=raw,node-name=nvram0,file.driver=file,file.filename=<ROOT>/octane2_vpro/state/nvram0.raw -blockdev driver=raw,node-name=nvram0-clock,file.driver=file,file.filename=<ROOT>/octane2_vpro/state/nvram0-clock.raw -display sdl,window-close=off -device sgi-odyssey,slot=widget-11,product=v12,id=widget-11 -serial stdio -netdev user,id=net0,net=10.98.0.0/24,host=10.98.0.2,dhcpstart=10.98.0.65 -net nic,model=sgi-ioc3-eth,netdev=net0
 --- stderr
-=== origami validate <ROOT>/octane2_vpro
+=== origami config validate -m <ROOT>/octane2_vpro
 exit 0
 --- stdout
 valid: octane2-vpro (1 CPU)
 --- stderr
-=== origami status <ROOT>/octane2_vpro
-exit 0
---- stdout
-stopped
---- stderr
-=== origami show <ROOT>/onyx2_infinite_reality
+=== origami info -m <ROOT>/onyx2_infinite_reality
 exit 0
 --- stdout
 onyx2: 4 CPUs, 2 nodes, 256MiB per node
@@ -1427,23 +1236,19 @@ network: user (ef0, IOC3)
 subnet: 10.98.0.0/24
 identity MAC: 08:00:69:e1:00:60
 emu-id: 6
+status: stopped
 --- stderr
-=== origami show-command <ROOT>/onyx2_infinite_reality
+=== origami info --command -m <ROOT>/onyx2_infinite_reality
 exit 0
 --- stdout
 <ROOT>/prefix/libexec/origami/qemu-system-mips64 -L <ROOT>/prefix/libexec/origami/../../share/origami/qemu -nodefaults -accel tcg,thread=multi -M onyx2,topology=onyx2-deskside,nodes=2,population=2:2,mac=08:00:69:e1:00:60,emu-id=6,node0-flash=node0-flash,node1-flash=node1-flash,io0-flash=io0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock,module0-nvram=module0-nvram,io4-kona-flash=io4-kona-flash,idle-detect=on -cpu R10000 -smp 4 -m 512 -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/node0-flash.raw -blockdev driver=raw,node-name=node1-flash,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/node1-flash.raw -blockdev driver=raw,node-name=io0-flash,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/io0-flash.raw -blockdev driver=raw,node-name=nvram0,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/nvram0.raw -blockdev driver=raw,node-name=nvram0-clock,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/nvram0-clock.raw -blockdev driver=raw,node-name=module0-nvram,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/module0-nvram.raw -blockdev driver=raw,node-name=io4-kona-flash,file.driver=file,file.filename=<ROOT>/onyx2_infinite_reality/state/io4-kona-flash.raw -display sdl,window-close=off -device sgi-kona,slot=io4,product=ir2,geometry=ge14-4,rm-type=rm7,rm-count=2,texture-mb=64,display=dg5-8,id=io4 -serial stdio -netdev user,id=net0,net=10.98.0.0/24,host=10.98.0.2,dhcpstart=10.98.0.65 -net nic,model=sgi-ioc3-eth,netdev=net0
 --- stderr
-=== origami validate <ROOT>/onyx2_infinite_reality
+=== origami config validate -m <ROOT>/onyx2_infinite_reality
 exit 0
 --- stdout
 valid: onyx2-infinite-reality (4 CPUs)
 --- stderr
-=== origami status <ROOT>/onyx2_infinite_reality
-exit 0
---- stdout
-stopped
---- stderr
-=== origami show <ROOT>/fuel_1
+=== origami info -m <ROOT>/fuel_1
 exit 0
 --- stdout
 fuel: 1 CPU, 1 node, 512MiB per node
@@ -1456,28 +1261,24 @@ network: user (ef0, IOC3)
 subnet: 10.98.0.0/24
 identity MAC: 08:00:69:e1:00:70
 emu-id: 7
+status: stopped
 --- stderr
-=== origami show-command <ROOT>/fuel_1
+=== origami info --command -m <ROOT>/fuel_1
 exit 0
 --- stdout
 <ROOT>/prefix/libexec/origami/qemu-system-mips64 -L <ROOT>/prefix/libexec/origami/../../share/origami/qemu -nodefaults -accel tcg -M fuel,topology=fuel,nodes=1,population=1,mac=08:00:69:e1:00:70,emu-id=7,node0-flash=node0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock,idle-detect=on -cpu R14000 -smp 1 -m 512 -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=<ROOT>/fuel_1/state/node0-flash.raw -blockdev driver=raw,node-name=nvram0,file.driver=file,file.filename=<ROOT>/fuel_1/state/nvram0.raw -blockdev driver=raw,node-name=nvram0-clock,file.driver=file,file.filename=<ROOT>/fuel_1/state/nvram0-clock.raw -display sdl,window-close=off -device sgi-odyssey,slot=widget-13,product=v12,id=widget-13 -serial stdio -netdev user,id=net0,net=10.98.0.0/24,host=10.98.0.2,dhcpstart=10.98.0.65 -net nic,model=sgi-ioc3-eth,netdev=net0
 --- stderr
-=== origami validate <ROOT>/fuel_1
+=== origami config validate -m <ROOT>/fuel_1
 exit 0
 --- stdout
 valid: fuel-1 (1 CPU)
 --- stderr
-=== origami status <ROOT>/fuel_1
-exit 0
---- stdout
-stopped
---- stderr
-=== origami show no-such-machine
+=== origami config show -m no-such-machine
 exit 1
 --- stdout
 --- stderr
 origami: cannot open machine directory 'no-such-machine': No such file or directory (os error 2). Use the directory you created with origami create
-=== origami validate no-such-machine
+=== origami config validate -m no-such-machine
 exit 1
 --- stdout
 --- stderr
@@ -1487,52 +1288,42 @@ exit 1
 --- stdout
 --- stderr
 origami: unknown or unimplemented preset: no-such-preset
-=== origami graphics-set <ROOT>/origin200_1 --graphics no-such-head
-exit 1
---- stdout
---- stderr
-origami: origin200 offers no graphics product no-such-head; choose rad4, rad4-km
-=== origami graphics-set <ROOT>/origin200_1 --graphics none
-exit 0
---- stdout
-graphics unchanged
---- stderr
-=== origami console-set <ROOT>/origin200_1 --port no-such-port
+=== origami config set -m <ROOT>/origin200_1 --console no-such-port
 exit 1
 --- stdout
 --- stderr
 origami: origin200 has no no-such-port console; choose ioc3_a or ioc3_b
-=== origami console-set <ROOT>/origin200_1 --port l1
+=== origami config set -m <ROOT>/origin200_1 --console l1
 exit 1
 --- stdout
 --- stderr
 origami: origin200 has no l1 console; choose ioc3_a or ioc3_b
-=== origami nvram <ROOT>/origin200_1
+=== origami config nvram -m <ROOT>/origin200_1
 exit 1
 --- stdout
 --- stderr
 origami: PROM has not initialised NVRAM yet; boot once
-=== origami nvram <ROOT>/origin200_1 get console
+=== origami config nvram -m <ROOT>/origin200_1 get console
 exit 1
 --- stdout
 --- stderr
 origami: PROM has not initialised NVRAM yet; boot once
-=== origami nvram <ROOT>/origin200_1 get no-such-variable
+=== origami config nvram -m <ROOT>/origin200_1 get no-such-variable
 exit 1
 --- stdout
 --- stderr
 origami: PROM has not initialised NVRAM yet; boot once
-=== origami nvram <ROOT>/origin200_1 set console=d
+=== origami config nvram -m <ROOT>/origin200_1 set console=d
 exit 1
 --- stdout
 --- stderr
 origami: PROM has not initialised NVRAM yet; boot once
-=== origami nvram <ROOT>/origin200_1 get console
+=== origami config nvram -m <ROOT>/origin200_1 get console
 exit 1
 --- stdout
 --- stderr
 origami: PROM has not initialised NVRAM yet; boot once
-=== origami network-set <ROOT>/origin200_1 --mode nonsense
+=== origami net set -m <ROOT>/origin200_1 --mode nonsense
 exit 2
 --- stdout
 --- stderr
@@ -1542,46 +1333,47 @@ error: invalid value 'nonsense' for '--mode <MODE>'
   tip: a similar value exists: 'none'
 
 For more information, try '--help'.
-=== origami network-set <ROOT>/origin200_1 --mode private --subnet 10.42.0.0/24
+=== origami net set -m <ROOT>/origin200_1 --mode private --subnet 10.42.0.0/24
 exit 0
 --- stdout
 network: private
 subnet: 10.42.0.0/24
 A guest that booted on 10.98.0.0/24 keeps its old address until, as root in IRIX, you run rm /var/adm/proclaim.lease_info* /etc/resolv.conf and restart it.
 --- stderr
-=== origami network-forward-add <ROOT>/origin200_1 --help
+=== origami net forward add -m <ROOT>/origin200_1 --help
 exit 0
 --- stdout
 Forward a host loopback port to a guest port
 
-Usage: origami network-forward-add --protocol <PROTOCOL> --host-port <HOST_PORT> --guest-port <GUEST_PORT> <DIR> <NAME>
+Usage: origami net forward add [OPTIONS] <NAME> <[HOST:]GUEST[/PROTO]>
 
 Arguments:
-  <DIR>   
-  <NAME>  
+  <NAME>                  
+  <[HOST:]GUEST[/PROTO]>  Port mapping as [HOST:]GUEST[/tcp|/udp]
 
 Options:
-      --protocol <PROTOCOL>      [possible values: tcp, udp]
-      --host-port <HOST_PORT>    
-      --guest-port <GUEST_PORT>  
-  -h, --help                     Print help
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
+
+Example: origami net forward add -m o200 ssh 2222:22/tcp
 --- stderr
-=== origami drive-attach <ROOT>/origin200_1 /no/such/image.img --type disk --target 1
+=== origami drive attach -m <ROOT>/origin200_1 /no/such/image.img --type disk --target 1
 exit 1
 --- stdout
 --- stderr
 origami: No such file or directory (os error 2)
-=== origami drive-detach <ROOT>/origin200_1 scsi9
+=== origami drive detach -m <ROOT>/origin200_1 scsi9
 exit 1
 --- stdout
 --- stderr
 origami: expected one drive named scsi9, found 0
-=== origami install-check <ROOT>/origin200_1
+=== origami install check -m <ROOT>/origin200_1
 exit 1
 --- stdout
 --- stderr
-origami: cannot read <ROOT>/origin200_1/install/media.toml: No such file or directory (os error 2). Configure installation first with origami install-init <ROOT>/origin200_1 --mac MAC --profile standard
-=== origami show <ROOT>/origin200_1
+origami: cannot read <ROOT>/origin200_1/install/media.toml: No such file or directory (os error 2). Configure installation first with origami install init -m <ROOT>/origin200_1 --mac MAC --profile standard
+=== origami config show -m <ROOT>/origin200_1
 exit 0
 --- stdout
 origin200: 1 CPU, 1 node, 256MiB per node
@@ -1594,17 +1386,17 @@ subnet: 10.42.0.0/24
 identity MAC: 08:00:69:e1:00:10
 emu-id: 1
 --- stderr
-=== origami show-command <ROOT>/origin200_1
+=== origami info --command -m <ROOT>/origin200_1
 exit 0
 --- stdout
 <ROOT>/prefix/libexec/origami/qemu-system-mips64 -L <ROOT>/prefix/libexec/origami/../../share/origami/qemu -nodefaults -accel tcg -M origin200,topology=origin200,nodes=1,population=1,mac=08:00:69:e1:00:10,emu-id=1,debug-leds=off,node0-flash=node0-flash,nvram0=nvram0,nvram0-clock=nvram0-clock,module0-nvram=module0-nvram,idle-detect=on -cpu R10000 -smp 1 -m 256 -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=<ROOT>/origin200_1/state/node0-flash.raw -blockdev driver=raw,node-name=nvram0,file.driver=file,file.filename=<ROOT>/origin200_1/state/nvram0.raw -blockdev driver=raw,node-name=nvram0-clock,file.driver=file,file.filename=<ROOT>/origin200_1/state/nvram0-clock.raw -blockdev driver=raw,node-name=module0-nvram,file.driver=file,file.filename=<ROOT>/origin200_1/state/module0-nvram.raw -display none -serial stdio -netdev 'stream,id=net0,server=off,addr.type=inet,addr.host=127.0.0.1,addr.port=<hosted-port>,reconnect-ms=1000' -net nic,model=sgi-ioc3-eth,netdev=net0
 --- stderr
-=== origami console <ROOT>/origin200_1
+=== origami console -m <ROOT>/origin200_1
 exit 1
 --- stdout
 --- stderr
 origami: No such file or directory (os error 2)
-=== origami stop <ROOT>/origin200_1
+=== origami stop -m <ROOT>/origin200_1
 exit 0
 --- stdout
 not running
@@ -1615,10 +1407,7 @@ exit 2
 --- stderr
 error: unrecognized subcommand 'no-such-command'
 
-  tip: a similar subcommand exists: 'show-command'
-
-Usage: origami
-       origami <COMMAND>
+Usage: origami [OPTIONS] [COMMAND]
 
 For more information, try '--help'.
 === origami console (scripted guest)
@@ -1628,13 +1417,22 @@ IRIX Release 6.5 IP27 Origami
 login: # 1 250 MHZ IP27 Processor
 # logout
 --- stderr
-=== origami stop <ROOT>/console
+=== origami stop -m <ROOT>/console
 exit 0
 --- stdout
 stopped
 --- stderr
-=== origami status <ROOT>/console
+=== origami info -m <ROOT>/console
 exit 0
 --- stdout
-stopped
+origin200: 1 CPU, 1 node, 256MiB per node
+graphics: none
+processor: 180 MHz R10000, 1 MB secondary cache
+state: <ROOT>/console/state
+console: ioc3_a
+network: user (ef0, IOC3)
+subnet: 10.98.0.0/24
+identity MAC: 08:00:69:e1:00:80
+emu-id: 8
+status: stopped
 --- stderr

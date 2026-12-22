@@ -214,6 +214,118 @@ pub fn reset(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Ask the runner to pause the guest.
+pub fn pause(dir: &Path) -> Result<()> {
+    call_unit(dir, "pause", &Request::Pause {})
+}
+
+/// Ask the runner to resume the guest.
+pub fn resume(dir: &Path) -> Result<()> {
+    call_unit(dir, "resume", &Request::Resume {})
+}
+
+/// Live runner status JSON, or `None` when no runner answers.
+pub fn status_json(dir: &Path) -> Result<Option<serde_json::Value>> {
+    let record = match read(dir) {
+        Ok(record) => record,
+        Err(e)
+            if e.downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
+    let Some(mut client) = connect(&record) else {
+        return Ok(None);
+    };
+    let data = client
+        .call_data(&Request::Status {})
+        .map_err(|e| format!("status: {e}"))?;
+    Ok(Some(data))
+}
+
+/// Load media into a removable drive on a running guest.
+pub fn drive_load(dir: &Path, path: &Path, drive: Option<&str>) -> Result<()> {
+    let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    call_unit(
+        dir,
+        "drive load",
+        &Request::CdromLoad {
+            path: abs.display().to_string(),
+            drive: drive.map(str::to_owned),
+        },
+    )
+}
+
+/// Eject media from a removable drive on a running guest.
+pub fn drive_eject(dir: &Path, drive: Option<&str>) -> Result<()> {
+    call_unit(
+        dir,
+        "drive eject",
+        &Request::CdromEject {
+            drive: drive.map(str::to_owned),
+        },
+    )
+}
+
+/// Read buffered serial output starting at `since` (default: tail).
+pub fn serial_read(
+    dir: &Path,
+    since: Option<u64>,
+    max: Option<usize>,
+) -> Result<serde_json::Value> {
+    call_json(dir, "serial read", &Request::SerialRead { since, max })
+}
+
+/// Write bytes to the running guest's console.
+pub fn serial_send(dir: &Path, data: &str) -> Result<()> {
+    call_unit(
+        dir,
+        "serial send",
+        &Request::SerialSend {
+            data: data.to_owned(),
+        },
+    )
+}
+
+/// Wait until `pattern` appears on the guest console or `timeout_ms` elapses.
+pub fn serial_wait(
+    dir: &Path,
+    pattern: &str,
+    timeout_ms: u64,
+    since: Option<u64>,
+) -> Result<serde_json::Value> {
+    let record = read(dir)?;
+    let timeout = Duration::from_millis(timeout_ms.saturating_add(5_000));
+    let mut client = Client::connect_endpoint(
+        record.control_port,
+        record.control_socket.as_deref(),
+        timeout,
+    )
+    .map_err(|_| "the machine's runner does not answer")?;
+    client
+        .call_data(&Request::WaitSerial {
+            pattern: pattern.to_owned(),
+            timeout_ms,
+            since,
+        })
+        .map_err(|e| format!("serial wait: {e}").into())
+}
+
+fn call_json(dir: &Path, what: &str, req: &Request) -> Result<serde_json::Value> {
+    let record = read(dir)?;
+    let mut client = connect(&record).ok_or("the machine's runner does not answer")?;
+    client
+        .call_data(req)
+        .map_err(|e| format!("{what}: {e}").into())
+}
+
+fn call_unit(dir: &Path, what: &str, req: &Request) -> Result<()> {
+    let _ = call_json(dir, what, req)?;
+    Ok(())
+}
+
 /// End the machine at once: QEMU's process, or the runner itself for an
 /// engine that runs inside it.
 pub fn force_stop(dir: &Path) -> Result<()> {
@@ -267,6 +379,11 @@ pub fn stop(dir: &Path) -> Result<()> {
 /// Connect this terminal to the machine's console. A lease notice from the
 /// broker goes to standard error.
 pub fn console(dir: &Path) -> Result<()> {
+    console_line(dir, "")
+}
+
+/// Connect this terminal to a named console line (empty for the default).
+pub fn console_line(dir: &Path, line: &str) -> Result<()> {
     let record = read(dir)?;
     if record.qmp_port != 0 || record.qmp_socket.is_some() {
         qemu::verified_qmp(&record)?;
@@ -285,7 +402,7 @@ pub fn console(dir: &Path) -> Result<()> {
         return qemu::console_direct(&record);
     };
     let (data, stream) = client
-        .console("", false, None)
+        .console(line, false, None)
         .map_err(|e| format!("console: {e}"))?;
     let data: ConsoleData = serde_json::from_value(data)?;
     watch_notices(&record, data.conn);

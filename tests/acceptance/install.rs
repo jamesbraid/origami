@@ -151,19 +151,32 @@ fn install(
         "--memory-per-node".as_ref(),
         "256".as_ref(),
     ])?;
-    product.origami_ok(["drive-create".as_ref(), base.as_os_str(), DISK_MB.as_ref()])?;
     product.origami_ok([
-        "install-init".as_ref(),
+        "drive".as_ref(),
+        "create".as_ref(),
+        "-m".as_ref(),
+        base.as_os_str(),
+        DISK_MB.as_ref(),
+    ])?;
+    product.origami_ok([
+        "install".as_ref(),
+        "init".as_ref(),
+        "-m".as_ref(),
         base.as_os_str(),
         "--profile".as_ref(),
         profile.as_ref(),
     ])?;
-    product.origami_ok(["install-check".as_ref(), base.as_os_str()])?;
+    product.origami_ok([
+        "install".as_ref(),
+        "check".as_ref(),
+        "-m".as_ref(),
+        base.as_os_str(),
+    ])?;
 
     let serve_log = std::fs::File::create(logs.join("install-serve.log"))?;
     let mut serve = product.command(&product.cli);
     serve
-        .args(["install-serve"])
+        .args(["install", "serve", "-m"])
         .arg(base)
         .stdin(Stdio::null())
         .stdout(serve_log.try_clone()?)
@@ -190,10 +203,11 @@ fn install(
         pause(secs(5));
         product.origami_ok([
             "run".as_ref(),
+            "-m".as_ref(),
             base.as_os_str(),
             "--display".as_ref(),
             "none".as_ref(),
-            "--background".as_ref(),
+            "-d".as_ref(),
         ])?;
         let started = Instant::now();
         let mut con = Console::connect(base, Some(&logs.join("install-console.log")))?;
@@ -203,7 +217,12 @@ fn install(
         con.close();
         // Types the package selection and waits through the install.
         product.origami_ok_for(
-            ["install-apply".as_ref(), base.as_os_str()],
+            [
+                "install".as_ref(),
+                "apply".as_ref(),
+                "-m".as_ref(),
+                base.as_os_str(),
+            ],
             secs(INSTALL_DEADLINE_MINUTES * 60),
         )?;
         let install_seconds = started.elapsed().as_secs();

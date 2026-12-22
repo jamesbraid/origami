@@ -35,19 +35,19 @@ step() {
   fold -s -w 80 step.out >> "$f"
 }
 
-: > machines.txt
-step machines.txt origami machines
-render cli-machines machines.txt
+: > presets.txt
+step presets.txt origami presets
+render cli-machines presets.txt
 
 : > create.txt
 step create.txt origami create demo --preset octane2-vpro
-step create.txt origami validate demo
+step create.txt origami config validate -m demo
 render cli-create create.txt
 
 : > run.txt
-step run.txt origami run demo --display none --background
+step run.txt origami run -m demo --display none -d
 sleep 5
-step run.txt origami status demo
-step run.txt origami stop demo
-step run.txt origami status demo
+step run.txt origami info -m demo
+step run.txt origami stop -m demo
+step run.txt origami info -m demo
 render cli-run run.txt

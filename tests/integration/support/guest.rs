@@ -120,7 +120,8 @@ impl Guest {
     }
 
     pub fn network(&self, args: &[&str]) -> Result<()> {
-        let mut all: Vec<&std::ffi::OsStr> = vec!["network-set".as_ref(), self.dir.as_os_str()];
+        let mut all: Vec<&std::ffi::OsStr> =
+            vec!["net".as_ref(), "set".as_ref(), "-m".as_ref(), self.dir.as_os_str()];
         all.extend(args.iter().map(|a| std::ffi::OsStr::new(*a)));
         self.product.origami_ok(all)?;
         Ok(())
@@ -129,10 +130,11 @@ impl Guest {
     pub fn start(&mut self) -> Result<()> {
         self.product.origami_ok([
             "run".as_ref(),
+            "-m".as_ref(),
             self.dir.as_os_str(),
             "--display".as_ref(),
             "none".as_ref(),
-            "--background".as_ref(),
+            "-d".as_ref(),
         ])?;
         let log = self
             .product
@@ -224,7 +226,7 @@ impl Drop for Guest {
 pub fn stop_machine(product: &Product, dir: &Path, _hint: Option<u32>, name: &str) {
     if dir.join("state/run.json").exists() && !product.stopped(dir) {
         eprintln!("stopping {name}");
-        let _ = product.origami_for(["stop".as_ref(), dir.as_os_str()], secs(600));
+        let _ = product.origami_for(["stop".as_ref(), "-m".as_ref(), dir.as_os_str()], secs(600));
         pause(secs(3));
     }
 }

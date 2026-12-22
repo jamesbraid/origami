@@ -46,7 +46,7 @@ fn an_onyx_3400_takes_up_to_four_pipes() {
         origami(root, &args)
     };
 
-    let listing = origami(root, &["machines", "onyx3400-infinite-reality"]).unwrap();
+    let listing = origami(root, &["presets", "onyx3400-infinite-reality"]).unwrap();
     assert!(
         listing.contains("Pipes: 1 to 4 (create --graphics-pipes N)"),
         "{listing}"
@@ -77,7 +77,7 @@ fn an_onyx_3400_takes_up_to_four_pipes() {
         let flash = machine.join(format!("state/{slot}-kona-flash.raw"));
         assert_eq!(fs::metadata(flash).unwrap().len(), 524288);
     }
-    let shown = origami(root, &["show-command", dir]).unwrap();
+    let shown = origami(root, &["info", "--command", "-m", dir]).unwrap();
     assert_eq!(shown.matches("sgi-kona,").count(), 4, "{shown}");
 }
 
@@ -111,5 +111,5 @@ fn an_onyx2_rack_gets_the_second_node_its_second_pipe_needs() {
     assert_eq!(file.machine.population, [1, 1]);
     let slots: Vec<_> = file.pipe.iter().map(|pipe| pipe.slot.as_str()).collect();
     assert_eq!(slots, ["io3", "io7"]);
-    origami(root, &["validate", dir]).unwrap();
+    origami(root, &["config", "validate", "-m", dir]).unwrap();
 }

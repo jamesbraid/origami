@@ -112,7 +112,7 @@ fn console_session(root: &Path, rec: &mut Recorder) {
     let path = machine.to_str().unwrap();
     let output = support::origami(root)
         .env("ORIGAMI_FAKE", format!("guest-file={}", guest.display()))
-        .args(["run", path, "--background", "--display", "none"])
+        .args(["run", "-m", path, "-d", "--display", "none"])
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -122,7 +122,7 @@ fn console_session(root: &Path, rec: &mut Recorder) {
     });
 
     let mut child = support::origami(root)
-        .args(["console", path])
+        .args(["console", "-m", path])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -143,8 +143,8 @@ fn console_session(root: &Path, rec: &mut Recorder) {
     body.push_str("--- stderr\n");
     body.push_str(&String::from_utf8_lossy(&output.stderr));
     rec.section("origami console (scripted guest)", &body);
-    rec.command(&["stop", path]);
-    rec.command(&["status", path]);
+    rec.command(&["stop", "-m", path]);
+    rec.command(&["info", "-m", path]);
 }
 
 #[test]
@@ -165,48 +165,49 @@ fn the_command_line_output_is_unchanged() {
         rec.command(&[&name, "--help"]);
     }
 
-    rec.command(&["machines"]);
-    rec.command(&["machines", "--all"]);
-    rec.command(&["machines", "origin200-1"]);
-    rec.command(&["machines", "no-such-preset"]);
+    rec.command(&["presets"]);
+    rec.command(&["presets", "--all"]);
+    rec.command(&["presets", "origin200-1"]);
+    rec.command(&["presets", "no-such-preset"]);
 
     for preset in PRESETS {
         let name = preset.replace('-', "_");
         let machine = create(root, &name, preset, &[]);
         let path = machine.to_str().unwrap();
-        rec.command(&["show", path]);
-        rec.command(&["show-command", path]);
-        rec.command(&["validate", path]);
-        rec.command(&["status", path]);
+        rec.command(&["info", "-m", path]);
+        rec.command(&["info", "--command", "-m", path]);
+        rec.command(&["config", "validate", "-m", path]);
     }
 
     // Errors validation and the parser give.
     let machine = root.join("origin200_1");
     let path = machine.to_str().unwrap();
-    rec.command(&["show", "no-such-machine"]);
-    rec.command(&["validate", "no-such-machine"]);
+    rec.command(&["config", "show", "-m", "no-such-machine"]);
+    rec.command(&["config", "validate", "-m", "no-such-machine"]);
     rec.command(&["create", "bad", "--preset", "no-such-preset"]);
-    rec.command(&["graphics-set", path, "--graphics", "no-such-head"]);
-    rec.command(&["graphics-set", path, "--graphics", "none"]);
-    rec.command(&["console-set", path, "--port", "no-such-port"]);
-    rec.command(&["console-set", path, "--port", "l1"]);
-    rec.command(&["nvram", path]);
-    rec.command(&["nvram", path, "get", "console"]);
-    rec.command(&["nvram", path, "get", "no-such-variable"]);
-    rec.command(&["nvram", path, "set", "console=d"]);
-    rec.command(&["nvram", path, "get", "console"]);
-    rec.command(&["network-set", path, "--mode", "nonsense"]);
+    rec.command(&["config", "set", "-m", path, "--console", "no-such-port"]);
+    rec.command(&["config", "set", "-m", path, "--console", "l1"]);
+    rec.command(&["config", "nvram", "-m", path]);
+    rec.command(&["config", "nvram", "-m", path, "get", "console"]);
+    rec.command(&["config", "nvram", "-m", path, "get", "no-such-variable"]);
+    rec.command(&["config", "nvram", "-m", path, "set", "console=d"]);
+    rec.command(&["config", "nvram", "-m", path, "get", "console"]);
+    rec.command(&["net", "set", "-m", path, "--mode", "nonsense"]);
     rec.command(&[
-        "network-set",
+        "net",
+        "set",
+        "-m",
         path,
         "--mode",
         "private",
         "--subnet",
         "10.42.0.0/24",
     ]);
-    rec.command(&["network-forward-add", path, "--help"]);
+    rec.command(&["net", "forward", "add", "-m", path, "--help"]);
     rec.command(&[
-        "drive-attach",
+        "drive",
+        "attach",
+        "-m",
         path,
         "/no/such/image.img",
         "--type",
@@ -214,12 +215,12 @@ fn the_command_line_output_is_unchanged() {
         "--target",
         "1",
     ]);
-    rec.command(&["drive-detach", path, "scsi9"]);
-    rec.command(&["install-check", path]);
-    rec.command(&["show", path]);
-    rec.command(&["show-command", path]);
-    rec.command(&["console", path]);
-    rec.command(&["stop", path]);
+    rec.command(&["drive", "detach", "-m", path, "scsi9"]);
+    rec.command(&["install", "check", "-m", path]);
+    rec.command(&["config", "show", "-m", path]);
+    rec.command(&["info", "--command", "-m", path]);
+    rec.command(&["console", "-m", path]);
+    rec.command(&["stop", "-m", path]);
     rec.command(&["no-such-command"]);
 
     console_session(root, &mut rec);

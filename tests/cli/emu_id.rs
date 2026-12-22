@@ -50,7 +50,7 @@ fn create_takes_the_next_free_emu_id_and_derives_the_mac() {
     create(root, "b", "origin200-1", &[]).unwrap();
     assert_eq!(identity(root, "a"), ("08:00:69:e1:00:10".into(), Some(1)));
     assert_eq!(identity(root, "b"), ("08:00:69:e1:00:20".into(), Some(2)));
-    let show = origami(root, &["show", root.join("b").to_str().unwrap()]).unwrap();
+    let show = origami(root, &["config", "show", "-m", root.join("b").to_str().unwrap()]).unwrap();
     assert!(show.contains("emu-id: 2\n"), "{show}");
 }
 
@@ -117,7 +117,8 @@ fn a_launch_passes_the_emu_id_and_the_derived_mac_on_every_machine() {
     ] {
         create(root, name, preset, &["--emu-id", emu_id]).unwrap();
         assert_eq!(identity(root, name).1, Some(emu_id.parse().unwrap()));
-        let command = origami(root, &["show-command", root.join(name).to_str().unwrap()]).unwrap();
+        let command =
+            origami(root, &["info", "--command", "-m", root.join(name).to_str().unwrap()]).unwrap();
         assert!(command.contains(&format!(",emu-id={emu_id}")), "{command}");
         assert!(command.contains(&format!(",mac={mac}")), "{command}");
     }
@@ -138,7 +139,7 @@ fn a_copied_machine_keeps_its_emu_id_and_validate_warns() {
     let clone = root.join("clone");
     support::copy_dir(&root.join("a"), &clone);
     assert_eq!(identity(root, "clone"), identity(root, "a"));
-    let output = origami(root, &["validate", clone.to_str().unwrap()]).unwrap();
+    let output = origami(root, &["config", "validate", "-m", clone.to_str().unwrap()]).unwrap();
     assert!(
         output.contains("warning: this machine's emu-id 42 is also the emu-id of"),
         "{output}"
@@ -166,7 +167,7 @@ fn upgrade_gives_an_old_machine_a_emu_id_and_keeps_its_mac() {
     fs::write(&path, text).unwrap();
     assert_eq!(identity(root, "old"), ("08:00:69:12:34:56".into(), None));
 
-    let output = origami(root, &["upgrade", dir.to_str().unwrap()]).unwrap();
+    let output = origami(root, &["config", "upgrade", "-m", dir.to_str().unwrap()]).unwrap();
     assert!(output.contains("note: emu-id 2 added"), "{output}");
     assert!(
         output.contains("host id") && output.contains("unmarked"),
@@ -174,7 +175,7 @@ fn upgrade_gives_an_old_machine_a_emu_id_and_keeps_its_mac() {
     );
     assert_eq!(identity(root, "old"), ("08:00:69:12:34:56".into(), Some(2)));
 
-    let output = origami(root, &["upgrade", dir.to_str().unwrap()]).unwrap();
+    let output = origami(root, &["config", "upgrade", "-m", dir.to_str().unwrap()]).unwrap();
     assert!(output.contains("is current"), "{output}");
     assert_eq!(identity(root, "old").1, Some(2));
 }
@@ -210,7 +211,7 @@ fn network_set_gives_a_machine_without_an_identity_a_emu_id_and_its_mac() {
             .identity
             .is_none());
 
-        let mut args = vec!["network-set", dir.to_str().unwrap(), "--mode", "private"];
+        let mut args = vec!["net", "set", "-m", dir.to_str().unwrap(), "--mode", "private"];
         args.extend(extra);
         origami(root, &args).unwrap();
         assert_eq!(identity(root, name), (mac.into(), Some(emu_id)), "{name}");
@@ -251,7 +252,7 @@ fn run_warns_about_a_clone_while_its_twin_is_running_and_still_starts_it() {
     let run = |extra: &[&str]| {
         // The fake QEMU exits at once, so a start that gets as far as the
         // runner fails; either way the output holds the warnings.
-        let mut args = vec!["run", clone.to_str().unwrap()];
+        let mut args = vec!["run", "-m", clone.to_str().unwrap()];
         args.extend(extra);
         let output = support::origami(root)
             .env("ORIGAMI_FAKE", "exit-early")
@@ -263,7 +264,7 @@ fn run_warns_about_a_clone_while_its_twin_is_running_and_still_starts_it() {
     };
     let warning = "warning: emu-id 42 is also the emu-id of the running machine";
     assert!(
-        !run(&["--background"]).contains(warning),
+        !run(&["-d"]).contains(warning),
         "no twin runs yet"
     );
     // A running machine holds its edit lock.
@@ -272,7 +273,7 @@ fn run_warns_about_a_clone_while_its_twin_is_running_and_still_starts_it() {
     assert!(foreground.contains(warning), "{foreground}");
     assert!(foreground.contains("twin") && foreground.contains("clash"));
     assert!(!foreground.contains("Stop it first"), "{foreground}");
-    let background = run(&["--background"]);
+    let background = run(&["-d"]);
     assert!(background.contains(warning), "{background}");
     // The runner process warns into its own log, so the guest was started
     // and not refused; the log holds only what it wrote.
@@ -294,7 +295,7 @@ fn upgrade_says_when_the_host_id_changes() {
         .map(|line| format!("{line}\n"))
         .collect();
     fs::write(&path, text).unwrap();
-    let output = origami(root, &["upgrade", dir.to_str().unwrap()]).unwrap();
+    let output = origami(root, &["config", "upgrade", "-m", dir.to_str().unwrap()]).unwrap();
     assert!(output.contains("new host id at its next boot"), "{output}");
     assert!(output.contains("emu-id = 0"), "{output}");
     assert!(!output.contains("unmarked"), "{output}");

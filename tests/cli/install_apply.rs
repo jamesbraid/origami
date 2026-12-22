@@ -12,7 +12,10 @@ use std::time::Duration;
 fn installing(root: &Path, guest: &str) -> (std::path::PathBuf, Running) {
     let machine = create(root, "machine", "origin200-1", &[]);
     let path = machine.to_str().unwrap();
-    ok(root, &["install-init", path, "--profile", "minimal"]);
+    ok(
+        root,
+        &["install", "init", "-m", path, "--profile", "minimal"],
+    );
     let setting = if Path::new(guest).is_absolute() {
         format!("guest-file={guest}")
     } else {
@@ -20,7 +23,7 @@ fn installing(root: &Path, guest: &str) -> (std::path::PathBuf, Running) {
     };
     let output = support::origami(root)
         .env("ORIGAMI_FAKE", setting)
-        .args(["run", path, "--background", "--display", "none"])
+        .args(["run", "-m", path, "-d", "--display", "none"])
         .output()
         .unwrap();
     assert!(
@@ -37,7 +40,10 @@ fn install_apply_runs_a_recorded_install_to_the_login_prompt() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let (machine, _guard) = installing(root, "install-6.5.30-minimal");
-    let output = ok(root, &["install-apply", machine.to_str().unwrap()]);
+    let output = ok(
+        root,
+        &["install", "apply", "-m", machine.to_str().unwrap()],
+    );
     assert!(output.contains("Load the package script"), "{output}");
     assert!(
         output.contains("instigator: post-install commands finished"),
@@ -63,7 +69,10 @@ fn install_apply_stops_at_unresolved_conflicts() {
     )
     .unwrap();
     let (machine, _guard) = installing(root, script.to_str().unwrap());
-    let error = fail(root, &["install-apply", machine.to_str().unwrap()]);
+    let error = fail(
+        root,
+        &["install", "apply", "-m", machine.to_str().unwrap()],
+    );
     assert!(
         error.contains("unresolved installation conflicts"),
         "{error}"
@@ -76,8 +85,11 @@ fn install_apply_needs_a_running_machine() {
     let root = root.path();
     let machine = create(root, "machine", "origin200-1", &[]);
     let path = machine.to_str().unwrap();
-    ok(root, &["install-init", path, "--profile", "minimal"]);
-    let error = fail(root, &["install-apply", path]);
+    ok(
+        root,
+        &["install", "init", "-m", path, "--profile", "minimal"],
+    );
+    let error = fail(root, &["install", "apply", "-m", path]);
     assert!(error.contains("require a background run"), "{error}");
 }
 
@@ -87,11 +99,16 @@ fn install_check_runs_the_bundled_instigator() {
     let root = root.path();
     let machine = create(root, "machine", "origin200-1", &[]);
     let path = machine.to_str().unwrap();
-    ok(root, &["install-init", path, "--profile", "minimal"]);
-    assert!(ok(root, &["install-check", path]).contains("install media validated"));
+    ok(
+        root,
+        &["install", "init", "-m", path, "--profile", "minimal"],
+    );
+    assert!(
+        ok(root, &["install", "check", "-m", path]).contains("install media validated")
+    );
     let output = support::origami(root)
         .env("ORIGAMI_FAKE", "check-fails")
-        .args(["install-check", path])
+        .args(["install", "check", "-m", path])
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -110,11 +127,14 @@ fn the_guest_network_reaches_install_serve() {
     let root = root.path();
     let machine = create(root, "machine", "origin200-1", &[]);
     let path = machine.to_str().unwrap();
-    ok(root, &["install-init", path, "--profile", "minimal"]);
+    ok(
+        root,
+        &["install", "init", "-m", path, "--profile", "minimal"],
+    );
     let _serve = support::KillOnDrop(
         support::origami(root)
             .env("ORIGAMI_FAKE", "lifetime=60")
-            .args(["install-serve", path])
+            .args(["install", "serve", "-m", path])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -140,7 +160,7 @@ fn the_guest_network_reaches_install_serve() {
     };
     wait_until("Instigator to listen", Duration::from_secs(20), served);
     let _guard = Running::new(root, &machine);
-    ok(root, &["run", path, "--background", "--display", "none"]);
+    ok(root, &["run", "-m", path, "-d", "--display", "none"]);
     wait_until(
         "QEMU's network to reach Instigator",
         Duration::from_secs(20),

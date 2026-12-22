@@ -27,13 +27,20 @@ fn applied(machine: &Path) -> bool {
 }
 
 fn console_after_stop(root: &Path, machine: &Path) -> String {
-    ok(root, &["stop", machine.to_str().unwrap()]);
+    ok(root, &["stop", "-m", machine.to_str().unwrap()]);
     wait_until("the machine to stop", Duration::from_secs(10), || {
         !origami_machine::control::is_locked(machine).unwrap()
     });
     ok(
         root,
-        &["nvram", machine.to_str().unwrap(), "get", "console"],
+        &[
+            "config",
+            "nvram",
+            "-m",
+            machine.to_str().unwrap(),
+            "get",
+            "console",
+        ],
     )
     .trim()
     .to_owned()
@@ -46,7 +53,7 @@ fn run_applies_the_first_boot_console_before_it_starts_the_machine() {
     let machine = headless(root);
     let path = machine.to_str().unwrap();
     let _guard = Running::new(root, &machine);
-    let output = ok(root, &["run", path, "--background", "--display", "none"]);
+    let output = ok(root, &["run", "-m", path, "-d", "--display", "none"]);
     assert!(output.contains("console=d"), "{output}");
     assert!(applied(&machine));
     assert_eq!(console_after_stop(root, &machine), "console=d");

@@ -69,10 +69,11 @@ fn body(product: &Product, machine: &Path, lab: &VmnetLab) -> Result<Value> {
     let run = |log: &str| -> Result<Console> {
         product.origami_ok([
             "run".as_ref(),
+            "-m".as_ref(),
             machine.as_os_str(),
             "--display".as_ref(),
             "none".as_ref(),
-            "--background".as_ref(),
+            "-d".as_ref(),
         ])?;
         Console::connect(machine, Some(&product.evidence().join(log)))
     };
@@ -84,10 +85,12 @@ fn body(product: &Product, machine: &Path, lab: &VmnetLab) -> Result<Value> {
     println!("first start reached the PROM: {seen}");
     pause(secs(5));
     con.close();
-    product.origami_ok(["stop".as_ref(), machine.as_os_str()])?;
+    product.origami_ok(["stop".as_ref(), "-m".as_ref(), machine.as_os_str()])?;
     wait_stopped(product, machine);
     product.origami_ok([
+        "config".as_ref(),
         "nvram".as_ref(),
+        "-m".as_ref(),
         machine.as_os_str(),
         "set".as_ref(),
         "console=d".as_ref(),
@@ -146,14 +149,16 @@ fn vmnet_netboot() {
     let socket = lab.socket.to_string_lossy().into_owned();
     product
         .origami_ok([
-            "network-set".as_ref(),
+            "net".as_ref(),
+            "set".as_ref(),
+            "-m".as_ref(),
             machine.as_os_str(),
             "--mode".as_ref(),
             "vmnet".as_ref(),
             "--endpoint".as_ref(),
             socket.as_ref(),
         ])
-        .expect("network-set");
+        .expect("net set");
     let guard = crate::support::guest::Guest::adopt(&product, "octane2", "", machine.clone());
     let result = body(&product, &machine, &lab);
     let _guard = guard;

@@ -29,7 +29,9 @@ fn install_serve_preserves_each_runs_output_and_capture_on_failure() {
             "08:00:69:12:34:56",
         ],
         vec![
-            "install-init",
+            "install",
+            "init",
+            "-m",
             machine.to_str().unwrap(),
             "--mac",
             "08:00:69:12:34:56",
@@ -45,7 +47,10 @@ fn install_serve_preserves_each_runs_output_and_capture_on_failure() {
         );
     }
     for _ in 0..2 {
-        let output = run(root.path(), &["install-serve", machine.to_str().unwrap()]);
+        let output = run(
+            root.path(),
+            &["install", "serve", "-m", machine.to_str().unwrap()],
+        );
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains("server.log"));
     }

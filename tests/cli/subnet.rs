@@ -41,7 +41,10 @@ fn machine(root: &Path) -> String {
     );
     let code = root.join("code");
     fs::create_dir(&code).unwrap();
-    ok(root, &["share", &machine, "src", code.to_str().unwrap()]);
+    ok(
+        root,
+        &["share", "add", "-m", &machine, "src", code.to_str().unwrap()],
+    );
     machine
 }
 
@@ -56,11 +59,11 @@ fn netdev(command: &str) -> &str {
 fn a_machine_starts_on_the_default_subnet() {
     let root = tempfile::tempdir().unwrap();
     let machine = machine(root.path());
-    let show = ok(root.path(), &["show", &machine]);
+    let show = ok(root.path(), &["config", "show", "-m", &machine]);
     assert!(show.contains("subnet: 10.98.0.0/24"), "{show}");
     let toml = fs::read_to_string(Path::new(&machine).join("machine.toml")).unwrap();
     assert!(!toml.contains("subnet"), "{toml}");
-    let command = ok(root.path(), &["show-command", &machine]);
+    let command = ok(root.path(), &["info", "--command", "-m", &machine]);
     assert!(
         command.contains("user,id=net0,net=10.98.0.0/24,host=10.98.0.2,dhcpstart=10.98.0.65"),
         "{command}"
@@ -74,7 +77,9 @@ fn the_user_network_follows_the_subnet() {
     let out = ok(
         root.path(),
         &[
-            "network-set",
+            "net",
+            "set",
+            "-m",
             &machine,
             "--mode",
             "user",
@@ -91,13 +96,13 @@ fn the_user_network_follows_the_subnet() {
     let toml = fs::read_to_string(Path::new(&machine).join("machine.toml")).unwrap();
     assert!(toml.contains("subnet = \"10.42.0.0/24\""), "{toml}");
 
-    let command = ok(root.path(), &["show-command", &machine]);
+    let command = ok(root.path(), &["info", "--command", "-m", &machine]);
     let netdev = netdev(&command);
     assert!(
         netdev.starts_with("user,id=net0,net=10.42.0.0/24,host=10.42.0.2,dhcpstart=10.42.0.65"),
         "{netdev}"
     );
-    let show = ok(root.path(), &["show", &machine]);
+    let show = ok(root.path(), &["config", "show", "-m", &machine]);
     assert!(show.contains("subnet: 10.42.0.0/24"), "{show}");
     assert!(show.contains("mount 10.42.0.4:/src /mnt/src"), "{show}");
 
@@ -105,7 +110,9 @@ fn the_user_network_follows_the_subnet() {
     let out = ok(
         root.path(),
         &[
-            "network-set",
+            "net",
+            "set",
+            "-m",
             &machine,
             "--mode",
             "user",
@@ -114,7 +121,10 @@ fn the_user_network_follows_the_subnet() {
         ],
     );
     assert!(!out.contains("proclaim"), "{out}");
-    let out = ok(root.path(), &["network-set", &machine, "--mode", "user"]);
+    let out = ok(
+        root.path(),
+        &["net", "set", "-m", &machine, "--mode", "user"],
+    );
     assert!(
         out.contains("subnet: 10.42.0.0/24") && !out.contains("proclaim"),
         "{out}"
@@ -128,7 +138,9 @@ fn the_private_network_follows_the_subnet_and_keeps_it_across_modes() {
     ok(
         root.path(),
         &[
-            "network-set",
+            "net",
+            "set",
+            "-m",
             &machine,
             "--mode",
             "private",
@@ -136,16 +148,19 @@ fn the_private_network_follows_the_subnet_and_keeps_it_across_modes() {
             "172.20.5.0/24",
         ],
     );
-    let show = ok(root.path(), &["show", &machine]);
+    let show = ok(root.path(), &["config", "show", "-m", &machine]);
     assert!(show.contains("subnet: 172.20.5.0/24"), "{show}");
     // The hosted private network's host is where the share is mounted.
     assert!(show.contains("mount 172.20.5.2:/src /mnt/src"), "{show}");
-    let command = ok(root.path(), &["show-command", &machine]);
+    let command = ok(root.path(), &["info", "--command", "-m", &machine]);
     assert!(command.contains("stream,id=net0"), "{command}");
 
     // Back to user mode: the subnet stays.
-    ok(root.path(), &["network-set", &machine, "--mode", "user"]);
-    let command = ok(root.path(), &["show-command", &machine]);
+    ok(
+        root.path(),
+        &["net", "set", "-m", &machine, "--mode", "user"],
+    );
+    let command = ok(root.path(), &["info", "--command", "-m", &machine]);
     assert!(
         netdev(&command).starts_with("user,id=net0,net=172.20.5.0/24,host=172.20.5.2"),
         "{command}"
@@ -169,7 +184,9 @@ fn only_private_slash_24_subnets_are_accepted() {
         let err = fail(
             root.path(),
             &[
-                "network-set",
+                "net",
+                "set",
+                "-m",
                 &machine,
                 "--mode",
                 "user",
@@ -184,7 +201,9 @@ fn only_private_slash_24_subnets_are_accepted() {
     let err = fail(
         root.path(),
         &[
-            "network-set",
+            "net",
+            "set",
+            "-m",
             &machine,
             "--mode",
             "none",
@@ -205,6 +224,6 @@ fn only_private_slash_24_subnets_are_accepted() {
     let edited = toml.replace("[network]", "[network]\nsubnet = \"8.8.8.0/24\"");
     assert_ne!(edited, toml);
     fs::write(&path, edited).unwrap();
-    let err = fail(root.path(), &["validate", &machine]);
+    let err = fail(root.path(), &["config", "validate", "-m", &machine]);
     assert!(err.contains("subnet '8.8.8.0/24'"), "{err}");
 }
