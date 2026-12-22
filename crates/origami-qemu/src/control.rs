@@ -88,6 +88,12 @@ fn connect(record: &Record, read_timeout: Duration) -> Result<Stream> {
     Ok(stream)
 }
 
+/// A raw stream to the machine's QMP endpoint, for a caller that speaks QMP
+/// itself. It has not been checked to be the machine's QEMU, as `verified_qmp` does.
+pub fn raw_qmp(record: &Record, read_timeout: Duration) -> Result<Stream> {
+    connect(record, read_timeout)
+}
+
 /// A QMP connection to a running machine.
 pub type Qmp = qapi::Qmp<qapi::Stream<BufReader<Stream>, Stream>>;
 

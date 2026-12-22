@@ -16,9 +16,9 @@
 use crate::core::{Frame, InputEvent, Key};
 use crate::qemu::RunnerEngine;
 use origami_core::facade::{Config, Core, Machine, StopKind};
+use origami_machine::control::Record;
 use origami_render::{Compose, Gpu, GpuImporter, HeadTexture};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -71,11 +71,8 @@ fn read_back(gpu: &Gpu, t: &wgpu::Texture) -> Vec<u8> {
 }
 
 /// QEMU's own idea of the screen: a QMP `screendump`, as PPM.
-fn screendump(qmp_port: u16, to: &Path) -> (u32, u32, Vec<u8>) {
-    let stream = TcpStream::connect(("127.0.0.1", qmp_port)).expect("QMP");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(30)))
-        .unwrap();
+fn screendump(qmp: &Record, to: &Path) -> (u32, u32, Vec<u8>) {
+    let stream = origami_qemu::control::raw_qmp(qmp, Duration::from_secs(30)).expect("QMP");
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut out = stream;
     let mut line = String::new();
@@ -130,7 +127,7 @@ struct Run {
     imported_frames: u64,
     copied_frames: u64,
     last_frame: Instant,
-    qmp_port: u16,
+    qmp: Record,
     dir: PathBuf,
 }
 
@@ -186,7 +183,7 @@ impl Run {
     /// The GPU's picture against QEMU's screendump: the number of pixels that
     /// differ, and the number of distinct colours in the picture.
     fn compare(&mut self, name: &str) -> (usize, usize) {
-        let (w, h, want) = screendump(self.qmp_port, &self.dir.join(format!("{name}.ppm")));
+        let (w, h, want) = screendump(&self.qmp, &self.dir.join(format!("{name}.ppm")));
         let head = self.head.as_ref().expect("a picture");
         assert_eq!((head.width, head.height), (w, h), "the sizes agree");
         let got = read_back(&self.gpu, &head.texture);
@@ -253,9 +250,8 @@ fn zero_copy_regions_draw_what_qemu_says_the_screen_shows() {
         }
     }
     let _stop = Stop(id.clone());
-    let qmp_port = origami_machine::control::read(&machine.canonicalize().unwrap())
-        .expect("a running machine")
-        .qmp_port;
+    let qmp = origami_machine::control::read(&machine.canonicalize().unwrap())
+        .expect("a running machine");
     let mut run = Run {
         compose: Compose::new(&gpu),
         gpu,
@@ -266,7 +262,7 @@ fn zero_copy_regions_draw_what_qemu_says_the_screen_shows() {
         imported_frames: 0,
         copied_frames: 0,
         last_frame: Instant::now(),
-        qmp_port,
+        qmp,
         dir: work.clone(),
     };
 

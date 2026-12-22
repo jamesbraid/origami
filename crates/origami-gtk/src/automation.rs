@@ -30,7 +30,6 @@ use origami_core::facade::Surface;
 use origami_core::{Change, NetworkChange, NetworkMode};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::rc::Rc;
@@ -902,14 +901,11 @@ fn compare_pixels(
     slot: Option<usize>,
     modifier: u64,
 ) -> Value {
-    let Some(port) = origami_machine::control::read(&m.dir)
-        .ok()
-        .map(|r| r.qmp_port)
-    else {
-        return json!({"event": "compare", "error": "no QMP port"});
+    let Ok(record) = origami_machine::control::read(&m.dir) else {
+        return json!({"event": "compare", "error": "no run record"});
     };
     let out = m.dir.join(format!("{name}.ppm"));
-    let (qw, qh, want) = match screendump(port, &out) {
+    let (qw, qh, want) = match screendump(&record, &out) {
         Ok(v) => v,
         Err(e) => return json!({"event": "compare", "error": e}),
     };
@@ -930,9 +926,12 @@ fn compare_pixels(
 }
 
 /// QEMU's own idea of the screen: a QMP `screendump` as PPM.
-fn screendump(port: u16, to: &Path) -> Result<(u32, u32, Vec<u8>), String> {
-    let stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("QMP: {e}"))?;
-    stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
+fn screendump(
+    record: &origami_machine::control::Record,
+    to: &Path,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let stream = origami_qemu::control::raw_qmp(record, Duration::from_secs(30))
+        .map_err(|e| format!("QMP: {e}"))?;
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
     let mut out = stream;
     let mut line = String::new();

@@ -22,11 +22,11 @@
 
 mod boot_rig;
 
+use ::origami_machine::control::Record;
 use boot_rig::*;
 use origami_ffi::*;
 use std::ffi::CString;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr;
@@ -34,11 +34,8 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 /// Run QMP commands, in order, and return when the last is answered.
-fn qmp(port: u16, commands: &[String]) {
-    let stream = TcpStream::connect(("127.0.0.1", port)).expect("QMP");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(30)))
-        .unwrap();
+fn qmp(record: &Record, commands: &[String]) {
+    let stream = ::origami_qemu::control::raw_qmp(record, Duration::from_secs(30)).expect("QMP");
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut out = stream;
     let mut line = String::new();
@@ -61,9 +58,9 @@ fn qmp(port: u16, commands: &[String]) {
 }
 
 /// QEMU's own idea of the screen: a QMP `screendump`.
-fn screendump(qmp_port: u16, to: &Path) -> Shot {
+fn screendump(qmp_record: &Record, to: &Path) -> Shot {
     qmp(
-        qmp_port,
+        qmp_record,
         &[format!(
             r#"{{"execute":"screendump","arguments":{{"filename":"{}","format":"ppm"}}}}"#,
             to.display()
@@ -125,14 +122,14 @@ fn find_arrow(rgb: &[u8], w: u32) -> Option<(i32, i32)> {
 
 /// An IRIX desktop on the Octane2: the pointer in both of its modes reaching
 /// the guest, the cursor drawn, and the cost of a moving cursor.
-fn irix_phase(rig: &mut Rig, qmp_port: u16, work: &Path) {
+fn irix_phase(rig: &mut Rig, qmp_record: &Record, work: &Path) {
     let boot = Instant::now();
     let mut next_note = Duration::from_secs(60);
     // The login screen has thousands of colours; the PROM and the boot text
     // have a few hundred at most.
     loop {
         rig.settle(Duration::from_secs(5), Duration::from_secs(1500));
-        let (_, _, want) = screendump(qmp_port, &work.join("boot.ppm"));
+        let (_, _, want) = screendump(qmp_record, &work.join("boot.ppm"));
         let colours: std::collections::HashSet<&[u8]> = want.chunks(3).collect();
         if colours.len() > 1000 {
             break;
@@ -190,7 +187,7 @@ fn irix_phase(rig: &mut Rig, qmp_port: u16, work: &Path) {
                 rig.present();
             }
             let (x, y) = if baked {
-                let (_, _, want) = screendump(qmp_port, &work.join("probe.ppm"));
+                let (_, _, want) = screendump(qmp_record, &work.join("probe.ppm"));
                 find_arrow(&want, w).unwrap_or((-1000, -1000))
             } else {
                 let c = rig.cursor();
@@ -213,7 +210,7 @@ fn irix_phase(rig: &mut Rig, qmp_port: u16, work: &Path) {
         rig.settle(Duration::from_secs(2), Duration::from_secs(60));
         rig.flush();
         let (_, _, got) = shot(rig.window, &work.join(format!("follow{i}-window.ppm")));
-        let (_, _, want) = screendump(qmp_port, &work.join(format!("follow{i}.ppm")));
+        let (_, _, want) = screendump(qmp_record, &work.join(format!("follow{i}.ppm")));
         let diff = differing(&got, &want);
         let c = rig.cursor();
         let (x0, y0) = (c.x - c.hot_x, c.y - c.hot_y);
@@ -235,7 +232,7 @@ fn irix_phase(rig: &mut Rig, qmp_port: u16, work: &Path) {
     // Capture: relative motion from the current place.
     let at = |rig: &mut Rig| {
         if baked {
-            let (_, _, want) = screendump(qmp_port, &work.join("probe.ppm"));
+            let (_, _, want) = screendump(qmp_record, &work.join("probe.ppm"));
             find_arrow(&want, w).unwrap()
         } else {
             let c = rig.cursor();
@@ -412,9 +409,7 @@ fn an_octane2_boot_reaches_the_window_without_the_cpu_touching_a_pixel() {
     let mut fd = 0isize;
     // SAFETY: valid machine and out pointer.
     unsafe { ok(origami_frame_wake_handle(machine, &mut fd), "wake_handle") };
-    let qmp_port = ::origami_machine::control::read(&machine_dir)
-        .expect("a running machine")
-        .qmp_port;
+    let qmp_record = ::origami_machine::control::read(&machine_dir).expect("a running machine");
 
     // The picture's size, once the guest sets a mode.
     let started = Instant::now();
@@ -482,7 +477,7 @@ fn an_octane2_boot_reaches_the_window_without_the_cpu_touching_a_pixel() {
     };
 
     if disk.is_some() {
-        irix_phase(&mut rig, qmp_port, &work);
+        irix_phase(&mut rig, &qmp_record, &work);
         let s = rig.stats();
         eprintln!(
             "MEASURE IRIX run: frames {} imported lines {} CPU-copied picture bytes {}",
@@ -503,7 +498,7 @@ fn an_octane2_boot_reaches_the_window_without_the_cpu_touching_a_pixel() {
     let boot = Instant::now();
     loop {
         rig.settle(Duration::from_secs(4), Duration::from_secs(900));
-        let (sw, sh, want) = screendump(qmp_port, &work.join("prom.ppm"));
+        let (sw, sh, want) = screendump(&qmp_record, &work.join("prom.ppm"));
         let colours: std::collections::HashSet<&[u8]> = want.chunks(3).collect();
         eprintln!("after {:?}: {} colours", boot.elapsed(), colours.len());
         if colours.len() > 100 {
@@ -516,7 +511,7 @@ fn an_octane2_boot_reaches_the_window_without_the_cpu_touching_a_pixel() {
         );
     }
     let cursor = rig.cursor();
-    let (differ, _) = rig.compare(&|to| screendump(qmp_port, to), &work, "prom");
+    let (differ, _) = rig.compare(&|to| screendump(&qmp_record, to), &work, "prom");
     eprintln!(
         "MEASURE window vs screendump: {differ} of {} pixels differ (cursor on: {})",
         w * h,
@@ -527,7 +522,7 @@ fn an_octane2_boot_reaches_the_window_without_the_cpu_touching_a_pixel() {
     }
     // The readback is what the view drew, so it matches the screendump too.
     let (rw, rh, got) = rig.readback();
-    let (_, _, want) = screendump(qmp_port, &work.join("prom-readback.ppm"));
+    let (_, _, want) = screendump(&qmp_record, &work.join("prom-readback.ppm"));
     assert_eq!((rw, rh), (w, h));
     let differ = differing(&got, &want).len();
     eprintln!("MEASURE readback vs screendump: {differ} pixels differ");
@@ -573,7 +568,7 @@ fn an_octane2_boot_reaches_the_window_without_the_cpu_touching_a_pixel() {
     eprintln!("MEASURE wake after showing: {:?}", t.elapsed());
     rig.settle(Duration::from_secs(4), Duration::from_secs(120));
     let cursor2 = rig.cursor();
-    let (differ, _) = rig.compare(&|to| screendump(qmp_port, to), &work, "after-key");
+    let (differ, _) = rig.compare(&|to| screendump(&qmp_record, to), &work, "after-key");
     eprintln!(
         "MEASURE after a key: {differ} pixels differ (cursor on: {})",
         cursor2.on
@@ -599,7 +594,7 @@ fn an_octane2_boot_reaches_the_window_without_the_cpu_touching_a_pixel() {
         c.present, c.on, c.x, c.y, c.hot_x, c.hot_y, c.width, c.height
     );
     if c.on != 0 {
-        let (differ, _) = rig.compare(&|to| screendump(qmp_port, to), &work, "cursor");
+        let (differ, _) = rig.compare(&|to| screendump(&qmp_record, to), &work, "cursor");
         eprintln!("MEASURE cursor: {differ} pixels differ from the screendump (the cursor's rectangle is {}x{})", c.width, c.height);
         assert!(
             differ > 0 && differ <= (c.width * c.height) as usize,

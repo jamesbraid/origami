@@ -18,12 +18,12 @@ use std::time::{Duration, Instant};
 /// The guest powers itself off: QEMU quits with nobody on the host asking.
 fn guest_powers_off(_: &Machine, dir: &Path) {
     let record = origami_machine::control::read(dir).unwrap();
-    let stream = std::net::TcpStream::connect(("127.0.0.1", record.qmp_port)).unwrap();
+    let mut stream = origami_qemu::control::raw_qmp(&record, Duration::from_secs(10)).unwrap();
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
     for command in ["qmp_capabilities", "system_powerdown"] {
-        writeln!(&stream, r#"{{"execute": "{command}"}}"#).unwrap();
+        writeln!(stream, r#"{{"execute": "{command}"}}"#).unwrap();
         line.clear();
         reader.read_line(&mut line).unwrap();
     }

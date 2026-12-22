@@ -17,7 +17,6 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -231,10 +230,7 @@ fn threads(own: &BTreeSet<u32>, _runner: Option<u32>, _inst: Option<u32>) -> Res
 /// what it got when the budget runs out, since `info registers` can wait on
 /// a vCPU that is not running.
 fn hmp(machine: &Path, commands: &[&str]) -> Result<String> {
-    let record = run_record(machine)?;
-    let port = record["qmp_port"]
-        .as_u64()
-        .ok_or("run.json has no qmp_port")? as u16;
+    let record = origami_machine::control::read(machine).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + HMP_BUDGET;
     let mut replies = Vec::new();
     let result: Result<()> = (|| {
@@ -243,7 +239,7 @@ fn hmp(machine: &Path, commands: &[&str]) -> Result<String> {
                 .checked_duration_since(Instant::now())
                 .ok_or("QEMU monitor budget used up")
         };
-        let sock = TcpStream::connect_timeout(&format!("127.0.0.1:{port}").parse()?, left()?)?;
+        let sock = origami_qemu::control::raw_qmp(&record, left()?).map_err(|e| e.to_string())?;
         let mut reader = BufReader::new(sock.try_clone()?);
         let mut writer = sock;
         let mut call = |request: serde_json::Value| -> Result<serde_json::Value> {
