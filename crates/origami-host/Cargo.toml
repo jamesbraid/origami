@@ -12,6 +12,7 @@ origami-engine = { path = "../origami-engine" }
 origami-machine = { path = "../origami-machine" }
 origami-protocol = { path = "../origami-protocol" }
 origami-qemu = { path = "../origami-qemu" }
+png = "0.18"
 serde_json = "1"
 
 [target.'cfg(unix)'.dependencies]

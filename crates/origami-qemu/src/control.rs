@@ -551,7 +551,6 @@ pub(crate) mod private_qmp_tests {
     #[test]
     fn private_force_stop_uses_the_runner_control_socket() {
         use origami_machine::control::{lock_for_edit, write};
-        use std::io::{BufRead, BufReader};
         let dir = tempfile::tempdir().unwrap();
         let lock = lock_for_edit(dir.path(), "test").unwrap();
         let path = dir.path().join("control");
@@ -570,19 +569,19 @@ pub(crate) mod private_qmp_tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut line = String::new();
-            BufReader::new(stream.try_clone().unwrap())
-                .read_line(&mut line)
-                .unwrap();
-            let request = origami_protocol::Request::parse(line.trim_end().as_bytes()).unwrap();
-            assert_eq!(
-                request,
-                origami_protocol::Request::Stop {
-                    clean: false,
-                    timeout: None
-                }
-            );
-            stream.write_all(b"{\"ok\":true}\n").unwrap();
+            let mut reader = origami_protocol::HttpReader::new(stream.try_clone().unwrap());
+            let req = reader.read_request().unwrap().unwrap();
+            assert_eq!(req.method, "POST");
+            assert_eq!(req.path, "/v1/lifecycle/stop");
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            assert_eq!(body["clean"], false);
+            origami_protocol::write_response(
+                &mut stream,
+                200,
+                "application/json",
+                br#"{"ok":true}"#,
+            )
+            .unwrap();
             tx.send(()).unwrap();
         });
         let path = dir.path().to_owned();

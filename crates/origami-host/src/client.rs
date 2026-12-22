@@ -148,14 +148,13 @@ pub fn console(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-// A raw connection cannot carry notices, so a second control connection
-// listens for those about this one and prints them.
+// A WebSocket console carries bytes only, so a second HTTP connection listens
+// for SSE notices about this one and prints them.
 fn watch_notices(record: &Record, conn: u64) {
     let Some(mut client) = connect(record) else {
         return;
     };
-    // The runner pushes events to the connections that have made a request.
-    if client.call_data(&Request::Status {}).is_err() {
+    if client.subscribe_events().is_err() {
         return;
     }
     thread::spawn(move || {

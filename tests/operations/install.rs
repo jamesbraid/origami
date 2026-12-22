@@ -315,7 +315,7 @@ fn a_viewer_raw_stream_reports_who_holds_the_lease() {
         .unwrap();
     wait_for_lease_held(&install);
     let mut watcher = client(&machine);
-    watcher.call_data(&Request::Status {}).unwrap();
+    watcher.subscribe_events().unwrap();
     let (data, mut viewer) = client(&machine).console("", false, None).unwrap();
     let data: ConsoleData = serde_json::from_value(data).unwrap();
     assert!(!data.leased);

@@ -10,7 +10,8 @@ use origami_protocol::{
 use serde_json::json;
 use std::collections::HashMap;
 use std::net::Shutdown;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -36,9 +37,11 @@ pub struct Host {
     /// Removable drives by guest name; the first is the default.
     cdroms: Vec<String>,
     engine: String,
+    dir: Option<PathBuf>,
+    shots: AtomicU64,
     me: Weak<Host>,
     slots: Mutex<HashMap<u64, Slot>>,
-    watchers: Mutex<HashMap<u64, EventSender>>,
+    events: Mutex<Option<EventSender>>,
 }
 
 impl Host {
@@ -55,10 +58,38 @@ impl Host {
             link,
             cdroms,
             engine: engine.into(),
+            dir: None,
+            shots: AtomicU64::new(0),
             me: me.clone(),
             slots: Mutex::default(),
-            watchers: Mutex::default(),
+            events: Mutex::default(),
         })
+    }
+
+    pub fn with_dir(
+        engine: &str,
+        dir: &Path,
+        session: Arc<dyn Session>,
+        broker: Arc<Broker<LinkSink>>,
+        link: Arc<Link>,
+        cdroms: Vec<String>,
+    ) -> Arc<Host> {
+        Arc::new_cyclic(|me| Host {
+            session,
+            broker,
+            link,
+            cdroms,
+            engine: engine.into(),
+            dir: Some(dir.to_path_buf()),
+            shots: AtomicU64::new(0),
+            me: me.clone(),
+            slots: Mutex::default(),
+            events: Mutex::default(),
+        })
+    }
+
+    pub fn set_events(&self, events: EventSender) {
+        *self.events.lock().unwrap_or_else(|e| e.into_inner()) = Some(events);
     }
 
     pub fn broker(&self) -> &Arc<Broker<LinkSink>> {
@@ -69,28 +100,26 @@ impl Host {
         &self.link
     }
 
-    /// Tell every connected control client the machine's state changed.
+    /// Broadcast a state change event to all SSE subscribers.
     pub fn state_changed(&self, state: &str) {
         let ev = Event::StateChanged {
             state: state.into(),
         };
-        for (_, w) in self.watcher_list() {
-            let _ = w.send(&ev);
+        self.broadcast(&ev);
+    }
+
+    fn broadcast(&self, ev: &Event) {
+        let sender = self
+            .events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(sender) = sender {
+            let _ = sender.send(ev);
         }
     }
 
-    fn watcher_list(&self) -> Vec<(u64, EventSender)> {
-        self.watchers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .map(|(id, w)| (*id, w.clone()))
-            .collect()
-    }
-
-    /// Deliver a broker notice about control connection `id`: on that
-    /// connection if it can still take lines, else on every other one,
-    /// tagged with `id`, because a raw console connection cannot.
+    /// Broadcast a broker notice tagged with control connection `id`.
     fn deliver(&self, id: u64, n: Notice) {
         let ev = match n {
             Notice::InputDropped { holder } => Event::Notice {
@@ -108,19 +137,7 @@ impl Host {
                 conn: id,
             },
         };
-        let all = self.watcher_list();
-        if all
-            .iter()
-            .find(|(i, _)| *i == id)
-            .is_some_and(|(_, w)| w.send(&ev).unwrap_or(false))
-        {
-            return;
-        }
-        for (i, w) in all {
-            if i != id {
-                let _ = w.send(&ev);
-            }
-        }
+        self.broadcast(&ev);
     }
 
     fn slot(&self, conn: &Conn) -> Slot {
@@ -400,11 +417,11 @@ impl Handler for Host {
     }
 
     fn handle(&self, conn: &Conn, req: Request) -> Outcome {
-        self.watchers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(conn.id)
-            .or_insert_with(|| conn.events());
+        let mut events = self.events.lock().unwrap_or_else(|e| e.into_inner());
+        if events.is_none() {
+            *events = Some(conn.events());
+        }
+        drop(events);
         match self.handle_inner(conn, req) {
             Ok(o) => o,
             Err(r) => Outcome::Reply(r),
@@ -432,11 +449,33 @@ impl Handler for Host {
         });
     }
 
+    fn screenshot_png(&self, head: u32) -> Result<Vec<u8>, Reply> {
+        let base = self
+            .dir
+            .as_deref()
+            .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "screenshot directory is not set"))?;
+        let state = base.join("state");
+        let dir = if state.is_dir() { &state } else { base };
+        let seq = self.shots.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!(".shot-{}-{seq}.ppm", std::process::id()));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        self.session
+            .screendump(head as usize, &path)
+            .map_err(engine_error)?;
+        let raw = std::fs::read(&path).map_err(|e| Reply::err(ErrorKind::Io, e.to_string()))?;
+        if raw.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Ok(raw);
+        }
+        ppm_to_png(&raw).map_err(|e| Reply::err(ErrorKind::Engine, e))
+    }
+
     fn closed(&self, conn: &Conn) {
-        self.watchers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&conn.id);
         // Dropping the slot ends a lease this connection still held.
         self.slots
             .lock()
@@ -484,4 +523,81 @@ fn engine_error(e: Box<dyn std::error::Error + Send + Sync>) -> Reply {
         },
         text,
     )
+}
+
+fn next_ppm_token<'a>(data: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
+    while *pos < data.len() {
+        let b = data[*pos];
+        if b.is_ascii_whitespace() {
+            *pos += 1;
+        } else if b == b'#' {
+            while *pos < data.len() && data[*pos] != b'\n' {
+                *pos += 1;
+            }
+        } else {
+            break;
+        }
+    }
+    let start = *pos;
+    while *pos < data.len() && !data[*pos].is_ascii_whitespace() && data[*pos] != b'#' {
+        *pos += 1;
+    }
+    (*pos > start).then_some(&data[start..*pos])
+}
+
+fn ppm_to_png(data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut pos = 0;
+    let magic = next_ppm_token(data, &mut pos).ok_or("empty screendump")?;
+    if magic != b"P6" {
+        return Err(format!(
+            "unsupported screendump format {:?}",
+            String::from_utf8_lossy(magic)
+        ));
+    }
+    let parse_u32 = |pos: &mut usize, name: &str| -> Result<u32, String> {
+        let tok = next_ppm_token(data, pos).ok_or_else(|| format!("missing PPM {name}"))?;
+        std::str::from_utf8(tok)
+            .map_err(|_| format!("invalid PPM {name}"))?
+            .parse::<u32>()
+            .map_err(|_| format!("invalid PPM {name}"))
+    };
+    let width = parse_u32(&mut pos, "width")?;
+    let height = parse_u32(&mut pos, "height")?;
+    let maxval = parse_u32(&mut pos, "maxval")?;
+    if maxval == 0 || maxval > 255 {
+        return Err(format!("unsupported PPM maxval {maxval}"));
+    }
+    if pos < data.len() && data[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    let pixels_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(3))
+        .ok_or("PPM dimensions overflow")?;
+    let rgb = data
+        .get(pos..pos + pixels_len)
+        .ok_or("truncated PPM pixel data")?;
+    let scaled;
+    let rgb = if maxval == 255 {
+        rgb
+    } else {
+        scaled = rgb
+            .iter()
+            .map(|&v| ((u32::from(v) * 255 + maxval / 2) / maxval) as u8)
+            .collect::<Vec<_>>();
+        &scaled
+    };
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| format!("PNG header: {e}"))?;
+        writer
+            .write_image_data(rgb)
+            .map_err(|e| format!("PNG encode: {e}"))?;
+    }
+    Ok(out)
 }

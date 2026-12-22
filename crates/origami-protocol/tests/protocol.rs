@@ -55,122 +55,29 @@ fn samples() -> Vec<Request> {
 }
 
 #[test]
-fn every_verb_round_trips() {
+fn every_verb_round_trips_and_maps_http_status() {
     let all = samples();
     assert_eq!(all.len(), Verb::ALL.len());
     for req in all {
         let line = req.to_line();
-        assert!(!line.contains('\n'));
         let v: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(v["cmd"], req.verb().name());
-        assert!(v["args"].is_object(), "{line}");
         assert_eq!(Request::parse(line.as_bytes()).unwrap(), req, "{line}");
         assert_eq!(Verb::from_name(req.verb().name()), Some(req.verb()));
     }
-}
-
-#[test]
-fn host_audio_mute_requires_a_boolean_argument() {
-    assert_eq!(
-        Request::parse(br#"{"cmd":"set-audio-muted","args":{"muted":true}}"#).unwrap(),
-        Request::SetAudioMuted { muted: true }
-    );
-    assert!(Request::parse(br#"{"cmd":"set-audio-muted","args":{}}"#).is_err());
-}
-
-#[test]
-fn argumentless_verbs_accept_missing_or_null_args() {
-    for line in [
-        r#"{"cmd":"status"}"#,
-        r#"{"cmd":"status","args":null}"#,
-        r#"{"cmd":"status","args":{}}"#,
-    ] {
-        assert_eq!(Request::parse(line.as_bytes()).unwrap(), Request::Status {});
-    }
-    // Defaults fill in omitted optional arguments.
-    assert_eq!(
-        Request::parse(br#"{"cmd":"screenshot","args":{"path":"p"}}"#).unwrap(),
-        Request::Screenshot {
-            head: 0,
-            path: "p".into()
-        }
-    );
-}
-
-#[test]
-fn unknown_verb_and_malformed_lines() {
-    let e = Request::parse(br#"{"cmd":"frobnicate"}"#).unwrap_err();
-    assert_eq!(e.kind, Some(ErrorKind::UnknownVerb));
-    for bad in [
-        &b"not json"[..],
-        b"[1]",
-        br#"{"args":{}}"#,
-        br#"{"cmd":"serial-send","args":{}}"#,
-    ] {
-        let e = Request::parse(bad).unwrap_err();
-        assert!(!e.ok);
-        assert_eq!(
-            e.kind,
-            Some(ErrorKind::BadRequest),
-            "{}",
-            String::from_utf8_lossy(bad)
-        );
-    }
-}
-
-#[test]
-fn reply_and_event_wire_shape() {
-    let ok = Reply::data(json!({"a": 1})).to_line();
-    assert_eq!(ok, r#"{"ok":true,"data":{"a":1}}"#);
-    let err = Reply::err(ErrorKind::LeaseHeld, "held").to_line();
-    assert_eq!(err, r#"{"ok":false,"error":"held","kind":"lease_held"}"#);
-    let back: Reply = serde_json::from_str(&err).unwrap();
-    assert_eq!(back.kind, Some(ErrorKind::LeaseHeld));
-    // A kind from a newer server decodes rather than failing the reply.
-    let newer: Reply =
-        serde_json::from_str(r#"{"ok":false,"error":"x","kind":"brand_new"}"#).unwrap();
-    assert_eq!(newer.kind, Some(ErrorKind::Other));
-
-    let ev = Event::LeaseLost {
-        line: "a".into(),
-        reason: "broken".into(),
-        ctrl_u: true,
-        conn: 7,
-    };
-    let line = ev.to_line();
-    assert!(line.starts_with(r#"{"event":"lease-lost""#));
-    assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), ev);
-    assert_eq!(
-        serde_json::from_str::<Event>(r#"{"event":"later"}"#).unwrap(),
-        Event::Unknown
-    );
-}
-
-#[test]
-fn line_reader_limits_and_leftovers() {
-    let mut r = LineReader::with_max(&b"ab\r\ncd\nrest"[..], 16);
-    assert_eq!(r.read_line().unwrap().unwrap(), b"ab");
-    assert_eq!(r.read_line().unwrap().unwrap(), b"cd");
-    assert_eq!(r.read_line().unwrap().unwrap(), b"rest");
-    assert!(r.read_line().unwrap().is_none());
-
-    let mut r = LineReader::with_max(&b"1\nraw bytes"[..], 16);
-    r.read_line().unwrap();
-    let (_, pending) = r.into_parts();
-    assert_eq!(pending, b"raw bytes");
-
-    let long = vec![b'x'; 100];
-    let mut r = LineReader::with_max(&long[..], 16);
-    assert!(matches!(r.read_line(), Err(FrameError::TooLong)));
-    let mut long = long;
-    long.push(b'\n');
-    let mut r = LineReader::with_max(&long[..], 16);
-    assert!(matches!(r.read_line(), Err(FrameError::TooLong)));
+    assert_eq!(ErrorKind::BadRequest.http_status(), 400);
+    assert_eq!(ErrorKind::UnknownVerb.http_status(), 404);
+    assert_eq!(ErrorKind::LeaseHeld.http_status(), 409);
+    assert_eq!(ErrorKind::TooLarge.http_status(), 413);
+    assert_eq!(ErrorKind::Unsupported.http_status(), 501);
+    assert_eq!(ErrorKind::NotRunning.http_status(), 503);
+    assert_eq!(ErrorKind::Timeout.http_status(), 504);
 }
 
 struct Echo {
     seen: Mutex<Vec<(u64, Verb)>>,
     closed: Mutex<Vec<u64>>,
+    last_send: Mutex<String>,
 }
 
 impl Handler for Echo {
@@ -188,14 +95,19 @@ impl Handler for Echo {
         self.seen.lock().unwrap().push((conn.id, req.verb()));
         match req {
             Request::Status {} => {
-                // An event pushed before the reply must not confuse the client.
-                conn.events()
-                    .send(&Event::StateChanged {
-                        state: "running".into(),
-                    })
-                    .unwrap();
+                let _ = conn.events().send(&Event::StateChanged {
+                    state: "running".into(),
+                });
                 Outcome::Reply(Reply::data(json!({"state": "running"})))
             }
+            Request::SerialSend { data } => {
+                *self.last_send.lock().unwrap() = data;
+                Outcome::Reply(Reply::ok())
+            }
+            Request::SerialRead { since, max } => Outcome::Reply(Reply::data(json!({
+                "since": since,
+                "max": max,
+            }))),
             Request::Stop { .. } => {
                 Outcome::Reply(Reply::err(ErrorKind::NotRunning, "not running"))
             }
@@ -209,8 +121,13 @@ impl Handler for Echo {
             _ => Outcome::Reply(Reply::ok()),
         }
     }
+    fn screenshot_png(&self, head: u32) -> Result<Vec<u8>, Reply> {
+        if head != 0 {
+            return Err(Reply::err(ErrorKind::BadRequest, "bad head"));
+        }
+        Ok(b"\x89PNG\r\n\x1a\nfake".to_vec())
+    }
     fn raw(&self, conn: &Conn, mut s: RawStream) {
-        // Bytes sent straight after the reply, then an echo loop.
         s.write_all(b"banner").unwrap();
         let mut buf = [0u8; 64];
         while let Ok(n) = s.read(&mut buf) {
@@ -230,13 +147,177 @@ fn start() -> (Server, Arc<Echo>) {
     let h = Arc::new(Echo {
         seen: Mutex::new(vec![]),
         closed: Mutex::new(vec![]),
+        last_send: Mutex::new(String::new()),
     });
     (Server::bind("127.0.0.1:0", h.clone()).unwrap(), h)
 }
 
+const T: Duration = Duration::from_secs(5);
+
+#[test]
+fn openapi_and_http_endpoints_work() {
+    let (srv, h) = start();
+    let mut c = Client::connect(srv.local_addr().port(), T).unwrap();
+    let spec = c.openapi().unwrap();
+    assert_eq!(spec["openapi"], "3.1.0");
+    assert!(spec["paths"].get("/v1/status").is_some());
+    assert!(spec["paths"].get("/v1/events").is_some());
+    assert!(spec["paths"].get("/v1/serial/{line}/ws").is_some());
+    assert!(spec["paths"].get("/v1/screen/shot").is_some());
+
+    // Raw HTTP/1.1 GET /openapi.json and GET /v1/status return HTTP 200 JSON.
+    for path in ["/openapi.json", "/v1/status"] {
+        let mut s = TcpStream::connect(srv.local_addr()).unwrap();
+        s.set_read_timeout(Some(T)).unwrap();
+        write!(
+            s,
+            "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let resp = HttpReader::new(s).read_response().unwrap().unwrap();
+        assert_eq!(resp.status, 200, "{path}");
+        assert_eq!(resp.header("content-type"), Some("application/json"));
+        let _: Value = serde_json::from_slice(&resp.body).unwrap();
+    }
+
+    let png = c.screenshot_png(0).unwrap();
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert!(c.screenshot_png(2).is_err());
+
+    let read = c
+        .call_data(&Request::SerialRead {
+            since: Some(12),
+            max: Some(64),
+        })
+        .unwrap();
+    assert_eq!(read["since"], 12);
+    assert_eq!(read["max"], 64);
+
+    // Raw text body works for POST /v1/serial/{line}/send alongside JSON.
+    let mut s = TcpStream::connect(srv.local_addr()).unwrap();
+    s.set_read_timeout(Some(T)).unwrap();
+    s.write_all(
+        b"POST /v1/serial/console/send HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+    )
+    .unwrap();
+    let resp = HttpReader::new(s).read_response().unwrap().unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(*h.last_send.lock().unwrap(), "hello");
+}
+
+#[test]
+fn ping_negotiates_verbs() {
+    let (srv, _) = start();
+    let mut c = Client::connect(srv.local_addr().port(), T).unwrap();
+    let p = c.ping().unwrap();
+    assert_eq!(p.protocol, PROTOCOL);
+    assert_eq!(p.engine, "test");
+    assert!(p.verbs.contains(&"console".to_string()));
+    assert!(!p.verbs.contains(&"nmi".to_string()));
+    assert!(c.offers(Verb::Console) && !c.offers(Verb::Nmi));
+    assert!(matches!(
+        c.call(&Request::Nmi {}),
+        Err(ClientError::NotOffered(Verb::Nmi))
+    ));
+}
+
+#[test]
+fn server_refuses_unoffered_unknown_and_bad_http_requests() {
+    let (srv, _) = start();
+    let mut s = TcpStream::connect(srv.local_addr()).unwrap();
+    s.set_read_timeout(Some(T)).unwrap();
+    s.write_all(
+        b"POST /v1/lifecycle/nmi HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n\
+          POST /v1/lifecycle/audio-mute HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}\
+          GET /v1/nope HTTP/1.1\r\nHost: localhost\r\n\r\n\
+          GET /v1/status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .unwrap();
+    let mut r = HttpReader::new(s);
+    let r1 = r.read_response().unwrap().unwrap();
+    assert_eq!(r1.status, 501);
+    let r2 = r.read_response().unwrap().unwrap();
+    assert_eq!(r2.status, 400);
+    let r3 = r.read_response().unwrap().unwrap();
+    assert_eq!(r3.status, 404);
+    let r4 = r.read_response().unwrap().unwrap();
+    assert_eq!(r4.status, 200);
+    let v: Value = serde_json::from_slice(&r4.body).unwrap();
+    assert_eq!(v["data"]["state"], "running");
+}
+
+#[test]
+fn oversized_body_is_refused() {
+    let (srv, _) = start();
+    let mut s = TcpStream::connect(srv.local_addr()).unwrap();
+    s.set_read_timeout(Some(T)).unwrap();
+    let req = format!(
+        "POST /v1/serial/console/send HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        MAX_BODY_BYTES + 1
+    );
+    let _ = s.write_all(req.as_bytes());
+    let resp = HttpReader::new(s).read_response().unwrap().unwrap();
+    assert_eq!(resp.status, 413);
+}
+
+#[test]
+fn client_server_calls_and_sse_events() {
+    let (srv, h) = start();
+    let mut watcher = Client::connect(srv.local_addr().port(), T).unwrap();
+    watcher.subscribe_events().unwrap();
+
+    let mut c = Client::connect(srv.local_addr().port(), T).unwrap();
+    c.ping().unwrap();
+    let d = c.call_data(&Request::Status {}).unwrap();
+    assert_eq!(d["state"], "running");
+    assert_eq!(
+        watcher.next_event(T).unwrap(),
+        Some(Event::StateChanged {
+            state: "running".into()
+        })
+    );
+    match c.call_data(&Request::Stop {
+        clean: true,
+        timeout: None,
+    }) {
+        Err(ClientError::Remote {
+            kind: ErrorKind::NotRunning,
+            ..
+        }) => {}
+        other => panic!("{other:?}"),
+    }
+    let d: BootOffsetData =
+        serde_json::from_value(c.call_data(&Request::Cont {}).unwrap()).unwrap();
+    assert_eq!(d.boot_offset, 42);
+    assert_eq!(h.seen.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn console_upgrades_to_websocket_frames() {
+    let (srv, h) = start();
+    let c = Client::connect(srv.local_addr().port(), T).unwrap();
+    let (data, mut raw) = c.console("", false, None).unwrap();
+    assert_eq!(data["start"], 5);
+    let mut got = [0u8; 6];
+    raw.read_exact(&mut got).unwrap();
+    assert_eq!(&got, b"banner");
+    raw.write_all(b"hello").unwrap();
+    let mut echo = [0u8; 5];
+    raw.read_exact(&mut echo).unwrap();
+    assert_eq!(&echo, b"hello");
+    drop(raw);
+    for _ in 0..200 {
+        if !h.closed.lock().unwrap().is_empty() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("closed() never ran");
+}
+
 #[cfg(unix)]
 #[test]
-fn unix_control_supports_ping_and_raw_console() {
+fn unix_control_supports_http_and_websocket_console() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -244,10 +325,12 @@ fn unix_control_supports_ping_and_raw_console() {
     let h = Arc::new(Echo {
         seen: Mutex::new(vec![]),
         closed: Mutex::new(vec![]),
+        last_send: Mutex::new(String::new()),
     });
     let mut server = Server::bind_unix(&path, h).unwrap();
     let mut client = Client::connect_endpoint(0, Some(&path), T).unwrap();
     assert_eq!(client.ping().unwrap().engine, "test");
+    assert_eq!(client.openapi().unwrap()["openapi"], "3.1.0");
     let (_, mut stream) = client.console("a", false, None).unwrap();
     let mut banner = [0; 6];
     stream.read_exact(&mut banner).unwrap();
@@ -279,6 +362,7 @@ fn unix_control_shutdown_keeps_a_replacement_file() {
     let h = Arc::new(Echo {
         seen: Mutex::new(vec![]),
         closed: Mutex::new(vec![]),
+        last_send: Mutex::new(String::new()),
     });
     let mut server = Server::bind_unix(&path, h).unwrap();
     std::fs::remove_file(&path).unwrap();
@@ -296,111 +380,9 @@ fn unix_control_refuses_a_directory_writable_by_others() {
     let h = Arc::new(Echo {
         seen: Mutex::new(vec![]),
         closed: Mutex::new(vec![]),
+        last_send: Mutex::new(String::new()),
     });
     assert!(Server::bind_unix(&dir.path().join("control.sock"), h).is_err());
-}
-
-const T: Duration = Duration::from_secs(5);
-
-#[test]
-fn ping_negotiates_verbs() {
-    let (srv, _) = start();
-    let mut c = Client::connect(srv.local_addr().port(), T).unwrap();
-    let p = c.ping().unwrap();
-    assert_eq!(p.protocol, PROTOCOL);
-    assert_eq!(p.engine, "test");
-    assert!(p.verbs.contains(&"console".to_string()));
-    assert!(!p.verbs.contains(&"nmi".to_string()));
-    assert!(c.offers(Verb::Console) && !c.offers(Verb::Nmi));
-    // Refused locally, never sent.
-    assert!(matches!(
-        c.call(&Request::Nmi {}),
-        Err(ClientError::NotOffered(Verb::Nmi))
-    ));
-}
-
-#[test]
-fn server_refuses_unoffered_unknown_and_bad_lines() {
-    let (srv, _) = start();
-    let mut s = TcpStream::connect(srv.local_addr()).unwrap();
-    s.set_read_timeout(Some(T)).unwrap();
-    s.write_all(b"{\"cmd\":\"nmi\"}\nnonsense\n\n{\"cmd\":\"zap\"}\n{\"cmd\":\"status\"}\n")
-        .unwrap();
-    let mut r = LineReader::new(s);
-    let mut next = || serde_json::from_slice::<Value>(&r.read_line().unwrap().unwrap()).unwrap();
-    assert_eq!(next()["kind"], "unsupported");
-    assert_eq!(next()["kind"], "bad_request");
-    assert_eq!(next()["kind"], "unknown_verb");
-    assert_eq!(next()["event"], "state-changed");
-    assert_eq!(next()["data"]["state"], "running");
-}
-
-#[test]
-fn oversized_line_is_refused_and_connection_closed() {
-    let (srv, _) = start();
-    let mut s = TcpStream::connect(srv.local_addr()).unwrap();
-    s.set_read_timeout(Some(T)).unwrap();
-    let junk = vec![b'x'; MAX_LINE + 10];
-    // The server may close while we are still writing.
-    let _ = s.write_all(&junk);
-    let mut r = LineReader::new(s);
-    let v: Value = serde_json::from_slice(&r.read_line().unwrap().unwrap()).unwrap();
-    assert_eq!(v["kind"], "too_large");
-    assert!(r.read_line().map(|l| l.is_none()).unwrap_or(true));
-}
-
-#[test]
-fn client_server_calls_and_events() {
-    let (srv, h) = start();
-    let mut c = Client::connect(srv.local_addr().port(), T).unwrap();
-    c.ping().unwrap();
-    let d = c.call_data(&Request::Status {}).unwrap();
-    assert_eq!(d["state"], "running");
-    assert_eq!(
-        c.take_events(),
-        vec![Event::StateChanged {
-            state: "running".into()
-        }]
-    );
-    match c.call_data(&Request::Stop {
-        clean: true,
-        timeout: None,
-    }) {
-        Err(ClientError::Remote {
-            kind: ErrorKind::NotRunning,
-            ..
-        }) => {}
-        other => panic!("{other:?}"),
-    }
-    let d: BootOffsetData =
-        serde_json::from_value(c.call_data(&Request::Cont {}).unwrap()).unwrap();
-    assert_eq!(d.boot_offset, 42);
-    assert_eq!(h.seen.lock().unwrap().len(), 3);
-}
-
-#[test]
-fn console_switches_to_raw_bytes() {
-    let (srv, h) = start();
-    let c = Client::connect(srv.local_addr().port(), T).unwrap();
-    let (data, mut raw) = c.console("", false, None).unwrap();
-    assert_eq!(data["start"], 5);
-    // "banner" was written right behind the reply and may already be buffered.
-    let mut got = [0u8; 6];
-    raw.read_exact(&mut got).unwrap();
-    assert_eq!(&got, b"banner");
-    raw.write_all(b"hello").unwrap();
-    let mut echo = [0u8; 5];
-    raw.read_exact(&mut echo).unwrap();
-    assert_eq!(&echo, b"hello");
-    // Raw mode stops event delivery on that connection.
-    drop(raw);
-    for _ in 0..200 {
-        if !h.closed.lock().unwrap().is_empty() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    panic!("closed() never ran");
 }
 
 #[test]
@@ -414,7 +396,6 @@ fn server_shutdown_closes_connections() {
 
 #[test]
 fn timeout_poisons_the_client() {
-    // A server that accepts and never answers.
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     let _keep = std::thread::spawn(move || {

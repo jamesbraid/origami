@@ -1,160 +1,141 @@
-use crate::Stream;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// The longest line either side accepts. A wait-serial pattern or a
-/// screenshot path is far smaller; this only bounds a hostile peer.
-pub const MAX_LINE: usize = 1 << 20;
+use tungstenite::protocol::frame::coding::{Control, Data, OpCode};
+use tungstenite::protocol::frame::{Frame, FrameSocket};
 
-#[derive(Debug)]
-pub enum FrameError {
-    Io(io::Error),
-    TooLong,
+use crate::Stream;
+
+const MAX_WS_FRAME: usize = 16 << 20;
+
+fn next_mask() -> [u8; 4] {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let mut h = RandomState::new().build_hasher();
+    h.write_u64(SEQ.fetch_add(1, Ordering::Relaxed));
+    (h.finish() as u32).to_ne_bytes()
 }
 
-impl From<io::Error> for FrameError {
-    fn from(e: io::Error) -> Self {
-        FrameError::Io(e)
-    }
-}
-
-impl std::fmt::Display for FrameError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            FrameError::Io(e) => write!(f, "{e}"),
-            FrameError::TooLong => write!(f, "line longer than {MAX_LINE} bytes"),
-        }
+fn unmask(bytes: &mut [u8], mask: [u8; 4]) {
+    for (i, b) in bytes.iter_mut().enumerate() {
+        *b ^= mask[i & 3];
     }
 }
 
-impl std::error::Error for FrameError {}
-
-/// Reads newline-terminated lines and keeps what it read past the last one,
-/// so a connection can switch to raw bytes without losing any.
-pub struct LineReader<R> {
-    inner: R,
-    buf: Vec<u8>,
-    start: usize,
-    max: usize,
+fn write_ws_frame(
+    writer: &Mutex<Stream>,
+    opcode: OpCode,
+    payload: Vec<u8>,
+    mask: bool,
+) -> io::Result<()> {
+    let mut frame = match opcode {
+        OpCode::Control(Control::Pong) => Frame::pong(payload),
+        OpCode::Control(Control::Close) => Frame::close(None),
+        _ => Frame::message(payload, opcode, true),
+    };
+    if mask {
+        frame.header_mut().mask = Some(next_mask());
+    }
+    let mut buf = Vec::new();
+    frame
+        .format(&mut buf)
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    let mut out = writer.lock().unwrap_or_else(|e| e.into_inner());
+    out.write_all(&buf)?;
+    out.flush()
 }
 
-impl<R: Read> LineReader<R> {
-    pub fn new(inner: R) -> Self {
-        Self::with_max(inner, MAX_LINE)
-    }
-
-    pub fn with_max(inner: R, max: usize) -> Self {
-        LineReader {
-            inner,
-            buf: Vec::new(),
-            start: 0,
-            max,
-        }
-    }
-
-    /// The stream being read.
-    pub fn get_ref(&self) -> &R {
-        &self.inner
-    }
-
-    /// The next line without its terminator (and any `\r`), or `None` at a
-    /// clean end of stream. A final unterminated line is returned too.
-    pub fn read_line(&mut self) -> Result<Option<Vec<u8>>, FrameError> {
-        let mut scan = self.start;
-        loop {
-            if let Some(i) = self.buf[scan..].iter().position(|&b| b == b'\n') {
-                let end = scan + i;
-                if end - self.start > self.max {
-                    return Err(FrameError::TooLong);
-                }
-                let mut line = self.buf[self.start..end].to_vec();
-                if line.last() == Some(&b'\r') {
-                    line.pop();
-                }
-                self.start = end + 1;
-                if self.start == self.buf.len() {
-                    self.buf.clear();
-                    self.start = 0;
-                }
-                return Ok(Some(line));
-            }
-            if self.buf.len() - self.start > self.max {
-                return Err(FrameError::TooLong);
-            }
-            // Compact so a long-lived connection's buffer stays small.
-            self.buf.drain(..self.start);
-            scan = self.buf.len();
-            self.start = 0;
-            let mut chunk = [0u8; 8192];
-            let n = loop {
-                match self.inner.read(&mut chunk) {
-                    Ok(n) => break n,
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(e) => return Err(e.into()),
-                }
-            };
-            if n == 0 {
-                if self.start < self.buf.len() {
-                    let rest = self.buf[self.start..].to_vec();
-                    self.buf.clear();
-                    self.start = 0;
-                    return Ok(Some(rest));
-                }
-                return Ok(None);
-            }
-            self.buf.extend_from_slice(&chunk[..n]);
-        }
-    }
-
-    /// The reader and the bytes read but not yet returned.
-    pub fn into_parts(self) -> (R, Vec<u8>) {
-        let pending = self.buf[self.start..].to_vec();
-        (self.inner, pending)
-    }
+/// Write handle returned by [`RawStream::try_clone_writer`]. Frames written
+/// through clones are serialized so concurrent writers never interleave.
+pub struct RawWriter {
+    writer: Arc<Mutex<Stream>>,
+    closer: Stream,
+    mask: bool,
 }
 
-pub fn write_line(w: &mut impl Write, line: &str) -> io::Result<()> {
-    let mut out = Vec::with_capacity(line.len() + 1);
-    out.extend_from_slice(line.as_bytes());
-    out.push(b'\n');
-    w.write_all(&out)?;
-    w.flush()
-}
-
-/// A connection after the `console` reply: raw bytes both ways. Reads
-/// return the bytes buffered behind the reply line first.
-pub struct RawStream {
-    stream: Stream,
-    pending: Vec<u8>,
-    pos: usize,
-}
-
-impl RawStream {
-    pub(crate) fn new(stream: Stream, pending: Vec<u8>) -> Self {
-        RawStream {
-            stream,
-            pending,
-            pos: 0,
-        }
-    }
-
-    /// A second handle for the other direction. Only the original carries
-    /// the buffered bytes, so take the clone for writing.
-    pub fn try_clone_writer(&self) -> io::Result<Stream> {
-        self.stream.try_clone()
-    }
-
+impl RawWriter {
     pub fn set_read_timeout(&self, t: Option<Duration>) -> io::Result<()> {
-        self.stream.set_read_timeout(t)
+        self.closer.set_read_timeout(t)
     }
 
     pub fn set_write_timeout(&self, t: Option<Duration>) -> io::Result<()> {
-        self.stream.set_write_timeout(t)
+        self.closer.set_write_timeout(t)
+    }
+
+    pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+        self.closer.shutdown(how)
+    }
+}
+
+impl Write for RawWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        write_ws_frame(
+            &self.writer,
+            OpCode::Data(Data::Binary),
+            buf.to_vec(),
+            self.mask,
+        )?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.lock().unwrap_or_else(|e| e.into_inner()).flush()
+    }
+}
+
+/// A full-duplex console byte stream carried over RFC 6455 WebSocket binary frames.
+pub struct RawStream {
+    socket: FrameSocket<Stream>,
+    writer: Arc<Mutex<Stream>>,
+    closer: Stream,
+    pending: Vec<u8>,
+    pos: usize,
+    mask: bool,
+    eof: bool,
+}
+
+impl RawStream {
+    pub(crate) fn new_ws(stream: Stream, pending: Vec<u8>, is_client: bool) -> io::Result<Self> {
+        let writer = stream.try_clone()?;
+        let closer = stream.try_clone()?;
+        Ok(RawStream {
+            socket: FrameSocket::from_partially_read(stream, pending),
+            writer: Arc::new(Mutex::new(writer)),
+            closer,
+            pending: Vec::new(),
+            pos: 0,
+            mask: is_client,
+            eof: false,
+        })
+    }
+
+    /// A handle for writing concurrently with reads. Calling `shutdown` on
+    /// either handle wakes blocked reads without taking the writer lock.
+    pub fn try_clone_writer(&self) -> io::Result<RawWriter> {
+        Ok(RawWriter {
+            writer: self.writer.clone(),
+            closer: self.closer.try_clone()?,
+            mask: self.mask,
+        })
+    }
+
+    pub fn set_read_timeout(&self, t: Option<Duration>) -> io::Result<()> {
+        self.closer.set_read_timeout(t)
+    }
+
+    pub fn set_write_timeout(&self, t: Option<Duration>) -> io::Result<()> {
+        self.closer.set_write_timeout(t)
     }
 
     pub fn shutdown(&self) -> io::Result<()> {
-        self.stream.shutdown(Shutdown::Both)
+        self.closer.shutdown(Shutdown::Both)
     }
 }
 
@@ -164,18 +145,84 @@ impl Read for RawStream {
             let n = out.len().min(self.pending.len() - self.pos);
             out[..n].copy_from_slice(&self.pending[self.pos..self.pos + n]);
             self.pos += n;
+            if self.pos == self.pending.len() {
+                self.pending.clear();
+                self.pos = 0;
+            }
             return Ok(n);
         }
-        self.stream.read(out)
+        if self.eof {
+            return Ok(0);
+        }
+        loop {
+            match self.socket.read(Some(MAX_WS_FRAME)) {
+                Ok(None) => {
+                    self.eof = true;
+                    return Ok(0);
+                }
+                Ok(Some(frame)) => {
+                    let mask = frame.header().mask;
+                    let opcode = frame.header().opcode;
+                    let mut payload = frame.into_payload().to_vec();
+                    if let Some(m) = mask {
+                        unmask(&mut payload, m);
+                    }
+                    match opcode {
+                        OpCode::Data(Data::Binary | Data::Text | Data::Continue) => {
+                            if payload.is_empty() {
+                                continue;
+                            }
+                            let n = out.len().min(payload.len());
+                            out[..n].copy_from_slice(&payload[..n]);
+                            if n < payload.len() {
+                                self.pending = payload[n..].to_vec();
+                                self.pos = 0;
+                            }
+                            return Ok(n);
+                        }
+                        OpCode::Control(Control::Ping) => {
+                            let _ = write_ws_frame(
+                                &self.writer,
+                                OpCode::Control(Control::Pong),
+                                payload,
+                                self.mask,
+                            );
+                        }
+                        OpCode::Control(Control::Close) => {
+                            let _ = write_ws_frame(
+                                &self.writer,
+                                OpCode::Control(Control::Close),
+                                Vec::new(),
+                                self.mask,
+                            );
+                            self.eof = true;
+                            return Ok(0);
+                        }
+                        _ => {}
+                    }
+                }
+                Err(tungstenite::Error::Io(e)) => return Err(e),
+                Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidData, e.to_string())),
+            }
+        }
     }
 }
 
 impl Write for RawStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.stream.write(buf)
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        write_ws_frame(
+            &self.writer,
+            OpCode::Data(Data::Binary),
+            buf.to_vec(),
+            self.mask,
+        )?;
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.stream.flush()
+        self.writer.lock().unwrap_or_else(|e| e.into_inner()).flush()
     }
 }

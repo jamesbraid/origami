@@ -198,8 +198,9 @@ fn host_impl(
     } else {
         link.set_port(hosted.engine_console);
     }
-    let host = Host::new(
+    let host = Host::with_dir(
         hosted.engine,
+        dir,
         session.clone(),
         broker.clone(),
         link.clone(),
@@ -231,6 +232,7 @@ fn host_impl(
             return Err(format!("cannot open the console and control sockets: {e}").into());
         }
     };
+    host.set_events(server.events());
     let mut rec = record::Record {
         pid: std::process::id(),
         qmp_port: hosted.qmp_port,
@@ -452,6 +454,7 @@ mod private_tests {
         let mut client = Client::connect_unix(&socket, Duration::from_secs(2)).unwrap();
         assert_eq!(client.ping().unwrap().engine, "fake");
         assert!(client.offers(origami_protocol::Verb::SetAudioMuted));
+        assert_eq!(client.openapi().unwrap()["openapi"], "3.1.0");
         client
             .call(&Request::SetAudioMuted { muted: true })
             .unwrap();

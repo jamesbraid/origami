@@ -2,22 +2,30 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use crate::frame::{write_line, FrameError, LineReader, RawStream};
+use serde::Deserialize;
+
+use crate::frame::RawStream;
+use crate::http::{
+    decode_component, write_chunk, write_response, write_response_with_headers, write_sse_event,
+    write_sse_head, HttpError, HttpReader, HttpRequest,
+};
 use crate::message::{ErrorKind, Event, PingData, Reply, Request, Verb, PROTOCOL};
+use crate::openapi;
 use crate::Stream;
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const DRAIN: Duration = Duration::from_secs(2);
+const SSE_KEEPALIVE: Duration = Duration::from_secs(15);
+const SSE_QUEUE: usize = 256;
 
 /// What a handler decided for one request.
 pub enum Outcome {
     Reply(Reply),
-    /// Send the reply, then hand the connection to [`Handler::raw`]. Only
-    /// meaningful for `console`; an error reply should use `Reply`.
+    /// Send the WebSocket upgrade response, then hand the stream to [`Handler::raw`].
     Raw(Reply),
 }
 
@@ -33,8 +41,16 @@ pub trait Handler: Send + Sync + 'static {
     /// `ping` is answered by the server and never reaches here.
     fn handle(&self, conn: &Conn, req: Request) -> Outcome;
 
-    /// Runs on the connection's thread after an [`Outcome::Raw`] reply, with
-    /// the stream in raw mode; the connection ends when it returns.
+    /// Capture display `head` as PNG bytes for `GET /v1/screen/shot`.
+    fn screenshot_png(&self, _head: u32) -> Result<Vec<u8>, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "PNG screenshot streaming is not supported",
+        ))
+    }
+
+    /// Runs on the connection's thread after an [`Outcome::Raw`] upgrade, with
+    /// the stream wrapped in RFC 6455 WebSocket binary frames.
     fn raw(&self, conn: &Conn, stream: RawStream) {
         let _ = (conn, stream);
     }
@@ -46,46 +62,49 @@ pub trait Handler: Send + Sync + 'static {
     }
 }
 
-struct Out {
-    stream: Mutex<Stream>,
-    raw: AtomicBool,
+/// Broadcasts events to all active `GET /v1/events` SSE subscribers.
+#[derive(Clone)]
+pub struct EventSender {
+    subscribers: Arc<Mutex<Vec<mpsc::SyncSender<Event>>>>,
 }
 
-/// Pushes event lines to one connection from any thread.
-#[derive(Clone)]
-pub struct EventSender(Arc<Out>);
-
 impl EventSender {
-    /// `Ok(false)` if the connection is already in raw mode, where a line
-    /// would corrupt the byte stream.
+    /// Deliver `event` to every active SSE subscriber. Returns `Ok(true)` if
+    /// at least one subscriber received it.
     pub fn send(&self, event: &Event) -> io::Result<bool> {
-        let mut s = self.0.stream.lock().unwrap();
-        if self.0.raw.load(Ordering::Acquire) {
-            return Ok(false);
-        }
-        write_line(&mut *s, &event.to_line())?;
-        Ok(true)
+        let mut subs = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sent = false;
+        subs.retain(|tx| match tx.try_send(event.clone()) {
+            Ok(()) => {
+                sent = true;
+                true
+            }
+            Err(mpsc::TrySendError::Full(_)) => true,
+            Err(mpsc::TrySendError::Disconnected(_)) => false,
+        });
+        Ok(sent)
     }
 }
 
 pub struct Conn {
     pub id: u64,
     pub peer: Option<SocketAddr>,
-    out: Arc<Out>,
+    events: EventSender,
 }
 
 impl Conn {
     pub fn events(&self) -> EventSender {
-        EventSender(self.out.clone())
+        self.events.clone()
     }
 }
 
 struct Shared {
     handler: Arc<dyn Handler>,
+    events: EventSender,
     next_id: AtomicU64,
     stop: AtomicBool,
     live: Mutex<HashMap<u64, Stream>>,
-    /// Requests being handled or replied to; shutdown lets them finish.
+    /// Unary requests currently being handled; shutdown lets them finish.
     busy: (Mutex<usize>, Condvar),
 }
 
@@ -104,13 +123,7 @@ impl Server {
     ) -> io::Result<Server> {
         let listener = TcpListener::bind(addr)?;
         let addr = listener.local_addr()?;
-        let shared = Arc::new(Shared {
-            handler,
-            next_id: AtomicU64::new(1),
-            stop: AtomicBool::new(false),
-            live: Mutex::new(HashMap::new()),
-            busy: (Mutex::new(0), Condvar::new()),
-        });
+        let shared = new_shared(handler);
         let sh = shared.clone();
         let accept = thread::Builder::new()
             .name("control-accept".into())
@@ -140,13 +153,7 @@ impl Server {
         let listener = std::os::unix::net::UnixListener::bind(path)?;
         let socket = std::fs::symlink_metadata(path)?;
         let (wake, wake_rx) = std::os::unix::net::UnixStream::pair()?;
-        let shared = Arc::new(Shared {
-            handler,
-            next_id: AtomicU64::new(1),
-            stop: AtomicBool::new(false),
-            live: Mutex::new(HashMap::new()),
-            busy: (Mutex::new(0), Condvar::new()),
-        });
+        let shared = new_shared(handler);
         let sh = shared.clone();
         let accept = thread::Builder::new()
             .name("control-accept".into())
@@ -200,10 +207,13 @@ impl Server {
         self.addr
     }
 
-    /// Stop accepting and close every connection, raw ones included.
+    pub fn events(&self) -> EventSender {
+        self.shared.events.clone()
+    }
+
+    /// Stop accepting and close every connection, SSE and WebSocket included.
     pub fn shutdown(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
-        // Wake the blocked accept.
         #[cfg(unix)]
         if let Some((_, _, _, wake)) = &mut self.unix_path {
             let _ = wake.write_all(&[1]);
@@ -212,9 +222,14 @@ impl Server {
         }
         #[cfg(not(unix))]
         let _ = TcpStream::connect_timeout(&self.addr, Duration::from_secs(1));
-        // A request that made the machine exit is still writing its reply.
         let (count, idle) = &self.shared.busy;
         let _ = idle.wait_timeout_while(count.lock().unwrap(), DRAIN, |n| *n > 0);
+        self.shared
+            .events
+            .subscribers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         for s in self.shared.live.lock().unwrap().values() {
             let _ = s.shutdown(Shutdown::Both);
         }
@@ -235,6 +250,19 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+fn new_shared(handler: Arc<dyn Handler>) -> Arc<Shared> {
+    Arc::new(Shared {
+        handler,
+        events: EventSender {
+            subscribers: Arc::default(),
+        },
+        next_id: AtomicU64::new(1),
+        stop: AtomicBool::new(false),
+        live: Mutex::new(HashMap::new()),
+        busy: (Mutex::new(0), Condvar::new()),
+    })
 }
 
 fn accept_loop(listener: TcpListener, sh: Arc<Shared>) {
@@ -263,7 +291,7 @@ fn serve(stream: Stream, sh: Arc<Shared>) {
         #[cfg(any(unix, windows))]
         Stream::Unix(_) => None,
     };
-    let (Ok(out_stream), Ok(live)) = (stream.try_clone(), stream.try_clone()) else {
+    let (Ok(mut out), Ok(live)) = (stream.try_clone(), stream.try_clone()) else {
         return;
     };
     let id = sh.next_id.fetch_add(1, Ordering::Relaxed);
@@ -271,12 +299,9 @@ fn serve(stream: Stream, sh: Arc<Shared>) {
     let conn = Conn {
         id,
         peer,
-        out: Arc::new(Out {
-            stream: Mutex::new(out_stream),
-            raw: AtomicBool::new(false),
-        }),
+        events: sh.events.clone(),
     };
-    run(&conn, stream, &sh);
+    run(&conn, stream, &mut out, &sh);
     sh.handler.closed(&conn);
     sh.live.lock().unwrap().remove(&id);
 }
@@ -297,77 +322,439 @@ impl Drop for Busy<'_> {
     }
 }
 
-fn reply(conn: &Conn, r: &Reply) -> io::Result<()> {
-    let mut s = conn.out.stream.lock().unwrap();
-    write_line(&mut *s, &r.to_line())
+fn send_reply(out: &mut Stream, r: &Reply) -> io::Result<()> {
+    let status = if r.ok {
+        200
+    } else {
+        r.kind.unwrap_or(ErrorKind::Other).http_status()
+    };
+    let body = serde_json::to_vec(r).expect("reply serializes");
+    write_response(out, status, "application/json", &body)
 }
 
-fn run(conn: &Conn, stream: Stream, sh: &Shared) {
+fn send_error(out: &mut Stream, kind: ErrorKind, msg: impl Into<String>) -> io::Result<()> {
+    send_reply(out, &Reply::err(kind, msg))
+}
+
+#[derive(Deserialize)]
+struct StopBody {
+    #[serde(default)]
+    clean: bool,
+    #[serde(default, alias = "timeout")]
+    timeout_sec: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct AudioMuteBody {
+    muted: bool,
+}
+
+#[derive(Deserialize)]
+struct SerialSendBody {
+    data: String,
+}
+
+#[derive(Deserialize)]
+struct WaitSerialBody {
+    pattern: String,
+    timeout_ms: u64,
+    #[serde(default)]
+    since: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct DriveLoadBody {
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct ScreenshotBody {
+    #[serde(default)]
+    head: u32,
+    path: String,
+}
+
+enum Route {
+    OpenApi,
+    Events,
+    ScreenshotPng {
+        head: u32,
+    },
+    ConsoleWs {
+        line: String,
+        lease: bool,
+        from: Option<u64>,
+        key: String,
+    },
+    Rpc(Request),
+}
+
+fn parse_body<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T, Reply> {
+    serde_json::from_slice(body)
+        .map_err(|e| Reply::err(ErrorKind::BadRequest, format!("bad JSON body: {e}")))
+}
+
+fn parse_optional_body<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<Option<T>, Reply> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    parse_body(body).map(Some)
+}
+
+fn route(req: &HttpRequest) -> Result<Route, Reply> {
+    let segs: Vec<&str> = req
+        .path
+        .trim_start_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    match (req.method.as_str(), segs.as_slice()) {
+        ("GET", ["openapi.json"]) => Ok(Route::OpenApi),
+        ("GET", ["v1", "ping"]) => Ok(Route::Rpc(Request::Ping {})),
+        ("GET", ["v1", "status"]) => Ok(Route::Rpc(Request::Status {})),
+        ("GET", ["v1", "events"]) => Ok(Route::Events),
+        ("POST", ["v1", "lifecycle", action]) => match *action {
+            "stop" => {
+                let body: Option<StopBody> = parse_optional_body(&req.body)?;
+                let (clean, timeout) = body
+                    .map(|b| (b.clean, b.timeout_sec))
+                    .unwrap_or((false, None));
+                Ok(Route::Rpc(Request::Stop { clean, timeout }))
+            }
+            "quit" => Ok(Route::Rpc(Request::Quit {})),
+            "reset" => Ok(Route::Rpc(Request::Reset {})),
+            "power-button" => Ok(Route::Rpc(Request::PowerButton {})),
+            "nmi" => Ok(Route::Rpc(Request::Nmi {})),
+            "pause" => Ok(Route::Rpc(Request::Pause {})),
+            "resume" => Ok(Route::Rpc(Request::Resume {})),
+            "cont" => Ok(Route::Rpc(Request::Cont {})),
+            "audio-mute" => {
+                let body: AudioMuteBody = parse_body(&req.body)?;
+                Ok(Route::Rpc(Request::SetAudioMuted { muted: body.muted }))
+            }
+            other => Err(Reply::err(
+                ErrorKind::UnknownVerb,
+                format!("unknown lifecycle action {other:?}"),
+            )),
+        },
+        ("GET", ["v1", "serial", _line]) => {
+            let since = req
+                .query_param("since")
+                .map(|v| {
+                    v.parse::<u64>()
+                        .map_err(|_| Reply::err(ErrorKind::BadRequest, "invalid since offset"))
+                })
+                .transpose()?;
+            let max = req
+                .query_param("max")
+                .map(|v| {
+                    v.parse::<usize>()
+                        .map_err(|_| Reply::err(ErrorKind::BadRequest, "invalid max bytes"))
+                })
+                .transpose()?;
+            Ok(Route::Rpc(Request::SerialRead { since, max }))
+        }
+        ("POST", ["v1", "serial", _line, action]) => match *action {
+            "send" => {
+                let is_json = req
+                    .header("content-type")
+                    .is_some_and(|ct| ct.to_ascii_lowercase().contains("json"));
+                let data = if is_json {
+                    let body: SerialSendBody = parse_body(&req.body)?;
+                    body.data
+                } else {
+                    String::from_utf8_lossy(&req.body).into_owned()
+                };
+                Ok(Route::Rpc(Request::SerialSend { data }))
+            }
+            "wait" => {
+                let body: WaitSerialBody = parse_body(&req.body)?;
+                Ok(Route::Rpc(Request::WaitSerial {
+                    pattern: body.pattern,
+                    timeout_ms: body.timeout_ms,
+                    since: body.since,
+                }))
+            }
+            "lease" => {
+                let line = decode_component(segs[2]);
+                Ok(Route::Rpc(Request::Lease {
+                    line: if line == "console" {
+                        String::new()
+                    } else {
+                        line
+                    },
+                }))
+            }
+            "release" => {
+                let line = decode_component(segs[2]);
+                Ok(Route::Rpc(Request::Release {
+                    line: if line == "console" {
+                        String::new()
+                    } else {
+                        line
+                    },
+                }))
+            }
+            "break-lease" => {
+                let line = decode_component(segs[2]);
+                Ok(Route::Rpc(Request::BreakLease {
+                    line: if line == "console" {
+                        String::new()
+                    } else {
+                        line
+                    },
+                }))
+            }
+            other => Err(Reply::err(
+                ErrorKind::UnknownVerb,
+                format!("unknown serial action {other:?}"),
+            )),
+        },
+        ("GET", ["v1", "serial", line, "ws"]) => {
+            if !req.is_ws_upgrade() {
+                return Err(Reply::err(
+                    ErrorKind::BadRequest,
+                    "expected WebSocket upgrade headers",
+                ));
+            }
+            let key = req
+                .header("sec-websocket-key")
+                .ok_or_else(|| Reply::err(ErrorKind::BadRequest, "missing Sec-WebSocket-Key"))?
+                .to_owned();
+            let lease = req
+                .query_param("lease")
+                .is_some_and(|v| v == "true" || v == "1");
+            let from = req
+                .query_param("from")
+                .map(|v| {
+                    v.parse::<u64>()
+                        .map_err(|_| Reply::err(ErrorKind::BadRequest, "invalid from offset"))
+                })
+                .transpose()?;
+            Ok(Route::ConsoleWs {
+                line: decode_component(line),
+                lease,
+                from,
+                key,
+            })
+        }
+        ("POST", ["v1", "drive", name, action]) => {
+            let decoded = decode_component(name);
+            let drive = (decoded != "default").then_some(decoded);
+            match *action {
+                "load" => {
+                    let body: DriveLoadBody = parse_body(&req.body)?;
+                    Ok(Route::Rpc(Request::CdromLoad {
+                        path: body.path,
+                        drive,
+                    }))
+                }
+                "eject" => Ok(Route::Rpc(Request::CdromEject { drive })),
+                other => Err(Reply::err(
+                    ErrorKind::UnknownVerb,
+                    format!("unknown drive action {other:?}"),
+                )),
+            }
+        }
+        ("GET", ["v1", "screen", "shot"]) => {
+            let head = req
+                .query_param("head")
+                .map(|v| {
+                    v.parse::<u32>()
+                        .map_err(|_| Reply::err(ErrorKind::BadRequest, "invalid head"))
+                })
+                .transpose()?
+                .unwrap_or(0);
+            Ok(Route::ScreenshotPng { head })
+        }
+        ("POST", ["v1", "screen", "shot"]) => {
+            let body: ScreenshotBody = parse_body(&req.body)?;
+            Ok(Route::Rpc(Request::Screenshot {
+                head: body.head,
+                path: body.path,
+            }))
+        }
+        _ => Err(Reply::err(
+            ErrorKind::UnknownVerb,
+            format!("no route for {} {}", req.method, req.path),
+        )),
+    }
+}
+
+fn serve_sse(out: &mut Stream, sh: &Shared) {
+    if write_sse_head(out).is_err() {
+        return;
+    }
+    let (tx, rx) = mpsc::sync_channel(SSE_QUEUE);
+    sh.events
+        .subscribers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(tx);
+    loop {
+        if sh.stop.load(Ordering::Acquire) {
+            return;
+        }
+        match rx.recv_timeout(SSE_KEEPALIVE) {
+            Ok(ev) => {
+                if write_sse_event(out, ev.event_name(), &ev.to_json()).is_err() {
+                    return;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if write_chunk(out, b": keepalive\n\n").is_err() {
+                    return;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+fn send_ws_accept(out: &mut Stream, key: &str, data: Option<&serde_json::Value>) -> io::Result<()> {
+    let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
+    let mut head = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n"
+    );
+    if let Some(d) = data {
+        if let Some(v) = d.get("start").and_then(|v| v.as_u64()) {
+            head.push_str(&format!("X-Origami-Start: {v}\r\n"));
+        }
+        if let Some(v) = d.get("live_from").and_then(|v| v.as_u64()) {
+            head.push_str(&format!("X-Origami-Live-From: {v}\r\n"));
+        }
+        if let Some(v) = d.get("leased").and_then(|v| v.as_bool()) {
+            head.push_str(&format!("X-Origami-Leased: {v}\r\n"));
+        }
+        if let Some(v) = d.get("conn").and_then(|v| v.as_u64()) {
+            head.push_str(&format!("X-Origami-Conn: {v}\r\n"));
+        }
+    }
+    head.push_str("\r\n");
+    out.write_all(head.as_bytes())?;
+    out.flush()
+}
+
+fn run(conn: &Conn, stream: Stream, out: &mut Stream, sh: &Shared) {
     let handler = &sh.handler;
     let offered = handler.verbs();
-    let mut reader = LineReader::new(stream);
+    let mut reader = HttpReader::new(stream);
     loop {
-        let line = match reader.read_line() {
-            Ok(Some(l)) => l,
-            Ok(None) | Err(FrameError::Io(_)) => return,
-            Err(FrameError::TooLong) => {
-                // The rest of the line is still in flight; no way to resync.
-                let _ = reply(
-                    conn,
-                    &Reply::err(ErrorKind::TooLarge, "request line too long"),
-                );
+        let req = match reader.read_request() {
+            Ok(Some(r)) => r,
+            Ok(None) | Err(HttpError::Io(_)) => return,
+            Err(HttpError::TooLarge) => {
+                let _ = send_error(out, ErrorKind::TooLarge, "request exceeds size limit");
+                return;
+            }
+            Err(HttpError::Malformed(msg)) => {
+                let _ = send_error(out, ErrorKind::BadRequest, msg);
                 return;
             }
         };
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        let req = match Request::parse(&line) {
+        let close_after = req.wants_close();
+        let parsed = match route(&req) {
             Ok(r) => r,
-            Err(e) => {
-                if reply(conn, &e).is_err() {
+            Err(reply) => {
+                if send_reply(out, &reply).is_err() || close_after {
                     return;
                 }
                 continue;
             }
         };
-        let verb = req.verb();
-        let busy = Busy::enter(&sh.busy);
-        let outcome = if verb == Verb::Ping {
-            Outcome::Reply(Reply::data(PingData {
-                protocol: PROTOCOL,
-                engine: handler.engine(),
-                verbs: offered.iter().map(|v| v.name().to_owned()).collect(),
-            }))
-        } else if !offered.contains(&verb) {
-            Outcome::Reply(Reply::err(
-                ErrorKind::Unsupported,
-                format!("{} is not offered by this server", verb.name()),
-            ))
-        } else {
-            handler.handle(conn, req)
-        };
-        match outcome {
-            Outcome::Reply(r) => {
-                if reply(conn, &r).is_err() {
+        match parsed {
+            Route::OpenApi => {
+                let body = serde_json::to_vec(&openapi::schema()).expect("openapi serializes");
+                if write_response(out, 200, "application/json", &body).is_err() || close_after {
                     return;
                 }
             }
-            Outcome::Raw(r) => {
-                {
-                    // Flip under the writer lock so no event line lands
-                    // after the reply and before the raw bytes.
-                    let mut s = conn.out.stream.lock().unwrap();
-                    if write_line(&mut *s, &r.to_line()).is_err() {
+            Route::Events => {
+                serve_sse(out, sh);
+                return;
+            }
+            Route::ScreenshotPng { head } => {
+                let _busy = Busy::enter(&sh.busy);
+                match handler.screenshot_png(head) {
+                    Ok(png) => {
+                        if write_response_with_headers(out, 200, &[("Content-Type", "image/png")], &png)
+                            .is_err()
+                            || close_after
+                        {
+                            return;
+                        }
+                    }
+                    Err(reply) => {
+                        if send_reply(out, &reply).is_err() || close_after {
+                            return;
+                        }
+                    }
+                }
+            }
+            Route::ConsoleWs {
+                line,
+                lease,
+                from,
+                key,
+            } => {
+                let busy = Busy::enter(&sh.busy);
+                if !offered.contains(&Verb::Console) {
+                    let _ = send_error(out, ErrorKind::Unsupported, "console is not offered");
+                    return;
+                }
+                let outcome = handler.handle(conn, Request::Console { line, lease, from });
+                match outcome {
+                    Outcome::Reply(r) => {
+                        let _ = send_reply(out, &r);
                         return;
                     }
-                    conn.out.raw.store(true, Ordering::Release);
+                    Outcome::Raw(r) => {
+                        if send_ws_accept(out, &key, r.data.as_ref()).is_err() {
+                            return;
+                        }
+                        drop(busy);
+                        let (stream, pending) = reader.into_parts();
+                        let Ok(ws) = RawStream::new_ws(stream, pending, false) else {
+                            return;
+                        };
+                        handler.raw(conn, ws);
+                        let _ = out.flush();
+                        return;
+                    }
                 }
-                drop(busy);
-                let (stream, pending) = reader.into_parts();
-                handler.raw(conn, RawStream::new(stream, pending));
-                let _ = conn.out.stream.lock().unwrap().flush();
-                return;
+            }
+            Route::Rpc(rpc) => {
+                let verb = rpc.verb();
+                let _busy = Busy::enter(&sh.busy);
+                let outcome = if verb == Verb::Ping {
+                    Outcome::Reply(Reply::data(PingData {
+                        protocol: PROTOCOL,
+                        engine: handler.engine(),
+                        verbs: offered.iter().map(|v| v.name().to_owned()).collect(),
+                    }))
+                } else if !offered.contains(&verb) {
+                    Outcome::Reply(Reply::err(
+                        ErrorKind::Unsupported,
+                        format!("{} is not offered by this server", verb.name()),
+                    ))
+                } else {
+                    handler.handle(conn, rpc)
+                };
+                match outcome {
+                    Outcome::Reply(r) => {
+                        if send_reply(out, &r).is_err() || close_after {
+                            return;
+                        }
+                    }
+                    Outcome::Raw(r) => {
+                        if send_error(out, ErrorKind::BadRequest, "use WebSocket endpoint for raw console").is_err()
+                            || r.ok
+                            || close_after
+                        {
+                            return;
+                        }
+                    }
+                }
             }
         }
     }

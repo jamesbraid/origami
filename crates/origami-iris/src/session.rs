@@ -364,7 +364,6 @@ impl IrisSession {
             }
             let client = slot.as_mut().expect("connected above");
             let result = client.call_data_timeout(request, timeout);
-            client.take_events();
             match result {
                 Ok(data) => return Ok(data),
                 // An engine's refusal is an answer; a dead connection is not.

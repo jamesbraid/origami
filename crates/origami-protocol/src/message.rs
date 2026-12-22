@@ -257,6 +257,21 @@ pub enum ErrorKind {
     Other,
 }
 
+impl ErrorKind {
+    pub fn http_status(self) -> u16 {
+        match self {
+            ErrorKind::BadRequest => 400,
+            ErrorKind::UnknownVerb => 404,
+            ErrorKind::LeaseHeld | ErrorKind::Busy => 409,
+            ErrorKind::TooLarge => 413,
+            ErrorKind::Timeout => 504,
+            ErrorKind::Unsupported => 501,
+            ErrorKind::NotRunning => 503,
+            ErrorKind::Engine | ErrorKind::Io | ErrorKind::Other => 500,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reply {
     pub ok: bool,
@@ -359,7 +374,16 @@ pub enum Event {
 }
 
 impl Event {
-    pub fn to_line(&self) -> String {
+    pub fn event_name(&self) -> &'static str {
+        match self {
+            Event::Notice { .. } => "notice",
+            Event::LeaseLost { .. } => "lease-lost",
+            Event::StateChanged { .. } => "state-changed",
+            Event::Unknown => "unknown",
+        }
+    }
+
+    pub fn to_json(&self) -> String {
         serde_json::to_string(self).expect("event serializes")
     }
 }

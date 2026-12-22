@@ -1661,7 +1661,6 @@ mod tests {
     #[test]
     fn runner_write_failure_stays_with_its_machine_until_status_clears() {
         use origami_engine::RunProblem;
-        use std::io::{BufRead, BufReader};
 
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("state")).unwrap();
@@ -1701,12 +1700,21 @@ mod tests {
                 stream
                     .set_read_timeout(Some(Duration::from_secs(2)))
                     .unwrap();
-                let mut request = String::new();
-                BufReader::new(&stream).read_line(&mut request).unwrap();
-                let request: serde_json::Value = serde_json::from_str(&request).unwrap();
-                assert_eq!(request["cmd"], "status");
+                let req = origami_protocol::HttpReader::new(stream.try_clone().unwrap())
+                    .read_request()
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(req.method, "GET");
+                assert_eq!(req.path, "/v1/status");
                 if let Some(data) = data {
-                    writeln!(stream, r#"{{"ok":true,"data":{data}}}"#).unwrap();
+                    let body = format!(r#"{{"ok":true,"data":{data}}}"#);
+                    origami_protocol::write_response(
+                        &mut stream,
+                        200,
+                        "application/json",
+                        body.as_bytes(),
+                    )
+                    .unwrap();
                 }
             }
         });

@@ -1,12 +1,12 @@
-use std::collections::VecDeque;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use crate::frame::{write_line, FrameError, LineReader, RawStream};
-use crate::message::{ErrorKind, Event, PingData, Reply, Request, Verb};
+use crate::frame::RawStream;
+use crate::http::{encode_component, write_request, HttpError, HttpReader, HttpResponse};
+use crate::message::{ConsoleData, ErrorKind, Event, PingData, Reply, Request, Verb};
 use crate::Stream;
 
 #[derive(Debug)]
@@ -16,7 +16,6 @@ pub enum ClientError {
     /// late reply would be taken for the next call's.
     Timeout,
     Closed,
-    Frame(FrameError),
     Protocol(String),
     /// The server's `ping` did not list the verb.
     NotOffered(Verb),
@@ -33,7 +32,6 @@ impl std::fmt::Display for ClientError {
             ClientError::Io(e) => write!(f, "{e}"),
             ClientError::Timeout => write!(f, "no reply from the runner in time"),
             ClientError::Closed => write!(f, "the runner closed the connection"),
-            ClientError::Frame(e) => write!(f, "{e}"),
             ClientError::Protocol(s) => write!(f, "protocol error: {s}"),
             ClientError::NotOffered(v) => write!(f, "the runner does not offer {}", v.name()),
             ClientError::Remote { message, .. } => write!(f, "{message}"),
@@ -47,6 +45,13 @@ fn io_err(e: io::Error) -> ClientError {
     match e.kind() {
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => ClientError::Timeout,
         _ => ClientError::Io(e),
+    }
+}
+
+fn http_err(e: HttpError) -> ClientError {
+    match e {
+        HttpError::Io(e) => io_err(e),
+        other => ClientError::Protocol(other.to_string()),
     }
 }
 
@@ -129,12 +134,13 @@ pub(crate) fn connect_nonblocking(
 }
 
 pub struct Client {
-    reader: LineReader<Stream>,
+    reader: HttpReader<Stream>,
     writer: Stream,
-    events: VecDeque<Event>,
     offered: Option<Vec<Verb>>,
     default_timeout: Duration,
     poisoned: bool,
+    sse_active: bool,
+    sse_buf: String,
 }
 
 impl Client {
@@ -179,7 +185,7 @@ impl Client {
         timeout: Duration,
     ) -> Result<Client, ClientError> {
         use std::os::fd::AsRawFd;
-        let stream = connect_nonblocking(path, timeout).map_err(ClientError::Io)?;
+        let stream = connect_nonblocking(path, timeout).map_err(io_err)?;
         stream.set_nonblocking(false).map_err(ClientError::Io)?;
         let mut peer = std::mem::MaybeUninit::<libc::ucred>::uninit();
         let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
@@ -216,13 +222,40 @@ impl Client {
             .map_err(ClientError::Io)?;
         let writer = s.try_clone().map_err(ClientError::Io)?;
         Ok(Client {
-            reader: LineReader::new(s),
+            reader: HttpReader::new(s),
             writer,
-            events: VecDeque::new(),
             offered: None,
             default_timeout: timeout,
             poisoned: false,
+            sse_active: false,
+            sse_buf: String::new(),
         })
+    }
+
+    /// Fetch the server's OpenAPI 3.1 schema (`GET /openapi.json`).
+    pub fn openapi(&mut self) -> Result<Value, ClientError> {
+        let resp = self.http_call("GET", "/openapi.json", &[], &[], self.default_timeout)?;
+        if resp.status != 200 {
+            return Err(parse_reply(&resp.body)
+                .and_then(|r| into_data(r).map(|_| Value::Null))
+                .err()
+                .unwrap_or_else(|| ClientError::Protocol(format!("HTTP {}", resp.status))));
+        }
+        serde_json::from_slice(&resp.body)
+            .map_err(|e| ClientError::Protocol(format!("bad openapi.json: {e}")))
+    }
+
+    /// Capture display `head` as raw PNG bytes (`GET /v1/screen/shot`).
+    pub fn screenshot_png(&mut self, head: u32) -> Result<Vec<u8>, ClientError> {
+        let target = format!("/v1/screen/shot?head={head}");
+        let resp = self.http_call("GET", &target, &[], &[], self.default_timeout)?;
+        if resp.status != 200 {
+            let reply = parse_reply(&resp.body)?;
+            return Err(into_data(reply).err().unwrap_or_else(|| {
+                ClientError::Protocol(format!("HTTP {} on screenshot", resp.status))
+            }));
+        }
+        Ok(resp.body)
     }
 
     /// Ask what the server offers; later calls to other verbs are refused
@@ -244,45 +277,81 @@ impl Client {
         self.offered.as_ref().is_none_or(|o| o.contains(&verb))
     }
 
-    /// Wait up to `timeout` for the next pushed event. `Ok(None)` is a
-    /// timeout; the connection stays usable. Meant for a connection kept
-    /// only to watch events, not one that also makes calls.
-    pub fn next_event(&mut self, timeout: Duration) -> Result<Option<Event>, ClientError> {
-        if let Some(ev) = self.events.pop_front() {
-            return Ok(Some(ev));
-        }
+    /// Open the chunked SSE stream (`GET /v1/events`) on this connection.
+    pub fn subscribe_events(&mut self) -> Result<(), ClientError> {
         if self.poisoned {
             return Err(ClientError::Closed);
         }
-        // On the stream that is read: Windows keeps a cloned socket's timeouts apart.
+        write_request(
+            &mut self.writer,
+            "GET",
+            "/v1/events",
+            &[("Accept", "text/event-stream")],
+            &[],
+        )
+        .map_err(io_err)?;
+        self.reader
+            .get_ref()
+            .set_read_timeout(Some(self.default_timeout.max(Duration::from_millis(1))))
+            .map_err(ClientError::Io)?;
+        let resp = self
+            .reader
+            .read_response_head()
+            .map_err(http_err)?
+            .ok_or(ClientError::Closed)?;
+        if resp.status != 200 {
+            self.poisoned = true;
+            return Err(ClientError::Protocol(format!(
+                "events stream returned HTTP {}",
+                resp.status
+            )));
+        }
+        self.sse_active = true;
+        self.sse_buf.clear();
+        Ok(())
+    }
+
+    /// Wait up to `timeout` for the next SSE event. `Ok(None)` is a timeout;
+    /// the connection stays usable.
+    pub fn next_event(&mut self, timeout: Duration) -> Result<Option<Event>, ClientError> {
+        if self.poisoned {
+            return Err(ClientError::Closed);
+        }
+        if !self.sse_active {
+            self.subscribe_events()?;
+        }
         self.reader
             .get_ref()
             .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
             .map_err(ClientError::Io)?;
         loop {
-            let line = match self.reader.read_line() {
-                Ok(Some(l)) => l,
+            if let Some(ev) = pop_sse_event(&mut self.sse_buf) {
+                if ev != Event::Unknown {
+                    return Ok(Some(ev));
+                }
+                continue;
+            }
+            match self.reader.read_chunk() {
+                Ok(Some(chunk)) => {
+                    self.sse_buf.push_str(&String::from_utf8_lossy(&chunk));
+                }
                 Ok(None) => {
                     self.poisoned = true;
                     return Err(ClientError::Closed);
                 }
-                Err(FrameError::Io(e)) => match io_err(e) {
+                Err(HttpError::Io(e)) => match io_err(e) {
                     ClientError::Timeout => return Ok(None),
-                    other => return Err(other),
+                    other => {
+                        self.poisoned = true;
+                        return Err(other);
+                    }
                 },
-                Err(e) => return Err(ClientError::Frame(e)),
-            };
-            if let Ok(ev) = serde_json::from_slice::<Event>(&line) {
-                if ev != Event::Unknown {
-                    return Ok(Some(ev));
+                Err(e) => {
+                    self.poisoned = true;
+                    return Err(http_err(e));
                 }
             }
         }
-    }
-
-    /// Events pushed since the last call, oldest first.
-    pub fn take_events(&mut self) -> Vec<Event> {
-        self.events.drain(..).collect()
     }
 
     pub fn call(&mut self, req: &Request) -> Result<Reply, ClientError> {
@@ -307,34 +376,46 @@ impl Client {
         r
     }
 
-    fn exchange(&mut self, req: &Request, timeout: Duration) -> Result<Reply, ClientError> {
-        write_line(&mut self.writer, &req.to_line()).map_err(io_err)?;
-        // On the stream that is read: Windows keeps a cloned socket's timeouts apart.
-        self.reader
-            .get_ref()
-            .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
-            .map_err(ClientError::Io)?;
-        loop {
-            let line = match self.reader.read_line() {
-                Ok(Some(l)) => l,
-                Ok(None) => return Err(ClientError::Closed),
-                Err(FrameError::Io(e)) => return Err(io_err(e)),
-                Err(e) => return Err(ClientError::Frame(e)),
-            };
-            let v: Value = serde_json::from_slice(&line)
-                .map_err(|e| ClientError::Protocol(format!("reply is not JSON: {e}")))?;
-            if v.get("event").is_some() {
-                // An event this client does not know is not an error.
-                if let Ok(ev) = serde_json::from_value::<Event>(v) {
-                    if ev != Event::Unknown {
-                        self.events.push_back(ev);
-                    }
-                }
-                continue;
-            }
-            return serde_json::from_value(v)
-                .map_err(|e| ClientError::Protocol(format!("bad reply: {e}")));
+    fn http_call(
+        &mut self,
+        method: &str,
+        target: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+        timeout: Duration,
+    ) -> Result<HttpResponse, ClientError> {
+        if self.poisoned {
+            return Err(ClientError::Closed);
         }
+        let res = (|| {
+            write_request(&mut self.writer, method, target, headers, body).map_err(io_err)?;
+            self.reader
+                .get_ref()
+                .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
+                .map_err(ClientError::Io)?;
+            self.reader
+                .read_response()
+                .map_err(http_err)?
+                .ok_or(ClientError::Closed)
+        })();
+        if matches!(
+            res,
+            Err(ClientError::Timeout | ClientError::Io(_) | ClientError::Closed)
+        ) {
+            self.poisoned = true;
+        }
+        res
+    }
+
+    fn exchange(&mut self, req: &Request, timeout: Duration) -> Result<Reply, ClientError> {
+        let (method, target, body) = encode_request(req);
+        let headers: &[(&str, &str)] = if body.is_empty() {
+            &[]
+        } else {
+            &[("Content-Type", "application/json")]
+        };
+        let resp = self.http_call(method, &target, headers, &body, timeout)?;
+        parse_reply(&resp.body)
     }
 
     /// The reply's data, or the server's error as [`ClientError::Remote`].
@@ -351,25 +432,246 @@ impl Client {
         into_data(r)
     }
 
-    /// Send a `console` request. On success the connection is raw bytes from
-    /// here on and the reply's data comes back with the stream.
+    /// Upgrade to an interactive RFC 6455 WebSocket console stream
+    /// (`GET /v1/serial/{line}/ws?lease=...&from=...`).
     pub fn console(
         mut self,
         line: &str,
         lease: bool,
         from: Option<u64>,
     ) -> Result<(Value, RawStream), ClientError> {
-        let req = Request::Console {
-            line: line.to_owned(),
-            lease,
-            from,
+        if self.poisoned {
+            return Err(ClientError::Closed);
+        }
+        if !self.offers(Verb::Console) {
+            return Err(ClientError::NotOffered(Verb::Console));
+        }
+        let seg = if line.is_empty() {
+            "console".to_owned()
+        } else {
+            encode_component(line)
         };
-        let data = self.call_data(&req)?;
+        let mut target = format!("/v1/serial/{seg}/ws?lease={lease}");
+        if let Some(off) = from {
+            target.push_str(&format!("&from={off}"));
+        }
+        let key = tungstenite::handshake::client::generate_key();
+        let expected = tungstenite::handshake::derive_accept_key(key.as_bytes());
+        write_request(
+            &mut self.writer,
+            "GET",
+            &target,
+            &[
+                ("Upgrade", "websocket"),
+                ("Connection", "Upgrade"),
+                ("Sec-WebSocket-Key", &key),
+                ("Sec-WebSocket-Version", "13"),
+            ],
+            &[],
+        )
+        .map_err(io_err)?;
+        self.reader
+            .get_ref()
+            .set_read_timeout(Some(self.default_timeout.max(Duration::from_millis(1))))
+            .map_err(ClientError::Io)?;
+        let resp = self
+            .reader
+            .read_response_head()
+            .map_err(http_err)?
+            .ok_or(ClientError::Closed)?;
+        if resp.status != 101 {
+            // Read the error reply body if the server refused before upgrading.
+            let body = if let Some(len) = resp
+                .header("content-length")
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|&n| n > 0)
+            {
+                let mut tmp = vec![0u8; len.min(64 * 1024)];
+                let (mut s, pending) = self.reader.into_parts();
+                let take = pending.len().min(tmp.len());
+                tmp[..take].copy_from_slice(&pending[..take]);
+                let mut got = take;
+                while got < tmp.len() {
+                    match io::Read::read(&mut s, &mut tmp[got..]) {
+                        Ok(0) => break,
+                        Ok(n) => got += n,
+                        Err(_) => break,
+                    }
+                }
+                tmp.truncate(got);
+                tmp
+            } else {
+                Vec::new()
+            };
+            if let Ok(reply) = parse_reply(&body) {
+                into_data(reply)?;
+            }
+            return Err(ClientError::Protocol(format!(
+                "WebSocket upgrade failed with HTTP {}",
+                resp.status
+            )));
+        }
+        let accept = resp.header("sec-websocket-accept").unwrap_or("");
+        if accept != expected {
+            return Err(ClientError::Protocol(
+                "invalid Sec-WebSocket-Accept header".into(),
+            ));
+        }
+        let header_u64 = |name: &str| {
+            resp.header(name)
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        let data = ConsoleData {
+            start: header_u64("x-origami-start"),
+            live_from: header_u64("x-origami-live-from"),
+            leased: resp
+                .header("x-origami-leased")
+                .is_some_and(|v| v == "true" || v == "1"),
+            conn: header_u64("x-origami-conn"),
+        };
         let (stream, pending) = self.reader.into_parts();
-        // The timeout set for the reply must not apply to the byte stream.
         stream.set_read_timeout(None).map_err(ClientError::Io)?;
-        Ok((data, RawStream::new(stream, pending)))
+        let ws = RawStream::new_ws(stream, pending, true).map_err(ClientError::Io)?;
+        Ok((serde_json::to_value(data).unwrap(), ws))
     }
+}
+
+fn line_segment(line: &str) -> String {
+    if line.is_empty() {
+        "console".into()
+    } else {
+        encode_component(line)
+    }
+}
+
+fn encode_request(req: &Request) -> (&'static str, String, Vec<u8>) {
+    match req {
+        Request::Ping {} => ("GET", "/v1/ping".into(), Vec::new()),
+        Request::Status {} => ("GET", "/v1/status".into(), Vec::new()),
+        Request::Quit {} => ("POST", "/v1/lifecycle/quit".into(), Vec::new()),
+        Request::Stop { clean, timeout } => (
+            "POST",
+            "/v1/lifecycle/stop".into(),
+            serde_json::to_vec(&json!({ "clean": clean, "timeout_sec": timeout })).unwrap(),
+        ),
+        Request::Reset {} => ("POST", "/v1/lifecycle/reset".into(), Vec::new()),
+        Request::PowerButton {} => ("POST", "/v1/lifecycle/power-button".into(), Vec::new()),
+        Request::Nmi {} => ("POST", "/v1/lifecycle/nmi".into(), Vec::new()),
+        Request::Pause {} => ("POST", "/v1/lifecycle/pause".into(), Vec::new()),
+        Request::Resume {} => ("POST", "/v1/lifecycle/resume".into(), Vec::new()),
+        Request::Cont {} => ("POST", "/v1/lifecycle/cont".into(), Vec::new()),
+        Request::SetAudioMuted { muted } => (
+            "POST",
+            "/v1/lifecycle/audio-mute".into(),
+            serde_json::to_vec(&json!({ "muted": muted })).unwrap(),
+        ),
+        Request::SerialRead { since, max } => {
+            let mut qs = Vec::new();
+            if let Some(s) = since {
+                qs.push(format!("since={s}"));
+            }
+            if let Some(m) = max {
+                qs.push(format!("max={m}"));
+            }
+            let target = if qs.is_empty() {
+                "/v1/serial/console".into()
+            } else {
+                format!("/v1/serial/console?{}", qs.join("&"))
+            };
+            ("GET", target, Vec::new())
+        }
+        Request::SerialSend { data } => (
+            "POST",
+            "/v1/serial/console/send".into(),
+            serde_json::to_vec(&json!({ "data": data })).unwrap(),
+        ),
+        Request::WaitSerial {
+            pattern,
+            timeout_ms,
+            since,
+        } => (
+            "POST",
+            "/v1/serial/console/wait".into(),
+            serde_json::to_vec(&json!({
+                "pattern": pattern,
+                "timeout_ms": timeout_ms,
+                "since": since,
+            }))
+            .unwrap(),
+        ),
+        Request::Lease { line } => (
+            "POST",
+            format!("/v1/serial/{}/lease", line_segment(line)),
+            Vec::new(),
+        ),
+        Request::Release { line } => (
+            "POST",
+            format!("/v1/serial/{}/release", line_segment(line)),
+            Vec::new(),
+        ),
+        Request::BreakLease { line } => (
+            "POST",
+            format!("/v1/serial/{}/break-lease", line_segment(line)),
+            Vec::new(),
+        ),
+        Request::CdromLoad { path, drive } => {
+            let name = drive
+                .as_deref()
+                .map(encode_component)
+                .unwrap_or_else(|| "default".into());
+            (
+                "POST",
+                format!("/v1/drive/{name}/load"),
+                serde_json::to_vec(&json!({ "path": path })).unwrap(),
+            )
+        }
+        Request::CdromEject { drive } => {
+            let name = drive
+                .as_deref()
+                .map(encode_component)
+                .unwrap_or_else(|| "default".into());
+            ("POST", format!("/v1/drive/{name}/eject"), Vec::new())
+        }
+        Request::Screenshot { head, path } => (
+            "POST",
+            "/v1/screen/shot".into(),
+            serde_json::to_vec(&json!({ "head": head, "path": path })).unwrap(),
+        ),
+        Request::Console { line, lease, from } => {
+            let mut target = format!("/v1/serial/{}/ws?lease={lease}", line_segment(line));
+            if let Some(f) = from {
+                target.push_str(&format!("&from={f}"));
+            }
+            ("GET", target, Vec::new())
+        }
+    }
+}
+
+fn pop_sse_event(buf: &mut String) -> Option<Event> {
+    loop {
+        let sep = buf.find("\n\n")?;
+        let block = buf[..sep].to_owned();
+        buf.drain(..sep + 2);
+        let mut data_lines = Vec::new();
+        for line in block.lines() {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            if let Some(rest) = line.strip_prefix("data:") {
+                data_lines.push(rest.trim_start());
+            }
+        }
+        if data_lines.is_empty() {
+            continue;
+        }
+        let payload = data_lines.join("\n");
+        if let Ok(ev) = serde_json::from_str::<Event>(&payload) {
+            return Some(ev);
+        }
+    }
+}
+
+fn parse_reply(body: &[u8]) -> Result<Reply, ClientError> {
+    serde_json::from_slice(body).map_err(|e| ClientError::Protocol(format!("bad reply: {e}")))
 }
 
 fn into_data(r: Reply) -> Result<Value, ClientError> {

@@ -5,8 +5,9 @@
 
 use origami_machine::console::{Console, Transport};
 use origami_machine::control;
-use origami_protocol::Stream;
-use origami_protocol::{BootOffsetData, Client, ClientError, ConsoleData, ErrorKind, Request};
+use origami_protocol::{
+    BootOffsetData, Client, ClientError, ConsoleData, ErrorKind, RawWriter, Request,
+};
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::path::Path;
@@ -60,7 +61,7 @@ struct LeaseLink {
     pieces: Receiver<Piece>,
     keys: Option<SyncSender<Vec<u8>>>,
     failure: Arc<Mutex<Option<String>>>,
-    closer: Stream,
+    closer: Box<dyn Fn() + Send>,
     /// Output before this ring offset belongs to an earlier boot.
     gate: u64,
     ready: Vec<u8>,
@@ -138,7 +139,7 @@ impl Drop for LeaseLink {
         // half-typed line.
         self.closing.store(true, Ordering::Release);
         self.keys = None;
-        let _ = self.closer.shutdown(Shutdown::Both);
+        (self.closer)();
     }
 }
 
@@ -220,7 +221,9 @@ pub fn connect(dir: &Path, start: InstallStart, cancel: Cancel) -> Result<Consol
         pieces,
         keys: Some(keys),
         failure,
-        closer,
+        closer: Box::new(move || {
+            let _ = closer.shutdown(Shutdown::Both);
+        }),
         gate,
         ready: Vec::new(),
         ended: false,
@@ -268,7 +271,7 @@ fn read_loop(mut stream: impl Read, start: u64, out: &SyncSender<Piece>) {
 }
 
 fn write_loop(
-    mut stream: Stream,
+    mut stream: RawWriter,
     keys: &Receiver<Vec<u8>>,
     failure: &Mutex<Option<String>>,
     closing: &AtomicBool,
@@ -288,12 +291,8 @@ fn write_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpListener;
 
     fn read_all(gate: u64, pieces: Vec<Piece>) -> Vec<u8> {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let closer =
-            Stream::Tcp(std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap());
         let (tx, rx) = sync_channel(pieces.len().max(1));
         for piece in pieces {
             tx.send(piece).unwrap();
@@ -303,7 +302,7 @@ mod tests {
             pieces: rx,
             keys: None,
             failure: Arc::default(),
-            closer,
+            closer: Box::new(|| {}),
             gate,
             ready: Vec::new(),
             ended: false,

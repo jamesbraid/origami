@@ -391,6 +391,10 @@ fn the_control_socket_serves_every_verb_against_the_fake() {
     })
     .unwrap();
     assert!(shot.exists());
+    let png = c.screenshot_png(0).unwrap();
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let spec = c.openapi().unwrap();
+    assert_eq!(spec["openapi"], "3.1.0");
 
     for request in [Request::Pause {}, Request::Resume {}, Request::Nmi {}] {
         c.call_data(&request).unwrap();
