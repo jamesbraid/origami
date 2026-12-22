@@ -4913,6 +4913,7 @@ dependencies = [
  "origami-host",
  "origami-iris",
  "origami-machine",
+ "origami-media",
  "origami-net",
  "origami-nfs",
  "origami-protocol",
@@ -5102,9 +5103,11 @@ dependencies = [
 name = "origami-host"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "libc",
  "origami-engine",
  "origami-machine",
+ "origami-media",
  "origami-protocol",
  "origami-qemu",
  "png",
@@ -5155,6 +5158,10 @@ dependencies = [
  "ureq",
  "url",
 ]
+
+[[package]]
+name = "origami-media"
+version = "0.0.0"
 
 [[package]]
 name = "origami-net"

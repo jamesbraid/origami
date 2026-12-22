@@ -9,6 +9,7 @@ mod link;
 mod resets;
 pub mod rfc2217;
 mod runner;
+pub mod serial_xfer;
 mod tty;
 
 pub use client::SessionInfo;

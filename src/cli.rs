@@ -221,18 +221,52 @@ pub enum DriveAction {
     Detach { name: String },
     /// Hot-load media into a removable drive on a running guest
     Load {
+        /// Removable drive name (or media file when only one positional argument is given)
+        #[arg(value_name = "DRIVE_OR_FILE")]
+        first: Option<String>,
+        /// Media file to load when DRIVE is given first
         #[arg(value_name = "FILE")]
-        file: PathBuf,
-        /// Removable drive name (default: first CD-ROM)
+        second: Option<PathBuf>,
+        /// Removable drive name (default: first removable drive)
         #[arg(long)]
         drive: Option<String>,
+        /// Pack a host directory or file into ISO9660 or SIMH .tap media on the fly
+        #[arg(long = "from", value_name = "HOST_PATH")]
+        from: Option<PathBuf>,
+        /// Media format for --from (defaults to tap for tape drives, iso otherwise)
+        #[arg(long, value_enum)]
+        format: Option<MediaFormat>,
+        /// ISO9660 volume identifier (for --from iso)
+        #[arg(long, value_name = "ID")]
+        volume_id: Option<String>,
     },
     /// Eject media from a removable drive on a running guest
     Eject {
-        /// Removable drive name (default: first CD-ROM)
+        /// Removable drive name (default: first removable drive)
+        #[arg(value_name = "DRIVE")]
+        drive_pos: Option<String>,
+        /// Removable drive name (default: first removable drive)
         #[arg(long)]
         drive: Option<String>,
+        /// Extract a .tap tape's contents into HOST_DIR after ejecting
+        #[arg(long, value_name = "HOST_DIR")]
+        extract: Option<PathBuf>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum MediaFormat {
+    Iso,
+    Tap,
+}
+
+impl MediaFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Iso => "iso",
+            Self::Tap => "tap",
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -387,6 +421,45 @@ pub enum SerialAction {
         #[arg(long)]
         since: Option<u64>,
     },
+    /// Copy a local file to a running guest over serial with POSIX cksum verification
+    Put {
+        #[arg(value_name = "LOCAL_PATH")]
+        local: PathBuf,
+        #[arg(value_name = "REMOTE_PATH")]
+        remote: String,
+        /// Serial line (default: primary console)
+        #[arg(short = 'l', long, value_name = "UART")]
+        line: Option<String>,
+        /// Wire encoding (auto probes base64 then falls back to uuencode)
+        #[arg(long, value_enum, default_value = "auto")]
+        encoding: SerialEncodingArg,
+        /// Compress payload with gzip on the wire
+        #[arg(long)]
+        gzip: bool,
+    },
+    /// Copy a file from a running guest over serial with POSIX cksum verification
+    Get {
+        #[arg(value_name = "REMOTE_PATH")]
+        remote: String,
+        #[arg(value_name = "LOCAL_PATH")]
+        local: PathBuf,
+        /// Serial line (default: primary console)
+        #[arg(short = 'l', long, value_name = "UART")]
+        line: Option<String>,
+        /// Wire encoding (auto probes base64 then falls back to uuencode)
+        #[arg(long, value_enum, default_value = "auto")]
+        encoding: SerialEncodingArg,
+        /// Compress payload with gzip on the wire
+        #[arg(long)]
+        gzip: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum SerialEncodingArg {
+    Auto,
+    Uuencode,
+    Base64,
 }
 
 #[derive(Debug, Subcommand)]

@@ -73,6 +73,31 @@ pub trait Handler: Send + Sync + 'static {
         ))
     }
 
+    /// Pack a streamed tar archive into ISO9660 or SIMH `.tap` media and load it.
+    fn drive_load_stream(
+        &self,
+        _drive: Option<String>,
+        _format: Option<&str>,
+        _volume_id: Option<&str>,
+        _reader: &mut dyn io::Read,
+    ) -> Result<serde_json::Value, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "streaming drive media load is not supported",
+        ))
+    }
+
+    /// Eject a removable drive and return its extracted tar stream.
+    fn drive_eject_extract(
+        &self,
+        _drive: Option<String>,
+    ) -> Result<Box<dyn io::Read + Send>, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "tape extraction on eject is not supported",
+        ))
+    }
+
     /// Runs on the connection's thread after an [`Outcome::Raw`] upgrade, with
     /// the stream wrapped in RFC 6455 WebSocket binary frames.
     fn raw(&self, conn: &Conn, stream: RawStream) {
@@ -430,6 +455,9 @@ enum Route {
         head: u32,
     },
     NetPcap,
+    DriveEjectExtract {
+        drive: Option<String>,
+    },
     ConsoleWs {
         line: String,
         lease: bool,
@@ -631,7 +659,16 @@ fn route(req: &HttpRequest) -> Result<Route, Reply> {
                         drive,
                     }))
                 }
-                "eject" => Ok(Route::Rpc(Request::CdromEject { drive })),
+                "eject" => {
+                    let extract = req
+                        .query_param("extract")
+                        .is_some_and(|v| v == "true" || v == "1");
+                    if extract {
+                        Ok(Route::DriveEjectExtract { drive })
+                    } else {
+                        Ok(Route::Rpc(Request::CdromEject { drive }))
+                    }
+                }
                 other => Err(Reply::err(
                     ErrorKind::UnknownVerb,
                     format!("unknown drive action {other:?}"),
@@ -677,6 +714,40 @@ fn serve_pcap(out: &mut Stream, sh: &Shared) {
         return;
     }
     let mut buf = [0u8; 8192];
+    loop {
+        if sh.stop.load(Ordering::Acquire) {
+            return;
+        }
+        match reader.read(&mut buf) {
+            Ok(0) => {
+                let _ = out.write_all(b"0\r\n\r\n");
+                let _ = out.flush();
+                return;
+            }
+            Ok(n) => {
+                if write_chunk(out, &buf[..n]).is_err() {
+                    return;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        }
+    }
+}
+
+fn serve_drive_eject_extract(out: &mut Stream, sh: &Shared, drive: Option<String>) {
+    let mut reader = match sh.handler.drive_eject_extract(drive) {
+        Ok(r) => r,
+        Err(reply) => {
+            let _ = send_reply(out, &reply);
+            return;
+        }
+    };
+    let head = b"HTTP/1.1 200 OK\r\nContent-Type: application/x-tar\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\n\r\n";
+    if out.write_all(head).is_err() || out.flush().is_err() {
+        return;
+    }
+    let mut buf = [0u8; 64 * 1024];
     loop {
         if sh.stop.load(Ordering::Acquire) {
             return;
@@ -803,12 +874,31 @@ fn send_ws_accept(out: &mut Stream, key: &str, data: Option<&serde_json::Value>)
     out.flush()
 }
 
+fn is_streaming_drive_load(req: &HttpRequest) -> bool {
+    if req.method != "POST" {
+        return false;
+    }
+    let segs: Vec<&str> = req
+        .path
+        .trim_start_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !matches!(segs.as_slice(), ["v1", "drive", _, "load"]) {
+        return false;
+    }
+    req.header("content-type").is_some_and(|ct| {
+        let lower = ct.to_ascii_lowercase();
+        lower.contains("application/x-tar") || lower.contains("application/octet-stream")
+    })
+}
+
 fn run(conn: &Conn, stream: Stream, out: &mut Stream, sh: &Shared) {
     let handler = &sh.handler;
     let offered = handler.verbs();
     let mut reader = HttpReader::new(stream);
     loop {
-        let req = match reader.read_request() {
+        let mut req = match reader.read_request_head() {
             Ok(Some(r)) => r,
             Ok(None) | Err(HttpError::Io(_)) => return,
             Err(HttpError::TooLarge) => {
@@ -821,6 +911,65 @@ fn run(conn: &Conn, stream: Stream, out: &mut Stream, sh: &Shared) {
             }
         };
         let close_after = req.wants_close();
+        if is_streaming_drive_load(&req) {
+            let _busy = Busy::enter(&sh.busy);
+            if !offered.contains(&Verb::CdromLoad) {
+                let _ = send_error(out, ErrorKind::Unsupported, "cdrom-load is not offered");
+                return;
+            }
+            let segs: Vec<&str> = req
+                .path
+                .trim_start_matches('/')
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .collect();
+            let decoded = decode_component(segs[2]);
+            let drive = (decoded != "default").then_some(decoded);
+            let format = req.query_param("format");
+            let volume_id = req.query_param("volume_id");
+            let mut body_reader = match reader.body_reader(&req.headers) {
+                Ok(r) => r,
+                Err(HttpError::Malformed(msg)) => {
+                    let _ = send_error(out, ErrorKind::BadRequest, msg);
+                    return;
+                }
+                Err(HttpError::TooLarge) => {
+                    let _ = send_error(out, ErrorKind::TooLarge, "request exceeds size limit");
+                    return;
+                }
+                Err(HttpError::Io(_)) => return,
+            };
+            match handler.drive_load_stream(
+                drive,
+                format.as_deref(),
+                volume_id.as_deref(),
+                &mut body_reader,
+            ) {
+                Ok(data) => {
+                    let _ = io::copy(&mut body_reader, &mut io::sink());
+                    if send_reply(out, &Reply::data(data)).is_err() || close_after {
+                        return;
+                    }
+                    continue;
+                }
+                Err(reply) => {
+                    let _ = send_reply(out, &reply);
+                    return;
+                }
+            }
+        }
+        req.body = match reader.read_body_bytes(&req.headers) {
+            Ok(b) => b,
+            Err(HttpError::Io(_)) => return,
+            Err(HttpError::TooLarge) => {
+                let _ = send_error(out, ErrorKind::TooLarge, "request exceeds size limit");
+                return;
+            }
+            Err(HttpError::Malformed(msg)) => {
+                let _ = send_error(out, ErrorKind::BadRequest, msg);
+                return;
+            }
+        };
         let parsed = match route(&req) {
             Ok(r) => r,
             Err(reply) => {
@@ -843,6 +992,15 @@ fn run(conn: &Conn, stream: Stream, out: &mut Stream, sh: &Shared) {
             }
             Route::NetPcap => {
                 serve_pcap(out, sh);
+                return;
+            }
+            Route::DriveEjectExtract { drive } => {
+                let _busy = Busy::enter(&sh.busy);
+                if !offered.contains(&Verb::CdromEject) {
+                    let _ = send_error(out, ErrorKind::Unsupported, "cdrom-eject is not offered");
+                    return;
+                }
+                serve_drive_eject_extract(out, sh, drive);
                 return;
             }
             Route::LogsSse {

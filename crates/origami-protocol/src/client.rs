@@ -1,11 +1,14 @@
-use std::io;
+use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
 use crate::frame::RawStream;
-use crate::http::{encode_component, write_request, HttpError, HttpReader, HttpResponse};
+use crate::http::{
+    encode_component, write_chunk, write_request, write_request_head, HttpError, HttpReader,
+    HttpResponse,
+};
 use crate::message::{ConsoleData, ErrorKind, Event, PingData, Reply, Request, Verb};
 use crate::Stream;
 
@@ -303,6 +306,137 @@ impl Client {
             out.flush().map_err(ClientError::Io)?;
         }
         Ok(())
+    }
+
+    /// Upload a tar stream via chunked `POST /v1/drive/{name}/load` for server-side
+    /// ISO9660 or SIMH `.tap` imaging.
+    pub fn drive_load_stream(
+        &mut self,
+        drive: Option<&str>,
+        format: Option<&str>,
+        volume_id: Option<&str>,
+        data: &mut impl Read,
+    ) -> Result<serde_json::Value, ClientError> {
+        if self.poisoned {
+            return Err(ClientError::Closed);
+        }
+        let name = drive
+            .map(encode_component)
+            .unwrap_or_else(|| "default".into());
+        let mut qs = Vec::new();
+        if let Some(fmt) = format {
+            qs.push(format!("format={}", encode_component(fmt)));
+        }
+        if let Some(vol) = volume_id {
+            qs.push(format!("volume_id={}", encode_component(vol)));
+        }
+        let target = if qs.is_empty() {
+            format!("/v1/drive/{name}/load")
+        } else {
+            format!("/v1/drive/{name}/load?{}", qs.join("&"))
+        };
+        write_request_head(
+            &mut self.writer,
+            "POST",
+            &target,
+            &[
+                ("Content-Type", "application/x-tar"),
+                ("Transfer-Encoding", "chunked"),
+            ],
+        )
+        .map_err(io_err)?;
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = match data.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    self.poisoned = true;
+                    return Err(ClientError::Io(e));
+                }
+            };
+            if let Err(e) = write_chunk(&mut self.writer, &buf[..n]) {
+                self.poisoned = true;
+                return Err(io_err(e));
+            }
+        }
+        self.writer
+            .write_all(b"0\r\n\r\n")
+            .and_then(|_| self.writer.flush())
+            .map_err(io_err)?;
+        self.reader
+            .get_ref()
+            .set_read_timeout(Some(self.default_timeout.max(Duration::from_secs(60))))
+            .map_err(ClientError::Io)?;
+        let resp = self
+            .reader
+            .read_response()
+            .map_err(http_err)?
+            .ok_or(ClientError::Closed)?;
+        let reply = parse_reply(&resp.body)?;
+        into_data(reply)
+    }
+
+    /// Eject a tape drive and stream the extracted tar body to `f`.
+    pub fn drive_eject_extract_with<T>(
+        &mut self,
+        drive: Option<&str>,
+        f: impl FnOnce(&mut dyn Read) -> io::Result<T>,
+    ) -> Result<T, ClientError> {
+        if self.poisoned {
+            return Err(ClientError::Closed);
+        }
+        let name = drive
+            .map(encode_component)
+            .unwrap_or_else(|| "default".into());
+        let target = format!("/v1/drive/{name}/eject?extract=true");
+        write_request(
+            &mut self.writer,
+            "POST",
+            &target,
+            &[("Accept", "application/x-tar")],
+            &[],
+        )
+        .map_err(io_err)?;
+        self.reader
+            .get_ref()
+            .set_read_timeout(Some(self.default_timeout.max(Duration::from_secs(60))))
+            .map_err(ClientError::Io)?;
+        let resp = self
+            .reader
+            .read_response_head()
+            .map_err(http_err)?
+            .ok_or(ClientError::Closed)?;
+        if resp.status != 200 {
+            let body = self
+                .reader
+                .read_body_bytes(&resp.headers)
+                .map_err(http_err)?;
+            self.poisoned = resp.wants_close();
+            if let Ok(reply) = parse_reply(&body) {
+                return Err(into_data(reply).err().unwrap_or_else(|| {
+                    ClientError::Protocol(format!("drive eject returned HTTP {}", resp.status))
+                }));
+            }
+            return Err(ClientError::Protocol(format!(
+                "drive eject returned HTTP {}",
+                resp.status
+            )));
+        }
+        let mut body_reader = self.reader.body_reader(&resp.headers).map_err(http_err)?;
+        let result = f(&mut body_reader).map_err(ClientError::Io);
+        self.poisoned = true;
+        result
+    }
+
+    /// Eject a tape drive and write the extracted tar stream into `out`.
+    pub fn drive_eject_extract(
+        &mut self,
+        drive: Option<&str>,
+        mut out: impl Write,
+    ) -> Result<u64, ClientError> {
+        self.drive_eject_extract_with(drive, |r| io::copy(r, &mut out))
     }
 
     /// Capture display `head` as raw PNG bytes (`GET /v1/screen/shot`).

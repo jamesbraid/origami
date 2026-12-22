@@ -151,6 +151,10 @@ impl<R: Read> HttpReader<R> {
     }
 
     pub fn read_chunk(&mut self) -> Result<Option<Vec<u8>>, HttpError> {
+        self.read_chunk_with_limit(MAX_BODY_BYTES)
+    }
+
+    pub fn read_chunk_with_limit(&mut self, max_bytes: usize) -> Result<Option<Vec<u8>>, HttpError> {
         let Some(size_line) = self.read_crlf_line()? else {
             return Ok(None);
         };
@@ -162,7 +166,7 @@ impl<R: Read> HttpReader<R> {
             .trim();
         let len = usize::from_str_radix(size_str, 16)
             .map_err(|_| HttpError::Malformed(format!("invalid chunk size {size_str:?}")))?;
-        if len > MAX_BODY_BYTES {
+        if len > max_bytes {
             return Err(HttpError::TooLarge);
         }
         if len == 0 {
@@ -216,7 +220,7 @@ impl<R: Read> HttpReader<R> {
         }
     }
 
-    pub fn read_request(&mut self) -> Result<Option<HttpRequest>, HttpError> {
+    pub fn read_request_head(&mut self) -> Result<Option<HttpRequest>, HttpError> {
         let Some(raw) = self.read_header_block()? else {
             return Ok(None);
         };
@@ -254,16 +258,6 @@ impl<R: Read> HttpReader<R> {
             Some((p, q)) => (p.to_owned(), q.to_owned()),
             None => (target.clone(), String::new()),
         };
-        let body = if is_chunked(&headers) {
-            self.read_chunked_body()?
-        } else if let Some(len) = content_length(&headers)? {
-            if len > MAX_BODY_BYTES {
-                return Err(HttpError::TooLarge);
-            }
-            self.read_exact_bytes(len)?
-        } else {
-            Vec::new()
-        };
         Ok(Some(HttpRequest {
             method,
             target,
@@ -271,8 +265,74 @@ impl<R: Read> HttpReader<R> {
             query,
             version,
             headers,
-            body,
+            body: Vec::new(),
         }))
+    }
+
+    pub fn read_body_bytes(&mut self, headers: &[(String, String)]) -> Result<Vec<u8>, HttpError> {
+        if is_chunked(headers) {
+            self.read_chunked_body()
+        } else if let Some(len) = content_length(headers)? {
+            if len > MAX_BODY_BYTES {
+                return Err(HttpError::TooLarge);
+            }
+            self.read_exact_bytes(len)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    pub fn body_reader<'a>(
+        &'a mut self,
+        headers: &[(String, String)],
+    ) -> Result<BodyReader<'a, R>, HttpError> {
+        if is_chunked(headers) {
+            Ok(BodyReader {
+                reader: self,
+                mode: BodyMode::Chunked {
+                    chunk_left: 0,
+                    done: false,
+                },
+            })
+        } else if let Some(len) = content_length(headers)? {
+            Ok(BodyReader {
+                reader: self,
+                mode: BodyMode::Fixed(len as u64),
+            })
+        } else {
+            Ok(BodyReader {
+                reader: self,
+                mode: BodyMode::Fixed(0),
+            })
+        }
+    }
+
+    fn read_some_bytes(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        if self.pos < self.buf.len() {
+            let take = (self.buf.len() - self.pos).min(dst.len());
+            dst[..take].copy_from_slice(&self.buf[self.pos..self.pos + take]);
+            self.pos += take;
+            if self.pos == self.buf.len() {
+                self.buf.clear();
+                self.pos = 0;
+            }
+            return Ok(take);
+        }
+        loop {
+            match self.inner.read(dst) {
+                Ok(n) => return Ok(n),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    pub fn read_request(&mut self) -> Result<Option<HttpRequest>, HttpError> {
+        let Some(mut req) = self.read_request_head()? else {
+            return Ok(None);
+        };
+        req.body = self.read_body_bytes(&req.headers)?;
+        Ok(Some(req))
     }
 
     pub fn read_response_head(&mut self) -> Result<Option<HttpResponse>, HttpError> {
@@ -332,6 +392,107 @@ impl<R: Read> HttpReader<R> {
             Vec::new()
         };
         Ok(Some(resp))
+    }
+}
+
+enum BodyMode {
+    Fixed(u64),
+    Chunked { chunk_left: u64, done: bool },
+}
+
+/// Streaming reader over a single HTTP request or response body.
+pub struct BodyReader<'a, R> {
+    reader: &'a mut HttpReader<R>,
+    mode: BodyMode,
+}
+
+impl<R: Read> Read for BodyReader<'_, R> {
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        if dst.is_empty() {
+            return Ok(0);
+        }
+        match &mut self.mode {
+            BodyMode::Fixed(rem) => {
+                if *rem == 0 {
+                    return Ok(0);
+                }
+                let want = (*rem).min(dst.len() as u64) as usize;
+                let n = self.reader.read_some_bytes(&mut dst[..want])?;
+                if n == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "truncated HTTP body",
+                    ));
+                }
+                *rem -= n as u64;
+                Ok(n)
+            }
+            BodyMode::Chunked { chunk_left, done } => {
+                if *done {
+                    return Ok(0);
+                }
+                while *chunk_left == 0 {
+                    let Some(size_line) = self
+                        .reader
+                        .read_crlf_line()
+                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?
+                    else {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "truncated HTTP chunk header",
+                        ));
+                    };
+                    let size_str = std::str::from_utf8(&size_line)
+                        .map_err(|_| {
+                            io::Error::new(io::ErrorKind::InvalidData, "invalid chunk size")
+                        })?
+                        .split(';')
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    let len = u64::from_str_radix(size_str, 16).map_err(|_| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("invalid chunk size {size_str:?}"),
+                        )
+                    })?;
+                    if len == 0 {
+                        while let Some(line) = self.reader.read_crlf_line().map_err(|e| {
+                            io::Error::new(io::ErrorKind::InvalidData, e.to_string())
+                        })? {
+                            if line.is_empty() {
+                                break;
+                            }
+                        }
+                        *done = true;
+                        return Ok(0);
+                    }
+                    *chunk_left = len;
+                }
+                let want = (*chunk_left).min(dst.len() as u64) as usize;
+                let n = self.reader.read_some_bytes(&mut dst[..want])?;
+                if n == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "truncated HTTP chunk body",
+                    ));
+                }
+                *chunk_left -= n as u64;
+                if *chunk_left == 0 {
+                    let trailer = self
+                        .reader
+                        .read_crlf_line()
+                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+                    if !matches!(trailer.as_deref(), Some(b"")) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "missing CRLF after chunk",
+                        ));
+                    }
+                }
+                Ok(n)
+            }
+        }
     }
 }
 
@@ -470,6 +631,24 @@ pub fn status_reason(status: u16) -> &'static str {
         504 => "Gateway Timeout",
         _ => "Status",
     }
+}
+
+pub fn write_request_head(
+    w: &mut impl Write,
+    method: &str,
+    target: &str,
+    headers: &[(&str, &str)],
+) -> io::Result<()> {
+    let mut out = format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n").into_bytes();
+    for (k, v) in headers {
+        out.extend_from_slice(k.as_bytes());
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(v.as_bytes());
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b"\r\n");
+    w.write_all(&out)?;
+    w.flush()
 }
 
 pub fn write_request(

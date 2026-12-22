@@ -8,8 +8,10 @@ rust-version = "1.95"
 license = "BSD-3-Clause"
 
 [dependencies]
+flate2 = "1"
 origami-engine = { path = "../origami-engine" }
 origami-machine = { path = "../origami-machine" }
+origami-media = { path = "../origami-media" }
 origami-protocol = { path = "../origami-protocol" }
 origami-qemu = { path = "../origami-qemu" }
 png = "0.18"

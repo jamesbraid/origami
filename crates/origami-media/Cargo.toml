@@ -1,0 +1,8 @@
+[package]
+name = "origami-media"
+version = "0.0.0"
+publish = false
+edition = "2021"
+rust-version = "1.95"
+license = "BSD-3-Clause"
+description = "Pure-Rust media imaging, SIMH tape framing, and POSIX checksum helpers"

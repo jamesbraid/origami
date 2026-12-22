@@ -10,7 +10,7 @@ use origami_protocol::{
 };
 use serde_json::json;
 use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom};
 use std::net::Shutdown;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -106,6 +106,11 @@ pub struct Host {
     static_ports: Mutex<Vec<origami_machine::PortBinding>>,
     /// Removable drives by guest name; the first is the default.
     cdroms: Vec<String>,
+    /// Runner-owned temporary media files created by streaming `drive load`.
+    loaded_media: Mutex<HashMap<String, PathBuf>>,
+    /// Currently loaded media path per drive (owned or caller-supplied).
+    current_media: Mutex<HashMap<String, PathBuf>>,
+    media_seq: AtomicU64,
     engine: String,
     dir: Option<PathBuf>,
     meta: StatusMeta,
@@ -229,6 +234,9 @@ impl Host {
             bridges: Mutex::default(),
             static_ports: Mutex::default(),
             cdroms,
+            loaded_media: Mutex::default(),
+            current_media: Mutex::default(),
+            media_seq: AtomicU64::new(0),
             engine: engine.into(),
             dir,
             meta,
@@ -614,14 +622,39 @@ impl Host {
             }
             Request::CdromLoad { path, drive } => {
                 let drive = self.drive(drive)?;
+                let loaded_path = PathBuf::from(&path);
                 self.session
-                    .media(&drive, Some(Path::new(&path)))
+                    .media(&drive, Some(&loaded_path))
                     .map_err(engine_error)?;
+                let prev_owned = self
+                    .loaded_media
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&drive);
+                if let Some(prev) = prev_owned {
+                    let _ = std::fs::remove_file(prev);
+                }
+                self.current_media
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(drive, loaded_path);
                 ok(Reply::ok())
             }
             Request::CdromEject { drive } => {
                 let drive = self.drive(drive)?;
                 self.session.media(&drive, None).map_err(engine_error)?;
+                self.current_media
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&drive);
+                if let Some(prev) = self
+                    .loaded_media
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&drive)
+                {
+                    let _ = std::fs::remove_file(prev);
+                }
                 ok(Reply::ok())
             }
             Request::Reset {} => {
@@ -832,7 +865,67 @@ impl Host {
     fn drive(&self, drive: Option<String>) -> Result<String, Reply> {
         drive
             .or_else(|| self.cdroms.first().cloned())
-            .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "this machine has no CD-ROM drive"))
+            .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "this machine has no removable drive"))
+    }
+
+    fn media_dir(&self) -> Result<PathBuf, Reply> {
+        let base = self
+            .dir
+            .as_deref()
+            .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "media directory is not set"))?;
+        let state = base.join("state");
+        let dir = if state.is_dir() {
+            state.join("media")
+        } else {
+            base.join("media")
+        };
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| Reply::err(ErrorKind::Io, format!("create media dir: {e}")))?;
+        Ok(dir)
+    }
+
+    fn drive_kind(&self, name: &str) -> Option<String> {
+        if self.meta.dir.is_empty() {
+            return None;
+        }
+        origami_machine::read_machine(Path::new(&self.meta.dir))
+            .ok()?
+            .drive
+            .into_iter()
+            .find(|d| d.name == name)
+            .map(|d| d.kind)
+    }
+
+    fn resolve_media_format(&self, drive: &str, requested: Option<&str>) -> Result<&'static str, Reply> {
+        match requested {
+            Some("iso") => Ok("iso"),
+            Some("tap") => Ok("tap"),
+            Some(other) => Err(Reply::err(
+                ErrorKind::BadRequest,
+                format!("format must be 'iso' or 'tap' (got '{other}')"),
+            )),
+            None => match self.drive_kind(drive).as_deref() {
+                Some("tape") => Ok("tap"),
+                _ => Ok("iso"),
+            },
+        }
+    }
+
+    fn configured_tape_path(&self, drive: &str) -> Option<PathBuf> {
+        if self.meta.dir.is_empty() {
+            return None;
+        }
+        let d = origami_machine::read_machine(Path::new(&self.meta.dir))
+            .ok()?
+            .drive
+            .into_iter()
+            .find(|d| d.name == drive && d.kind == "tape")?;
+        let p = PathBuf::from(&d.image);
+        Some(if p.is_absolute() {
+            p
+        } else {
+            PathBuf::from(&self.meta.dir).join(p)
+        })
     }
 
     /// Reply only once the quit is sent or has failed, so a failure reaches
@@ -942,6 +1035,180 @@ impl Handler for Host {
         Ok(src())
     }
 
+    fn drive_load_stream(
+        &self,
+        drive: Option<String>,
+        format: Option<&str>,
+        volume_id: Option<&str>,
+        reader: &mut dyn Read,
+    ) -> Result<serde_json::Value, Reply> {
+        let drive = self.drive(drive)?;
+        let fmt = self.resolve_media_format(&drive, format)?;
+        let media_dir = self.media_dir()?;
+        let seq = self.media_seq.fetch_add(1, Ordering::Relaxed);
+        let safe_drive: String = drive
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let media_path = media_dir.join(format!("{safe_drive}-{}-{seq}.{fmt}", std::process::id()));
+        struct FileGuard(PathBuf, bool);
+        impl Drop for FileGuard {
+            fn drop(&mut self) {
+                if self.1 {
+                    let _ = std::fs::remove_file(&self.0);
+                }
+            }
+        }
+        let mut guard = FileGuard(media_path.clone(), true);
+
+        let vol = volume_id.filter(|s| !s.is_empty()).unwrap_or("ORIGAMI");
+        let build_res = match fmt {
+            "iso" => {
+                let unpack_dir = media_dir.join(format!(".unpack-{}-{seq}", std::process::id()));
+                struct DirGuard(PathBuf);
+                impl Drop for DirGuard {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let _dir_guard = DirGuard(unpack_dir.clone());
+                origami_media::tap::unpack_tar_to_dir(reader, &unpack_dir).and_then(|()| {
+                    let file = std::fs::File::create(&media_path)?;
+                    origami_media::iso9660::build_from_dir(
+                        &unpack_dir,
+                        vol,
+                        BufWriter::new(file),
+                    )
+                })
+            }
+            "tap" => std::fs::File::create(&media_path).and_then(|file| {
+                origami_media::tap::tar_to_tap(
+                    reader,
+                    BufWriter::new(file),
+                    origami_media::tap::DEFAULT_BLOCK_SIZE,
+                )
+            }),
+            _ => unreachable!(),
+        };
+        if let Err(e) = build_res {
+            return Err(Reply::err(
+                ErrorKind::Io,
+                format!("build {fmt} media for {drive}: {e}"),
+            ));
+        }
+
+        self.session
+            .media(&drive, Some(&media_path))
+            .map_err(engine_error)?;
+
+        let size = std::fs::metadata(&media_path).map_or(0, |m| m.len());
+        guard.1 = false;
+        let prev_owned = self
+            .loaded_media
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(drive.clone(), media_path.clone());
+        if let Some(prev) = prev_owned {
+            let _ = std::fs::remove_file(prev);
+        }
+        self.current_media
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(drive.clone(), media_path.clone());
+
+        Ok(json!({
+            "drive": drive,
+            "format": fmt,
+            "path": media_path.display().to_string(),
+            "size": size,
+            "volume_id": (fmt == "iso").then_some(vol),
+        }))
+    }
+
+    fn drive_eject_extract(&self, drive: Option<String>) -> Result<Box<dyn Read + Send>, Reply> {
+        let drive = self.drive(drive)?;
+        let owned = self
+            .loaded_media
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&drive)
+            .cloned();
+        let current = self
+            .current_media
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&drive)
+            .cloned();
+        let source = owned
+            .clone()
+            .or(current)
+            .or_else(|| self.configured_tape_path(&drive))
+            .ok_or_else(|| {
+                Reply::err(
+                    ErrorKind::BadRequest,
+                    format!("no tape image is currently loaded in {drive}"),
+                )
+            })?;
+
+        self.session.media(&drive, None).map_err(engine_error)?;
+        self.current_media
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&drive);
+        let owned_removed = self
+            .loaded_media
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&drive);
+
+        let media_dir = self.media_dir()?;
+        let seq = self.media_seq.fetch_add(1, Ordering::Relaxed);
+        let tar_path = media_dir.join(format!(".extract-{}-{seq}.tar", std::process::id()));
+        let extract_res = std::fs::File::open(&source).and_then(|tap| {
+            let tar = std::fs::File::create(&tar_path)?;
+            origami_media::tap::tap_to_tar(BufReader::new(tap), BufWriter::new(tar))
+        });
+        if let Some(owned_path) = owned_removed {
+            let _ = std::fs::remove_file(owned_path);
+        }
+        if let Err(e) = extract_res {
+            let _ = std::fs::remove_file(&tar_path);
+            return Err(Reply::err(
+                ErrorKind::Io,
+                format!("extract tape {drive} ({}): {e}", source.display()),
+            ));
+        }
+
+        let file = std::fs::File::open(&tar_path).map_err(|e| {
+            let _ = std::fs::remove_file(&tar_path);
+            Reply::err(ErrorKind::Io, format!("open extracted tar: {e}"))
+        })?;
+        struct TempTarReader {
+            file: std::fs::File,
+            path: PathBuf,
+        }
+        impl Read for TempTarReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.file.read(buf)
+            }
+        }
+        impl Drop for TempTarReader {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+        Ok(Box::new(TempTarReader {
+            file,
+            path: tar_path,
+        }))
+    }
+
     fn screenshot_png(&self, head: u32) -> Result<Vec<u8>, Reply> {
         let base = self
             .dir
@@ -974,6 +1241,25 @@ impl Handler for Host {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&conn.id);
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.loaded_media.lock() {
+            for (_, path) in map.drain() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        if let Some(base) = self.dir.as_deref() {
+            let state = base.join("state");
+            let dir = if state.is_dir() {
+                state.join("media")
+            } else {
+                base.join("media")
+            };
+            let _ = std::fs::remove_dir(dir);
+        }
     }
 }
 
@@ -1278,6 +1564,114 @@ mod multi_uart_tests {
         drop(ws_l1);
         drop(ws_a);
         drop(server);
+        session.stop(Stop::Force).unwrap();
+    }
+
+    #[test]
+    fn drive_load_from_iso_and_tape_round_trip_with_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("payload");
+        std::fs::create_dir_all(src_dir.join("nested/sub")).unwrap();
+        let payload_a = b"Hello RockRidge ISO & SIMH tape!\n";
+        let payload_b: Vec<u8> = (0..32_777usize)
+            .map(|i| (i.wrapping_mul(53) ^ (i >> 2)) as u8)
+            .collect();
+        std::fs::write(src_dir.join("LongMixedCaseName.txt"), payload_a).unwrap();
+        std::fs::write(src_dir.join("nested/sub/blob.bin"), &payload_b).unwrap();
+
+        std::fs::create_dir_all(dir.path().join("state")).unwrap();
+        let fake = FakeEngine::new();
+        let plan = LaunchPlan::new(
+            "fake",
+            dir.path().to_path_buf(),
+            json!({ "removable": ["cdrom4", "tape5"] }),
+        );
+        let session = fake.launch(plan, Arc::new(|_| {})).unwrap();
+        let (link, tail) = Link::new_for_line(dir.path(), "console", true);
+        let (broker, writer) = Broker::new(Config::default(), &tail, LinkSink(link.clone()));
+        link.set_writer(writer);
+        let host = Host::with_lines(
+            "fake",
+            dir.path(),
+            dir.path(),
+            false,
+            session.clone(),
+            vec![SerialLineSpec {
+                name: "console".into(),
+                primary: true,
+                broker,
+                link,
+            }],
+            vec!["cdrom4".into(), "tape5".into()],
+        );
+        let server = Server::bind("127.0.0.1:0", host.clone()).unwrap();
+        let port = server.local_addr().port();
+
+        origami_machine::control::write(
+            dir.path(),
+            &origami_machine::control::Record {
+                control_port: port,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 1. Folder-as-CD ISO9660 + RockRidge hot-load.
+        let iso_info = crate::client::drive_load_from(
+            dir.path(),
+            &src_dir,
+            Some("cdrom4"),
+            Some("iso"),
+            Some("ORIGAMI_TEST"),
+        )
+        .unwrap();
+        assert_eq!(iso_info["format"], "iso");
+        assert_eq!(iso_info["drive"], "cdrom4");
+        let iso_path = PathBuf::from(iso_info["path"].as_str().unwrap());
+        assert!(iso_path.starts_with(dir.path().join("state/media")));
+        assert!(iso_path.is_file());
+        let iso_bytes = std::fs::read(&iso_path).unwrap();
+        assert_eq!(&iso_bytes[16 * 2048 + 1..16 * 2048 + 6], b"CD001");
+        assert!(
+            iso_bytes
+                .windows(b"LongMixedCaseName.txt".len())
+                .any(|w| w == b"LongMixedCaseName.txt"),
+            "ISO must contain RockRidge filename"
+        );
+        crate::client::drive_eject(dir.path(), Some("cdrom4")).unwrap();
+        assert!(!iso_path.exists(), "temp ISO must be removed on eject");
+
+        // 2. Folder-as-tape (.tap) load + eject --extract round-trip with cksum verification.
+        let tap_info = crate::client::drive_load_from(
+            dir.path(),
+            &src_dir,
+            Some("tape5"),
+            Some("tap"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(tap_info["format"], "tap");
+        let tap_path = PathBuf::from(tap_info["path"].as_str().unwrap());
+        assert!(tap_path.starts_with(dir.path().join("state/media")));
+        assert!(tap_path.is_file());
+
+        let extracted = dir.path().join("extracted");
+        crate::client::drive_eject_extract(dir.path(), Some("tape5"), &extracted).unwrap();
+        assert!(!tap_path.exists(), "temp .tap must be removed on extract");
+
+        let got_a = std::fs::read(extracted.join("LongMixedCaseName.txt")).unwrap();
+        let got_b = std::fs::read(extracted.join("nested/sub/blob.bin")).unwrap();
+        assert_eq!(
+            origami_media::cksum::cksum_bytes(&got_a),
+            origami_media::cksum::cksum_bytes(payload_a)
+        );
+        assert_eq!(
+            origami_media::cksum::cksum_bytes(&got_b),
+            origami_media::cksum::cksum_bytes(&payload_b)
+        );
+
+        drop(server);
+        drop(host);
         session.stop(Stop::Force).unwrap();
     }
 }

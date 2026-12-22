@@ -2229,7 +2229,7 @@ pub fn launch(
         .drive
         .iter()
         .enumerate()
-        .filter(|(_, drive)| drive.kind == "cdrom")
+        .filter(|(_, drive)| matches!(drive.kind.as_str(), "cdrom" | "tape"))
         .map(|(index, drive)| (drive.name.clone(), format!("drive{index}")))
         .collect();
     let heads = head_devices(machines, offering, file);

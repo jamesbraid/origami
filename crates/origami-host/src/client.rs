@@ -258,6 +258,87 @@ pub fn drive_load(dir: &Path, path: &Path, drive: Option<&str>) -> Result<()> {
     )
 }
 
+/// Pack a host directory (or single file) into ISO9660 or SIMH `.tap` media on the
+/// runner and hot-load it into a removable drive.
+pub fn drive_load_from(
+    dir: &Path,
+    src: &Path,
+    drive: Option<&str>,
+    format: Option<&str>,
+    volume_id: Option<&str>,
+) -> Result<serde_json::Value> {
+    let meta = std::fs::symlink_metadata(src)?;
+    if !meta.file_type().is_dir() && !meta.file_type().is_file() {
+        return Err(format!("source must be a directory or regular file: {}", src.display()).into());
+    }
+    let record = read(dir)?;
+    let mut client = connect(&record).ok_or("the machine's runner does not answer")?;
+    let (mut reader, mut writer) = io::pipe()?;
+    let src_owned = src.to_path_buf();
+    let is_dir = meta.file_type().is_dir();
+    let packer = thread::spawn(move || -> io::Result<()> {
+        if is_dir {
+            origami_media::tap::pack_dir_to_tar(&src_owned, &mut writer)
+        } else {
+            pack_single_file_to_tar(&src_owned, &mut writer)
+        }
+    });
+    let upload = client.drive_load_stream(drive, format, volume_id, &mut reader);
+    drop(reader);
+    let pack_res = packer
+        .join()
+        .unwrap_or_else(|_| Err(io::Error::other("tar packer thread panicked")));
+    let data = upload.map_err(|e| format!("drive load: {e}"))?;
+    pack_res.map_err(|e| format!("pack {}: {e}", src.display()))?;
+    Ok(data)
+}
+
+fn pack_single_file_to_tar(path: &Path, out: &mut impl Write) -> io::Result<()> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "non-UTF-8 file name"))?;
+    if name.len() > 100 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "file name exceeds 100-byte ustar limit",
+        ));
+    }
+    let meta = std::fs::metadata(path)?;
+    let size = meta.len();
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o7777
+    };
+    #[cfg(not(unix))]
+    let mode = 0o644u32;
+
+    let mut hdr = [0u8; 512];
+    hdr[..name.len()].copy_from_slice(name.as_bytes());
+    hdr[100..108].copy_from_slice(format!("{mode:07o}\0").as_bytes());
+    hdr[108..116].copy_from_slice(b"0000000\0");
+    hdr[116..124].copy_from_slice(b"0000000\0");
+    hdr[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
+    hdr[136..148].copy_from_slice(b"00000000000\0");
+    hdr[148..156].fill(b' ');
+    hdr[156] = b'0';
+    hdr[257..263].copy_from_slice(b"ustar\0");
+    hdr[263..265].copy_from_slice(b"00");
+    let sum: u32 = hdr.iter().map(|&b| b as u32).sum();
+    hdr[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    out.write_all(&hdr)?;
+
+    let mut file = std::fs::File::open(path)?;
+    let copied = io::copy(&mut file, out)?;
+    let rem = (copied as usize) % 512;
+    if rem != 0 {
+        out.write_all(&[0u8; 512][..512 - rem])?;
+    }
+    out.write_all(&[0u8; 1024])?;
+    out.flush()
+}
+
 /// Eject media from a removable drive on a running guest.
 pub fn drive_eject(dir: &Path, drive: Option<&str>) -> Result<()> {
     call_unit(
@@ -267,6 +348,57 @@ pub fn drive_eject(dir: &Path, drive: Option<&str>) -> Result<()> {
             drive: drive.map(str::to_owned),
         },
     )
+}
+
+/// Eject a tape drive and unpack the extracted `.tap` → `.tar` stream into `extract_dir`.
+pub fn drive_eject_extract(dir: &Path, drive: Option<&str>, extract_dir: &Path) -> Result<()> {
+    let record = read(dir)?;
+    let mut client = connect(&record).ok_or("the machine's runner does not answer")?;
+    client
+        .drive_eject_extract_with(drive, |r| {
+            origami_media::tap::unpack_tar_to_dir(r, extract_dir)
+        })
+        .map_err(|e| format!("drive eject --extract: {e}").into())
+}
+
+/// Transfer a local file to a running guest over a serial UART with POSIX `cksum` verification.
+pub fn serial_put(
+    dir: &Path,
+    line: &str,
+    local_path: &Path,
+    remote_path: &str,
+    encoding: crate::serial_xfer::SerialEncoding,
+    gzip: bool,
+) -> Result<crate::serial_xfer::XferResult> {
+    let record = read(dir)?;
+    let client = Client::connect_endpoint(
+        record.control_port,
+        record.control_socket.as_deref(),
+        Duration::from_secs(120),
+    )
+    .map_err(|_| "the machine's runner does not answer")?;
+    let mut ch = crate::serial_xfer::ClientSerialChannel::new(client, line);
+    crate::serial_xfer::put_file(&mut ch, local_path, remote_path, encoding, gzip)
+}
+
+/// Transfer a remote file from a running guest over a serial UART with POSIX `cksum` verification.
+pub fn serial_get(
+    dir: &Path,
+    line: &str,
+    remote_path: &str,
+    local_path: &Path,
+    encoding: crate::serial_xfer::SerialEncoding,
+    gzip: bool,
+) -> Result<crate::serial_xfer::XferResult> {
+    let record = read(dir)?;
+    let client = Client::connect_endpoint(
+        record.control_port,
+        record.control_socket.as_deref(),
+        Duration::from_secs(120),
+    )
+    .map_err(|_| "the machine's runner does not answer")?;
+    let mut ch = crate::serial_xfer::ClientSerialChannel::new(client, line);
+    crate::serial_xfer::get_file(&mut ch, remote_path, local_path, encoding, gzip)
 }
 
 /// List active brokered UARTs from a running machine.

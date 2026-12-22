@@ -252,7 +252,7 @@ impl Engine for QemuEngine {
             .drive
             .iter()
             .enumerate()
-            .filter(|(_, drive)| drive.kind == "cdrom")
+            .filter(|(_, drive)| matches!(drive.kind.as_str(), "cdrom" | "tape"))
             .map(|(index, drive)| (drive.name.clone(), format!("drive{index}")))
             .collect();
         let plan = QemuPlan {
@@ -895,19 +895,25 @@ impl Session for QemuSession {
     }
 }
 
-/// Put `image` in the CD drive `device`, or eject. The drives have block
+/// Put `image` in the removable drive `device`, or eject. The drives have block
 /// names (`drive0`) and no qdev ids, so `device`.
 #[allow(deprecated)]
 pub(crate) fn change_medium(qmp: &mut Qmp, device: &str, image: Option<&Path>) -> Result<()> {
     match image {
-        Some(image) => qmp.execute(&qmp::blockdev_change_medium {
-            device: Some(device.into()),
-            id: None,
-            filename: image.display().to_string(),
-            format: None,
-            force: None,
-            read_only_mode: None,
-        })?,
+        Some(image) => {
+            let format = image
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("tap"))
+                .then(|| "raw".into());
+            qmp.execute(&qmp::blockdev_change_medium {
+                device: Some(device.into()),
+                id: None,
+                filename: image.display().to_string(),
+                format,
+                force: None,
+                read_only_mode: None,
+            })?
+        }
         None => qmp.execute(&qmp::eject {
             device: Some(device.into()),
             id: None,

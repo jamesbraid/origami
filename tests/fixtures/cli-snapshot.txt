@@ -535,6 +535,8 @@ Commands:
   read  Read buffered output from a running guest's serial console
   send  Send text to a running guest's serial console
   wait  Wait until a pattern appears on a running guest's serial console
+  put   Copy a local file to a running guest over serial with POSIX cksum verification
+  get   Copy a file from a running guest over serial with POSIX cksum verification
   help  Print this message or the help of the given subcommand(s)
 
 Options:

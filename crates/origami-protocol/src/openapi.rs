@@ -162,20 +162,25 @@ pub fn schema() -> Value {
             },
             "/v1/drive/{name}/load": {
                 "post": {
-                    "summary": "Load media path into a removable drive",
+                    "summary": "Load media path into a removable drive, or stream an application/x-tar body to build ISO9660 or SIMH .tap media",
                     "parameters": [
-                        { "name": "name", "in": "path", "required": true, "schema": { "type": "string" } }
+                        { "name": "name", "in": "path", "required": true, "schema": { "type": "string" } },
+                        { "name": "format", "in": "query", "schema": { "type": "string", "enum": ["iso", "tap"] } },
+                        { "name": "volume_id", "in": "query", "schema": { "type": "string" } }
                     ],
                     "responses": { "200": { "description": "Reply envelope" } }
                 }
             },
             "/v1/drive/{name}/eject": {
                 "post": {
-                    "summary": "Eject media from a removable drive",
+                    "summary": "Eject media from a removable drive, optionally extracting a .tap tape back as application/x-tar",
                     "parameters": [
-                        { "name": "name", "in": "path", "required": true, "schema": { "type": "string" } }
+                        { "name": "name", "in": "path", "required": true, "schema": { "type": "string" } },
+                        { "name": "extract", "in": "query", "schema": { "type": "boolean", "default": false } }
                     ],
-                    "responses": { "200": { "description": "Reply envelope" } }
+                    "responses": {
+                        "200": { "description": "Reply envelope, or chunked application/x-tar stream when extract=true" }
+                    }
                 }
             },
             "/v1/net/pcap": {

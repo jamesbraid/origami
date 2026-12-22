@@ -880,7 +880,7 @@ impl Session for RunnerSession {
         let at = file
             .drive
             .iter()
-            .position(|d| d.kind == "cdrom" && d.name == drive);
+            .position(|d| matches!(d.kind.as_str(), "cdrom" | "tape") && d.name == drive);
         let Some(at) = at else {
             return Err(format!("{drive} is not a removable drive of this machine").into());
         };

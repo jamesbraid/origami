@@ -4,7 +4,7 @@ mod disk;
 use clap::Parser;
 use cli::{
     Action, ConfigAction, DiskAction, DriveAction, EngineChoice, ForwardAction, InstallAction,
-    NetAction, NvramAction, PortAction, SerialAction, ShareAction,
+    NetAction, NvramAction, PortAction, SerialAction, SerialEncodingArg, ShareAction,
 };
 use origami_core::facade::{connect_install_console, InstallStart};
 use origami_core::{Change, DriveRequest, InstallAddon, InstallInit, Report, Status, Stream};
@@ -1176,14 +1176,91 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 DriveAction::Detach { name } => {
                     change(&engines, dir, Change::DetachDrive(name), json_out)?;
                 }
-                DriveAction::Load { file, drive } => {
-                    let abs = dunce::canonicalize(&file).unwrap_or_else(|_| file.clone());
-                    origami_host::client::drive_load(&target.control_dir, &abs, drive.as_deref())?;
-                    emit(&Report::one(format!("loaded {}", file.display())), json_out);
+                DriveAction::Load {
+                    first,
+                    second,
+                    drive,
+                    from,
+                    format,
+                    volume_id,
+                } => {
+                    if let Some(src) = from {
+                        if second.is_some() {
+                            return Err("do not pass both FILE and --from".into());
+                        }
+                        if first.is_some() && drive.is_some() {
+                            return Err("specify the drive either positionally or with --drive, not both".into());
+                        }
+                        let drive_name = drive.or(first);
+                        let res = origami_host::client::drive_load_from(
+                            &target.control_dir,
+                            &src,
+                            drive_name.as_deref(),
+                            format.map(|f| f.as_str()),
+                            volume_id.as_deref(),
+                        )?;
+                        if json_out {
+                            emit_json(&res);
+                        } else {
+                            emit(
+                                &Report::one(format!(
+                                    "loaded {} as {} into {}",
+                                    src.display(),
+                                    res["format"].as_str().unwrap_or("media"),
+                                    res["drive"].as_str().unwrap_or("default"),
+                                )),
+                                false,
+                            );
+                        }
+                    } else {
+                        if format.is_some() || volume_id.is_some() {
+                            return Err("--format and --volume-id require --from".into());
+                        }
+                        let (drive_name, file) = match (first, second, drive) {
+                            (Some(drv), Some(file), None) => (Some(drv), file),
+                            (Some(file), None, drv) => (drv, PathBuf::from(file)),
+                            (Some(_), Some(_), Some(_)) => {
+                                return Err("specify the drive either positionally or with --drive, not both".into());
+                            }
+                            (None, _, _) => {
+                                return Err("pass a media FILE or --from <HOST_PATH>".into());
+                            }
+                        };
+                        let abs = dunce::canonicalize(&file).unwrap_or_else(|_| file.clone());
+                        origami_host::client::drive_load(
+                            &target.control_dir,
+                            &abs,
+                            drive_name.as_deref(),
+                        )?;
+                        emit(&Report::one(format!("loaded {}", file.display())), json_out);
+                    }
                 }
-                DriveAction::Eject { drive } => {
-                    origami_host::client::drive_eject(&target.control_dir, drive.as_deref())?;
-                    emit(&Report::one("ejected"), json_out);
+                DriveAction::Eject {
+                    drive_pos,
+                    drive,
+                    extract,
+                } => {
+                    if drive_pos.is_some() && drive.is_some() {
+                        return Err("specify the drive either positionally or with --drive, not both".into());
+                    }
+                    let drive_name = drive.or(drive_pos);
+                    if let Some(extract_dir) = extract {
+                        origami_host::client::drive_eject_extract(
+                            &target.control_dir,
+                            drive_name.as_deref(),
+                            &extract_dir,
+                        )?;
+                        emit(
+                            &Report::one(format!("ejected and extracted to {}", extract_dir.display())),
+                            json_out,
+                        );
+                    } else {
+                        origami_host::client::drive_eject(
+                            &target.control_dir,
+                            drive_name.as_deref(),
+                        )?;
+                        emit(&Report::one("ejected"), json_out);
+                    }
                 }
             }
         }
@@ -1379,6 +1456,100 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         emit_json(&data);
                     } else if let Some(offset) = data["offset"].as_u64() {
                         println!("matched at offset {offset}");
+                    }
+                }
+                SerialAction::Put {
+                    local,
+                    remote,
+                    line,
+                    encoding,
+                    gzip,
+                } => {
+                    let enc = match encoding {
+                        SerialEncodingArg::Auto => origami_host::serial_xfer::SerialEncoding::Auto,
+                        SerialEncodingArg::Uuencode => {
+                            origami_host::serial_xfer::SerialEncoding::Uuencode
+                        }
+                        SerialEncodingArg::Base64 => {
+                            origami_host::serial_xfer::SerialEncoding::Base64
+                        }
+                    };
+                    let res = origami_host::client::serial_put(
+                        &target.control_dir,
+                        line.as_deref().unwrap_or(""),
+                        &local,
+                        &remote,
+                        enc,
+                        gzip,
+                    )?;
+                    if json_out {
+                        emit_json(&json!({
+                            "local": local.display().to_string(),
+                            "remote": remote,
+                            "crc": res.crc,
+                            "bytes": res.bytes,
+                            "encoding": res.encoding.as_str(),
+                            "gzip": res.gzip,
+                        }));
+                    } else {
+                        emit(
+                            &Report::one(format!(
+                                "sent {} -> {} ({} bytes, cksum {} {})",
+                                local.display(),
+                                remote,
+                                res.bytes,
+                                res.crc,
+                                res.bytes
+                            )),
+                            false,
+                        );
+                    }
+                }
+                SerialAction::Get {
+                    remote,
+                    local,
+                    line,
+                    encoding,
+                    gzip,
+                } => {
+                    let enc = match encoding {
+                        SerialEncodingArg::Auto => origami_host::serial_xfer::SerialEncoding::Auto,
+                        SerialEncodingArg::Uuencode => {
+                            origami_host::serial_xfer::SerialEncoding::Uuencode
+                        }
+                        SerialEncodingArg::Base64 => {
+                            origami_host::serial_xfer::SerialEncoding::Base64
+                        }
+                    };
+                    let res = origami_host::client::serial_get(
+                        &target.control_dir,
+                        line.as_deref().unwrap_or(""),
+                        &remote,
+                        &local,
+                        enc,
+                        gzip,
+                    )?;
+                    if json_out {
+                        emit_json(&json!({
+                            "remote": remote,
+                            "local": local.display().to_string(),
+                            "crc": res.crc,
+                            "bytes": res.bytes,
+                            "encoding": res.encoding.as_str(),
+                            "gzip": res.gzip,
+                        }));
+                    } else {
+                        emit(
+                            &Report::one(format!(
+                                "fetched {} -> {} ({} bytes, cksum {} {})",
+                                remote,
+                                local.display(),
+                                res.bytes,
+                                res.crc,
+                                res.bytes
+                            )),
+                            false,
+                        );
                     }
                 }
             }
