@@ -1,0 +1,1370 @@
+//! Multi-OS guest console classifier, lease-aware `/bin/sh` normalizer,
+//! boot driver, command execution, and file transfer transport selection.
+
+use crate::broker::{Broker, Connection, InputError, InputSink, Notifier, SendOutcome};
+use crate::serial_xfer::{self, SerialChannel, SerialEncoding};
+use origami_media::cksum::cksum_bytes;
+use origami_protocol::{ErrorKind, Reply};
+use serde_json::{json, Value};
+use std::io::Read;
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Commands strictly shorter than this byte count run inline with nonces.
+pub const INLINE_CMD_LIMIT: usize = 200;
+
+/// Tail window scanned by Stage 1 prompt classification.
+pub const CLASSIFY_TAIL_BYTES: usize = 4096;
+
+/// Prompt string set on normalized POSIX `/bin/sh` sessions.
+pub const NORMALIZED_PROMPT: &str = "ORIGAMIsh> ";
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+const POLL_STEP: Duration = Duration::from_millis(150);
+const READ_CHUNK: usize = 64 * 1024;
+const SSH_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuestState {
+    L1,
+    ArcsMenu,
+    ArcsMonitor,
+    EfiShell,
+    Elilo,
+    Pod,
+    Sash,
+    Tset,
+    Password,
+    Login,
+    UnixShell,
+    Unknown,
+}
+
+impl GuestState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::L1 => "l1",
+            Self::ArcsMenu => "arcs-menu",
+            Self::ArcsMonitor => "arcs-monitor",
+            Self::EfiShell => "efi-shell",
+            Self::Elilo => "elilo",
+            Self::Pod => "pod",
+            Self::Sash => "sash",
+            Self::Tset => "tset",
+            Self::Password => "password",
+            Self::Login => "login",
+            Self::UnixShell => "unix-shell",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn is_prom(self) -> bool {
+        matches!(
+            self,
+            Self::L1 | Self::ArcsMonitor | Self::EfiShell | Self::Pod
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClassifiedPrompt {
+    pub state: GuestState,
+    pub matched_line: String,
+    pub offset: usize,
+}
+
+impl ClassifiedPrompt {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "state": self.state.as_str(),
+            "matched_line": self.matched_line,
+            "offset": self.offset,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootTarget {
+    Prom,
+    Login,
+    Shell,
+    Desktop,
+}
+
+impl BootTarget {
+    pub fn parse(s: &str) -> Result<Self, GuestError> {
+        match s {
+            "prom" => Ok(Self::Prom),
+            "login" => Ok(Self::Login),
+            "shell" => Ok(Self::Shell),
+            "desktop" => Ok(Self::Desktop),
+            other => Err(GuestError::BadRequest(format!(
+                "invalid boot target '{other}' (expected prom, login, shell, or desktop)"
+            ))),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Prom => "prom",
+            Self::Login => "login",
+            Self::Shell => "shell",
+            Self::Desktop => "desktop",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CpTransport {
+    Auto,
+    Nfs,
+    Ssh,
+    Tape,
+    Cdrom,
+    Serial,
+}
+
+impl CpTransport {
+    pub fn parse(s: &str) -> Result<Self, GuestError> {
+        match s {
+            "" | "auto" => Ok(Self::Auto),
+            "nfs" => Ok(Self::Nfs),
+            "ssh" => Ok(Self::Ssh),
+            "tape" => Ok(Self::Tape),
+            "cdrom" => Ok(Self::Cdrom),
+            "serial" => Ok(Self::Serial),
+            other => Err(GuestError::BadRequest(format!(
+                "invalid transfer transport '{other}' (expected auto, nfs, ssh, tape, cdrom, or serial)"
+            ))),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Nfs => "nfs",
+            Self::Ssh => "ssh",
+            Self::Tape => "tape",
+            Self::Cdrom => "cdrom",
+            Self::Serial => "serial",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CpDirection {
+    Push,
+    Pull,
+}
+
+/// Capabilities probed from `machine.toml` and live forwards for transport choice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TransportProbe {
+    pub nfs_available: bool,
+    pub ssh_available: bool,
+    pub has_tape: bool,
+    pub has_cdrom: bool,
+}
+
+/// Select the preferred transfer backend: NFS -> SSH -> tape -> cdrom (push) -> serial.
+pub fn select_cp_transport(
+    requested: CpTransport,
+    direction: CpDirection,
+    probe: &TransportProbe,
+) -> Result<CpTransport, GuestError> {
+    if requested != CpTransport::Auto {
+        if requested == CpTransport::Cdrom && direction == CpDirection::Pull {
+            return Err(GuestError::BadRequest(
+                "cdrom transport is read-only and only supports pushing to the guest".into(),
+            ));
+        }
+        return Ok(requested);
+    }
+    if probe.nfs_available {
+        Ok(CpTransport::Nfs)
+    } else if probe.ssh_available {
+        Ok(CpTransport::Ssh)
+    } else if probe.has_tape {
+        Ok(CpTransport::Tape)
+    } else if direction == CpDirection::Push && probe.has_cdrom {
+        Ok(CpTransport::Cdrom)
+    } else {
+        Ok(CpTransport::Serial)
+    }
+}
+
+/// Inspect machine config and resolved forwards to build a [`TransportProbe`].
+pub fn probe_transports(
+    dir: Option<&Path>,
+    forwards: &[origami_machine::PortForward],
+) -> TransportProbe {
+    let mut probe = TransportProbe::default();
+    if let Some(d) = dir {
+        if let Ok(file) = origami_machine::read_machine(d) {
+            let net_up = file.network.mode != "none";
+            probe.nfs_available = net_up && !file.share.is_empty();
+            probe.has_tape = file.drive.iter().any(|drv| drv.kind == "tape");
+            probe.has_cdrom = file.drive.iter().any(|drv| drv.kind == "cdrom");
+        }
+    }
+    probe.ssh_available = forwards.iter().any(|f| {
+        f.protocol == "tcp"
+            && f.guest_port == 22
+            && f.host_port > 0
+            && TcpStream::connect_timeout(
+                &SocketAddr::from((Ipv4Addr::LOCALHOST, f.host_port)),
+                SSH_PROBE_TIMEOUT,
+            )
+            .is_ok()
+    });
+    probe
+}
+
+#[derive(Clone, Debug)]
+pub struct LoginOpts {
+    pub user: String,
+    pub password: Option<String>,
+}
+
+impl Default for LoginOpts {
+    fn default() -> Self {
+        Self {
+            user: "root".into(),
+            password: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellInfo {
+    pub os: String,
+    pub has_gzip: bool,
+    pub has_uuencode: bool,
+    pub has_base64: bool,
+    pub has_cksum: bool,
+}
+
+impl ShellInfo {
+    pub fn preferred_encoding(&self) -> SerialEncoding {
+        if self.has_base64 {
+            SerialEncoding::Base64
+        } else if self.has_uuencode {
+            SerialEncoding::Uuencode
+        } else {
+            SerialEncoding::Auto
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecResult {
+    pub stdout: String,
+    pub exit_code: i32,
+    pub duration_ms: u64,
+    pub os: String,
+    pub staged: bool,
+}
+
+impl ExecResult {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "stdout": self.stdout,
+            "exit_code": self.exit_code,
+            "duration_ms": self.duration_ms,
+            "os": self.os,
+            "staged": self.staged,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub enum GuestError {
+    LeaseHeld(u64),
+    BadRequest(String),
+    Timeout(String),
+    NotRunning(String),
+    Io(String),
+    Protocol(String),
+}
+
+impl GuestError {
+    pub fn into_reply(self) -> Reply {
+        match self {
+            Self::LeaseHeld(holder) => Reply::err(
+                ErrorKind::LeaseHeld,
+                format!("console lease is held by connection {holder}; pass take_lease to override"),
+            ),
+            Self::BadRequest(msg) => Reply::err(ErrorKind::BadRequest, msg),
+            Self::Timeout(msg) => Reply::err(ErrorKind::Timeout, msg),
+            Self::NotRunning(msg) => Reply::err(ErrorKind::NotRunning, msg),
+            Self::Io(msg) => Reply::err(ErrorKind::Io, msg),
+            Self::Protocol(msg) => Reply::err(ErrorKind::Engine, msg),
+        }
+    }
+}
+
+impl std::fmt::Display for GuestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::LeaseHeld(h) => write!(f, "console lease held by connection {h}"),
+            Self::BadRequest(s)
+            | Self::Timeout(s)
+            | Self::NotRunning(s)
+            | Self::Io(s)
+            | Self::Protocol(s) => f.write_str(s),
+        }
+    }
+}
+
+impl std::error::Error for GuestError {}
+
+impl From<InputError> for GuestError {
+    fn from(e: InputError) -> Self {
+        match e {
+            InputError::LeaseHeld(h) => Self::LeaseHeld(h.0),
+            InputError::NotHolder => Self::LeaseHeld(0),
+            InputError::Stalled => Self::Timeout("console input timed out".into()),
+            InputError::Io(io_e) => Self::Io(io_e.to_string()),
+        }
+    }
+}
+
+fn next_nonce() -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{}_{}", std::process::id(), n)
+}
+
+fn split_marker(marker: &str) -> String {
+    let mid = marker.len() / 2;
+    format!("{}''{}", &marker[..mid], &marker[mid..])
+}
+
+fn shell_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for n in chars.by_ref() {
+                if n.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn is_efi_fs_prompt(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("fs") else {
+        return false;
+    };
+    let Some(digits) = rest.strip_suffix(":\\>") else {
+        return false;
+    };
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn classify_line(raw_line: &str) -> Option<GuestState> {
+    let clean = strip_ansi(raw_line.trim_end_matches('\r'));
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if clean.contains("System Maintenance Menu")
+        || clean.contains("Enter Choice:")
+        || clean.contains("Enter choice:")
+    {
+        return Some(GuestState::ArcsMenu);
+    }
+    if trimmed.ends_with("Shell>") || is_efi_fs_prompt(trimmed) {
+        return Some(GuestState::EfiShell);
+    }
+    if clean.contains("ELILO boot:") {
+        return Some(GuestState::Elilo);
+    }
+    if trimmed.starts_with("POD") && trimmed.ends_with('>') {
+        return Some(GuestState::Pod);
+    }
+    if trimmed == "sash:" || trimmed.ends_with("sash:") {
+        return Some(GuestState::Sash);
+    }
+    // Require `L1>` or a bare/trailing-space `L1 ` prompt so log lines like "L1 cache" do not match.
+    if trimmed == "L1>" || trimmed.ends_with("L1>") || clean == "L1 " || trimmed == "L1" {
+        return Some(GuestState::L1);
+    }
+    if trimmed == ">>" || trimmed.ends_with(">>") {
+        return Some(GuestState::ArcsMonitor);
+    }
+    if clean.contains("TERM = (") {
+        return Some(GuestState::Tset);
+    }
+    if trimmed.ends_with("Password:") || trimmed.ends_with("password:") {
+        return Some(GuestState::Password);
+    }
+    if trimmed.ends_with("login:") {
+        return Some(GuestState::Login);
+    }
+    if clean.contains(NORMALIZED_PROMPT) || trimmed == NORMALIZED_PROMPT.trim_end() {
+        return Some(GuestState::UnixShell);
+    }
+    if clean.ends_with("# ")
+        || clean.ends_with("$ ")
+        || clean.ends_with("% ")
+        || trimmed == "#"
+        || trimmed == "$"
+        || trimmed == "%"
+    {
+        return Some(GuestState::UnixShell);
+    }
+    None
+}
+
+/// Stage 1 prompt classifier over the trailing bytes of a console ring buffer.
+pub fn classify_console(tail: &str) -> ClassifiedPrompt {
+    let mut lines: Vec<(usize, &str)> = Vec::new();
+    let mut start = 0usize;
+    for chunk in tail.split_inclusive('\n') {
+        let content = chunk.strip_suffix('\n').unwrap_or(chunk);
+        lines.push((start, content));
+        start += chunk.len();
+    }
+    if let Some((offset, last)) = lines.last().copied() {
+        if let Some(state) = classify_line(last) {
+            return ClassifiedPrompt {
+                state,
+                matched_line: strip_ansi(last.trim_end_matches('\r')),
+                offset,
+            };
+        }
+    }
+    // Check recent non-empty lines for multi-line banners like ARCS System Maintenance Menu.
+    let mut seen = 0usize;
+    for &(offset, line) in lines.iter().rev() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        seen += 1;
+        if let Some(state) = classify_line(line) {
+            // Only let multi-line banner states match past the final non-empty line.
+            if seen == 1 || state == GuestState::ArcsMenu {
+                return ClassifiedPrompt {
+                    state,
+                    matched_line: strip_ansi(line.trim_end_matches('\r')),
+                    offset,
+                };
+            }
+            break;
+        }
+        if seen >= 10 {
+            break;
+        }
+    }
+    ClassifiedPrompt {
+        state: GuestState::Unknown,
+        matched_line: String::new(),
+        offset: tail.len(),
+    }
+}
+
+/// Read the last `max_bytes` from `broker`'s ring and classify its prompt.
+pub fn classify_broker<S: InputSink>(broker: &Broker<S>) -> ClassifiedPrompt {
+    let head = broker.ring().head();
+    let start = head.saturating_sub(CLASSIFY_TAIL_BYTES as u64);
+    let mut reader = broker.reader_at(start);
+    let mut buf = vec![0u8; CLASSIFY_TAIL_BYTES];
+    let o = reader.read(&mut buf);
+    let text = String::from_utf8_lossy(&buf[..o.n]);
+    classify_console(&text)
+}
+
+/// RAII lease holder over a brokered console line.
+pub struct LeaseSession<S: InputSink> {
+    conn: Connection<S>,
+}
+
+impl<S: InputSink> LeaseSession<S> {
+    /// Acquire the console lease, optionally breaking an existing holder first.
+    pub fn acquire(
+        broker: &Arc<Broker<S>>,
+        notifier: Option<Arc<dyn Notifier>>,
+        take_lease: bool,
+    ) -> Result<Self, GuestError> {
+        let conn = broker.connect(notifier);
+        match conn.lease() {
+            Ok(_) => Ok(Self { conn }),
+            Err(InputError::LeaseHeld(_holder)) if take_lease => {
+                let _ = broker.break_lease()?;
+                match conn.lease() {
+                    Ok(_) => Ok(Self { conn }),
+                    Err(e) => Err(e.into()),
+                }
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn broker(&self) -> &Arc<Broker<S>> {
+        self.conn.broker()
+    }
+
+    pub fn ring_head(&self) -> u64 {
+        self.broker().ring().head()
+    }
+
+    pub fn send_bytes(&self, data: &[u8]) -> Result<(), GuestError> {
+        match self.conn.send(data)? {
+            SendOutcome::Sent => Ok(()),
+            SendOutcome::Dropped => {
+                let holder = self.broker().holder().map_or(0, |c| c.0);
+                Err(GuestError::LeaseHeld(holder))
+            }
+        }
+    }
+
+    pub fn send_str(&self, data: &str) -> Result<(), GuestError> {
+        self.send_bytes(data.as_bytes())
+    }
+
+    pub fn read_tail(&self, max_bytes: usize) -> String {
+        let head = self.ring_head();
+        let start = head.saturating_sub(max_bytes as u64);
+        self.read_range(start, head)
+    }
+
+    pub fn read_range(&self, start: u64, end_at_least: u64) -> String {
+        let mut out = Vec::new();
+        let mut cursor = start;
+        let mut buf = vec![0u8; READ_CHUNK];
+        while cursor < end_at_least {
+            let mut reader = self.broker().reader_at(cursor);
+            let o = reader.read(&mut buf);
+            if o.n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..o.n]);
+            cursor = reader.offset();
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    pub fn wait_change(&self, prev_head: u64, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.ring_head() > prev_head {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    pub fn wait_pattern(
+        &self,
+        pattern: &str,
+        timeout: Duration,
+        since: u64,
+    ) -> Result<u64, GuestError> {
+        let mut reader = self.broker().reader_at(since);
+        match reader.wait_for(pattern.as_bytes(), timeout) {
+            crate::broker::WaitResult::Found(off) => Ok(off),
+            crate::broker::WaitResult::Timeout => Err(GuestError::Timeout(format!(
+                "timed out waiting for {pattern:?}"
+            ))),
+            crate::broker::WaitResult::Eof => {
+                Err(GuestError::NotRunning("console stream ended".into()))
+            }
+        }
+    }
+
+    pub fn classify(&self) -> ClassifiedPrompt {
+        classify_broker(self.broker())
+    }
+}
+
+impl<S: InputSink> Drop for LeaseSession<S> {
+    fn drop(&mut self) {
+        let _ = self.conn.release();
+    }
+}
+
+impl<S: InputSink> SerialChannel for LeaseSession<S> {
+    fn head(&mut self) -> origami_machine::Result<u64> {
+        Ok(self.ring_head())
+    }
+
+    fn send(&mut self, data: &str) -> origami_machine::Result<()> {
+        self.send_str(data).map_err(|e| e.to_string().into())
+    }
+
+    fn read_from(&mut self, since: u64, max: usize) -> origami_machine::Result<(String, u64)> {
+        let mut reader = self.broker().reader_at(since);
+        let mut buf = vec![0u8; max.min(1 << 20)];
+        let o = reader.read(&mut buf);
+        Ok((
+            String::from_utf8_lossy(&buf[..o.n]).into_owned(),
+            reader.offset(),
+        ))
+    }
+
+    fn wait_for(
+        &mut self,
+        pattern: &str,
+        timeout: Duration,
+        since: u64,
+    ) -> origami_machine::Result<u64> {
+        self.wait_pattern(pattern, timeout, since)
+            .map_err(|e| e.to_string().into())
+    }
+}
+
+fn remaining(deadline: Instant) -> Result<Duration, GuestError> {
+    let now = Instant::now();
+    if now >= deadline {
+        Err(GuestError::Timeout("guest operation timed out".into()))
+    } else {
+        Ok(deadline - now)
+    }
+}
+
+fn normalize_crlf(s: &str) -> String {
+    s.replace("\r\n", "\n")
+}
+
+fn parse_probe_bool(body: &str, key: &str) -> bool {
+    let want = format!("{key}=1");
+    body.lines().any(|l| l.trim() == want)
+}
+
+fn extract_between<'a>(haystack: &'a str, begin: &str, end: &str) -> Result<&'a str, GuestError> {
+    let b = haystack
+        .find(begin)
+        .ok_or_else(|| GuestError::Protocol(format!("missing begin marker {begin}")))?
+        + begin.len();
+    let rest = &haystack[b..];
+    let rest = rest
+        .strip_prefix("\r\n")
+        .or_else(|| rest.strip_prefix('\n'))
+        .unwrap_or(rest);
+    let e = rest
+        .find(end)
+        .ok_or_else(|| GuestError::Protocol(format!("missing end marker {end}")))?;
+    Ok(&rest[..e])
+}
+
+/// Stage 2 normalizer: log in if needed, enter `/bin/sh`, set split-quoted `PS1`, and probe tools.
+pub fn normalize_shell<S: InputSink>(
+    session: &mut LeaseSession<S>,
+    opts: &LoginOpts,
+    timeout: Duration,
+) -> Result<ShellInfo, GuestError> {
+    let deadline = Instant::now() + timeout;
+    let mut probed_enter = false;
+    let mut sent_password = false;
+
+    loop {
+        let prompt = session.classify();
+        match prompt.state {
+            GuestState::UnixShell => {
+                if !prompt.matched_line.contains(NORMALIZED_PROMPT) {
+                    let h = session.ring_head();
+                    session.send_str("/bin/sh\r")?;
+                    let _ = session.wait_change(h, POLL_STEP.min(remaining(deadline)?));
+                    let h2 = session.ring_head();
+                    session.send_str("PS1='ORIGAMI''sh> '; export PS1\r")?;
+                    let _ = session.wait_pattern(
+                        NORMALIZED_PROMPT,
+                        Duration::from_secs(5).min(remaining(deadline)?),
+                        h2,
+                    )?;
+                }
+                return probe_shell_info(session, remaining(deadline)?);
+            }
+            GuestState::Tset => {
+                let h = session.ring_head();
+                session.send_str("\r")?;
+                let _ = session.wait_change(h, Duration::from_secs(2).min(remaining(deadline)?));
+            }
+            GuestState::Login => {
+                let h = session.ring_head();
+                session.send_str(&format!("{}\r", opts.user))?;
+                let _ = session.wait_change(h, Duration::from_secs(3).min(remaining(deadline)?));
+                sent_password = false;
+            }
+            GuestState::Password => {
+                if sent_password {
+                    return Err(GuestError::Protocol(
+                        "guest rejected credentials at Password prompt".into(),
+                    ));
+                }
+                let pw = opts.password.as_deref().ok_or_else(|| {
+                    GuestError::BadRequest(
+                        "guest requested a password but none was provided".into(),
+                    )
+                })?;
+                let h = session.ring_head();
+                session.send_str(&format!("{pw}\r"))?;
+                sent_password = true;
+                let _ = session.wait_change(h, Duration::from_secs(3).min(remaining(deadline)?));
+            }
+            GuestState::Unknown => {
+                let h = session.ring_head();
+                if !probed_enter {
+                    session.send_str("\r")?;
+                    probed_enter = true;
+                }
+                let _ = session.wait_change(h, POLL_STEP.min(remaining(deadline)?));
+            }
+            fw => {
+                return Err(GuestError::Protocol(format!(
+                    "guest console is at '{}' prompt; run guest boot --to shell first",
+                    fw.as_str()
+                )));
+            }
+        }
+        let _ = remaining(deadline)?;
+    }
+}
+
+fn probe_shell_info<S: InputSink>(
+    session: &mut LeaseSession<S>,
+    timeout: Duration,
+) -> Result<ShellInfo, GuestError> {
+    let id = next_nonce();
+    let beg = format!("__ORIGAMI_PB_{id}__");
+    let end = format!("__ORIGAMI_PE_{id}__");
+    let start = session.ring_head();
+    let cmd = format!(
+        "echo {}; uname -s 2>/dev/null || echo unknown; \
+(command -v gzip >/dev/null 2>&1 || which gzip >/dev/null 2>&1) && echo GZIP=1 || echo GZIP=0; \
+(command -v uuencode >/dev/null 2>&1 || which uuencode >/dev/null 2>&1) && echo UU=1 || echo UU=0; \
+(command -v base64 >/dev/null 2>&1 || which base64 >/dev/null 2>&1) && echo B64=1 || echo B64=0; \
+(command -v cksum >/dev/null 2>&1 || which cksum >/dev/null 2>&1) && echo CKSUM=1 || echo CKSUM=0; \
+echo {}\r",
+        split_marker(&beg),
+        split_marker(&end),
+    );
+    session.send_str(&cmd)?;
+    let end_off = session.wait_pattern(&end, timeout.min(Duration::from_secs(15)), start)?;
+    let raw = session.read_range(start, end_off + end.len() as u64);
+    let body = extract_between(&raw, &beg, &end)?;
+    let os = body
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.contains('='))
+        .unwrap_or("unknown")
+        .to_owned();
+    Ok(ShellInfo {
+        os,
+        has_gzip: parse_probe_bool(body, "GZIP"),
+        has_uuencode: parse_probe_bool(body, "UU"),
+        has_base64: parse_probe_bool(body, "B64"),
+        has_cksum: parse_probe_bool(body, "CKSUM"),
+    })
+}
+
+fn read_after_end<S: InputSink>(
+    session: &LeaseSession<S>,
+    start: u64,
+    end_off: u64,
+    end_marker: &str,
+) -> String {
+    let min_end = end_off + end_marker.len() as u64;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let head = session.ring_head();
+        let text = session.read_range(start, head.max(min_end));
+        if let Some(pos) = text.find(end_marker) {
+            let after = &text[pos + end_marker.len()..];
+            if after.contains('\n') || after.contains('\r') || Instant::now() >= deadline {
+                return text;
+            }
+        }
+        if Instant::now() >= deadline {
+            return text;
+        }
+        let _ = session.wait_change(head, Duration::from_millis(20));
+    }
+}
+
+fn exec_inline<S: InputSink>(
+    session: &mut LeaseSession<S>,
+    command: &str,
+    os: &str,
+    timeout: Duration,
+    staged: bool,
+) -> Result<ExecResult, GuestError> {
+    let started = Instant::now();
+    let id = next_nonce();
+    let beg = format!("__ORIGAMI_XB_{id}__");
+    let end = format!("__ORIGAMI_XE_{id}__");
+    let start = session.ring_head();
+    let cmd = if command.contains('\n') {
+        format!(
+            "echo {}; (\n{}\n); _orc=$?; echo {}$_orc\r",
+            split_marker(&beg),
+            command.trim_end_matches('\n'),
+            split_marker(&end),
+        )
+    } else {
+        format!(
+            "echo {}; ( {} ); _orc=$?; echo {}$_orc\r",
+            split_marker(&beg),
+            command,
+            split_marker(&end),
+        )
+    };
+    session.send_str(&cmd)?;
+    let end_off = session.wait_pattern(&end, timeout, start)?;
+    let raw = read_after_end(session, start, end_off, &end);
+    let stdout = normalize_crlf(extract_between(&raw, &beg, &end)?);
+    let after_end = &raw[raw.find(&end).unwrap() + end.len()..];
+    let rc_tok = after_end
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('\r')
+        .trim();
+    let exit_code = rc_tok
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .parse::<i32>()
+        .map_err(|_| GuestError::Protocol(format!("invalid guest exit code {rc_tok:?}")))?;
+    Ok(ExecResult {
+        stdout,
+        exit_code,
+        duration_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+        os: os.to_owned(),
+        staged,
+    })
+}
+
+/// Normalize the shell and run `command`; commands >= 200 bytes stage through `serial_xfer`.
+pub fn exec<S: InputSink>(
+    session: &mut LeaseSession<S>,
+    command: &str,
+    opts: &LoginOpts,
+    timeout: Duration,
+) -> Result<ExecResult, GuestError> {
+    let deadline = Instant::now() + timeout;
+    let shell = normalize_shell(session, opts, remaining(deadline)?)?;
+    if command.len() < INLINE_CMD_LIMIT {
+        return exec_inline(session, command, &shell.os, remaining(deadline)?, false);
+    }
+    let started = Instant::now();
+    let nonce = next_nonce();
+    let remote = format!("/tmp/.origami-{nonce}.sh");
+    let enc = shell.preferred_encoding();
+    let gzip = shell.has_gzip && command.len() >= 512;
+    serial_xfer::put_bytes(session, command.as_bytes(), &remote, enc, gzip)
+        .map_err(|e| GuestError::Protocol(format!("stage script to {remote}: {e}")))?;
+    let q = shell_quote(&remote);
+    let runner = format!("/bin/sh {q}; _orc=$?; rm -f {q}; exit $_orc");
+    let mut res = exec_inline(session, &runner, &shell.os, remaining(deadline)?, true)?;
+    res.duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    Ok(res)
+}
+
+/// Drive transitions from the current classified state toward `target`.
+pub fn boot_to<S: InputSink>(
+    session: &mut LeaseSession<S>,
+    target: BootTarget,
+    opts: &LoginOpts,
+    timeout: Duration,
+) -> Result<Value, GuestError> {
+    let deadline = Instant::now() + timeout;
+    let mut sent_esc = false;
+    let mut sent_menu_choice = false;
+    let mut sent_boot = false;
+
+    loop {
+        let prompt = session.classify();
+        match target {
+            BootTarget::Prom => {
+                if prompt.state.is_prom() {
+                    return Ok(json!({
+                        "target": target.as_str(),
+                        "state": prompt.state.as_str(),
+                        "matched_line": prompt.matched_line,
+                    }));
+                }
+                let h = session.ring_head();
+                match prompt.state {
+                    GuestState::ArcsMenu => {
+                        session.send_str("5\r")?;
+                    }
+                    GuestState::Unknown if !sent_esc => {
+                        session.send_bytes(b"\x1b")?;
+                        sent_esc = true;
+                    }
+                    GuestState::UnixShell
+                    | GuestState::Login
+                    | GuestState::Password
+                    | GuestState::Tset => {
+                        return Err(GuestError::Protocol(format!(
+                            "guest is already past firmware at '{}'",
+                            prompt.state.as_str()
+                        )));
+                    }
+                    _ => {}
+                }
+                let _ = session.wait_change(h, POLL_STEP.min(remaining(deadline)?));
+            }
+            BootTarget::Login => {
+                if matches!(
+                    prompt.state,
+                    GuestState::Login | GuestState::Password | GuestState::Tset | GuestState::UnixShell
+                ) {
+                    return Ok(json!({
+                        "target": target.as_str(),
+                        "state": prompt.state.as_str(),
+                        "matched_line": prompt.matched_line,
+                    }));
+                }
+                let h = session.ring_head();
+                match prompt.state {
+                    GuestState::ArcsMenu if !sent_menu_choice => {
+                        session.send_str("1\r")?;
+                        sent_menu_choice = true;
+                    }
+                    GuestState::ArcsMonitor if !sent_boot => {
+                        session.send_str("boot\r")?;
+                        sent_boot = true;
+                    }
+                    GuestState::Elilo if !sent_boot => {
+                        session.send_str("\r")?;
+                        sent_boot = true;
+                    }
+                    GuestState::EfiShell if !sent_boot => {
+                        session.send_str("exit\r")?;
+                        sent_boot = true;
+                    }
+                    _ => {}
+                }
+                let _ = session.wait_change(h, POLL_STEP.min(remaining(deadline)?));
+            }
+            BootTarget::Shell | BootTarget::Desktop => {
+                if matches!(
+                    prompt.state,
+                    GuestState::Login | GuestState::Password | GuestState::Tset | GuestState::UnixShell
+                ) {
+                    let shell = normalize_shell(session, opts, remaining(deadline)?)?;
+                    if target == BootTarget::Shell {
+                        return Ok(json!({
+                            "target": target.as_str(),
+                            "state": GuestState::UnixShell.as_str(),
+                            "os": shell.os,
+                            "encoders": {
+                                "gzip": shell.has_gzip,
+                                "uuencode": shell.has_uuencode,
+                                "base64": shell.has_base64,
+                                "cksum": shell.has_cksum,
+                            },
+                        }));
+                    }
+                    return boot_desktop(session, &shell, remaining(deadline)?);
+                }
+                let h = session.ring_head();
+                match prompt.state {
+                    GuestState::ArcsMenu if !sent_menu_choice => {
+                        session.send_str("1\r")?;
+                        sent_menu_choice = true;
+                    }
+                    GuestState::ArcsMonitor if !sent_boot => {
+                        session.send_str("boot\r")?;
+                        sent_boot = true;
+                    }
+                    GuestState::Elilo if !sent_boot => {
+                        session.send_str("\r")?;
+                        sent_boot = true;
+                    }
+                    GuestState::EfiShell if !sent_boot => {
+                        session.send_str("exit\r")?;
+                        sent_boot = true;
+                    }
+                    _ => {}
+                }
+                let _ = session.wait_change(h, POLL_STEP.min(remaining(deadline)?));
+            }
+        }
+        let _ = remaining(deadline)?;
+    }
+}
+
+fn boot_desktop<S: InputSink>(
+    session: &mut LeaseSession<S>,
+    shell: &ShellInfo,
+    timeout: Duration,
+) -> Result<Value, GuestError> {
+    let deadline = Instant::now() + timeout;
+    let check_cmd = "ps -ef 2>/dev/null || ps aux 2>/dev/null";
+    let check = exec_inline(session, check_cmd, &shell.os, remaining(deadline)?, false)?;
+    let dm_running = |out: &str| {
+        out.lines().any(|l| {
+            let t = l.trim();
+            t.contains("xdm")
+                || t.contains("gdm")
+                || t.contains("kdm")
+                || t.contains("Xsgi")
+                || t.contains("Xorg")
+        })
+    };
+    let started_dm = if dm_running(&check.stdout) {
+        false
+    } else {
+        let start_cmd = "if [ -x /etc/init.d/xdm ]; then /etc/init.d/xdm start; elif [ -x /usr/bin/X11/xdm ]; then /usr/bin/X11/xdm; else echo NO_XDM; fi";
+        let start = exec_inline(session, start_cmd, &shell.os, remaining(deadline)?, false)?;
+        if start.stdout.contains("NO_XDM") {
+            return Err(GuestError::Protocol(
+                "no display manager (xdm) found on guest".into(),
+            ));
+        }
+        let recheck = exec_inline(session, check_cmd, &shell.os, remaining(deadline)?, false)?;
+        if !dm_running(&recheck.stdout) {
+            return Err(GuestError::Protocol(
+                "display manager did not start on guest".into(),
+            ));
+        }
+        true
+    };
+    // Pixel/HID login confirmation is deferred to the display/input layer.
+    Ok(json!({
+        "target": "desktop",
+        "state": "desktop",
+        "os": shell.os,
+        "display_manager": "running",
+        "started_dm": started_dm,
+        "visual_confirm": "pending_4b_hook",
+    }))
+}
+
+/// Default timeout helper when callers omit `timeout_ms`.
+pub fn timeout_or_default(ms: Option<u64>) -> Duration {
+    ms.map(Duration::from_millis).unwrap_or(DEFAULT_TIMEOUT)
+}
+
+/// Push raw bytes into `remote_path` on the guest over the serial transport.
+pub fn put_via_serial<S: InputSink>(
+    session: &mut LeaseSession<S>,
+    opts: &LoginOpts,
+    data: &[u8],
+    remote_path: &str,
+    timeout: Duration,
+) -> Result<Value, GuestError> {
+    let shell = normalize_shell(session, opts, timeout)?;
+    let enc = shell.preferred_encoding();
+    let gzip = shell.has_gzip && data.len() >= 512;
+    let res = serial_xfer::put_bytes(session, data, remote_path, enc, gzip)
+        .map_err(|e| GuestError::Protocol(format!("serial put to {remote_path}: {e}")))?;
+    Ok(json!({
+        "path": remote_path,
+        "transport": "serial",
+        "bytes": res.bytes,
+        "crc": res.crc,
+        "encoding": res.encoding.as_str(),
+        "gzip": res.gzip,
+    }))
+}
+
+/// Pull raw bytes from `remote_path` on the guest over the serial transport.
+pub fn get_via_serial<S: InputSink>(
+    session: &mut LeaseSession<S>,
+    opts: &LoginOpts,
+    remote_path: &str,
+    timeout: Duration,
+) -> Result<(Vec<u8>, u32), GuestError> {
+    let shell = normalize_shell(session, opts, timeout)?;
+    let enc = shell.preferred_encoding();
+    let gzip = shell.has_gzip;
+    let (bytes, res) = serial_xfer::get_bytes(session, remote_path, enc, gzip)
+        .map_err(|e| GuestError::Protocol(format!("serial get from {remote_path}: {e}")))?;
+    let (crc, _) = cksum_bytes(&bytes);
+    debug_assert_eq!(crc, res.crc);
+    Ok((bytes, res.crc))
+}
+
+/// Read all bytes from `reader` into memory for serial transfer.
+pub fn read_payload(reader: &mut dyn Read) -> Result<Vec<u8>, GuestError> {
+    let mut data = Vec::new();
+    reader
+        .read_to_end(&mut data)
+        .map_err(|e| GuestError::Io(e.to_string()))?;
+    Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::{Config, Notice, RingWriter};
+    use std::io;
+    use std::sync::Mutex;
+
+    #[test]
+    fn stage1_classifies_all_prompt_classes() {
+        let cases = [
+            ("001c01-L1> ", GuestState::L1),
+            ("L1> ", GuestState::L1),
+            ("L1 ", GuestState::L1),
+            ("System Maintenance Menu\n\nEnter Choice: ", GuestState::ArcsMenu),
+            ("System Maintenance Menu\n1) Start System\n", GuestState::ArcsMenu),
+            (">> ", GuestState::ArcsMonitor),
+            ("Shell> ", GuestState::EfiShell),
+            ("fs0:\\> ", GuestState::EfiShell),
+            ("FS12:\\> ", GuestState::EfiShell),
+            ("ELILO boot: ", GuestState::Elilo),
+            ("POD 001c01-0> ", GuestState::Pod),
+            ("sash: ", GuestState::Sash),
+            ("TERM = (vt100) ", GuestState::Tset),
+            ("Password: ", GuestState::Password),
+            ("octane login: ", GuestState::Login),
+            ("[root@host ~]# ", GuestState::UnixShell),
+            ("user@box:~$ ", GuestState::UnixShell),
+            ("iris% ", GuestState::UnixShell),
+            ("ORIGAMIsh> ", GuestState::UnixShell),
+            ("Loading kernel...", GuestState::Unknown),
+        ];
+        for (tail, expected) in cases {
+            let got = classify_console(tail);
+            assert_eq!(got.state, expected, "tail={tail:?} got={got:?}");
+            assert!(got.offset <= tail.len());
+        }
+        let log_line = classify_console("L1 cache parity error on CPU 0");
+        assert_eq!(log_line.state, GuestState::Unknown);
+    }
+
+    #[test]
+    fn transport_auto_selection_priority_and_pull_restrictions() {
+        let full = TransportProbe {
+            nfs_available: true,
+            ssh_available: true,
+            has_tape: true,
+            has_cdrom: true,
+        };
+        assert_eq!(
+            select_cp_transport(CpTransport::Auto, CpDirection::Push, &full).unwrap(),
+            CpTransport::Nfs
+        );
+        let no_nfs = TransportProbe {
+            nfs_available: false,
+            ..full
+        };
+        assert_eq!(
+            select_cp_transport(CpTransport::Auto, CpDirection::Push, &no_nfs).unwrap(),
+            CpTransport::Ssh
+        );
+        let tape_only = TransportProbe {
+            has_tape: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            select_cp_transport(CpTransport::Auto, CpDirection::Pull, &tape_only).unwrap(),
+            CpTransport::Tape
+        );
+        let cd_only = TransportProbe {
+            has_cdrom: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            select_cp_transport(CpTransport::Auto, CpDirection::Push, &cd_only).unwrap(),
+            CpTransport::Cdrom
+        );
+        assert_eq!(
+            select_cp_transport(CpTransport::Auto, CpDirection::Pull, &cd_only).unwrap(),
+            CpTransport::Serial
+        );
+        assert!(select_cp_transport(CpTransport::Cdrom, CpDirection::Pull, &cd_only).is_err());
+        assert_eq!(
+            select_cp_transport(CpTransport::Auto, CpDirection::Push, &TransportProbe::default())
+                .unwrap(),
+            CpTransport::Serial
+        );
+    }
+
+    struct MockResponder {
+        writer: Arc<Mutex<RingWriter>>,
+        pending: String,
+        state: &'static str,
+        dm_running: bool,
+    }
+
+    struct MockSink(Arc<Mutex<MockResponder>>);
+
+    impl InputSink for MockSink {
+        fn write_input(&mut self, data: &[u8], _timeout: Duration) -> io::Result<()> {
+            let mut r = self.0.lock().unwrap();
+            let s = String::from_utf8_lossy(data);
+            r.pending.push_str(&s);
+            let mut emit = String::new();
+            while let Some(pos) = r.pending.find(|c| c == '\r' || c == '\n') {
+                let line = r.pending[..pos].to_owned();
+                r.pending.drain(..=pos);
+                emit.push_str(&format!("{line}\r\n"));
+                match r.state {
+                    "arcs-menu" if line.trim() == "1" => {
+                        r.state = "login";
+                        emit.push_str("IRIX login: ");
+                    }
+                    "arcs-menu" if line.trim() == "5" => {
+                        r.state = "arcs-monitor";
+                        emit.push_str(">> ");
+                    }
+                    "arcs-monitor" if line.trim() == "boot" => {
+                        r.state = "login";
+                        emit.push_str("IRIX login: ");
+                    }
+                    "login" => {
+                        r.state = "tset";
+                        emit.push_str("TERM = (vt100) ");
+                    }
+                    "tset" => {
+                        r.state = "shell";
+                        emit.push_str("iris# ");
+                    }
+                    "shell" => {
+                        if line.trim() == "/bin/sh" {
+                            emit.push_str("$ ");
+                        } else if line.contains("PS1='ORIGAMI''sh> '") {
+                            emit.push_str(NORMALIZED_PROMPT);
+                        } else if line.replace("''", "").contains("__ORIGAMI_PB_") {
+                            let stripped = line.replace("''", "");
+                            let pb = extract_tok(&stripped, "__ORIGAMI_PB_");
+                            let pe = extract_tok(&stripped, "__ORIGAMI_PE_");
+                            emit.push_str(&format!(
+                                "{pb}\r\nIRIX64\r\nGZIP=0\r\nUU=1\r\nB64=1\r\nCKSUM=1\r\n{pe}\r\n{NORMALIZED_PROMPT}"
+                            ));
+                        } else if line.replace("''", "").contains("__ORIGAMI_XB_") {
+                            let stripped = line.replace("''", "");
+                            let xb = extract_tok(&stripped, "__ORIGAMI_XB_");
+                            let xe = extract_tok(&stripped, "__ORIGAMI_XE_");
+                            if line.contains("ps -ef") {
+                                let out = if r.dm_running {
+                                    "root 100 1 0 /usr/bin/X11/xdm\r\n"
+                                } else {
+                                    "root 1 0 0 init\r\n"
+                                };
+                                emit.push_str(&format!("{xb}\r\n{out}{xe}0\r\n{NORMALIZED_PROMPT}"));
+                            } else if line.contains("/etc/init.d/xdm start") {
+                                r.dm_running = true;
+                                emit.push_str(&format!("{xb}\r\n{xe}0\r\n{NORMALIZED_PROMPT}"));
+                            } else if line.contains("exit 42") {
+                                emit.push_str(&format!(
+                                    "{xb}\r\nboom\r\n{xe}42\r\n{NORMALIZED_PROMPT}"
+                                ));
+                            } else {
+                                emit.push_str(&format!(
+                                    "{xb}\r\nok\r\n{xe}0\r\n{NORMALIZED_PROMPT}"
+                                ));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !emit.is_empty() {
+                r.writer.lock().unwrap().append(emit.as_bytes());
+            }
+            Ok(())
+        }
+    }
+
+    fn extract_tok(s: &str, prefix: &str) -> String {
+        let start = s.find(prefix).unwrap();
+        let rest = &s[start..];
+        let end = rest
+            .find(';')
+            .or_else(|| rest.find('$'))
+            .or_else(|| rest.find('\r'))
+            .or_else(|| rest.find('\n'))
+            .unwrap_or(rest.len());
+        rest[..end].trim().to_owned()
+    }
+
+    fn setup_broker(
+        initial: &'static str,
+        banner: &[u8],
+    ) -> (Arc<Broker<MockSink>>, Arc<Mutex<MockResponder>>) {
+        let (writer_tmp, _ring_tmp) = crate::broker::ring::new(1024);
+        let state = Arc::new(Mutex::new(MockResponder {
+            writer: Arc::new(Mutex::new(writer_tmp)),
+            pending: String::new(),
+            state: initial,
+            dm_running: false,
+        }));
+        let (broker, writer) = Broker::new(Config::default(), banner, MockSink(state.clone()));
+        state.lock().unwrap().writer = Arc::new(Mutex::new(writer));
+        (broker, state)
+    }
+
+    #[test]
+    fn boot_to_prom_shell_desktop_and_lease_takeover() {
+        let (broker, _state) =
+            setup_broker("arcs-menu", b"System Maintenance Menu\r\nEnter Choice: ");
+
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let notices_cb = notices.clone();
+        let viewer = broker.connect(Some(Arc::new(move |n: Notice| {
+            notices_cb.lock().unwrap().push(n);
+        })));
+        viewer.lease().unwrap();
+
+        let err = LeaseSession::acquire(&broker, None, false).err().unwrap();
+        assert!(matches!(err, GuestError::LeaseHeld(id) if id == viewer.id().0));
+
+        let mut sess = LeaseSession::acquire(&broker, None, true).unwrap();
+        assert_eq!(
+            *notices.lock().unwrap(),
+            vec![Notice::LeaseBroken { ctrl_u: false }]
+        );
+
+        let prom = boot_to(&mut sess, BootTarget::Prom, &LoginOpts::default(), Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(prom["state"], "arcs-monitor");
+
+        let shell = boot_to(&mut sess, BootTarget::Shell, &LoginOpts::default(), Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(shell["state"], "unix-shell");
+        assert_eq!(shell["os"], "IRIX64");
+
+        let res = exec(&mut sess, "echo boom; exit 42", &LoginOpts::default(), Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(res.stdout, "boom\n");
+        assert_eq!(res.exit_code, 42);
+        assert!(!res.staged);
+
+        let desk = boot_to(
+            &mut sess,
+            BootTarget::Desktop,
+            &LoginOpts::default(),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(desk["state"], "desktop");
+        assert_eq!(desk["display_manager"], "running");
+        assert_eq!(desk["started_dm"], true);
+        assert_eq!(desk["visual_confirm"], "pending_4b_hook");
+    }
+}

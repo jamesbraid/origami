@@ -113,6 +113,11 @@ pub enum Action {
         #[command(subcommand)]
         action: PortAction,
     },
+    /// Inspect, boot, execute commands, copy files, and script guest consoles
+    Guest {
+        #[command(subcommand)]
+        action: GuestAction,
+    },
     /// Configure and drive guest OS installation
     Install {
         #[command(subcommand)]
@@ -489,6 +494,128 @@ impl PortProtocol {
         match self {
             Self::Raw => "raw",
             Self::Rfc2217 => "rfc2217",
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GuestAction {
+    /// Classify the active console prompt
+    State {
+        /// Serial line (default: primary console)
+        #[arg(short = 'l', long, value_name = "UART")]
+        line: Option<String>,
+    },
+    /// Drive guest boot transitions to firmware, login, shell, or desktop
+    Boot {
+        #[arg(long, value_enum)]
+        to: GuestBootTarget,
+        #[arg(long, default_value = "root")]
+        user: String,
+        #[arg(long)]
+        password: Option<String>,
+        /// Serial line (default: primary console)
+        #[arg(short = 'l', long, value_name = "UART")]
+        line: Option<String>,
+        /// Timeout in milliseconds
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// Force-release an existing console input lease
+        #[arg(long)]
+        take_lease: bool,
+    },
+    /// Execute a command or script inside a normalized guest /bin/sh
+    Exec {
+        #[arg(
+            value_name = "COMMAND",
+            required_unless_present = "script",
+            conflicts_with = "script"
+        )]
+        command: Option<String>,
+        /// Host script file to stage and execute on the guest
+        #[arg(long, value_name = "FILE", conflicts_with = "command")]
+        script: Option<PathBuf>,
+        #[arg(long, default_value = "root")]
+        user: String,
+        #[arg(long)]
+        password: Option<String>,
+        /// Serial line (default: primary console)
+        #[arg(short = 'l', long, value_name = "UART")]
+        line: Option<String>,
+        /// Timeout in milliseconds
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// Force-release an existing console input lease
+        #[arg(long)]
+        take_lease: bool,
+    },
+    /// Copy a file between host and guest (use guest:<PATH> prefix)
+    Cp {
+        #[arg(value_name = "SRC")]
+        src: String,
+        #[arg(value_name = "DST")]
+        dst: String,
+        /// Transport selection (auto prefers nfs -> ssh -> tape -> cdrom -> serial)
+        #[arg(long, value_enum, default_value = "auto")]
+        via: GuestCpVia,
+        /// Serial line (default: primary console)
+        #[arg(short = 'l', long, value_name = "UART")]
+        line: Option<String>,
+        /// Force-release an existing console input lease
+        #[arg(long)]
+        take_lease: bool,
+    },
+    /// Run a TOML console interaction scenario
+    Interact {
+        #[arg(value_name = "SCENARIO.toml")]
+        scenario: PathBuf,
+        /// Serial line (default: primary console)
+        #[arg(short = 'l', long, value_name = "UART")]
+        line: Option<String>,
+        /// Force-release an existing console input lease
+        #[arg(long)]
+        take_lease: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum GuestBootTarget {
+    Prom,
+    Login,
+    Shell,
+    Desktop,
+}
+
+impl GuestBootTarget {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Prom => "prom",
+            Self::Login => "login",
+            Self::Shell => "shell",
+            Self::Desktop => "desktop",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum GuestCpVia {
+    Auto,
+    Nfs,
+    Ssh,
+    Tape,
+    Cdrom,
+    Serial,
+}
+
+impl GuestCpVia {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Nfs => "nfs",
+            Self::Ssh => "ssh",
+            Self::Tape => "tape",
+            Self::Cdrom => "cdrom",
+            Self::Serial => "serial",
         }
     }
 }

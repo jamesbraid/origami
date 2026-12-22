@@ -401,6 +401,122 @@ pub fn serial_get(
     crate::serial_xfer::get_file(&mut ch, remote_path, local_path, encoding, gzip)
 }
 
+fn guest_client(dir: &Path, timeout: Duration) -> Result<Client> {
+    let record = read(dir)?;
+    Client::connect_endpoint(
+        record.control_port,
+        record.control_socket.as_deref(),
+        timeout,
+    )
+    .map_err(|_| "the machine's runner does not answer".into())
+}
+
+/// Classify the active guest console prompt (`GET /v1/guest/state`).
+pub fn guest_state(dir: &Path, line: &str) -> Result<serde_json::Value> {
+    let mut client = guest_client(dir, CONNECT)?;
+    client
+        .guest_state(line)
+        .map_err(|e| format!("guest state: {e}").into())
+}
+
+/// Drive guest boot transitions (`POST /v1/guest/boot`).
+#[allow(clippy::too_many_arguments)]
+pub fn guest_boot(
+    dir: &Path,
+    to: &str,
+    user: Option<&str>,
+    password: Option<&str>,
+    line: &str,
+    timeout_ms: Option<u64>,
+    take_lease: bool,
+) -> Result<serde_json::Value> {
+    let timeout = timeout_ms
+        .map(|ms| Duration::from_millis(ms.saturating_add(5_000)))
+        .unwrap_or(Duration::from_secs(60));
+    let mut client = guest_client(dir, timeout)?;
+    let body = serde_json::json!({
+        "to": to,
+        "user": user,
+        "password": password,
+        "line": line,
+        "timeout_ms": timeout_ms,
+        "take_lease": take_lease,
+    });
+    client
+        .guest_boot(&body, timeout)
+        .map_err(|e| format!("guest boot: {e}").into())
+}
+
+/// Run a command or script inside a normalized guest `/bin/sh` (`POST /v1/guest/exec`).
+#[allow(clippy::too_many_arguments)]
+pub fn guest_exec(
+    dir: &Path,
+    command: &str,
+    user: Option<&str>,
+    password: Option<&str>,
+    line: &str,
+    timeout_ms: Option<u64>,
+    take_lease: bool,
+) -> Result<serde_json::Value> {
+    let timeout = timeout_ms
+        .map(|ms| Duration::from_millis(ms.saturating_add(10_000)))
+        .unwrap_or(Duration::from_secs(120));
+    let mut client = guest_client(dir, timeout)?;
+    let body = serde_json::json!({
+        "command": command,
+        "user": user,
+        "password": password,
+        "line": line,
+        "timeout_ms": timeout_ms,
+        "take_lease": take_lease,
+    });
+    client
+        .guest_exec(&body, timeout)
+        .map_err(|e| format!("guest exec: {e}").into())
+}
+
+/// Push a local file to a guest path via `PUT /v1/guest/files`.
+pub fn guest_cp_put(
+    dir: &Path,
+    local_path: &Path,
+    remote_path: &str,
+    via: &str,
+    line: &str,
+    take_lease: bool,
+) -> Result<serde_json::Value> {
+    let mut file = std::fs::File::open(local_path)?;
+    let mut client = guest_client(dir, Duration::from_secs(120))?;
+    client
+        .guest_put_file(remote_path, via, line, take_lease, None, None, &mut file)
+        .map_err(|e| format!("guest cp: {e}").into())
+}
+
+/// Pull a guest file to a local path via `GET /v1/guest/files`.
+pub fn guest_cp_get(
+    dir: &Path,
+    remote_path: &str,
+    local_path: &Path,
+    via: &str,
+    line: &str,
+    take_lease: bool,
+) -> Result<serde_json::Value> {
+    if let Some(parent) = local_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = std::fs::File::create(local_path)?;
+    let mut client = guest_client(dir, Duration::from_secs(120))?;
+    let (bytes, transport, crc) = client
+        .guest_get_file(remote_path, via, line, take_lease, None, None, &mut file)
+        .map_err(|e| format!("guest cp: {e}"))?;
+    Ok(serde_json::json!({
+        "path": remote_path,
+        "local": local_path.display().to_string(),
+        "transport": transport,
+        "bytes": bytes,
+        "crc": crc,
+    }))
+}
+
 /// List active brokered UARTs from a running machine.
 pub fn serial_list(dir: &Path) -> Result<serde_json::Value> {
     call_json(dir, "serial list", &Request::SerialList {})

@@ -5,8 +5,9 @@ use crate::link::{Link, LinkSink};
 use crate::rfc2217::PortBridge;
 use origami_engine::{Control, RunState, Session, Stop};
 use origami_protocol::{
-    BootOffsetData, Conn, ConsoleData, ErrorKind, Event, EventSender, Handler, Outcome,
-    PcapSource, RawStream, Reply, Request, Verb,
+    BootOffsetData, Conn, ConsoleData, ErrorKind, Event, EventSender, GuestBootParams,
+    GuestExecParams, GuestFileParams, GuestFileStream, Handler, Outcome, PcapSource, RawStream,
+    Reply, Request, Verb,
 };
 use serde_json::json;
 use std::collections::HashMap;
@@ -753,6 +754,305 @@ impl Host {
             .map_err(|e| Reply::err(ErrorKind::Io, format!("console: {e}")))
     }
 
+    fn forwards_list(&self) -> Vec<origami_machine::PortForward> {
+        self.forwards
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(|| self.meta.forward_rules.clone())
+    }
+
+    fn machine_dir(&self) -> Option<&Path> {
+        (!self.meta.dir.is_empty()).then(|| Path::new(&self.meta.dir))
+    }
+
+    fn guest_lease(
+        &self,
+        line: &str,
+        take_lease: bool,
+    ) -> Result<(Arc<SerialLine>, crate::guest::LeaseSession<LinkSink>), Reply> {
+        let target = self.resolve_line(line)?;
+        self.link_ensure_line(&target)?;
+        let sess = crate::guest::LeaseSession::acquire(&target.broker, None, take_lease)
+            .map_err(|e| e.into_reply())?;
+        Ok((target, sess))
+    }
+
+    fn login_opts(user: Option<String>, password: Option<String>) -> crate::guest::LoginOpts {
+        crate::guest::LoginOpts {
+            user: user.filter(|u| !u.is_empty()).unwrap_or_else(|| "root".into()),
+            password,
+        }
+    }
+
+    fn guest_ssh_port(&self) -> Option<u16> {
+        self.forwards_list()
+            .into_iter()
+            .find(|f| f.protocol == "tcp" && f.guest_port == 22 && f.host_port > 0)
+            .map(|f| f.host_port)
+    }
+
+    fn guest_put_cdrom(&self, data: &[u8], remote_path: &str) -> Result<serde_json::Value, Reply> {
+        let drive = self
+            .machine_dir()
+            .and_then(|d| origami_machine::read_machine(d).ok())
+            .and_then(|f| f.drive.into_iter().find(|d| d.kind == "cdrom").map(|d| d.name))
+            .or_else(|| self.cdroms.first().cloned())
+            .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "no cdrom drive attached"))?;
+        let media_dir = self.media_dir()?;
+        let seq = self.media_seq.fetch_add(1, Ordering::Relaxed);
+        let stage_dir = media_dir.join(format!(".guest-cp-{}-{seq}", std::process::id()));
+        let iso_path = media_dir.join(format!("guest-cp-{}-{seq}.iso", std::process::id()));
+        struct Cleanup(PathBuf, PathBuf, bool);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+                if self.2 {
+                    let _ = std::fs::remove_file(&self.1);
+                }
+            }
+        }
+        let mut cleanup = Cleanup(stage_dir.clone(), iso_path.clone(), true);
+        let file_name = Path::new(remote_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("payload");
+        std::fs::create_dir_all(&stage_dir)
+            .and_then(|()| std::fs::write(stage_dir.join(file_name), data))
+            .and_then(|()| {
+                let f = std::fs::File::create(&iso_path)?;
+                origami_media::iso9660::build_from_dir(&stage_dir, "ORIGAMI_CP", BufWriter::new(f))
+            })
+            .map_err(|e| Reply::err(ErrorKind::Io, format!("build cdrom payload: {e}")))?;
+        self.session
+            .media(&drive, Some(&iso_path))
+            .map_err(engine_error)?;
+        cleanup.2 = false;
+        let prev = self
+            .loaded_media
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(drive.clone(), iso_path.clone());
+        if let Some(p) = prev {
+            let _ = std::fs::remove_file(p);
+        }
+        self.current_media
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(drive.clone(), iso_path);
+        let (crc, bytes) = origami_media::cksum::cksum_bytes(data);
+        Ok(json!({
+            "path": remote_path,
+            "transport": "cdrom",
+            "drive": drive,
+            "bytes": bytes,
+            "crc": crc,
+        }))
+    }
+
+    fn guest_put_tape(&self, data: &[u8], remote_path: &str) -> Result<serde_json::Value, Reply> {
+        let drive = self
+            .machine_dir()
+            .and_then(|d| origami_machine::read_machine(d).ok())
+            .and_then(|f| f.drive.into_iter().find(|d| d.kind == "tape").map(|d| d.name))
+            .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "no tape drive attached"))?;
+        let media_dir = self.media_dir()?;
+        let seq = self.media_seq.fetch_add(1, Ordering::Relaxed);
+        let stage_dir = media_dir.join(format!(".guest-tap-{}-{seq}", std::process::id()));
+        let tap_path = media_dir.join(format!("guest-tap-{}-{seq}.tap", std::process::id()));
+        struct Cleanup(PathBuf, PathBuf, bool);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+                if self.2 {
+                    let _ = std::fs::remove_file(&self.1);
+                }
+            }
+        }
+        let mut cleanup = Cleanup(stage_dir.clone(), tap_path.clone(), true);
+        let file_name = Path::new(remote_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("payload");
+        std::fs::create_dir_all(&stage_dir)
+            .and_then(|()| std::fs::write(stage_dir.join(file_name), data))
+            .and_then(|()| {
+                let mut tar = Vec::new();
+                origami_media::tap::pack_dir_to_tar(&stage_dir, &mut tar)?;
+                let f = std::fs::File::create(&tap_path)?;
+                origami_media::tap::tar_to_tap(
+                    std::io::Cursor::new(tar),
+                    BufWriter::new(f),
+                    origami_media::tap::DEFAULT_BLOCK_SIZE,
+                )
+            })
+            .map_err(|e| Reply::err(ErrorKind::Io, format!("build tape payload: {e}")))?;
+        self.session
+            .media(&drive, Some(&tap_path))
+            .map_err(engine_error)?;
+        cleanup.2 = false;
+        let prev = self
+            .loaded_media
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(drive.clone(), tap_path.clone());
+        if let Some(p) = prev {
+            let _ = std::fs::remove_file(p);
+        }
+        self.current_media
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(drive.clone(), tap_path);
+        let (crc, bytes) = origami_media::cksum::cksum_bytes(data);
+        Ok(json!({
+            "path": remote_path,
+            "transport": "tape",
+            "drive": drive,
+            "bytes": bytes,
+            "crc": crc,
+        }))
+    }
+
+    fn guest_put_nfs(&self, data: &[u8], remote_path: &str) -> Result<serde_json::Value, Reply> {
+        let share = self
+            .machine_dir()
+            .and_then(|d| origami_machine::read_machine(d).ok())
+            .and_then(|f| f.share.into_iter().next())
+            .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "no NFS share configured"))?;
+        let file_name = Path::new(remote_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Reply::err(ErrorKind::BadRequest, "invalid remote path"))?;
+        let dst = share.path.join(file_name);
+        std::fs::write(&dst, data)
+            .map_err(|e| Reply::err(ErrorKind::Io, format!("write NFS share {}: {e}", dst.display())))?;
+        let (crc, bytes) = origami_media::cksum::cksum_bytes(data);
+        Ok(json!({
+            "path": remote_path,
+            "transport": "nfs",
+            "share": share.name,
+            "host_path": dst.display().to_string(),
+            "bytes": bytes,
+            "crc": crc,
+        }))
+    }
+
+    fn guest_put_ssh(&self, data: &[u8], remote_path: &str, user: &str) -> Result<serde_json::Value, Reply> {
+        let port = self
+            .guest_ssh_port()
+            .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "no TCP forward for guest port 22"))?;
+        let stage_dir = self.media_dir()?;
+        let seq = self.media_seq.fetch_add(1, Ordering::Relaxed);
+        let stage = stage_dir.join(format!(".ssh-put-{}-{seq}", std::process::id()));
+        std::fs::write(&stage, data)
+            .map_err(|e| Reply::err(ErrorKind::Io, format!("stage ssh payload: {e}")))?;
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(stage.clone());
+        let status = std::process::Command::new("scp")
+            .args([
+                "-q",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "StrictHostKeyChecking=no",
+                "-P",
+                &port.to_string(),
+            ])
+            .arg(&stage)
+            .arg(format!("{user}@127.0.0.1:{remote_path}"))
+            .output()
+            .map_err(|e| Reply::err(ErrorKind::Io, format!("run scp: {e}")))?;
+        if !status.status.success() {
+            return Err(Reply::err(
+                ErrorKind::Engine,
+                format!("scp failed: {}", String::from_utf8_lossy(&status.stderr).trim()),
+            ));
+        }
+        let (crc, bytes) = origami_media::cksum::cksum_bytes(data);
+        Ok(json!({
+            "path": remote_path,
+            "transport": "ssh",
+            "bytes": bytes,
+            "crc": crc,
+        }))
+    }
+
+    fn guest_get_nfs(&self, remote_path: &str) -> Result<GuestFileStream, Reply> {
+        let share = self
+            .machine_dir()
+            .and_then(|d| origami_machine::read_machine(d).ok())
+            .and_then(|f| f.share.into_iter().next())
+            .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "no NFS share configured"))?;
+        let file_name = Path::new(remote_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Reply::err(ErrorKind::BadRequest, "invalid remote path"))?;
+        let src = share.path.join(file_name);
+        let bytes = std::fs::read(&src)
+            .map_err(|e| Reply::err(ErrorKind::Io, format!("read NFS share {}: {e}", src.display())))?;
+        let (crc, len) = origami_media::cksum::cksum_bytes(&bytes);
+        Ok(GuestFileStream {
+            reader: Box::new(std::io::Cursor::new(bytes)),
+            len: Some(len),
+            transport: "nfs".into(),
+            crc: Some(crc),
+        })
+    }
+
+    fn guest_get_ssh(&self, remote_path: &str, user: &str) -> Result<GuestFileStream, Reply> {
+        let port = self
+            .guest_ssh_port()
+            .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "no TCP forward for guest port 22"))?;
+        let stage_dir = self.media_dir()?;
+        let seq = self.media_seq.fetch_add(1, Ordering::Relaxed);
+        let stage = stage_dir.join(format!(".ssh-get-{}-{seq}", std::process::id()));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(stage.clone());
+        let out = std::process::Command::new("scp")
+            .args([
+                "-q",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "StrictHostKeyChecking=no",
+                "-P",
+                &port.to_string(),
+            ])
+            .arg(format!("{user}@127.0.0.1:{remote_path}"))
+            .arg(&stage)
+            .output()
+            .map_err(|e| Reply::err(ErrorKind::Io, format!("run scp: {e}")))?;
+        if !out.status.success() {
+            return Err(Reply::err(
+                ErrorKind::Engine,
+                format!("scp failed: {}", String::from_utf8_lossy(&out.stderr).trim()),
+            ));
+        }
+        let bytes = std::fs::read(&stage)
+            .map_err(|e| Reply::err(ErrorKind::Io, format!("read scp output: {e}")))?;
+        let (crc, len) = origami_media::cksum::cksum_bytes(&bytes);
+        Ok(GuestFileStream {
+            reader: Box::new(std::io::Cursor::new(bytes)),
+            len: Some(len),
+            transport: "ssh".into(),
+            crc: Some(crc),
+        })
+    }
+
     fn log_path_for_stream(&self, stream: &str) -> Result<PathBuf, Reply> {
         if stream.is_empty()
             || stream.contains('/')
@@ -1207,6 +1507,147 @@ impl Handler for Host {
             file,
             path: tar_path,
         }))
+    }
+
+    fn guest_state(&self, line: &str) -> Result<serde_json::Value, Reply> {
+        let target = self.resolve_line(line)?;
+        let _ = target.link.ensure();
+        Ok(crate::guest::classify_broker(&target.broker).to_json())
+    }
+
+    fn guest_boot(&self, params: GuestBootParams) -> Result<serde_json::Value, Reply> {
+        let target_state =
+            crate::guest::BootTarget::parse(&params.to).map_err(|e| e.into_reply())?;
+        let (_line, mut sess) = self.guest_lease(&params.line, params.take_lease)?;
+        let opts = Self::login_opts(params.user, params.password);
+        let timeout = crate::guest::timeout_or_default(params.timeout_ms);
+        crate::guest::boot_to(&mut sess, target_state, &opts, timeout).map_err(|e| e.into_reply())
+    }
+
+    fn guest_exec(&self, params: GuestExecParams) -> Result<serde_json::Value, Reply> {
+        let (_line, mut sess) = self.guest_lease(&params.line, params.take_lease)?;
+        let opts = Self::login_opts(params.user, params.password);
+        let timeout = crate::guest::timeout_or_default(params.timeout_ms);
+        let res = crate::guest::exec(&mut sess, &params.command, &opts, timeout)
+            .map_err(|e| e.into_reply())?;
+        Ok(res.to_json())
+    }
+
+    fn guest_put_file(
+        &self,
+        params: GuestFileParams,
+        reader: &mut dyn Read,
+    ) -> Result<serde_json::Value, Reply> {
+        let requested =
+            crate::guest::CpTransport::parse(&params.via).map_err(|e| e.into_reply())?;
+        let forwards = self.forwards_list();
+        let probe = crate::guest::probe_transports(self.machine_dir(), &forwards);
+        let chosen = crate::guest::select_cp_transport(
+            requested,
+            crate::guest::CpDirection::Push,
+            &probe,
+        )
+        .map_err(|e| e.into_reply())?;
+        let data = crate::guest::read_payload(reader).map_err(|e| e.into_reply())?;
+        let opts = Self::login_opts(params.user, params.password);
+        let is_auto = requested == crate::guest::CpTransport::Auto;
+
+        let try_serial = || {
+            let (_line, mut sess) = self.guest_lease(&params.line, params.take_lease)?;
+            crate::guest::put_via_serial(
+                &mut sess,
+                &opts,
+                &data,
+                &params.path,
+                Duration::from_secs(60),
+            )
+            .map_err(|e| e.into_reply())
+        };
+
+        match chosen {
+            crate::guest::CpTransport::Nfs => self.guest_put_nfs(&data, &params.path).or_else(|e| {
+                if is_auto {
+                    try_serial()
+                } else {
+                    Err(e)
+                }
+            }),
+            crate::guest::CpTransport::Ssh => self
+                .guest_put_ssh(&data, &params.path, &opts.user)
+                .or_else(|e| {
+                    if is_auto {
+                        try_serial()
+                    } else {
+                        Err(e)
+                    }
+                }),
+            crate::guest::CpTransport::Tape => self.guest_put_tape(&data, &params.path),
+            crate::guest::CpTransport::Cdrom => self.guest_put_cdrom(&data, &params.path),
+            crate::guest::CpTransport::Serial => try_serial(),
+            crate::guest::CpTransport::Auto => unreachable!("auto resolved above"),
+        }
+    }
+
+    fn guest_get_file(&self, params: GuestFileParams) -> Result<GuestFileStream, Reply> {
+        let requested =
+            crate::guest::CpTransport::parse(&params.via).map_err(|e| e.into_reply())?;
+        let forwards = self.forwards_list();
+        let probe = crate::guest::probe_transports(self.machine_dir(), &forwards);
+        let chosen = crate::guest::select_cp_transport(
+            requested,
+            crate::guest::CpDirection::Pull,
+            &probe,
+        )
+        .map_err(|e| e.into_reply())?;
+        let opts = Self::login_opts(params.user, params.password);
+        let is_auto = requested == crate::guest::CpTransport::Auto;
+
+        let try_serial = || {
+            let (_line, mut sess) = self.guest_lease(&params.line, params.take_lease)?;
+            let (bytes, crc) = crate::guest::get_via_serial(
+                &mut sess,
+                &opts,
+                &params.path,
+                Duration::from_secs(60),
+            )
+            .map_err(|e| e.into_reply())?;
+            let len = bytes.len() as u64;
+            Ok(GuestFileStream {
+                reader: Box::new(std::io::Cursor::new(bytes)),
+                len: Some(len),
+                transport: "serial".into(),
+                crc: Some(crc),
+            })
+        };
+
+        match chosen {
+            crate::guest::CpTransport::Nfs => self.guest_get_nfs(&params.path).or_else(|e| {
+                if is_auto {
+                    try_serial()
+                } else {
+                    Err(e)
+                }
+            }),
+            crate::guest::CpTransport::Ssh => self
+                .guest_get_ssh(&params.path, &opts.user)
+                .or_else(|e| {
+                    if is_auto {
+                        try_serial()
+                    } else {
+                        Err(e)
+                    }
+                }),
+            crate::guest::CpTransport::Tape => Err(Reply::err(
+                ErrorKind::Unsupported,
+                "pulling a single file over tape requires drive eject --extract",
+            )),
+            crate::guest::CpTransport::Cdrom => Err(Reply::err(
+                ErrorKind::BadRequest,
+                "cdrom transport is read-only",
+            )),
+            crate::guest::CpTransport::Serial => try_serial(),
+            crate::guest::CpTransport::Auto => unreachable!("auto resolved above"),
+        }
     }
 
     fn screenshot_png(&self, head: u32) -> Result<Vec<u8>, Reply> {
@@ -1673,5 +2114,367 @@ mod multi_uart_tests {
         drop(server);
         drop(host);
         session.stop(Stop::Force).unwrap();
+    }
+
+    #[test]
+    fn guest_http_endpoints_boot_exec_staged_lease_and_cp_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("state")).unwrap();
+        let console_sock = dir.path().join("console.sock");
+        let listener = UnixListener::bind(&console_sock).unwrap();
+
+        let (link, tail) = Link::new_for_line(dir.path(), "console", true);
+        let (broker, writer) = Broker::new(Config::default(), &tail, LinkSink(link.clone()));
+        link.set_writer(writer);
+        link.set_socket(console_sock.clone());
+
+        let fake = FakeEngine::new();
+        let plan = LaunchPlan::new("fake", dir.path().to_path_buf(), json!({}));
+        let session = fake.launch(plan, Arc::new(|_| {})).unwrap();
+        let host = Host::with_lines(
+            "fake",
+            dir.path(),
+            dir.path(),
+            false,
+            session.clone(),
+            vec![SerialLineSpec {
+                name: "console".into(),
+                primary: true,
+                broker,
+                link,
+            }],
+            vec![],
+        );
+        let server = Server::bind("127.0.0.1:0", host.clone()).unwrap();
+        let port = server.local_addr().port();
+        origami_machine::control::write(
+            dir.path(),
+            &origami_machine::control::Record {
+                control_port: port,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Spawn simulated multi-OS serial responder over the console Unix socket.
+        let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_cb = stop_flag.clone();
+        let responder = std::thread::spawn(move || {
+            let (mut peer, _) = listener.accept().unwrap();
+            peer.set_read_timeout(Some(Duration::from_millis(50)))
+                .unwrap();
+            peer.write_all(b"System Maintenance Menu\r\n\r\nEnter Choice: ")
+                .unwrap();
+
+            let mut state = "arcs-menu";
+            let mut dm_running = false;
+            let mut files: HashMap<String, Vec<u8>> = HashMap::new();
+            let mut pending = String::new();
+            let mut buf = [0u8; 4096];
+
+            while !stop_cb.load(Ordering::Acquire) {
+                match peer.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => pending.push_str(&String::from_utf8_lossy(&buf[..n])),
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(_) => break,
+                }
+
+                // Handle serial_xfer heredoc puts (base64).
+                if pending.contains("base64 -d <<'") {
+                    let Some(eof_s) = pending.find("<<'") else {
+                        continue;
+                    };
+                    let after = &pending[eof_s + 3..];
+                    let Some(eof_e) = after.find('\'') else {
+                        continue;
+                    };
+                    let eof = after[..eof_e].to_owned();
+                    let line_eof = format!("\n{eof}\n");
+                    let Some(pos) = pending.find(&line_eof) else {
+                        continue;
+                    };
+                    let after_eof = &pending[pos + line_eof.len()..];
+                    if !after_eof.replace("''", "").contains("__ORIGAMI_CKE_")
+                        || !(after_eof.ends_with('\n') || after_eof.ends_with('\r'))
+                    {
+                        continue;
+                    }
+                    let script = std::mem::take(&mut pending);
+                    let nl1 = script.find('\n').unwrap();
+                    let nl2 = script[nl1 + 1..].find('\n').unwrap() + nl1 + 1;
+                    let cmd_line = &script[nl1 + 1..nl2];
+                    let payload = &script[nl2 + 1..pos];
+                    let rest = &script[pos + line_eof.len()..];
+                    let target = cmd_line
+                        .split("> '")
+                        .nth(1)
+                        .unwrap()
+                        .split('\'')
+                        .next()
+                        .unwrap()
+                        .to_owned();
+                    let raw = crate::serial_xfer::decode_base64(payload).unwrap();
+                    files.insert(target.clone(), raw.clone());
+                    let (crc, len) = origami_media::cksum::cksum_bytes(&raw);
+                    let ckb = extract_guest_marker(rest, "__ORIGAMI_CKB_");
+                    let cke = extract_guest_marker(rest, "__ORIGAMI_CKE_");
+                    let out = format!("{ckb}\r\n{crc} {len} {target}\r\n{cke}\r\nORIGAMIsh> ");
+                    let _ = peer.write_all(out.as_bytes());
+                    continue;
+                }
+
+                // Process normal interactive lines terminated by CR or LF.
+                while let Some(pos) = pending.find(|c| c == '\r' || c == '\n') {
+                    let line = pending[..pos].to_owned();
+                    pending.drain(..=pos);
+                    if line.is_empty() && state == "shell" {
+                        continue;
+                    }
+                    let mut out = format!("{line}\r\n");
+                    match state {
+                        "arcs-menu" if line.trim() == "5" => {
+                            state = "arcs-monitor";
+                            out.push_str(">> ");
+                        }
+                        "arcs-monitor" if line.trim() == "boot" => {
+                            state = "login";
+                            out.push_str("IRIX login: ");
+                        }
+                        "login" => {
+                            state = "tset";
+                            out.push_str("TERM = (vt100) ");
+                        }
+                        "tset" => {
+                            state = "shell";
+                            out.push_str("iris# ");
+                        }
+                        "shell" => {
+                            let stripped = line.replace("''", "");
+                            if line.trim() == "/bin/sh" {
+                                out.push_str("$ ");
+                            } else if line.contains("PS1='ORIGAMI''sh> '") {
+                                out.push_str(crate::guest::NORMALIZED_PROMPT);
+                            } else if stripped.contains("__ORIGAMI_PB_") {
+                                let pb = extract_guest_marker(&stripped, "__ORIGAMI_PB_");
+                                let pe = extract_guest_marker(&stripped, "__ORIGAMI_PE_");
+                                out.push_str(&format!(
+                                    "{pb}\r\nIRIX64\r\nGZIP=0\r\nUU=1\r\nB64=1\r\nCKSUM=1\r\n{pe}\r\n{}",
+                                    crate::guest::NORMALIZED_PROMPT
+                                ));
+                            } else if stripped.contains("__ORIGAMI_BEG_") {
+                                let beg = extract_guest_marker(&stripped, "__ORIGAMI_BEG_");
+                                let end = extract_guest_marker(&stripped, "__ORIGAMI_END_");
+                                let ckb = extract_guest_marker(&stripped, "__ORIGAMI_CKB_");
+                                let cke = extract_guest_marker(&stripped, "__ORIGAMI_CKE_");
+                                let target = line
+                                    .split("cksum '")
+                                    .nth(1)
+                                    .unwrap()
+                                    .split('\'')
+                                    .next()
+                                    .unwrap()
+                                    .to_owned();
+                                let raw = files.get(&target).cloned().unwrap_or_default();
+                                let enc = crate::serial_xfer::encode_base64(&raw);
+                                let (crc, len) = origami_media::cksum::cksum_bytes(&raw);
+                                out.push_str(&format!(
+                                    "{beg}\r\n{enc}{end}\r\n{ckb}\r\n{crc} {len} {target}\r\n{cke}\r\n{}",
+                                    crate::guest::NORMALIZED_PROMPT
+                                ));
+                            } else if stripped.contains("__ORIGAMI_XB_") {
+                                let xb = extract_guest_marker(&stripped, "__ORIGAMI_XB_");
+                                let xe = extract_guest_marker(&stripped, "__ORIGAMI_XE_");
+                                if line.contains("ps -ef") {
+                                    let ps_out = if dm_running {
+                                        "root 100 1 0 /usr/bin/X11/xdm\r\n"
+                                    } else {
+                                        "root 1 0 0 init\r\n"
+                                    };
+                                    out.push_str(&format!(
+                                        "{xb}\r\n{ps_out}{xe}0\r\n{}",
+                                        crate::guest::NORMALIZED_PROMPT
+                                    ));
+                                } else if line.contains("/etc/init.d/xdm start") {
+                                    dm_running = true;
+                                    out.push_str(&format!(
+                                        "{xb}\r\n{xe}0\r\n{}",
+                                        crate::guest::NORMALIZED_PROMPT
+                                    ));
+                                } else if line.contains("/tmp/.origami-") {
+                                    let path = line
+                                        .split("/bin/sh '")
+                                        .nth(1)
+                                        .unwrap()
+                                        .split('\'')
+                                        .next()
+                                        .unwrap()
+                                        .to_owned();
+                                    let script =
+                                        String::from_utf8_lossy(files.get(&path).unwrap())
+                                            .into_owned();
+                                    files.remove(&path);
+                                    assert!(script.len() >= crate::guest::INLINE_CMD_LIMIT);
+                                    out.push_str(&format!(
+                                        "{xb}\r\nmultiline-ok\r\n{xe}7\r\n{}",
+                                        crate::guest::NORMALIZED_PROMPT
+                                    ));
+                                } else if line.contains("exit 42") {
+                                    out.push_str(&format!(
+                                        "{xb}\r\ninline-fail\r\n{xe}42\r\n{}",
+                                        crate::guest::NORMALIZED_PROMPT
+                                    ));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    let _ = peer.write_all(out.as_bytes());
+                }
+            }
+        });
+
+        // Wait for initial banner to enter broker ring.
+        let mut c = Client::connect(port, Duration::from_secs(3)).unwrap();
+        let openapi = c.openapi().unwrap();
+        assert!(openapi["paths"]["/v1/guest/state"].is_object());
+        assert!(openapi["paths"]["/v1/guest/boot"].is_object());
+        assert!(openapi["paths"]["/v1/guest/exec"].is_object());
+        assert!(openapi["paths"]["/v1/guest/files"].is_object());
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let st = c.guest_state("").unwrap();
+            if st["state"] == "arcs-menu" {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "last state: {st}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // Open an interactive console viewer holding the lease + SSE listener.
+        let ws_client = Client::connect(port, Duration::from_secs(3)).unwrap();
+        let (ws_meta, _ws) = ws_client.console("", true, None).unwrap();
+        let viewer_conn = ws_meta["conn"].as_u64().unwrap();
+        let mut sse = Client::connect(port, Duration::from_secs(3)).unwrap();
+        sse.subscribe_events().unwrap();
+
+        // Without take_lease, guest boot must return 409 LeaseHeld.
+        let conflict = c
+            .guest_boot(&json!({ "to": "prom" }), Duration::from_secs(3))
+            .unwrap_err();
+        assert!(
+            matches!(
+                conflict,
+                origami_protocol::ClientError::Remote {
+                    kind: ErrorKind::LeaseHeld,
+                    ..
+                }
+            ),
+            "expected LeaseHeld, got {conflict:?}"
+        );
+
+        // With take_lease: true, guest boot succeeds and notifies the displaced viewer.
+        let prom = c
+            .guest_boot(
+                &json!({ "to": "prom", "take_lease": true }),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        assert_eq!(prom["state"], "arcs-monitor");
+
+        let ev = sse.next_event(Duration::from_secs(2)).unwrap().unwrap();
+        assert!(
+            matches!(ev, Event::LeaseLost { conn, .. } if conn == viewer_conn),
+            "expected LeaseLost for viewer {viewer_conn}, got {ev:?}"
+        );
+
+        // Boot to shell and desktop.
+        let shell = c
+            .guest_boot(&json!({ "to": "shell" }), Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(shell["state"], "unix-shell");
+        assert_eq!(shell["os"], "IRIX64");
+
+        let desk = c
+            .guest_boot(&json!({ "to": "desktop" }), Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(desk["state"], "desktop");
+        assert_eq!(desk["display_manager"], "running");
+
+        // Short inline exec returning exact stdout and nonzero exit code.
+        let short = c
+            .guest_exec(&json!({ "command": "echo inline-fail; exit 42" }), Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(short["stdout"], "inline-fail\n");
+        assert_eq!(short["exit_code"], 42);
+        assert_eq!(short["staged"], false);
+
+        // Long multi-line script (>= 200 bytes) staged through serial_xfer.
+        let mut long_script = String::from("#!/bin/sh\n");
+        for i in 0..10 {
+            long_script.push_str(&format!("echo step-{i}-padding-to-exceed-limit\n"));
+        }
+        long_script.push_str("exit 7\n");
+        assert!(long_script.len() >= crate::guest::INLINE_CMD_LIMIT);
+        let staged = c
+            .guest_exec(&json!({ "command": long_script }), Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(staged["stdout"], "multiline-ok\n");
+        assert_eq!(staged["exit_code"], 7);
+        assert_eq!(staged["staged"], true);
+
+        // PUT /v1/guest/files and GET /v1/guest/files raw round-trip with cksum verification.
+        let payload = b"hello guest cp\x00\xff\n".repeat(4);
+        let (want_crc, _) = origami_media::cksum::cksum_bytes(&payload);
+        let put = c
+            .guest_put_file(
+                "/tmp/roundtrip.bin",
+                "auto",
+                "",
+                false,
+                None,
+                None,
+                &mut std::io::Cursor::new(&payload),
+            )
+            .unwrap();
+        assert_eq!(put["transport"], "serial");
+        assert_eq!(put["crc"], want_crc);
+
+        let mut got = Vec::new();
+        let (bytes, transport, got_crc) = c
+            .guest_get_file("/tmp/roundtrip.bin", "auto", "", false, None, None, &mut got)
+            .unwrap();
+        assert_eq!(transport, "serial");
+        assert_eq!(bytes, payload.len() as u64);
+        assert_eq!(got_crc, Some(want_crc));
+        assert_eq!(got, payload);
+
+        stop_flag.store(true, Ordering::Release);
+        drop(_ws);
+        drop(server);
+        responder.join().unwrap();
+        drop(host);
+        session.stop(Stop::Force).unwrap();
+    }
+
+    fn extract_guest_marker(cmd: &str, prefix: &str) -> String {
+        let stripped = cmd.replace("''", "");
+        let start = stripped.find(prefix).unwrap();
+        let rest = &stripped[start..];
+        let end = rest
+            .find(';')
+            .or_else(|| rest.find('$'))
+            .or_else(|| rest.find('\r'))
+            .or_else(|| rest.find('\n'))
+            .unwrap_or(rest.len());
+        rest[..end].trim().to_owned()
     }
 }

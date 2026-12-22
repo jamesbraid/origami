@@ -452,6 +452,163 @@ impl Client {
         Ok(resp.body)
     }
 
+    /// Classify the active guest console prompt (`GET /v1/guest/state`).
+    pub fn guest_state(&mut self, line: &str) -> Result<Value, ClientError> {
+        let target = if line.is_empty() {
+            "/v1/guest/state".to_owned()
+        } else {
+            format!("/v1/guest/state?line={}", encode_component(line))
+        };
+        let resp = self.http_call("GET", &target, &[], &[], self.default_timeout)?;
+        into_data(parse_reply(&resp.body)?)
+    }
+
+    /// Drive guest boot transitions (`POST /v1/guest/boot`).
+    pub fn guest_boot(&mut self, body: &Value, timeout: Duration) -> Result<Value, ClientError> {
+        let raw = serde_json::to_vec(body).expect("guest boot body serializes");
+        let resp = self.http_call(
+            "POST",
+            "/v1/guest/boot",
+            &[("Content-Type", "application/json")],
+            &raw,
+            timeout,
+        )?;
+        into_data(parse_reply(&resp.body)?)
+    }
+
+    /// Execute a command or script inside a normalized guest `/bin/sh` (`POST /v1/guest/exec`).
+    pub fn guest_exec(&mut self, body: &Value, timeout: Duration) -> Result<Value, ClientError> {
+        let raw = serde_json::to_vec(body).expect("guest exec body serializes");
+        let resp = self.http_call(
+            "POST",
+            "/v1/guest/exec",
+            &[("Content-Type", "application/json")],
+            &raw,
+            timeout,
+        )?;
+        into_data(parse_reply(&resp.body)?)
+    }
+
+    /// Push raw file bytes via chunked `PUT /v1/guest/files`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn guest_put_file(
+        &mut self,
+        path: &str,
+        via: &str,
+        line: &str,
+        take_lease: bool,
+        user: Option<&str>,
+        password: Option<&str>,
+        data: &mut impl Read,
+    ) -> Result<Value, ClientError> {
+        if self.poisoned {
+            return Err(ClientError::Closed);
+        }
+        let target = guest_files_target(path, via, line, take_lease, user, password);
+        write_request_head(
+            &mut self.writer,
+            "PUT",
+            &target,
+            &[
+                ("Content-Type", "application/octet-stream"),
+                ("Transfer-Encoding", "chunked"),
+            ],
+        )
+        .map_err(io_err)?;
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = match data.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    self.poisoned = true;
+                    return Err(ClientError::Io(e));
+                }
+            };
+            if let Err(e) = write_chunk(&mut self.writer, &buf[..n]) {
+                self.poisoned = true;
+                return Err(io_err(e));
+            }
+        }
+        self.writer
+            .write_all(b"0\r\n\r\n")
+            .and_then(|_| self.writer.flush())
+            .map_err(io_err)?;
+        self.reader
+            .get_ref()
+            .set_read_timeout(Some(self.default_timeout.max(Duration::from_secs(60))))
+            .map_err(ClientError::Io)?;
+        let resp = self
+            .reader
+            .read_response()
+            .map_err(http_err)?
+            .ok_or(ClientError::Closed)?;
+        into_data(parse_reply(&resp.body)?)
+    }
+
+    /// Pull raw file bytes via `GET /v1/guest/files`, returning `(bytes, transport, cksum)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn guest_get_file(
+        &mut self,
+        path: &str,
+        via: &str,
+        line: &str,
+        take_lease: bool,
+        user: Option<&str>,
+        password: Option<&str>,
+        mut out: impl Write,
+    ) -> Result<(u64, String, Option<u32>), ClientError> {
+        if self.poisoned {
+            return Err(ClientError::Closed);
+        }
+        let target = guest_files_target(path, via, line, take_lease, user, password);
+        write_request(
+            &mut self.writer,
+            "GET",
+            &target,
+            &[("Accept", "application/octet-stream")],
+            &[],
+        )
+        .map_err(io_err)?;
+        self.reader
+            .get_ref()
+            .set_read_timeout(Some(self.default_timeout.max(Duration::from_secs(60))))
+            .map_err(ClientError::Io)?;
+        let resp = self
+            .reader
+            .read_response_head()
+            .map_err(http_err)?
+            .ok_or(ClientError::Closed)?;
+        if resp.status != 200 {
+            let body = self
+                .reader
+                .read_body_bytes(&resp.headers)
+                .map_err(http_err)?;
+            self.poisoned = resp.wants_close();
+            if let Ok(reply) = parse_reply(&body) {
+                return Err(into_data(reply).err().unwrap_or_else(|| {
+                    ClientError::Protocol(format!("guest get returned HTTP {}", resp.status))
+                }));
+            }
+            return Err(ClientError::Protocol(format!(
+                "guest get returned HTTP {}",
+                resp.status
+            )));
+        }
+        let transport = resp
+            .header("x-origami-transport")
+            .unwrap_or("unknown")
+            .to_owned();
+        let cksum = resp
+            .header("x-origami-cksum")
+            .and_then(|v| v.parse::<u32>().ok());
+        let mut body_reader = self.reader.body_reader(&resp.headers).map_err(http_err)?;
+        let copied = io::copy(&mut body_reader, &mut out).map_err(ClientError::Io)?;
+        self.poisoned = true;
+        Ok((copied, transport, cksum))
+    }
+
     /// Ask what the server offers; later calls to other verbs are refused
     /// locally if it did not list them.
     pub fn ping(&mut self) -> Result<PingData, ClientError> {
@@ -829,6 +986,33 @@ fn line_segment(line: &str) -> String {
     } else {
         encode_component(line)
     }
+}
+
+fn guest_files_target(
+    path: &str,
+    via: &str,
+    line: &str,
+    take_lease: bool,
+    user: Option<&str>,
+    password: Option<&str>,
+) -> String {
+    let mut qs = vec![
+        format!("path={}", encode_component(path)),
+        format!("via={}", encode_component(via)),
+    ];
+    if !line.is_empty() {
+        qs.push(format!("line={}", encode_component(line)));
+    }
+    if take_lease {
+        qs.push("take_lease=true".into());
+    }
+    if let Some(u) = user {
+        qs.push(format!("user={}", encode_component(u)));
+    }
+    if let Some(p) = password {
+        qs.push(format!("password={}", encode_component(p)));
+    }
+    format!("/v1/guest/files?{}", qs.join("&"))
 }
 
 fn encode_request(req: &Request) -> (&'static str, String, Vec<u8>) {

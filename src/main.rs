@@ -1,10 +1,12 @@
 mod cli;
 mod disk;
+mod guest_interact;
 
 use clap::Parser;
 use cli::{
-    Action, ConfigAction, DiskAction, DriveAction, EngineChoice, ForwardAction, InstallAction,
-    NetAction, NvramAction, PortAction, SerialAction, SerialEncodingArg, ShareAction,
+    Action, ConfigAction, DiskAction, DriveAction, EngineChoice, ForwardAction, GuestAction,
+    InstallAction, NetAction, NvramAction, PortAction, SerialAction, SerialEncodingArg,
+    ShareAction,
 };
 use origami_core::facade::{connect_install_console, InstallStart};
 use origami_core::{Change, DriveRequest, InstallAddon, InstallInit, Report, Status, Stream};
@@ -1611,6 +1613,160 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                             }),
                             json_out,
                         )?;
+                    }
+                }
+            }
+        }
+        Action::Guest { action } => {
+            let target = resolve_target(machine_arg, json_out)?;
+            match action {
+                GuestAction::State { line } => {
+                    let data = origami_host::client::guest_state(
+                        &target.control_dir,
+                        line.as_deref().unwrap_or(""),
+                    )?;
+                    if json_out {
+                        emit_json(&data);
+                    } else {
+                        let st = data["state"].as_str().unwrap_or("unknown");
+                        let matched = data["matched_line"].as_str().unwrap_or("");
+                        if matched.is_empty() {
+                            println!("{st}");
+                        } else {
+                            println!("{st}: {matched}");
+                        }
+                    }
+                }
+                GuestAction::Boot {
+                    to,
+                    user,
+                    password,
+                    line,
+                    timeout_ms,
+                    take_lease,
+                } => {
+                    let data = origami_host::client::guest_boot(
+                        &target.control_dir,
+                        to.as_str(),
+                        Some(&user),
+                        password.as_deref(),
+                        line.as_deref().unwrap_or(""),
+                        timeout_ms,
+                        take_lease,
+                    )?;
+                    if json_out {
+                        emit_json(&data);
+                    } else {
+                        let st = data["state"].as_str().unwrap_or("unknown");
+                        println!("guest reached {st}");
+                    }
+                }
+                GuestAction::Exec {
+                    command,
+                    script,
+                    user,
+                    password,
+                    line,
+                    timeout_ms,
+                    take_lease,
+                } => {
+                    let cmd = match (command, script) {
+                        (Some(c), None) => c,
+                        (None, Some(path)) => std::fs::read_to_string(&path)
+                            .map_err(|e| format!("read script {}: {e}", path.display()))?,
+                        _ => return Err("provide either COMMAND or --script FILE".into()),
+                    };
+                    let data = origami_host::client::guest_exec(
+                        &target.control_dir,
+                        &cmd,
+                        Some(&user),
+                        password.as_deref(),
+                        line.as_deref().unwrap_or(""),
+                        timeout_ms,
+                        take_lease,
+                    )?;
+                    let rc = data["exit_code"].as_i64().unwrap_or(1) as i32;
+                    if json_out {
+                        emit_json(&data);
+                    } else if let Some(stdout) = data["stdout"].as_str() {
+                        print!("{stdout}");
+                        let _ = std::io::stdout().flush();
+                    }
+                    if rc != 0 {
+                        return Err(format!("guest command exited with status {rc}").into());
+                    }
+                }
+                GuestAction::Cp {
+                    src,
+                    dst,
+                    via,
+                    line,
+                    take_lease,
+                } => {
+                    let spec = guest_interact::parse_guest_cp(&src, &dst)?;
+                    let data = match spec {
+                        guest_interact::GuestPathSpec::Push { local, remote } => {
+                            origami_host::client::guest_cp_put(
+                                &target.control_dir,
+                                Path::new(&local),
+                                &remote,
+                                via.as_str(),
+                                line.as_deref().unwrap_or(""),
+                                take_lease,
+                            )?
+                        }
+                        guest_interact::GuestPathSpec::Pull { remote, local } => {
+                            origami_host::client::guest_cp_get(
+                                &target.control_dir,
+                                &remote,
+                                Path::new(&local),
+                                via.as_str(),
+                                line.as_deref().unwrap_or(""),
+                                take_lease,
+                            )?
+                        }
+                    };
+                    if json_out {
+                        emit_json(&data);
+                    } else {
+                        let transport = data["transport"].as_str().unwrap_or("unknown");
+                        let bytes = data["bytes"].as_u64().unwrap_or(0);
+                        println!("copied {src} -> {dst} ({bytes} bytes via {transport})");
+                    }
+                }
+                GuestAction::Interact {
+                    scenario,
+                    line,
+                    take_lease,
+                } => {
+                    let text = std::fs::read_to_string(&scenario)
+                        .map_err(|e| format!("read scenario {}: {e}", scenario.display()))?;
+                    let steps = guest_interact::parse_scenario(&text)?;
+                    let report = guest_interact::run_scenario(
+                        &target.control_dir,
+                        &steps,
+                        line.as_deref().unwrap_or(""),
+                        take_lease,
+                    );
+                    let ok = report["ok"].as_bool().unwrap_or(false);
+                    if json_out {
+                        emit_json(&report);
+                    } else if let Some(arr) = report["steps"].as_array() {
+                        for step in arr {
+                            let idx = step["index"].as_u64().unwrap_or(0);
+                            let kind = step["kind"].as_str().unwrap_or("step");
+                            let passed = step["ok"].as_bool().unwrap_or(false);
+                            let ms = step["elapsed_ms"].as_u64().unwrap_or(0);
+                            if passed {
+                                println!("step {idx} ({kind}): ok ({ms} ms)");
+                            } else {
+                                let err = step["error"].as_str().unwrap_or("failed");
+                                println!("step {idx} ({kind}): FAILED ({ms} ms) — {err}");
+                            }
+                        }
+                    }
+                    if !ok {
+                        return Err("guest interact scenario failed".into());
                     }
                 }
             }

@@ -25,6 +25,57 @@ const SSE_QUEUE: usize = 256;
 /// Factory producing a live classic libpcap byte stream for one HTTP subscriber.
 pub type PcapSource = Arc<dyn Fn() -> Box<dyn io::Read + Send> + Send + Sync>;
 
+/// Parameters for `POST /v1/guest/boot`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct GuestBootParams {
+    pub to: String,
+    #[serde(default)]
+    pub user: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub line: String,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub take_lease: bool,
+}
+
+/// Parameters for `POST /v1/guest/exec`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct GuestExecParams {
+    pub command: String,
+    #[serde(default)]
+    pub line: String,
+    #[serde(default)]
+    pub user: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub take_lease: bool,
+}
+
+/// Parameters for `PUT` and `GET /v1/guest/files`.
+#[derive(Clone, Debug)]
+pub struct GuestFileParams {
+    pub path: String,
+    pub via: String,
+    pub line: String,
+    pub user: Option<String>,
+    pub password: Option<String>,
+    pub take_lease: bool,
+}
+
+/// Streaming response body for `GET /v1/guest/files`.
+pub struct GuestFileStream {
+    pub reader: Box<dyn io::Read + Send>,
+    pub len: Option<u64>,
+    pub transport: String,
+    pub crc: Option<u32>,
+}
+
 /// What a handler decided for one request.
 pub enum Outcome {
     Reply(Reply),
@@ -95,6 +146,50 @@ pub trait Handler: Send + Sync + 'static {
         Err(Reply::err(
             ErrorKind::Unsupported,
             "tape extraction on eject is not supported",
+        ))
+    }
+
+    /// Classify the active console prompt for `GET /v1/guest/state`.
+    fn guest_state(&self, _line: &str) -> Result<serde_json::Value, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "guest console inspection is not supported",
+        ))
+    }
+
+    /// Drive guest boot transitions for `POST /v1/guest/boot`.
+    fn guest_boot(&self, _params: GuestBootParams) -> Result<serde_json::Value, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "guest boot automation is not supported",
+        ))
+    }
+
+    /// Execute a command or script in a normalized guest shell for `POST /v1/guest/exec`.
+    fn guest_exec(&self, _params: GuestExecParams) -> Result<serde_json::Value, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "guest exec is not supported",
+        ))
+    }
+
+    /// Push raw file bytes to the guest for `PUT /v1/guest/files`.
+    fn guest_put_file(
+        &self,
+        _params: GuestFileParams,
+        _reader: &mut dyn io::Read,
+    ) -> Result<serde_json::Value, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "guest file push is not supported",
+        ))
+    }
+
+    /// Pull raw file bytes from the guest for `GET /v1/guest/files`.
+    fn guest_get_file(&self, _params: GuestFileParams) -> Result<GuestFileStream, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "guest file pull is not supported",
         ))
     }
 
@@ -458,6 +553,12 @@ enum Route {
     DriveEjectExtract {
         drive: Option<String>,
     },
+    GuestState {
+        line: String,
+    },
+    GuestBoot(GuestBootParams),
+    GuestExec(GuestExecParams),
+    GuestGetFile(GuestFileParams),
     ConsoleWs {
         line: String,
         lease: bool,
@@ -676,6 +777,21 @@ fn route(req: &HttpRequest) -> Result<Route, Reply> {
             }
         }
         ("GET", ["v1", "net", "pcap"]) => Ok(Route::NetPcap),
+        ("GET", ["v1", "guest", "state"]) => {
+            let line = req.query_param("line").map(|l| norm_line(&l)).unwrap_or_default();
+            Ok(Route::GuestState { line })
+        }
+        ("POST", ["v1", "guest", "boot"]) => {
+            let mut params: GuestBootParams = parse_body(&req.body)?;
+            params.line = norm_line(&params.line);
+            Ok(Route::GuestBoot(params))
+        }
+        ("POST", ["v1", "guest", "exec"]) => {
+            let mut params: GuestExecParams = parse_body(&req.body)?;
+            params.line = norm_line(&params.line);
+            Ok(Route::GuestExec(params))
+        }
+        ("GET", ["v1", "guest", "files"]) => Ok(Route::GuestGetFile(parse_guest_file_params(req)?)),
         ("GET", ["v1", "screen", "shot"]) => {
             let head = req
                 .query_param("head")
@@ -874,6 +990,89 @@ fn send_ws_accept(out: &mut Stream, key: &str, data: Option<&serde_json::Value>)
     out.flush()
 }
 
+fn parse_guest_file_params(req: &HttpRequest) -> Result<GuestFileParams, Reply> {
+    let path = req
+        .query_param("path")
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Reply::err(ErrorKind::BadRequest, "missing required query param 'path'"))?;
+    let via = req
+        .query_param("via")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "auto".into());
+    let line = req
+        .query_param("line")
+        .map(|l| norm_line(&l))
+        .unwrap_or_default();
+    let take_lease = req
+        .query_param("take_lease")
+        .is_some_and(|v| v == "true" || v == "1");
+    Ok(GuestFileParams {
+        path,
+        via,
+        line,
+        user: req.query_param("user"),
+        password: req.query_param("password"),
+        take_lease,
+    })
+}
+
+fn serve_guest_get(out: &mut Stream, sh: &Shared, params: GuestFileParams) {
+    let mut file = match sh.handler.guest_get_file(params) {
+        Ok(f) => f,
+        Err(reply) => {
+            let _ = send_reply(out, &reply);
+            return;
+        }
+    };
+    let mut head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-cache\r\nX-Origami-Transport: {}\r\n",
+        file.transport
+    );
+    if let Some(crc) = file.crc {
+        head.push_str(&format!("X-Origami-Cksum: {crc}\r\n"));
+    }
+    if let Some(len) = file.len {
+        head.push_str(&format!("X-Origami-Bytes: {len}\r\n"));
+    }
+    head.push_str("Transfer-Encoding: chunked\r\n\r\n");
+    if out.write_all(head.as_bytes()).is_err() || out.flush().is_err() {
+        return;
+    }
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        if sh.stop.load(Ordering::Acquire) {
+            return;
+        }
+        match file.reader.read(&mut buf) {
+            Ok(0) => {
+                let _ = out.write_all(b"0\r\n\r\n");
+                let _ = out.flush();
+                return;
+            }
+            Ok(n) => {
+                if write_chunk(out, &buf[..n]).is_err() {
+                    return;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        }
+    }
+}
+
+fn is_streaming_guest_put(req: &HttpRequest) -> bool {
+    if req.method != "PUT" {
+        return false;
+    }
+    let segs: Vec<&str> = req
+        .path
+        .trim_start_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    matches!(segs.as_slice(), ["v1", "guest", "files"])
+}
+
 fn is_streaming_drive_load(req: &HttpRequest) -> bool {
     if req.method != "POST" {
         return false;
@@ -911,6 +1110,44 @@ fn run(conn: &Conn, stream: Stream, out: &mut Stream, sh: &Shared) {
             }
         };
         let close_after = req.wants_close();
+        if is_streaming_guest_put(&req) {
+            let _busy = Busy::enter(&sh.busy);
+            let params = match parse_guest_file_params(&req) {
+                Ok(p) => p,
+                Err(reply) => {
+                    let _ = send_reply(out, &reply);
+                    return;
+                }
+            };
+            let mut body_reader = match reader.body_reader(&req.headers) {
+                Ok(r) => r,
+                Err(HttpError::Malformed(msg)) => {
+                    let _ = send_error(out, ErrorKind::BadRequest, msg);
+                    return;
+                }
+                Err(HttpError::TooLarge) => {
+                    let _ = send_error(out, ErrorKind::TooLarge, "request exceeds size limit");
+                    return;
+                }
+                Err(HttpError::Io(_)) => return,
+            };
+            match handler.guest_put_file(params, &mut body_reader) {
+                Ok(data) => {
+                    let _ = io::copy(&mut body_reader, &mut io::sink());
+                    if send_reply(out, &Reply::data(data)).is_err() || close_after {
+                        return;
+                    }
+                    continue;
+                }
+                Err(reply) => {
+                    let _ = io::copy(&mut body_reader, &mut io::sink());
+                    if send_reply(out, &reply).is_err() || close_after {
+                        return;
+                    }
+                    continue;
+                }
+            }
+        }
         if is_streaming_drive_load(&req) {
             let _busy = Busy::enter(&sh.busy);
             if !offered.contains(&Verb::CdromLoad) {
@@ -1001,6 +1238,41 @@ fn run(conn: &Conn, stream: Stream, out: &mut Stream, sh: &Shared) {
                     return;
                 }
                 serve_drive_eject_extract(out, sh, drive);
+                return;
+            }
+            Route::GuestState { line } => {
+                let _busy = Busy::enter(&sh.busy);
+                let reply = match handler.guest_state(&line) {
+                    Ok(data) => Reply::data(data),
+                    Err(r) => r,
+                };
+                if send_reply(out, &reply).is_err() || close_after {
+                    return;
+                }
+            }
+            Route::GuestBoot(params) => {
+                let _busy = Busy::enter(&sh.busy);
+                let reply = match handler.guest_boot(params) {
+                    Ok(data) => Reply::data(data),
+                    Err(r) => r,
+                };
+                if send_reply(out, &reply).is_err() || close_after {
+                    return;
+                }
+            }
+            Route::GuestExec(params) => {
+                let _busy = Busy::enter(&sh.busy);
+                let reply = match handler.guest_exec(params) {
+                    Ok(data) => Reply::data(data),
+                    Err(r) => r,
+                };
+                if send_reply(out, &reply).is_err() || close_after {
+                    return;
+                }
+            }
+            Route::GuestGetFile(params) => {
+                let _busy = Busy::enter(&sh.busy);
+                serve_guest_get(out, sh, params);
                 return;
             }
             Route::LogsSse {

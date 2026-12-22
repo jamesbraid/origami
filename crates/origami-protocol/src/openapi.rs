@@ -195,6 +195,68 @@ pub fn schema() -> Value {
                     }
                 }
             },
+            "/v1/guest/state": {
+                "get": {
+                    "summary": "Classify the active guest console prompt",
+                    "parameters": [
+                        { "name": "line", "in": "query", "schema": { "type": "string" } }
+                    ],
+                    "responses": { "200": { "description": "Reply envelope with state, matched_line, and offset" } }
+                }
+            },
+            "/v1/guest/boot": {
+                "post": {
+                    "summary": "Drive guest boot transitions to prom, login, shell, or desktop",
+                    "responses": {
+                        "200": { "description": "Reply envelope with boot result" },
+                        "409": { "description": "Another connection holds the console lease" }
+                    }
+                }
+            },
+            "/v1/guest/exec": {
+                "post": {
+                    "summary": "Run a command or script in a normalized guest /bin/sh",
+                    "responses": {
+                        "200": { "description": "Reply envelope with stdout, exit_code, duration_ms, and os" },
+                        "409": { "description": "Another connection holds the console lease" }
+                    }
+                }
+            },
+            "/v1/guest/files": {
+                "put": {
+                    "summary": "Push raw file bytes to a guest path via nfs, ssh, tape, cdrom, or serial",
+                    "parameters": [
+                        { "name": "path", "in": "query", "required": true, "schema": { "type": "string" } },
+                        { "name": "via", "in": "query", "schema": { "type": "string", "default": "auto" } },
+                        { "name": "line", "in": "query", "schema": { "type": "string" } },
+                        { "name": "take_lease", "in": "query", "schema": { "type": "boolean", "default": false } },
+                        { "name": "user", "in": "query", "schema": { "type": "string" } },
+                        { "name": "password", "in": "query", "schema": { "type": "string" } }
+                    ],
+                    "responses": {
+                        "200": { "description": "Reply envelope with transport, bytes, and cksum" },
+                        "409": { "description": "Another connection holds the console lease" }
+                    }
+                },
+                "get": {
+                    "summary": "Pull raw file bytes from a guest path via nfs, ssh, tape, or serial",
+                    "parameters": [
+                        { "name": "path", "in": "query", "required": true, "schema": { "type": "string" } },
+                        { "name": "via", "in": "query", "schema": { "type": "string", "default": "auto" } },
+                        { "name": "line", "in": "query", "schema": { "type": "string" } },
+                        { "name": "take_lease", "in": "query", "schema": { "type": "boolean", "default": false } },
+                        { "name": "user", "in": "query", "schema": { "type": "string" } },
+                        { "name": "password", "in": "query", "schema": { "type": "string" } }
+                    ],
+                    "responses": {
+                        "200": {
+                            "description": "Raw file bytes",
+                            "content": { "application/octet-stream": { "schema": { "type": "string", "format": "binary" } } }
+                        },
+                        "409": { "description": "Another connection holds the console lease" }
+                    }
+                }
+            },
             "/v1/screen/shot": {
                 "get": {
                     "summary": "Capture display head as PNG image",

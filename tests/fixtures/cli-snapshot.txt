@@ -27,6 +27,7 @@ Commands:
   share    List, add, or remove NFS shares
   serial   Inspect, read, send, or wait on serial console lines
   port     List or bind secondary UART and parallel peripheral ports
+  guest    Inspect, boot, execute commands, copy files, and script guest consoles
   install  Configure and drive guest OS installation
   help     Print this message or the help of the given subcommand(s)
 
@@ -65,6 +66,7 @@ Commands:
   share    List, add, or remove NFS shares
   serial   Inspect, read, send, or wait on serial console lines
   port     List or bind secondary UART and parallel peripheral ports
+  guest    Inspect, boot, execute commands, copy files, and script guest consoles
   install  Configure and drive guest OS installation
   help     Print this message or the help of the given subcommand(s)
 
@@ -555,6 +557,26 @@ Commands:
   ls    List configured and live peripheral port bindings
   bind  Bind a secondary UART or parallel port (plp0) to a Unix or TCP socket
   help  Print this message or the help of the given subcommand(s)
+
+Options:
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
+--- stderr
+=== origami guest --help
+exit 0
+--- stdout
+Inspect, boot, execute commands, copy files, and script guest consoles
+
+Usage: origami guest [OPTIONS] <COMMAND>
+
+Commands:
+  state     Classify the active console prompt
+  boot      Drive guest boot transitions to firmware, login, shell, or desktop
+  exec      Execute a command or script inside a normalized guest /bin/sh
+  cp        Copy a file between host and guest (use guest:<PATH> prefix)
+  interact  Run a TOML console interaction scenario
+  help      Print this message or the help of the given subcommand(s)
 
 Options:
       --json                 Emit structured JSON on stdout

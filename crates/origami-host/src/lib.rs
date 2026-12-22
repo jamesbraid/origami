@@ -4,6 +4,7 @@
 
 pub mod broker;
 pub mod client;
+pub mod guest;
 mod host;
 mod link;
 mod resets;
