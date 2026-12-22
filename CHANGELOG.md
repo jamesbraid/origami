@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.1 - 2026-12-DD
+
+Fixed:
+- The mouse set to follow now works on every machine. On the Onyx2 the guest
+  showed no pointer and the mouse did not reach it (QEMU sgi-origami
+  11.1.90-16).
+
 ## 0.8.0 - 2026-12-20
 
 Origami on Android, a single-window desktop app, and machines that sit

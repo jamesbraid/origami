@@ -6,15 +6,15 @@
 format = 1
 
 [qemu]
-tag = "sgi-origami-11.1.90-15"
+tag = "sgi-origami-11.1.90-16"
 [qemu.platforms]
-android-arm64  = { url = "https://github.com/jamesbraid/qemu-sgi-origami/releases/download/sgi-origami-11.1.90-15/sgi-origami-11.1.90-15-android-arm64.tar.gz", sha256 = "e11fa8cb6f4762afe0556d6dc3bb857bfeb129907b9027b7473f0da6b196310a" }
-linux-arm64    = { url = "https://github.com/jamesbraid/qemu-sgi-origami/releases/download/sgi-origami-11.1.90-15/sgi-origami-11.1.90-15-linux-arm64.tar.gz", sha256 = "bbcd7cf882515d1fb2590c48a295a3d388d73ea0b053a3cb6c539898db59dd87" }
-linux-x86_64   = { url = "https://github.com/jamesbraid/qemu-sgi-origami/releases/download/sgi-origami-11.1.90-15/sgi-origami-11.1.90-15-linux-x86_64.tar.gz", sha256 = "738a25033a3e972ebb448db048745f5331aa12c27dbeec62e86953ce6e6e027c" }
-macos-arm64    = { url = "https://github.com/jamesbraid/qemu-sgi-origami/releases/download/sgi-origami-11.1.90-15/sgi-origami-11.1.90-15-macos-arm64.tar.gz", sha256 = "5720c0072fee0edf1176223821e623894629b2561c45dbe5a387cf5604711f26" }
-macos-x86_64   = { url = "https://github.com/jamesbraid/qemu-sgi-origami/releases/download/sgi-origami-11.1.90-15/sgi-origami-11.1.90-15-macos-x86_64.tar.gz", sha256 = "55be6b06f4b2718e4e9fbfed4406ab13f7d5b0f037f74821b3acbac7da2373e5" }
-windows-arm64  = { url = "https://github.com/jamesbraid/qemu-sgi-origami/releases/download/sgi-origami-11.1.90-15/sgi-origami-11.1.90-15-windows-arm64.zip", sha256 = "67391d373a4cfebad53676606ba6f4ed14bacc3604754e102efaa499108a6775" }
-windows-x86_64 = { url = "https://github.com/jamesbraid/qemu-sgi-origami/releases/download/sgi-origami-11.1.90-15/sgi-origami-11.1.90-15-windows-x86_64.zip", sha256 = "5bf2a04526defe763d1b800e929e68228dcf91a43206a0e9ccf2235e66a58c2e" }
+android-arm64  = { url = "https://github.com/jamesbraid/qemu-sgi-origami/releases/download/sgi-origami-11.1.90-16/sgi-origami-11.1.90-16-android-arm64.tar.gz", sha256 = "a863a4a1bac2a4ae6d24950860b3da405f5749857b5ae2864dc89e88d9efdfd6" }
+linux-arm64    = { url = "https://github.com/jamesbraid/qemu-sgi-origami/releases/download/sgi-origami-11.1.90-16/sgi-origami-11.1.90-16-linux-arm64.tar.gz", sha256 = "169c31c481a9b1bbff40679b5b0d37927ec1abe9c1133fc583e33aba7d79b46b" }
+linux-x86_64   = { url = "https://github.com/jamesbraid/qemu-sgi-origami/releases/download/sgi-origami-11.1.90-16/sgi-origami-11.1.90-16-linux-x86_64.tar.gz", sha256 = "fe95a80ef1fc46fc23e3527e917bcde703ff217dcdcab44b8fe784ad5f776ee4" }
+macos-arm64    = { url = "https://github.com/jamesbraid/qemu-sgi-origami/releases/download/sgi-origami-11.1.90-16/sgi-origami-11.1.90-16-macos-arm64.tar.gz", sha256 = "b9177df0cbb5905630067eb1d836bcd66f10511386fcdc85c047a8d4bcee9b13" }
+macos-x86_64   = { url = "https://github.com/jamesbraid/qemu-sgi-origami/releases/download/sgi-origami-11.1.90-16/sgi-origami-11.1.90-16-macos-x86_64.tar.gz", sha256 = "f9fe9a5af0de63d225c620983ac6d325473920cad664000e421300be56634126" }
+windows-arm64  = { url = "https://github.com/jamesbraid/qemu-sgi-origami/releases/download/sgi-origami-11.1.90-16/sgi-origami-11.1.90-16-windows-arm64.zip", sha256 = "625c70372a79b8f78f4aaeea13e5096dd21866bf9f5efbffe584a44ac55dad72" }
+windows-x86_64 = { url = "https://github.com/jamesbraid/qemu-sgi-origami/releases/download/sgi-origami-11.1.90-16/sgi-origami-11.1.90-16-windows-x86_64.zip", sha256 = "4df8a21f3d14ba1d4aabfa779573ecf7d5fc71ef84b1c7aa4e4d7cb1b6411967" }
 
 [instigator]
 tag = "v0.6.0"

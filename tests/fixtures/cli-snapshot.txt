@@ -811,6 +811,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   dip-switches (integer) names no-diag heavy-diag mfg-diag verbose global-pod
     local-pod no-mem-pod default-env bypass-io6 no-global-master pod
     skip-prom-diags
+  pixel-depth (small|medium)
   idle-detect (boolean), default off (approximated)
 
 onyx2-rack-infinite-reality: Onyx2 rack, 1 CPU, 256 MiB per node,
@@ -843,6 +844,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   dip-switches (integer) names no-diag heavy-diag mfg-diag verbose global-pod
     local-pod no-mem-pod default-env bypass-io6 no-global-master pod
     skip-prom-diags
+  pixel-depth (small|medium)
   idle-detect (boolean), default off (approximated)
 
 origin300-2: Origin 300, 2 CPUs, 512 MiB per node, no graphics
@@ -935,6 +937,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   prid (integer)
   chassis-eeprom (file) slots 0
   board-eeprom (file) slots 0
+  pixel-depth (small|medium)
   idle-detect (boolean), default off (approximated)
 
 onyx3000-vpro: Onyx 3000, 8 CPUs, 4096 MiB per node, VPro V12 in vbrick-v12
@@ -1001,6 +1004,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
   poll-sleep (boolean), default off (approximated)
   l2-controller (boolean), default on (approximated)
   rm-count (1|2|4), default 2 (inferred)
+  pixel-depth (small|medium)
   idle-detect (boolean), default off (approximated)
 
 octane-impact: Octane, 1 CPU, 128 MiB per node, SI in widget-11
