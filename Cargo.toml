@@ -27,6 +27,8 @@ default-members = ["crates/disk/rofs", "crates/disk/dvh", "crates/disk/efs", "cr
 iris = ["origami-iris/runner"]
 
 [dependencies]
+disk-detect = { path = "crates/disk/detect" }
+disk-rofs = { path = "crates/disk/rofs" }
 origami-iris = { path = "crates/origami-iris" }
 origami-engine = { path = "crates/origami-engine" }
 origami-core = { path = "crates/origami-core" }

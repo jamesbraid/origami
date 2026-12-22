@@ -3,7 +3,7 @@
 
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -13,6 +13,7 @@ use std::time::Duration;
 use origami_nfs::Server;
 
 use crate::frame::{frames, push_frame, route, Framer, Route};
+use crate::pcap::{Capture, Subscription};
 use crate::stack::{Stack, StackConfig};
 use crate::transport::{self, Bind, Conn, Endpoint, Listener};
 
@@ -28,6 +29,8 @@ pub struct SwitchConfig {
     /// loopback ports, for any side whose address is left at port 0. The
     /// switch removes the directory when it stops.
     pub socket_dir: Option<PathBuf>,
+    /// Optional path to write classic libpcap captures of forwarded frames.
+    pub pcap_file: Option<PathBuf>,
 }
 
 impl SwitchConfig {
@@ -38,6 +41,7 @@ impl SwitchConfig {
             guest: any,
             network: any,
             socket_dir: None,
+            pcap_file: None,
         }
     }
 
@@ -137,6 +141,17 @@ struct Shared {
     cfg: StackConfig,
     /// The stack's address and its aliases.
     ips: Vec<Ipv4Addr>,
+    capture: Capture,
+}
+
+/// Cloneable handle for subscribing to live pcap frames from a [`Switch`].
+#[derive(Clone)]
+pub struct PcapHandle(Arc<Shared>);
+
+impl PcapHandle {
+    pub fn subscribe(&self) -> Subscription {
+        self.0.capture.subscribe()
+    }
 }
 
 /// A running switch and stack. Dropping it stops both.
@@ -155,6 +170,10 @@ impl Switch {
         let network_l = Listener::bind(&cfg.bind(cfg.network, "net.sock"))?;
         let guest_endpoint = guest_l.endpoint()?;
         let network_endpoint = network_l.endpoint()?;
+        let capture = Capture::new();
+        if let Some(path) = cfg.pcap_file.as_deref() {
+            capture.set_file(Some(path))?;
+        }
         let shared = Arc::new(Shared {
             stack: Mutex::new(None),
             guest: Slot::default(),
@@ -163,9 +182,11 @@ impl Switch {
             ips: std::iter::once(cfg.stack.ip)
                 .chain(cfg.stack.aliases.iter().copied())
                 .collect(),
+            capture,
         });
         let out = shared.clone();
         let stack = Stack::start(cfg.stack, server, move |f| {
+            out.capture.capture_frame(&f);
             let mut framed = Vec::with_capacity(4 + f.len());
             push_frame(&mut framed, &f);
             out.guest.send_framed(&framed)
@@ -224,6 +245,21 @@ impl Switch {
         &self.network_endpoint
     }
 
+    /// Enables classic libpcap capture to `path`, or flushes and closes it.
+    pub fn set_pcap_file(&self, path: Option<&Path>) -> io::Result<()> {
+        self.shared.capture.set_file(path)
+    }
+
+    /// Subscribes to a live classic libpcap byte stream of forwarded frames.
+    pub fn subscribe_pcap(&self) -> Subscription {
+        self.shared.capture.subscribe()
+    }
+
+    /// Returns a cloneable handle for subscribing to live pcap frames.
+    pub fn pcap_handle(&self) -> PcapHandle {
+        PcapHandle(self.shared.clone())
+    }
+
     pub fn stop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         self.shared.guest.close();
@@ -235,6 +271,7 @@ impl Switch {
             let _ = t.join();
         }
         self.shared.stack.lock().unwrap().take();
+        self.shared.capture.close();
         if let Some(dir) = self.socket_dir.take() {
             transport::remove_dir(&dir);
         }
@@ -337,6 +374,9 @@ fn spawn_accept(
                     if guest {
                         from_guest(&shared, whole, &mut out);
                     } else {
+                        for frame in frames(whole) {
+                            shared.capture.capture_frame(frame);
+                        }
                         shared.guest.send_framed(whole);
                     }
                     let len = whole.len();
@@ -357,6 +397,7 @@ fn from_guest(shared: &Shared, whole: &[u8], out: &mut Vec<u8>) {
     out.clear();
     let mut to_stack = Vec::new();
     for frame in frames(whole) {
+        shared.capture.capture_frame(frame);
         let r = route(frame, shared.cfg.mac, &shared.ips);
         if matches!(r, Route::Network | Route::Both) {
             push_frame(out, frame);

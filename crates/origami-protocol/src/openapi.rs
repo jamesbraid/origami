@@ -178,6 +178,18 @@ pub fn schema() -> Value {
                     "responses": { "200": { "description": "Reply envelope" } }
                 }
             },
+            "/v1/net/pcap": {
+                "get": {
+                    "summary": "Stream classic libpcap packets from the userspace Ethernet switch",
+                    "responses": {
+                        "200": {
+                            "description": "Chunked application/vnd.tcpdump.pcap stream",
+                            "content": { "application/vnd.tcpdump.pcap": { "schema": { "type": "string", "format": "binary" } } }
+                        },
+                        "501": { "description": "Packet capture is not active on this runner" }
+                    }
+                }
+            },
             "/v1/screen/shot": {
                 "get": {
                     "summary": "Capture display head as PNG image",

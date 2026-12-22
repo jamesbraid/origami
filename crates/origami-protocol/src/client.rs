@@ -245,6 +245,66 @@ impl Client {
             .map_err(|e| ClientError::Protocol(format!("bad openapi.json: {e}")))
     }
 
+    /// Stream classic libpcap packets (`GET /v1/net/pcap`) into `out`.
+    pub fn stream_pcap(&mut self, mut out: impl io::Write) -> Result<(), ClientError> {
+        if self.poisoned {
+            return Err(ClientError::Closed);
+        }
+        write_request(
+            &mut self.writer,
+            "GET",
+            "/v1/net/pcap",
+            &[("Accept", "application/vnd.tcpdump.pcap")],
+            &[],
+        )
+        .map_err(io_err)?;
+        self.reader
+            .get_ref()
+            .set_read_timeout(Some(self.default_timeout.max(Duration::from_millis(1))))
+            .map_err(ClientError::Io)?;
+        let resp = self
+            .reader
+            .read_response_head()
+            .map_err(http_err)?
+            .ok_or(ClientError::Closed)?;
+        if resp.status != 200 {
+            let body = if resp.is_chunked() {
+                let mut buf = Vec::new();
+                while let Some(c) = self.reader.read_chunk().map_err(http_err)? {
+                    buf.extend_from_slice(&c);
+                }
+                buf
+            } else {
+                resp.body
+            };
+            self.poisoned = true;
+            if let Ok(reply) = parse_reply(&body) {
+                return Err(into_data(reply).err().unwrap_or_else(|| {
+                    ClientError::Protocol(format!("pcap stream returned HTTP {}", resp.status))
+                }));
+            }
+            return Err(ClientError::Protocol(format!(
+                "pcap stream returned HTTP {}",
+                resp.status
+            )));
+        }
+        // Clear read timeout so an idle switch waits for the next frame.
+        self.reader
+            .get_ref()
+            .set_read_timeout(None)
+            .map_err(ClientError::Io)?;
+        if resp.is_chunked() {
+            while let Some(chunk) = self.reader.read_chunk().map_err(http_err)? {
+                out.write_all(&chunk).map_err(ClientError::Io)?;
+                out.flush().map_err(ClientError::Io)?;
+            }
+        } else if !resp.body.is_empty() {
+            out.write_all(&resp.body).map_err(ClientError::Io)?;
+            out.flush().map_err(ClientError::Io)?;
+        }
+        Ok(())
+    }
+
     /// Capture display `head` as raw PNG bytes (`GET /v1/screen/shot`).
     pub fn screenshot_png(&mut self, head: u32) -> Result<Vec<u8>, ClientError> {
         let target = format!("/v1/screen/shot?head={head}");

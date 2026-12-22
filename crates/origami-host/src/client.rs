@@ -445,6 +445,15 @@ pub fn logs_follow(
     }
 }
 
+/// Stream live classic libpcap frames (`GET /v1/net/pcap`) into `out`.
+pub fn stream_pcap(dir: &Path, out: impl Write) -> Result<()> {
+    let record = read(dir)?;
+    let mut client = connect(&record).ok_or("the machine's runner does not answer")?;
+    client
+        .stream_pcap(out)
+        .map_err(|e| format!("net pcap: {e}").into())
+}
+
 fn call_json(dir: &Path, what: &str, req: &Request) -> Result<serde_json::Value> {
     let record = read(dir)?;
     let mut client = connect(&record).ok_or("the machine's runner does not answer")?;

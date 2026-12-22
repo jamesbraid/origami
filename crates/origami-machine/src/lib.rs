@@ -1215,13 +1215,13 @@ pub fn validate<'a>(
         if !matches!(forward.protocol.as_str(), "tcp" | "udp") {
             return Err(format!("forward {} must use tcp or udp", forward.name).into());
         }
-        if forward.host_port == 0 || forward.guest_port == 0 {
-            return Err(format!("forward {} needs nonzero ports", forward.name).into());
+        if forward.guest_port == 0 {
+            return Err(format!("forward {} needs a nonzero guest port", forward.name).into());
         }
         if !names.insert(&forward.name) {
             return Err(format!("duplicate forward name: {}", forward.name).into());
         }
-        if !host_ports.insert((&forward.protocol, forward.host_port)) {
+        if forward.host_port != 0 && !host_ports.insert((&forward.protocol, forward.host_port)) {
             return Err(format!(
                 "duplicate {} host port {}",
                 forward.protocol, forward.host_port
@@ -2069,5 +2069,53 @@ mod tests {
         assert_eq!(file.drive[0].vendor_specific, None);
         assert!(file.port.is_empty());
         assert_eq!(file.machine.rtc, None);
+    }
+
+    #[test]
+    fn validate_allows_multiple_ephemeral_host_ports() {
+        let machines = test_machines();
+        let dir = tempfile::tempdir().unwrap();
+        let prom = dir.path().join("prom.bin");
+        std::fs::write(&prom, [0u8; 4096]).unwrap();
+        let offering = preset(&machines, "origin200-1").unwrap();
+        let stores = test_support::ZeroStores { fail: false };
+        let init = MachineInit {
+            stores: &stores,
+            boot_prom: &prom,
+            io_prom: None,
+        };
+        let machine = dir.path().join("machine");
+        create_configured(
+            &machine,
+            offering,
+            &init,
+            None,
+            None,
+            vec![],
+            Default::default(),
+        )
+        .unwrap();
+        let mut file = read_machine(&machine).unwrap();
+        file.network.forward = vec![
+            PortForward {
+                name: "ssh".into(),
+                protocol: "tcp".into(),
+                host_port: 0,
+                guest_port: 22,
+            },
+            PortForward {
+                name: "http".into(),
+                protocol: "tcp".into(),
+                host_port: 0,
+                guest_port: 80,
+            },
+        ];
+        validate(&machines, &machine, &file).unwrap();
+        file.network.forward[0].guest_port = 0;
+        assert!(validate(&machines, &machine, &file).is_err());
+        file.network.forward[0].guest_port = 22;
+        file.network.forward[0].host_port = 2222;
+        file.network.forward[1].host_port = 2222;
+        assert!(validate(&machines, &machine, &file).is_err());
     }
 }

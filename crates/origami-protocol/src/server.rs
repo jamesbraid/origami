@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
@@ -21,6 +21,9 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const DRAIN: Duration = Duration::from_secs(2);
 const SSE_KEEPALIVE: Duration = Duration::from_secs(15);
 const SSE_QUEUE: usize = 256;
+
+/// Factory producing a live classic libpcap byte stream for one HTTP subscriber.
+pub type PcapSource = Arc<dyn Fn() -> Box<dyn io::Read + Send> + Send + Sync>;
 
 /// What a handler decided for one request.
 pub enum Outcome {
@@ -59,6 +62,14 @@ pub trait Handler: Send + Sync + 'static {
         Err(Reply::err(
             ErrorKind::Unsupported,
             "log reading is not supported",
+        ))
+    }
+
+    /// Open a live classic libpcap byte stream for `GET /v1/net/pcap`.
+    fn pcap_stream(&self) -> Result<Box<dyn io::Read + Send>, Reply> {
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "packet capture is not active on this runner",
         ))
     }
 
@@ -418,6 +429,7 @@ enum Route {
     ScreenshotPng {
         head: u32,
     },
+    NetPcap,
     ConsoleWs {
         line: String,
         lease: bool,
@@ -626,6 +638,7 @@ fn route(req: &HttpRequest) -> Result<Route, Reply> {
                 )),
             }
         }
+        ("GET", ["v1", "net", "pcap"]) => Ok(Route::NetPcap),
         ("GET", ["v1", "screen", "shot"]) => {
             let head = req
                 .query_param("head")
@@ -648,6 +661,40 @@ fn route(req: &HttpRequest) -> Result<Route, Reply> {
             ErrorKind::UnknownVerb,
             format!("no route for {} {}", req.method, req.path),
         )),
+    }
+}
+
+fn serve_pcap(out: &mut Stream, sh: &Shared) {
+    let mut reader = match sh.handler.pcap_stream() {
+        Ok(r) => r,
+        Err(reply) => {
+            let _ = send_reply(out, &reply);
+            return;
+        }
+    };
+    let head = b"HTTP/1.1 200 OK\r\nContent-Type: application/vnd.tcpdump.pcap\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\n\r\n";
+    if out.write_all(head).is_err() || out.flush().is_err() {
+        return;
+    }
+    let mut buf = [0u8; 8192];
+    loop {
+        if sh.stop.load(Ordering::Acquire) {
+            return;
+        }
+        match reader.read(&mut buf) {
+            Ok(0) => {
+                let _ = out.write_all(b"0\r\n\r\n");
+                let _ = out.flush();
+                return;
+            }
+            Ok(n) => {
+                if write_chunk(out, &buf[..n]).is_err() {
+                    return;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        }
     }
 }
 
@@ -792,6 +839,10 @@ fn run(conn: &Conn, stream: Stream, out: &mut Stream, sh: &Shared) {
             }
             Route::Events => {
                 serve_sse(out, sh);
+                return;
+            }
+            Route::NetPcap => {
+                serve_pcap(out, sh);
                 return;
             }
             Route::LogsSse {

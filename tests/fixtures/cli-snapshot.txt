@@ -18,7 +18,9 @@ Commands:
   pause    Pause a running guest
   resume   Resume a paused guest
   console  Connect to a background guest's serial console
+  ssh      Open an SSH session to a running guest via its loopback port forward
   logs     Show runner, serial, or share logs
+  disk     Inspect files and metadata inside a stopped disk image
   config   Inspect or modify machine configuration
   drive    List, attach, or load drives and removable media
   net      Configure networking and port forwards
@@ -54,7 +56,9 @@ Commands:
   pause    Pause a running guest
   resume   Resume a paused guest
   console  Connect to a background guest's serial console
+  ssh      Open an SSH session to a running guest via its loopback port forward
   logs     Show runner, serial, or share logs
+  disk     Inspect files and metadata inside a stopped disk image
   config   Inspect or modify machine configuration
   drive    List, attach, or load drives and removable media
   net      Configure networking and port forwards
@@ -247,6 +251,9 @@ Options:
       --no-audio
           Give the guest no sound
 
+      --pcap <FILE>
+          Write classic libpcap packet captures of forwarded network frames
+
       --engine-arg <ARG>
           Extra engine argument, appended after `[engine.private]` extra-args (repeatable)
 
@@ -311,6 +318,9 @@ Options:
 
       --rtc <ISO8601|host|vm>
           Guest RTC mode (`host`, `vm`, or ISO-8601 timestamp)
+
+      --pcap <FILE>
+          Write classic libpcap packet captures of forwarded network frames
 
       --started-by <STARTED_BY>
           `cli` or `app`, for the run record
@@ -385,6 +395,23 @@ Options:
   -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
   -h, --help                 Print help
 --- stderr
+=== origami ssh --help
+exit 0
+--- stdout
+Open an SSH session to a running guest via its loopback port forward
+
+Usage: origami ssh [OPTIONS] [-- <CMD>...]
+
+Arguments:
+  [CMD]...  Remote command to execute
+
+Options:
+  -l, --user <USER>          Guest user name
+      --json                 Emit structured JSON on stdout
+  -p, --port <GUEST_PORT>    Forwarded guest TCP port [default: 22]
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
+  -h, --help                 Print help
+--- stderr
 === origami logs --help
 exit 0
 --- stdout
@@ -398,6 +425,25 @@ Options:
       --json                 Emit structured JSON on stdout
   -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
   -n, --lines <LINES>        Number of trailing lines to show
+  -h, --help                 Print help
+--- stderr
+=== origami disk --help
+exit 0
+--- stdout
+Inspect files and metadata inside a stopped disk image
+
+Usage: origami disk [OPTIONS] <COMMAND>
+
+Commands:
+  info  Show image format, backing chain, partition table, and detected OS
+  ls    List directory entries inside a disk image
+  cat   Write a file from inside a disk image to stdout
+  get   Extract a file from inside a disk image to a host path
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+      --json                 Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
   -h, --help                 Print help
 --- stderr
 === origami config --help
@@ -451,6 +497,7 @@ Usage: origami net [OPTIONS] <COMMAND>
 Commands:
   set      Change networking on a stopped guest
   forward  Manage loopback port forwards
+  pcap     Stream live libpcap packets from a running machine's userspace switch
   help     Print this message or the help of the given subcommand(s)
 
 Options:

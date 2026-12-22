@@ -202,13 +202,31 @@ impl Running {
             Endpoint::Unix(path) => path.to_string_lossy().into_owned(),
         })
     }
+
+    /// Returns a cloneable factory for streaming live pcap frames.
+    pub fn pcap_subscriber(
+        &self,
+    ) -> Arc<dyn Fn() -> Box<dyn io::Read + Send> + Send + Sync> {
+        let handle = self.switch.pcap_handle();
+        Arc::new(move || Box::new(handle.subscribe()))
+    }
 }
 
 /// Starts the switch for a machine that needs one: a machine with shares,
 /// or a private network with no server listening. Returns None for any
 /// other.
 pub fn start(dir: &Path, file: &MachineFile) -> Result<Option<Running>> {
-    start_inner(dir, file, None)
+    start_inner(dir, file, None, None)
+}
+
+/// Like [`start`], also starting the switch for user networking when
+/// `pcap_file` is requested so packet capture works without NFS shares.
+pub fn start_with_pcap(
+    dir: &Path,
+    file: &MachineFile,
+    pcap_file: Option<&Path>,
+) -> Result<Option<Running>> {
+    start_inner(dir, file, None, pcap_file)
 }
 
 #[cfg(unix)]
@@ -217,18 +235,29 @@ pub fn start_private(
     file: &MachineFile,
     socket_root: &Path,
 ) -> Result<Option<Running>> {
+    start_private_with_pcap(dir, file, socket_root, None)
+}
+
+#[cfg(unix)]
+pub fn start_private_with_pcap(
+    dir: &Path,
+    file: &MachineFile,
+    socket_root: &Path,
+    pcap_file: Option<&Path>,
+) -> Result<Option<Running>> {
     use std::os::unix::fs::MetadataExt;
     let meta = fs::symlink_metadata(socket_root)?;
     if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
         return Err("share socket root must be private and owned by this user".into());
     }
-    start_inner(dir, file, Some(socket_root))
+    start_inner(dir, file, Some(socket_root), pcap_file)
 }
 
 fn start_inner(
     dir: &Path,
     file: &MachineFile,
     socket_root: Option<&Path>,
+    pcap_file: Option<&Path>,
 ) -> Result<Option<Running>> {
     let private = file.network.mode == "private";
     if socket_root.is_some() && private && file.network.endpoint.is_some() {
@@ -246,7 +275,7 @@ fn start_inner(
                 None => return Ok(None),
             }
         }
-    } else if file.share.is_empty() {
+    } else if file.share.is_empty() && !(pcap_file.is_some() && file.network.mode == "user") {
         return Ok(None);
     }
     let address = address(file)?;
@@ -290,6 +319,7 @@ fn start_inner(
         addressing,
     });
     cfg.guest = guest;
+    cfg.pcap_file = pcap_file.map(Path::to_path_buf);
     // Behind slirp the switch carries a guest's whole traffic, and QEMU
     // sends each frame with a call of its own, which a Unix socket makes
     // cheaper than loopback TCP. A hosted private network keeps the

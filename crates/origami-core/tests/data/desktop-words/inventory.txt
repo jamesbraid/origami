@@ -1659,7 +1659,7 @@
 "duplicate {} host port {}"
 "forward name must use letters, digits, hyphens, or underscores"
 "forward {} must use tcp or udp"
-"forward {} needs nonzero ports"
+"forward {} needs a nonzero guest port"
 "identity MAC must contain six hexadecimal bytes"
 "identity emu-id must be from 0 to {}. Change [identity] emu-id in {}"
 "invalid --rtc value '{value}': expected 'host', 'vm', or ISO-8601 YYYY-MM-DD[THH:MM:SS[Z]]"

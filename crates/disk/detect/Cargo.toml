@@ -14,7 +14,7 @@ disk-ffs = { path = "../ffs" }
 disk-ext = { path = "../ext" }
 disk-xfs = { path = "../xfs" }
 chd = "0.4"
+flate2 = "1"
 
 [dev-dependencies]
-flate2 = "1"
 tempfile = "3"

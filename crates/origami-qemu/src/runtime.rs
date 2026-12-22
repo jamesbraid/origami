@@ -748,6 +748,75 @@ pub(crate) fn product_program(exe_dir: &Path, stem: &str) -> PathBuf {
     origami_machine::instigator::product_program(exe_dir, stem)
 }
 
+fn resolve_forwards(
+    forwards: &[origami_machine::PortForward],
+) -> Result<(Vec<origami_machine::PortForward>, Vec<ForwardProbe>)> {
+    let mut resolved = Vec::with_capacity(forwards.len());
+    let mut probes = Vec::with_capacity(forwards.len());
+    let mut seen = std::collections::HashSet::new();
+    for rule in forwards {
+        if rule.host_port != 0 {
+            resolved.push(rule.clone());
+            continue;
+        }
+        let mut chosen = None;
+        for _ in 0..64 {
+            let probe = if rule.protocol == "udp" {
+                let s = std::net::UdpSocket::bind("127.0.0.1:0")?;
+                let p = s.local_addr()?.port();
+                (p, ForwardProbe::Udp(s))
+            } else {
+                let l = std::net::TcpListener::bind("127.0.0.1:0")?;
+                let p = l.local_addr()?.port();
+                (p, ForwardProbe::Tcp(l))
+            };
+            if seen.insert((rule.protocol.clone(), probe.0)) {
+                chosen = Some(probe);
+                break;
+            }
+        }
+        let (port, probe) = chosen
+            .ok_or_else(|| format!("cannot allocate ephemeral host port for {}", rule.name))?;
+        probes.push(probe);
+        let mut r = rule.clone();
+        r.host_port = port;
+        resolved.push(r);
+    }
+    Ok((resolved, probes))
+}
+
+#[allow(dead_code)]
+enum ForwardProbe {
+    Tcp(std::net::TcpListener),
+    Udp(std::net::UdpSocket),
+}
+
+#[cfg(test)]
+fn replace_hostfwd_args(
+    args: &mut [String],
+    old: &[origami_machine::PortForward],
+    new: &[origami_machine::PortForward],
+) {
+    for (o, n) in old.iter().zip(new.iter()) {
+        if o.host_port == n.host_port {
+            continue;
+        }
+        let old_tok = format!(
+            ",hostfwd={}:127.0.0.1:{}-:{}",
+            o.protocol, o.host_port, o.guest_port
+        );
+        let new_tok = format!(
+            ",hostfwd={}:127.0.0.1:{}-:{}",
+            n.protocol, n.host_port, n.guest_port
+        );
+        for arg in args.iter_mut() {
+            if arg.contains(&old_tok) {
+                *arg = arg.replace(&old_tok, &new_tok);
+            }
+        }
+    }
+}
+
 fn user_network(dir: &Path, file: &MachineFile, ipv4_only: bool) -> Result<String> {
     let mut option = crate::user_netdev(&Addresses::of(file)?);
     if ipv4_only {
@@ -1335,6 +1404,8 @@ pub struct Start {
     pub prom_only: bool,
     /// Optional `--rtc` override (`host`, `vm`, or ISO-8601 timestamp).
     pub rtc: Option<String>,
+    /// Optional path to write classic libpcap packet captures.
+    pub pcap_file: Option<PathBuf>,
     /// `cli` or `app`, as `run.json` records it.
     pub started_by: &'static str,
     pub runtime: Option<Runtime>,
@@ -1483,6 +1554,9 @@ fn start_background_inner(
     }
     if let Some(rtc) = &start.rtc {
         child.arg("--rtc").arg(rtc);
+    }
+    if let Some(pcap) = &start.pcap_file {
+        child.arg("--pcap").arg(pcap);
     }
     if let Some(runtime) = &start.runtime {
         child.args(runtime.runner_arguments());
@@ -1755,6 +1829,8 @@ pub struct LaunchOptions {
     pub prom_only: bool,
     /// Optional `--rtc` override (`host`, `vm`, or ISO-8601 timestamp).
     pub rtc: Option<String>,
+    /// Optional path to write classic libpcap packet captures.
+    pub pcap_file: Option<PathBuf>,
     /// The command line runs it on the terminal: no starter is waiting, so a
     /// cancel found once the lock is held is left over from an earlier stop.
     pub foreground: bool,
@@ -1785,6 +1861,10 @@ pub struct Launched {
     pub display_protocol: u32,
     /// The program and the arguments it was started with.
     pub command_line: Vec<String>,
+    /// Resolved loopback port forwards (with ephemeral ports bound).
+    pub forwards: Vec<origami_machine::PortForward>,
+    /// Optional live pcap stream factory when the userspace switch is active.
+    pub pcap: Option<origami_protocol::PcapSource>,
     pub(crate) host_audio: crate::audio::HostAudio,
     #[cfg(unix)]
     display_listener: Option<DisplayListener>,
@@ -1937,12 +2017,26 @@ pub fn launch(
     // lives exactly as long as the guest.
     #[cfg(unix)]
     let share_net = match options.runner.sockets.private_dir() {
-        Some(root) => origami_machine::shares::start_private(state_dir, file, root)?,
-        None => origami_machine::shares::start(state_dir, file)?,
+        Some(root) => origami_machine::shares::start_private_with_pcap(
+            state_dir,
+            file,
+            root,
+            options.pcap_file.as_deref(),
+        )?,
+        None => origami_machine::shares::start_with_pcap(
+            state_dir,
+            file,
+            options.pcap_file.as_deref(),
+        )?,
     };
     #[cfg(not(unix))]
-    let share_net = origami_machine::shares::start(state_dir, file)?;
+    let share_net = origami_machine::shares::start_with_pcap(
+        state_dir,
+        file,
+        options.pcap_file.as_deref(),
+    )?;
     check()?;
+    let pcap = share_net.as_ref().map(|net| net.pcap_subscriber());
     // A hosted private network is the NIC's own peer; any other switch sits
     // beside the machine's network.
     let hosted = share_net.as_ref().and_then(|net| net.hosted_endpoint());
@@ -1962,6 +2056,16 @@ pub fn launch(
             &hosted_file
         }
         None => file,
+    };
+    let original_forwards = file.network.forward.clone();
+    let (resolved_forwards, mut forward_probes) = resolve_forwards(&original_forwards)?;
+    let mut forwarded_file;
+    let file = if file.network.forward != resolved_forwards {
+        forwarded_file = file.clone();
+        forwarded_file.network.forward = resolved_forwards.clone();
+        &forwarded_file
+    } else {
+        file
     };
     let mut prom_file;
     let file = if options.prom_only {
@@ -2162,6 +2266,8 @@ pub fn launch(
             });
         }
     }
+    // Release ephemeral forward probes right before QEMU binds them.
+    forward_probes.clear();
     let mut child = ManagedChild::spawn(
         command,
         ChildIo::new(Io::Null, Io::Inherit, Io::Pipe),
@@ -2214,6 +2320,8 @@ pub fn launch(
             command_line: std::iter::once(qemu.display().to_string())
                 .chain(args.iter().cloned())
                 .collect(),
+            forwards: resolved_forwards,
+            pcap,
             host_audio,
             #[cfg(unix)]
             display_listener,
@@ -4408,6 +4516,38 @@ mod tests {
         )
         .unwrap();
         assert!(args.windows(2).any(|pair| pair == ["-netdev", expected]));
+    }
+
+    #[test]
+    fn concurrent_ephemeral_forwards_bind_distinct_ports() {
+        let forward = PortForward {
+            name: "ssh".into(),
+            protocol: "tcp".into(),
+            host_port: 0,
+            guest_port: 22,
+        };
+        let (a_res, b_res) = std::thread::scope(|scope| {
+            let f1 = forward.clone();
+            let f2 = forward.clone();
+            let h1 = scope.spawn(move || resolve_forwards(&[f1]).unwrap());
+            let h2 = scope.spawn(move || resolve_forwards(&[f2]).unwrap());
+            (h1.join().unwrap(), h2.join().unwrap())
+        });
+        let (pa, _probes_a) = a_res;
+        let (pb, _probes_b) = b_res;
+        assert_ne!(pa[0].host_port, 0);
+        assert_ne!(pb[0].host_port, 0);
+        assert_ne!(pa[0].host_port, pb[0].host_port);
+
+        let mut args = vec![
+            "-netdev".into(),
+            format!("user,id=net0,hostfwd=tcp:127.0.0.1:{}-:22", pa[0].host_port),
+        ];
+        replace_hostfwd_args(&mut args, &pa, &pb);
+        assert_eq!(
+            args[1],
+            format!("user,id=net0,hostfwd=tcp:127.0.0.1:{}-:22", pb[0].host_port)
+        );
     }
 
     #[test]

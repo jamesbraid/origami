@@ -22,5 +22,5 @@ pub use http::{write_response, HttpError, HttpReader, HttpRequest, HttpResponse,
 pub use message::{
     BootOffsetData, ConsoleData, ErrorKind, Event, PingData, Reply, Request, Verb, PROTOCOL,
 };
-pub use server::{Conn, EventSender, Handler, Outcome, Server};
+pub use server::{Conn, EventSender, Handler, Outcome, PcapSource, Server};
 pub use stream::Stream;

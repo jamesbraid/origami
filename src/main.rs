@@ -1,9 +1,10 @@
 mod cli;
+mod disk;
 
 use clap::Parser;
 use cli::{
-    Action, ConfigAction, DriveAction, EngineChoice, ForwardAction, InstallAction, NetAction,
-    NvramAction, PortAction, SerialAction, ShareAction,
+    Action, ConfigAction, DiskAction, DriveAction, EngineChoice, ForwardAction, InstallAction,
+    NetAction, NvramAction, PortAction, SerialAction, ShareAction,
 };
 use origami_core::facade::{connect_install_console, InstallStart};
 use origami_core::{Change, DriveRequest, InstallAddon, InstallInit, Report, Status, Stream};
@@ -516,6 +517,45 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
         }
         return Ok(());
     }
+    if matches!(action, Action::Disk { .. }) {
+        let Action::Disk { action } = action else {
+            unreachable!();
+        };
+        match action {
+            DiskAction::Info { target } => {
+                let (val, text) = disk::info(&target)?;
+                if json_out {
+                    emit_json(&val);
+                } else {
+                    print!("{text}");
+                }
+            }
+            DiskAction::Ls { target, path } => {
+                let (val, text) = disk::ls(&target, &path)?;
+                if json_out {
+                    emit_json(&val);
+                } else {
+                    print!("{text}");
+                }
+            }
+            DiskAction::Cat { target, path } => {
+                disk::cat(&target, &path)?;
+            }
+            DiskAction::Get {
+                target,
+                guest_path,
+                dest,
+            } => {
+                let (val, text) = disk::get(&target, &guest_path, &dest)?;
+                if json_out {
+                    emit_json(&val);
+                } else {
+                    print!("{text}");
+                }
+            }
+        }
+        return Ok(());
+    }
     let rt = match &action {
         Action::Serve(args) => serve_runtime(args)?,
         Action::Run(args) => runtime::Runtime::locate_with_qemu(args.qemu.as_deref())?,
@@ -524,7 +564,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
     };
     let engines = Engines::new(&rt)?;
     match action {
-        Action::Ps => unreachable!(),
+        Action::Ps | Action::Disk { .. } => unreachable!(),
         Action::Presets { preset, all } => {
             let engine = preset
                 .as_deref()
@@ -706,6 +746,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     ephemeral: args.ephemeral,
                     prom_only: args.prom_only,
                     rtc: args.rtc.clone(),
+                    pcap_file: args.pcap.clone(),
                     started_by: "cli",
                     runtime: qemu_override.then(|| rt.clone()),
                     options: Default::default(),
@@ -773,6 +814,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         ephemeral_dir: None,
                         prom_only: args.prom_only,
                         rtc: args.rtc.clone(),
+                        pcap_file: args.pcap.clone(),
                         foreground: true,
                         runner: Default::default(),
                     },
@@ -864,6 +906,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     ephemeral_dir: args.ephemeral_dir.clone(),
                     prom_only: args.prom_only,
                     rtc: args.rtc.clone(),
+                    pcap_file: args.pcap.clone(),
                     foreground: false,
                     runner: args.runner_options(),
                 },
@@ -917,6 +960,37 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
         Action::Console { line } => {
             let target = resolve_target(machine_arg, json_out)?;
             origami_host::client::console_line(&target.control_dir, line.as_deref().unwrap_or(""))?;
+        }
+        Action::Ssh(args) => {
+            let target = resolve_target(machine_arg, json_out)?;
+            let Some(status) = origami_host::client::status_json(&target.control_dir)? else {
+                return Err("machine is not running".into());
+            };
+            let host_port = find_ssh_host_port(&status, args.port).ok_or_else(|| {
+                format!(
+                    "no TCP port forward to guest port {} is configured; run `origami net forward add ssh {}`",
+                    args.port, args.port
+                )
+            })?;
+            let dest = match &args.user {
+                Some(u) => format!("{u}@127.0.0.1"),
+                None => "127.0.0.1".into(),
+            };
+            let status = std::process::Command::new("ssh")
+                .args([
+                    "-o",
+                    "StrictHostKeyChecking=no",
+                    "-o",
+                    "UserKnownHostsFile=/dev/null",
+                    "-p",
+                ])
+                .arg(host_port.to_string())
+                .arg(&dest)
+                .args(&args.command)
+                .status()?;
+            if !status.success() {
+                std::process::exit(status.code().unwrap_or(1));
+            }
         }
         Action::Logs(args) => {
             let target = resolve_target(machine_arg, json_out)?;
@@ -1144,20 +1218,21 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                             emit_json(&serde_json::to_value(&file.network.forward)?);
                         } else {
                             for f in &file.network.forward {
-                                println!(
-                                    "{}: {} 127.0.0.1:{} -> guest:{}",
-                                    f.name, f.protocol, f.host_port, f.guest_port
-                                );
+                                if f.host_port == 0 {
+                                    println!(
+                                        "{}: {} 127.0.0.1:ephemeral -> guest:{}",
+                                        f.name, f.protocol, f.guest_port
+                                    );
+                                } else {
+                                    println!(
+                                        "{}: {} 127.0.0.1:{} -> guest:{}",
+                                        f.name, f.protocol, f.host_port, f.guest_port
+                                    );
+                                }
                             }
                         }
                     }
                     ForwardAction::Add { name, spec } => {
-                        if spec.host_port == 0 {
-                            return Err(
-                                "ephemeral host port (0) is not yet supported; specify HOST:GUEST"
-                                    .into(),
-                            );
-                        }
                         change(
                             &engines,
                             dir,
@@ -1172,6 +1247,16 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     }
                     ForwardAction::Rm { name } => {
                         change(&engines, dir, Change::RemoveForward(name), json_out)?;
+                    }
+                },
+                NetAction::Pcap { output } => match output {
+                    Some(path) => {
+                        let file = std::fs::File::create(&path)?;
+                        origami_host::client::stream_pcap(&target.control_dir, file)?;
+                    }
+                    None => {
+                        let stdout = std::io::stdout();
+                        origami_host::client::stream_pcap(&target.control_dir, stdout.lock())?;
                     }
                 },
             }
@@ -1460,10 +1545,38 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
     Ok(())
 }
 
+fn find_ssh_host_port(status: &Value, guest_port: u16) -> Option<u16> {
+    if let Some(rules) = status["ports"]["forward_rules"].as_array() {
+        for r in rules {
+            if r["protocol"].as_str() == Some("tcp")
+                && r["guest_port"].as_u64() == Some(guest_port as u64)
+            {
+                if let Some(hp) = r["host_port"].as_u64().filter(|&p| p > 0 && p <= 65535) {
+                    return Some(hp as u16);
+                }
+            }
+        }
+    }
+    let suffix = format!("->{guest_port}/tcp");
+    if let Some(forwards) = status["ports"]["forwards"].as_array() {
+        for entry in forwards.iter().filter_map(|v| v.as_str()) {
+            if let Some(host) = entry.strip_suffix(&suffix) {
+                if let Ok(hp) = host.parse::<u16>() {
+                    if hp > 0 {
+                        return Some(hp);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{cli, serve_runtime};
+    use super::{cli, find_ssh_host_port, serve_runtime};
     use clap::Parser;
+    use serde_json::json;
 
     fn serve_args(extra: &[&str]) -> cli::ServeArgs {
         let mut argv = vec!["origami", "serve", "/machines/octane"];
@@ -1499,5 +1612,27 @@ mod tests {
         ]);
         let runtime = serve_runtime(&args).unwrap();
         assert_eq!(runtime.release_digest(), Some(digest.as_str()));
+    }
+
+    #[test]
+    fn find_ssh_host_port_reads_rules_and_falls_back_to_strings() {
+        let structured = json!({
+            "ports": {
+                "forward_rules": [
+                    { "name": "dns", "protocol": "udp", "host_port": 5353, "guest_port": 22 },
+                    { "name": "ssh", "protocol": "tcp", "host_port": 41234, "guest_port": 22 }
+                ],
+                "forwards": ["5353->22/udp", "41234->22/tcp"]
+            }
+        });
+        assert_eq!(find_ssh_host_port(&structured, 22), Some(41234));
+        assert_eq!(find_ssh_host_port(&structured, 80), None);
+
+        let fallback = json!({
+            "ports": {
+                "forwards": ["0->22/tcp", "55022->22/tcp", "60000->22/udp"]
+            }
+        });
+        assert_eq!(find_ssh_host_port(&fallback, 22), Some(55022));
     }
 }

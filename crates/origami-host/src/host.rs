@@ -5,8 +5,8 @@ use crate::link::{Link, LinkSink};
 use crate::rfc2217::PortBridge;
 use origami_engine::{Control, RunState, Session, Stop};
 use origami_protocol::{
-    BootOffsetData, Conn, ConsoleData, ErrorKind, Event, EventSender, Handler, Outcome, RawStream,
-    Reply, Request, Verb,
+    BootOffsetData, Conn, ConsoleData, ErrorKind, Event, EventSender, Handler, Outcome,
+    PcapSource, RawStream, Reply, Request, Verb,
 };
 use serde_json::json;
 use std::collections::HashMap;
@@ -53,6 +53,7 @@ struct StatusMeta {
     dir: String,
     preset: String,
     forwards: Vec<String>,
+    forward_rules: Vec<origami_machine::PortForward>,
     ephemeral: bool,
     state_dir: Option<String>,
 }
@@ -67,23 +68,20 @@ impl StatusMeta {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let (preset, forwards) = origami_machine::read_machine(&canonical)
-            .map(|file| {
-                let forwards = file
-                    .network
-                    .forward
-                    .into_iter()
-                    .map(|f| format!("{}->{}/{}", f.host_port, f.guest_port, f.protocol))
-                    .collect();
-                (file.machine.model, forwards)
-            })
+        let (preset, forward_rules) = origami_machine::read_machine(&canonical)
+            .map(|file| (file.machine.model, file.network.forward))
             .unwrap_or_default();
+        let forwards = forward_rules
+            .iter()
+            .map(|f| format!("{}->{}/{}", f.host_port, f.guest_port, f.protocol))
+            .collect();
         Self {
             id,
             name,
             dir: canonical.display().to_string(),
             preset,
             forwards,
+            forward_rules,
             ephemeral,
             state_dir: ephemeral.then(|| canonical_state.display().to_string()),
         }
@@ -112,6 +110,8 @@ pub struct Host {
     dir: Option<PathBuf>,
     meta: StatusMeta,
     ports: Mutex<StatusPorts>,
+    forwards: Mutex<Option<Vec<origami_machine::PortForward>>>,
+    pcap: Mutex<Option<PcapSource>>,
     shots: AtomicU64,
     me: Weak<Host>,
     slots: Mutex<HashMap<u64, Slot>>,
@@ -233,6 +233,8 @@ impl Host {
             dir,
             meta,
             ports: Mutex::default(),
+            forwards: Mutex::default(),
+            pcap: Mutex::default(),
             shots: AtomicU64::new(0),
             me: me.clone(),
             slots: Mutex::default(),
@@ -383,6 +385,14 @@ impl Host {
         *self.events.lock().unwrap_or_else(|e| e.into_inner()) = Some(events);
     }
 
+    pub fn set_forwards(&self, forwards: Vec<origami_machine::PortForward>) {
+        *self.forwards.lock().unwrap_or_else(|e| e.into_inner()) = Some(forwards);
+    }
+
+    pub fn set_pcap(&self, pcap: Option<PcapSource>) {
+        *self.pcap.lock().unwrap_or_else(|e| e.into_inner()) = pcap;
+    }
+
     pub fn broker(&self) -> &Arc<Broker<LinkSink>> {
         &self.broker
     }
@@ -483,6 +493,18 @@ impl Host {
                     None
                 };
                 let ports = *self.ports.lock().unwrap_or_else(|e| e.into_inner());
+                let resolved_guard = self.forwards.lock().unwrap_or_else(|e| e.into_inner());
+                let (forwards, forward_rules) = match resolved_guard.as_ref() {
+                    Some(rules) => (
+                        rules
+                            .iter()
+                            .map(|f| format!("{}->{}/{}", f.host_port, f.guest_port, f.protocol))
+                            .collect::<Vec<_>>(),
+                        rules.clone(),
+                    ),
+                    None => (self.meta.forwards.clone(), self.meta.forward_rules.clone()),
+                };
+                drop(resolved_guard);
                 let uarts: Vec<&str> = self.lines.iter().map(|l| l.name.as_str()).collect();
                 let mut status = json!({
                     "id": self.meta.id,
@@ -494,7 +516,8 @@ impl Host {
                         "control": ports.control,
                         "console": ports.console,
                         "qmp": ports.qmp,
-                        "forwards": self.meta.forwards,
+                        "forwards": forwards,
+                        "forward_rules": forward_rules,
                     },
                     "uarts": uarts,
                     "state": state_name(&facts.state),
@@ -902,6 +925,21 @@ impl Handler for Host {
         lines: Option<usize>,
     ) -> Result<serde_json::Value, Reply> {
         self.read_logs_json(stream, since, lines)
+    }
+
+    fn pcap_stream(&self) -> Result<Box<dyn Read + Send>, Reply> {
+        let src = self
+            .pcap
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                Reply::err(
+                    ErrorKind::Unsupported,
+                    "packet capture is not active; start with --pcap or configure a share",
+                )
+            })?;
+        Ok(src())
     }
 
     fn screenshot_png(&self, head: u32) -> Result<Vec<u8>, Reply> {

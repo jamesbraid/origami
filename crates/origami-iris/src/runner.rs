@@ -303,6 +303,8 @@ pub fn serve_with_options(
             display_protocol,
             engine_version: None,
             command_line: Vec::new(),
+            forwards: Vec::new(),
+            pcap: None,
             removable: removable.into_iter().map(|(name, _)| name).collect(),
             connect_console: true,
             keep: Box::new((marker, lock)),

@@ -19,6 +19,7 @@ pub mod android_dns;
 mod dns_limits;
 mod frame;
 mod host;
+pub mod pcap;
 mod stack;
 mod switch;
 mod transport;
@@ -26,7 +27,7 @@ mod transport;
 pub use frame::{route, Route};
 pub use host::{Addressing, Client};
 pub use stack::{Stack, StackConfig};
-pub use switch::{Switch, SwitchConfig};
+pub use switch::{PcapHandle, Switch, SwitchConfig};
 pub use transport::{socket_dir, Endpoint};
 
 /// The ports portmap, MOUNT and NFS answer on.

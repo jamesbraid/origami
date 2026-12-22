@@ -103,6 +103,10 @@ pub struct Hosted {
     pub engine_version: Option<String>,
     /// The engine's program and arguments; empty when it runs inside the runner.
     pub command_line: Vec<String>,
+    /// Resolved loopback port forwards (with ephemeral host ports bound).
+    pub forwards: Vec<origami_machine::PortForward>,
+    /// Optional live pcap stream factory when the userspace switch is active.
+    pub pcap: Option<origami_protocol::PcapSource>,
     /// Removable drives, by guest name.
     pub removable: Vec<String>,
     /// Connect the console line at once, for an engine that keeps no log of
@@ -234,6 +238,8 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
             display_protocol: launched.display_protocol,
             engine_version,
             command_line: launched.command_line.clone(),
+            forwards: launched.forwards.clone(),
+            pcap: launched.pcap.clone(),
             removable: launched.removable.iter().map(|(n, _)| n.clone()).collect(),
             connect_console: false,
             keep: Box::new(launched),
@@ -428,6 +434,10 @@ fn host_impl(
         }
     }
     host.set_static_ports(static_ports);
+    if !hosted.forwards.is_empty() {
+        host.set_forwards(hosted.forwards);
+    }
+    host.set_pcap(hosted.pcap);
 
     let bound = (|| -> std::io::Result<_> {
         if let Some(path) = control_socket {
@@ -632,6 +642,8 @@ mod tests {
                     display_protocol: 0,
                     engine_version: Some("1.2".into()),
                     command_line: vec!["fake".into(), "-S".into()],
+                    forwards: vec![],
+                    pcap: None,
                     removable: vec![],
                     connect_console: false,
                     keep: Box::new(()),
@@ -707,6 +719,8 @@ mod private_tests {
                     display_protocol: 0,
                     engine_version: None,
                     command_line: Vec::new(),
+                    forwards: Vec::new(),
+                    pcap: None,
                     removable: vec!["cd".into()],
                     connect_console: false,
                     keep: Box::new(()),
@@ -816,6 +830,8 @@ mod private_tests {
                     display_protocol: 0,
                     engine_version: None,
                     command_line: Vec::new(),
+                    forwards: Vec::new(),
+                    pcap: None,
                     removable: Vec::new(),
                     connect_console: false,
                     keep: Box::new(()),
@@ -846,5 +862,174 @@ mod private_tests {
             })
             .unwrap();
         thread.join().unwrap().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn status_reports_resolved_forwards_and_pcap_streams_or_returns_501() {
+        use std::io::{Read, Write};
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::create_dir(root.path().join("state")).unwrap();
+        std::fs::create_dir(root.path().join("logs")).unwrap();
+        let dir = root.path().to_path_buf();
+        let socket = dir.join("control.sock");
+        let serial = dir.join("serial.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&serial).unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let rx = std::sync::Arc::new(std::sync::Mutex::new(Some(rx)));
+        let pcap_src: origami_protocol::PcapSource = std::sync::Arc::new(move || {
+            let rx = rx.lock().unwrap().take().expect("one subscriber");
+            struct ChanReader(std::sync::mpsc::Receiver<Vec<u8>>, Vec<u8>, usize);
+            impl Read for ChanReader {
+                fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                    while self.2 >= self.1.len() {
+                        match self.0.recv() {
+                            Ok(next) => {
+                                self.1 = next;
+                                self.2 = 0;
+                            }
+                            Err(_) => return Ok(0),
+                        }
+                    }
+                    let avail = &self.1[self.2..];
+                    let n = avail.len().min(buf.len());
+                    buf[..n].copy_from_slice(&avail[..n]);
+                    self.2 += n;
+                    Ok(n)
+                }
+            }
+            Box::new(ChanReader(rx, Vec::new(), 0))
+        });
+
+        let runner_dir = dir.clone();
+        let runner_socket = socket.clone();
+        let thread = std::thread::spawn(move || {
+            host_private(&runner_dir, "cli", &runner_socket, |wake| {
+                let fake = origami_engine::fake::FakeEngine::new();
+                let plan = LaunchPlan::new("fake", runner_dir.clone(), serde_json::json!({}));
+                let session = fake.launch(plan, wake)?;
+                Ok(Hosted {
+                    session,
+                    engine: "fake",
+                    engine_console: 0,
+                    engine_socket: Some(serial),
+                    primary_console: None,
+                    extra_consoles: Vec::new(),
+                    port_bindings: Vec::new(),
+                    qmp_port: 0,
+                    qmp_socket: None,
+                    events_port: 0,
+                    events_socket: None,
+                    name: "test".into(),
+                    engine_pid: 0,
+                    display_protocol: 0,
+                    engine_version: None,
+                    command_line: Vec::new(),
+                    forwards: vec![origami_machine::PortForward {
+                        name: "ssh".into(),
+                        protocol: "tcp".into(),
+                        host_port: 44122,
+                        guest_port: 22,
+                    }],
+                    pcap: Some(pcap_src),
+                    removable: Vec::new(),
+                    connect_console: false,
+                    keep: Box::new(()),
+                })
+            })
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while record::read(&dir).is_err() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let mut client = Client::connect_unix(&socket, Duration::from_secs(2)).unwrap();
+        let status = client.call_data(&Request::Status {}).unwrap();
+        assert_eq!(status["ports"]["forwards"], serde_json::json!(["44122->22/tcp"]));
+        assert_eq!(status["ports"]["forward_rules"][0]["host_port"], 44122);
+
+        let mut header = vec![0u8; 24];
+        header[0..4].copy_from_slice(&0xa1b2_c3d4u32.to_le_bytes());
+        let mut frame = vec![0xaa; 32];
+        frame[0..4].copy_from_slice(&1u32.to_le_bytes());
+        tx.send(header.clone()).unwrap();
+        tx.send(frame.clone()).unwrap();
+        drop(tx);
+
+        let mut pcap_client = Client::connect_unix(&socket, Duration::from_secs(2)).unwrap();
+        let mut got = Vec::new();
+        pcap_client.stream_pcap(&mut got).unwrap();
+        let mut expected = header;
+        expected.extend_from_slice(&frame);
+        assert_eq!(got, expected);
+
+        client
+            .call_data(&Request::Stop {
+                clean: false,
+                timeout: None,
+            })
+            .unwrap();
+        thread.join().unwrap().unwrap();
+
+        // Without a pcap source, GET /v1/net/pcap returns HTTP 501.
+        let sock2 = dir.join("nopcap.sock");
+        let ser2 = dir.join("nopcap-ser.sock");
+        let _l2 = std::os::unix::net::UnixListener::bind(&ser2).unwrap();
+        let d2 = dir.clone();
+        let s2 = sock2.clone();
+        let t2 = std::thread::spawn(move || {
+            host_private(&d2, "cli", &s2, |wake| {
+                let fake = origami_engine::fake::FakeEngine::new();
+                let plan = LaunchPlan::new("fake", d2.clone(), serde_json::json!({}));
+                let session = fake.launch(plan, wake)?;
+                Ok(Hosted {
+                    session,
+                    engine: "fake",
+                    engine_console: 0,
+                    engine_socket: Some(ser2),
+                    primary_console: None,
+                    extra_consoles: Vec::new(),
+                    port_bindings: Vec::new(),
+                    qmp_port: 0,
+                    qmp_socket: None,
+                    events_port: 0,
+                    events_socket: None,
+                    name: "nopcap".into(),
+                    engine_pid: 0,
+                    display_protocol: 0,
+                    engine_version: None,
+                    command_line: Vec::new(),
+                    forwards: Vec::new(),
+                    pcap: None,
+                    removable: Vec::new(),
+                    connect_console: false,
+                    keep: Box::new(()),
+                })
+            })
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while record::read(&dir).is_err() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut raw = std::os::unix::net::UnixStream::connect(&sock2).unwrap();
+        raw.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        raw.write_all(b"GET /v1/net/pcap HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut resp = String::new();
+        raw.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 501"), "{resp}");
+        let mut c2 = Client::connect_unix(&sock2, Duration::from_secs(2)).unwrap();
+        c2.call_data(&Request::Stop {
+            clean: false,
+            timeout: None,
+        })
+        .unwrap();
+        t2.join().unwrap().unwrap();
     }
 }

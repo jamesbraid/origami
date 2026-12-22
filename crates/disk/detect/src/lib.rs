@@ -12,20 +12,170 @@ use disk_xfs::Xfs;
 use std::collections::{HashMap, HashSet};
 use std::io;
 
-/// Opens the file system on one partition, whichever kind it is.
-fn open_fs(part: Part) -> Option<Box<dyn ReadFs>> {
+/// Opens the file system on one partition, returning its reader and short name.
+pub fn open_fs_named(part: Part) -> Option<(&'static str, Box<dyn ReadFs>)> {
     if let Ok(fs) = Efs::open(part.clone()) {
-        return Some(Box::new(fs));
+        return Some(("efs", Box::new(fs)));
     }
     if let Ok(fs) = Xfs::open(part.clone()) {
-        return Some(Box::new(fs));
+        return Some(("xfs", Box::new(fs)));
     }
     if let Ok(fs) = Ffs::open(part.clone()) {
-        return Some(Box::new(fs));
+        return Some(("ffs", Box::new(fs)));
     }
     Ext::open(part)
         .ok()
-        .map(|fs| Box::new(fs) as Box<dyn ReadFs>)
+        .map(|fs| ("ext", Box::new(fs) as Box<dyn ReadFs>))
+}
+
+/// Opens the file system on one partition, whichever kind it is.
+fn open_fs(part: Part) -> Option<Box<dyn ReadFs>> {
+    open_fs_named(part).map(|(_, fs)| fs)
+}
+
+/// Summary of one partition entry found on a disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartitionInfo {
+    pub slot: Option<usize>,
+    pub kind: String,
+    pub start: u64,
+    pub len: u64,
+    pub fs: Option<String>,
+}
+
+/// Partition table detected on a disk image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartitionTable {
+    pub kind: String,
+    pub partitions: Vec<PartitionInfo>,
+}
+
+fn dvh_type_name(kind: i32) -> String {
+    match kind {
+        dvh::TYPE_VOLHDR => "volhdr".into(),
+        dvh::TYPE_EFS => "efs".into(),
+        dvh::TYPE_XFS => "xfs".into(),
+        dvh::TYPE_RAW => "raw".into(),
+        dvh::TYPE_BSD => "bsd".into(),
+        dvh::TYPE_VOLUME => "volume".into(),
+        other => format!("0x{other:x}"),
+    }
+}
+
+/// Inspects a disk's partition table (DVH, BSD disklabel, or bare filesystem).
+pub fn partition_table(dev: &Dev, size: u64) -> PartitionTable {
+    let mut head = vec![0u8; 1024];
+    let n = dev.read_at(0, &mut head).unwrap_or(0);
+    head.truncate(n);
+    let probe = |start: u64, len: u64| {
+        if len == 0 || start.checked_add(len).is_none_or(|e| e > size) {
+            return None;
+        }
+        open_fs_named(Part {
+            dev: dev.clone(),
+            start,
+            len,
+        })
+        .map(|(name, _)| name.to_string())
+    };
+    if let Ok(hdr) = dvh::parse(&head) {
+        let mut partitions = Vec::new();
+        for (slot, p) in hdr.partitions.iter().enumerate() {
+            if p.is_empty() {
+                continue;
+            }
+            let fs = if matches!(p.kind, dvh::TYPE_VOLHDR | dvh::TYPE_VOLUME) {
+                None
+            } else {
+                probe(p.start(), p.len())
+            };
+            partitions.push(PartitionInfo {
+                slot: Some(slot),
+                kind: dvh_type_name(p.kind),
+                start: p.start(),
+                len: p.len(),
+                fs,
+            });
+        }
+        return PartitionTable {
+            kind: "dvh".into(),
+            partitions,
+        };
+    }
+    if let Some(l) = label::find(&head) {
+        let partitions = l
+            .slots
+            .into_iter()
+            .enumerate()
+            .filter(|(_, s)| s.size > 0)
+            .map(|(slot, s)| {
+                let start = s.offset * l.sector;
+                let len = s.size * l.sector;
+                let fs = if matches!(s.fstype, label::FS_BSDFFS | label::FS_EXT2FS) {
+                    probe(start, len)
+                } else {
+                    None
+                };
+                PartitionInfo {
+                    slot: Some(slot),
+                    kind: format!("bsd-{}", s.fstype),
+                    start,
+                    len,
+                    fs,
+                }
+            })
+            .collect();
+        return PartitionTable {
+            kind: "bsd".into(),
+            partitions,
+        };
+    }
+    if let Some(fs) = probe(0, size) {
+        return PartitionTable {
+            kind: "raw".into(),
+            partitions: vec![PartitionInfo {
+                slot: None,
+                kind: "whole-disk".into(),
+                start: 0,
+                len: size,
+                fs: Some(fs),
+            }],
+        };
+    }
+    PartitionTable {
+        kind: "none".into(),
+        partitions: Vec::new(),
+    }
+}
+
+/// Mounts the disk's readable file systems (SGI fstab tree first, then the
+/// first mountable partition or bare filesystem).
+pub fn mount_any(dev: &Dev, size: u64) -> io::Result<(Volumes, Option<String>)> {
+    if let Ok(vols) = mount_sgi(dev, size) {
+        if !vols.is_empty() {
+            let table = partition_table(dev, size);
+            let root_fs = table
+                .partitions
+                .iter()
+                .find(|p| p.slot == Some(0) && p.fs.is_some())
+                .or_else(|| {
+                    table
+                        .partitions
+                        .iter()
+                        .find(|p| p.slot == Some(7) && p.fs.is_some())
+                })
+                .and_then(|p| p.fs.clone());
+            return Ok((vols, root_fs));
+        }
+    }
+    for part in candidates(dev, size) {
+        if let Some((name, fs)) = open_fs_named(part) {
+            let mut vols = Volumes::new();
+            vols.mount("/", fs);
+            return Ok((vols, Some(name.to_string())));
+        }
+    }
+    Err(disk_rofs::invalid("no supported filesystem found on image"))
 }
 
 /// Maps an fstab device to a partition slot: `/dev/root` is slot 0,

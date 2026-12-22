@@ -181,6 +181,32 @@ impl Volumes {
         }
         read_limited(fs.open(&rel)?.as_ref(), st.size, limit)
     }
+
+    /// Streams the full contents of the regular file at `path` into `out`.
+    pub fn copy_file(&self, path: &str, out: &mut impl io::Write) -> io::Result<u64> {
+        let abs = self.resolve(path)?;
+        let (fs, rel) = self.locate(&abs).ok_or_else(|| not_found(&abs))?;
+        let st = fs.stat(&rel)?;
+        if st.file_type != FileType::File {
+            return Err(invalid(format!("{abs}: not a regular file")));
+        }
+        let reader = fs.open(&rel)?;
+        let mut buf = vec![0u8; 64 << 10];
+        let mut pos = 0u64;
+        while pos < st.size {
+            let take = buf.len().min((st.size - pos) as usize);
+            let n = reader.read_at(pos, &mut buf[..take])?;
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!("{abs}: truncated read at byte {pos}"),
+                ));
+            }
+            out.write_all(&buf[..n])?;
+            pos += n as u64;
+        }
+        Ok(pos)
+    }
 }
 
 fn components(p: &str) -> Vec<String> {

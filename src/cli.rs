@@ -74,8 +74,15 @@ pub enum Action {
         #[arg(short = 'l', long, value_name = "UART")]
         line: Option<String>,
     },
+    /// Open an SSH session to a running guest via its loopback port forward
+    Ssh(SshArgs),
     /// Show runner, serial, or share logs
     Logs(LogsArgs),
+    /// Inspect files and metadata inside a stopped disk image
+    Disk {
+        #[command(subcommand)]
+        action: DiskAction,
+    },
     /// Inspect or modify machine configuration
     Config {
         #[command(subcommand)]
@@ -254,6 +261,61 @@ pub enum NetAction {
     Forward {
         #[command(subcommand)]
         action: ForwardAction,
+    },
+    /// Stream live libpcap packets from a running machine's userspace switch
+    Pcap {
+        /// Write capture to FILE instead of stdout
+        #[arg(short = 'o', long = "output", value_name = "FILE")]
+        output: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct SshArgs {
+    /// Guest user name
+    #[arg(short = 'l', long, value_name = "USER")]
+    pub user: Option<String>,
+    /// Forwarded guest TCP port
+    #[arg(short = 'p', long, default_value_t = 22, value_name = "GUEST_PORT")]
+    pub port: u16,
+    /// Remote command to execute
+    #[arg(last = true, value_name = "CMD")]
+    pub command: Vec<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DiskAction {
+    /// Show image format, backing chain, partition table, and detected OS
+    Info {
+        #[arg(value_name = "IMAGE_OR_MACHINE")]
+        target: PathBuf,
+    },
+    /// List directory entries inside a disk image
+    Ls {
+        #[arg(value_name = "IMAGE_OR_MACHINE")]
+        target: PathBuf,
+        /// Path inside the guest filesystem
+        #[arg(value_name = "PATH", default_value = "/")]
+        path: String,
+    },
+    /// Write a file from inside a disk image to stdout
+    Cat {
+        #[arg(value_name = "IMAGE_OR_MACHINE")]
+        target: PathBuf,
+        /// Path inside the guest filesystem
+        #[arg(value_name = "PATH")]
+        path: String,
+    },
+    /// Extract a file from inside a disk image to a host path
+    Get {
+        #[arg(value_name = "IMAGE_OR_MACHINE")]
+        target: PathBuf,
+        /// Path inside the guest filesystem
+        #[arg(value_name = "GUEST_PATH")]
+        guest_path: String,
+        /// Destination file on the host
+        #[arg(value_name = "HOST_DEST")]
+        dest: PathBuf,
     },
 }
 
@@ -648,6 +710,9 @@ pub struct RunArgs {
     /// Give the guest no sound
     #[arg(long)]
     pub no_audio: bool,
+    /// Write classic libpcap packet captures of forwarded network frames
+    #[arg(long, value_name = "FILE")]
+    pub pcap: Option<PathBuf>,
     /// Extra engine argument, appended after `[engine.private]` extra-args (repeatable)
     #[arg(long = "engine-arg", value_name = "ARG", allow_hyphen_values = true)]
     pub engine_args: Vec<String>,
@@ -683,6 +748,9 @@ pub struct ServeArgs {
     /// Guest RTC mode (`host`, `vm`, or ISO-8601 timestamp)
     #[arg(long, value_name = "ISO8601|host|vm")]
     pub rtc: Option<String>,
+    /// Write classic libpcap packet captures of forwarded network frames
+    #[arg(long, value_name = "FILE")]
+    pub pcap: Option<PathBuf>,
     /// `cli` or `app`, for the run record
     #[arg(long, default_value = "cli")]
     pub started_by: String,
