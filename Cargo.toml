@@ -44,6 +44,10 @@ dunce = "1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# The fake QEMU serves QMP and its console on Unix sockets, as QEMU does.
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1"
+
 [dev-dependencies]
 origami-display = { path = "crates/origami-display" }
 origami-engine = { path = "crates/origami-engine", features = ["fake"] }

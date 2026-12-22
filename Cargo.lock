@@ -4917,6 +4917,7 @@ dependencies = [
  "signal-hook",
  "tempfile",
  "toml",
+ "uds_windows",
  "ureq",
  "url",
 ]

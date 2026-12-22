@@ -11,9 +11,9 @@
 //!
 //! - arguments: `qemu-system-mips64` records its argv in `logs/fake-qemu.log`
 //!   in its working directory, which is the machine directory;
-//! - QMP: `-qmp stdio` answers the machine list; a second `-qmp tcp:` is an
-//!   events monitor that hears RESET when the first one gets `system_reset`;
-//!   the first `-qmp tcp:` answers
+//! - QMP: `-qmp stdio` answers the machine list; a second `-qmp tcp:` or
+//!   `-qmp unix:` is an events monitor that hears RESET when the first one
+//!   gets `system_reset`; the first answers
 //!   `query-name`, `query-status`, `cont`, `stop`, `system_reset`,
 //!   `system_powerdown`, `inject-nmi`, `blockdev-change-medium`, `eject`,
 //!   `screendump` (writes a small PPM to `filename`) and `quit`. The arguments
@@ -71,11 +71,15 @@ use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
 
 /// The machine list, as QEMU's `query-sgi-machines` returns it.
 const CATALOGUE: &str = include_str!("../fixtures/sgi-machines.json");
@@ -164,15 +168,8 @@ struct QemuArgs {
 /// A socket address in a `-qmp`, `-chardev` or `-netdev` option.
 #[derive(Clone, Debug)]
 enum Endpoint {
-    Tcp {
-        address: String,
-        server: bool,
-    },
-    #[cfg_attr(not(unix), allow(dead_code))]
-    Unix {
-        path: PathBuf,
-        server: bool,
-    },
+    Tcp { address: String, server: bool },
+    Unix { path: PathBuf, server: bool },
 }
 
 /// `key=value,key=value` with an optional leading bare word. QEMU writes a
@@ -245,6 +242,21 @@ fn parse_qemu(args: &[String]) -> Result<QemuArgs, String> {
         index += 1;
     }
     Ok(parsed)
+}
+
+/// The endpoint of a `-qmp tcp:ADDRESS,...` or `-qmp unix:PATH,...` option.
+fn qmp_endpoint(value: &str) -> Result<Endpoint, String> {
+    if let Some(rest) = value.strip_prefix("tcp:") {
+        let address = rest.split(',').next().unwrap_or_default();
+        return Ok(Endpoint::Tcp {
+            address: address.into(),
+            server: true,
+        });
+    }
+    let rest = value
+        .strip_prefix("unix:")
+        .ok_or("-qmp takes tcp: or unix:")?;
+    socket_endpoint(&options(&format!("path={rest}")))
 }
 
 fn socket_endpoint(items: &BTreeMap<String, String>) -> Result<Endpoint, String> {
@@ -341,7 +353,7 @@ fn qemu(args: &[String]) -> Result<(), String> {
     }
     match parsed.qmp.as_deref() {
         Some("stdio") => return catalogue(),
-        Some(value) if value.starts_with("tcp:") => {}
+        Some(value) if value.starts_with("tcp:") || value.starts_with("unix:") => {}
         _ => return foreground(&switches),
     }
     let log = Log::open();
@@ -373,15 +385,8 @@ fn qemu(args: &[String]) -> Result<(), String> {
             return Err("exiting while starting, as asked".into());
         }
     }
-    let qmp_address = parsed
-        .qmp
-        .as_deref()
-        .and_then(|value| value.strip_prefix("tcp:"))
-        .and_then(|value| value.split(',').next())
-        .ok_or("-qmp tcp: needs an address")?
-        .to_owned();
-    let listener =
-        TcpListener::bind(&qmp_address).map_err(|error| format!("{qmp_address}: {error}"))?;
+    let qmp = parsed.qmp.as_deref().ok_or("-qmp needs an address")?;
+    let listener = bind(&qmp_endpoint(qmp)?).map_err(|error| format!("{qmp}: {error}"))?;
     let state = Arc::new(Mutex::new(if parsed.paused {
         Run::Prelaunch
     } else {
@@ -393,7 +398,7 @@ fn qemu(args: &[String]) -> Result<(), String> {
         let listener = bind(&console).map_err(|error| format!("console: {error}"))?;
         let state = state.clone();
         thread::spawn(move || {
-            accept_loop(listener, move |stream| {
+            serve_sequentially(listener, move |stream| {
                 // A guest started paused has not run, so has said nothing.
                 while *state.lock().unwrap() == Run::Prelaunch {
                     thread::sleep(Duration::from_millis(20));
@@ -408,17 +413,10 @@ fn qemu(args: &[String]) -> Result<(), String> {
     }
     let events = Events::default();
     for endpoint in &parsed.events {
-        let address = endpoint
-            .strip_prefix("tcp:")
-            .and_then(|value| value.split(',').next())
-            .ok_or("-qmp tcp: needs an address")?;
-        let listener = TcpListener::bind(address).map_err(|error| format!("{address}: {error}"))?;
+        let listener =
+            bind(&qmp_endpoint(endpoint)?).map_err(|error| format!("{endpoint}: {error}"))?;
         let events = events.clone();
-        thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                monitor(stream, &events);
-            }
-        });
+        thread::spawn(move || serve_sequentially(listener, |stream| monitor(stream, &events)));
     }
     let mut crash_after = switches.number("crash-after");
     log.line("ready");
@@ -427,7 +425,7 @@ fn qemu(args: &[String]) -> Result<(), String> {
     let fold = Duration::from_millis(switches.number("fold").unwrap_or(0));
     // One client at a time, as QEMU's QMP serves: the next connection
     // completes in the backlog and hears nothing until this one leaves.
-    for stream in listener.incoming().flatten() {
+    serve_sequentially(listener, |stream| {
         if hang {
             // Accept and say nothing, as QEMU does when it is wedged.
             let mut sink = [0u8; 256];
@@ -436,7 +434,7 @@ fn qemu(args: &[String]) -> Result<(), String> {
         } else {
             qmp_session(stream, &state, &name, fold, &log, &mut crash_after, &events);
         }
-    }
+    });
     Ok(())
 }
 
@@ -524,10 +522,10 @@ fn command_name(line: &str) -> String {
 }
 
 /// The connected events monitors, which hear QMP events.
-type Events = Arc<Mutex<Vec<TcpStream>>>;
+type Events = Arc<Mutex<Vec<Sock>>>;
 
 /// An events monitor: greet it, take its capabilities command and keep it for events.
-fn monitor(stream: TcpStream, events: &Events) {
+fn monitor(stream: Sock, events: &Events) {
     let Ok(mut writer) = stream.try_clone() else {
         return;
     };
@@ -552,7 +550,7 @@ fn broadcast(events: &Events, event: Value) {
 }
 
 fn qmp_session(
-    stream: TcpStream,
+    stream: Sock,
     state: &Mutex<Run>,
     name: &str,
     fold: Duration,
@@ -648,40 +646,93 @@ fn qmp_session(
 
 enum Listener {
     Tcp(TcpListener),
-    #[cfg(unix)]
-    Unix(std::os::unix::net::UnixListener),
+    Unix(UnixListener),
 }
 
 enum Connection {
     Tcp(TcpStream),
-    #[cfg(unix)]
-    Unix(std::os::unix::net::UnixStream),
+    Unix(UnixStream),
+}
+
+/// A client of a QMP, console or events endpoint, over TCP or a Unix socket.
+enum Sock {
+    Tcp(TcpStream),
+    Unix(UnixStream),
+}
+
+impl Sock {
+    fn try_clone(&self) -> io::Result<Sock> {
+        match self {
+            Sock::Tcp(s) => s.try_clone().map(Sock::Tcp),
+            Sock::Unix(s) => s.try_clone().map(Sock::Unix),
+        }
+    }
+
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        match self {
+            Sock::Tcp(s) => s.set_read_timeout(timeout),
+            Sock::Unix(s) => s.set_read_timeout(timeout),
+        }
+    }
+}
+
+impl Read for Sock {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Sock::Tcp(s) => s.read(buf),
+            Sock::Unix(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for Sock {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Sock::Tcp(s) => s.write(buf),
+            Sock::Unix(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Sock::Tcp(s) => s.flush(),
+            Sock::Unix(s) => s.flush(),
+        }
+    }
+}
+
+impl Listener {
+    fn accept(&self) -> io::Result<Sock> {
+        match self {
+            Listener::Tcp(l) => l.accept().map(|(s, _)| Sock::Tcp(s)),
+            Listener::Unix(l) => l.accept().map(|(s, _)| Sock::Unix(s)),
+        }
+    }
+}
+
+/// Serve the clients of `listener` with `serve`, one at a time.
+fn serve_sequentially(listener: Listener, mut serve: impl FnMut(Sock)) {
+    loop {
+        if let Ok(stream) = listener.accept() {
+            serve(stream);
+        }
+    }
 }
 
 fn bind(endpoint: &Endpoint) -> io::Result<Listener> {
     match endpoint {
         Endpoint::Tcp { address, .. } => Ok(Listener::Tcp(TcpListener::bind(address)?)),
-        #[cfg(unix)]
         Endpoint::Unix { path, .. } => {
             let _ = fs::remove_file(path);
-            Ok(Listener::Unix(std::os::unix::net::UnixListener::bind(
-                path,
-            )?))
+            Ok(Listener::Unix(UnixListener::bind(path)?))
         }
-        #[cfg(not(unix))]
-        Endpoint::Unix { .. } => Err(io::Error::other("unix sockets need a unix host")),
     }
 }
 
 fn connect(endpoint: &Endpoint) -> io::Result<Connection> {
     match endpoint {
         Endpoint::Tcp { address, .. } => Ok(Connection::Tcp(TcpStream::connect(address)?)),
-        #[cfg(unix)]
-        Endpoint::Unix { path, .. } => Ok(Connection::Unix(
-            std::os::unix::net::UnixStream::connect(path)?,
-        )),
-        #[cfg(not(unix))]
-        Endpoint::Unix { .. } => Err(io::Error::other("unix sockets need a unix host")),
+        Endpoint::Unix { path, .. } => Ok(Connection::Unix(UnixStream::connect(path)?)),
     }
 }
 
@@ -695,9 +746,8 @@ fn accept_loop(listener: Listener, serve: impl Fn(TcpStream) + Send + Sync + 'st
                 serve(stream);
             }
         }
-        #[cfg(unix)]
         Listener::Unix(listener) => {
-            // Only TCP carries a console or a script; hold the others open.
+            // Only the console chardev carries a script; hold the others open.
             for stream in listener.incoming().flatten() {
                 thread::spawn(move || {
                     let mut stream = stream;
@@ -726,7 +776,6 @@ fn join_netdev(id: &str, endpoint: &Endpoint, log: &Log) {
                 .accept()
                 .ok()
                 .map(|(stream, _)| Connection::Tcp(stream)),
-            #[cfg(unix)]
             Listener::Unix(listener) => listener
                 .accept()
                 .ok()
@@ -745,7 +794,6 @@ fn join_netdev(id: &str, endpoint: &Endpoint, log: &Log) {
     let mut sink = [0u8; 4096];
     match connection {
         Connection::Tcp(mut stream) => while stream.read(&mut sink).is_ok_and(|count| count > 0) {},
-        #[cfg(unix)]
         Connection::Unix(mut stream) => {
             while stream.read(&mut sink).is_ok_and(|count| count > 0) {}
         }
@@ -835,7 +883,7 @@ fn parse_script(script: &str) -> Result<Vec<Step>, String> {
 }
 
 /// Run the script against one console client.
-fn play(mut stream: TcpStream, script: &str, log: &Log) {
+fn play(mut stream: Sock, script: &str, log: &Log) {
     let steps = match parse_script(script) {
         Ok(steps) => steps,
         Err(error) => {
@@ -846,7 +894,7 @@ fn play(mut stream: TcpStream, script: &str, log: &Log) {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
     log.line("console connected");
     let mut pending: Vec<u8> = Vec::new();
-    let read = |stream: &mut TcpStream, pending: &mut Vec<u8>| -> bool {
+    let read = |stream: &mut Sock, pending: &mut Vec<u8>| -> bool {
         let mut chunk = [0u8; 4096];
         match stream.read(&mut chunk) {
             Ok(0) => false,
@@ -1108,7 +1156,6 @@ fn event(kind: &str, fields: Value) {
 fn serve_json(listener: Listener, hold_loading: bool) -> Result<(), String> {
     let mut peer: Box<dyn Read> = match listener {
         Listener::Tcp(listener) => Box::new(listener.accept().map_err(|e| e.to_string())?.0),
-        #[cfg(unix)]
         Listener::Unix(listener) => Box::new(listener.accept().map_err(|e| e.to_string())?.0),
     };
     event(
