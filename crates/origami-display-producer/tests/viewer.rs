@@ -1,6 +1,7 @@
 //! The product's viewer against the reference producer: pictures by their
 //! pixels, wake-ups, and what a hidden viewer asks for.
 
+use origami_display::v4::session::{Event, HelloParams, Session};
 use origami_display::v4::sys::{UnixListener, UnixStream};
 use origami_display::v4::testext::{self, kind, pattern, Stimulus};
 use origami_display::v4::viewer::Viewer;
@@ -390,7 +391,6 @@ fn a_head_with_no_mode_appears_when_the_mode_is_set() {
 
 #[test]
 fn the_last_cursor_image_stays_up_until_the_new_one_arrives() {
-    use origami_display::v4::session::{HelloParams, Session};
     use origami_display::v4::testext::{op, Control};
     let rig = Rig::start(false);
     let mut picture = vec![0u32; (W * H) as usize];
@@ -487,4 +487,57 @@ fn input_reaches_the_session_as_one_write() {
             .unwrap();
         rig.viewer.send_input(&[]).unwrap();
     });
+}
+
+#[test]
+fn a_later_viewer_that_types_takes_the_input() {
+    use origami_engine::{InputEvent, Key};
+    // The rig's viewer joins first, as the runner's screen reader does, and owns input.
+    let rig = Rig::start(true);
+    let test = HelloParams {
+        features: wire::feat::TEST,
+        offers: vec![wire::Offer {
+            name: testext::NAME.into(),
+            version_min: testext::VERSION,
+            version_max: testext::VERSION,
+            payload: vec![],
+        }],
+        ..Default::default()
+    };
+    let mut observer = Session::connect(UnixStream::connect(&rig.socket).unwrap(), &test).unwrap();
+    let echo = observer.welcome.accepts[0].index;
+    let later = Arc::new(Viewer::new());
+    let thread = {
+        let later = later.clone();
+        let stream = UnixStream::connect(&rig.socket).unwrap();
+        std::thread::spawn(move || later.run(stream, &|| {}))
+    };
+    let t = Instant::now();
+    while later.heads().is_empty() {
+        assert!(t.elapsed() < Duration::from_secs(5), "no head");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for viewer in [&later, &rig.viewer] {
+        viewer
+            .send_input(&[InputEvent::Key {
+                key: Key::A,
+                down: true,
+            }])
+            .unwrap();
+        let t = Instant::now();
+        loop {
+            assert!(t.elapsed() < Duration::from_secs(5), "the key was dropped");
+            let event = observer.recv(Some(Duration::from_millis(50))).unwrap();
+            if let Some(Event::Ext { msg, ty }) = event {
+                if ty == wire::ext_type(echo, testext::INPUT_ECHO) {
+                    let e = testext::InputEcho::decode(&msg).unwrap();
+                    if (e.kind, e.a) == (testext::echo::KEY, 1) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    later.close();
+    let _ = thread.join();
 }

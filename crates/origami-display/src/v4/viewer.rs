@@ -1247,6 +1247,11 @@ impl Viewer {
                 }
             }
         }
+        // The producer drops input from all but its owner, at first the earliest viewer
+        // (the runner's screen reader), so whoever types takes it.
+        if let Some(h) = handle.as_ref().filter(|_| !items.is_empty()) {
+            h.send(&wire::input_claim(true))?;
+        }
         if let Some(link) = lock(&self.follow).clone() {
             return Ok(link.send(head, items)?);
         }
