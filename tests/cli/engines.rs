@@ -1,0 +1,133 @@
+use crate::support::{self, fail, ok, Running};
+use origami_machine::{read_machine, write_machine};
+use std::path::Path;
+
+/// A machine QEMU made that has since moved to iris.
+fn on_iris(root: &Path) -> std::path::PathBuf {
+    let dir = support::create(root, "machine", "octane2-vpro", &["--graphics", "none"]);
+    let mut file = read_machine(&dir).unwrap();
+    file.engine.switch("iris");
+    write_machine(&dir, &file).unwrap();
+    dir
+}
+
+fn engine(dir: &Path) -> String {
+    read_machine(dir).unwrap().engine.id
+}
+
+#[test]
+fn config_set_moves_a_machine_to_another_engine() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let dir = on_iris(root);
+    let path = dir.to_str().unwrap();
+    let info = ok(root, &["info", "-m", path]);
+    assert!(info.contains("qemu can run it"), "{info}");
+    let said = ok(root, &["config", "set", "-m", path, "--engine", "qemu"]);
+    assert!(said.starts_with("runs on qemu\n"), "{said}");
+    assert_eq!(engine(&dir), "qemu");
+    assert!(ok(root, &["info", "-m", path]).contains("runs on qemu"));
+}
+
+#[test]
+fn a_run_on_another_engine_is_remembered_once_it_starts() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let dir = on_iris(root);
+    let path = dir.to_str().unwrap();
+    let run = [
+        "run",
+        "-m",
+        path,
+        "--engine",
+        "qemu",
+        "-d",
+        "--display",
+        "none",
+    ];
+    let mut failing = support::origami(root);
+    let failed = failing.env("ORIGAMI_FAKE", "exit-early").args(run).output();
+    assert!(!failed.unwrap().status.success());
+    assert_eq!(engine(&dir), "iris");
+
+    let _guard = Running::new(root, &dir);
+    ok(root, &run);
+    assert_eq!(engine(&dir), "qemu");
+}
+
+#[test]
+fn what_qemu_says_it_would_not_build_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let dir = on_iris(root);
+    let path = dir.to_str().unwrap();
+    let mut command = support::origami(root);
+    let output = command
+        .env("ORIGAMI_FAKE", "schema-4,refuse=no such board")
+        .args(["config", "set", "-m", path, "--engine", "qemu"])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("qemu cannot run it: no such board"),
+        "{error}"
+    );
+    assert_eq!(engine(&dir), "iris");
+}
+
+#[test]
+fn a_stand_in_is_taken_only_for_a_part_the_machine_records() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let dir = support::create(root, "machine", "octane2-vpro", &["--graphics", "none"]);
+    let run = ["run", "-m", dir.to_str().unwrap(), "--stand-in", "memory/0"];
+    assert!(fail(root, &run).contains("needs no stand-in"));
+}
+
+/// A machine QEMU made runs in the real iris, which hands the clock back.
+#[cfg(feature = "iris")]
+#[test]
+fn a_qemu_octane2_runs_on_iris_and_keeps_its_clock() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let dir = support::create(root, "machine", "octane2-vpro", &["--graphics", "none"]);
+    let path = dir.to_str().unwrap();
+    // Saved at a time long past; the guest's clock then read a later one.
+    let clock = [
+        b"DS168RF1".to_vec(),
+        1_000_000_000_i64.to_le_bytes().to_vec(),
+        1_100_000_000_i64.to_le_bytes().to_vec(),
+    ]
+    .concat();
+    let kept = dir.join("state/nvram0-clock.raw");
+    std::fs::write(&kept, &clock).unwrap();
+    let info = ok(root, &["info", "-m", path]);
+    assert!(
+        info.contains("iris can run it\n  iris fits a 195 MHz R10000"),
+        "{info}"
+    );
+
+    let _guard = Running::new(root, &dir);
+    ok(
+        root,
+        &[
+            "run",
+            "-m",
+            path,
+            "--engine",
+            "iris",
+            "-d",
+            "--display",
+            "none",
+        ],
+    );
+    assert_eq!(engine(&dir), "iris");
+    ok(root, &["stop", "-m", path]);
+    assert!(dir.join("state/nvram0.raw.clock").is_file());
+    let saved = std::fs::read(&kept).unwrap();
+    assert_eq!(saved[..8], clock[..8]);
+    let time = |bytes: &[u8], at| i64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    assert!(time(&saved, 8) > 1_700_000_000, "{saved:?}");
+    let ahead = time(&saved, 16) - time(&saved, 8);
+    assert!((ahead - 100_000_000).abs() < 60, "{ahead}");
+}

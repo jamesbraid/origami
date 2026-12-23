@@ -169,7 +169,7 @@ pub enum ConfigAction {
         group = clap::ArgGroup::new("what").required(true).multiple(true)
     )]
     Set {
-        /// Target engine
+        /// Engine to run the machine on from now on
         #[arg(long, value_enum, group = "what")]
         engine: Option<EngineChoice>,
         /// Processor module (changing module requires a new machine)
@@ -1272,9 +1272,13 @@ pub struct RunArgs {
     /// Count instructions with shift SHIFT (0..=10), or `off` to not count
     #[arg(long, value_name = "SHIFT|off")]
     pub icount: Option<origami_qemu::runtime::Icount>,
-    /// Engine to run the machine with
+    /// Engine to run the machine with, from now on
     #[arg(long, value_enum)]
     pub engine: Option<EngineChoice>,
+    /// Let the engine fit its own part for one the machine records a part
+    /// number or revision of, such as `system` or `graphics/xbow` (repeatable)
+    #[arg(long = "stand-in", value_name = "PART")]
+    pub stand_ins: Vec<String>,
     /// Packaged QEMU runtime directory or raw Meson build directory
     #[arg(long, value_name = "DIR")]
     pub qemu: Option<PathBuf>,

@@ -94,6 +94,21 @@ fn emit(report: &Report, json_out: bool) {
     }
 }
 
+fn engine_json(option: &origami_core::EngineOption) -> Value {
+    let problems = option.problems.iter();
+    let differences = option.differences.iter();
+    json!({
+        "engine": option.engine,
+        "current": option.remembered,
+        "problems": problems
+            .map(|p| json!({"code": p.code, "part": p.part, "message": p.message}))
+            .collect::<Vec<_>>(),
+        "differences": differences
+            .map(|d| json!({"part": d.part, "message": d.message}))
+            .collect::<Vec<_>>(),
+    })
+}
+
 fn emit_json(value: &Value) {
     println!("{}", serde_json::to_string(value).expect("json serializes"));
 }
@@ -158,6 +173,15 @@ impl Engines {
             Ok(file) if file.engine.id == origami_iris::ENGINE => &self.iris,
             _ => &self.qemu,
         }
+    }
+
+    /// Every engine this executable has linked in.
+    fn all(&self) -> Vec<&dyn Engine> {
+        let mut all: Vec<&dyn Engine> = vec![&self.qemu];
+        if cfg!(feature = "iris") {
+            all.push(&self.iris);
+        }
+        all
     }
 
     /// The engine that has `preset`.
@@ -986,15 +1010,18 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     return Err(incomplete.error);
                 }
             };
+            let options = origami_core::engine_options(&engines.all(), &target.dir, &[])?;
             let status = live_status(&target.control_dir)?;
             if json_out {
                 emit_json(&json!({
                     "dir": target.dir.display().to_string(),
                     "config": report,
+                    "engines": options.iter().map(engine_json).collect::<Vec<_>>(),
                     "status": status,
                 }));
             } else {
                 emit(&report, false);
+                emit(&origami_core::engine_report(&options), false);
                 if let Some(summary) = status["summary"].as_str() {
                     println!("status: {summary}");
                 }
@@ -1014,6 +1041,26 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 _ => resolve_target(machine_arg, json_out)?,
             };
             let dir = &target.dir;
+            let current = origami_machine::read_machine(dir)?.engine.id;
+            let effective_engine = args.engine.map_or(&*current, |choice| choice.as_str());
+            let iris = effective_engine == origami_iris::ENGINE;
+            let iris_bin = resolve_iris_bin(effective_engine, args.iris.as_deref())?;
+            let wanted = args.engine.map(EngineChoice::as_str);
+            let all = engines.all();
+            let mut chosen = None;
+            if iris_bin.is_none() && (!iris || cfg!(feature = "iris")) {
+                let put = if args.ephemeral {
+                    origami_core::choose_engine
+                } else {
+                    origami_core::put_on_engine
+                };
+                let put = chosen.insert(put(&all, dir, wanted, &args.stand_ins)?);
+                for difference in &put.differences {
+                    eprintln!("note: {}", difference.message);
+                }
+            } else if !args.stand_ins.is_empty() {
+                return Err("--stand-in does not apply to an external iris".into());
+            }
             if !args.ephemeral {
                 match origami_core::apply_first_boot(engines.of(dir), dir) {
                     Ok(report) => {
@@ -1026,27 +1073,19 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     }
                 }
             }
-            let loaded = match args.engine {
-                Some(EngineChoice::Qemu) => origami_core::open(&engines.qemu, dir)?,
-                _ => origami_core::open(engines.of(dir), dir)?,
-            };
+            let engine = chosen.as_ref().map_or(engines.of(dir), |c| all[c.engine]);
+            let iris = iris || engine.info().id == origami_iris::ENGINE;
+            let loaded = origami_core::open(engine, dir)?;
             let (machines, file) = (&loaded.machines, &loaded.file);
-            let effective_engine = match args.engine {
-                Some(choice) => choice.as_str(),
-                None => file.engine.id.as_str(),
-            };
-            let iris = effective_engine == origami_iris::ENGINE;
-            let iris_bin = resolve_iris_bin(effective_engine, args.iris.as_deref())?;
-            if let Some(choice) = args.engine {
-                if choice == EngineChoice::Iris && choice.as_str() != file.engine.id {
-                    if iris_bin.is_none() {
-                        return Err(
-                            "--engine iris on a QEMU machine requires --iris <BIN> or ORIGAMI_IRIS"
-                                .into(),
-                        );
-                    }
-                    origami_iris::external::resolve_profile(file)?;
+            if iris && file.engine.id != origami_iris::ENGINE {
+                if iris_bin.is_none() {
+                    return Err(
+                        "--engine iris on a QEMU machine requires --iris <BIN> or ORIGAMI_IRIS \
+                         here"
+                            .into(),
+                    );
                 }
+                origami_iris::external::resolve_profile(file)?;
             }
             let offer = loaded.build()?;
             let display = args.display.resolve_for(
@@ -1135,6 +1174,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     origami_host::client::force_stop(stop_dir)?;
                     return Err(SIGNALLED.into());
                 }
+                chosen.iter_mut().for_each(origami_core::Chosen::keep);
                 if json_out {
                     emit_json(&json!({
                         "running": true,
@@ -1208,6 +1248,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         runner: Default::default(),
                     },
                 })?;
+                chosen.iter_mut().for_each(origami_core::Chosen::keep);
                 if !exit.success() {
                     if let Some(hint) = runtime::network_hint(file) {
                         eprintln!("{hint}");
@@ -1451,14 +1492,19 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     rtc,
                     settings,
                 } => {
+                    let mut report = Report::default();
+                    let mut chosen = None;
                     if let Some(choice) = engine {
                         let current = origami_machine::read_machine(dir)?.engine.id;
                         if choice.as_str() != current {
-                            return Err(format!(
-                                "changing engine from '{current}' to '{}' after creation is not supported yet",
-                                choice.as_str()
-                            )
-                            .into());
+                            let all = engines.all();
+                            let wanted = Some(choice.as_str());
+                            let put = origami_core::put_on_engine(&all, dir, wanted, &[])?;
+                            let put = chosen.insert(put);
+                            report.result(format!("runs on {}", choice.as_str()));
+                            for difference in &put.differences {
+                                report.detail(difference.message.clone());
+                            }
                         }
                     }
                     let mut changes = vec![];
@@ -1490,14 +1536,13 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         }
                         changes.push(Change::SetSettings(named));
                     }
-                    if changes.is_empty() {
-                        emit(&Report::one("no changes"), json_out);
-                    } else {
-                        emit(
-                            &origami_core::apply_changes(engines.of(dir), dir, &changes)?,
-                            json_out,
-                        );
+                    if !changes.is_empty() {
+                        report.extend(origami_core::apply_changes(engines.of(dir), dir, &changes)?);
+                    } else if chosen.is_none() {
+                        report.result("no changes");
                     }
+                    chosen.iter_mut().for_each(origami_core::Chosen::keep);
+                    emit(&report, json_out);
                 }
                 ConfigAction::Nvram { action } => match action {
                     None => emit(
