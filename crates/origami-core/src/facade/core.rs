@@ -1280,6 +1280,7 @@ impl Core {
             machine_model,
             engine,
             Shared {
+                engines: self.inner.engines.clone(),
                 slot: self.inner.dispatcher.slot(Some(key)),
                 next_operation: self.inner.next_operation.clone(),
                 ring_bytes: self.inner.config.console_ring_bytes,

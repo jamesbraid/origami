@@ -356,6 +356,8 @@ struct Hook {
 }
 
 pub(crate) struct Shared {
+    /// Every engine of the core, in its order of preference.
+    pub(crate) engines: Vec<Arc<dyn Engine>>,
     pub(crate) slot: Arc<Slot>,
     pub(crate) next_operation: Arc<AtomicU64>,
     pub(crate) ring_bytes: usize,
@@ -377,7 +379,8 @@ pub(crate) struct MachineInner {
     dir: MachineDir,
     /// Reloaded after each edit, so the next start launches what the file says.
     pub(crate) model: Mutex<model::Machine>,
-    engine: Arc<dyn Engine>,
+    /// The one it runs on, which a start may change.
+    engine: Mutex<Arc<dyn Engine>>,
     pub(crate) shared: Shared,
     pub(crate) run: Mutex<Run>,
     pub(crate) console: Arc<Console>,
@@ -470,7 +473,7 @@ impl Machine {
                 name,
                 dir,
                 model: Mutex::new(model),
-                engine,
+                engine: Mutex::new(engine),
                 shared,
                 run: Mutex::new(Run {
                     phase: Phase::Idle,
@@ -527,13 +530,13 @@ impl Machine {
                 .ok_or_else(|| CoreError::new(ErrorKind::Busy, "the machine is changing"))?;
             let file =
                 origami_machine::read_machine(self.inner.dir.path()).map_err(CoreError::machine)?;
-            if file.engine.id != self.inner.engine.info().id {
+            if file.engine.id != self.inner.engine().info().id {
                 return Err(CoreError::new(
                     ErrorKind::Invalid,
                     "The machine's engine changed. Open the machine again before starting it.",
                 ));
             }
-            let machines = self.inner.engine.describe().map_err(CoreError::engine)?;
+            let machines = self.inner.engine().describe().map_err(CoreError::engine)?;
             model::Machine::from_file(&machines, &file).map_err(CoreError::machine)
         })();
         let model = match current {
@@ -550,9 +553,9 @@ impl Machine {
             .inner
             .shared
             .android_memory
-            .enforces(&self.inner.engine.info().id)
+            .enforces(&self.inner.engine().info().id)
             && !android_machines::is_supported_machine(
-                &self.inner.engine.info().id,
+                &self.inner.engine().info().id,
                 &model.product,
                 model.topology.as_deref(),
             )
@@ -565,7 +568,7 @@ impl Machine {
             .inner
             .shared
             .android_memory
-            .enforces(&self.inner.engine.info().id)
+            .enforces(&self.inner.engine().info().id)
             && memory.is_some()
         {
             let result = self.inner.shared.android_memory.admission(
@@ -630,7 +633,7 @@ impl Machine {
         if view.operation.is_some() || editing {
             return problem(StartProblemKind::OperationInFlight, WAIT_FOR_THE_MACHINE);
         }
-        let engine = self.inner.engine.info().id;
+        let engine = self.inner.engine().info().id;
         if self.inner.shared.android_memory.enforces(&engine) {
             let admission = self.android_memory_admission();
             if !admission.allowed {
@@ -659,7 +662,7 @@ impl Machine {
     }
 
     pub(crate) fn engine(&self) -> Arc<dyn Engine> {
-        self.inner.engine.clone()
+        self.inner.engine()
     }
 
     /// Read the retained interruption receipt without acknowledging it.
@@ -764,6 +767,21 @@ impl Machine {
     /// `Running`, and an `Operation` event reports the end. `stop` while it
     /// starts cancels it, and the operation ends cancelled.
     pub fn start(&self) -> CoreResult<Operation> {
+        self.start_on(None, &[])
+    }
+
+    /// What each engine makes of the machine: what [`start_on`](Self::start_on)
+    /// would refuse, leave out or replace. May start the engines' programs.
+    pub fn engine_options(&self, stand_ins: &[String]) -> CoreResult<Vec<crate::EngineOption>> {
+        let engines: Vec<_> = self.inner.shared.engines.iter().map(|e| &**e).collect();
+        crate::engine_options(&engines, self.inner.dir.path(), stand_ins)
+            .map_err(CoreError::machine)
+    }
+
+    /// [`start`](Self::start) on the engine `engine` names, which the machine
+    /// is on from then on if the start succeeds. A part named in `stand_ins`
+    /// may be another than the one the machine records.
+    pub fn start_on(&self, engine: Option<&str>, stand_ins: &[String]) -> CoreResult<Operation> {
         let inner = &self.inner;
         let mut run = inner.run.lock().unwrap();
         self.check_not_removed()?;
@@ -782,8 +800,10 @@ impl Machine {
         run.power_button = None;
         run.exit_note = None;
         let machine = self.inner.clone();
+        let engine = engine.map(str::to_owned);
+        let stand_ins = stand_ins.to_vec();
         let operation = self.spawn_locked(&mut run, "Start", true, move |control| {
-            let result = machine.launch(control);
+            let result = machine.start_chosen(control, engine.as_deref(), &stand_ins);
             {
                 let mut run = machine.run.lock().unwrap();
                 run.phase = Phase::Idle;
@@ -975,7 +995,7 @@ impl Machine {
                     copied_file = Some(copied.clone());
                     let request = crate::DriveRequest { file: copied, kind: crate::DriveKind::Cdrom, bus: 0, target, overlay: false, vendor: None, product: None, serial: None, vendor_specific: None };
                     control.publish(|| {
-                        crate::apply_changes(machine.engine.as_ref(), machine.dir.path(), &[Change::AttachDrive(request)]).map_err(CoreError::machine)?;
+                        crate::apply_changes(machine.engine().as_ref(), machine.dir.path(), &[Change::AttachDrive(request)]).map_err(CoreError::machine)?;
                         committed = true;
                         Ok(())
                     })?;
@@ -1036,7 +1056,7 @@ impl Machine {
             }
         };
         crate::change::apply_changes_with(
-            self.inner.engine.as_ref(),
+            self.inner.engine().as_ref(),
             dir,
             &[Change::DetachDrive(drive.into())],
             |file| {
@@ -1130,10 +1150,10 @@ impl Machine {
     /// What the machine's file says. Reads the disk and may start the
     /// engine's program: off the UI thread.
     pub fn settings(&self) -> CoreResult<MachineSettings> {
-        let loaded = crate::open(self.inner.engine.as_ref(), self.inner.dir.path())
+        let loaded = crate::open(self.inner.engine().as_ref(), self.inner.dir.path())
             .map_err(CoreError::machine)?;
         let mut settings = settings::read(&loaded).map_err(CoreError::machine)?;
-        let info = self.inner.engine.info();
+        let info = self.inner.engine().info();
         let engine = info.id;
         settings.network.host_dns =
             settings.network.mode == crate::NetworkMode::User && info.capabilities.host_dns;
@@ -1239,7 +1259,7 @@ impl Machine {
         self.inner.claim_edit()?;
         let _editing = Editing(&self.inner.run);
         let inner = &self.inner;
-        let out = work(inner.engine.as_ref(), inner.dir.path()).map_err(CoreError::machine)?;
+        let out = work(inner.engine().as_ref(), inner.dir.path()).map_err(CoreError::machine)?;
         inner.reload()?;
         Ok(out)
     }
@@ -1727,7 +1747,7 @@ pub(super) fn remove_android_cd_folder(folder: &Path, image: Option<&Path>) {
 impl MachineInner {
     pub(crate) fn boot_console(&self) -> CoreResult<BootConsole> {
         let dir = self.dir.path();
-        let loaded = crate::open(self.engine.as_ref(), dir).map_err(CoreError::machine)?;
+        let loaded = crate::open(self.engine().as_ref(), dir).map_err(CoreError::machine)?;
         let offering = loaded.build().map_err(CoreError::machine)?;
         Ok(
             match origami_machine::nvram::console_choice(dir, &offering, &loaded.file).as_deref() {
@@ -1760,15 +1780,15 @@ impl MachineInner {
 
     /// Writes the changes and reloads the model, with the edit phase held.
     fn apply_locked(&self, changes: &[Change]) -> CoreResult<crate::Report> {
-        let (engine, dir) = (self.engine.as_ref(), self.dir.path());
-        let report = crate::apply_changes(engine, dir, changes).map_err(CoreError::machine)?;
+        let (engine, dir) = (self.engine(), self.dir.path());
+        let report = crate::apply_changes(&*engine, dir, changes).map_err(CoreError::machine)?;
         self.reload()?;
         Ok(report)
     }
 
     /// Reads the file again after it changed, and tells the library.
     fn reload(&self) -> CoreResult<()> {
-        let (engine, dir) = (self.engine.as_ref(), self.dir.path());
+        let (engine, dir) = (self.engine(), self.dir.path());
         self.shared.slot.raise(&[EventKind::Library]);
         let stale = |error: Box<dyn std::error::Error + Send + Sync>| {
             CoreError::new(
@@ -1776,7 +1796,7 @@ impl MachineInner {
                 format!("the change was saved, but the machine could not be reloaded ({error}); open it again"),
             )
         };
-        let loaded = crate::open(engine, dir).map_err(stale)?;
+        let loaded = crate::open(&*engine, dir).map_err(stale)?;
         let mut model = model::Machine::from_file(&loaded.machines, &loaded.file).map_err(stale)?;
         model.engine.id = engine.info().id;
         *self.model.lock().unwrap() = model;
@@ -1967,7 +1987,7 @@ impl MachineInner {
         }
         let (product, has_display) = {
             let model = self.model.lock().unwrap();
-            let engine = self.engine.info().id;
+            let engine = self.engine().info().id;
             let shown = origami_machine::graphics::has_graphics(
                 &model.graphics,
                 &engine,
@@ -2001,7 +2021,7 @@ impl MachineInner {
             key: self.key.clone(),
             name: self.name.clone(),
             product,
-            engine: self.engine.info().id,
+            engine: self.engine().info().id,
             has_display,
             state,
             no_picture,
@@ -2048,7 +2068,7 @@ impl MachineInner {
     }
 
     fn plan_start(&self, model: &model::Machine) -> CoreResult<LaunchPlan> {
-        if let Some(problem) = self.engine.validate(model, &self.dir).errors().next() {
+        if let Some(problem) = self.engine().validate(model, &self.dir).errors().next() {
             let missing = origami_machine::read_machine(self.dir.path())
                 .ok()
                 .and_then(|file| {
@@ -2073,23 +2093,59 @@ impl MachineInner {
             shares: None,
             once: vec![],
         };
-        self.engine
+        self.engine()
             .plan(model, &self.dir, &wiring)
             .map_err(CoreError::engine)
     }
 
-    fn launch(self: &Arc<Self>, control: &OpControl) -> CoreResult<()> {
-        let engine_id = self.engine.info().id;
-        let android_policy = self.shared.android_memory.enforces(&engine_id);
+    fn engine(&self) -> Arc<dyn Engine> {
+        self.engine.lock().unwrap().clone()
+    }
+
+    /// Put the machine on its engine and launch it. A failed launch puts it
+    /// back.
+    fn start_chosen(
+        self: &Arc<Self>,
+        control: &OpControl,
+        engine: Option<&str>,
+        stand_ins: &[String],
+    ) -> CoreResult<()> {
         // A machine left running is only attached to, and its runner holds the lock.
-        if !super::core::left_running(self.dir.path()) {
+        if engine.is_none() && super::core::left_running(self.dir.path()) {
+            return self.launch(control);
+        }
+        {
             let _lock =
                 origami_machine::control::lock_for_edit(self.dir.path(), "recovering a CD change")
                     .map_err(CoreError::machine)?;
             self.reconcile_start_media()?;
         }
+        let engines: Vec<_> = self.shared.engines.iter().map(|e| &**e).collect();
+        let mut chosen = crate::put_on_engine(&engines, self.dir.path(), engine, stand_ins)
+            .map_err(CoreError::machine)?;
+        let before = self.engine();
+        let now = self.shared.engines[chosen.engine].clone();
+        let changed = now.info().id != before.info().id;
+        if changed {
+            *self.engine.lock().unwrap() = now;
+        }
+        let reloaded = if changed { self.reload() } else { Ok(()) };
+        let result = reloaded.and_then(|()| self.launch(control));
+        if result.is_ok() {
+            chosen.keep();
+        } else if changed {
+            drop(chosen);
+            *self.engine.lock().unwrap() = before;
+            let _ = self.reload();
+        }
+        result
+    }
+
+    fn launch(self: &Arc<Self>, control: &OpControl) -> CoreResult<()> {
+        let engine_id = self.engine().info().id;
+        let android_policy = self.shared.android_memory.enforces(&engine_id);
         // A convenience setting must not keep the machine from starting.
-        if let Err(error) = crate::apply_first_boot(self.engine.as_ref(), self.dir.path()) {
+        if let Err(error) = crate::apply_first_boot(self.engine().as_ref(), self.dir.path()) {
             eprintln!("warning: could not apply the first-boot settings: {error}");
         }
         let mut reservation = None;
@@ -2110,7 +2166,7 @@ impl MachineInner {
                         "The machine's engine changed. Open the machine again before starting it.",
                     ));
                 }
-                let machines = self.engine.describe().map_err(CoreError::engine)?;
+                let machines = self.engine().describe().map_err(CoreError::engine)?;
                 let model =
                     model::Machine::from_file(&machines, &file).map_err(CoreError::machine)?;
                 if !android_machines::is_supported_machine(
@@ -2161,7 +2217,7 @@ impl MachineInner {
         };
         let weak: Weak<MachineInner> = Arc::downgrade(self);
         let session = self
-            .engine
+            .engine()
             .launch_cancellable(
                 plan,
                 Arc::new(move |_| {
@@ -2197,7 +2253,7 @@ impl MachineInner {
             .find(|console| console.primary)
             .map(|console| session.open_console(&console.name));
         let has_frames = frames.is_some();
-        let start = self.engine.starts_muted();
+        let start = self.engine().starts_muted();
         let audio = &self.host_audio;
         audio
             .user

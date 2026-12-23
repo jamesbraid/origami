@@ -664,7 +664,7 @@ pub(super) fn repair_overlay(
         write_new(&staged.join("base.json"), &new_base)?;
         if root == "overlays" {
             machine
-                .engine
+                .engine()
                 .rebind_imported_overlay(&staged.join("disk.qcow2"), &old.path, base)
                 .map_err(CoreError::engine)?;
             std::fs::File::open(staged.join("disk.qcow2"))?.sync_all()?;

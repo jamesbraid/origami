@@ -4806,3 +4806,43 @@ fn a_machine_that_lacks_firmware_asks_for_it_whatever_the_engine_says() {
         );
     }
 }
+
+#[test]
+fn a_start_on_another_engine_is_remembered_only_when_it_succeeds() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeEngine::new());
+    let other = Arc::new(FakeEngine::second("other", |_| ()));
+    let engines: Vec<Arc<dyn origami_engine::Engine>> = vec![fake.clone(), other];
+    let core = Core::new(Config::new(root.path()), engines, None).unwrap();
+    let f = Fixture {
+        root,
+        engine: fake,
+        core,
+    };
+    let key = f.create("indy", "fake.1");
+    let machine = f.core.open_machine(&key).unwrap();
+    let current = || {
+        let file = origami_machine::read_machine(Path::new(&key)).unwrap();
+        (file.engine.id, machine.view().engine)
+    };
+
+    let start = machine.start_on(Some("other"), &[]).unwrap();
+    assert_eq!(start.wait(Some(WAIT)), OperationState::Succeeded);
+    assert_eq!(current(), ("other".into(), "other".into()));
+    let stop = machine.stop(StopKind::Clean).unwrap();
+    assert_eq!(stop.wait(Some(WAIT)), OperationState::Succeeded);
+    let options = machine.engine_options(&[]).unwrap();
+    assert!(options.iter().all(|option| option.problems.is_empty()));
+
+    let waiting = f.engine.wait_for_cancel_in_launch();
+    let start = machine.start_on(Some("fake"), &[]).unwrap();
+    waiting.recv_timeout(WAIT).unwrap();
+    assert_eq!(current(), ("fake".into(), "fake".into()));
+    machine.stop(StopKind::Clean).unwrap();
+    assert_eq!(start.wait(Some(WAIT)), OperationState::Cancelled);
+    assert_eq!(current(), ("other".into(), "other".into()));
+
+    let start = machine.start_on(Some("third"), &[]).unwrap();
+    assert!(matches!(start.wait(Some(WAIT)), OperationState::Failed(_)));
+    assert_eq!(current(), ("other".into(), "other".into()));
+}

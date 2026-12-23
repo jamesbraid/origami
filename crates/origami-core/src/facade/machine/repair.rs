@@ -331,7 +331,7 @@ impl Machine {
                 let mut published = false;
                 let result = (|| -> CoreResult<()> {
                     let named = copy_disk(&source, &folder, format, control)?;
-                    let info = machine.engine.info();
+                    let info = machine.engine().info();
                     let formats = info
                         .capabilities
                         .disk_formats
@@ -365,7 +365,7 @@ impl Machine {
                         position += 1;
                         keep
                     });
-                    crate::inspect::check(machine.engine.as_ref(), dir, &check_file)
+                    crate::inspect::check(machine.engine().as_ref(), dir, &check_file)
                         .map_err(CoreError::machine)?;
                     let mut overlay_done = false;
                     if original.drive[index].overlay {

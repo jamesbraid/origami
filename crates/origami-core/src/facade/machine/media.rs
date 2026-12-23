@@ -722,7 +722,7 @@ impl Machine {
                             .map(|c| c.as_os_str().to_string_lossy())
                             .collect::<Vec<_>>()
                             .join("/");
-                        crate::inspect::check(machine.engine.as_ref(), dir, &file)
+                        crate::inspect::check(machine.engine().as_ref(), dir, &file)
                             .map_err(CoreError::machine)?;
                         origami_machine::write_machine(dir, &file).map_err(CoreError::machine)?;
                         if let Some(parent) = old.parent().and_then(Path::parent) {
