@@ -1846,6 +1846,7 @@
 "an Octane PROM does not keep {} in its clock NVRAM, so origami nvram cannot read or change it"
 "cannot read {}: {error}"
 "eaddr is not kept in NVRAM: the PROM reads the Ethernet address from the machine's hardware"
+"invalid IP27 RTC date {year:04}-{month:02}"
 "origami nvram does not know where {topology}'s PROM keeps its environment"
 "origami nvram does not know {topology}'s NVRAM: it has no {} byte {STORE} store"
 "the NVRAM checksum does not match its contents, so the PROM will reinitialise it at its next boot"
