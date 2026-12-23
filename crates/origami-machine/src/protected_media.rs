@@ -80,6 +80,15 @@ impl BaseIdentity {
         })
     }
 
+    /// Hash the base again, and accept a new stat for the same contents.
+    pub fn reread(&self) -> Result<Self> {
+        let current = Self::read(&self.path)?;
+        if current.sha256 != self.sha256 {
+            return Err("overlay base contents have changed".into());
+        }
+        Ok(current)
+    }
+
     /// Bind a verified copy to its eventual path without trusting copied inode metadata.
     pub fn rebind_copy(&self, copy: &Path, destination: &Path) -> Result<Self> {
         if self.version != 1 || !destination.is_absolute() {

@@ -169,6 +169,17 @@ fn qemu_that_exits_before_it_is_ready_is_reported_with_its_message() {
         error.contains("full log:") && error.contains("runner.log"),
         "{error}"
     );
+    // An ephemeral run deletes its log with its directory, but not the message.
+    let output = support::origami(root)
+        .env("ORIGAMI_FAKE", "exit-early")
+        .args(["run", "-m", path, "-d", "--display", "none", "--ephemeral"])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("QEMU exited before QMP was ready"),
+        "{error}"
+    );
     assert!(status_line(root, path).starts_with("stopped"));
     // The failure left nothing behind that blocks the next start.
     start(root, &machine);

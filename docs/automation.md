@@ -22,7 +22,11 @@ every entry concurrently and removes stale entries left by killed processes.
 
 Use `--ephemeral` for disposable CI or agent runs. Ephemeral sessions store
 state, logs, and copy-on-write overlays outside the machine directory and delete
-them on exit.
+them on exit. On Linux they are kept in `ephemeral/` under
+`$XDG_CACHE_HOME/origami` (usually `~/.cache/origami`), or under
+`$ORIGAMI_CACHE_DIR` when that is set; on macOS and Windows, in `ephemeral/`
+under the runtime directory above. `ORIGAMI_EPHEMERAL_DIR` names another
+directory.
 
 Commands resolve their target machine strictly from:
 

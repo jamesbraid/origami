@@ -1427,7 +1427,8 @@ fn add_drive(
     let path = resolve(dir, &drive.image);
     let format = origami_machine::disk_format(&path);
     // A CHD disk takes guest writes into <image>.diff.chd and folds them
-    // back at a clean exit; overlay=on keeps the diff instead.
+    // back at a clean exit; overlay=on keeps the diff instead. A CHD still
+    // marked overlay here has such a diff, or cannot have a qcow2 overlay.
     let overlay = if drive.overlay && format == "chd" {
         ",overlay=on"
     } else {
@@ -1639,6 +1640,8 @@ fn start_background_inner(
         .append(true)
         .open(&log_path)?;
     let log_start = log.metadata()?.len();
+    // Held open: an ephemeral runner that fails deletes its directory.
+    let log_reader = fs::File::open(&log_path)?;
     let display_name = match display {
         Display::Local => "local",
         Display::Vnc { .. } => "vnc",
@@ -1776,12 +1779,16 @@ fn start_background_inner(
             });
             Ok((runner_pid, eph_path))
         }
-        ready::Wait::Exited(status) => Err(format!(
-            "machine failed to start ({status}):\n{}\nfull log: {}",
-            log_tail(&log_path, log_start),
-            log_path.display()
-        )
-        .into()),
+        ready::Wait::Exited(status) => {
+            let mut error = format!(
+                "machine failed to start ({status}):\n{}",
+                log_tail(log_reader, log_start)
+            );
+            if log_path.is_file() {
+                error.push_str(&format!("\nfull log: {}", log_path.display()));
+            }
+            Err(error.into())
+        }
         ready::Wait::Ready | ready::Wait::Cancelled => {
             // The runner stops its QEMU and exits when it finds the file. One that
             // greeted first has no wait left to end, so stop its machine here.
@@ -2238,11 +2245,7 @@ pub fn launch(
             true,
             &cancelled,
         )?)
-    } else if file
-        .drive
-        .iter()
-        .any(|d| d.overlay && !d.read_only && !origami_machine::is_chd(&resolve(dir, &d.image)))
-    {
+    } else if file.drive.iter().any(|d| d.overlay && !d.read_only) {
         Some(crate::overlay::prepare(
             &rt.qemu_img(),
             dir,
@@ -2688,8 +2691,9 @@ fn check_private_launch(
 
 /// The last few lines written to the runner log since `start`, which hold
 /// QEMU's own error and the launcher's reply to it.
-fn log_tail(path: &Path, start: u64) -> String {
-    let text = fs::read(path).unwrap_or_default();
+fn log_tail(mut log: fs::File, start: u64) -> String {
+    let mut text = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut log, &mut text);
     let text = String::from_utf8_lossy(text.get(start as usize..).unwrap_or_default());
     let lines: Vec<&str> = text
         .lines()

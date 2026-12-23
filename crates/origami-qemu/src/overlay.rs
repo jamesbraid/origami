@@ -241,24 +241,74 @@ fn validate(tool: &impl Tool, folder: &Path, base: &Path, base_format: &str) -> 
             return Err("overlay metadata and image must be regular files".into());
         }
     }
-    let identity: BaseIdentity = serde_json::from_slice(&std::fs::read(folder.join("base.json"))?)?;
-    if !identity.matches(base)? {
-        return Err("overlay base has changed or moved".into());
+    let mut identity: BaseIdentity =
+        serde_json::from_slice(&std::fs::read(folder.join("base.json"))?)?;
+    let restat = !identity.matches(base)?;
+    if restat {
+        // A remount or chmod changes what stat says and not the contents.
+        if identity.path != dunce::canonicalize(base)? {
+            return Err("overlay base has changed or moved".into());
+        }
+        eprintln!(
+            "origami: {} may have changed; reading all of it to check, which is slow",
+            base.display()
+        );
+        identity = identity.reread()?;
     }
     let image = folder.join("disk.qcow2");
     if !tool.valid(&image, &identity.path, base_format)? {
         return Err("overlay backing path does not match its base".into());
     }
+    if restat {
+        let mut receipt = tempfile::NamedTempFile::new_in(folder)?;
+        receipt.write_all(&serde_json::to_vec(&identity)?)?;
+        receipt.as_file().sync_all()?;
+        receipt
+            .persist(folder.join("base.json"))
+            .map_err(|e| e.error)?;
+    }
     Ok(image)
 }
 
+fn present(path: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Whether QEMU's own diff, which holds guest writes, is beside a CHD base.
+fn has_diff(base: &Path) -> Result<bool> {
+    let mut diff = base.as_os_str().to_os_string();
+    diff.push(".diff.chd");
+    present(Path::new(&diff))
+}
+
 fn reject_legacy_diff(base: &Path) -> Result<()> {
-    let mut legacy = base.as_os_str().to_os_string();
-    legacy.push(".diff.chd");
-    match std::fs::symlink_metadata(Path::new(&legacy)) {
-        Ok(_) => return Err("existing CHD diff must be migrated before starting".into()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-        Err(e) => return Err(e.into()),
+    if has_diff(base)? {
+        return Err("existing CHD diff must be migrated before starting".into());
+    }
+    Ok(())
+}
+
+/// An overlay of `base` under another key holds writes this run would not see.
+fn reject_other_overlays(root: &Path, folder: &Path, stage: &Path, base: &Path) -> Result<()> {
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        if path == folder || path == stage {
+            continue;
+        }
+        if !std::fs::symlink_metadata(&path)?.is_dir()
+            || !std::fs::symlink_metadata(path.join("base.json"))?.is_file()
+        {
+            return Err("invalid older overlay metadata".into());
+        }
+        let identity: BaseIdentity =
+            serde_json::from_slice(&std::fs::read(path.join("base.json"))?)?;
+        if identity.matches(base)? {
+            return Err("an older overlay exists for this base; migration is required".into());
+        }
     }
     Ok(())
 }
@@ -287,22 +337,7 @@ fn ensure(
         reject_legacy_diff(base)?;
     }
     let stage = root.join(format!(".{name}.pending"));
-    for entry in std::fs::read_dir(&root)? {
-        let path = entry?.path();
-        if path == folder || path == stage {
-            continue;
-        }
-        if !std::fs::symlink_metadata(&path)?.is_dir()
-            || !std::fs::symlink_metadata(path.join("base.json"))?.is_file()
-        {
-            return Err("invalid older overlay metadata".into());
-        }
-        let identity: BaseIdentity =
-            serde_json::from_slice(&std::fs::read(path.join("base.json"))?)?;
-        if identity.matches(base)? {
-            return Err("an older overlay exists for this base; migration is required".into());
-        }
-    }
+    reject_other_overlays(&root, &folder, &stage, base)?;
     match std::fs::symlink_metadata(&folder) {
         Ok(_) => return validate(tool, &folder, base, base_format),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -367,13 +402,6 @@ fn overlay_key(machine: &Path, bus: u32, target: u32, name: &str) -> Result<Stri
     let root = machine.join("state/overlays");
     let old_hash = origami_machine::sha256_hex(old.as_bytes());
     let slot_hash = origami_machine::sha256_hex(slot.as_bytes());
-    let present = |path: &Path| -> Result<bool> {
-        match std::fs::symlink_metadata(path) {
-            Ok(_) => Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e.into()),
-        }
-    };
     if present(&root.join(format!(".{old_hash}.pending")))? {
         return Err("unfinished legacy overlay requires inspection".into());
     }
@@ -388,12 +416,12 @@ fn overlay_key(machine: &Path, bus: u32, target: u32, name: &str) -> Result<Stri
 }
 
 /// `cancelled` ends the qemu-img calls: the one running is killed.
-/// When `wrap_chd` is false, CHD overlays are left to QEMU's native `overlay=on`.
+/// Outside `private` runs, a CHD disk that already has a diff beside it keeps it.
 pub(crate) fn prepare(
     tool: &Path,
     machine: &Path,
     file: &origami_machine::MachineFile,
-    wrap_chd: bool,
+    private: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<origami_machine::MachineFile> {
     let bases: Vec<_> = file
@@ -402,14 +430,14 @@ pub(crate) fn prepare(
         .map(|drive| origami_machine::resolve(machine, &drive.image))
         .filter(|path| origami_machine::is_chd(path))
         .collect();
-    if wrap_chd {
+    if private {
         origami_machine::protected_media::check_unique(&bases)?;
     }
     let mut staged = file.clone();
     for drive in &mut staged.drive {
         let base = origami_machine::resolve(machine, &drive.image);
         let format = origami_machine::disk_format(&base);
-        if wrap_chd && format == "chd" && !drive.read_only && !drive.overlay {
+        if private && format == "chd" && !drive.read_only && !drive.overlay {
             return Err("private CHD disks require a writable overlay".into());
         }
         if !drive.overlay || drive.read_only {
@@ -417,9 +445,6 @@ pub(crate) fn prepare(
             if drive.read_only && format == "chd" {
                 reject_legacy_diff(&base)?;
             }
-            continue;
-        }
-        if format == "chd" && !wrap_chd {
             continue;
         }
         if drive.kind != "disk" {
@@ -430,6 +455,13 @@ pub(crate) fn prepare(
         } else {
             format!("{}:{}", drive.bus, drive.target)
         };
+        let own = machine
+            .join("state/overlays")
+            .join(origami_machine::sha256_hex(key.as_bytes()));
+        // Those writes are the user's: leave them to QEMU's `overlay=on`.
+        if format == "chd" && !private && !present(&own)? && has_diff(&base)? {
+            continue;
+        }
         let direct = QemuImg {
             binary: tool,
             adopt_backingless: cfg!(target_os = "android") && format == "chd",
@@ -442,8 +474,8 @@ pub(crate) fn prepare(
     Ok(staged)
 }
 
-/// Create disposable qcow2 overlays inside `ephemeral_dir` for all writable disks
-/// without reading/writing `base_dir/state` or hashing multi-GB bases.
+/// Create disposable qcow2 overlays inside `ephemeral_dir` for all writable disks,
+/// on top of the machine's own overlay where it has one.
 pub(crate) fn prepare_ephemeral(
     tool: &Path,
     ephemeral_dir: &Path,
@@ -472,9 +504,19 @@ fn prepare_ephemeral_with(
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
         Err(e) => return Err(e.into()),
     }
+    let writable = |drive: &origami_machine::Drive| drive.kind == "disk" && !drive.read_only;
+    // A running machine is writing these disks, so nothing can be read from them.
+    if file.drive.iter().any(writable) && origami_machine::control::is_locked(base_dir)? {
+        return Err(origami_machine::error::Kinded::new(
+            origami_machine::error::Kind::Busy,
+            "the machine is running or being changed, and a disposable run starts \
+             from its disks; stop it first",
+        )
+        .into());
+    }
     let mut staged = file.clone();
     for drive in &mut staged.drive {
-        if drive.kind != "disk" || drive.read_only {
+        if !writable(drive) {
             continue;
         }
         let base = dunce::canonicalize(origami_machine::resolve(base_dir, &drive.image))?;
@@ -483,11 +525,49 @@ fn prepare_ephemeral_with(
         let folder = root.join(origami_machine::sha256_hex(key.as_bytes()));
         std::fs::DirBuilder::new().mode(0o700).create(&folder)?;
         let image = folder.join("disk.qcow2");
-        tool.create(&base, format, &image)?;
+        let saved = if drive.overlay {
+            saved_overlay(tool, base_dir, drive, &base, format)?
+        } else {
+            None
+        };
+        match saved {
+            Some(saved) => tool.create(&dunce::canonicalize(saved)?, "qcow2", &image)?,
+            None => tool.create(&base, format, &image)?,
+        }
         drive.image = image.to_string_lossy().into_owned();
         drive.overlay = false;
     }
     Ok(staged)
+}
+
+/// The overlay holding the machine's writes to `drive`, checked as a start checks it.
+fn saved_overlay(
+    tool: &impl Tool,
+    machine: &Path,
+    drive: &origami_machine::Drive,
+    base: &Path,
+    base_format: &str,
+) -> Result<Option<PathBuf>> {
+    let root = machine.join("state/overlays");
+    if !present(&root)? {
+        return Ok(None);
+    }
+    let key = if base_format == "chd" {
+        overlay_key(machine, drive.bus, drive.target, &drive.name)?
+    } else {
+        format!("{}:{}", drive.bus, drive.target)
+    };
+    let name = origami_machine::sha256_hex(key.as_bytes());
+    let folder = root.join(&name);
+    let stage = root.join(format!(".{name}.pending"));
+    reject_other_overlays(&root, &folder, &stage, base)?;
+    if !present(&folder)? {
+        return Ok(None);
+    }
+    if base_format == "chd" {
+        reject_legacy_diff(base)?;
+    }
+    validate(tool, &folder, base, base_format).map(Some)
 }
 
 #[cfg(test)]
@@ -692,6 +772,25 @@ mod tests {
     }
 
     #[test]
+    fn a_base_whose_stat_alone_changed_is_accepted_and_recorded() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base.raw");
+        std::fs::write(&base, b"base").unwrap();
+        std::fs::create_dir(dir.path().join("state")).unwrap();
+        let tool = FakeTool(Default::default());
+        let image = ensure(&tool, dir.path(), "0:1", &base, "raw").unwrap();
+        let receipt = image.with_file_name("base.json");
+        let before = std::fs::read(&receipt).unwrap();
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o400)).unwrap();
+        assert_eq!(
+            ensure(&tool, dir.path(), "0:1", &base, "raw").unwrap(),
+            image
+        );
+        assert_ne!(std::fs::read(receipt).unwrap(), before);
+    }
+
+    #[test]
     fn existing_overlay_does_not_hide_legacy_diff() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join("base.chd");
@@ -704,6 +803,93 @@ mod tests {
         assert!(ensure(&tool, dir.path(), "disk1", &base, "chd").is_err());
         assert_eq!(std::fs::read(image).unwrap(), b"overlay");
         assert_eq!(std::fs::read(legacy).unwrap(), b"old writes");
+    }
+
+    #[test]
+    fn an_ordinary_run_keeps_a_diff_and_otherwise_overlays_the_chd() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("base.chd"), b"base").unwrap();
+        std::fs::create_dir(dir.path().join("state")).unwrap();
+        let catalog = crate::test_machines();
+        let offering = origami_machine::preset(&catalog, "origin200-1").unwrap();
+        let mut file = origami_machine::model::Machine::from_offering(
+            offering,
+            None,
+            None,
+            vec![],
+            Default::default(),
+        )
+        .to_file();
+        file.drive.push(origami_machine::Drive {
+            name: "disk1".into(),
+            kind: "disk".into(),
+            bus: 0,
+            target: 1,
+            image: "base.chd".into(),
+            read_only: false,
+            overlay: true,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
+        });
+        let run = || {
+            prepare(Path::new("/no/qemu-img"), dir.path(), &file, false, &|| {
+                false
+            })
+        };
+        let diff = dir.path().join("base.chd.diff.chd");
+        std::fs::write(&diff, b"old writes").unwrap();
+        let kept = run().unwrap();
+        assert_eq!(kept.drive[0].image, "base.chd");
+        assert!(kept.drive[0].overlay);
+        std::fs::remove_file(&diff).unwrap();
+        // Without a diff it makes its own overlay, so it asks for qemu-img.
+        assert!(run().is_err());
+        assert!(dir.path().join("state/overlays").is_dir());
+    }
+
+    #[test]
+    fn a_disposable_run_stacks_on_the_saved_overlay_of_a_stopped_machine() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("base.raw"), b"base").unwrap();
+        std::fs::create_dir(dir.path().join("state")).unwrap();
+        let base = dunce::canonicalize(dir.path().join("base.raw")).unwrap();
+        let tool = FakeTool(Default::default());
+        let saved = ensure(&tool, dir.path(), "0:1", &base, "raw").unwrap();
+        let catalog = crate::test_machines();
+        let offering = origami_machine::preset(&catalog, "origin200-1").unwrap();
+        let mut file = origami_machine::model::Machine::from_offering(
+            offering,
+            None,
+            None,
+            vec![],
+            Default::default(),
+        )
+        .to_file();
+        file.drive = vec![origami_machine::Drive {
+            name: "disk1".into(),
+            kind: "disk".into(),
+            bus: 0,
+            target: 1,
+            image: "base.raw".into(),
+            read_only: false,
+            overlay: true,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
+        }];
+        // The fake answers `backing` with what it last created from.
+        prepare_ephemeral_with(&tool, scratch.path(), dir.path(), &file).unwrap();
+        assert_eq!(
+            tool.0.lock().unwrap().last().unwrap(),
+            &(dunce::canonicalize(saved).unwrap(), "qcow2".to_owned())
+        );
+        let _running = origami_machine::control::lock_for_edit(dir.path(), "test").unwrap();
+        let again = tempfile::tempdir().unwrap();
+        assert!(prepare_ephemeral_with(&tool, again.path(), dir.path(), &file).is_err());
     }
 
     #[test]

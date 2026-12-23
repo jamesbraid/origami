@@ -701,8 +701,8 @@ pub struct Drive {
     pub image: String,
     #[serde(default)]
     pub read_only: bool,
-    /// Keep a CHD disk's guest writes in its `.diff.chd` file instead of
-    /// folding them into the image when the machine stops.
+    /// Leave the image as it is: guest writes go to an overlay in the machine
+    /// directory, or to a `.diff.chd` already beside a CHD image.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub overlay: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

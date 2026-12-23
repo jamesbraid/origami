@@ -267,7 +267,7 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
             start,
         );
         if is_ephemeral {
-            close_runner_log_fds(state_dir);
+            close_runner_log_fds(state_dir, result.as_ref().err());
         }
         drop(ephemeral);
         return result;
@@ -284,15 +284,16 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
         start,
     );
     if is_ephemeral {
-        close_runner_log_fds(state_dir);
+        close_runner_log_fds(state_dir, result.as_ref().err());
     }
     drop(ephemeral);
     result
 }
 
 /// Redirect stdout/stderr off `logs/runner.log` before deleting an ephemeral dir so NFS does not silly-rename it.
+/// `error` is logged first, for the starter that still has the log open.
 #[cfg(unix)]
-fn close_runner_log_fds(state_dir: &Path) {
+fn close_runner_log_fds(state_dir: &Path, error: Option<&origami_machine::Error>) {
     use std::os::unix::fs::MetadataExt;
     let Ok(log_md) = std::fs::metadata(state_dir.join("logs/runner.log")) else {
         return;
@@ -311,6 +312,9 @@ fn close_runner_log_fds(state_dir: &Path) {
             let st = unsafe { st.assume_init() };
             if i128::from(st.st_dev) == i128::from(dev) && i128::from(st.st_ino) == i128::from(ino)
             {
+                if let Some(error) = error.filter(|_| fd == libc::STDERR_FILENO) {
+                    eprintln!("origami: {error}");
+                }
                 // SAFETY: redirecting matched runner.log fd to open /dev/null fd.
                 unsafe {
                     libc::dup2(null_fd, fd);
@@ -321,7 +325,7 @@ fn close_runner_log_fds(state_dir: &Path) {
 }
 
 #[cfg(not(unix))]
-fn close_runner_log_fds(_state_dir: &Path) {}
+fn close_runner_log_fds(_state_dir: &Path, _error: Option<&origami_machine::Error>) {}
 
 /// Host an external or in-process session with optional ephemeral state dir,
 /// interrupt watching, and session registration.
@@ -347,7 +351,7 @@ pub fn host_session(
         start,
     );
     if ephemeral {
-        close_runner_log_fds(state_dir);
+        close_runner_log_fds(state_dir, result.as_ref().err());
     }
     result
 }

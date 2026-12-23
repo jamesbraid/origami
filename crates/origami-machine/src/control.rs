@@ -455,6 +455,10 @@ pub fn ephemeral_root() -> Result<std::path::PathBuf> {
         }
         return Ok(custom);
     }
+    // The Linux runtime directory is in memory, and a guest's writes can fill it.
+    #[cfg(target_os = "linux")]
+    return Ok(crate::assets::cache_dir()?.join("ephemeral"));
+    #[cfg(not(target_os = "linux"))]
     Ok(runtime_dir()?.join("ephemeral"))
 }
 
@@ -837,6 +841,17 @@ pub fn machine_resources(file: &crate::MachineFile) -> Result<(u32, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn disposable_runs_are_kept_out_of_the_runtime_directory() {
+        if std::env::var_os("ORIGAMI_EPHEMERAL_DIR").is_none() {
+            assert_eq!(
+                ephemeral_root().unwrap(),
+                crate::assets::cache_dir().unwrap().join("ephemeral")
+            );
+        }
+    }
 
     #[test]
     fn taking_the_lock_clears_the_name_of_a_runner_that_is_gone() {

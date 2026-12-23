@@ -171,12 +171,20 @@ origami drive attach -m my-origin /path/to/irix.chd --type disk --target 1
 A compressed CHD is never written. The guest's writes go to `irix.diff.chd`
 beside it, and a diff that is already there is attached again at the next
 start. When the machine stops cleanly the diff is folded back into the image,
-recompressed, and the diff is deleted. `--overlay` keeps the diff instead and
-never folds it, which leaves the image as it was (it works on `.chd`, `.qcow2`,
-and raw disk images). An uncompressed CHD is
-written in place. It takes a diff only with `--overlay`, and a diff names its
-image by SHA-1, so QEMU refuses `--overlay` at start on an image that records
-none (`chdman createhd --compression none` records none).
+recompressed, and the diff is deleted. An uncompressed CHD is written in place.
+
+`--overlay` leaves the image as it is (it works on `.chd`, `.qcow2`, and raw
+disk images). The guest's writes go to a qcow2 file in `state/overlays/` in the
+machine directory and are never folded back, so the image may be read-only and
+several machines may share it. The first start reads the whole image to record
+its checksum, which takes a while for a large one. Afterwards the machine
+refuses to start if the image's contents have changed; if only its timestamps or
+device number have, it reads it all again to check. On Windows, `--overlay` on a CHD
+instead keeps the `.diff.chd`.
+
+Older versions kept the `--overlay` writes of a CHD in `irix.chd.diff.chd`. A
+machine that finds that file beside the image keeps using it. Such a diff needs
+write access to the image and serves one machine at a time.
 
 The fold recompresses the whole image and needs room for a second copy of it,
 so it takes minutes for a multi-gigabyte disk. `origami stop` waits for it and
@@ -239,7 +247,14 @@ During a fold `info` reports the machine as running, and running `stop`
 again keeps waiting for the same exit. Every run appends the serial output to
 `my-origin/logs/serial.log`. A machine runs only once at a time unless you pass
 `--ephemeral`, which runs against disposable overlays outside the machine
-directory.
+directory (on Linux in `~/.cache/origami/ephemeral/`; see
+[automation](automation.md)).
+
+A disposable run starts from the disks as the machine would boot them now,
+with the changes kept in `state/overlays/` or a `.diff.chd`, and discards what
+it writes. It reads those files, so it is refused while the machine is running,
+and the machine cannot start until the disposable run has stopped. Several
+disposable runs can run at once.
 
 On a cold start an installed guest boots straight to IRIX. Press Esc while
 the PROM prints "Starting up the system" to stop at its System Maintenance

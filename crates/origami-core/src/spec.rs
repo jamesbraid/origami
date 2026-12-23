@@ -67,7 +67,7 @@ pub struct DriveRequest {
     #[serde(default)]
     pub bus: u32,
     pub target: u32,
-    /// Keep a CHD disk's writes in its `.diff.chd` file.
+    /// Keep a CHD disk as it is and put the guest's writes elsewhere.
     pub overlay: bool,
     #[serde(default)]
     pub vendor: Option<String>,

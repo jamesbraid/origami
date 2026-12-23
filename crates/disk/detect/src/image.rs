@@ -269,6 +269,11 @@ fn open_backing(
             let size = b.size;
             Ok((Arc::new(b) as Dev, size, chain))
         }
+        Some("chd") => {
+            let b = ChdDev::open(&canon)?;
+            let size = b.size;
+            Ok((Arc::new(b) as Dev, size, vec![canon.clone()]))
+        }
         Some("raw") => {
             let f = File::open(&canon)?;
             let size = f.metadata()?.len();
@@ -679,6 +684,25 @@ mod tests {
         assert!(got[0..4096].iter().all(|&b| b == b'T'));
         assert!(got[4096..8192].iter().all(|&b| b == 0));
         assert!(got[8192..12288].iter().all(|&b| b == b'C'));
+    }
+
+    #[test]
+    fn qcow2_reads_through_to_a_chd_backing() {
+        let chd = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../origami-qemu/tests/fixtures/synthetic.chd");
+        let dir = tempfile::TempDir::new().unwrap();
+        let top = dir.path().join("top.qcow2");
+        std::fs::write(&top, qcow2_with_backing(chd.to_str().unwrap(), Some("chd"))).unwrap();
+        let (mut got, mut want) = ([0u8; 512], [0u8; 512]);
+        Qcow2::open(&top)
+            .unwrap()
+            .read_exact_at(0, &mut got)
+            .unwrap();
+        ChdDev::open(&chd)
+            .unwrap()
+            .read_exact_at(0, &mut want)
+            .unwrap();
+        assert_eq!(got, want);
     }
 
     #[test]
