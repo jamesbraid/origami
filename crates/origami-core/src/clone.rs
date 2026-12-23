@@ -100,7 +100,10 @@ pub fn clone_machine(
     for drive in &mut file.drive {
         let p = Path::new(&drive.image);
         if p.is_absolute() {
-            if let Ok(rel) = p.strip_prefix(&src) {
+            // `src` is resolved, but the file may name the disk through a symlink.
+            let real = dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let rel = p.strip_prefix(&src).or_else(|_| real.strip_prefix(&src));
+            if let Ok(rel) = rel {
                 drive.image = rel_slash(rel);
                 dirty = true;
             }
@@ -427,6 +430,51 @@ mod tests {
             ));
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_disk_named_through_a_symlink_becomes_the_clones_own() {
+        let root = tempfile::tempdir().unwrap();
+        let link = root.path().join("link");
+        fs::create_dir(root.path().join("real")).unwrap();
+        std::os::unix::fs::symlink(root.path().join("real"), &link).unwrap();
+        let (src, dst) = (link.join("src"), link.join("dst"));
+        let prom = root.path().join("prom.bin");
+        fs::write(&prom, [0u8; 16]).unwrap();
+
+        let engine = FakeEngine::new();
+        let cat = engine.catalogue().unwrap();
+        let (preset, _) = origami_machine::profiles::presets(&cat)
+            .into_iter()
+            .next()
+            .unwrap();
+        let mut spec = crate::MachineSpec::new(&src, &preset);
+        spec.firmware.boot_prom = Some(prom);
+        crate::create(&engine, &spec).unwrap();
+        fs::create_dir_all(src.join("drives")).unwrap();
+        let disk = src.join("drives/disk.raw");
+        fs::write(&disk, [0u8; 4096]).unwrap();
+        let mut file = read_machine(&src).unwrap();
+        file.drive.push(origami_machine::Drive {
+            name: "disk1".into(),
+            kind: "disk".into(),
+            bus: 0,
+            target: 1,
+            image: disk.to_string_lossy().into_owned(),
+            read_only: false,
+            overlay: false,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
+        });
+        write_machine(&src, &file).unwrap();
+
+        clone_machine(&engine, &src, &dst, false).unwrap();
+        assert_eq!(
+            read_machine(&dst).unwrap().drive[0].image,
+            "drives/disk.raw"
+        );
     }
 
     #[test]
