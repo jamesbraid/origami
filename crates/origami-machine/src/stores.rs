@@ -50,10 +50,10 @@ pub fn check_state(dir: &Path, build: &Build) -> Result<()> {
     for item in &build.stores {
         let path = state_path(dir, item);
         if !path.is_file() {
-            // A pipe's flash holds nothing a new one cannot start with.
-            if item.initial == "kona-flash" {
+            if item.replaceable() {
+                let prom = if item.is_prom() { " --prom FILE" } else { "" };
                 return Err(format!(
-                    "missing machine state {}. Add it with origami config upgrade -m {}",
+                    "missing machine state {}. Add it with origami config upgrade -m {}{prom}",
                     path.display(),
                     dir.display()
                 )

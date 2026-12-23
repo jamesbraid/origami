@@ -235,6 +235,11 @@ pub fn from_emu_id(build: &Build, emu_id: u32) -> Result<String> {
     let prefix = Some(build.mac_prefix())
         .filter(|prefix| prefix.len() == SGI_OUI.len())
         .unwrap_or(SGI_OUI);
+    let adapter = build.default_network().and_then(|nic| nic.mac.as_ref());
+    if adapter.is_some_and(|mac| mac.emu_id_prefix.is_some()) {
+        let [_, high, middle, low] = emu_id.to_be_bytes();
+        return Ok(format!("{prefix}:{high:02x}:{middle:02x}:{low:02x}"));
+    }
     Ok(format!(
         "{prefix}:e1:{:02x}:{:02x}",
         (emu_id >> 4) & 0xff,

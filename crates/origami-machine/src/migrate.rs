@@ -160,12 +160,13 @@ fn from_current(
 ) -> Result<Option<Vec<String>>> {
     let Some(old) = format(text).filter(|old| *old < i64::from(crate::MACHINE_FORMAT)) else {
         let mut file = crate::read_machine(dir)?;
+        let before = file.clone();
         let mut notes = remove_retired(machines, &mut file)?;
-        if !notes.is_empty() {
+        let added = add_replaceable(stores, dir, machines, &mut file, prom, io_prom)?;
+        notes.extend(added.unwrap_or_default());
+        if file != before {
             crate::write_machine(dir, &file)?;
         }
-        let added = add_pipe_flash(stores, dir, machines, &file, prom, io_prom)?;
-        notes.extend(added.unwrap_or_default());
         return Ok((!notes.is_empty()).then_some(notes));
     };
     let mut table: toml::Table = toml::from_str(text)?;
@@ -188,9 +189,11 @@ fn from_current(
         // storage: QEMU refuses a state directory that lacks an item.
         let build = &machines.build(&file.machine)?;
         let state = dir.join("state");
-        if let Some(item) = build.stores.iter().find(|item| {
-            item.initial != PIPE_FLASH && !state.join(format!("{}.raw", item.name)).is_file()
-        }) {
+        if let Some(item) = build
+            .stores
+            .iter()
+            .find(|item| !item.replaceable() && !state.join(format!("{}.raw", item.name)).is_file())
+        {
             return Err(format!(
                 "{} lacks {}.raw that its new topology needs; recreate the machine",
                 dir.display(),
@@ -202,7 +205,9 @@ fn from_current(
         crate::settings::validate(machines, build, &file.machine.inputs)?;
         notes.extend(renamed.iter().cloned());
     }
-    notes.extend(add_pipe_flash(stores, dir, machines, &file, prom, io_prom)?.unwrap_or_default());
+    notes.extend(
+        add_replaceable(stores, dir, machines, &mut file, prom, io_prom)?.unwrap_or_default(),
+    );
     replace_file(dir, &file)?;
     notes.push(format!(
         "machine.toml is now format {}, with what is about this computer in host.toml; the \
@@ -322,35 +327,38 @@ fn stored_population(machine: &toml::Table) -> Vec<u32> {
 /// it depends on the machine, so a fresh file is what create would have made.
 const PIPE_FLASH: &str = "kona-flash";
 
-/// Create the `<slot>-kona-flash` stores a current machine lacks. QEMU
-/// refuses to reopen state without a store its description lists, and a pipe's
-/// flash holds only what the guest's ircombine stored there, which a machine
-/// made before the store existed never could. Returns None when the machine
-/// has every one.
-fn add_pipe_flash(
+/// Create the stores a current machine lacks that a new file is as good for:
+/// an InfiniteReality pipe's flash, which a machine made before the store
+/// existed never had, and a PROM the guest cannot write. Returns None when the
+/// machine has every one.
+fn add_replaceable(
     stores: &dyn StorePreparer,
     dir: &Path,
     machines: &Description,
-    file: &MachineFile,
+    file: &mut MachineFile,
     prom: Option<&Path>,
     io_prom: Option<&Path>,
 ) -> Result<Option<Vec<String>>> {
     let build = &machines.build(&file.machine)?;
     let mut missing = crate::stores::missing(dir, build);
-    missing.retain(|item| item.initial == PIPE_FLASH);
+    missing.retain(|item| item.replaceable());
     if missing.is_empty() {
         return Ok(None);
     }
     let proms = (prom, io_prom);
     crate::stores::add(stores, dir, build, &missing, "state.pipe-flash", proms)?;
+    if let Some(prom) = prom.filter(|_| missing.iter().any(|item| item.is_prom())) {
+        file.firmware = FirmwareRecord::of(build, prom, io_prom);
+    }
     Ok(Some(
         missing
             .iter()
-            .map(|item| {
-                format!(
+            .map(|item| match item.is_prom() {
+                true => format!("{}.raw is the PROM the machine starts from", item.name),
+                false => format!(
                     "{}.raw holds the flash of that InfiniteReality pipe",
                     item.name
-                )
+                ),
             })
             .collect(),
     ))
@@ -367,10 +375,12 @@ fn from_format3(
 ) -> Result<Vec<String>> {
     let mut table: toml::Table = toml::from_str(text)?;
     let mut notes = upgrade_graphics(machines, &mut table)?;
-    let file = file_from_table(table)?;
+    let mut file = file_from_table(table)?;
     let build = &machines.build(&file.machine)?;
     crate::graphics::validate(machines, &build.topology, build.nodes, &file.pipe)?;
-    notes.extend(add_pipe_flash(stores, dir, machines, &file, prom, io_prom)?.unwrap_or_default());
+    notes.extend(
+        add_replaceable(stores, dir, machines, &mut file, prom, io_prom)?.unwrap_or_default(),
+    );
     replace_file(dir, &file)?;
     Ok(notes)
 }

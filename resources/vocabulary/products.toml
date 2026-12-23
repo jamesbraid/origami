@@ -18,10 +18,12 @@ name = "IRIS Indigo"
 [[product.arrangement]]
 id = "indigo-ip20"
 label = "IRIS Indigo (R4000)"
+name = "IRIS Indigo (R4000)"
 
 [[product.arrangement]]
 id = "indigo-ip12"
 label = "IRIS Indigo (R3000)"
+name = "IRIS Indigo (R3000)"
 model = "indigo-r3000"
 
 [[product]]
@@ -43,9 +45,9 @@ board = "ip28"
 [[product]]
 id = "o2"
 name = "O2"
+onboard-display = true
 installer = "arcs"
 
-onboard-display = true
 [[product.arrangement]]
 id = "o2"
 name = "O2"
@@ -53,9 +55,9 @@ name = "O2"
 [[product]]
 id = "o2plus"
 name = "O2+"
+onboard-display = true
 installer = "arcs"
 
-onboard-display = true
 [[product.arrangement]]
 id = "o2plus"
 name = "O2+"
@@ -541,9 +543,9 @@ modules = [{ kind = "base module", count = 1 }, { kind = "XG2N graphics module",
 [[product]]
 id = "magnum"
 name = "MIPS Magnum"
+onboard-display = true
 irix = false
 
-onboard-display = true
 [[product.arrangement]]
 id = "magnum"
 name = "MIPS Magnum"

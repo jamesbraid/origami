@@ -2,6 +2,7 @@ use crate::describe::launch_data;
 use crate::{control, qemu_path_option, ready};
 use origami_engine::{DriveCache, Lifetime, RunnerOptions};
 use origami_machine::addressing::{dhcp_hostname, Addresses};
+use origami_machine::describe::Store;
 use origami_machine::stores::state_path;
 use origami_machine::supervisor::{ChildIo, Io, ManagedChild};
 use origami_machine::{
@@ -1079,9 +1080,11 @@ fn launch_arguments(
     machine.push_str(&inputs.machine);
     let cpu = format!("{}{}", build.processor.part, inputs.cpu);
     if let Some(identity) = &file.identity {
-        machine.push_str(&format!(",{}={}", mac_property(build), identity.mac));
-        if let Some(emu_id) = identity.emu_id {
-            machine.push_str(&format!(",emu-id={emu_id}"));
+        if !nic_takes_mac(build) {
+            machine.push_str(&format!(",{}={}", mac_property(build), identity.mac));
+            if let Some(emu_id) = identity.emu_id {
+                machine.push_str(&format!(",emu-id={emu_id}"));
+            }
         }
     }
     machine.push_str(&data.fixed_options);
@@ -1101,9 +1104,13 @@ fn launch_arguments(
     let boards = crate::boards::arguments(machines, build, file)?;
     machine.push_str(&boards.machine);
     // Each store is a block node bound through the machine property of the
-    // same name.
+    // same name, unless it says otherwise.
     let mut storage = Vec::new();
     for item in &build.stores {
+        if let Some(bind) = &item.bind {
+            storage.extend(bound_store(bind, item, &state_path(state_dir, item))?);
+            continue;
+        }
         machine.push_str(&format!(",{0}={0}", item.name));
         storage.extend([
             "-blockdev".into(),
@@ -1363,6 +1370,35 @@ fn launch_arguments(
     Ok(args)
 }
 
+/// The options that give QEMU a store it does not take as a machine property.
+fn bound_store(bind: &serde_json::Value, item: &Store, path: &Path) -> Result<[String; 2]> {
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "kind", rename_all = "kebab-case")]
+    enum Bind {
+        /// The PROM image itself.
+        Bios,
+        Global {
+            device: String,
+            property: String,
+        },
+    }
+    let path = path.display();
+    match serde::Deserialize::deserialize(bind) {
+        Ok(Bind::Bios) => Ok(["-bios".into(), path.to_string()]),
+        Ok(Bind::Global { device, property }) => {
+            Ok(["-global".into(), format!("{device}.{property}={path}")])
+        }
+        Err(error) => Err(format!("cannot attach the machine's {}: {error}", item.name).into()),
+    }
+}
+
+/// Whether the machine's address goes to its onboard Ethernet, there being no
+/// identity property on the machine itself.
+fn nic_takes_mac(build: &Build) -> bool {
+    let mac = build.default_network().and_then(|nic| nic.mac.as_ref());
+    mac.is_some_and(|mac| mac.emu_id_prefix.is_some())
+}
+
 /// The `-M` property that sets the machine's identity address.
 fn mac_property(build: &Build) -> &str {
     build
@@ -1384,7 +1420,7 @@ fn nic_option(build: &Build, file: &MachineFile, netdev: &str) -> String {
     option.push_str(&format!(",netdev={netdev}"));
     if let (Some(adapter), Some(identity)) = (adapter, &file.identity) {
         if let (Some(mac), Some(name)) = (&adapter.mac, &adapter.nic_mac_option) {
-            if !mac.derived {
+            if !mac.derived || nic_takes_mac(build) {
                 option.push_str(&format!(",{name}={}", identity.mac));
             }
         }
@@ -1454,6 +1490,13 @@ fn add_drive(
     } else {
         String::new()
     };
+    let block_size = build
+        .scsi_bus(drive.bus)
+        .and_then(|bus| bus.cdrom_block_size)
+        .filter(|_| device == "scsi-cd");
+    let block_size = block_size.map_or_else(String::new, |size| {
+        format!(",logical_block_size={size},physical_block_size={size}")
+    });
     let mut inquiry = String::new();
     let esc = |v: &str| v.replace(',', ",,");
     if let Some(vendor) = drive.vendor.as_deref().filter(|s| !s.is_empty()) {
@@ -1486,7 +1529,7 @@ fn add_drive(
     args.extend([
         "-device".into(),
         format!(
-            "{device},bus={bus},scsi-id={},lun=0,drive={id}{loop_names}{inquiry}",
+            "{device},bus={bus},scsi-id={},lun=0,drive={id}{loop_names}{block_size}{inquiry}",
             drive.target
         ),
     ]);

@@ -337,10 +337,6 @@ fn an_unknown_product_lists_what_each_known_one_needs() {
             t.firmware.push(rare_prom());
             t.properties.push(required("rom-code"));
         });
-        change("indy", |t| {
-            t.firmware.push(rare_prom());
-            t.stores.retain(|store| store.initial != "boot-prom");
-        });
         change("origin200", |t| {
             let properties = &mut t.processors[0].properties;
             properties.push(required("l1-type-code"));
@@ -358,7 +354,6 @@ fn an_unknown_product_lists_what_each_known_one_needs() {
     let error = ask(&[&f.other]);
     for product in [
         "fake (needs --prom and --set rom-code)",
-        "indy (not supported yet)",
         "origin200 (needs --set l1-type-code)",
     ] {
         assert!(error.contains(product), "{error}");

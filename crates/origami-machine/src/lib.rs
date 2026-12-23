@@ -950,7 +950,7 @@ fn create_configured_inner(
         if let Some(network) = network {
             machine.network = network;
         }
-        machine.firmware = model::FirmwareRecord::of(init.boot_prom, init.io_prom);
+        machine.firmware = model::FirmwareRecord::of(build, init.boot_prom, init.io_prom);
         machine.engine.id = init.stores.engine_id();
         write_machine(dir, &machine.to_file())
     })();
@@ -1116,6 +1116,7 @@ mod tests {
             default_address: None,
             required_prefix: None,
             machine_property: None,
+            emu_id_prefix: None,
         };
         assert_eq!(offer.mac_prefix(), "08:00:69");
         assert!(check_mac(&offer, "52:54:00:12:34:56").is_err());

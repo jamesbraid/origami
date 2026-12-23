@@ -11,25 +11,28 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The init tool's command line for a new machine whose storage goes in
-/// `state`. The tool refuses an image the machine does not read and a
-/// missing one it needs, before it creates anything.
+/// `state`. The tool refuses an image no store is made from and a missing one
+/// it needs, before it creates anything.
 pub fn init_arguments(
     build: &Build,
     boot_prom: &Path,
     io_prom: Option<&Path>,
     state: &Path,
 ) -> Result<Vec<OsString>> {
-    let mut args: Vec<OsString> = vec![
-        "--machine".into(),
-        launch_data(build)?.init_options.into(),
-        "--boot-prom".into(),
-        boot_prom.into(),
-    ];
+    let mut args: Vec<OsString> = vec!["--machine".into(), launch_data(build)?.init_options.into()];
+    if kept_prom(build).is_none() {
+        args.extend(["--boot-prom".into(), boot_prom.into()]);
+    }
     if let Some(io_prom) = io_prom {
         args.extend(["--io-prom".into(), io_prom.into()]);
     }
     args.push(state.into());
     Ok(args)
+}
+
+/// The store that is the boot PROM's own image, which the init tool leaves out.
+fn kept_prom(build: &Build) -> Option<&Store> {
+    build.stores.iter().find(|store| store.is_prom())
 }
 
 /// Run QEMU's init tool, which writes every storage file or nothing.
@@ -65,14 +68,6 @@ fn firmware_in(
     io_prom: Option<&Path>,
     cache: Option<&Path>,
 ) -> Result<(PathBuf, Option<PathBuf>)> {
-    let from_prom = |store: &Store| store.initial == "boot-prom";
-    if !build.stores.iter().any(from_prom) {
-        return Err(format!(
-            "{} reads its PROM from a file at every start, which Origami does not support yet",
-            build.topology
-        )
-        .into());
-    }
     let image = |name: &str, given: Option<&Path>, option: &str| -> Result<Option<PathBuf>> {
         if let Some(path) = given {
             return Ok(Some(path.into()));
@@ -105,6 +100,27 @@ fn with_supply_hint(error: origami_machine::Error, option: &str) -> origami_mach
     }
 }
 
+/// The image a machine is to keep, refused when it is not the size of its part.
+fn read_kept_prom(build: &Build, store: &Store, path: &Path) -> Result<Vec<u8>> {
+    let image = fs::read(path).map_err(|error| cannot_read(path, &error))?;
+    if image.len() as u64 != store.size {
+        return Err(format!(
+            "{} is {} bytes, and the PROM of {} is {}",
+            path.display(),
+            image.len(),
+            build.topology,
+            store.size
+        )
+        .into());
+    }
+    Ok(image)
+}
+
+fn cannot_read(path: &Path, error: &std::io::Error) -> origami_machine::Error {
+    let text = format!("cannot read PROM image {}: {error}", path.display());
+    Kinded::new(Kind::NotFound, text).into()
+}
+
 /// The 256-byte update header that opens an O2 PROM media image, which the
 /// flash does not hold. It starts with the bytes `PROM`.
 const O2_UPDATE_HEADER: usize = 256;
@@ -128,12 +144,7 @@ fn flash_image_boot_prom(build: &Build, boot_prom: &Path) -> Result<Option<tempf
     else {
         return Ok(None);
     };
-    let mut image = fs::read(boot_prom).map_err(|error| {
-        Kinded::new(
-            Kind::NotFound,
-            format!("cannot read PROM image {}: {error}", boot_prom.display()),
-        )
-    })?;
+    let mut image = fs::read(boot_prom).map_err(|error| cannot_read(boot_prom, &error))?;
     if image.starts_with(b"PROM") && image.len() > O2_UPDATE_HEADER {
         image.drain(..O2_UPDATE_HEADER);
     }
@@ -176,7 +187,16 @@ impl StorePreparer for InitTool<'_> {
         io_prom: Option<&Path>,
         state: &Path,
     ) -> Result<()> {
-        create_state(self.0, &init_arguments(build, boot_prom, io_prom, state)?)
+        let kept = kept_prom(build);
+        let image = match kept {
+            Some(store) => read_kept_prom(build, store, boot_prom)?,
+            None => vec![],
+        };
+        create_state(self.0, &init_arguments(build, boot_prom, io_prom, state)?)?;
+        if let Some(store) = kept {
+            fs::write(state.join(format!("{}.raw", store.name)), image)?;
+        }
+        Ok(())
     }
 }
 
@@ -263,6 +283,33 @@ mod tests {
         // Other machines' images pass through.
         let fuel = &origami_machine::preset(&machines, "fuel-1").unwrap();
         assert!(flash_image_boot_prom(fuel, &media).unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_prom_read_at_each_start_is_kept_beside_the_stores_the_tool_makes() {
+        let machines = crate::test_machines();
+        let indigo = &crate::test_build(&machines, "indigo-ip12.1");
+        let root = tempfile::tempdir().unwrap();
+        let tool = crate::test_support::init_tool(root.path());
+        let prom = root.path().join("prom.bin");
+        let state = root.path().join("state");
+        let create = || InitTool(&tool).create_stores(indigo, &prom, None, &state);
+
+        fs::write(&prom, [7; 512]).unwrap();
+        let error = create().unwrap_err().to_string();
+        assert!(
+            error.contains("is 512 bytes, and the PROM of indigo-ip12 is 262144"),
+            "{error}"
+        );
+        assert!(!state.exists());
+
+        fs::write(&prom, [7; 262144]).unwrap();
+        create().unwrap();
+        assert_eq!(fs::read(state.join("boot-prom.raw")).unwrap(), [7; 262144]);
+        assert_eq!(fs::read(state.join("nvram0.raw")).unwrap(), [0; 256]);
+        let args = fs::read_to_string(format!("{}.args", tool.display())).unwrap();
+        assert!(!args.contains("--boot-prom"), "{args}");
     }
 
     #[cfg(unix)]

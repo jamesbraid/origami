@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Write the machine lists the unit tests read from a real QEMU's own
 `query-sgi-machines` reply: sgi-machines.json from a QEMU that answers in
-version 3, describe-mips64.json from one that answers in schema 4. In place of
-the QEMU, a file holding its reply does too.
+version 3, describe-ARCH.json from qemu-system-ARCH where that answers in
+schema 4. In place of the QEMU, a file holding its reply does too.
 
     tests/fixtures/generate-machines.py QEMU-SYSTEM-MIPS64 > tests/fixtures/sgi-machines.json
 
@@ -40,14 +40,14 @@ tezro-ip53.4.r16000-700mhz-4mb tezro-ip53.2.r16000-700mhz-4mb
 tezro-ip53.4.r16000-800mhz-8mb-rev22
 tezro-ip59.4 tezro-ip59.2 tezro-one-processor.1
 tezro-rack-ip53.4.r16000-700mhz-4mb tezro-rack-ip59.4
-magnum.1
+indigo-ip20.1 indigo-ip12.1 magnum.1
 """.split()
 
 # What the CLI reads of an offering and of a topology.
 OFFERING_KEYS = """id product topology nodes smp cpus-per-node default-cpu-model
 processor memory-per-node-mib machine-options init-inputs storage scsi-adapters
 needs-debug-leds-off settings setting-groups consoles networks hostid-source
-clock firmware launch-recipe serial-lines""".split()
+clock firmware launch-recipe serial-lines target""".split()
 TOPOLOGY_KEYS = ["name", "processor-options", "graphics"]
 
 

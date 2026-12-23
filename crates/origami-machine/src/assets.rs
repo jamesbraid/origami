@@ -32,7 +32,10 @@ impl Manifest {
         self.proms
             .iter()
             .find(|prom| prom.kind == kind)
-            .ok_or_else(|| format!("no downloadable {kind} image").into())
+            .ok_or_else(|| {
+                let error = format!("no downloadable {kind} image");
+                Kinded::new(Kind::MissingFirmware, error).into()
+            })
     }
 }
 

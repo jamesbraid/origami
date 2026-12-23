@@ -72,10 +72,10 @@ fn heterogeneous_cpu_populations_are_explicit() {
         assert!(args
             .windows(2)
             .any(|p| p[0] == "-smp" && p[1] == o.cpus.to_string()));
-        // The O2, O2+, Octanes and Magnum have no node count to populate.
+        // The O2, O2+, Octanes, Indigo and Magnum have no node count to populate.
         if matches!(
             o.product.as_str(),
-            "o2" | "o2plus" | "octane" | "octane2" | "magnum"
+            "o2" | "o2plus" | "octane" | "octane2" | "indigo" | "magnum"
         ) {
             assert!(!args.iter().any(|a| a.contains("population")), "{}", o.id);
         } else {

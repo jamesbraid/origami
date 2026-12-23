@@ -393,6 +393,10 @@ mod tests {
     use std::sync::Arc;
 
     fn fixture() -> (tempfile::TempDir, Core, Machine) {
+        fixture_on(FakeEngine::new())
+    }
+
+    fn fixture_on(engine: FakeEngine) -> (tempfile::TempDir, Core, Machine) {
         let root = tempfile::tempdir().unwrap();
         let library = root.path().join("library");
         fs::DirBuilder::new()
@@ -401,12 +405,7 @@ mod tests {
             .unwrap();
         let prom = root.path().join("prom.bin");
         fs::write(&prom, [0; 16]).unwrap();
-        let core = Core::new(
-            Config::new(library),
-            vec![Arc::new(FakeEngine::new())],
-            None,
-        )
-        .unwrap();
+        let core = Core::new(Config::new(library), vec![Arc::new(engine)], None).unwrap();
         let request = CreateRequest {
             name: "Indy".into(),
             offering: "fake.1".into(),
@@ -852,6 +851,40 @@ mod tests {
             fs::read(root.path().join("imported/Restored/drives/disk.qcow2")).unwrap(),
             disk
         );
+    }
+
+    /// The PROM of an Indigo or a Magnum is a file of the machine.
+    #[test]
+    fn a_prom_the_machine_reads_at_each_start_goes_with_it() {
+        let engine = || {
+            FakeEngine::second("fake", |machines| {
+                let stores = &mut machines.topologies[0].stores;
+                let mut prom = stores[0].clone();
+                prom.name = "boot-prom".into();
+                prom.read_only = true;
+                prom.initial = "boot-prom".into();
+                stores.push(prom);
+            })
+        };
+        let (root, _core, machine) = fixture_on(engine());
+        let prom = |machine: &std::path::Path| fs::read(machine.join("state/boot-prom.raw"));
+        let source = std::path::Path::new(machine.key());
+        let kept = vec![0xa5; prom(source).unwrap().len()];
+        fs::write(source.join("state/boot-prom.raw"), &kept).unwrap();
+        let exported = root.path().join("staged/Indy");
+        let export = machine.export_snapshot(&exported).unwrap();
+        assert_eq!(export.wait(None), OperationState::Succeeded);
+        let imported = root.path().join("imported");
+        let config = Config::new(imported.clone());
+        let second = Core::new(config, vec![Arc::new(engine())], None).unwrap();
+        let run = second.import_snapshot(&exported, "Restored").unwrap();
+        assert_eq!(run.wait(None), OperationState::Succeeded);
+        assert_eq!(prom(&imported.join("Restored")).unwrap(), kept);
+
+        // One without it is refused.
+        fs::remove_file(exported.join("state/boot-prom.raw")).unwrap();
+        let run = second.import_snapshot(&exported, "Broken").unwrap();
+        assert!(matches!(run.wait(None), OperationState::Failed(_)));
     }
 
     #[test]

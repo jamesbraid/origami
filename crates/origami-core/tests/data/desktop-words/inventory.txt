@@ -80,7 +80,6 @@
 "needs {}"
 "no engine here builds the product {product}; choose {products}"
 "no engine here builds the {product} arrangement {wanted}; choose {offered}"
-"not supported yet"
 "the PROM console becomes the serial line when the PROM first initialises the NVRAM"
 "the PROM console is the serial line"
 "{arrangement} with {} does not take the processors {}; choose {}"
@@ -1433,6 +1432,7 @@
 "valid: {name} ({cpus})"
 "valid: {name} ({cpus}, {processor})"
 "{name}, "
+"{} is not the {} the machine was made with: its SHA-256 is {found}, not {}. Delete it and give the PROM again with origami config upgrade -m {} --prom FILE"
 "{}: {} at {}:{} ({})"
 "{}: {}, {}, {} per node"
 
@@ -1537,6 +1537,7 @@
 "{} already has a listener; Origami listens there and the peripheral connects"
 
 == origami-machine/src/describe.rs
+" or "
 "part number"
 "the machine has no part {at}"
 "the population lists {} nodes, not {}"
@@ -1547,6 +1548,7 @@
 "{engine} does not give the machine the {name} set for it"
 "{engine} does not give {at} its serial number {serial}"
 "{engine} fits its own {at}, not {what} {value}"
+"{error}. Some machines need {}, which this {} does not come with"
 "{name} does not offer {} with {population:?} CPUs per node"
 "{name} is no {}"
 "{text:?} is not a machine configuration"
@@ -1857,6 +1859,7 @@
 "{} is not {} bytes; move it aside to upgrade"
 "{} lacks {}.raw that its new topology needs; recreate the machine"
 "{}.raw holds the flash of that InfiniteReality pipe"
+"{}.raw is the PROM the machine starts from"
 
 == origami-machine/src/model.rs
 "BTreeMap::is_empty"
@@ -1943,6 +1946,7 @@
 "any number of"
 "invalid {key} file name: {value:?}"
 "invalid {key} value: {value:?}"
+"no settings"
 "set the machine MAC with --mac"
 "set the machine's emu-id with --emu-id when creating it"
 "the machine list does not define the setting {name}"
@@ -1998,7 +2002,8 @@
 "{what} is not started on Android"
 
 == origami-machine/src/stores.rs
-"missing machine state {}. Add it with origami config upgrade -m {}"
+" --prom FILE"
+"missing machine state {}. Add it with origami config upgrade -m {}{prom}"
 "missing machine state {}. Restore it from a backup, or create a new machine with origami create and attach this machine's disks"
 
 == origami-machine/src/supervisor.rs

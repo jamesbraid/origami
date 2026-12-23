@@ -805,6 +805,7 @@ mod tests {
             initial: "zero".into(),
             read_only: false,
             min_nodes: None,
+            bind: None,
         }];
         build
     }

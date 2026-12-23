@@ -13,6 +13,10 @@ New:
   takes the arrangement, processors, memory and graphics you name, where a
   preset fixed them. A wrong choice lists the right ones.
 - `origami info` says whether SGI sold the machine as it is.
+- **The Indigo and the MIPS Magnum.** `origami create DIR --product indigo --prom
+  FILE` makes an R4000 or R3000 Indigo, and `--product magnum` a Magnum for
+  Windows NT. You supply the PROM. The Magnum needs a QEMU that comes with
+  `qemu-system-mips64el`, which sgi-origami 11.1.90-16 does not.
 
 Changed:
 - A machine is now two files. `machine.toml` says what it is, and the new
@@ -24,6 +28,8 @@ Changed:
   each engine's options in `[engine.private]` move to `[engines.ID]` there.
 
 Fixed:
+- A command that looks for running machines could take the console from another
+  client that held it.
 
 ## Unreleased
 

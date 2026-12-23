@@ -1216,6 +1216,7 @@ mod tests {
             initial: "nvram".into(),
             read_only: false,
             min_nodes: None,
+            bind: None,
         }];
         copy_stores_for_ephemeral(&base, &eph, &storage).unwrap();
         let copied = eph.join("state/nvram.raw");

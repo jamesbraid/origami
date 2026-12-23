@@ -2,7 +2,7 @@
 //! that has it build one of those machines.
 
 use crate::ENGINE;
-use origami_machine::describe::Problem;
+use origami_machine::describe::{Problem, Store, Topology};
 use origami_machine::model::Machine;
 use origami_machine::supervisor::{ChildIo, Io, ManagedChild};
 use origami_machine::{settings, vocabulary, Build, Description, Result};
@@ -16,6 +16,8 @@ use std::time::Duration;
 
 /// Default QEMU target architecture when a configuration omits `target-arch`.
 pub const DEFAULT_ARCH: &str = "mips64";
+
+const BOOT_PROM: &str = "boot-prom";
 
 /// Platform executable filename for `qemu-system-<arch>`.
 pub fn qemu_binary_name(arch: &str) -> String {
@@ -80,11 +82,26 @@ pub fn load(qemu: &Path) -> Result<Description> {
     let reply = ask(qemu, limit).map_err(cannot)?;
     let mut machines = read(&reply).map_err(|error| cannot(error.to_string()))?;
     if crate::describe_v3::is_v3(&reply) {
+        // This version lists every program's machines, installed or not.
+        let (have, lack) = std::mem::take(&mut machines.topologies)
+            .into_iter()
+            .partition(|topology| has_program(qemu, &topology.target));
+        machines.topologies = have;
+        for topology in lack {
+            let program = qemu_binary_name(&topology.target);
+            if !machines.absent_programs.contains(&program) {
+                machines.absent_programs.push(program);
+            }
+        }
         return Ok(machines);
     }
     for arch in ["ia64", "mips64el", "x86_64"] {
         let other = program_for(qemu, arch);
-        if other == qemu || !other.is_file() {
+        if !has_program(qemu, arch) {
+            machines.absent_programs.push(qemu_binary_name(arch));
+            continue;
+        }
+        if other == qemu {
             continue;
         }
         // Another program may be absent, or built without these machines.
@@ -109,6 +126,13 @@ pub fn program_for(qemu: &Path, arch: &str) -> PathBuf {
     } else {
         qemu.into()
     }
+}
+
+/// Whether `qemu` or a program beside it runs the machines of `arch`.
+fn has_program(qemu: &Path, arch: &str) -> bool {
+    let program = program_for(qemu, arch);
+    let named = |name: &str| program.file_name().is_some_and(|file| file == name);
+    program.is_file() && (named(&qemu_binary_name(arch)) || arch == DEFAULT_ARCH)
 }
 
 fn ask(qemu: &Path, limit: Option<Duration>) -> std::result::Result<Value, String> {
@@ -492,6 +516,7 @@ pub fn read(reply: &Value) -> Result<Description> {
     };
     machines.identity = settings::IDENTITY.map(String::from).to_vec();
     for topology in &mut machines.topologies {
+        keep_prom(topology);
         // QEMU says which machines have USB ports; most have PS/2 ports too.
         topology.usb_input &= vocabulary::get().usb_input_only(&topology.machine);
     }
@@ -522,6 +547,27 @@ fn drop_pipe_settings(machines: &mut Description) {
             uses.retain(|used| !dropped.iter().any(|d| d.name == used.name));
         }
     }
+}
+
+/// Give a machine whose PROM QEMU reads from a file at each start, rather than
+/// from a flash store, a store that is that file.
+fn keep_prom(topology: &mut Topology) {
+    let stores = &mut topology.stores;
+    let image = topology
+        .firmware
+        .iter()
+        .find(|image| image.name == BOOT_PROM && image.required && image.property.is_none());
+    let Some(image) = image.filter(|_| !stores.iter().any(|s| s.initial == BOOT_PROM)) else {
+        return;
+    };
+    stores.push(Store {
+        name: BOOT_PROM.into(),
+        size: image.size.unwrap_or_default(),
+        read_only: true,
+        initial: BOOT_PROM.into(),
+        min_nodes: None,
+        bind: Some(json!({ "kind": "bios" })),
+    });
 }
 
 #[cfg(test)]
@@ -724,8 +770,15 @@ mod tests {
         let runtime = crate::test_support::fake_runtime(root.path());
         crate::test_support::script(&runtime.join("qemu-system-ia64"), "touch \"$0.asked\"");
         let machines = load(&runtime.join("qemu-system-mips64")).unwrap();
-        assert_eq!(machines.configurations().len(), 51);
         assert!(!runtime.join("qemu-system-ia64.asked").exists());
+        // The list has the Magnum, whose program is not there to run it.
+        assert!(machines.topology("indigo-ip20").is_some());
+        assert!(machines.topology("magnum").is_none());
+        assert_eq!(machines.absent_programs, ["qemu-system-mips64el"]);
+        std::fs::write(runtime.join("qemu-system-mips64el"), "").unwrap();
+        let machines = load(&runtime.join("qemu-system-mips64")).unwrap();
+        assert_eq!(machines.topology("magnum").unwrap().target, "mips64el");
+        assert!(machines.absent_programs.is_empty());
     }
 
     #[cfg(unix)]
@@ -759,6 +812,20 @@ mod tests {
             .map(|t| (t.name.as_str(), t.target.as_str()))
             .collect();
         assert_eq!(found, [("octane", "octane"), ("prism", "prism")]);
+        assert!(machines.absent_programs.is_empty());
+
+        std::fs::remove_file(program("mips64el")).unwrap();
+        let machines = load(&program("mips64")).unwrap();
+        let machine = "model = \"magnum\"\ntopology = \"magnum\"\nnodes = 1\n\
+                       cpus_per_node = 1\nmemory_per_node = \"64MiB\"\n";
+        let error = machines
+            .build(&toml::from_str(machine).unwrap())
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "qemu has no topology 'magnum'. Some machines need qemu-system-mips64el, which this \
+             qemu does not come with"
+        );
     }
 }
 

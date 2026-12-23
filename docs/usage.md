@@ -359,6 +359,26 @@ A new O2's PROM talks on the graphics head, not the serial line, and
 `console` variable to `d` at its Command Monitor to move the console to
 serial line A.
 
+## The Indigo and the Magnum
+
+```sh
+origami create my-indigo --product indigo --prom ip20prom.bin --graphics elan
+origami create my-r3000 --product indigo --arrangement indigo-ip12 --prom ip12prom.bin
+origami create my-magnum --product magnum --prom ntprom.raw
+```
+
+Nobody publishes these PROMs, so `create` needs `--prom` with an image you have.
+QEMU reads it at every start. Origami keeps a copy in the machine's `state`
+directory, records its SHA-256 in `machine.toml`, and `origami config validate`
+refuses a copy that has changed. `origami config upgrade --prom FILE` puts back
+one that is lost.
+
+An Indigo has no graphics unless you choose a board. Its NVRAM keeps the
+Ethernet address it first started with, and QEMU refuses to start it with
+another. The MIPS Magnum R4000 runs Windows NT, and its display is on the
+board. It needs `qemu-system-mips64el` beside `qemu-system-mips64`. QEMU
+sgi-origami 11.1.90-16 comes without it, and `create` then says so.
+
 ## Install IRIX
 
 Origami installs IRIX 6.5.30 over a private network from Instigator, a

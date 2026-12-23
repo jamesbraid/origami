@@ -5,7 +5,7 @@ use crate::init::init_arguments;
 use crate::runtime::{self, Display};
 use crate::test_machines;
 use origami_machine::graphics::{self, Request};
-use origami_machine::{model, profiles, Build, Description, Drive, Identity};
+use origami_machine::{mac, model, profiles, Build, Description, Drive, Identity};
 use std::fmt::Write;
 use std::path::Path;
 
@@ -41,7 +41,7 @@ fn launches(machines: &Description, build: &Build) -> String {
     let mut machine = model::Machine::from_build(
         build,
         None,
-        Some(Identity::new("08:00:69:e1:00:20", Some(2))),
+        Some(Identity::new(&mac::from_emu_id(build, 2).unwrap(), Some(2))),
         pipes,
         profiles::preset_inputs("qemu", preset, Default::default()),
     );
@@ -83,7 +83,7 @@ fn every_configuration_keeps_its_command_line() {
         .iter()
         .map(|build| launches(&machines, build))
         .collect();
-    assert_eq!(all.len(), 51);
+    assert_eq!(all.len(), 53);
     all.sort();
     let text = all.concat();
     if std::env::var_os("ORIGAMI_UPDATE_SNAPSHOT").is_some() {

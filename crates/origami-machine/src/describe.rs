@@ -20,6 +20,10 @@ pub struct Description {
     /// without listing them, such as `serial`.
     #[serde(default)]
     pub identity: Vec<String>,
+    /// The engine's programs that are not installed. Each builds machines of
+    /// its own, which are then not in this description.
+    #[serde(default)]
+    pub absent_programs: Vec<String>,
 }
 
 /// One arrangement of node boards and slots, with its choices.
@@ -115,7 +119,7 @@ pub struct Memory {
     pub default: u32,
 }
 
-/// One writable store of a machine, named as its file under `state/`.
+/// One store of a machine, named as its file under `state/`.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Store {
@@ -126,6 +130,23 @@ pub struct Store {
     pub initial: String,
     #[serde(default)]
     pub min_nodes: Option<u32>,
+    /// How the engine is given the file where that is not the usual way,
+    /// which only its adapter reads.
+    #[serde(default)]
+    pub bind: Option<serde_json::Value>,
+}
+
+impl Store {
+    /// Whether a new file is as good as the one that was there: a pipe's flash
+    /// starts empty, and a PROM the guest cannot write is the image itself.
+    pub fn replaceable(&self) -> bool {
+        self.initial == "kona-flash" || self.is_prom()
+    }
+
+    /// Whether it is the boot PROM image itself, which the guest cannot write.
+    pub fn is_prom(&self) -> bool {
+        self.read_only && self.initial == "boot-prom"
+    }
 }
 
 /// A firmware image the machine's stores are made from.
@@ -134,6 +155,9 @@ pub struct Firmware {
     /// `boot-prom` or `io-prom`.
     pub name: String,
     pub kind: String,
+    /// The image's exact size, where the engine gives it.
+    #[serde(default)]
+    pub size: Option<u64>,
     #[serde(default)]
     pub required: bool,
     /// The machine property that names the image, for a machine started with
@@ -150,6 +174,9 @@ pub struct ScsiBus {
     /// The bus's kind, such as `fc-loop` for a Fibre Channel private loop.
     #[serde(rename = "type", default)]
     pub kind: String,
+    /// The block size a CD-ROM here must have for the PROM to read it.
+    #[serde(default)]
+    pub cdrom_block_size: Option<u32>,
     #[serde(default)]
     pub min_nodes: Option<u32>,
 }
@@ -235,6 +262,10 @@ pub struct AdapterMac {
     /// The machine property that sets the identity address.
     #[serde(default)]
     pub machine_property: Option<String>,
+    /// The first three bytes of the address an emu-id gives, on a machine
+    /// that takes no identity of its own: the NIC is given the address.
+    #[serde(default)]
+    pub emu_id_prefix: Option<String>,
 }
 
 /// A serial line the machine offers.
@@ -474,7 +505,21 @@ impl Description {
             topologies,
             properties: reply.properties,
             identity: vec![],
+            absent_programs: vec![],
         })
+    }
+
+    /// `error`, which says a machine is unknown, with the programs that may
+    /// have it.
+    pub fn with_absent_programs(&self, error: String) -> String {
+        match self.absent_programs.is_empty() {
+            true => error,
+            false => format!(
+                "{error}. Some machines need {}, which this {} does not come with",
+                self.absent_programs.join(" or "),
+                self.engine
+            ),
+        }
     }
 
     /// Add what another program of the same engine can build. A topology both
@@ -512,7 +557,7 @@ impl Description {
         let topology = self.topology(name).ok_or_else(|| {
             vec![system(
                 "unknown-topology",
-                crate::migrate::unlisted_topology(&self.engine, name),
+                self.with_absent_programs(crate::migrate::unlisted_topology(&self.engine, name)),
             )]
         })?;
         let mut problems = vec![];
@@ -624,6 +669,7 @@ impl Description {
     /// The setting that carries the machine's serial number.
     fn serial_setting(&self, build: &Build) -> Option<&str> {
         let own = self.identity.iter().find(|name| *name == "serial");
+        let own = own.filter(|_| build.takes_identity());
         let listed = || {
             self.properties
                 .iter()
@@ -654,7 +700,8 @@ impl Description {
         }
         for name in settings::IDENTITY {
             let given = file.machine.inputs.contains_key(name);
-            if given && !self.identity.iter().any(|known| known == name) {
+            let taken = build.takes_identity() && self.identity.iter().any(|known| known == name);
+            if given && !taken {
                 differences.push(Difference::new(
                     "system",
                     format!("{engine} does not give the machine the {name} set for it"),
@@ -788,13 +835,6 @@ impl Topology {
         })
     }
 
-    /// Whether a store holds its PROM, for a machine that reads one. Without
-    /// it the engine must be given the image at each start.
-    pub fn keeps_its_prom(&self) -> bool {
-        let reads = |f: &Firmware| f.name == "boot-prom" && f.required && f.property.is_none();
-        !self.firmware.iter().any(reads) || self.stores.iter().any(|s| s.initial == "boot-prom")
-    }
-
     /// The populations it takes with `processor`.
     pub fn populations_of<'a>(&'a self, processor: &'a ProcessorOption) -> &'a [Vec<u32>] {
         processor.populations.as_ref().unwrap_or(&self.populations)
@@ -875,13 +915,20 @@ impl Build {
             .or(self.networks.first())
     }
 
+    /// Whether the machine takes a serial number or host id: a machine that is
+    /// not SGI's has neither.
+    pub fn takes_identity(&self) -> bool {
+        self.hostid_source != "none"
+    }
+
     /// The prefix the machine's addresses must start with: the one its PROM
     /// needs, else the one its default address has, else SGI's own.
     pub fn mac_prefix(&self) -> &str {
         self.default_network()
             .and_then(|adapter| adapter.mac.as_ref())
             .and_then(|mac| {
-                mac.required_prefix.as_deref().or_else(|| {
+                let given = mac.required_prefix.as_deref();
+                given.or(mac.emu_id_prefix.as_deref()).or_else(|| {
                     mac.default_address
                         .as_deref()
                         .and_then(|address| address.get(..SGI_OUI.len()))

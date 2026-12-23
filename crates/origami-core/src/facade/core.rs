@@ -216,11 +216,17 @@ pub(super) fn memory_choice(
     allowed(false, Some(word.text().to_owned()))
 }
 
-fn firmware_source(profile: &super::HostProfile, engine: &str) -> FirmwareSource {
+fn firmware_source(
+    profile: &super::HostProfile,
+    engine: &str,
+    build: &origami_machine::Build,
+) -> FirmwareSource {
     if profile.user_firmware_engines.contains(&engine) {
         FirmwareSource::UserSupplied
     } else if engine == "iris" {
         FirmwareSource::Bundled
+    } else if !crate::create::undownloadable(&build.firmware).is_empty() {
+        FirmwareSource::UserSupplied
     } else {
         FirmwareSource::Downloaded
     }
@@ -536,7 +542,7 @@ impl Core {
                     cpus: o.cpus,
                     memory_default_mib: origami_machine::profiles::default_memory(o),
                     memory_accepted_mib: o.memory.accepted.clone(),
-                    firmware: firmware_source(&self.inner.config.profile, &id),
+                    firmware: firmware_source(&self.inner.config.profile, &id, o),
                     memory_choices: o
                         .memory
                         .accepted

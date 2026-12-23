@@ -86,7 +86,11 @@ pub(crate) fn test_machines() -> Description {
 /// The same machines as QEMU describes them in schema 4.
 #[cfg(test)]
 pub(crate) fn test_machines_v4() -> Description {
-    test_reply(include_str!("../../../tests/fixtures/describe-mips64.json"))
+    let mut machines = test_reply(include_str!("../../../tests/fixtures/describe-mips64.json"));
+    machines.merge(test_reply(include_str!(
+        "../../../tests/fixtures/describe-mips64el.json"
+    )));
+    machines
 }
 
 #[cfg(test)]

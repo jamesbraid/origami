@@ -819,8 +819,8 @@ mod tests {
     #[rustfmt::skip]
     const LABELS: &[(&str, &str, &str, &str)] = &[
         ("indy", "indy", "Indy", "Indy"),
-        ("indigo", "indigo-ip20", "IRIS Indigo (R4000)", "indigo-ip20"),
-        ("indigo", "indigo-ip12", "IRIS Indigo (R3000)", "indigo-ip12"),
+        ("indigo", "indigo-ip20", "IRIS Indigo (R4000)", "IRIS Indigo (R4000)"),
+        ("indigo", "indigo-ip12", "IRIS Indigo (R3000)", "IRIS Indigo (R3000)"),
         ("indigo2", "indigo2", "Indigo2", "Indigo2"),
         ("indigo2", "indigo2_ip28", "Indigo2", "Indigo2 IP28"),
         ("o2", "o2", "O2", "O2"),

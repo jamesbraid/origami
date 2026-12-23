@@ -86,10 +86,27 @@ pub struct FirmwareImage {
 
 impl FirmwareRecord {
     /// The manifest's rows the images match, by digest; None when neither
-    /// does, as when the user supplied their own PROM.
-    pub fn of(boot_prom: &std::path::Path, io_prom: Option<&std::path::Path>) -> Option<Self> {
-        let manifest = crate::assets::manifest().ok()?;
-        Self::from_manifest(&manifest, boot_prom, io_prom)
+    /// does, as when the user supplied their own PROM. A PROM `build` keeps as
+    /// it is, is recorded whether the manifest has it or not.
+    pub fn of(
+        build: &Build,
+        boot_prom: &std::path::Path,
+        io_prom: Option<&std::path::Path>,
+    ) -> Option<Self> {
+        let known = crate::assets::manifest()
+            .ok()
+            .and_then(|manifest| Self::from_manifest(&manifest, boot_prom, io_prom));
+        if !build.stores.iter().any(crate::describe::Store::is_prom) {
+            return known;
+        }
+        let image = build.firmware.iter().find(|f| f.name == "boot-prom");
+        Some(Self {
+            boot_prom: Some(FirmwareImage {
+                kind: image?.kind.clone(),
+                sha256: crate::sha256_file(boot_prom).ok()?,
+            }),
+            ..known.unwrap_or_default()
+        })
     }
 
     fn from_manifest(
@@ -238,6 +255,11 @@ impl EngineChoice {
 }
 
 impl Machine {
+    /// As [`MachineFile::has_display`].
+    pub fn has_display(&self) -> bool {
+        !self.graphics.is_empty() || crate::vocabulary::get().onboard_display(&self.product)
+    }
+
     /// The machine `file` describes. The checks run first are the ones
     /// `validate` runs first, with the same messages.
     pub fn from_file(machines: &Description, file: &MachineFile) -> Result<Self> {
@@ -277,11 +299,6 @@ impl Machine {
             firstboot: file.firstboot.clone(),
             engine: file.engine.clone(),
         })
-    }
-
-    /// As [`MachineFile::has_display`].
-    pub fn has_display(&self) -> bool {
-        !self.graphics.is_empty() || crate::vocabulary::get().onboard_display(&self.product)
     }
 
     /// A new machine of `build`, with no drives and the default network.

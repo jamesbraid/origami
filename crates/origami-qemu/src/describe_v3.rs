@@ -93,7 +93,9 @@ fn topology(name: &str, listed: &Value, records: &[&Value]) -> Result<Value> {
     // A PROM no store is made from is listed only as the image to start with.
     if firmware.is_empty() && !first["firmware"].is_null() {
         let kind = &first["firmware"]["kind"];
-        firmware.push(json!({"name": "boot-prom", "kind": kind, "required": true}));
+        firmware.push(json!({
+            "name": "boot-prom", "kind": kind, "required": true, "size": image_size,
+        }));
     }
     let quirks = Quirks {
         machine_options,
@@ -104,7 +106,7 @@ fn topology(name: &str, listed: &Value, records: &[&Value]) -> Result<Value> {
     let mut topology = json!({
         "name": name,
         "machine": machine,
-        "target": first["target-arch"].as_str().unwrap_or(crate::describe::DEFAULT_ARCH),
+        "target": first["target"].as_str().unwrap_or(crate::describe::DEFAULT_ARCH),
         "default": listed["machine-default"] == true,
         "populations": populations,
         "processors": processors(listed, records, &populations)?,
@@ -271,7 +273,7 @@ pub(crate) fn launch_data(build: &Build) -> Result<Option<LaunchData>> {
     // These have one CPU board and no population property.
     if !matches!(
         build.product.as_str(),
-        "octane" | "octane2" | "o2" | "o2plus" | "magnum"
+        "octane" | "octane2" | "o2" | "o2plus" | "indigo" | "magnum"
     ) {
         machine_options.push_str(&format!(",population={}", build.population()));
     }
@@ -341,7 +343,8 @@ mod tests {
             let build = crate::test_build(&machines, record["id"].as_str().unwrap());
             assert!(record["id"] == *build.id.to_string());
             let count = |key: &str| record[key].as_array().unwrap().len();
-            assert_eq!(build.stores.len(), count("storage"), "{}", build.id);
+            let listed = build.stores.iter().filter(|store| !store.is_prom());
+            assert_eq!(listed.count(), count("storage"), "{}", build.id);
             assert_eq!(build.networks.len(), count("networks"), "{}", build.id);
             let data = crate::launch_data(&build).unwrap();
             assert!(record["machine-options"] == *data.init_options);
@@ -353,10 +356,6 @@ mod tests {
         let new = crate::test_machines_v4();
         let mut compared = 0;
         for old in crate::test_machines().configurations() {
-            // The mips64 program, whose reply the fixture is, has no Magnum.
-            if old.product == "magnum" {
-                continue;
-            }
             let now = new.configuration(&old.id);
             let now = now.unwrap_or_else(|| panic!("schema 4 has no {}", old.id));
             for (old, now) in seen(&old).lines().zip(seen(&now).lines()) {
@@ -370,6 +369,6 @@ mod tests {
             }
             compared += 1;
         }
-        assert_eq!(compared, 50);
+        assert_eq!(compared, 53);
     }
 }

@@ -80,6 +80,7 @@ pub fn validate(engine: &dyn Engine, dir: &Path) -> Result<Report> {
     let loaded = open(engine, dir)?;
     let (machines, file) = (&loaded.machines, &loaded.file);
     let offer = loaded.build()?;
+    check_prom(dir, file, &offer)?;
     let mut report = Report::default();
     let warnings = origami_machine::mac::duplicate_warnings(machines, dir, file)
         .into_iter()
@@ -96,6 +97,28 @@ pub fn validate(engine: &dyn Engine, dir: &Path) -> Result<Report> {
         None => format!("valid: {name} ({cpus})"),
     });
     Ok(report)
+}
+
+/// Refuse a PROM kept in the machine that is not the one it was made with.
+fn check_prom(dir: &Path, file: &MachineFile, build: &Build) -> Result<()> {
+    let Some(store) = build.stores.iter().find(|store| store.is_prom()) else {
+        return Ok(());
+    };
+    let record = file.firmware.as_ref().and_then(|f| f.boot_prom.as_ref());
+    let path = origami_machine::stores::state_path(dir, store);
+    let found = origami_machine::sha256_file(&path)?;
+    match record {
+        Some(image) if image.sha256 != found => Err(format!(
+            "{} is not the {} the machine was made with: its SHA-256 is {found}, not {}. Delete \
+             it and give the PROM again with origami config upgrade -m {} --prom FILE",
+            path.display(),
+            image.kind,
+            image.sha256,
+            dir.display()
+        )
+        .into()),
+        _ => Ok(()),
+    }
 }
 
 /// What `origami show` says about the machine in `dir`.

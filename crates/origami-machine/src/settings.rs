@@ -132,13 +132,21 @@ pub fn definition<'a>(machines: &'a Description, name: &str) -> Result<&'a Defin
         .ok_or_else(|| format!("the machine list does not define the setting {name}").into())
 }
 
+/// The identity settings `build` takes.
+fn identity(build: &Build) -> &'static [&'static str] {
+    match build.takes_identity() {
+        true => &IDENTITY,
+        false => &[],
+    }
+}
+
 /// The names `--set` accepts on `build`, sorted.
 pub fn names(build: &Build) -> Vec<String> {
     let mut names: Vec<String> = build
         .settings
         .iter()
         .map(|setting| setting.name.clone())
-        .chain(IDENTITY.iter().map(|name| name.to_string()))
+        .chain(identity(build).iter().map(|name| name.to_string()))
         .collect();
     names.sort();
     names
@@ -301,7 +309,7 @@ pub fn validate(
         if name == "emu-id" {
             return Err("set the machine's emu-id with --emu-id when creating it".into());
         }
-        if IDENTITY.contains(&name) {
+        if identity(build).contains(&name) {
             if slot.is_some() {
                 return Err(format!("{name} takes no slot").into());
             }
@@ -319,7 +327,10 @@ pub fn validate(
             return Err(format!(
                 "{} does not take {name}; it takes {}",
                 build.topology,
-                names(build).join(", ")
+                match &names(build)[..] {
+                    [] => "no settings".into(),
+                    names => names.join(", "),
+                }
             )
             .into());
         };

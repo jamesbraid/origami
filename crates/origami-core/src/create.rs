@@ -4,7 +4,7 @@ use crate::change::apply_changes;
 use crate::spec::{MachineSpec, ProductRequest};
 use crate::{Change, Report};
 use origami_engine::{Engine, EngineStores};
-use origami_machine::describe::Topology;
+use origami_machine::describe::{Firmware, Topology};
 use origami_machine::{
     graphics, listing, nvram, preset, profiles, read_machine, validate_create_inputs, vocabulary,
     write_machine, Build, ConfigurationId, Description, Identity, MachineCreateOptions,
@@ -109,9 +109,11 @@ fn arrangement<'a>(known: &[&'a Arc<Description>], request: &ProductRequest) -> 
         };
         let products: Vec<_> = products.into_iter().map(product_needs).collect();
         let products = products.join(", ");
-        return Err(
-            format!("no engine here builds the product {product}; choose {products}").into(),
-        );
+        let error = format!("no engine here builds the product {product}; choose {products}");
+        let error = known.iter().fold(error, |error, machines| {
+            machines.with_absent_programs(error)
+        });
+        return Err(error.into());
     }
     let usual = vocabulary::get().arrangement(product, None);
     let wanted = request.arrangement.as_deref();
@@ -124,18 +126,18 @@ fn arrangement<'a>(known: &[&'a Arc<Description>], request: &ProductRequest) -> 
     })
 }
 
-/// What `create` must be given to make a plain `topology`; empty for nothing.
-fn needs(machines: &Description, topology: &Topology) -> String {
-    if !topology.keeps_its_prom() {
-        return "not supported yet".into();
-    }
+/// The images among `firmware` that a machine needs and nobody can download.
+pub(crate) fn undownloadable(firmware: &[Firmware]) -> Vec<&Firmware> {
     let proms = origami_machine::assets::manifest();
     let supplied = |kind: &str| proms.as_ref().is_ok_and(|proms| proms.get(kind).is_ok());
-    let missing = topology
-        .firmware
-        .iter()
-        .filter(|f| f.required && !supplied(&f.kind));
-    let mut needs: Vec<_> = missing
+    let missing = firmware.iter().filter(|f| f.required && !supplied(&f.kind));
+    missing.collect()
+}
+
+/// What `create` must be given to make a plain `topology`; empty for nothing.
+fn needs(machines: &Description, topology: &Topology) -> String {
+    let mut needs: Vec<_> = undownloadable(&topology.firmware)
+        .into_iter()
         .map(|image| match &*image.name {
             "io-prom" => "--io-prom".to_owned(),
             _ => "--prom".to_owned(),
