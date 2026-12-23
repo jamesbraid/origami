@@ -521,6 +521,24 @@ ORIGAMI_RUNTIME_DIR="$(cargo xtask runtime)/libexec/origami" \
   cargo test --test runtime -- --include-ignored
 ```
 
+## The runner and its control plane
+
+`origami run` starts one runner process per machine (`origami serve`). It owns
+the engine and serves HTTP on a loopback port and a private Unix socket. The
+command line, `origami mcp` and the apps are its clients. Where to change what:
+
+| Part | Code |
+|---|---|
+| Runner, console sharing, `guest`, `input` and `debug` operations | `crates/origami-host` |
+| HTTP server, client, request types and `/openapi.json` | `crates/origami-protocol` |
+| Symbol and crash decoding | `crates/origami-debug` |
+| Starting QEMU and talking to it | `crates/origami-qemu` |
+| Command line and MCP server | `src/cli.rs`, `src/main.rs`, `src/mcp.rs` |
+
+`tests/cli/snapshot.rs` compares help and messages with
+`tests/fixtures/cli-snapshot.txt`. After an intended change, run it once with
+`ORIGAMI_UPDATE_SNAPSHOT=1` and review the diff.
+
 ## Integration and acceptance tests
 
 Two test targets boot real IRIX guests with a built product, and are ignored
@@ -538,6 +556,23 @@ when `main` has moved:
 ORIGAMI_PRODUCT=/path/to/extracted/origami-<version> ORIGAMI_WORK=/scratch/it \
   cargo test --test integration -- --ignored --test-threads=1 lab_probe lan_tap
 ```
+
+### Live-guest workflow tests
+
+`tests/workflows` drives the `origami` command and `origami mcp` against one
+booted IRIX guest: exec, file copies, a peripheral on a bound serial port, live
+debugging with GDB attached, and the MCP tools. It needs an IRIX disk that boots
+an Origin 200, which it does not write to, and takes about four minutes:
+
+```sh
+ORIGAMI_RUNTIME_DIR="$(cargo xtask runtime)/libexec/origami" \
+ORIGAMI_WORKFLOW_DISK=/path/to/ip27-irix.qcow2 \
+  cargo xtask test --only workflows
+```
+
+`ORIGAMI_WORKFLOW_GFX_DISK` (an Octane disk) adds the desktop and VNC test, and
+`ORIGAMI_IRIS` (an iris executable) adds the comparison of the two engines.
+Without a disk every test is listed as ignored.
 
 ## Display protocol version 4
 

@@ -81,7 +81,9 @@ On macOS, install with [Homebrew](https://brew.sh): `brew install --cask jamesbr
 Have fun vibing away...
 
 Build steps, prerequisites and packaging are in
-[Developing Origami](dev/development.md).
+[Developing Origami](dev/development.md). To drive a guest from scripts or an agent,
+see [Automating Origami](docs/automation.md), and to look inside a running one,
+[Debugging Guests and Emulators](docs/debugging.md).
 
 Machine models pass IRIX online diags as well as offline field diags where they exist.
 

@@ -77,17 +77,17 @@ processor modules and settings. `origami presets --all` shows them all.
 ## Create a machine
 
 ```sh
-origami create my-origin --preset octane2-vpro
+origami create my-octane --preset octane2-vpro
 ```
 
-This makes a directory called `my-origin` holding `machine.toml` and the
+This makes a directory called `my-octane` holding `machine.toml` and the
 machine's flash and NVRAM. The first `create` for a preset downloads its
 PROM over HTTPS and checks its size and SHA-256. Verified PROMs are cached
 in your user cache directory, so later creates work offline. To use your
 own PROM file instead:
 
 ```sh
-origami create my-origin --preset octane2-vpro --prom prom.img
+origami create my-octane --preset octane2-vpro --prom prom.img
 ```
 
 Presets with a BaseIO or GIGAchannel board, such as the Origin 2000 and
@@ -130,10 +130,20 @@ origami create my-onyx2 --preset onyx2-infinite-reality --graphics-setting rm-co
 
 ### Add a disk
 
-Give a new machine an empty system disk, size in MiB:
+The quickest way to IRIX is a ready-made disk. The list at
+<https://origami-dist.irix.fans/disks/index.json> gives each disk's `url`,
+`sha256` and the `machines` it boots:
 
 ```sh
-origami drive create -m my-origin 4096
+curl -O https://origami-dist.irix.fans/irix/6.5.30/ip30-uber-961102a8.chd
+origami drive attach -m my-octane ip30-uber-961102a8.chd --type disk --target 1
+```
+
+To [install IRIX](#install-irix) yourself, give the machine an empty system
+disk instead, size in MiB:
+
+```sh
+origami drive create -m my-octane 4096
 ```
 
 Or attach a copy of an existing IRIX disk as the system disk. Use a disk
@@ -141,11 +151,13 @@ prepared for the same kind of machine. The guest writes to it, so keep the
 original safe.
 
 An Origin 3000 disk installed on one Origin 3000 preset boots on the others.
-A new machine stops at the PROM menu, so run `origami config nvram -m DIR set
-AutoLoad=Yes` to start the disk without a keypress.
+A new machine stops at the PROM menu. Choose Start System there, or let
+`origami guest boot -m DIR --to shell` answer it. After that first run, stop the
+machine and run `origami config nvram -m DIR set AutoLoad=Yes` to start the disk
+without a keypress.
 
 ```sh
-origami drive attach -m my-origin /path/to/copied-guest-disk.qcow2 --type disk --target 1
+origami drive attach -m my-octane /path/to/copied-guest-disk.qcow2 --type disk --target 1
 ```
 
 On a machine with a second SCSI bus, `--target 1:4` is target 4 on `scsi.1`.
@@ -155,9 +167,9 @@ CD-ROM and tape images attach the same way. A tape image is a SIMH `.tap` file
 removes the attachment and leaves the image file in place.
 
 ```sh
-origami drive attach -m my-origin /path/to/irix-install.iso --type cdrom --target 4
-origami drive attach -m my-origin /path/to/tape.image --type tape --target 5
-origami drive detach -m my-origin cdrom4
+origami drive attach -m my-octane /path/to/irix-install.iso --type cdrom --target 4
+origami drive attach -m my-octane /path/to/tape.image --type tape --target 5
+origami drive detach -m my-octane cdrom4
 ```
 
 A disk can also be a MAME CHD image (`.chd`, as `chdman` writes for a hard
@@ -165,10 +177,10 @@ disk), compressed or not. Attach it as a disk only. CD-ROM and tape CHDs are
 refused:
 
 ```sh
-origami drive attach -m my-origin /path/to/irix.chd --type disk --target 1
+origami drive attach -m my-octane /path/to/irix.chd --type disk --target 1
 ```
 
-A compressed CHD is never written. The guest's writes go to `irix.diff.chd`
+A compressed CHD is never written. The guest's writes go to `irix.chd.diff.chd`
 beside it, and a diff that is already there is attached again at the next
 start. When the machine stops cleanly the diff is folded back into the image,
 recompressed, and the diff is deleted. An uncompressed CHD is written in place.
@@ -204,15 +216,16 @@ Stop the machine before changing its drives.
 ## Run it
 
 ```sh
-origami run -m my-origin
+origami run -m my-octane
 ```
 
 A foreground run uses your terminal as the serial console and opens a
-window for any graphics. Other display choices:
+window for any graphics. On a host with no desktop, pick one of the other
+display choices:
 
 ```sh
-origami run -m my-origin --display vnc --vnc-port 5991
-origami run -m my-origin --display none
+origami run -m my-octane --display vnc --vnc-port 5991
+origami run -m my-octane --display none
 ```
 
 A machine with several heads, such as an Onyx 3400 with more than one pipe,
@@ -225,28 +238,28 @@ A detached run returns to the shell and keeps the machine going (it defaults
 to `--display shm` when the machine has graphics):
 
 ```sh
-origami run -m my-origin -d --display none
+origami run -m my-octane -d --display none
 origami ps
-origami info -m my-origin
-origami console -m my-origin
-origami logs -m my-origin -s serial -n 50
-origami pause -m my-origin
-origami resume -m my-origin
-origami stop -m my-origin
+origami info -m my-octane
+origami console -m my-octane
+origami logs -m my-octane -s serial -n 50
+origami pause -m my-octane
+origami resume -m my-octane
+origami stop -m my-octane
 ```
 
 `console` attaches to the detached run's serial console, and `stop` asks
 QEMU to quit and returns once it has exited, which can take minutes while a
 CHD disk folds its changes back into the image. Both need a detached run.
-`origami reset -m my-origin` resets the running guest as its reset button would.
-`origami stop -f -m my-origin` kills QEMU instead, for one that does not
+`origami reset -m my-octane` resets the running guest as its reset button would.
+`origami stop -f -m my-octane` kills QEMU instead, for one that does not
 answer a quit: the guest gets no chance to sync its disks and a CHD disk's
 changes stay in its `.diff.chd` unfolded. A machine accepts one serial console
-connection at a time, so `console` fails while `origami-gui` has it open.
-During a fold `info` reports the machine as running, and running `stop`
-again keeps waiting for the same exit. Every run appends the serial output to
-`my-origin/logs/serial.log`. A machine runs only once at a time unless you pass
-`--ephemeral`, which runs against disposable overlays outside the machine
+connection at a time, so `console` fails while the desktop app has it open.
+On Linux `info` reports `saving disks, QEMU pid N has not exited` during a
+fold, and running `stop` again keeps waiting for the same exit. Every run
+appends the serial output to `my-octane/logs/serial.log`. A machine runs only
+once at a time unless you pass `--ephemeral`, which runs against disposable overlays outside the machine
 directory (on Linux in `~/.cache/origami/ephemeral/`; see
 [automation](automation.md)).
 
@@ -260,9 +273,9 @@ On a cold start an installed guest boots straight to IRIX. Press Esc while
 the PROM prints "Starting up the system" to stop at its System Maintenance
 Menu instead.
 
-`origami config validate -m my-origin` checks the configuration without
-starting it. `origami config show -m my-origin` prints it.
-`origami info --command -m my-origin` prints the QEMU command a run would use.
+`origami config validate -m my-octane` checks the configuration without
+starting it. `origami config show -m my-octane` prints it.
+`origami info --command -m my-octane` prints the QEMU command a run would use.
 `origami clone SRC DST` makes a standalone copy.
 
 ## The O2
@@ -486,7 +499,7 @@ server are `10.98.0.2` and the guest is `10.98.0.65`. User networking adds
 a DNS server at `10.98.0.3`. A guest moved between modes keeps its address.
 
 To use another private /24, such as when `10.98.0.0/24` clashes with a VPN,
-run `origami net set -m my-origin --mode user --subnet 10.42.0.0/24`. The
+run `origami net set -m my-octane --mode user --subnet 10.42.0.0/24`. The
 host, DNS server, share stack and guest take `.2`, `.3`, `.4` and `.65` of
 it, in user and private modes and in installs, and a later `net set`
 keeps it. A guest that booted on the old subnet keeps its old address until
@@ -497,8 +510,8 @@ can stop IRIX's name service starting, so lookups fail until the next restart.
 ### Forward a port
 
 ```sh
-origami net forward add -m my-origin ssh 2222:22/tcp
-origami net forward rm -m my-origin ssh
+origami net forward add -m my-octane ssh 2222:22/tcp
+origami net forward rm -m my-octane ssh
 ```
 
 Forwards listen on the host's loopback address only and reach the guest at
@@ -556,9 +569,9 @@ Origami needs no administrator rights, but the host device must be created
 once, as an administrator, beforehand.
 
 ```sh
-origami net set -m my-origin --mode tap --interface tap0                    # Linux
-origami net set -m my-origin --mode tap --interface "OpenVPN TAP-Windows6"  # Windows
-origami net set -m my-origin --mode vmnet --endpoint /opt/homebrew/var/run/socket_vmnet  # macOS
+origami net set -m my-octane --mode tap --interface tap0                    # Linux
+origami net set -m my-octane --mode tap --interface "OpenVPN TAP-Windows6"  # Windows
+origami net set -m my-octane --mode vmnet --endpoint /opt/homebrew/var/run/socket_vmnet  # macOS
 ```
 
 - **Linux:** create a tap device owned by your user and add it to a bridge
@@ -675,7 +688,7 @@ A machine made by an older release must be upgraded once before other
 commands accept it. Stop the machine, then run the new release's CLI:
 
 ```sh
-origami config upgrade -m my-origin
+origami config upgrade -m my-octane
 ```
 
 The upgrade keeps flash, NVRAM, drives, network settings and the MAC. A
