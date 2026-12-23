@@ -113,7 +113,7 @@ pub(in crate::facade) fn copy_machine_files(
             .strip_prefix("machine.toml.format")
             .and_then(|n| n.parse::<u32>().ok())
             .is_some_and(|n| (1..origami_machine::MACHINE_FORMAT).contains(&n));
-        if (text == "machine.toml" || backup) && kind.is_file() {
+        if (["machine.toml", "host.toml"].contains(&text) || backup) && kind.is_file() {
             if text == "machine.toml" {
                 machine_file = true;
             }
@@ -840,6 +840,46 @@ mod tests {
             fs::read(root.path().join("imported/Restored/drives/disk.qcow2")).unwrap(),
             disk
         );
+    }
+
+    #[test]
+    fn an_import_forgets_an_engine_this_app_does_not_have() {
+        let (root, _core, machine) = fixture();
+        let exported = root.path().join("staged/Indy");
+        assert_eq!(
+            machine.export_snapshot(&exported).unwrap().wait(None),
+            OperationState::Succeeded
+        );
+        let library = root.path().join("imported");
+        let second = Core::new(
+            Config::new(&library),
+            vec![Arc::new(FakeEngine::new())],
+            None,
+        )
+        .unwrap();
+        let host = "format = 1\nengine = \"gone\"\n[engines.gone]\nspeed = 2\n";
+        fs::write(exported.join("host.toml"), host).unwrap();
+        // Disk changes in the other engine's form cannot be carried over.
+        fs::create_dir(exported.join("state/overlays")).unwrap();
+        let run = second.import_snapshot(&exported, "Kept").unwrap();
+        assert!(
+            matches!(run.wait(None), OperationState::Failed(error) if error.kind == ErrorKind::Unsupported)
+        );
+        fs::remove_dir(exported.join("state/overlays")).unwrap();
+
+        let run = second.import_snapshot(&exported, "Other").unwrap();
+        assert_eq!(run.wait(None), OperationState::Succeeded);
+        let engine = origami_machine::read_machine(&library.join("Other"))
+            .unwrap()
+            .engine;
+        assert_eq!(engine.id, "fake");
+        assert!(engine.others["gone"].contains_key("speed"));
+        // One library cannot hold the same machine ID twice.
+        fs::remove_dir_all(library.join("Other")).unwrap();
+
+        fs::remove_file(exported.join("host.toml")).unwrap();
+        let run = second.import_snapshot(&exported, "Bare").unwrap();
+        assert_eq!(run.wait(None), OperationState::Succeeded);
     }
 
     #[test]

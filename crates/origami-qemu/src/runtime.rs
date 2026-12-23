@@ -2971,6 +2971,8 @@ mod tests {
             network: Network::default(),
             pipe: vec![],
             drive: vec![],
+            board: vec![],
+            part: vec![],
             share: vec![],
             port: vec![],
             firmware: None,
@@ -3765,6 +3767,7 @@ mod tests {
         let private = |toml: &str| origami_machine::model::EngineChoice {
             id: "qemu".into(),
             private: toml.parse().unwrap(),
+            ..Default::default()
         };
         let option = machine_option(&machines, id, |f| f.engine = private("idle-detect = false"));
         assert!(!option.contains("idle-detect"), "{option}");
@@ -4923,6 +4926,7 @@ mod tests {
         file.identity = Some(origami_machine::Identity {
             mac: "08:00:69:12:34:56".into(),
             emu_id: None,
+            serial: None,
         });
         let args = arguments(
             &machines,
@@ -4981,6 +4985,7 @@ mod tests {
             file.identity = Some(origami_machine::Identity {
                 mac: "08:00:69:12:34:56".into(),
                 emu_id: None,
+                serial: None,
             });
             file.network = Network {
                 mode: mode.into(),
@@ -5024,6 +5029,7 @@ mod tests {
         file.identity = Some(origami_machine::Identity {
             mac: "02:00:5d:aa:bb:cc".into(),
             emu_id: None,
+            serial: None,
         });
         let args = arguments(
             &machines,
@@ -5056,6 +5062,7 @@ mod tests {
         file.identity = Some(origami_machine::Identity {
             mac: "08:00:69:12:34:56".into(),
             emu_id: None,
+            serial: None,
         });
         let args = arguments(
             &machines,
@@ -5094,6 +5101,7 @@ mod tests {
         file.identity = Some(origami_machine::Identity {
             mac: "08:00:69:12:34:56".into(),
             emu_id: None,
+            serial: None,
         });
         let args = arguments(
             &machines,
@@ -5158,6 +5166,7 @@ mod tests {
         file.identity = Some(origami_machine::Identity {
             mac: "08:00:69:12:34:56".into(),
             emu_id: None,
+            serial: None,
         });
         let netdev = |file: &MachineFile| {
             let args =

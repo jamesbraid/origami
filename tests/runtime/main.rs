@@ -572,14 +572,28 @@ fn machines_with_the_051_topology_names_upgrade_and_start() {
         }
         let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
         run(root, "create", &machine, &args).unwrap();
-        // 0.5.1 wrote the old topology name.
-        let text = fs::read_to_string(machine.join("machine.toml")).unwrap();
-        let text = text.replace(
-            &format!("topology = \"{new}\""),
-            &format!("topology = \"{old}\""),
+        // 0.5.1 wrote the old topology name, in one file.
+        let file = origami_machine::read_machine(&machine).unwrap();
+        let m = &file.machine;
+        let mut text = format!(
+            "format = 5\n[machine]\ntopology = \"{old}\"\npopulation = {:?}\nmodel = \"{}\"\n\
+             nodes = {}\ncpus_per_node = {}\nmemory_per_node = \"{}\"\n\
+             [identity]\nmac = \"{}\"\n[engine]\nid = \"qemu\"\n",
+            m.population,
+            m.model,
+            m.nodes,
+            m.cpus_per_node,
+            m.memory_per_node,
+            file.identity.as_ref().unwrap().mac
         );
-        assert!(text.contains(old), "{text}");
+        for pipe in &file.pipe {
+            text += &format!(
+                "[[pipe]]\nslot = \"{}\"\nfamily = \"{}\"\nproduct = \"{}\"\n",
+                pipe.slot, pipe.family, pipe.product
+            );
+        }
         fs::write(machine.join("machine.toml"), text).unwrap();
+        fs::remove_file(machine.join("host.toml")).unwrap();
         let before = fs::read(machine.join(format!("state/{}.raw", build.stores[0].name))).unwrap();
 
         let error = run(root, "config validate", &machine, &[]).unwrap_err();

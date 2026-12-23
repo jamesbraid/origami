@@ -72,7 +72,7 @@ fn create_fixes_the_processor_module_in_machine_toml() {
     // A hand edit to a population the module does not come in is refused.
     let toml = machine.join("machine.toml");
     let text = fs::read_to_string(&toml).unwrap();
-    fs::write(&toml, text.replace("population = [2]", "population = [1]")).unwrap();
+    fs::write(&toml, text.replace("processors = [2]", "processors = [1]")).unwrap();
     let error = origami(root, &["config", "validate", "-m", dir]).unwrap_err();
     assert!(
         error.contains("does not offer r12000-270mhz-4mb"),
@@ -82,8 +82,7 @@ fn create_fixes_the_processor_module_in_machine_toml() {
     // A machine.toml without a processor, as 0.3.0 wrote, has the default.
     let text = text
         .replace("processor = \"r12000-270mhz-4mb\"\n", "")
-        .replace("population = [2]", "population = [1]")
-        .replace("cpus_per_node = 2", "cpus_per_node = 1")
+        .replace("processors = [2]", "processors = [1]")
         .replace("1792MiB", "64MiB");
     fs::write(&toml, text).unwrap();
     let valid = origami(root, &["config", "validate", "-m", dir]).unwrap();

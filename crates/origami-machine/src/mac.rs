@@ -292,17 +292,14 @@ pub fn fresh_identity(
         for emu_id in (1..=crate::emu_id::LAST_MINTED).filter(|id| !held.contains(id)) {
             let mac = from_emu_id(build, emu_id)?;
             if check_claims(&all_claims, span(build), &mac).is_ok() {
-                return Ok(crate::Identity {
-                    mac,
-                    emu_id: Some(emu_id),
-                });
+                return Ok(crate::Identity::new(&mac, Some(emu_id)));
             }
         }
     }
     let mac = generate(build, &all_claims)?;
     let emu_id =
         old_emu_id.and_then(|_| (1..=crate::emu_id::LAST_MINTED).find(|id| !held.contains(id)));
-    Ok(crate::Identity { mac, emu_id })
+    Ok(crate::Identity::new(&mac, emu_id))
 }
 
 /// One warning for each neighbouring machine whose addresses overlap `file`'s.

@@ -88,9 +88,9 @@ class MachineChdChoiceForegroundTest {
                 assertFalse(File(context.filesDir, "machines/$name/drives/disk.chd").exists())
             } else {
                 assertTrue("disk add failed: ${(result as? MachineImportResult.Failed)?.message}", result is MachineImportResult.DiskAdded)
-                val config = File(context.filesDir, "machines/$name/machine.toml").readText()
-                val drive = config.split("[[drive]]").first { it.contains("target = $diskTarget") }
-                assertEquals(overlay, drive.contains("overlay = true"))
+                fun drives(file: String) = File(context.filesDir, "machines/$name/$file").readText().split("[[drive]]").drop(1)
+                val drive = drives("machine.toml").first { it.contains("target = $diskTarget") }.lines().first { it.startsWith("name = ") }
+                assertEquals(overlay, drives("host.toml").first { drive in it.lines() }.contains("overlay = true"))
                 assertTrue(File(context.filesDir, "machines/$name/drives/disk.chd").isFile)
             }
             instrumentation.runOnMainSync { controller!!.consume(requireNotNull(result)) }

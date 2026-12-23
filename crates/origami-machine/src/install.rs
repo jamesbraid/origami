@@ -1705,6 +1705,7 @@ mod tests {
             identity: Some(crate::Identity {
                 mac: "08:00:69:12:34:56".into(),
                 emu_id: None,
+                serial: None,
             }),
             network: Network {
                 mode: "private".into(),
@@ -1721,6 +1722,8 @@ mod tests {
                 settings: Default::default(),
             }],
             drive: vec![],
+            board: vec![],
+            part: vec![],
             share: vec![],
             port: vec![],
             firmware: None,
@@ -1858,6 +1861,7 @@ mod tests {
             identity: Some(crate::Identity {
                 mac: "08:00:69:12:34:56".into(),
                 emu_id: None,
+                serial: None,
             }),
             network: Network {
                 mode: "private".into(),
@@ -1874,6 +1878,8 @@ mod tests {
                 settings: Default::default(),
             }],
             drive: vec![],
+            board: vec![],
+            part: vec![],
             share: vec![],
             port: vec![],
             firmware: None,
@@ -2333,6 +2339,7 @@ mod tests {
             identity: Some(crate::Identity {
                 mac: "08:00:69:12:34:56".into(),
                 emu_id: None,
+                serial: None,
             }),
             network: Network {
                 mode: "private".into(),
@@ -2344,6 +2351,8 @@ mod tests {
             },
             pipe: vec![],
             drive: vec![],
+            board: vec![],
+            part: vec![],
             share: vec![],
             port: vec![],
             firmware: None,

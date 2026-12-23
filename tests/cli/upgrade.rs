@@ -193,10 +193,10 @@ fn origin200_upgrades_once_and_keeps_its_nvram_drives_and_forwards() {
     assert_eq!(state("module0-nvram.raw").len(), 2048);
     assert_eq!(state("nvram0.raw.clock"), [0x3c; 16]);
     let text = fs::read_to_string(machine.join("machine.toml")).unwrap();
-    assert!(text.starts_with("format = 5"), "{text}");
+    assert!(text.starts_with("format = 6"), "{text}");
     assert!(!text.contains("firmware"), "{text}");
     assert!(
-        text.contains("[[pipe]]\nslot = \"pci-5\"\nfamily = \"psitech\"\nproduct = \"rad4\""),
+        text.contains("[[graphics]]\nslot = \"pci-5\"\nfamily = \"psitech\"\nboard = \"rad4\""),
         "{text}"
     );
     let output = origami(root.path(), &["config", "show", "-m", path]);
@@ -325,7 +325,7 @@ fn a_machine_without_a_topology_takes_the_one_it_ran_on() {
     );
     assert!(output.status.success(), "{}", stderr(&output));
     let text = fs::read_to_string(machine.join("machine.toml")).unwrap();
-    assert!(text.contains("topology = \"origin2000-rack\""), "{text}");
+    assert!(text.contains("arrangement = \"origin2000-rack\""), "{text}");
     assert_eq!(
         fs::read(machine.join("state/node3-flash.raw")).unwrap(),
         [4; 1048576]
@@ -552,25 +552,32 @@ fn format2_origin200_gains_module_nvram_and_keeps_everything_else() {
     assert_eq!(
         added,
         [
+            &machine.join("host.toml"),
             &machine.join("machine.toml.format2"),
             &machine.join("state/module0-nvram.raw")
         ]
     );
     assert_eq!(after[&machine.join("state/module0-nvram.raw")].len(), 2048);
     let text = fs::read_to_string(machine.join("machine.toml")).unwrap();
+    // What is asked for is the format 2 file's, but for the graphics it
+    // named with one word and the emu-id it had none of.
+    let host = fs::read_to_string(machine.join("host.toml")).unwrap();
+    let texts = origami_machine::files::Texts {
+        machine: text,
+        host,
+    };
+    let old = ORIGIN200_FORMAT2
+        .replace("format = 2", "format = 5")
+        .replace("graphics = \"rad4\"\n", "")
+        .replace(
+            "mac = \"08:00:69:12:34:56\"\n",
+            "mac = \"08:00:69:12:34:56\"\nemu-id = 1\n",
+        )
+        + "\n[[pipe]]\nslot = \"pci-5\"\nfamily = \"psitech\"\nproduct = \"rad4\"\n\n\
+            [engine]\nid = \"qemu\"\n";
     assert_eq!(
-        text.parse::<toml::Table>().unwrap(),
-        (ORIGIN200_FORMAT2
-            .replace("format = 2", "format = 5")
-            .replace("graphics = \"rad4\"\n", "")
-            .replace(
-                "mac = \"08:00:69:12:34:56\"\n",
-                "mac = \"08:00:69:12:34:56\"\nemu-id = 1\n"
-            )
-            + "\n[[pipe]]\nslot = \"pci-5\"\nfamily = \"psitech\"\nproduct = \"rad4\"\n\n\
-                [engine]\nid = \"qemu\"\n")
-            .parse::<toml::Table>()
-            .unwrap()
+        texts.parse().unwrap(),
+        origami_machine::MachineFile::parse(&old).unwrap()
     );
     let output = origami(root.path(), &["config", "show", "-m", path]);
     assert!(output.status.success(), "{}", stderr(&output));
@@ -746,11 +753,11 @@ fn format2_origin2000_reads_both_proms_and_a_fuel_needs_none() {
         String::from_utf8_lossy(&output.stdout)
     );
     let after = snapshot(&fuel);
-    // The format 2 file is kept beside the new one.
-    assert_eq!(after.len(), before.len() + 1);
+    // The format 2 file is kept beside the two new ones.
+    assert_eq!(after.len(), before.len() + 2);
     assert!(after.contains_key(&fuel.join("machine.toml.format2")));
     let text = fs::read_to_string(fuel.join("machine.toml")).unwrap();
-    assert!(text.starts_with("format = 5"), "{text}");
+    assert!(text.starts_with("format = 6"), "{text}");
     assert!(text.contains("slot = \"widget-13\""), "{text}");
 }
 
@@ -782,12 +789,12 @@ fn format3_graphics_become_pipes_or_the_upgrade_is_refused() {
     );
     assert!(output.status.success(), "{}", stderr(&output));
     let text = fs::read_to_string(machine.join("machine.toml")).unwrap();
-    assert!(text.starts_with("format = 5"), "{text}");
+    assert!(text.starts_with("format = 6"), "{text}");
     assert!(
-        text.contains("[[pipe]]\nslot = \"io3\"\nfamily = \"mgras\"\nproduct = \"esi\""),
+        text.contains("[[graphics]]\nslot = \"io3\"\nfamily = \"mgras\"\nboard = \"esi\""),
         "{text}"
     );
-    assert!(!text.contains("graphics"), "{text}");
+    assert!(!text.contains("graphics ="), "{text}");
 
     let machine = format3(root.path(), "kona", &rack("infinite-reality"));
     let before = snapshot(&machine);
@@ -922,6 +929,7 @@ fn a_current_machine_gains_the_pipe_flash_and_keeps_its_state() {
     assert_eq!(
         added,
         [
+            "host.toml",
             "machine.toml.format4",
             "io3-kona-flash.raw",
             "io7-kona-flash.raw",
@@ -1002,7 +1010,7 @@ fn a_format3_machine_gains_the_pipe_flash_with_its_upgrade() {
         assert_eq!(fs::metadata(flash).unwrap().len(), 524288);
     }
     let text = fs::read_to_string(dir.join("machine.toml")).unwrap();
-    assert!(text.starts_with("format = 5"), "{text}");
+    assert!(text.starts_with("format = 6"), "{text}");
 }
 
 /// The machine list's record of `id`, as QEMU reports it.
@@ -1268,7 +1276,7 @@ fn every_earlier_topology_name_upgrades_to_the_one_the_catalogue_now_has() {
             // Nothing is renamed, but the file is still format 4.
             assert!(output.status.success(), "{name}: {}", stderr(&output));
             assert!(
-                stdout.contains("machine.toml is now format 5"),
+                stdout.contains("machine.toml is now format 6"),
                 "{name}: {stdout}"
             );
             let output = origami(root.path(), &["config", "upgrade", "-m", path]);
@@ -1291,11 +1299,9 @@ fn every_earlier_topology_name_upgrades_to_the_one_the_catalogue_now_has() {
         // Only names change; the guest sees nothing.
         assert!(!stdout.contains("the guest sees"), "{name}: {stdout}");
         let text = fs::read_to_string(dir.join("machine.toml")).unwrap();
-        assert!(
-            text.contains(&format!("topology = \"{}\"", case.now)),
-            "{name}: {text}"
-        );
-        assert!(!text.contains("board"), "{name}: {text}");
+        let table: toml::Table = text.parse().unwrap();
+        let arrangement = table.get("arrangement").unwrap_or(&table["product"]);
+        assert_eq!(arrangement.as_str(), Some(case.now), "{name}: {text}");
         match case.now_processor {
             Some(id) => assert!(
                 text.contains(&format!("processor = \"{id}\"")),
@@ -1439,7 +1445,7 @@ fn an_unreleased_builds_identity_serial_becomes_the_emu_id() {
     );
     let text = fs::read_to_string(dir.join("machine.toml")).unwrap();
     assert!(text.contains("emu-id = 42"), "{text}");
-    assert!(!text.contains("serial"), "{text}");
+    assert!(!text.contains("serial ="), "{text}");
     assert!(text.contains("mac = \"08:00:69:e1:02:a0\""), "{text}");
     let output = origami(root.path(), &["config", "show", "-m", path]);
     assert!(output.status.success(), "{}", stderr(&output));
@@ -1455,16 +1461,22 @@ fn without_lock(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 
 const ORIGIN200_ID: &str = "origin200.1.r10000-180mhz-1mb";
 
-/// A format 4 machine reads as it is, upgrades to format 5 with the old file
-/// kept beside it, and a second upgrade finds nothing to do.
+/// A format 4 or 5 machine reads as it is, upgrades with the old file kept
+/// beside it, and a second upgrade finds nothing to do.
 #[test]
-fn a_format4_machine_upgrades_to_format5_and_keeps_the_old_file() {
+fn a_format4_or_5_machine_upgrades_and_keeps_the_old_file() {
+    let format4 = stored_machine(ORIGIN200_ID, "origin200", None, None, "");
+    let format5 = format4.replace("format = 4", "format = 5") + "\n[engine]\nid = \"qemu\"\n";
+    upgrades_and_keeps_the_old_file(&format4, 4);
+    upgrades_and_keeps_the_old_file(&format5, 5);
+}
+
+fn upgrades_and_keeps_the_old_file(old: &str, format: u32) {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("m");
     fs::create_dir_all(dir.join("logs")).unwrap();
-    let old = stored_machine(ORIGIN200_ID, "origin200", None, None, "");
-    assert!(old.starts_with("format = 4"), "{old}");
-    fs::write(dir.join("machine.toml"), &old).unwrap();
+    assert!(old.starts_with(&format!("format = {format}")), "{old}");
+    fs::write(dir.join("machine.toml"), old).unwrap();
     catalogue_state(&dir, ORIGIN200_ID);
     let path = dir.to_str().unwrap();
 
@@ -1473,20 +1485,22 @@ fn a_format4_machine_upgrades_to_format5_and_keeps_the_old_file() {
     let output = origami(root.path(), &["config", "upgrade", "-m", path]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("machine.toml is now format 5"),
+        String::from_utf8_lossy(&output.stdout).contains("machine.toml is now format 6"),
         "{}",
         String::from_utf8_lossy(&output.stdout)
     );
     assert_eq!(
-        fs::read_to_string(dir.join("machine.toml.format4")).unwrap(),
+        fs::read_to_string(dir.join(format!("machine.toml.format{format}"))).unwrap(),
         old
     );
     let text = fs::read_to_string(dir.join("machine.toml")).unwrap();
-    assert!(text.starts_with("format = 5"), "{text}");
-    assert!(text.contains("[engine]\nid = \"qemu\"\n"), "{text}");
-    for gone in ["[qemu]", "[stores]", "[firmware]"] {
-        assert!(!text.contains(gone), "{text}");
-    }
+    assert!(text.starts_with("format = 6"), "{text}");
+    assert!(
+        !text.contains("qemu") && !text.contains("[firmware]"),
+        "{text}"
+    );
+    let host = fs::read_to_string(dir.join("host.toml")).unwrap();
+    assert!(host.contains("engine = \"qemu\"\n"), "{host}");
     // The machine is the same one to the commands that read it.
     let again = origami(root.path(), &["config", "show", "-m", path]);
     assert_eq!(again.stdout, shown.stdout);
@@ -1509,7 +1523,7 @@ fn a_machine_of_a_newer_format_is_refused_and_left_alone() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("machine.toml"),
-        "format = 6\n\n[machine]\nfuture = 1\n",
+        "format = 7\n\n[machine]\nfuture = 1\n",
     )
     .unwrap();
     let before = snapshot(&dir);
@@ -1520,7 +1534,7 @@ fn a_machine_of_a_newer_format_is_refused_and_left_alone() {
         );
         assert!(!output.status.success(), "{command}");
         assert!(
-            stderr(&output).contains("machine format 6")
+            stderr(&output).contains("machine format 7")
                 && stderr(&output).contains("newer Origami"),
             "{command}: {}",
             stderr(&output)

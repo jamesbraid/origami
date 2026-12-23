@@ -1,0 +1,35 @@
+format = 1
+engine = "qemu"
+
+[engines.qemu]
+extra-args = [
+    "-d",
+    "guest_errors",
+]
+
+[network]
+mode = "private"
+endpoint = "tcp:127.0.0.1:49173"
+share_address = "10.98.0.2"
+subnet = "10.98.0.0/24"
+
+[[network.forward]]
+name = "ssh"
+protocol = "tcp"
+host_port = 2222
+guest_port = 22
+
+[[drive]]
+name = "system"
+image = "drives/system.chd"
+read_only = false
+overlay = true
+
+[[drive]]
+name = "cdrom4"
+image = "/media/irix.iso"
+read_only = true
+
+[[share]]
+name = "src"
+path = "/home/me/src"

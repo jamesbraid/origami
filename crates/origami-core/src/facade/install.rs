@@ -1325,7 +1325,7 @@ pub(super) fn failure_kind(
 /// The files `install_prepare` rewrites, so a failed setup puts them back.
 struct Saved {
     network: Option<String>,
-    machine: Option<String>,
+    machine: origami_machine::files::Saved,
     media: Option<String>,
     addons: Vec<(PathBuf, String)>,
 }
@@ -1340,7 +1340,7 @@ impl Saved {
             .collect();
         Self {
             network: std::fs::read_to_string(dir.join(NETWORK_BEFORE)).ok(),
-            machine: std::fs::read_to_string(dir.join("machine.toml")).ok(),
+            machine: origami_machine::files::Saved::of(dir),
             media: std::fs::read_to_string(dir.join("install/media.toml")).ok(),
             addons,
         }
@@ -1356,9 +1356,7 @@ impl Saved {
                 let _ = std::fs::remove_file(dir.join(NETWORK_BEFORE));
             }
         }
-        if let Some(text) = self.machine {
-            let _ = std::fs::write(dir.join("machine.toml"), text);
-        }
+        self.machine.restore(dir);
         if let Some(text) = self.media {
             let _ = std::fs::create_dir_all(dir.join("install"));
             let _ = std::fs::write(dir.join("install/media.toml"), text);

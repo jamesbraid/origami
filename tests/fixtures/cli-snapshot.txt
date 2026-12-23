@@ -283,7 +283,7 @@ Options:
           Enable QEMU GDB stub on TCP PORT (default ephemeral loopback port when flag is passed)
 
       --engine-arg <ARG>
-          Extra engine argument, appended after `[engine.private]` extra-args (repeatable)
+          Extra engine argument, appended after the machine's own extra-args (repeatable)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -338,7 +338,7 @@ Options:
           With --display shm: the Vulkan deviceUUID (32 hex digits) of the viewer's adapter, so QEMU exports scanout memory the viewer imports without a copy
 
       --engine-arg <ARG>
-          Extra engine argument, appended after `[engine.private]` extra-args (repeatable)
+          Extra engine argument, appended after the machine's own extra-args (repeatable)
 
       --hold
           Start the guest paused until resumed

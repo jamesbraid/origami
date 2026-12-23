@@ -2,13 +2,12 @@
 //! only one engine reads except [`EngineChoice::private`].
 //!
 //! [`Machine::from_file`] and [`Machine::to_file`] are the bridge between
-//! this and the format 5 machine file, whose sections follow the same
-//! split. The pair is lossless for any file `validate` accepts.
+//! this and the [`MachineFile`] both of a machine's files are read into. The pair is lossless for any file `validate` accepts.
 
 use crate::graphics::Pipe;
 use crate::{
-    profiles, Build, Description, Drive, Identity, MachineFile, Network, Result, Share,
-    MACHINE_FORMAT,
+    profiles, Build, Description, Drive, Identity, MachineFile, Network, OptionBoard, Part, Result,
+    Share, MACHINE_FORMAT,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -32,8 +31,10 @@ pub struct Machine {
     pub processor: ProcessorChoice,
     pub memory: MemoryChoice,
     pub graphics: Vec<Pipe>,
+    pub boards: Vec<OptionBoard>,
     pub stores: StoreSet,
     pub drives: Vec<Drive>,
+    pub parts: Vec<Part>,
     pub network: Network,
     pub shares: Vec<Share>,
     /// Peripheral port bindings (`raw` or `rfc2217`).
@@ -155,15 +156,17 @@ impl StoreSet {
 }
 
 /// Which engine runs the machine, and the settings only that engine reads.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct EngineChoice {
+    /// The engine the machine last ran on; empty for a machine that has yet
+    /// to run here.
     pub id: String,
     /// Opaque to everything but the engine's adapter. QEMU's holds
     /// `extra-args`, the unsupported options appended to its command line,
     /// and `host-gpu`.
-    #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
     pub private: toml::Table,
+    /// The same table of each engine the machine is not on now.
+    pub others: BTreeMap<String, toml::Table>,
 }
 
 impl EngineChoice {
@@ -176,7 +179,21 @@ impl EngineChoice {
         Self {
             id: QEMU_ENGINE.into(),
             private,
+            others: BTreeMap::new(),
         }
+    }
+
+    /// Run on `id` from now on, with the table it had before.
+    pub fn switch(&mut self, id: &str) {
+        if self.id == id {
+            return;
+        }
+        let private = std::mem::take(&mut self.private);
+        let old = std::mem::replace(&mut self.id, id.to_owned());
+        if !old.is_empty() && !private.is_empty() {
+            self.others.insert(old, private);
+        }
+        self.private = self.others.remove(id).unwrap_or_default();
     }
 
     /// False when `idle-detect = false` is in QEMU's private table: the
@@ -246,7 +263,9 @@ impl Machine {
             memory: MemoryChoice { per_node_mib },
             graphics: file.pipe.clone(),
             stores: StoreSet::of(build),
+            boards: file.board.clone(),
             drives: file.drive.clone(),
+            parts: file.part.clone(),
             network: file.network.clone(),
             shares: file.share.clone(),
             ports: file.port.clone(),
@@ -282,7 +301,9 @@ impl Machine {
             },
             graphics,
             stores: StoreSet::of(build),
+            boards: vec![],
             drives: vec![],
+            parts: vec![],
             network: Network::default(),
             shares: vec![],
             ports: vec![],
@@ -315,7 +336,9 @@ impl Machine {
             identity: self.identity.clone(),
             network: self.network.clone(),
             pipe: self.graphics.clone(),
+            board: self.boards.clone(),
             drive: self.drives.clone(),
+            part: self.parts.clone(),
             share: self.shares.clone(),
             port: self.ports.clone(),
             firmware: self.firmware.clone(),
@@ -356,7 +379,9 @@ mod tests {
             identity: Some(Identity::new("08:00:69:12:34:56", Some(7))),
             network: Network::default(),
             pipe: vec![],
+            board: vec![],
             drive: vec![],
+            part: vec![],
             share: vec![],
             port: vec![],
             firmware: None,
@@ -367,10 +392,7 @@ mod tests {
         assert_eq!(machine.engine.id, QEMU_ENGINE);
         assert_eq!(machine.memory.per_node_mib, 256);
         assert_eq!(machine.stores.0.len(), build.stores.len());
-        assert_eq!(
-            toml::to_string(&machine.to_file()).unwrap(),
-            toml::to_string(&file).unwrap()
-        );
+        assert_eq!(machine.to_file(), file);
         file.format = 4;
         let error = Machine::from_file(&machines, &file).unwrap_err();
         assert_eq!(error.to_string(), "unsupported machine format 4");
@@ -430,15 +452,17 @@ mod tests {
         assert!(!engine.host_gpu());
         engine.set_host_gpu(true);
         assert!(engine.host_gpu());
-        assert_eq!(
-            toml::to_string(&engine).unwrap().trim(),
-            "id = \"qemu\"\n\n[private]\nhost-gpu = true"
-        );
+        assert_eq!(engine.private.to_string().trim(), "host-gpu = true");
         engine.set_host_gpu(false);
         assert!(!engine.host_gpu() && engine.private.is_empty());
-        // The key reads back from a saved file.
-        let read: EngineChoice =
-            toml::from_str("id = \"qemu\"\n[private]\nhost-gpu = true\n").unwrap();
-        assert!(read.host_gpu());
+    }
+
+    #[test]
+    fn each_engine_keeps_its_own_table_across_a_switch() {
+        let mut engine = EngineChoice::qemu(&["-S".into()]);
+        engine.switch("iris");
+        assert_eq!((engine.id.as_str(), engine.extra_args().len()), ("iris", 0));
+        engine.switch(QEMU_ENGINE);
+        assert_eq!(engine, EngineChoice::qemu(&["-S".into()]));
     }
 }

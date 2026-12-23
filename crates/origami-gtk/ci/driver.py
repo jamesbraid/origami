@@ -367,6 +367,11 @@ def ocr_hinv(png):
     return ocr(png) + "\n" + ocr(big)
 
 
+def machine_files(d):
+    """The text of both of a machine's files: what it is, then where and how it runs here."""
+    return "".join(open(os.path.join(d, n)).read() for n in ("machine.toml", "host.toml"))
+
+
 def create_machine(name, preset="octane2-vpro", extra_args=()):
     create_machine_in(lib, name, preset, extra_args)
 
@@ -379,8 +384,8 @@ def create_machine_in(root, name, preset="octane2-vpro", extra_args=()):
         if r.returncode != 0:
             raise SystemExit("create failed: " + r.stderr)
         if extra_args:
-            with open(os.path.join(d, "machine.toml"), "a") as f:
-                f.write("[engine.private]\nextra-args = %s\n" % json.dumps(list(extra_args)))
+            with open(os.path.join(d, "host.toml"), "a") as f:
+                f.write("[engines.qemu]\nextra-args = %s\n" % json.dumps(list(extra_args)))
 
 
 def screen_centre(a, name):
@@ -1080,7 +1085,7 @@ def disks(a):
     """Disks in New Machine and Settings, through the real controls."""
     fixture = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "tests", "fixtures", "machines", "disk-irix-6.5.30.img")
     fixture = os.path.abspath(fixture)
-    toml = lambda n: open(os.path.join(lib, n, "machine.toml")).read()
+    toml = lambda n: machine_files(os.path.join(lib, n))
     made, _ = new_machine(a, "emptybox", "Empty disk")
     check("an empty disk is made with the machine", made is not None and "drives/system" in toml("emptybox"), toml("emptybox")[-300:])
     kept, note = new_machine(a, "copybox", "Your own image", [fixture])
@@ -1142,8 +1147,7 @@ def settings():
     try:
         a.wait("library", lambda: a.state()["library"], 30)
         a.req("open octane2")
-        toml_path = os.path.join(lib, "octane2", "machine.toml")
-        read = lambda: open(toml_path).read()
+        read = lambda: machine_files(os.path.join(lib, "octane2"))
         r = a.req("change memory 512")
         check("memory changes on a stopped machine", r.get("ok") and "512" in read(), r)
         r = a.req("change network private")
@@ -1180,12 +1184,13 @@ def settings():
         check("GPU-accelerated graphics is switched on in Settings", gpu("on", lambda: "host-gpu = true" in read()), read()[:400])
         check("switching it off clears the file's choice", gpu("off", lambda: "host-gpu" not in read()), read()[:400])
         # A refused edit puts the switch back: the core turns it down while the file names another engine.
-        saved = read()
-        open(toml_path, "w").write(saved.replace('id = "qemu"', 'id = "iris"'))
+        host_path = os.path.join(lib, "octane2", "host.toml")
+        saved = open(host_path).read()
+        open(host_path, "w").write(saved.replace('engine = "qemu"', 'engine = "iris"'))
         a.wait("the dialog", lambda: a.req("activate settings.gpu on").get("ok"), 30, 0.5)
         back = a.wait("the switch", lambda: a.req("widget settings.gpu").get("active") is False, 30, 0.5)
         check("a refused GPU-accelerated graphics edit leaves the switch off", back and "host-gpu" not in read(), a.req("widget settings.gpu"))
-        open(toml_path, "w").write(saved)
+        open(host_path, "w").write(saved)
         # An edit rebuilds the dialog; wait until its build count settles before the next one.
         def quiet():
             last, since = None, time.time()
@@ -1266,7 +1271,7 @@ def settings():
             key("Return")
         listed = a.wait("created", lambda: "irisbox" in a.state()["library"], 120, 1) if ready else None
         check("a machine is created on the iris engine", listed is not None, a.state()["library"])
-        text = open(os.path.join(lib, "irisbox", "machine.toml")).read() if listed else ""
+        text = machine_files(os.path.join(lib, "irisbox")) if listed else ""
         check("its machine file names the iris engine", "iris" in text, text[:300])
         a.req("invoke machine.settings octane2")
         time.sleep(3)
@@ -1353,7 +1358,7 @@ def install():
         check("a machine with no disk offers to make one", a.wait("size", lambda: widget("install.disk.size").get("found"), 30, 0.5))
         usable("install.continue")
         press("install.continue")
-        check("the disk is made and the check step opens", at("Check") and "drives/" in open(os.path.join(lib, "origin200", "machine.toml")).read())
+        check("the disk is made and the check step opens", at("Check") and "drives/" in machine_files(os.path.join(lib, "origin200")))
         press("install.check.now")
         passed = a.wait("the check", lambda: text("install.check.status") == "Every disc checked out.", 120, 0.5)
         check("the install media check passes", passed, text("install.check.status"))
@@ -1406,7 +1411,7 @@ def install():
             return widget("install.step").get("found") is False
         gone = a.wait("the window to close", finish, 60, 2)
         check("Finish closes the window", gone, [text("install.step"), text("install.error"), widget("install.continue")])
-        read = lambda: open(os.path.join(lib, "origin200", "machine.toml")).read()
+        read = lambda: machine_files(os.path.join(lib, "origin200"))
         back = a.wait("the network", lambda: 'mode = "user"' in read(), 20, 0.5)
         check("the network is back as it was", back, read()[-400:])
         # Automatic: Start Over brings the Method step back; Install fails without Inst>.
@@ -1481,7 +1486,7 @@ def upgrade():
         opened = a.wait("the machine", lambda: a.machine("older"), 60, 0.5)
         check("the upgraded machine opens", opened, a.state()["chrome"])
         text = open(os.path.join(old, "machine.toml")).read()
-        check("its file is the current format", text.startswith("format = 5"), text[:80])
+        check("its file is the current format", text.startswith("format = 6"), text[:80])
         check("the row no longer says Needs upgrade", words().get("older") != "Needs upgrade", words())
         check("success leaves no dialog or card", not a.req("alert").get("found") and not a.state()["chrome"]["card"], a.state()["chrome"]["card"])
     finally:
@@ -1609,7 +1614,7 @@ def drops():
     try:
         a.wait("library", lambda: a.state()["library"], 30)
         a.req("open octane2")
-        toml = lambda: open(os.path.join(lib, "octane2", "machine.toml")).read()
+        toml = lambda: machine_files(os.path.join(lib, "octane2"))
         r = a.req("drop page " + other)
         check("a file that is no image is refused", r.get("ok") is False, r)
         r = a.req("drop page " + iso)
@@ -1674,9 +1679,8 @@ def cards():
     """The machine page's cards: a machine that cannot start says why in a sentence with its fix and
     the detail behind Show details."""
     create_machine("broken")
-    path = os.path.join(lib, "broken", "machine.toml")
-    gone = '\n[[drive]]\nname = "disk1"\ntype = "disk"\nbus = 0\ntarget = 1\nimage = "drives/gone.qcow2"\nread_only = false\n'
-    open(path, "a").write(gone)
+    for name, drive in (("machine.toml", 'type = "disk"\nbus = 0\ntarget = 1\n'), ("host.toml", 'image = "drives/gone.qcow2"\n')):
+        open(os.path.join(lib, "broken", name), "a").write('\n[[drive]]\nname = "disk1"\n' + drive)
     a = App()
     try:
         a.wait("library", lambda: a.state()["library"], 30)

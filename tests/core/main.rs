@@ -221,7 +221,7 @@ fn processor_memory_and_settings_change_after_creation() {
     ];
     apply_changes(&engine(), &dir, &changes).unwrap();
     let text = fs::read_to_string(dir.join("machine.toml")).unwrap();
-    assert!(text.contains("cpus_per_node = 2"), "{text}");
+    assert!(text.contains("processors = [2]"), "{text}");
     assert!(text.contains("memory_per_node = \"192MiB\""), "{text}");
     assert!(text.contains("prid = \"0xe24\""), "{text}");
     // Repeating them changes nothing, and a later setting keeps the earlier.

@@ -3,13 +3,21 @@
 //! names. Format 2 machines predate the module controller NVRAM store.
 //! Formats 1 to 3 name their graphics with one word, which becomes the
 //! pipes the description describes. Format 4 keeps QEMU's options in `[qemu]`,
-//! which format 5 moves to `[engine]`; each step before it ends at format 4
-//! and the last one writes format 5. A current machine gains the flash store
+//! which format 5 moves to `[engine]`, and format 6 keeps in host.toml with
+//! the rest that is about this computer. Formats 4 and 5 are read as they
+//! are; each step before them ends at format 4. A current machine gains the flash store
 //! each InfiniteReality pipe slot has had since QEMU gave it one.
 
 use crate::describe::Store;
+use crate::error::{Kind, Kinded};
+use crate::graphics::Pipe;
+use crate::model::{EngineChoice, FirmwareRecord, FirstBoot, QEMU_ENGINE};
 use crate::stores::StorePreparer;
-use crate::{resolve, Build, Description, MachineFile, MachineInit, Result};
+use crate::{
+    resolve, Build, Description, Drive, Identity, Machine, MachineFile, MachineInit, Network,
+    PortBinding, Result, Share,
+};
+use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -47,16 +55,14 @@ pub fn upgrade(
         Some(found) if found > i64::from(crate::MACHINE_FORMAT) => {
             return Err(Box::new(crate::TooNew {
                 found,
+                reads: crate::MACHINE_FORMAT,
                 path: Some(path),
             }));
         }
         Some(1) => from_format1(stores, dir, machines, &text, prom, io_prom),
         Some(2) => from_format2(stores, dir, machines, &text, prom, io_prom),
         Some(3) => from_format3(stores, dir, machines, &text, prom, io_prom),
-        Some(current)
-            if current == i64::from(crate::MACHINE_FORMAT)
-                || current == i64::from(crate::FORMAT_WITH_QEMU_TABLE) =>
-        {
+        Some(4..) => {
             return from_current(stores, dir, machines, &text, prom, io_prom).map_err(|error| {
                 format!(
                     "cannot upgrade {}: {error}; its machine.toml is unchanged",
@@ -176,6 +182,16 @@ fn from_current(
     prom: Option<&Path>,
     io_prom: Option<&Path>,
 ) -> Result<Option<Vec<String>>> {
+    let Some(old) = format(text).filter(|old| *old < i64::from(crate::MACHINE_FORMAT)) else {
+        let mut file = crate::read_machine(dir)?;
+        let mut notes = remove_retired(machines, &mut file)?;
+        if !notes.is_empty() {
+            crate::write_machine(dir, &file)?;
+        }
+        let added = add_pipe_flash(stores, dir, machines, &file, prom, io_prom)?;
+        notes.extend(added.unwrap_or_default());
+        return Ok((!notes.is_empty()).then_some(notes));
+    };
     let mut table: toml::Table = toml::from_str(text)?;
     let renamed = renew(
         machines,
@@ -185,7 +201,6 @@ fn from_current(
             .ok_or("no [machine] table")?,
     )?;
     let converted = rename_identity_serial(&mut table);
-    let older = format_of(&table) == Some(i64::from(crate::FORMAT_WITH_QEMU_TABLE));
     let mut file = file_from_table(table)?;
     let removed = remove_retired(machines, &mut file)?;
     let mut notes = removed.clone();
@@ -212,19 +227,13 @@ fn from_current(
         notes.extend(renamed.iter().cloned());
     }
     notes.extend(add_pipe_flash(stores, dir, machines, &file, prom, io_prom)?.unwrap_or_default());
-    if renamed.is_empty() && removed.is_empty() && converted.is_none() && !older {
-        return Ok((!notes.is_empty()).then_some(notes));
-    }
     replace_file(dir, &file)?;
-    if older {
-        notes.push(format!(
-            "machine.toml is now format {}; the format {} file is kept as \
-             machine.toml.format{}, which older Origami releases can read",
-            crate::MACHINE_FORMAT,
-            crate::FORMAT_WITH_QEMU_TABLE,
-            crate::FORMAT_WITH_QEMU_TABLE
-        ));
-    }
+    notes.push(format!(
+        "machine.toml is now format {}, with what is about this computer in host.toml; the \
+         format {old} file is kept as machine.toml.format{old}, which older Origami releases \
+         can read",
+        crate::MACHINE_FORMAT,
+    ));
     Ok(Some(notes))
 }
 
@@ -408,18 +417,181 @@ fn from_format3(
     Ok(notes)
 }
 
-fn format_of(table: &toml::Table) -> Option<i64> {
-    table.get("format")?.as_integer()
-}
-
-/// The machine file `table` holds, which is in format 4's shape while an
+/// The machine `table` describes, which is in format 4's shape while an
 /// upgrade is still working through the earlier formats.
 fn file_from_table(table: toml::Table) -> Result<MachineFile> {
-    if format_of(&table) == Some(i64::from(crate::FORMAT_WITH_QEMU_TABLE)) {
-        let legacy: crate::LegacyFile = toml::Value::Table(table).try_into()?;
-        return Ok(legacy.into());
+    let format = table.get("format").and_then(toml::Value::as_integer);
+    let value = toml::Value::Table(table);
+    if format == Some(i64::from(crate::FORMAT_WITH_QEMU_TABLE)) {
+        return Ok(value.try_into::<Format4>()?.into());
     }
-    Ok(toml::Value::Table(table).try_into()?)
+    Ok(value.try_into::<Format5>()?.into())
+}
+
+/// A format 5 machine.toml, which held the whole machine.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Format5 {
+    #[serde(rename = "format")]
+    _format: u32,
+    machine: Machine,
+    identity: Option<Identity>,
+    #[serde(default)]
+    network: Network,
+    #[serde(default)]
+    pipe: Vec<Pipe>,
+    #[serde(default)]
+    drive: Vec<Drive>,
+    #[serde(default)]
+    share: Vec<Share>,
+    #[serde(default)]
+    port: Vec<PortBinding>,
+    firmware: Option<FirmwareRecord>,
+    firstboot: Option<FirstBoot>,
+    engine: Format5Engine,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Format5Engine {
+    id: String,
+    #[serde(default)]
+    private: toml::Table,
+}
+
+/// A format 4 machine.toml, which kept QEMU's options in `[qemu]`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Format4 {
+    #[serde(rename = "format")]
+    _format: u32,
+    machine: Machine,
+    identity: Option<Identity>,
+    #[serde(default)]
+    network: Network,
+    #[serde(default)]
+    pipe: Vec<Pipe>,
+    #[serde(default)]
+    drive: Vec<Drive>,
+    #[serde(default)]
+    share: Vec<Share>,
+    #[serde(default)]
+    qemu: Format4Qemu,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Format4Qemu {
+    #[serde(default, rename = "extra-args")]
+    extra_args: Vec<String>,
+}
+
+impl From<Format4> for MachineFile {
+    fn from(old: Format4) -> Self {
+        Format5 {
+            _format: old._format,
+            machine: old.machine,
+            identity: old.identity,
+            network: old.network,
+            pipe: old.pipe,
+            drive: old.drive,
+            share: old.share,
+            port: vec![],
+            firmware: None,
+            firstboot: None,
+            engine: Format5Engine {
+                id: QEMU_ENGINE.into(),
+                private: EngineChoice::qemu(&old.qemu.extra_args).private,
+            },
+        }
+        .into()
+    }
+}
+
+impl From<Format5> for MachineFile {
+    fn from(old: Format5) -> Self {
+        let mut machine = old.machine;
+        if let Some(value) = machine.inputs.get_mut("dip-switches") {
+            *value = current_switches(value, machine.nodes);
+        }
+        Self {
+            format: crate::MACHINE_FORMAT,
+            machine,
+            identity: old.identity,
+            network: old.network,
+            pipe: old.pipe,
+            board: vec![],
+            drive: old.drive,
+            part: vec![],
+            share: old.share,
+            port: old.port,
+            firmware: old.firmware,
+            firstboot: old.firstboot,
+            engine: EngineChoice {
+                id: old.engine.id,
+                private: old.engine.private,
+                others: Default::default(),
+            },
+        }
+    }
+}
+
+/// `dip-switches` without the two second names that the machine description
+/// dropped. `pod` was the POD mode that fits the number of nodes.
+fn current_switches(value: &str, nodes: u32) -> String {
+    let pod = if nodes > 1 { "global-pod" } else { "local-pod" };
+    let current = |name: &str| match name {
+        "pod" => pod.to_string(),
+        "skip-prom-diags" => "no-diag".to_string(),
+        name => name.to_string(),
+    };
+    value.split(',').map(current).collect::<Vec<_>>().join(",")
+}
+
+/// Refuse a machine.toml that needs `origami upgrade` before it can be read.
+pub(crate) fn check_readable(text: &str, dir: &Path) -> Result<()> {
+    let path = dir.join(crate::files::MACHINE);
+    let (path, dir) = (path.display(), dir.display());
+    // Format 1 has sections the current format refuses, so check it first.
+    let release = match format(text) {
+        Some(1) => Some("0.1"),
+        Some(2) => Some("0.2"),
+        Some(3) => Some("0.3"),
+        _ => None,
+    };
+    if let Some(release) = release {
+        return Err(Kinded::new(
+            Kind::NeedsUpgrade,
+            format!("{path} is from Origami {release}; upgrade it once with origami upgrade {dir}"),
+        )
+        .into());
+    }
+    let Ok(table) = toml::from_str::<toml::Table>(text) else {
+        return Ok(());
+    };
+    // A machine made against the version 2 machine list stored a node board,
+    // which version 3 folds into the topology name.
+    if table.get("machine").and_then(|m| m.get("board")).is_some() {
+        return Err(Kinded::new(
+            Kind::NeedsUpgrade,
+            format!(
+                "{path} stores a node board, which the machine list no longer takes apart from the \
+                 topology; upgrade it once with origami upgrade {dir}"
+            ),
+        )
+        .into());
+    }
+    // An unreleased build kept the emu-id as `[identity] serial`, which is
+    // the system serial as text now.
+    let serial = table.get("identity").and_then(|i| i.get("serial"));
+    if serial.is_some_and(toml::Value::is_integer) {
+        return Err(format!(
+            "{path} has the emu-id as [identity] serial, as an unreleased build wrote it; upgrade \
+             it once with origami upgrade {dir}"
+        )
+        .into());
+    }
+    Ok(())
 }
 
 fn replace_file(dir: &Path, file: &MachineFile) -> Result<()> {

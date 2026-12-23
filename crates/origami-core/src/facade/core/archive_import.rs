@@ -44,12 +44,23 @@ impl Core {
                         "A machine with that name already exists.",
                     ));
                 }
-                let config = fs::symlink_metadata(source.join("machine.toml"))?;
-                if !config.is_file() || config.len() > 256 * 1024 {
-                    return Err(CoreError::new(
-                        ErrorKind::Invalid,
-                        "The archive's machine file is invalid.",
-                    ));
+                for name in ["machine.toml", "host.toml"] {
+                    let config = match fs::symlink_metadata(source.join(name)) {
+                        // An archive may leave out what is only a starting point.
+                        Err(error)
+                            if name == "host.toml"
+                                && error.kind() == std::io::ErrorKind::NotFound =>
+                        {
+                            continue
+                        }
+                        found => found?,
+                    };
+                    if !config.is_file() || config.len() > 256 * 1024 {
+                        return Err(CoreError::new(
+                            ErrorKind::Invalid,
+                            "The archive's machine file is invalid.",
+                        ));
+                    }
                 }
                 static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
                 let stage = root.join(format!(
@@ -62,7 +73,7 @@ impl Core {
                 copy_machine_files(&source, &stage, control)?;
                 let text = fs::read_to_string(stage.join("machine.toml"))?;
                 if origami_machine::migrate::format(&text).is_some_and(|format| {
-                    (1..i64::from(origami_machine::MACHINE_FORMAT)).contains(&format)
+                    (1..=i64::from(origami_machine::FORMAT_WITH_QEMU_TABLE)).contains(&format)
                 }) {
                     reject_overlay_state(&stage)?;
                     let table: toml::Table = toml::from_str(&text)
@@ -85,21 +96,29 @@ impl Core {
                     sync_published(&destination)?;
                     return Ok(Some(destination.to_string_lossy().into_owned()));
                 }
-                let file = origami_machine::read_machine(&stage).map_err(CoreError::machine)?;
+                let mut file = origami_machine::read_machine(&stage).map_err(CoreError::machine)?;
                 validate_archive(&file, &stage)?;
-                let (index, model) = inner.model_of(&file)?;
+                let (index, mut model) = inner.model_of(&file)?;
                 let engine = &inner.engines[index];
-                if engine.info().id != file.engine.id {
-                    return Err(CoreError::new(
-                        ErrorKind::Unsupported,
-                        "The archive's engine is unavailable.",
-                    ));
+                let id = engine.info().id;
+                if id != file.engine.id {
+                    // Saved disk changes are in the other engine's own form.
+                    if has_overlays(&stage) {
+                        return Err(CoreError::new(
+                            ErrorKind::Unsupported,
+                            "The archive's engine is unavailable, and it holds disk changes only \
+                             that engine reads.",
+                        ));
+                    }
+                    file.engine.switch(&id);
+                    model.engine = file.engine.clone();
+                    origami_machine::write_machine(&stage, &file).map_err(CoreError::machine)?;
                 }
                 rebind_overlays(&file, &stage, &destination, engine.as_ref(), control)?;
                 let machines = inner.describe(index)?;
                 let missing_external = file.drive.iter().any(|drive| {
                     let path = Path::new(&drive.image);
-                    path.is_absolute() && !path.is_file()
+                    drive.image.is_empty() || path.is_absolute() && !path.is_file()
                 });
                 let offering = if missing_external {
                     machines.build(&file.machine).map_err(CoreError::machine)?
@@ -162,6 +181,12 @@ fn reject_overlay_state(root: &Path) -> CoreResult<()> {
         }
     }
     Ok(())
+}
+
+fn has_overlays(root: &Path) -> bool {
+    ["state/overlays", "state/iris-overlays"]
+        .iter()
+        .any(|name| root.join(name).exists())
 }
 
 fn rebind_overlays(
@@ -334,15 +359,9 @@ fn rebind_overlays(
 }
 
 fn validate_archive(file: &MachineFile, root: &Path) -> CoreResult<()> {
-    if file.format != origami_machine::MACHINE_FORMAT {
-        return Err(CoreError::new(
-            ErrorKind::Unsupported,
-            "This archive uses unsupported settings or an older machine format.",
-        ));
-    }
     for drive in &file.drive {
         let path = Path::new(&drive.image);
-        if path.is_absolute() {
+        if path.is_absolute() || drive.image.is_empty() {
             continue;
         }
         let mut components = path.components();

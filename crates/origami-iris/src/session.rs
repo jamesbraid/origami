@@ -70,7 +70,7 @@ pub(crate) fn launch(
     fs::create_dir_all(dir.join("logs"))?;
     origami_qemu::runtime::clear_start_cancel(dir);
     let machine_file = dir.join("state/iris-launch.toml");
-    fs::write(&machine_file, &plan.machine)?;
+    fs::write(&machine_file, toml::to_string(&plan.machine)?)?;
     let log_path = dir.join("logs/runner.log");
     let log = OpenOptions::new()
         .create(true)
@@ -650,7 +650,10 @@ mod tests {
         let plan = IrisPlan {
             runner,
             options: Default::default(),
-            machine: String::new(),
+            machine: origami_machine::files::Texts {
+                machine: String::new(),
+                host: String::new(),
+            },
             name: "cancel".into(),
             hold: false,
             removable: vec![],

@@ -170,7 +170,7 @@ fn fixture(h: &dyn Harness, name: &str, stores: bool) -> Fixture {
     let mut machine = Machine::from_build(&build, None, None, vec![], BTreeMap::new());
     machine.engine = EngineChoice {
         id: h.engine().info().id,
-        private: Default::default(),
+        ..Default::default()
     };
     let targets = &build.scsi_buses[0].targets;
     let disk = h

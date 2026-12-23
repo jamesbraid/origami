@@ -1295,7 +1295,7 @@ pub struct RunArgs {
     /// Enable QEMU GDB stub on TCP PORT (default ephemeral loopback port when flag is passed)
     #[arg(long, value_name = "PORT", num_args = 0..=1, default_missing_value = "0")]
     pub gdb: Option<u16>,
-    /// Extra engine argument, appended after `[engine.private]` extra-args (repeatable)
+    /// Extra engine argument, appended after the machine's own extra-args (repeatable)
     #[arg(long = "engine-arg", value_name = "ARG", allow_hyphen_values = true)]
     pub engine_args: Vec<String>,
 }
@@ -1317,7 +1317,7 @@ pub struct ServeArgs {
     pub iris: Option<PathBuf>,
     #[command(flatten)]
     pub display: DisplayArgs,
-    /// Extra engine argument, appended after `[engine.private]` extra-args (repeatable)
+    /// Extra engine argument, appended after the machine's own extra-args (repeatable)
     #[arg(long = "engine-arg", value_name = "ARG", allow_hyphen_values = true)]
     pub engine_args: Vec<String>,
     /// Start the guest paused until resumed

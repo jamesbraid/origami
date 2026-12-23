@@ -724,17 +724,7 @@ impl Machine {
                             .join("/");
                         crate::inspect::check(machine.engine.as_ref(), dir, &file)
                             .map_err(CoreError::machine)?;
-                        let text = toml::to_string_pretty(&file).map_err(|error| {
-                            CoreError::new(ErrorKind::Invalid, error.to_string())
-                        })?;
-                        let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
-                        temporary.write_all(text.as_bytes())?;
-                        temporary.as_file().sync_all()?;
-                        temporary
-                            .persist(dir.join("machine.toml"))
-                            .map_err(|error| error.error)?;
-                        #[cfg(unix)]
-                        std::fs::File::open(dir)?.sync_all()?;
+                        origami_machine::write_machine(dir, &file).map_err(CoreError::machine)?;
                         if let Some(parent) = old.parent().and_then(Path::parent) {
                             if parent.parent() == Some(root.as_path())
                                 && parent.file_name().is_some_and(|n| {

@@ -62,13 +62,20 @@ fn every_change_kind_edits_the_stopped_machine() {
     assert_eq!(s.network.mode, OrigamiNetworkMode::None);
     assert!(s.forwards.is_empty() && s.shares.is_empty());
     // There is no change to attach with, so give the file a drive by hand.
-    let toml = std::path::Path::new(&lab.key).join("machine.toml");
-    let mut text = std::fs::read_to_string(&toml).unwrap();
-    text += &format!(
-        "\n[[drive]]\nname = \"cdrom2\"\ntype = \"cdrom\"\nbus = 0\ntarget = 2\nimage = {:?}\nread_only = true\n",
-        image.to_str().unwrap()
+    let append = |file: &str, drive: String| {
+        let path = std::path::Path::new(&lab.key).join(file);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            format!("{text}\n[[drive]]\nname = \"cdrom2\"\n{drive}\n"),
+        )
+        .unwrap();
+    };
+    append(
+        "machine.toml",
+        "type = \"cdrom\"\nbus = 0\ntarget = 2".into(),
     );
-    std::fs::write(&toml, text).unwrap();
+    append("host.toml", format!("image = {image:?}\nread_only = true"));
     assert_eq!(machine.settings().unwrap().drives.len(), 1);
     machine
         .apply_change(OrigamiChange::DetachDrive {

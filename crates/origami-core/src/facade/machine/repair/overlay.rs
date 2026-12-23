@@ -1,4 +1,5 @@
 use super::*;
+use origami_machine::{files::Texts, MachineFile};
 use serde::{Deserialize, Serialize};
 use std::os::unix::ffi::OsStrExt;
 
@@ -437,11 +438,11 @@ pub(super) fn reconcile(dir: &Path) -> CoreResult<()> {
         std::fs::remove_file(stage_owner)?;
         sync_dir(&staged)?;
     }
-    let old_config = bounded(&journal.join("old-config"), 262144)?;
-    let new_config = bounded(&journal.join("new-config"), 262144)?;
+    let old_config = read_config(&journal.join("old-config"))?;
+    let new_config = read_config(&journal.join("new-config"))?;
     let old_base = bounded(&journal.join("old-base"), 4096)?;
     let new_base = bounded(&journal.join("new-base"), 4096)?;
-    let current_config = bounded(&dir.join("machine.toml"), 262144)?;
+    let current_config = origami_machine::read_machine(dir).map_err(CoreError::machine)?;
     let want = if current_config == old_config {
         &old_base
     } else if current_config == new_config {
@@ -478,6 +479,22 @@ pub(super) fn reconcile(dir: &Path) -> CoreResult<()> {
     publish_marker(&journal, "cleanup", b"done\n")?;
     remove_overlay(&staged, &intent.root)?;
     remove_journal(&journal)
+}
+
+fn config_bytes(file: &MachineFile) -> origami_machine::Result<Vec<u8>> {
+    Ok(toml::to_string(&Texts::of(file)?)?.into_bytes())
+}
+
+/// The machine a journal recorded. An earlier release's journal holds the
+/// machine.toml of its time.
+fn read_config(path: &Path) -> CoreResult<MachineFile> {
+    let text = String::from_utf8(bounded(path, 262144)?)
+        .map_err(|e| CoreError::new(ErrorKind::Invalid, e.to_string()))?;
+    match toml::from_str::<Texts>(&text) {
+        Ok(texts) => texts.parse(),
+        Err(_) => MachineFile::parse(&text),
+    }
+    .map_err(CoreError::machine)
 }
 
 fn copy_overlay_file(source: &Path, destination: &Path, control: &OpControl) -> CoreResult<()> {
@@ -595,11 +612,11 @@ pub(super) fn repair_overlay(
         })?;
     let new_base = serde_json::to_vec(&rebound)
         .map_err(|e| CoreError::new(ErrorKind::Invalid, e.to_string()))?;
-    let old_config = bounded(&dir.join("machine.toml"), 262144)?;
-    let new_config = toml::to_string_pretty(updated)
-        .map_err(|e| CoreError::new(ErrorKind::Invalid, e.to_string()))?
-        .into_bytes();
-    if new_config.len() > 262144 {
+    let old_config = origami_machine::read_machine(dir)
+        .and_then(|file| config_bytes(&file))
+        .map_err(CoreError::machine)?;
+    let new_config = config_bytes(updated).map_err(CoreError::machine)?;
+    if old_config.len().max(new_config.len()) > 262144 {
         return Err(CoreError::new(
             ErrorKind::Invalid,
             "The machine settings are too large.",
@@ -663,13 +680,7 @@ pub(super) fn repair_overlay(
         sync_dir(&staged)?;
         exchange(&live, &staged)?;
         sync_dir(live.parent().unwrap())?;
-        let mut config_published = false;
-        super::publish_config(
-            dir,
-            updated,
-            &journal.join("publish-config"),
-            &mut config_published,
-        )?;
+        origami_machine::write_machine(dir, updated).map_err(CoreError::machine)?;
         reconcile(dir)?;
         Ok(())
     })();
@@ -746,7 +757,25 @@ mod tests {
 
     #[test]
     fn interrupted_exchange_rolls_back_when_config_is_old_and_finishes_when_new() {
-        for committed in [false, true] {
+        // An earlier release's journal holds each machine.toml as it was.
+        let format5 = |image: &str| {
+            format!(
+                "format = 5\n[machine]\nmodel = \"o\"\ntopology = \"o\"\npopulation = [1]\nnodes = 1\n\
+                 cpus_per_node = 1\nmemory_per_node = \"1MiB\"\n[[drive]]\nname = \"system\"\n\
+                 type = \"disk\"\nbus = 0\ntarget = 1\nimage = \"{image}\"\n[engine]\nid = \"qemu\"\n"
+            )
+        };
+        let settings = [format5("old.chd"), format5("new.chd")];
+        for (committed, earlier) in [(false, false), (true, false), (false, true), (true, true)] {
+            let [old, new] = settings.each_ref().map(|text| {
+                let file = MachineFile::parse(text).unwrap();
+                let bytes = config_bytes(&file).unwrap();
+                if earlier {
+                    text.clone().into_bytes()
+                } else {
+                    bytes
+                }
+            });
             let temp = tempfile::tempdir().unwrap();
             let dir = temp.path();
             let key = "a".repeat(64);
@@ -757,28 +786,21 @@ mod tests {
             std::fs::create_dir_all(&journal).unwrap();
             std::fs::create_dir_all(&live).unwrap();
             std::fs::create_dir(&staged).unwrap();
-            let (live_base, staged_base, config) = if committed {
-                (
-                    b"old".as_slice(),
-                    b"new".as_slice(),
-                    b"new settings".as_slice(),
-                )
+            let (live_base, staged_base) = if committed {
+                (b"old".as_slice(), b"new".as_slice())
             } else {
-                (
-                    b"new".as_slice(),
-                    b"old".as_slice(),
-                    b"old settings".as_slice(),
-                )
+                (b"new".as_slice(), b"old".as_slice())
             };
             std::fs::write(live.join("base.json"), live_base).unwrap();
             std::fs::write(live.join("disk.qcow2"), b"guest writes").unwrap();
             std::fs::write(staged.join("base.json"), staged_base).unwrap();
             std::fs::write(staged.join("disk.qcow2"), b"guest writes").unwrap();
-            std::fs::write(dir.join("machine.toml"), config).unwrap();
+            let current = MachineFile::parse(&settings[usize::from(committed)]).unwrap();
+            origami_machine::write_machine(dir, &current).unwrap();
             for (name, data) in [
                 ("owner", OWNER),
-                ("old-config", b"old settings"),
-                ("new-config", b"new settings"),
+                ("old-config", old.as_slice()),
+                ("new-config", new.as_slice()),
                 ("old-base", b"old"),
                 ("new-base", b"new"),
             ] {

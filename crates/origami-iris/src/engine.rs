@@ -9,6 +9,7 @@ use origami_engine::{
     Result, RunnerOptions, Session, Wake, Wiring,
 };
 use origami_machine::dir::MachineDir;
+use origami_machine::files::Texts;
 use origami_machine::model::Machine;
 use origami_machine::stores::FirmwareSet;
 use origami_machine::Build;
@@ -67,7 +68,7 @@ pub(crate) struct IrisPlan {
     pub options: RunnerOptions,
     /// The machine as planned, in machine file form: the runner reads it,
     /// so a launch does not depend on what `machine.toml` says.
-    pub machine: String,
+    pub machine: Texts,
     pub name: String,
     pub hold: bool,
     /// Drives that take media, by guest name.
@@ -223,7 +224,7 @@ impl Engine for IrisEngine {
         let plan = IrisPlan {
             runner: self.runner.clone(),
             options: self.options.clone(),
-            machine: toml::to_string_pretty(&file)?,
+            machine: Texts::of(&file)?,
             name: w.name.clone(),
             hold: w.paused,
             removable: m

@@ -49,7 +49,7 @@ impl Engine for Probe {
         let mut m = m.clone();
         m.engine = EngineChoice {
             id: ID.into(),
-            private: Default::default(),
+            ..Default::default()
         };
         self.fake.validate(&m, dir)
     }
@@ -209,7 +209,29 @@ fn a_batch_is_one_write_and_reports_each_step() {
     let file = open(&f.engine, &f.dir).unwrap().file;
     assert_eq!(file.drive[0].name, "system");
     assert_eq!(file.network.forward[0].name, "web");
-    assert!(!f.dir.join("machine.toml.tmp").exists());
+    assert!(!f.dir.join("machine.toml.new").exists());
+}
+
+#[test]
+fn attaching_an_image_gives_it_to_the_drive_that_came_without_one() {
+    let f = fixture();
+    apply_change(&f.engine, &f.dir, &attach(&f.image, 2)).unwrap();
+    apply_change(&f.engine, &f.dir, &attach(&f.image, 3)).unwrap();
+    let mut file = origami_machine::read_machine(&f.dir).unwrap();
+    file.drive[0].name = "mine".into();
+    file.drive[0].serial = Some("S1".into());
+    for drive in &mut file.drive {
+        drive.image.clear();
+    }
+    origami_machine::write_machine(&f.dir, &file).unwrap();
+    apply_change(&f.engine, &f.dir, &attach(&f.image, 2)).unwrap();
+    let drives = origami_machine::read_machine(&f.dir).unwrap().drive;
+    assert_eq!(drives.len(), 2);
+    assert_eq!(
+        (drives[0].name.as_str(), drives[0].serial.as_deref()),
+        ("mine", Some("S1"))
+    );
+    assert!(!drives[0].image.is_empty() && drives[1].image.is_empty());
 }
 
 #[test]
@@ -353,10 +375,10 @@ fn the_host_gpu_is_kept_for_a_board_that_can_draw_there_and_refused_for_one_that
     assert!(!open(&engine, &fuel).unwrap().file.engine.host_gpu());
     apply_change(&engine, &fuel, &Change::SetHostGpu(true)).unwrap();
     assert!(open(&engine, &fuel).unwrap().file.engine.host_gpu());
-    let text = fs::read_to_string(fuel.join("machine.toml")).unwrap();
+    let text = fs::read_to_string(fuel.join("host.toml")).unwrap();
     assert!(text.contains("host-gpu = true"), "{text}");
     apply_change(&engine, &fuel, &Change::SetHostGpu(false)).unwrap();
-    let text = fs::read_to_string(fuel.join("machine.toml")).unwrap();
+    let text = fs::read_to_string(fuel.join("host.toml")).unwrap();
     assert!(!text.contains("host-gpu"), "{text}");
     // An Origin 200 with no graphics board has nothing to draw there.
     let origin = listed_machine(root.path(), &engine, "origin200-1");

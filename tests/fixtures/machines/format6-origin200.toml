@@ -1,0 +1,8 @@
+format = 6
+product = "origin200"
+processors = [1]
+memory_per_node = "256MiB"
+
+[identity]
+mac = "08:00:69:12:34:56"
+emu-id = 7

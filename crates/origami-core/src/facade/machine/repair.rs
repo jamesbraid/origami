@@ -29,8 +29,12 @@ fn private_file(path: &Path) -> CoreResult<std::fs::File> {
     Ok(options.open(path)?)
 }
 
-fn missing(path: &Path) -> CoreResult<bool> {
-    match std::fs::metadata(path) {
+fn missing(dir: &Path, drive: &origami_machine::Drive) -> CoreResult<bool> {
+    // The machine came without this drive's image.
+    if drive.image.is_empty() {
+        return Ok(true);
+    }
+    match std::fs::metadata(origami_machine::resolve(dir, &drive.image)) {
         Ok(m) if m.is_file() => Ok(false),
         Ok(_) => Err(CoreError::new(
             ErrorKind::Invalid,
@@ -115,24 +119,6 @@ fn copy_disk(
         ));
     }
     Ok(path)
-}
-
-fn publish_config(
-    dir: &Path,
-    file: &origami_machine::MachineFile,
-    temporary: &Path,
-    published: &mut bool,
-) -> CoreResult<()> {
-    let bytes = toml::to_string_pretty(file)
-        .map_err(|e| CoreError::new(ErrorKind::Invalid, e.to_string()))?;
-    let mut output = private_file(temporary)?;
-    output.write_all(bytes.as_bytes())?;
-    output.sync_all()?;
-    std::fs::rename(temporary, dir.join("machine.toml"))?;
-    *published = true;
-    #[cfg(unix)]
-    std::fs::File::open(dir)?.sync_all()?;
-    Ok(())
 }
 
 fn candidate_dir(dir: &Path, bus: u32, target: u32, slot: char) -> PathBuf {
@@ -264,7 +250,7 @@ impl Machine {
         let dir = self.inner.dir.path();
         let file = origami_machine::read_machine(dir).map_err(CoreError::machine)?;
         for drive in file.drive.iter().filter(|d| d.kind == "disk") {
-            if missing(&origami_machine::resolve(dir, &drive.image))? {
+            if missing(dir, drive)? {
                 return Ok(Some(drive.name.clone()));
             }
         }
@@ -298,7 +284,7 @@ impl Machine {
                 }
                 let index = matches[0];
                 let found = &file.drive[index];
-                if !missing(&origami_machine::resolve(dir, &found.image))? {
+                if !missing(dir, found)? {
                     return Err(CoreError::new(
                         ErrorKind::Invalid,
                         "The disk is already available.",
@@ -370,7 +356,7 @@ impl Machine {
                     let mut check_file = file.clone();
                     let mut present = Vec::with_capacity(check_file.drive.len());
                     for disk in &check_file.drive {
-                        present.push(!missing(&origami_machine::resolve(dir, &disk.image))?);
+                        present.push(!missing(dir, disk)?);
                     }
                     let remaining_missing = present.iter().any(|is_present| !is_present);
                     let mut position = 0;
@@ -408,7 +394,7 @@ impl Machine {
                     }
                     if !overlay_done {
                         control.publish(|| {
-                            publish_config(dir, &file, &folder.join("new-config"), &mut published)
+                            origami_machine::write_machine(dir, &file).map_err(CoreError::machine)
                         })?;
                     }
                     if remaining_missing {

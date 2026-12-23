@@ -1,0 +1,29 @@
+format = 6
+product = "octane2"
+processors = [1]
+memory_per_node = "512MiB"
+console = "serial1"
+
+[identity]
+mac = "08:00:69:ab:cd:ef"
+emu-id = 12
+
+[settings]
+prid = "0xf14"
+
+[[graphics]]
+slot = "xio"
+family = "impact"
+board = "vpro"
+
+[[drive]]
+name = "system"
+type = "disk"
+bus = 0
+target = 1
+
+[[drive]]
+name = "cdrom4"
+type = "cdrom"
+bus = 0
+target = 4

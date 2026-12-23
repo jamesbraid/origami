@@ -68,7 +68,7 @@ fn a_machine_starts_on_the_default_subnet() {
     let machine = machine(root.path());
     let show = ok(root.path(), &["config", "show", "-m", &machine]);
     assert!(show.contains("subnet: 10.98.0.0/24"), "{show}");
-    let toml = fs::read_to_string(Path::new(&machine).join("machine.toml")).unwrap();
+    let toml = fs::read_to_string(Path::new(&machine).join("host.toml")).unwrap();
     assert!(!toml.contains("subnet"), "{toml}");
     let command = ok(root.path(), &["info", "--command", "-m", &machine]);
     assert!(
@@ -100,7 +100,7 @@ fn the_user_network_follows_the_subnet() {
             && out.contains("10.98.0.0/24"),
         "{out}"
     );
-    let toml = fs::read_to_string(Path::new(&machine).join("machine.toml")).unwrap();
+    let toml = fs::read_to_string(Path::new(&machine).join("host.toml")).unwrap();
     assert!(toml.contains("subnet = \"10.42.0.0/24\""), "{toml}");
 
     let command = ok(root.path(), &["info", "--command", "-m", &machine]);
@@ -216,11 +216,11 @@ fn only_private_slash_24_subnets_are_accepted() {
         "{err}"
     );
     // Nothing above changed the machine.
-    let toml = fs::read_to_string(Path::new(&machine).join("machine.toml")).unwrap();
+    let toml = fs::read_to_string(Path::new(&machine).join("host.toml")).unwrap();
     assert!(!toml.contains("subnet"), "{toml}");
 
     // A hand-edited file is checked too.
-    let path = Path::new(&machine).join("machine.toml");
+    let path = Path::new(&machine).join("host.toml");
     let edited = toml.replace("[network]", "[network]\nsubnet = \"8.8.8.0/24\"");
     assert_ne!(edited, toml);
     fs::write(&path, edited).unwrap();

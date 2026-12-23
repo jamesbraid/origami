@@ -53,7 +53,7 @@ fn share_adds_lists_and_removes_a_folder() {
     let out = ok(root.path(), &["share", "add", "-m", &machine, "src", code]);
     assert!(out.contains("mkdir -p /mnt/src"), "{out}");
     assert!(out.contains("mount 10.98.0.4:/src /mnt/src"), "{out}");
-    let toml = fs::read_to_string(Path::new(&machine).join("machine.toml")).unwrap();
+    let toml = fs::read_to_string(Path::new(&machine).join("host.toml")).unwrap();
     assert!(
         toml.contains("[[share]]") && toml.contains("name = \"src\""),
         "{toml}"
@@ -74,7 +74,7 @@ fn share_adds_lists_and_removes_a_folder() {
     assert!(err.contains("not a directory"), "{err}");
 
     ok(root.path(), &["share", "rm", "-m", &machine, "src"]);
-    let toml = fs::read_to_string(Path::new(&machine).join("machine.toml")).unwrap();
+    let toml = fs::read_to_string(Path::new(&machine).join("host.toml")).unwrap();
     assert!(!toml.contains("[[share]]"), "{toml}");
     let err = fail(root.path(), &["share", "rm", "-m", &machine, "src"]);
     assert!(err.contains("unknown share"), "{err}");

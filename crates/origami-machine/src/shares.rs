@@ -463,6 +463,8 @@ mod tests {
             },
             pipe: vec![],
             drive: vec![],
+            board: vec![],
+            part: vec![],
             share: vec![Share {
                 name: "src".into(),
                 path: std::env::temp_dir(),
@@ -494,6 +496,7 @@ mod tests {
         f.identity = Some(Identity {
             mac: "08:00:69:12:34:56".into(),
             emu_id: None,
+            serial: None,
         });
         let a = address(&f).unwrap();
         assert_eq!((a.ip.to_string(), a.prefix), ("192.168.1.50".into(), 24));
@@ -565,6 +568,7 @@ mod tests {
         f.identity = Some(Identity {
             mac: "08:00:69:12:34:56".into(),
             emu_id: None,
+            serial: None,
         });
         let running = start_private(&machine, &f, root.path()).unwrap().unwrap();
         let endpoint = running.hosted_endpoint().unwrap();
@@ -636,10 +640,7 @@ mod tests {
         let path = root.path().join("lab.sock");
         let mut f = file("private");
         f.share.clear();
-        f.identity = Some(Identity {
-            mac: "08:00:69:12:34:56".into(),
-            emu_id: None,
-        });
+        f.identity = Some(Identity::new("08:00:69:12:34:56", None));
         f.network.endpoint = Some(path.to_str().unwrap().into());
 
         // Another server's socket is left alone, with no connection made.
@@ -673,6 +674,7 @@ mod tests {
         f.identity = Some(Identity {
             mac: "08:00:69:12:34:56".into(),
             emu_id: None,
+            serial: None,
         });
         let dir = Path::new("/nonexistent/machine");
         let running = start(dir, &f).unwrap().expect("hosted");
@@ -722,10 +724,7 @@ mod tests {
         use std::io::{Read, Write};
         let mut f = file("private");
         f.share.clear();
-        f.identity = Some(Identity {
-            mac: "08:00:69:12:34:56".into(),
-            emu_id: None,
-        });
+        f.identity = Some(Identity::new("08:00:69:12:34:56", None));
         let state = Path::new("/nonexistent/eph-1-2");
         let machine = Path::new("/nonexistent/indy");
         let running = start_with_pcap(state, machine, &f, None).unwrap().unwrap();

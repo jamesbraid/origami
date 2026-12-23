@@ -15,6 +15,7 @@ private const val MAX_DIRECTORY_ENTRIES = 10_000
 private const val MAX_NAME_LENGTH = 255
 private const val MAX_DOCUMENT_ID_LENGTH = 4096
 private const val MAX_ARCHIVE_BYTES = 1_099_511_627_776L
+private val MACHINE_FILES = setOf("machine.toml", "host.toml")
 private val MACHINE_ROOT_DIRECTORIES = setOf("state", "drives", "logs")
 private data class ArchiveDocument(val id: String, val name: String, val directory: Boolean, val size: Long?)
 
@@ -73,7 +74,7 @@ internal class MachineArchiveDocuments(
 
     private fun supportedRoot(entry: ArchiveDocument): Boolean {
         if (entry.directory) return entry.name in MACHINE_ROOT_DIRECTORIES
-        if (entry.name == "machine.toml") return true
+        if (entry.name in MACHINE_FILES) return true
         val prefix = "machine.toml.format"
         if (!entry.name.startsWith(prefix)) return false
         val digits = entry.name.removePrefix(prefix)
@@ -99,7 +100,7 @@ internal class MachineArchiveDocuments(
                     copyFrom(entry.id, file, depth + 1)
                 } else {
                     val remaining = budget - copied
-                    val limit = if (depth == 0 && entry.name == "machine.toml") minOf(remaining, 256L * 1024) else remaining
+                    val limit = if (depth == 0 && entry.name in MACHINE_FILES) minOf(remaining, 256L * 1024) else remaining
                     if (entry.size != null && entry.size > limit) invalid()
                     val uri = DocumentsContract.buildDocumentUriUsingTree(tree, entry.id)
                     val descriptor = resolver.openFileDescriptor(uri, "r", cancellation.signal)

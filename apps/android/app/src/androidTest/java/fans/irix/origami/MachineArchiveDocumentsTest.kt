@@ -39,6 +39,7 @@ class MachineArchiveDocumentsTest {
         var exportedName: String? = null
         try {
             source.resolve("machine.toml").writeText("name = 'Indy'\n")
+            source.resolve("host.toml").writeText("engine = 'iris'\n")
             source.resolve("machine.toml.format0004").writeText("old machine settings\n")
             source.resolve("drives").mkdir()
             source.resolve("drives/disk.img").writeBytes(byteArrayOf(0, 1, 2, 3))
@@ -54,6 +55,7 @@ class MachineArchiveDocumentsTest {
                 MachineArchiveDocuments(context.contentResolver, importedTree, cancellation).importTo(restored)
             }
             assertArrayEquals(source.resolve("machine.toml").readBytes(), restored.resolve("machine.toml").readBytes())
+            assertArrayEquals(source.resolve("host.toml").readBytes(), restored.resolve("host.toml").readBytes())
             assertArrayEquals(source.resolve("machine.toml.format0004").readBytes(), restored.resolve("machine.toml.format0004").readBytes())
             assertArrayEquals(source.resolve("drives/disk.img").readBytes(), restored.resolve("drives/disk.img").readBytes())
             DocumentsContract.createDocument(context.contentResolver, folder, "application/octet-stream", "unrelated")!!

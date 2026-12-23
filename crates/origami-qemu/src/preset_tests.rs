@@ -25,6 +25,8 @@ fn file(o: &Build) -> MachineFile {
         network: Network::default(),
         pipe: vec![],
         drive: vec![],
+        board: vec![],
+        part: vec![],
         share: vec![],
         port: vec![],
         firmware: None,

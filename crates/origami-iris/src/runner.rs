@@ -16,7 +16,8 @@ use origami_machine::control::{
     copy_stores_for_ephemeral, lock_for_edit, reap_orphaned_ephemerals, EphemeralDir,
 };
 use origami_machine::dir::MachineDir;
-use origami_machine::{read_machine, MachineFile};
+use origami_machine::files::Texts;
+use origami_machine::read_machine;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -97,7 +98,7 @@ pub fn serve_with_options(
     origami_host::apply_host_tuning();
     install_panic_exit();
     let file = match machine_file {
-        Some(path) => MachineFile::parse(&std::fs::read_to_string(path)?)?,
+        Some(path) => toml::from_str::<Texts>(&std::fs::read_to_string(path)?)?.parse()?,
         None => read_machine(dir)?,
     };
     let machines = describe::description();

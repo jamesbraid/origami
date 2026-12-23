@@ -55,7 +55,7 @@ fn attach(root: &Path, machine: &Path, image: &Path, extra: &[&str]) -> Output {
 }
 
 fn drives(machine: &Path) -> String {
-    fs::read_to_string(machine.join("machine.toml")).unwrap()
+    fs::read_to_string(machine.join("host.toml")).unwrap()
 }
 
 #[test]

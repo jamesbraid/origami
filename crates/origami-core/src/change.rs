@@ -164,7 +164,6 @@ pub(crate) fn apply_changes_with(
             for path in &staged.created {
                 let _ = fs::remove_file(path);
             }
-            let _ = fs::remove_file(staged.scratch());
             Err(error)
         }
     }
@@ -207,15 +206,15 @@ struct Staged<'a> {
 
 impl Staged<'_> {
     fn check(&self) -> Result<Arc<Description>> {
-        check(self.engine, self.dir, &self.file)
+        // A machine whose images are elsewhere can still be changed, and has
+        // to be, to be given them.
+        let mut file = self.file.clone();
+        file.drive.retain(|drive| !drive.image.is_empty());
+        check(self.engine, self.dir, &file)
     }
 
     fn build(&self, machines: &Description) -> Result<Build> {
         machines.build(&self.file.machine)
-    }
-
-    fn scratch(&self) -> PathBuf {
-        self.dir.join("machine.toml.tmp")
     }
 
     fn step(&mut self, change: &Change) -> Result<()> {
@@ -342,7 +341,7 @@ impl Staged<'_> {
                         .join("/"),
                     None => path.display().to_string(),
                 };
-                self.file.drive.push(Drive {
+                let drive = Drive {
                     name: match request.bus {
                         0 => format!("{kind}{}", request.target),
                         bus => format!("{kind}{bus}-{}", request.target),
@@ -357,7 +356,25 @@ impl Staged<'_> {
                     product: request.product.clone(),
                     serial: request.serial.clone(),
                     vendor_specific: request.vendor_specific.clone(),
+                };
+                // The machine's own drive, which came here without its image.
+                let waiting = self.file.drive.iter_mut().find(|old| {
+                    old.image.is_empty()
+                        && (&old.kind, old.bus, old.target)
+                            == (&drive.kind, drive.bus, drive.target)
                 });
+                match waiting {
+                    Some(old) => {
+                        let old_drive = std::mem::replace(old, drive);
+                        old.name = old_drive.name;
+                        old.vendor = old.vendor.take().or(old_drive.vendor);
+                        old.product = old.product.take().or(old_drive.product);
+                        old.serial = old.serial.take().or(old_drive.serial);
+                        old.vendor_specific =
+                            old.vendor_specific.take().or(old_drive.vendor_specific);
+                    }
+                    None => self.file.drive.push(drive),
+                }
                 self.check()?;
                 if request.kind == crate::DriveKind::Tape && !origami_media::tap::is_tap(&path)? {
                     return Err(format!(
@@ -682,20 +699,19 @@ impl Staged<'_> {
         Ok(())
     }
 
-    /// Write the stores and the machine file. The file is written beside
-    /// its target first and moved into place last, so a failure on the way
-    /// leaves the old one.
+    /// Write the stores and the machine's files. Those are written beside
+    /// their targets first and moved into place last, so a failure on the
+    /// way leaves the old ones.
     fn commit(&mut self) -> Result<()> {
-        let staged = self.dirty.then(|| self.scratch());
-        if let Some(path) = &staged {
-            fs::write(path, toml::to_string_pretty(&self.file)?)?;
-        }
+        let files = match self.dirty {
+            true => Some(origami_machine::files::Staged::new(self.dir, &self.file)?),
+            false => None,
+        };
         if let Some(store) = &self.store {
             nvram::save(self.dir, store)?;
         }
-        if let Some(path) = staged {
-            origami_machine::keep_older_format(self.dir)?;
-            fs::rename(path, self.dir.join("machine.toml"))?;
+        if let Some(files) = files {
+            files.publish()?;
         }
         Ok(())
     }
@@ -732,6 +748,8 @@ mod tests {
             network: Network::default(),
             pipe,
             drive: vec![],
+            board: vec![],
+            part: vec![],
             share: vec![],
             port: vec![],
             firmware: None,
@@ -751,7 +769,7 @@ mod tests {
                 "fuel-1",
                 EngineChoice {
                     id: "iris".into(),
-                    private: Default::default(),
+                    ..Default::default()
                 },
                 false,
             ),

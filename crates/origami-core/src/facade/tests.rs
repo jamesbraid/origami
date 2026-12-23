@@ -1714,7 +1714,7 @@ fn offerings_and_machines_say_what_they_are_called_and_whether_they_have_a_displ
     let text = std::fs::read_to_string(&toml).unwrap();
     std::fs::write(
         &toml,
-        text + "\n[[pipe]]\nslot = \"widget-13\"\nfamily = \"odyssey\"\nproduct = \"v12\"\n",
+        text + "\n[[graphics]]\nslot = \"widget-13\"\nfamily = \"odyssey\"\nboard = \"v12\"\n",
     )
     .unwrap();
     assert!(summary(&f).has_display);
@@ -1725,7 +1725,10 @@ fn offerings_and_machines_say_what_they_are_called_and_whether_they_have_a_displ
     let text = std::fs::read_to_string(&toml).unwrap();
     std::fs::write(
         &toml,
-        text.replace("topology = \"fake\"", "topology = \"origin200\""),
+        text.replace(
+            "product = \"fake\"",
+            "product = \"fake\"\narrangement = \"origin200\"",
+        ),
     )
     .unwrap();
     assert_eq!(summary(&f).topology_name.as_deref(), Some("Origin 200"));
@@ -2721,11 +2724,9 @@ fn a_failed_setup_keeps_the_old_one() {
         (plan.profile.as_str(), plan.addons.as_slice()),
         ("standard", ["mipspro".to_string()].as_slice())
     );
-    assert!(
-        std::fs::read_to_string(Path::new(&key).join("machine.toml"))
-            .unwrap()
-            .contains("private")
-    );
+    assert!(std::fs::read_to_string(Path::new(&key).join("host.toml"))
+        .unwrap()
+        .contains("private"));
 }
 
 #[test]
@@ -2855,7 +2856,9 @@ fn the_boot_console_is_serial_for_a_headless_machine_and_screen_for_one_with_gra
     let toml = Path::new(&key).join("machine.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     let pipe = |product| {
-        format!("\n[[pipe]]\nslot = \"widget-13\"\nfamily = \"odyssey\"\nproduct = \"{product}\"\n")
+        format!(
+            "\n[[graphics]]\nslot = \"widget-13\"\nfamily = \"odyssey\"\nboard = \"{product}\"\n"
+        )
     };
     std::fs::write(&toml, format!("{text}{}", pipe("v12"))).unwrap();
     let graphics = fixture_in(f.root.path()).core.open_machine(&key).unwrap();
@@ -3753,7 +3756,7 @@ fn console_first_settling(settle: Duration) -> (Fixture, Machine, Arc<FakeSessio
     let text = std::fs::read_to_string(&toml).unwrap();
     std::fs::write(
         &toml,
-        text + "\n[[pipe]]\nslot = \"widget-13\"\nfamily = \"odyssey\"\nproduct = \"rad4\"\n",
+        text + "\n[[graphics]]\nslot = \"widget-13\"\nfamily = \"odyssey\"\nboard = \"rad4\"\n",
     )
     .unwrap();
     let engine = Arc::new(FakeEngine::new());
