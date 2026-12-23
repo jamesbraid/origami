@@ -168,7 +168,7 @@ jobs:
           name: windows-iris-runner
           path: iris-runner
       - name: The runner with iris starts
-        run: iris-runner/origami.exe version
+        run: iris-runner/origami.exe --version
       - uses: ./.github/actions/windows-dotnet
       - name: Logic tests (keys, pointer modes, settings, fake core)
         working-directory: apps/windows

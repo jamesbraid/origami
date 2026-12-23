@@ -86,9 +86,9 @@ jobs:
           shutil.unpack_archive(archive[0], root)
           (top,) = os.listdir(root)
           exe = os.path.join(root, top, "bin", "origami" + (".exe" if os.name == "nt" else ""))
-          out = subprocess.run([exe, "version"], capture_output=True, text=True, check=True).stdout
+          out = subprocess.run([exe, "--version"], capture_output=True, text=True, check=True).stdout
           print(out)
-          # `origami version` prints "not found" for a part that did not answer.
+          # `origami --version` prints "not found" for a part that did not answer.
           assert "not found" not in out, out
           assert "\nQEMU (" in out and "\nInstigator " in out, out
           PY
@@ -144,7 +144,7 @@ jobs:
           mkdir -p "$root"
           tar -xzf dist/origami-*-${{ matrix.platform }}.tar.gz -C "$root"
           for top in "$root"/*/; do
-            out=$("${top}bin/origami" version)
+            out=$("${top}bin/origami" --version)
             echo "$out"
             case $out in *unavailable*) exit 1 ;; esac
             test -x "${top}bin/origami-gtk"
@@ -221,7 +221,7 @@ jobs:
           ditto -x -k dist/origami-*-${{ matrix.platform }}.zip "$root"
           app="$root/Origami.app"
           codesign --verify --deep --strict "$app"
-          out=$("$app/Contents/MacOS/origami" version)
+          out=$("$app/Contents/MacOS/origami" --version)
           echo "$out"
           case $out in *unavailable*) exit 1 ;; esac
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -349,7 +349,7 @@ jobs:
           New-Item -ItemType Directory -Force $root | Out-Null
           tar -xf $zip -C $root
           $top = (Get-ChildItem $root).FullName
-          & "$top\bin\origami.exe" version
+          & "$top\bin\origami.exe" --version
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $out = Join-Path $env:RUNNER_TEMP "selftest-out"
           New-Item -ItemType Directory -Force $out | Out-Null
@@ -417,7 +417,7 @@ jobs:
           New-Item -ItemType Directory -Force $root | Out-Null
           tar -xf $zip -C $root
           $top = (Get-ChildItem $root).FullName
-          & "$top\bin\origami.exe" version
+          & "$top\bin\origami.exe" --version
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $out = Join-Path $env:RUNNER_TEMP "selftest-out"
           New-Item -ItemType Directory -Force $out | Out-Null
@@ -559,10 +559,10 @@ jobs:
           ditto -x -k dist/origami-*-macos-universal.zip "$root"
           app="$root/Origami.app"
           codesign --verify --deep --strict "$app"
-          out=$("$app/Contents/MacOS/origami" version)
+          out=$("$app/Contents/MacOS/origami" --version)
           echo "$out"
           case $out in *unavailable*) exit 1 ;; esac
           tar -xzf dist/origami-cli-*-macos-universal.tar.gz -C "$root"
-          out=$("$root"/origami-cli-*/bin/origami version)
+          out=$("$root"/origami-cli-*/bin/origami --version)
           echo "$out"
           case $out in *unavailable*) exit 1 ;; esac
