@@ -404,6 +404,18 @@ fn unix_control_refuses_a_directory_writable_by_others() {
 }
 
 #[test]
+fn two_servers_on_one_handler_never_share_a_connection_id() {
+    let (tcp, h) = start();
+    let other = Server::bind("127.0.0.1:0", h.clone()).unwrap();
+    let mut a = Client::connect(tcp.local_addr().port(), T).unwrap();
+    let mut b = Client::connect(other.local_addr().port(), T).unwrap();
+    a.call(&Request::Status {}).unwrap();
+    b.call(&Request::Status {}).unwrap();
+    let seen = h.seen.lock().unwrap();
+    assert_ne!(seen[0].0, seen[1].0);
+}
+
+#[test]
 fn server_shutdown_closes_connections() {
     let (mut srv, _) = start();
     let mut c = Client::connect(srv.local_addr().port(), T).unwrap();

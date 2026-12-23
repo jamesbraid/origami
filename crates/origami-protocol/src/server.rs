@@ -441,10 +441,13 @@ impl Conn {
     }
 }
 
+/// Ids are unique across servers: one handler serves a TCP port and a Unix
+/// socket, and keys console leases by connection id.
+static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
+
 struct Shared {
     handler: Arc<dyn Handler>,
     events: EventSender,
-    next_id: AtomicU64,
     stop: AtomicBool,
     live: Mutex<HashMap<u64, Stream>>,
     /// Unary requests currently being handled; shutdown lets them finish.
@@ -601,7 +604,6 @@ fn new_shared(handler: Arc<dyn Handler>) -> Arc<Shared> {
         events: EventSender {
             subscribers: Arc::default(),
         },
-        next_id: AtomicU64::new(1),
         stop: AtomicBool::new(false),
         live: Mutex::new(HashMap::new()),
         busy: (Mutex::new(0), Condvar::new()),
@@ -637,7 +639,7 @@ fn serve(stream: Stream, sh: Arc<Shared>) {
     let (Ok(mut out), Ok(live)) = (stream.try_clone(), stream.try_clone()) else {
         return;
     };
-    let id = sh.next_id.fetch_add(1, Ordering::Relaxed);
+    let id = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
     sh.live.lock().unwrap().insert(id, live);
     let conn = Conn {
         id,
