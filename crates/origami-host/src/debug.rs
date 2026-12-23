@@ -59,6 +59,9 @@ pub trait DebugBackend: Send + Sync {
     fn translate(&self, cpu: u32, addr: u64) -> Result<Value, DebugError>;
     fn jit(&self) -> Result<Value, String>;
     fn raw(&self, command: &str, hmp: bool) -> Result<Value, String>;
+    fn send_input(&self, _steps: &[Value]) -> Option<Result<Value, String>> {
+        None
+    }
 }
 
 /// QEMU debug backend talking over a fresh QMP connection per call so the
@@ -570,6 +573,110 @@ impl DebugBackend for IrisDebugBackend {
     fn raw(&self, command: &str, _hmp: bool) -> Result<Value, String> {
         let out = self.send(command)?;
         Ok(json!({ "command": command, "output": out }))
+    }
+
+    fn send_input(&self, steps: &[Value]) -> Option<Result<Value, String>> {
+        if self.current_monitor_port() == 0 {
+            return None;
+        }
+        Some(self.send_monitor_input(steps))
+    }
+}
+
+impl IrisDebugBackend {
+    fn monitor_ok(&self, cmd: &str) -> Result<String, String> {
+        let out = self.send(cmd)?;
+        if let Some(msg) = out.trim().strip_prefix("Error:") {
+            return Err(format!("iris monitor '{cmd}': {}", msg.trim()));
+        }
+        Ok(out)
+    }
+
+    fn send_monitor_input(&self, steps: &[Value]) -> Result<Value, String> {
+        let mut events_sent = 0usize;
+        for (idx, step) in steps.iter().enumerate() {
+            let kind = step
+                .get("action")
+                .or_else(|| step.get("type"))
+                .or_else(|| step.get("kind"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("step {idx}: missing 'action' field"))?;
+            let req_i = |k: &str| -> Result<i64, String> {
+                step.get(k)
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| format!("step {idx}: missing integer '{k}'"))
+            };
+            match kind {
+                "move" => {
+                    self.monitor_ok(&format!("ptr move {} {}", req_i("x")?, req_i("y")?))?;
+                    events_sent += 1;
+                }
+                "click" => {
+                    let x = req_i("x")?;
+                    let y = req_i("y")?;
+                    let btn = step.get("button").and_then(Value::as_str).unwrap_or("left");
+                    self.monitor_ok(&format!("ptr click {x} {y} {btn}"))?;
+                    events_sent += 1;
+                }
+                "drag" => {
+                    let (fx, fy) = (req_i("from_x")?, req_i("from_y")?);
+                    let (tx, ty) = (req_i("to_x")?, req_i("to_y")?);
+                    let btn = step.get("button").and_then(Value::as_str).unwrap_or("left");
+                    self.monitor_ok(&format!("ptr drag {fx} {fy} {tx} {ty} {btn}"))?;
+                    events_sent += 1;
+                }
+                "key" => {
+                    let name = step
+                        .get("key")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| format!("step {idx}: missing 'key'"))?;
+                    let cmd = match step.get("down").and_then(Value::as_bool) {
+                        Some(true) => format!("key {name} down"),
+                        Some(false) => format!("key {name} up"),
+                        None => format!("key {name}"),
+                    };
+                    self.monitor_ok(&cmd)?;
+                    events_sent += 1;
+                }
+                "type" => {
+                    let text = step
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| format!("step {idx}: missing 'text'"))?;
+                    for (li, line) in text.split('\n').enumerate() {
+                        if li > 0 {
+                            self.monitor_ok("key enter")?;
+                            events_sent += 1;
+                        }
+                        if !line.is_empty() {
+                            self.monitor_ok(&format!("key type {line}"))?;
+                            events_sent += line.chars().count();
+                        }
+                    }
+                }
+                "wait_ms" => {
+                    let ms = step
+                        .get("ms")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| format!("step {idx}: missing 'ms'"))?;
+                    std::thread::sleep(Duration::from_millis(ms.min(60_000)));
+                }
+                "wait_quiet" => {
+                    let quiet = step.get("quiet_ms").and_then(Value::as_u64).unwrap_or(500);
+                    let timeout = step
+                        .get("timeout_ms")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(10_000);
+                    self.monitor_ok(&format!("screen wait {quiet} {timeout}"))?;
+                }
+                other => return Err(format!("step {idx}: unknown input action '{other}'")),
+            }
+        }
+        Ok(json!({
+            "steps_executed": steps.len(),
+            "events_sent": events_sent,
+            "source": "iris:monitor",
+        }))
     }
 }
 
@@ -1140,5 +1247,53 @@ CP0 Status  0x000000a0 Cause   0x0000801c EPC    0xc00000001fc4045c
     #[test]
     fn gdb_rle_expands_repeated_hex_digits() {
         assert_eq!(decode_gdb_rle(b"0* 12"), "000012");
+    }
+
+    #[test]
+    fn iris_monitor_forwards_input_steps_and_surfaces_errors() {
+        use std::io::BufRead;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let expected = ["ptr move 10 20", "key type hi", "key enter"];
+            for exp in expected {
+                let (mut s, _) = listener.accept().unwrap();
+                s.write_all(b"iris Monitor\r\n> ").unwrap();
+                s.flush().unwrap();
+                let mut line = String::new();
+                BufReader::new(s.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                assert_eq!(line.trim(), exp);
+                s.write_all(b"ok\r\n> ").unwrap();
+                s.flush().unwrap();
+            }
+            let (mut s, _) = listener.accept().unwrap();
+            s.write_all(b"iris Monitor\r\n> ").unwrap();
+            s.flush().unwrap();
+            let mut line = String::new();
+            BufReader::new(s.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            assert_eq!(line.trim(), "key bad");
+            s.write_all(b"Error: unknown key\r\n> ").unwrap();
+            s.flush().unwrap();
+        });
+        let backend = IrisDebugBackend::new(port, None, "mips64");
+        let ok = backend
+            .send_input(&[
+                json!({ "action": "move", "x": 10, "y": 20 }),
+                json!({ "action": "type", "text": "hi\n" }),
+            ])
+            .unwrap()
+            .unwrap();
+        assert_eq!(ok["source"], "iris:monitor");
+        assert_eq!(ok["events_sent"], 4);
+        let err = backend
+            .send_input(&[json!({ "action": "key", "key": "bad" })])
+            .unwrap()
+            .unwrap_err();
+        assert!(err.contains("unknown key"), "{err}");
+        server.join().unwrap();
     }
 }

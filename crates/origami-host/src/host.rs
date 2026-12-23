@@ -1933,18 +1933,29 @@ impl Handler for Host {
             .screen_source
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .ok_or_else(|| {
-                Reply::err(
-                    ErrorKind::Unsupported,
-                    "display input requires a running --display shm session",
-                )
-            })?;
-        self.input_executor
+            .clone();
+        if let Some(source) = source {
+            return self
+                .input_executor
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .execute(source.as_ref(), req.head, &req.steps)
+                .map_err(|e| Reply::err(ErrorKind::BadRequest, e));
+        }
+        let backend = self
+            .debug_backend
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .execute(source.as_ref(), req.head, &req.steps)
-            .map_err(|e| Reply::err(ErrorKind::BadRequest, e))
+            .clone();
+        if let Some(backend) = backend {
+            if let Some(res) = backend.send_input(&req.steps) {
+                return res.map_err(|e| Reply::err(ErrorKind::Engine, e));
+            }
+        }
+        Err(Reply::err(
+            ErrorKind::Unsupported,
+            "display input requires a running --display shm session",
+        ))
     }
 
     fn debug_status(&self) -> Result<serde_json::Value, Reply> {
