@@ -41,7 +41,8 @@ use origami_engine::{
     StartMute, Stop, Wiring,
 };
 use origami_machine::dir::MachineDir;
-use origami_machine::{model, vocabulary};
+use origami_machine::model;
+use origami_machine::vocabulary::{self, Shipped};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, Weak};
@@ -778,6 +779,22 @@ impl Machine {
         let engines: Vec<_> = self.inner.shared.engines.iter().map(|e| &**e).collect();
         crate::engine_options(&engines, self.inner.dir.path(), stand_ins)
             .map_err(CoreError::machine)
+    }
+
+    /// Whether SGI sold the machine this way. May start the engine's program.
+    pub fn shipped(&self) -> CoreResult<Shipped> {
+        let loaded = crate::open(self.inner.engine().as_ref(), self.inner.dir.path());
+        let shipped = loaded
+            .and_then(|loaded| vocabulary::get().shipped_machine(&loaded.build()?, &loaded.file));
+        shipped.map_err(CoreError::machine)
+    }
+
+    /// Move the stopped machine to `engine`, which must be able to run it
+    /// without stand-ins: those are accepted for one start at a time.
+    pub fn set_engine(&self, engine: &str) -> CoreResult<()> {
+        self.inner.claim_edit()?;
+        let _editing = Editing(&self.inner.run);
+        self.inner.on_engine(Some(engine), &[], || Ok(()))
     }
 
     /// [`start`](Self::start) on the engine `engine` names, which the machine
@@ -2110,8 +2127,6 @@ impl MachineInner {
         self.engine.lock().unwrap().clone()
     }
 
-    /// Put the machine on its engine and launch it. A failed launch puts it
-    /// back.
     fn start_chosen(
         self: &Arc<Self>,
         control: &OpControl,
@@ -2128,6 +2143,17 @@ impl MachineInner {
                     .map_err(CoreError::machine)?;
             self.reconcile_start_media()?;
         }
+        self.on_engine(engine, stand_ins, || self.launch(control))
+    }
+
+    /// Put the machine on its engine and do `then`. If that fails the machine
+    /// goes back.
+    fn on_engine(
+        &self,
+        engine: Option<&str>,
+        stand_ins: &[String],
+        then: impl FnOnce() -> CoreResult<()>,
+    ) -> CoreResult<()> {
         let engines: Vec<_> = self.shared.engines.iter().map(|e| &**e).collect();
         let mut chosen = crate::put_on_engine(&engines, self.dir.path(), engine, stand_ins)
             .map_err(CoreError::machine)?;
@@ -2138,7 +2164,7 @@ impl MachineInner {
             *self.engine.lock().unwrap() = now;
         }
         let reloaded = if changed { self.reload() } else { Ok(()) };
-        let result = reloaded.and_then(|()| self.launch(control));
+        let result = reloaded.and_then(|()| then());
         if result.is_ok() {
             chosen.keep();
         } else if changed {

@@ -1013,6 +1013,67 @@ impl From<f::Osview> for OrigamiOsview {
     }
 }
 
+/// What one engine makes of a stopped machine.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct OrigamiEngineOption {
+    /// The id `OrigamiMachine::start_on` takes, and the name to show.
+    pub engine: String,
+    pub name: String,
+    /// Whether the machine is on it now.
+    pub current: bool,
+    /// Why it cannot run the machine; empty when it can.
+    pub problems: Vec<OrigamiEngineNote>,
+    /// What it leaves out or replaces when it does.
+    pub differences: Vec<OrigamiEngineNote>,
+    /// The parts to pass to `start_on` once the person accepts the engine's
+    /// own in their place; empty where that is not needed or not enough.
+    pub stand_ins_needed: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct OrigamiEngineNote {
+    /// The part it is about, such as `drive/system` or `graphics/io3`.
+    pub part: String,
+    pub message: String,
+}
+
+impl From<origami_core::EngineOption> for OrigamiEngineOption {
+    fn from(o: origami_core::EngineOption) -> Self {
+        let note = |part, message| OrigamiEngineNote { part, message };
+        Self {
+            stand_ins_needed: o.stand_ins_needed(),
+            name: f::engine_name(&o.engine),
+            engine: o.engine,
+            current: o.remembered,
+            problems: o
+                .problems
+                .into_iter()
+                .map(|p| note(p.part, p.message))
+                .collect(),
+            differences: o
+                .differences
+                .into_iter()
+                .map(|d| note(d.part, d.message))
+                .collect(),
+        }
+    }
+}
+
+/// Whether SGI sold a machine this way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum OrigamiShippedKind {
+    AsShipped,
+    Beyond,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct OrigamiShipped {
+    pub kind: OrigamiShippedKind,
+    /// The label to show.
+    pub text: String,
+}
+
 #[derive(uniffi::Object)]
 pub struct OrigamiMachine(pub(crate) f::Machine);
 
@@ -1115,6 +1176,38 @@ impl OrigamiMachine {
     /// Long: returns at once.
     pub fn start(&self) -> Res<Arc<OrigamiOperation>> {
         Ok(Arc::new(OrigamiOperation(self.0.start()?)))
+    }
+
+    /// What each engine makes of the stopped machine, with stand-ins accepted
+    /// for `stand_ins`. Runs the engines' programs: off the UI thread.
+    pub fn engine_options(&self, stand_ins: Vec<String>) -> Res<Vec<OrigamiEngineOption>> {
+        let options = self.0.engine_options(&stand_ins)?;
+        Ok(options.into_iter().map(Into::into).collect())
+    }
+
+    /// `start` on another engine, which the machine stays on if the start
+    /// succeeds; none starts it on its own. Stand-ins are for this start only.
+    pub fn start_on(
+        &self,
+        engine: Option<String>,
+        stand_ins: Vec<String>,
+    ) -> Res<Arc<OrigamiOperation>> {
+        let operation = self.0.start_on(engine.as_deref(), &stand_ins)?;
+        Ok(Arc::new(OrigamiOperation(operation)))
+    }
+
+    /// Whether SGI sold the machine this way. May run the engine's program:
+    /// off the UI thread.
+    pub fn shipped(&self) -> Res<OrigamiShipped> {
+        let shipped = self.0.shipped()?;
+        Ok(OrigamiShipped {
+            text: f::shipped_text(&shipped),
+            kind: match shipped {
+                f::Shipped::AsShipped => OrigamiShippedKind::AsShipped,
+                f::Shipped::Beyond(_) => OrigamiShippedKind::Beyond,
+                f::Shipped::Unknown => OrigamiShippedKind::Unknown,
+            },
+        })
     }
 
     /// Long: a clean stop can take minutes.

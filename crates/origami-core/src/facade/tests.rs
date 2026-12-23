@@ -4841,4 +4841,9 @@ fn a_start_on_another_engine_is_remembered_only_when_it_succeeds() {
     let start = machine.start_on(Some("third"), &[]).unwrap();
     assert!(matches!(start.wait(Some(WAIT)), OperationState::Failed(_)));
     assert_eq!(current(), ("other".into(), "other".into()));
+
+    assert!(machine.set_engine("third").is_err());
+    assert_eq!(current(), ("other".into(), "other".into()));
+    machine.set_engine("fake").unwrap();
+    assert_eq!(current(), ("fake".into(), "fake".into()));
 }

@@ -206,12 +206,18 @@ fn a_recorded_part_needs_a_stand_in_and_a_serial_does_not() {
         error.to_string().contains("processor/0 with revision 2.6"),
         "{error}"
     );
+    let options = |f: &Fixture| engine_options(&f.engines(), &f.dir, &[]).unwrap();
+    assert_eq!(options(&f)[0].stand_ins_needed(), ["processor/0"]);
     let stand_ins = ["processor/0".to_string()];
     let chosen = put_on_engine(&f.engines(), &f.dir, None, &stand_ins).unwrap();
     let parts: Vec<_> = chosen.differences.iter().map(|d| d.part.as_str()).collect();
     assert_eq!(parts, ["processor/0", "processor/0"]);
     let error = put_on_engine(&f.engines(), &f.dir, None, &["memory/0".into()]).unwrap_err();
     assert!(error.to_string().contains("needs no stand-in"), "{error}");
+
+    // A stand-in would not make up for a store of the wrong size.
+    fs::write(f.dir.join("state/flash0.raw"), [0; 8]).unwrap();
+    assert!(options(&f)[0].stand_ins_needed().is_empty());
 }
 
 #[test]

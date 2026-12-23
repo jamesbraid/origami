@@ -22,6 +22,19 @@ pub struct EngineOption {
     pub remembered: bool,
 }
 
+impl EngineOption {
+    /// The parts to accept stand-ins for before it can run the machine; none
+    /// where it needs no stand-in or where one would not be enough.
+    pub fn stand_ins_needed(&self) -> Vec<String> {
+        if self.problems.iter().any(|p| p.code != Problem::STAND_IN) {
+            return vec![];
+        }
+        let mut parts: Vec<_> = self.problems.iter().map(|p| p.part.clone()).collect();
+        parts.dedup();
+        parts
+    }
+}
+
 /// What each of `engines` makes of the stopped machine in `dir`, taking its
 /// own part for each one `stand_ins` names. Reads the machine, never writes it.
 pub fn engine_options(

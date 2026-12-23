@@ -16,6 +16,38 @@ fn forward(name: &str) -> OrigamiForward {
 }
 
 #[test]
+fn an_engine_is_offered_and_started_on_and_a_stand_in_named() {
+    let lab = Lab::new(None);
+    let machine = lab.core.open_machine(lab.key.clone()).unwrap();
+    let path = std::path::Path::new(&lab.key).join("machine.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let part = "\n[[part]]\nat = \"processor/0\"\nrevision = \"2.6\"\n";
+    std::fs::write(&path, text + part).unwrap();
+
+    let options = machine.engine_options(vec![]).unwrap();
+    let [option] = &options[..] else {
+        panic!("{options:?}");
+    };
+    assert!(option.engine == "fake" && option.current);
+    assert_eq!(option.problems[0].part, "processor/0");
+    let accepted = option.stand_ins_needed.clone();
+    assert_eq!(accepted, ["processor/0"]);
+    let options = machine.engine_options(accepted.clone()).unwrap();
+    assert!(options[0].problems.is_empty());
+
+    let start = |stand_ins| {
+        let operation = machine.start_on(Some("fake".into()), stand_ins).unwrap();
+        operation.wait(Some(20_000))
+    };
+    assert!(matches!(
+        start(vec![]),
+        OrigamiOperationState::Failed { .. }
+    ));
+    assert!(matches!(start(accepted), OrigamiOperationState::Succeeded));
+    assert_eq!(machine.shipped().unwrap().kind, OrigamiShippedKind::Unknown);
+}
+
+#[test]
 fn every_change_kind_edits_the_stopped_machine() {
     let lab = Lab::new(None);
     let machine = lab.core.open_machine(lab.key.clone()).unwrap();

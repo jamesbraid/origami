@@ -404,6 +404,9 @@ pub struct Problem {
 }
 
 impl Problem {
+    /// The code of a problem that goes once a stand-in for its part is accepted.
+    pub const STAND_IN: &'static str = "stand-in";
+
     pub fn new(code: &str, part: &str, message: impl ToString) -> Self {
         Self {
             code: code.into(),
@@ -700,7 +703,7 @@ impl Description {
                     ));
                 } else {
                     problems.push(Problem::new(
-                        "part",
+                        Problem::STAND_IN,
                         at,
                         format!(
                             "{engine} cannot fit {at} with {what} {value}; it can run with its \
