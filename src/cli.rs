@@ -59,7 +59,7 @@ pub enum Action {
     )]
     Run(RunArgs),
     /// Host a guest in the foreground with its control socket
-    Serve(ServeArgs),
+    Serve(Box<ServeArgs>),
     /// Stop a background guest
     Stop(StopArgs),
     /// Reset a running guest, as its reset button would
@@ -1517,7 +1517,10 @@ mod tests {
     #[test]
     fn detached_runs_default_to_shm_when_graphics_are_present() {
         let args = DisplayArgs::default();
-        assert_eq!(args.resolve_for(true, true).unwrap(), Display::Shm { gpu: None });
+        assert_eq!(
+            args.resolve_for(true, true).unwrap(),
+            Display::Shm { gpu: None }
+        );
         assert_eq!(args.resolve_for(true, false).unwrap(), Display::Local);
         assert_eq!(args.resolve_for(false, true).unwrap(), Display::None);
     }

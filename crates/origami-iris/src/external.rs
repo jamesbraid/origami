@@ -327,7 +327,10 @@ pub fn resolve_profile(file: &MachineFile) -> Result<ProfileSpec> {
     }
     Err(format!(
         "machine topology '{}' has no compatible Iris profile",
-        file.machine.topology.as_deref().unwrap_or(&file.machine.model)
+        file.machine
+            .topology
+            .as_deref()
+            .unwrap_or(&file.machine.model)
     )
     .into())
 }
@@ -405,8 +408,15 @@ fn prepare_store(dir: &Path, state_dir: &Path, spec: &ProfileSpec) -> Result<Pat
     Ok(target)
 }
 
-fn prepare_controller_store(dir: &Path, state_dir: &Path, spec: &ProfileSpec) -> Result<Option<PathBuf>> {
-    if !matches!(spec.profile, "origin200_ip29" | "origin2000_ip27" | "onyx2_ip27") {
+fn prepare_controller_store(
+    dir: &Path,
+    state_dir: &Path,
+    spec: &ProfileSpec,
+) -> Result<Option<PathBuf>> {
+    if !matches!(
+        spec.profile,
+        "origin200_ip29" | "origin2000_ip27" | "onyx2_ip27"
+    ) {
         return Ok(None);
     }
     let src = dir.join("state").join("module0-nvram.raw");
@@ -502,9 +512,8 @@ pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
     let mut filled = catalogue::banks_for(memory, &inp.spec.bank_sizes, inp.spec.banks)
         .ok_or_else(|| {
             format!(
-                "{memory} MiB cannot be made from {} MiB banks for {}",
-                format!("{:?}", inp.spec.bank_sizes),
-                inp.spec.profile
+                "{memory} MiB cannot be made from {:?} MiB banks for {}",
+                inp.spec.bank_sizes, inp.spec.profile
             )
         })?;
     filled.resize(inp.spec.banks, 0);
@@ -546,7 +555,11 @@ pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
 
     if inp.display {
         if let Some(board) = inp.spec.board {
-            writeln!(t, "\n[graphics]\nboard = {}\nraster = \"cpu\"", quote_str(board))?;
+            writeln!(
+                t,
+                "\n[graphics]\nboard = {}\nraster = \"cpu\"",
+                quote_str(board)
+            )?;
         }
     } else if inp.spec.allows_no_graphics {
         writeln!(t, "\n[graphics]\nboard = \"none\"")?;
@@ -563,9 +576,17 @@ pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
         }
     }
 
-    match (inp.file.network.mode.as_str(), inp.file.network.endpoint.as_deref(), inp.guest_stream) {
+    match (
+        inp.file.network.mode.as_str(),
+        inp.file.network.endpoint.as_deref(),
+        inp.guest_stream,
+    ) {
         ("user" | "private", _, Some(stream)) => {
-            writeln!(t, "\n[network]\nmode = \"stream\"\nstream = {}", quote_str(stream))?;
+            writeln!(
+                t,
+                "\n[network]\nmode = \"stream\"\nstream = {}",
+                quote_str(stream)
+            )?;
         }
         ("none", _, _) => {
             writeln!(t, "\n[network]\nmode = \"off\"")?;
@@ -576,7 +597,11 @@ pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
             } else {
                 format!("unix:{}", inp.dir.resolve(endpoint).display())
             };
-            writeln!(t, "\n[network]\nmode = \"stream\"\nstream = {}", quote_str(&peer))?;
+            writeln!(
+                t,
+                "\n[network]\nmode = \"stream\"\nstream = {}",
+                quote_str(&peer)
+            )?;
         }
         _ => {
             writeln!(t, "\n[network]\nmode = \"nat\"")?;
@@ -606,15 +631,17 @@ pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
             let use_overlay = drive.kind != "cdrom" && (inp.ephemeral || drive.overlay);
             // Symlink inside state_dir so Iris writes `.overlay`/`.dirty`/`.lock` there.
             let drive_path = if use_overlay {
-                let ext = base
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("raw");
+                let ext = base.extension().and_then(|e| e.to_str()).unwrap_or("raw");
                 stage_disk_link(inp.state_dir, drive.target, &base, ext)?
             } else {
                 base
             };
-            writeln!(t, "\n[scsi.{}]\npath = {}", drive.target, quote(&drive_path))?;
+            writeln!(
+                t,
+                "\n[scsi.{}]\npath = {}",
+                drive.target,
+                quote(&drive_path)
+            )?;
             if drive.kind == "cdrom" {
                 writeln!(t, "cdrom = true")?;
             }
@@ -741,7 +768,11 @@ pub struct ExternalIrisSession {
 
 impl ExternalIrisSession {
     fn is_exited(&self) -> bool {
-        self.inner.exit.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+        self.inner
+            .exit
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
     }
 
     fn wait_exit(&self, timeout: Duration) -> bool {
@@ -881,7 +912,13 @@ impl Session for ExternalIrisSession {
 
     fn status(&self) -> Facts {
         let pid = self.inner.child.lock().ok().map(|c| c.id());
-        if let Some(exit) = self.inner.exit.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if let Some(exit) = self
+            .inner
+            .exit
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
             return Facts {
                 state: RunState::Exited {
                     code: exit.code,
@@ -1062,10 +1099,15 @@ pub fn launch(
             let err = if code == Some(0) {
                 None
             } else {
-                watcher_err.lock().unwrap_or_else(|e| e.into_inner()).clone()
+                watcher_err
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
             };
-            *watcher_inner.exit.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some(ExitInfo { code, last_error: err });
+            *watcher_inner.exit.lock().unwrap_or_else(|e| e.into_inner()) = Some(ExitInfo {
+                code,
+                last_error: err,
+            });
             watcher_inner.exited.notify_all();
             watcher_wake(MachineId(0));
         })
@@ -1079,7 +1121,12 @@ pub fn launch(
     // Wait until Iris binds the primary serial socket or exits early.
     let deadline = Instant::now() + READY_TIMEOUT;
     while !primary_socket.exists() {
-        if inner.exit.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+        if inner
+            .exit
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+        {
             let msg = last_err
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1117,12 +1164,12 @@ pub fn launch(
         wake,
     });
     // Iris --ci boots into "starting" state and waits for explicit CI `start`.
-    if !opts.hold && ci_socket.is_some() {
+    if let (false, Some(sock)) = (opts.hold, ci_socket.as_deref()) {
         let ci_deadline = Instant::now() + Duration::from_secs(10);
-        while !ci_socket.as_ref().unwrap().exists() && Instant::now() < ci_deadline {
+        while !sock.exists() && Instant::now() < ci_deadline {
             thread::sleep(Duration::from_millis(25));
         }
-        ci_call(ci_socket.as_deref(), "start", json!({}))?;
+        ci_call(Some(sock), "start", json!({}))?;
     } else if opts.hold {
         let port_deadline = Instant::now() + Duration::from_secs(5);
         while monitor_port.load(Ordering::Acquire) == 0 && Instant::now() < port_deadline {
@@ -1156,7 +1203,9 @@ mod tests {
 
     #[test]
     fn flag_probe_extracts_long_options() {
-        let flags = FlagSet::parse("  --config <FILE>\n  --headless\n  --ci-socket <PATH>\n  --gdb-port <P>\n");
+        let flags = FlagSet::parse(
+            "  --config <FILE>\n  --headless\n  --ci-socket <PATH>\n  --gdb-port <P>\n",
+        );
         assert!(flags.has("--config"));
         assert!(flags.has("--headless"));
         assert!(flags.has("--ci-socket"));
@@ -1221,13 +1270,19 @@ mod tests {
         assert!(text.contains("serial_socket_b = \"/s/b.sock\""), "{text}");
         assert!(text.contains("overlay = true"), "{text}");
         assert!(text.contains("[rtc_offset]"), "{text}");
-        assert!(!text.contains(&raw.display().to_string()), "ephemeral must symlink into state_dir");
+        assert!(
+            !text.contains(&raw.display().to_string()),
+            "ephemeral must symlink into state_dir"
+        );
         text.parse::<toml::Table>().unwrap();
     }
 
     #[test]
     fn parse_monitor_port_and_iso8601() {
-        assert_eq!(parse_monitor_port("Monitor listening on 127.0.0.1:41234"), Some(41234));
+        assert_eq!(
+            parse_monitor_port("Monitor listening on 127.0.0.1:41234"),
+            Some(41234)
+        );
         assert_eq!(parse_monitor_port("other line"), None);
         assert_eq!(parse_iso8601_utc("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(parse_iso8601_utc("2000-01-01T00:00:00Z"), Some(946_684_800));

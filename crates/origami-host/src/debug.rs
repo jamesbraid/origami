@@ -127,7 +127,10 @@ impl QemuDebugBackend {
         let _ = qmp.hmp(&cmd).map_err(|e| e.to_string())?;
         let bytes = std::fs::read(&path).map_err(|e| format!("read memory dump: {e}"))?;
         if bytes.len() != len {
-            return Err(format!("expected {len} bytes at 0x{addr:x}, got {}", bytes.len()));
+            return Err(format!(
+                "expected {len} bytes at 0x{addr:x}, got {}",
+                bytes.len()
+            ));
         }
         Ok(bytes)
     }
@@ -136,7 +139,9 @@ impl QemuDebugBackend {
 impl DebugBackend for QemuDebugBackend {
     fn status(&self) -> Result<Value, String> {
         self.with_qmp(|qmp| {
-            let st = qmp.execute("query-status", None).map_err(|e| e.to_string())?;
+            let st = qmp
+                .execute("query-status", None)
+                .map_err(|e| e.to_string())?;
             let running = st.get("running").and_then(Value::as_bool).unwrap_or(false);
             let cpus_raw = qmp
                 .execute("query-cpus-fast", None)
@@ -400,7 +405,10 @@ impl IrisDebugBackend {
         Ok(decode_gdb_rle(&resp))
     }
 
-    fn with_gdb<T>(&self, f: impl FnOnce(&mut TcpStream) -> Result<T, String>) -> Result<T, String> {
+    fn with_gdb<T>(
+        &self,
+        f: impl FnOnce(&mut TcpStream) -> Result<T, String>,
+    ) -> Result<T, String> {
         let port = self
             .gdb_port
             .ok_or_else(|| "Iris GDB stub is not enabled (pass --gdb)".to_owned())?;
@@ -412,7 +420,11 @@ impl IrisDebugBackend {
                 self.send_unlocked("machine-status json")
                     .ok()
                     .and_then(|s| serde_json::from_str::<Value>(s.trim()).ok())
-                    .and_then(|v| v.get("state").and_then(Value::as_str).map(|s| s == "running"))
+                    .and_then(|v| {
+                        v.get("state")
+                            .and_then(Value::as_str)
+                            .map(|s| s == "running")
+                    })
             })
             .flatten()
             .unwrap_or(false);
@@ -493,7 +505,7 @@ fn decode_hex_bytes(hex: &str) -> Result<Vec<u8>, String> {
         return Err(format!("odd hex length: {}", hex.len()));
     }
     let mut out = Vec::with_capacity(hex.len() / 2);
-    for pair in hex.as_bytes().chunks_exact(2) {
+    for pair in hex.as_bytes().as_chunks::<2>().0 {
         let s = std::str::from_utf8(pair).map_err(|_| "invalid hex utf8".to_owned())?;
         let b = u8::from_str_radix(s, 16).map_err(|e| format!("invalid hex '{s}': {e}"))?;
         out.push(b);
@@ -627,7 +639,9 @@ impl IrisDebugBackend {
                             self.monitor_ok(&format!("ptr up {btn}"))?;
                             events_sent += 2;
                         }
-                        _ => return Err(format!("step {idx}: click needs both x and y, or neither")),
+                        _ => {
+                            return Err(format!("step {idx}: click needs both x and y, or neither"))
+                        }
                     }
                 }
                 "drag" => {
@@ -873,8 +887,15 @@ fn is_gpr_name(lower: &str) -> bool {
         )
 }
 
-fn push_reg_entry(gpr: &mut Vec<Value>, special: &mut Vec<Value>, name: &str, val_raw: &str, force_gpr: bool) {
-    let cleaned = val_raw.trim_end_matches(|c: char| !c.is_ascii_hexdigit() && c != 'x' && c != 'X');
+fn push_reg_entry(
+    gpr: &mut Vec<Value>,
+    special: &mut Vec<Value>,
+    name: &str,
+    val_raw: &str,
+    force_gpr: bool,
+) {
+    let cleaned =
+        val_raw.trim_end_matches(|c: char| !c.is_ascii_hexdigit() && c != 'x' && c != 'X');
     if cleaned.is_empty() {
         return;
     }
@@ -1111,7 +1132,9 @@ mod tests {
         }
 
         fn jit(&self) -> Result<Value, String> {
-            Ok(json!({ "translations": 100, "one_insn_blocks": if self.storm { 90 } else { 5 }, "storm": self.storm }))
+            Ok(
+                json!({ "translations": 100, "one_insn_blocks": if self.storm { 90 } else { 5 }, "storm": self.storm }),
+            )
         }
 
         fn raw(&self, command: &str, hmp: bool) -> Result<Value, String> {
@@ -1179,12 +1202,24 @@ CP0 Status  0x000000a0 Cause   0x0000801c EPC    0xc00000001fc4045c
         let special = regs["groups"]["special"].as_array().unwrap();
         assert_eq!(gpr.len(), 8);
         assert!(gpr.iter().any(|e| e["reg"] == "at" && e["value"] == "0xf"));
-        assert!(gpr.iter().any(|e| e["reg"] == "v0" && e["value"] == "0x53435241"));
-        assert!(gpr.iter().any(|e| e["reg"] == "ra" && e["value"] == "0xffffffff80001234"));
-        assert!(special.iter().any(|e| e["reg"] == "status" && e["value"] == "0xa0"));
-        assert!(special.iter().any(|e| e["reg"] == "cause" && e["value"] == "0x801c"));
-        assert!(special.iter().any(|e| e["reg"] == "epc" && e["value"] == "0xc00000001fc4045c"));
-        assert!(special.iter().any(|e| e["reg"] == "badvaddr" && e["value"] == "0x0"));
+        assert!(gpr
+            .iter()
+            .any(|e| e["reg"] == "v0" && e["value"] == "0x53435241"));
+        assert!(gpr
+            .iter()
+            .any(|e| e["reg"] == "ra" && e["value"] == "0xffffffff80001234"));
+        assert!(special
+            .iter()
+            .any(|e| e["reg"] == "status" && e["value"] == "0xa0"));
+        assert!(special
+            .iter()
+            .any(|e| e["reg"] == "cause" && e["value"] == "0x801c"));
+        assert!(special
+            .iter()
+            .any(|e| e["reg"] == "epc" && e["value"] == "0xc00000001fc4045c"));
+        assert!(special
+            .iter()
+            .any(|e| e["reg"] == "badvaddr" && e["value"] == "0x0"));
     }
 
     #[test]
@@ -1213,7 +1248,10 @@ CP0 Status  0x000000a0 Cause   0x0000801c EPC    0xc00000001fc4045c
             "info tlb is not supported on this target\n",
         ] {
             let err = parse_hmp_tlb(0, 0x8800_1000, msg).unwrap_err();
-            assert!(matches!(err, DebugError::Unsupported(_)), "msg={msg:?} err={err:?}");
+            assert!(
+                matches!(err, DebugError::Unsupported(_)),
+                "msg={msg:?} err={err:?}"
+            );
             assert_eq!(err.into_reply().kind, Some(ErrorKind::Unsupported));
         }
         let ok = parse_hmp_tlb(0, 0x8800_1000, "00: 0xffffffff88000000 -> 0x08000000\n").unwrap();
@@ -1227,7 +1265,8 @@ CP0 Status  0x000000a0 Cause   0x0000801c EPC    0xc00000001fc4045c
         let port = listener.local_addr().unwrap().port();
         let server = thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
-            s.write_all(b"\xff\xfb\x01banner\r\niris Monitor\r\n> ").unwrap();
+            s.write_all(b"\xff\xfb\x01banner\r\niris Monitor\r\n> ")
+                .unwrap();
             s.flush().unwrap();
             let mut line = String::new();
             BufReader::new(s.try_clone().unwrap())
@@ -1253,7 +1292,9 @@ CP0 Status  0x000000a0 Cause   0x0000801c EPC    0xc00000001fc4045c
         let regs = parse_gdb_mips64_regs("mips64", 0, &hex).unwrap();
         let gpr = regs["groups"]["gpr"].as_array().unwrap();
         let special = regs["groups"]["special"].as_array().unwrap();
-        assert!(gpr.iter().any(|r| r["reg"] == "v0" && r["value"] == "0x1234"));
+        assert!(gpr
+            .iter()
+            .any(|r| r["reg"] == "v0" && r["value"] == "0x1234"));
         assert!(special
             .iter()
             .any(|r| r["reg"] == "pc" && r["value"] == "0xffffffffbfc00000"));

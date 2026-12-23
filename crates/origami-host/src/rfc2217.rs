@@ -81,11 +81,21 @@ pub fn escape_telnet(data: &[u8]) -> Vec<u8> {
 /// Initial server negotiation banner for an RFC 2217 connection.
 pub fn server_greeting() -> Vec<u8> {
     vec![
-        IAC, WILL, OPT_COM_PORT,
-        IAC, WILL, OPT_BINARY,
-        IAC, DO, OPT_BINARY,
-        IAC, WILL, OPT_SGA,
-        IAC, DO, OPT_SGA,
+        IAC,
+        WILL,
+        OPT_COM_PORT,
+        IAC,
+        WILL,
+        OPT_BINARY,
+        IAC,
+        DO,
+        OPT_BINARY,
+        IAC,
+        WILL,
+        OPT_SGA,
+        IAC,
+        DO,
+        OPT_SGA,
     ]
 }
 
@@ -201,10 +211,8 @@ impl Decoder {
                     replies.extend_from_slice(&[IAC, DO, opt]);
                 }
             }
-            WONT => {
-                if opt == OPT_COM_PORT {
-                    self.port.com_port_negotiated = false;
-                }
+            WONT if opt == OPT_COM_PORT => {
+                self.port.com_port_negotiated = false;
             }
             _ => {}
         }
@@ -376,11 +384,7 @@ fn parse_endpoint(socket: &str) -> io::Result<Endpoint> {
 }
 
 impl PortBridge {
-    pub fn bind(
-        socket: &str,
-        protocol: &str,
-        broker: Arc<Broker<LinkSink>>,
-    ) -> io::Result<Self> {
+    pub fn bind(socket: &str, protocol: &str, broker: Arc<Broker<LinkSink>>) -> io::Result<Self> {
         let rfc2217 = match protocol {
             "raw" => false,
             "rfc2217" => true,
@@ -634,7 +638,18 @@ mod tests {
         let mut req = Vec::new();
         req.extend_from_slice(&[IAC, DO, OPT_COM_PORT]);
         req.extend_from_slice(&[IAC, SB, OPT_COM_PORT, CMD_SIGNATURE, IAC, SE]);
-        req.extend_from_slice(&[IAC, SB, OPT_COM_PORT, CMD_SET_BAUDRATE, 0, 0, 0x4b, 0x00, IAC, SE]);
+        req.extend_from_slice(&[
+            IAC,
+            SB,
+            OPT_COM_PORT,
+            CMD_SET_BAUDRATE,
+            0,
+            0,
+            0x4b,
+            0x00,
+            IAC,
+            SE,
+        ]);
         req.extend_from_slice(&[IAC, SB, OPT_COM_PORT, CMD_SET_DATASIZE, 7, IAC, SE]);
         req.extend_from_slice(&[IAC, SB, OPT_COM_PORT, CMD_SET_PARITY, 3, IAC, SE]);
         req.extend_from_slice(&[IAC, SB, OPT_COM_PORT, CMD_SET_STOPSIZE, 2, IAC, SE]);

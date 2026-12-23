@@ -247,14 +247,20 @@ fn resolve_value(value: &str) -> Result<Target> {
     let sessions = origami_host::client::list_sessions().unwrap_or_default();
     if let Some(s) = sessions.iter().find(|s| s.id == value) {
         let dir = PathBuf::from(&s.dir);
-        let control_dir = s.state_dir.as_deref().map_or_else(|| dir.clone(), PathBuf::from);
+        let control_dir = s
+            .state_dir
+            .as_deref()
+            .map_or_else(|| dir.clone(), PathBuf::from);
         return Ok(Target { dir, control_dir });
     }
     let by_name: Vec<_> = sessions.iter().filter(|s| s.name == value).collect();
     if by_name.len() == 1 {
         let s = by_name[0];
         let dir = PathBuf::from(&s.dir);
-        let control_dir = s.state_dir.as_deref().map_or_else(|| dir.clone(), PathBuf::from);
+        let control_dir = s
+            .state_dir
+            .as_deref()
+            .map_or_else(|| dir.clone(), PathBuf::from);
         return Ok(Target { dir, control_dir });
     }
     if by_name.len() > 1 {
@@ -268,9 +274,9 @@ fn resolve_value(value: &str) -> Result<Target> {
         )
         .into());
     }
-    Err(origami_core::directory(candidate)
-        .err()
-        .unwrap_or_else(|| format!("no machine.toml in '{value}' and no matching running session").into()))
+    Err(origami_core::directory(candidate).err().unwrap_or_else(|| {
+        format!("no machine.toml in '{value}' and no matching running session").into()
+    }))
 }
 
 fn format_ps_table(sessions: &[origami_host::SessionInfo]) -> String {
@@ -363,7 +369,10 @@ fn resolve_target(explicit: Option<&str>, json_out: bool) -> Result<Target> {
 
 /// Apply one edit to the machine in `dir` and print what it says.
 fn change(engines: &Engines, dir: &Path, change: Change, json_out: bool) -> Result<()> {
-    emit(&origami_core::apply_change(engines.of(dir), dir, &change)?, json_out);
+    emit(
+        &origami_core::apply_change(engines.of(dir), dir, &change)?,
+        json_out,
+    );
     Ok(())
 }
 
@@ -430,12 +439,12 @@ fn serve_external_iris(
         Some(control::lock_for_edit(dir, "starting it again")?)
     };
     let _signals = origami_qemu::interrupt::Interrupt::catch();
-    let shares = if !file.share.is_empty() && matches!(file.network.mode.as_str(), "user" | "private")
-    {
-        shares::start(dir, file)?
-    } else {
-        None
-    };
+    let shares =
+        if !file.share.is_empty() && matches!(file.network.mode.as_str(), "user" | "private") {
+            shares::start(dir, file)?
+        } else {
+            None
+        };
     let guest_stream = shares.as_ref().map(|running| match &running.ports().guest {
         shares::Listen::Tcp(port) => format!("tcp:127.0.0.1:{port}"),
         shares::Listen::Unix(path) => format!("unix:{}", path.display()),
@@ -853,9 +862,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 let loaded = origami_core::open(engines.of(&target.dir), &target.dir)?;
                 let (machines, file) = (&loaded.catalogue, &loaded.file);
                 if file.engine.id != origami_machine::model::QEMU_ENGINE {
-                    return Err(
-                        format!("{} machines have no QEMU command", file.engine.id).into(),
-                    );
+                    return Err(format!("{} machines have no QEMU command", file.engine.id).into());
                 }
                 let offer = loaded.offering()?;
                 let display = args.display.resolve(!file.pipe.is_empty())?;
@@ -911,7 +918,9 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
         }
         Action::Run(args) => {
             let target = match machine_arg {
-                Some(value) if args.ephemeral && Path::new(value).join("machine.toml").is_file() => {
+                Some(value)
+                    if args.ephemeral && Path::new(value).join("machine.toml").is_file() =>
+                {
                     let dir = origami_core::directory(Path::new(value))?;
                     Target {
                         control_dir: dir.clone(),
@@ -934,9 +943,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 }
             }
             let loaded = match args.engine {
-                Some(choice) if choice == EngineChoice::Qemu => {
-                    origami_core::open(&engines.qemu, dir)?
-                }
+                Some(EngineChoice::Qemu) => origami_core::open(&engines.qemu, dir)?,
                 _ => origami_core::open(engines.of(dir), dir)?,
             };
             let (machines, file) = (&loaded.catalogue, &loaded.file);
@@ -945,7 +952,9 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 None => file.engine.id.as_str(),
             };
             let iris = effective_engine == origami_iris::ENGINE;
-            let iris_bin = iris.then(|| resolve_iris_bin(args.iris.as_deref())).flatten();
+            let iris_bin = iris
+                .then(|| resolve_iris_bin(args.iris.as_deref()))
+                .flatten();
             if let Some(choice) = args.engine {
                 if choice == EngineChoice::Iris && choice.as_str() != file.engine.id {
                     if iris_bin.is_none() {
@@ -958,7 +967,9 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 }
             }
             let offer = loaded.offering()?;
-            let display = args.display.resolve_for(!file.pipe.is_empty(), args.detach)?;
+            let display = args
+                .display
+                .resolve_for(!file.pipe.is_empty(), args.detach)?;
             if iris && iris_bin.is_none() && !args.engine_args.is_empty() {
                 return Err("--engine-arg does not apply to the linked-in iris engine".into());
             }
@@ -1127,9 +1138,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 }
             }
             let loaded = match args.engine {
-                Some(choice) if choice == EngineChoice::Qemu => {
-                    origami_core::open(&engines.qemu, &dir)?
-                }
+                Some(EngineChoice::Qemu) => origami_core::open(&engines.qemu, &dir)?,
                 _ => origami_core::open(engines.of(&dir), &dir)?,
             };
             let (machines, file) = (&loaded.catalogue, &loaded.file);
@@ -1452,7 +1461,12 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     }
                 }
                 DriveAction::Create { size } => {
-                    change(&engines, dir, Change::CreateDisk { size_mib: size }, json_out)?;
+                    change(
+                        &engines,
+                        dir,
+                        Change::CreateDisk { size_mib: size },
+                        json_out,
+                    )?;
                 }
                 DriveAction::Attach {
                     file,
@@ -1496,7 +1510,10 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                             return Err("do not pass both FILE and --from".into());
                         }
                         if first.is_some() && drive.is_some() {
-                            return Err("specify the drive either positionally or with --drive, not both".into());
+                            return Err(
+                                "specify the drive either positionally or with --drive, not both"
+                                    .into(),
+                            );
                         }
                         let drive_name = drive.or(first);
                         let res = origami_host::client::drive_load_from(
@@ -1548,7 +1565,10 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     extract,
                 } => {
                     if drive_pos.is_some() && drive.is_some() {
-                        return Err("specify the drive either positionally or with --drive, not both".into());
+                        return Err(
+                            "specify the drive either positionally or with --drive, not both"
+                                .into(),
+                        );
                     }
                     let drive_name = drive.or(drive_pos);
                     if let Some(extract_dir) = extract {
@@ -1558,7 +1578,10 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                             &extract_dir,
                         )?;
                         emit(
-                            &Report::one(format!("ejected and extracted to {}", extract_dir.display())),
+                            &Report::one(format!(
+                                "ejected and extracted to {}",
+                                extract_dir.display()
+                            )),
                             json_out,
                         );
                     } else {
@@ -1655,7 +1678,9 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         let list: Vec<Value> = file
                             .share
                             .iter()
-                            .map(|s| json!({ "name": s.name, "path": s.path.display().to_string() }))
+                            .map(
+                                |s| json!({ "name": s.name, "path": s.path.display().to_string() }),
+                            )
                             .collect();
                         emit_json(&json!({ "shares": list }));
                     } else {
@@ -1665,12 +1690,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     }
                 }
                 ShareAction::Add { name, host_dir } => {
-                    change(
-                        &engines,
-                        dir,
-                        Change::AddShare { name, host_dir },
-                        json_out,
-                    )?;
+                    change(&engines, dir, Change::AddShare { name, host_dir }, json_out)?;
                 }
                 ShareAction::Rm { name } => {
                     change(&engines, dir, Change::RemoveShare(name), json_out)?;
@@ -1716,10 +1736,16 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                             .iter()
                             .map(|p| json!({ "name": p.name, "primary": p.primary, "active": p.name == active }))
                             .collect();
-                        emit_json(&json!({ "active": active, "default": default_line, "lines": lines }));
+                        emit_json(
+                            &json!({ "active": active, "default": default_line, "lines": lines }),
+                        );
                     } else {
                         for port in &choices {
-                            let mark = if port.name == active { " (console)" } else { "" };
+                            let mark = if port.name == active {
+                                " (console)"
+                            } else {
+                                ""
+                            };
                             println!("{}{mark}", port.name);
                         }
                     }
@@ -2264,7 +2290,10 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         let gdb = data["gdb_port"]
                             .as_u64()
                             .map_or_else(|| "off".into(), |p| p.to_string());
-                        println!("state={} arch={arch} gdb_port={gdb}", if running { "running" } else { "paused" });
+                        println!(
+                            "state={} arch={arch} gdb_port={gdb}",
+                            if running { "running" } else { "paused" }
+                        );
                         if let Some(cpus) = data["cpus"].as_array() {
                             for cpu in cpus {
                                 let idx = cpu["index"].as_u64().unwrap_or(0);

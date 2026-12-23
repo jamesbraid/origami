@@ -52,7 +52,7 @@ impl RgbFrame {
             ));
         }
         let mut data = Vec::with_capacity(pixels * 3);
-        for px in bgra[..needed].chunks_exact(4) {
+        for px in bgra[..needed].as_chunks::<4>().0 {
             data.push(px[2]);
             data.push(px[1]);
             data.push(px[0]);
@@ -127,12 +127,16 @@ impl RgbFrame {
         let rgb = match info.color_type {
             png::ColorType::Rgb => src.to_vec(),
             png::ColorType::Rgba => src
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .flat_map(|p| [p[0], p[1], p[2]])
                 .collect(),
             png::ColorType::Grayscale => src.iter().flat_map(|&v| [v, v, v]).collect(),
             png::ColorType::GrayscaleAlpha => src
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .flat_map(|p| [p[0], p[0], p[0]])
                 .collect(),
             other => return Err(format!("unsupported PNG color type {other:?}")),
@@ -692,8 +696,7 @@ impl InputExecutor {
                         let (key, shift) = char_to_key_chord(ch)
                             .ok_or_else(|| format!("step {idx}: untypable char {ch:?}"))?;
                         let needed = if shift { 2 } else { 1 };
-                        if burst_count > 0
-                            && burst_count + needed > self.pacing.max_keys_per_burst
+                        if burst_count > 0 && burst_count + needed > self.pacing.max_keys_per_burst
                         {
                             if !self.pacing.burst_pause.is_zero() {
                                 std::thread::sleep(self.pacing.burst_pause);
@@ -728,10 +731,7 @@ impl InputExecutor {
                     std::thread::sleep(Duration::from_millis(ms.min(60_000)));
                 }
                 "wait_quiet" => {
-                    let quiet_ms = step
-                        .get("quiet_ms")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(500);
+                    let quiet_ms = step.get("quiet_ms").and_then(|v| v.as_u64()).unwrap_or(500);
                     let timeout_ms = step
                         .get("timeout_ms")
                         .and_then(|v| v.as_u64())
@@ -1040,13 +1040,11 @@ mod tests {
         assert!(!outcome.matched);
         assert_eq!(outcome.frame_hash, b.hash_hex());
 
-        let matched =
-            wait_screen(|| Ok(b.clone()), 0, 200, 5, Some(&b), Some(0.0)).unwrap();
+        let matched = wait_screen(|| Ok(b.clone()), 0, 200, 5, Some(&b), Some(0.0)).unwrap();
         assert!(matched.matched);
         assert_eq!(matched.diff, Some(0.0));
 
-        let missed =
-            wait_screen(|| Ok(a.clone()), 0, 25, 5, Some(&b), Some(0.01)).unwrap();
+        let missed = wait_screen(|| Ok(a.clone()), 0, 25, 5, Some(&b), Some(0.01)).unwrap();
         assert!(!missed.matched);
         assert!(missed.diff.unwrap() > 0.05);
     }
@@ -1096,7 +1094,9 @@ mod tests {
         // Gap between key 'd' (burst 1) and 'e' (burst 2) must reflect burst_pause.
         let key_downs: Vec<_> = log
             .iter()
-            .filter(|(_, e)| matches!(e, InputEvent::Key { down: true, key } if *key != Key::ShiftLeft))
+            .filter(
+                |(_, e)| matches!(e, InputEvent::Key { down: true, key } if *key != Key::ShiftLeft),
+            )
             .collect();
         assert_eq!(key_downs.len(), 8);
         assert!(key_downs[4].0.duration_since(key_downs[3].0) >= Duration::from_millis(15));
