@@ -227,6 +227,15 @@ impl Texts {
 }
 
 impl MachineFile {
+    /// The system serial number, where the machine records one of its own.
+    pub fn serial(&self) -> Option<&str> {
+        let part = || self.part.iter().find(|part| part.at == "system");
+        let identity = self.identity.as_ref();
+        identity
+            .and_then(|identity| identity.serial.as_deref())
+            .or_else(|| part()?.serial.as_deref())
+    }
+
     /// Read `text` as a machine.toml that no host.toml came with.
     pub fn parse(text: &str) -> Result<Self> {
         Texts {

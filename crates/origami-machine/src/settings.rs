@@ -107,7 +107,7 @@ pub enum Rule {
 
 /// The identity interface's own properties, which every configuration accepts
 /// without listing them. The others, `emu-id` and `mac`, have options.
-pub const IDENTITY: &[&str] = &["serial", "hostid"];
+pub const IDENTITY: [&str; 2] = ["serial", "hostid"];
 
 /// A key split into its setting name and slot.
 pub fn split(key: &str) -> (&str, Option<&str>) {

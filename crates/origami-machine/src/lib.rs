@@ -38,7 +38,7 @@ pub mod supervisor;
 /// source.
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
-pub use describe::{Build, ConfigurationId, Description};
+pub use describe::{Build, ConfigurationId, Description, Difference};
 pub use files::{read_machine, write_machine, TooNew, FORMAT_WITH_QEMU_TABLE, MACHINE_FORMAT};
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -724,7 +724,7 @@ pub fn validate(machines: &Description, dir: &Path, file: &MachineFile) -> Resul
     }
     memory_mib(&file.machine)?;
     let build = machines.build(&file.machine)?;
-    if let Some(problem) = machines.part_problems(&build, file).into_iter().next() {
+    if let Some(problem) = machines.choice_problems(&build, file).into_iter().next() {
         return Err(match problem.code.as_str() {
             "graphics" => error::Kinded::new(error::Kind::Graphics, problem.message).into(),
             _ => problem.message.into(),

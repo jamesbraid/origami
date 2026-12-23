@@ -3,7 +3,7 @@
 
 use crate::ENGINE;
 use origami_machine::supervisor::{ChildIo, Io, ManagedChild};
-use origami_machine::{Build, Description, Result};
+use origami_machine::{settings, Build, Description, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -426,6 +426,7 @@ pub fn read(reply: &Value) -> Result<Description> {
     } else {
         Description::read(ENGINE, reply.clone())?
     };
+    machines.identity = settings::IDENTITY.map(String::from).to_vec();
     for topology in &mut machines.topologies {
         // QEMU says which machines have USB ports. Of those, only the Origin
         // 3000 models no PS/2 port to take the keyboard and mouse.

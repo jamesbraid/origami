@@ -1070,7 +1070,7 @@ fn launch_arguments(
     // A run without counting turns on what the engine pairs with it,
     // unless the machine says otherwise.
     let off_setting = clock.and_then(|c| c.icount_off_setting.as_deref());
-    let mut set = file.machine.inputs.clone();
+    let mut set = machines.inputs(build, file);
     if let Some(name) = off_setting.filter(|_| count_off) {
         set.entry(name.into()).or_insert_with(|| "on".into());
     }
@@ -3721,6 +3721,25 @@ mod tests {
         edit(&mut file);
         let args = arguments(machines, Path::new("/machine"), &file, build, Display::None).unwrap();
         args[args.iter().position(|a| a == "-M").unwrap() + 1].clone()
+    }
+
+    #[test]
+    fn a_recorded_serial_is_the_machines_unless_a_setting_gives_another() {
+        let serial = |inputs: &[(&str, &str)]| {
+            let option = machine_option(&test_machines(), "origin200.1.r10000-180mhz-1mb", |f| {
+                f.part.push(origami_machine::Part {
+                    at: "system".into(),
+                    serial: Some("K0012345".into()),
+                    ..Default::default()
+                });
+                let inputs = inputs.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+                f.machine.inputs.extend(inputs);
+            });
+            let serial = option.split(',').find(|item| item.starts_with("serial="));
+            serial.unwrap().to_owned()
+        };
+        assert_eq!(serial(&[]), "serial=K0012345");
+        assert_eq!(serial(&[("serial", "K0099999")]), "serial=K0099999");
     }
 
     #[test]

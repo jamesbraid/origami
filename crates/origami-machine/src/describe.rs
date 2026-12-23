@@ -21,6 +21,10 @@ pub struct Description {
     /// What each property a topology lists is, written once.
     #[serde(default)]
     pub properties: Vec<settings::Definition>,
+    /// The settings of the machine's own identity it takes on every topology
+    /// without listing them, such as `serial`.
+    #[serde(default)]
+    pub identity: Vec<String>,
 }
 
 /// One arrangement of node boards and slots, with its choices.
@@ -52,6 +56,9 @@ pub struct Topology {
     pub graphics: Option<graphics::Graphics>,
     #[serde(default)]
     pub scsi_buses: Vec<ScsiBus>,
+    /// The slots that take option boards other than graphics.
+    #[serde(default)]
+    pub board_slots: Vec<BoardSlot>,
     #[serde(default)]
     pub networks: Vec<NetworkAdapter>,
     #[serde(default)]
@@ -142,6 +149,15 @@ pub struct ScsiBus {
     pub kind: String,
     #[serde(default)]
     pub min_nodes: Option<u32>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct BoardSlot {
+    pub name: String,
+    /// The board that is there when none is named.
+    #[serde(default)]
+    pub default: Option<String>,
 }
 
 /// An onboard Ethernet.
@@ -370,6 +386,24 @@ impl Problem {
     }
 }
 
+/// Something a machine records that the engine leaves out or replaces when it
+/// builds the machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Difference {
+    /// As [`Problem::part`].
+    pub part: String,
+    pub message: String,
+}
+
+impl Difference {
+    pub fn new(part: &str, message: impl ToString) -> Self {
+        Self {
+            part: part.into(),
+            message: message.to_string(),
+        }
+    }
+}
+
 /// The major version of the reply form this Origami reads.
 const SCHEMA: u64 = 4;
 
@@ -416,6 +450,7 @@ impl Description {
             engine: engine.into(),
             topologies,
             properties: reply.properties,
+            identity: vec![],
         })
     }
 
@@ -504,7 +539,7 @@ impl Description {
             Ok(build) => build,
             Err(problems) => return problems,
         };
-        let mut problems = self.part_problems(&build, file);
+        let mut problems = self.choice_problems(&build, file);
         for drive in &file.drive {
             if let Err(error) = crate::check_target(&build, drive) {
                 problems.push(Problem::new(
@@ -529,7 +564,7 @@ impl Description {
 
     /// What `build` does not take of the machine's memory, graphics, settings
     /// and console.
-    pub(crate) fn part_problems(&self, build: &Build, file: &MachineFile) -> Vec<Problem> {
+    pub(crate) fn choice_problems(&self, build: &Build, file: &MachineFile) -> Vec<Problem> {
         let mut problems = vec![];
         let memory =
             crate::memory_mib(&file.machine).and_then(|memory| crate::check_memory(build, memory));
@@ -542,13 +577,133 @@ impl Description {
             build.nodes,
             &file.pipe,
         ));
-        if let Err(error) = settings::validate(self, build, &file.machine.inputs) {
+        if let Err(error) = settings::validate(self, build, &self.inputs(build, file)) {
             problems.push(Problem::new("setting", "system", error));
         }
         if let Err(error) = crate::serial::console_line(build, file.machine.console.as_deref()) {
             problems.push(Problem::new("console", "system", error));
         }
         problems
+    }
+
+    /// The machine's settings, with its serial number as the setting this
+    /// engine takes it in. One the machine sets itself stays.
+    pub fn inputs(&self, build: &Build, file: &MachineFile) -> BTreeMap<String, String> {
+        let mut inputs = file.machine.inputs.clone();
+        if let (Some(serial), Some(name)) = (file.serial(), self.serial_setting(build)) {
+            inputs
+                .entry(name.into())
+                .or_insert_with(|| serial.to_owned());
+        }
+        inputs
+    }
+
+    /// The setting that carries the machine's serial number.
+    fn serial_setting(&self, build: &Build) -> Option<&str> {
+        let own = self.identity.iter().find(|name| *name == "serial");
+        let listed = || {
+            self.properties
+                .iter()
+                .map(|p| (&p.name, &p.role))
+                .find_map(|(name, role)| {
+                    let setting = build.setting(name)?;
+                    (role.as_deref() == Some("serial") && setting.slots.is_none()).then_some(name)
+                })
+        };
+        own.or_else(listed).map(String::as_str)
+    }
+
+    /// What the engine makes of the identity, parts and option boards `file`
+    /// records: what stops it, and what it leaves out. A part named in
+    /// `stand_ins` may be another than the one recorded.
+    pub fn check_parts(
+        &self,
+        build: &Build,
+        file: &MachineFile,
+        stand_ins: &[String],
+    ) -> (Vec<Problem>, Vec<Difference>) {
+        let engine = &self.engine;
+        let (mut problems, mut differences) = (vec![], vec![]);
+        if let (Some(serial), None) = (file.serial(), self.serial_setting(build)) {
+            differences.push(Difference::new(
+                "system",
+                format!("{engine} does not give the machine its serial number {serial}"),
+            ));
+        }
+        for name in settings::IDENTITY {
+            let given = file.machine.inputs.contains_key(name);
+            if given && !self.identity.iter().any(|known| known == name) {
+                differences.push(Difference::new(
+                    "system",
+                    format!("{engine} does not give the machine the {name} set for it"),
+                ));
+            }
+        }
+        let network = build.default_network();
+        if let (Some(identity), Some(network)) = (&file.identity, network) {
+            if network.mac.is_none() {
+                differences.push(Difference::new(
+                    "system",
+                    format!(
+                        "{engine} does not give the machine its Ethernet address {}",
+                        identity.mac
+                    ),
+                ));
+            }
+        }
+        for part in &file.part {
+            let at = part.at.as_str();
+            if !names_a_part(build, file, at) {
+                problems.push(Problem::new(
+                    "part",
+                    at,
+                    format!("the machine has no part {at}"),
+                ));
+                continue;
+            }
+            for (what, value) in [
+                ("part number", &part.part_number),
+                ("revision", &part.revision),
+            ] {
+                let Some(value) = value else { continue };
+                if stand_ins.iter().any(|name| name == at) {
+                    differences.push(Difference::new(
+                        at,
+                        format!("{engine} fits its own {at}, not {what} {value}"),
+                    ));
+                } else {
+                    problems.push(Problem::new(
+                        "part",
+                        at,
+                        format!(
+                            "{engine} cannot fit {at} with {what} {value}; it can run with its \
+                             own as a stand-in"
+                        ),
+                    ));
+                }
+            }
+            if let Some(serial) = part.serial.as_ref().filter(|_| at != "system") {
+                differences.push(Difference::new(
+                    at,
+                    format!("{engine} does not give {at} its serial number {serial}"),
+                ));
+            }
+        }
+        for board in &file.board {
+            let slots = self.topology(&build.topology).map(|t| &t.board_slots);
+            let slot = slots.and_then(|slots| slots.iter().find(|s| s.name == board.slot));
+            let message = match slot {
+                None => format!("{} has no slot {}", build.topology, board.slot),
+                Some(slot) if slot.default.as_ref() == Some(&board.board) => continue,
+                Some(_) => format!("Origami cannot fit a {} in {} yet", board.board, board.slot),
+            };
+            problems.push(Problem::new(
+                "board",
+                &format!("board/{}", board.slot),
+                message,
+            ));
+        }
+        (problems, differences)
     }
 
     /// Every machine it can build, before memory and boards: a list to pick
@@ -579,6 +734,18 @@ impl Description {
             .populations_of(processor)
             .contains(&id.population)
             .then(|| topology.build(processor, &id.population))
+    }
+}
+
+/// Whether `at` names a part `file` has, in the form [`crate::Part::at`] gives.
+fn names_a_part(build: &Build, file: &MachineFile, at: &str) -> bool {
+    let node = |n: &str| n.parse().is_ok_and(|n: u32| n < build.nodes);
+    match at.split_once('/') {
+        None => at == "system",
+        Some(("graphics", slot)) => file.pipe.iter().any(|pipe| pipe.slot == slot),
+        Some(("board", slot)) => file.board.iter().any(|board| board.slot == slot),
+        Some(("processor" | "memory", n)) => node(n),
+        Some(_) => false,
     }
 }
 
@@ -707,5 +874,73 @@ impl Build {
     pub fn scsi_bus_name(&self, index: u32) -> String {
         self.scsi_bus(index)
             .map_or_else(|| format!("scsi.{index}"), |bus| bus.bus.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{test_machines, Identity, OptionBoard, Part};
+
+    #[test]
+    fn an_engine_says_what_it_leaves_out_of_a_machine() {
+        let mut machines = test_machines();
+        let build = machines
+            .configurations()
+            .into_iter()
+            .find(|build| build.topology == "origin2000-deskside")
+            .unwrap();
+        let mut file = file_of(&build);
+        file.identity.as_mut().unwrap().serial = Some("K1".into());
+        file.board.push(OptionBoard {
+            slot: "io1".into(),
+            board: "io6".into(),
+        });
+        let check = |machines: &Description, file: &MachineFile| {
+            let (problems, differences) = machines.check_parts(&build, file, &[]);
+            let messages = |m: Vec<String>| m.join("; ");
+            (
+                messages(problems.into_iter().map(|p| p.message).collect()),
+                messages(differences.into_iter().map(|d| d.message).collect()),
+            )
+        };
+        let left_out = "qemu does not give the machine its serial number K1";
+        assert_eq!(check(&machines, &file), ("".into(), left_out.into()));
+
+        // An engine may take the serial as a setting only some machines have.
+        let mut property = machines.properties[0].clone();
+        property.name = "chassis-serial".into();
+        property.role = Some("serial".into());
+        machines.properties.push(property);
+        let mut build = build.clone();
+        build.settings.push(settings::PropertyUse {
+            name: "chassis-serial".into(),
+            slots: None,
+            required: false,
+            default: None,
+            default_provenance: None,
+            choices: vec![],
+        });
+        assert_eq!(machines.inputs(&build, &file)["chassis-serial"], "K1");
+        machines.identity = vec!["serial".into()];
+        assert_eq!(machines.inputs(&build, &file)["serial"], "K1");
+        assert_eq!(check(&machines, &file), ("".into(), "".into()));
+
+        file.board[0].board = "menet".into();
+        file.part.push(Part {
+            at: "graphics/io9".into(),
+            ..Default::default()
+        });
+        let (problems, _) = check(&machines, &file);
+        assert_eq!(
+            problems,
+            "the machine has no part graphics/io9; Origami cannot fit a menet in io1 yet"
+        );
+    }
+
+    fn file_of(build: &Build) -> MachineFile {
+        let identity = Identity::new("08:00:69:01:02:03", Some(1));
+        crate::model::Machine::from_build(build, None, Some(identity), vec![], BTreeMap::new())
+            .to_file()
     }
 }

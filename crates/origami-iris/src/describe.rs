@@ -85,7 +85,7 @@ pub fn description() -> Description {
                 {"kind": "console", "node": 0, "chardev": "tty1", "serial": 0},
                 {"kind": "second-port", "node": 0, "chardev": "tty2", "serial": 1},
             ],
-            "networks": [{"kind": "seeq8003-ethernet", "interface": "ec0", "default": true}],
+            "networks": [{"kind": "seeq8003-ethernet", "interface": "ec0", "default": true, "mac": {"derived": true}}],
             "engine": {ENGINE: {
                 "profile": profile,
                 "cpu": "r4400",
@@ -118,7 +118,7 @@ pub fn description() -> Description {
             {"kind": "console", "node": 0, "chardev": "ioc3_a", "serial": 0},
             {"kind": "second-port", "node": 0, "chardev": "ioc3_b", "serial": 1},
         ],
-        "networks": [{"kind": "ioc3-ethernet", "interface": "ef0", "default": true}],
+        "networks": [{"kind": "ioc3-ethernet", "interface": "ef0", "default": true, "mac": {"derived": true}}],
         "engine": {ENGINE: {
             "profile": "octane_ip30",
             "cpu": "r10000_195",
