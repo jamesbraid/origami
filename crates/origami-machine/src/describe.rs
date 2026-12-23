@@ -80,10 +80,6 @@ pub struct Topology {
     pub hostid_source: String,
     #[serde(default)]
     pub clock: Option<Clock>,
-    /// Whether its stores hold the machine's state in a layout of this
-    /// engine's own, which no other engine reads.
-    #[serde(default)]
-    pub own_state: bool,
     /// What only one engine's adapter reads, keyed by engine id.
     #[serde(default)]
     pub engine: BTreeMap<String, serde_json::Value>,

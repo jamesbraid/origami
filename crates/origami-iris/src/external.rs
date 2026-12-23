@@ -5,7 +5,7 @@
 
 use crate::config;
 use crate::describe::{self, Console, Iris, Model};
-use crate::{ENGINE, SOCKET_PATH_MAX};
+use crate::SOCKET_PATH_MAX;
 use origami_engine::{
     ConsoleInfo, ConsoleIo, Control, DisplayEndpoint, Facts, MachineId, Result, RunState, Session,
     Stop, Wake,
@@ -148,25 +148,11 @@ fn find_prom(dir: &Path) -> Option<PathBuf> {
 
 /// The file iris keeps each store of `build` in: the machine's own, or a copy
 /// where the run has a state directory of its own.
-fn prepare_stores(
-    dir: &Path,
-    state_dir: &Path,
-    file: &MachineFile,
-    build: &Build,
-) -> Result<Vec<(String, PathBuf)>> {
+fn prepare_stores(dir: &Path, state_dir: &Path, build: &Build) -> Result<Vec<(String, PathBuf)>> {
     let mut stores = vec![];
     for item in &build.stores {
-        // QEMU keeps a record of an O2's flash, which a write by iris would
-        // leave out of date.
-        let borrowed = item.name == "node0-flash" && file.engine.id != ENGINE;
-        let prefix = if borrowed { "iris-" } else { "" };
-        let name = format!("state/{prefix}{}.raw", item.name);
-        let (kept, used) = (dir.join(&name), state_dir.join(&name));
-        let from = if kept.is_file() {
-            kept
-        } else {
-            stores::state_path(dir, item)
-        };
+        let from = stores::state_path(dir, item);
+        let used = stores::state_path(state_dir, item);
         // iris fills a store that is missing, not one that is blank.
         let filled_by_iris = matches!(item.initial.as_str(), "boot-prom" | "controller-nvram");
         if filled_by_iris && fs::read(&from).is_ok_and(|b| b.iter().all(|&b| b == 0)) {
@@ -339,21 +325,9 @@ pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
         Some(p) => writeln!(t, "prom = {}", quote(p))?,
         None => writeln!(t, "prom = \"(embedded)\"")?,
     }
-    let mut controller = None;
-    let mut spare = true;
-    for (name, path) in inp.stores {
-        match config::store_key(name) {
-            Some(key) => {
-                writeln!(t, "{key} = {}", quote(path))?;
-                spare &= key != "nvram";
-            }
-            None => controller = Some(path.as_path()),
-        }
-    }
-    if spare {
-        let path = inp.state_dir.join("state/iris-nvram.raw");
-        writeln!(t, "nvram = {}", quote(&path))?;
-    }
+    let state = inp.state_dir.join("state");
+    let (lines, controller) = config::store_lines(inp.build, inp.stores, &state)?;
+    t += &lines;
     writeln!(t, "{banks}")?;
     writeln!(t, "headless = {}", !inp.display)?;
     writeln!(t, "no_audio = {}", inp.no_audio)?;
@@ -782,7 +756,8 @@ pub fn launch(
         let _ = fs::remove_file(s);
     }
 
-    let stores = prepare_stores(dir, state_dir, file, &build)?;
+    let stores = prepare_stores(dir, state_dir, &build)?;
+    let clocks = crate::clock::Clocks::take(dir, state_dir, &build)?;
     let l1_port = match model.console {
         Console::L1 => Some(origami_machine::control::free_port()?),
         _ => None,
@@ -1057,7 +1032,7 @@ pub fn launch(
         pid,
         command_line: cmdline,
         removable: removable.into_iter().map(|(n, _)| n).collect(),
-        keep: Box::new(sock_tmp),
+        keep: Box::new((clocks, sock_tmp)),
     })
 }
 
@@ -1124,7 +1099,7 @@ mod tests {
     fn render_in(dir: &Path, state: &Path, file: &MachineFile, ephemeral: bool) -> Result<String> {
         let build = resolve(file)?;
         fs::create_dir_all(state.join("state"))?;
-        let stores = prepare_stores(dir, state, file, &build)?;
+        let stores = prepare_stores(dir, state, &build)?;
         let l1 = Model::of(&build)?.console == Console::L1;
         render_external_toml(&TomlInputs {
             file,
@@ -1190,29 +1165,16 @@ mod tests {
     }
 
     #[test]
-    fn iris_works_on_a_copy_of_the_flash_of_an_o2_of_qemus() {
+    fn iris_uses_the_flash_of_an_o2_of_qemus() {
         let dir = tempfile::tempdir().unwrap();
-        let state = dir.path().join("state");
-        fs::create_dir(&state).unwrap();
-        fs::write(state.join("node0-flash.raw"), [1u8; 16]).unwrap();
+        fs::create_dir(dir.path().join("state")).unwrap();
+        fs::write(dir.path().join("state/node0-flash.raw"), [1u8; 16]).unwrap();
         let mut file = machine("o2", &[1], "r12000-400mhz-2mb");
         file.engine.id = "qemu".into();
         let text = render(&file, dir.path(), dir.path(), false);
-        assert!(
-            text.contains("/state/iris-node0-flash.raw\"\nbanks"),
-            "{text}"
-        );
-        assert_eq!(
-            fs::read(state.join("iris-node0-flash.raw")).unwrap(),
-            [1; 16]
-        );
-        // What iris wrote to its copy is there the next time.
-        fs::write(state.join("iris-node0-flash.raw"), [2u8; 16]).unwrap();
-        render(&file, dir.path(), dir.path(), false);
-        assert_eq!(
-            fs::read(state.join("iris-node0-flash.raw")).unwrap(),
-            [2; 16]
-        );
+        let nvram: Vec<_> = text.lines().filter(|l| l.starts_with("nvram")).collect();
+        assert_eq!(nvram.len(), 1, "{text}");
+        assert!(nvram[0].ends_with("/state/node0-flash.raw\""), "{text}");
     }
 
     #[test]

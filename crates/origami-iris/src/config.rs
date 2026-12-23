@@ -4,7 +4,7 @@ use crate::describe::{self, Console, Iris, Model, Scsi};
 use origami_machine::dir::MachineDir;
 use origami_machine::{Build, Drive, MachineFile, Result};
 use std::fmt::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The loopback ports iris serves on. Two iris processes at once need
 /// different ones, and iris's defaults are shared.
@@ -121,16 +121,36 @@ pub(crate) fn check_disk(model: &Model, drive: &Drive) -> Result<()> {
     Ok(())
 }
 
-/// iris's key for the file of store `name`; None for the module controller's,
-/// which goes in the machine's own table.
-pub(crate) fn store_key(name: &str) -> Option<&'static str> {
-    match name {
-        // The Indigo2 keeps its settings in an EEPROM; the others in NVRAM,
-        // or in the PROM's flash on an O2, which iris also calls NVRAM.
-        "nveeprom" => Some("nveeprom"),
-        "module0-nvram" => None,
-        _ => Some("nvram"),
+/// The lines that name the files of `stores`, and the module controller's, which
+/// goes in the machine's own table. iris saves an NVRAM file even where the
+/// machine has none (the Indigo2), by default into the working directory: that
+/// goes in `state`.
+pub(crate) fn store_lines<'a>(
+    build: &Build,
+    stores: &'a [(String, PathBuf)],
+    state: &Path,
+) -> Result<(String, Option<&'a Path>)> {
+    let (mut lines, mut controller) = (String::new(), None);
+    let mut spare = true;
+    for (name, path) in stores {
+        let key = match name.as_str() {
+            "module0-nvram" => {
+                controller = Some(path.as_path());
+                continue;
+            }
+            name if crate::clock::named_after_flash(build, name) => continue,
+            "nveeprom" => "nveeprom",
+            // An O2's flash too, where its PROM keeps the settings.
+            _ => "nvram",
+        };
+        spare &= key != "nvram";
+        writeln!(lines, "{key} = {}", quote(path))?;
     }
+    if spare {
+        let path = state.join("iris-nvram.raw");
+        lines.insert_str(0, &format!("nvram = {}\n", quote(&path)));
+    }
+    Ok((lines, controller))
 }
 
 /// The tables that say which machine it is. `l1` is the port of its system
@@ -246,7 +266,7 @@ pub fn iris_toml_private(
     ports: Ports,
     serial_socket: &Path,
     no_audio: bool,
-    diffs: &[(u32, std::path::PathBuf)],
+    diffs: &[(u32, PathBuf)],
 ) -> Result<String> {
     iris_toml_for(
         build,
@@ -307,7 +327,7 @@ pub(crate) fn iris_toml_shared(
     ports: Ports,
     sockets: SharedSockets<'_>,
     no_audio: bool,
-    diffs: &[(u32, std::path::PathBuf)],
+    diffs: &[(u32, PathBuf)],
 ) -> Result<String> {
     iris_toml_for(
         build,
@@ -337,7 +357,7 @@ fn iris_toml_for(
     ports: Ports,
     sockets: Sockets<'_>,
     no_audio: bool,
-    diffs: &[(u32, std::path::PathBuf)],
+    diffs: &[(u32, PathBuf)],
 ) -> Result<String> {
     let Sockets {
         serial: serial_socket,
@@ -363,21 +383,11 @@ fn iris_toml_for(
     } else {
         writeln!(t, "prom = \"(embedded)\"")?;
     }
-    // iris saves an NVRAM file even where the machine has none (the
-    // Indigo2), by default into the working directory.
-    let named = |key| build.stores.iter().any(|item| store_key(&item.name) == key);
-    if !named(Some("nvram")) {
-        let spare = dir.path().join("state/iris-nvram.raw");
-        writeln!(t, "nvram = {}", quote(&spare))?;
-    }
-    let mut controller = None;
-    for item in &build.stores {
-        let path = origami_machine::stores::state_path(dir.path(), item);
-        match store_key(&item.name) {
-            Some(key) => writeln!(t, "{key} = {}", quote(&path))?,
-            None => controller = Some(path),
-        }
-    }
+    let state_path = |item| origami_machine::stores::state_path(dir.path(), item);
+    let stores = build.stores.iter();
+    let stores: Vec<_> = stores.map(|s| (s.name.clone(), state_path(s))).collect();
+    let (lines, controller) = store_lines(build, &stores, &dir.state())?;
+    t += &lines;
     writeln!(t, "{banks}")?;
     writeln!(t, "no_audio = {no_audio}")?;
     // Without the line iris binds its default monitor port, which a second
@@ -403,7 +413,7 @@ fn iris_toml_for(
         writeln!(t, "serial_port_a = {a}")?;
         writeln!(t, "serial_port_b = {b}")?;
     }
-    t += &machine_tables(build, l1, controller.as_deref())?;
+    t += &machine_tables(build, l1, controller)?;
     t += &graphics_table(model.board(&file.pipe).as_deref());
     // A private network is the install server's, which iris joins as a client.
     match (

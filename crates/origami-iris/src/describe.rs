@@ -34,10 +34,7 @@ pub(crate) struct Model {
     network: (&'static str, &'static str),
     stores: &'static [(&'static str, u64, &'static str)],
     /// Whether QEMU keeps the clock chip's record in the same bytes.
-    #[cfg(any(test, feature = "runner"))]
     pub shares_clock: bool,
-    /// Whether iris keeps the machine's state as no other engine does.
-    own_state: bool,
     /// The iris table with the keys of this machine alone.
     pub section: Option<&'static str>,
 }
@@ -245,9 +242,7 @@ const INDY: Model = Model {
     lines: GIO_LINES,
     network: GIO_NETWORK,
     stores: &[("nvram", crate::nvram::SIZE, "indy-nvram")],
-    #[cfg(any(test, feature = "runner"))]
     shares_clock: false,
-    own_state: false,
     section: None,
 };
 
@@ -285,9 +280,7 @@ const OCTANE: Model = Model {
     lines: IOC3_LINES,
     network: IOC3_NETWORK,
     stores: OCTANE_STORES,
-    #[cfg(any(test, feature = "runner"))]
     shares_clock: true,
-    own_state: false,
     section: None,
 };
 
@@ -396,11 +389,10 @@ pub(crate) const MODELS: &[Model] = &[
         scsi: Scsi::Parallel(&[("aic0.0", NARROW), ("aic1.0", NARROW)]),
         lines: &[("mace_a", "console"), ("mace_b", "second-port")],
         network: ("mace-ethernet", "ec0"),
-        // The clock chip's RAM goes in a file of iris's own beside the flash.
-        stores: &[("node0-flash", 512 << 10, "boot-prom")],
-        #[cfg(any(test, feature = "runner"))]
-        shares_clock: false,
-        own_state: true,
+        stores: &[
+            ("node0-flash", 512 << 10, "boot-prom"),
+            ("nvram0", crate::nvram::OCTANE_SIZE, "zero"),
+        ],
         ..OCTANE
     },
     OCTANE,
@@ -612,7 +604,6 @@ impl Model {
         json!({
             "name": self.arrangement,
             "plain-id": true,
-            "own-state": self.own_state,
             "populations": self.processors[0].populations.iter().filter(built).collect::<Vec<_>>(),
             "processors": processors.collect::<Vec<_>>(),
             "graphics": self.slot(linked),
@@ -927,10 +918,9 @@ mod tests {
             }
             let clock = |s: &origami_machine::describe::Store| s.name.ends_with("-clock");
             let model = MODELS.iter().find(|m| m.arrangement == ours.name).unwrap();
-            assert_eq!(ours.own_state, ours.name == "o2");
             assert_eq!(
                 model.shares_clock,
-                !ours.own_state && theirs.stores.iter().any(clock),
+                theirs.stores.iter().any(clock),
                 "{}",
                 ours.name
             );

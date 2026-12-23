@@ -338,24 +338,26 @@ fn an_octane2_moves_between_qemu_and_iris_as_the_same_machine() {
 }
 
 #[test]
-fn an_o2_stays_on_the_engine_that_keeps_its_state() {
+fn an_o2_moves_between_iris_and_qemu_with_its_flash_and_nvram() {
     let iris = iris();
     let dir = iris_machine(&iris, "o2.1.r12000-400mhz-2mb");
     let reply = include_str!("../fixtures/describe-mips64.json");
     let qemu = FakeEngine::second("qemu", |machines| {
         *machines = Description::read("qemu", serde_json::from_str(reply).unwrap()).unwrap();
     });
-    let definition = fs::read_to_string(dir.join("machine.toml")).unwrap();
-    assert!(!definition.contains("iris") && !definition.contains("engine"));
-    switch(&dir, "qemu");
-    let options = engine_options(&[&qemu, &iris], &dir, &[]).unwrap();
-    let problems: Vec<_> = options[1].problems.iter().map(|p| &p.message).collect();
-    assert_eq!(
-        problems,
-        ["qemu and iris keep this machine's NVRAM and flash in ways the other does not read"]
-    );
-    assert!(put_on_engine(&[&qemu, &iris], &dir, Some("iris"), &[]).is_err());
-    assert_eq!(read_machine(&dir).unwrap().engine.id, "qemu");
+    let definition = || fs::read_to_string(dir.join("machine.toml")).unwrap();
+    let before = definition();
+    let stores = ["state/node0-flash.raw", "state/nvram0.raw"];
+    let bytes = || stores.map(|store| fs::read(dir.join(store)).unwrap());
+    fs::write(dir.join(stores[1]), [7; 512]).unwrap();
+    let kept = bytes();
+    for id in ["qemu", "iris"] {
+        let mut chosen = put_on_engine(&[&qemu, &iris], &dir, Some(id), &[]).unwrap();
+        chosen.keep();
+        assert_eq!(read_machine(&dir).unwrap().engine.id, id);
+        assert_eq!(definition(), before);
+        assert_eq!(bytes(), kept);
+    }
 }
 
 #[test]

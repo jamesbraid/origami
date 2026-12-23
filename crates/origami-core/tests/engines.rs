@@ -140,12 +140,6 @@ fn a_store_the_machine_lost_or_of_another_size_stops_a_switch() {
 }
 
 #[test]
-fn state_only_one_engine_reads_stops_a_switch() {
-    let f = fixture(|machines| machines.topologies[0].own_state = true);
-    assert!(f.problem().1.contains("the other does not read"));
-}
-
-#[test]
 fn a_drive_the_other_engine_cannot_see_whole_stops_a_switch() {
     let f = fixture(|_| ());
     let image = f.root.path().join("disk.img");

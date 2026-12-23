@@ -6,7 +6,6 @@
 //! iris code; the `runner` feature adds [`runner`], which builds the machine
 //! in the runner and hosts it.
 
-#[cfg(any(test, feature = "runner"))]
 mod clock;
 pub mod config;
 mod describe;

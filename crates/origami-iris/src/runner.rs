@@ -198,7 +198,7 @@ pub fn serve_with_options(
         }
     }
     fill_blank_stores(dir, build)?;
-    let clocks = crate::clock::Clocks::take(dir, build)?;
+    let clocks = crate::clock::Clocks::take(dir, dir, build)?;
     #[cfg(unix)]
     let disks = if disposable.is_some() {
         crate::overlay::disposable_disks(state_dir, dir, &file)?

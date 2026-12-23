@@ -101,7 +101,6 @@
 "this Origami does not have it"
 "this Origami has no engine {wanted}; it has {}"
 "warning: could not put the machine back on {before}: {error}"
-"{from} and {} keep this machine's NVRAM and flash in ways the other does not read"
 "{id} cannot read the {format} image of {name} as a {}"
 "{id} has no {} drive for {name}"
 "{} can run it"

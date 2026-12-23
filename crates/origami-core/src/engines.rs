@@ -125,7 +125,7 @@ impl<'a> View<'a> {
         if option.remembered {
             option.differences.extend(self.unseen_writes(engine));
         }
-        self.check_stores(&machines, &build, &mut option);
+        self.check_stores(&build, &mut option);
         self.check_rules(engine, &machines, &build, &mut option);
         option
     }
@@ -200,7 +200,7 @@ impl<'a> View<'a> {
             .collect()
     }
 
-    fn check_stores(&self, machines: &Description, build: &Build, option: &mut EngineOption) {
+    fn check_stores(&self, build: &Build, option: &mut EngineOption) {
         for store in &build.stores {
             let path = stores::state_path(self.dir.path(), store);
             let Ok(found) = path.metadata() else { continue };
@@ -237,23 +237,6 @@ impl<'a> View<'a> {
                 let message = format!("{} starts with a new {}", option.engine, store.name);
                 option.differences.push(Difference::new(&part, message));
             }
-        }
-        let Some((theirs, their_build)) = current else {
-            return;
-        };
-        let from = &self.file.engine.id;
-        let own = |machines: &Description, build: &Build| {
-            let topology = machines.topology(&build.topology);
-            topology.is_some_and(|topology| topology.own_state)
-        };
-        if own(machines, build) || own(theirs, &their_build) {
-            let message = format!(
-                "{from} and {} keep this machine's NVRAM and flash in ways the other does not read",
-                option.engine
-            );
-            option
-                .problems
-                .push(Problem::new("state", "system", message));
         }
     }
 
