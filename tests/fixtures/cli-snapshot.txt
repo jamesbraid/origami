@@ -1361,6 +1361,7 @@ exit 0
 origin200: 1 CPU, 1 node, 256MiB per node
 graphics: none
 processor: 180 MHz R10000, 1 MB secondary cache
+shipped: not known whether SGI sold it this way
 state: <ROOT>/origin200_1/state
 console: ioc3_a
 network: user (ef0, IOC3)
@@ -1386,6 +1387,7 @@ exit 0
 origin2000: 8 CPUs, 4 nodes, 256MiB per node
 graphics: none
 processor: 180 MHz R10000, 1 MB secondary cache
+shipped: as SGI sold it
 state: <ROOT>/origin2000_8/state
 console: ioc3_a
 network: user (ef0, IOC3)
@@ -1411,6 +1413,7 @@ exit 0
 origin300: 2 CPUs, 1 node, 512MiB per node
 graphics: none
 processor: 500 MHz R14000, 2 MB secondary cache
+shipped: as SGI sold it
 state: <ROOT>/origin300_2/state
 console: l1
 network: user (ef0, IOC3)
@@ -1437,6 +1440,7 @@ octane: 1 CPU, 1 node, 128MiB per node
 graphics: Solid IMPACT (SI) (si) in widget-11, Crossbow port 11, the default graphics port
   fidelity: implemented
 processor: 195 MHz R10000, 1 MB secondary cache
+shipped: as SGI sold it
 state: <ROOT>/octane_impact/state
 console: ioc3_a
 network: user (ef0, IOC3)
@@ -1463,6 +1467,7 @@ octane2: 1 CPU, 1 node, 256MiB per node
 graphics: VPro V12 (v12) in widget-11, Crossbow port 11, the default graphics port
   fidelity: implemented
 processor: 360 MHz R12000, 2 MB secondary cache
+shipped: as SGI sold it
 state: <ROOT>/octane2_vpro/state
 console: ioc3_a
 network: user (ef0, IOC3)
@@ -1495,6 +1500,7 @@ graphics: InfiniteReality2 (ir2) in io4, XIO slot 4, Crossbow widget 8: the desk
   fidelity: approximated
   limitation: a GE14-2 presents the GE14-4's board words
 processor: 180 MHz R10000, 1 MB secondary cache
+shipped: not known whether SGI sold it this way
 state: <ROOT>/onyx2_infinite_reality/state
 console: ioc3_a
 network: user (ef0, IOC3)
@@ -1521,6 +1527,7 @@ fuel: 1 CPU, 1 node, 512MiB per node
 graphics: VPro V12 (v12) in widget-13, the graphics connector at XBridge widget 13
   fidelity: implemented
 processor: 500 MHz R14000, 2 MB secondary cache
+shipped: as SGI sold it
 state: <ROOT>/fuel_1/state
 console: l1
 network: user (ef0, IOC3)
@@ -1646,6 +1653,7 @@ exit 0
 origin200: 1 CPU, 1 node, 256MiB per node
 graphics: none
 processor: 180 MHz R10000, 1 MB secondary cache
+shipped: not known whether SGI sold it this way
 state: <ROOT>/origin200_1/state
 console: ioc3_a
 network: private (ef0, IOC3)
@@ -1695,6 +1703,7 @@ exit 0
 origin200: 1 CPU, 1 node, 256MiB per node
 graphics: none
 processor: 180 MHz R10000, 1 MB secondary cache
+shipped: not known whether SGI sold it this way
 state: <ROOT>/console/state
 console: ioc3_a
 network: user (ef0, IOC3)

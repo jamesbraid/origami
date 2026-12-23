@@ -76,7 +76,7 @@ pub use key_text::typed_text_problem;
 pub(crate) use labels::aligned;
 pub use labels::{
     diagnostics_groups, diagnostics_report, diagnostics_text, engine_name, memory_label,
-    pointer_status, summary_cards, DiagnosticsFold, DiagnosticsGroup, SummaryCard,
+    pointer_status, shipped_text, summary_cards, DiagnosticsFold, DiagnosticsGroup, SummaryCard,
 };
 pub use lease::{connect as connect_install_console, Cancel, InstallStart, Starter};
 pub(crate) use machine::classify_exit;
@@ -122,6 +122,8 @@ pub use versions::{
     version_text, Component,
 };
 pub use workspace::{OpenedWindow, Restored, Shown, WindowId, Workspace, WorkspaceRow};
+
+pub use origami_machine::vocabulary::Shipped;
 
 pub use origami_engine::{
     Control, CpuLoad, CursorInfo, Frame, FrameStats, FrameUpdate, InputEvent, Key, PointerButton,

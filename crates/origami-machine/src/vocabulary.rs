@@ -1,7 +1,7 @@
 //! SGI hardware in SGI's terms, loaded from `resources/vocabulary`.
 //! Engine names appear only in its `engines` files.
 
-use crate::Result;
+use crate::{Build, MachineFile, Result};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -658,6 +658,22 @@ impl Vocabulary {
             "iris" => Some(&self.iris),
             _ => None,
         }
+    }
+
+    /// [`shipped`](Self::shipped) for the machine in `file`, resolved to `build`.
+    pub fn shipped_machine(&self, build: &Build, file: &MachineFile) -> Result<Shipped> {
+        let pipes = file.pipe.iter();
+        let graphics: Vec<_> = pipes.map(|p| (&*p.family, &*p.product)).collect();
+        let boards: Vec<_> = file.board.iter().map(|b| &*b.board).collect();
+        Ok(self.shipped(&Configuration {
+            product: &build.product,
+            arrangement: Some(&build.topology),
+            population: &build.cpus_per_node,
+            processor: self.processor_id(&build.processor.id, &build.topology),
+            memory_per_node_mib: crate::memory_mib(&file.machine)?,
+            graphics: &graphics,
+            boards: &boards,
+        }))
     }
 
     /// Whether SGI sold `machine`. Only an exceeded maximum is Beyond: the part

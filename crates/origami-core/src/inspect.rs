@@ -7,7 +7,8 @@ use origami_engine::{Description, Engine};
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
 use origami_machine::{
-    addressing, graphics, listing, read_machine, serial, shares, Build, MachineFile, Result,
+    addressing, graphics, listing, read_machine, serial, shares, vocabulary, Build, MachineFile,
+    Result,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -121,6 +122,11 @@ pub fn show(engine: &dyn Engine, dir: &Path) -> std::result::Result<Report, Inco
             Some(id) => format!("processor: {} ({id})", offer.processor),
             None => format!("processor: {}", offer.processor),
         });
+        let shipped = vocabulary::get().shipped_machine(offer, &file)?;
+        report.detail(format!(
+            "shipped: {}",
+            crate::facade::shipped_text(&shipped)
+        ));
         report.detail(format!("state: {}", dir.join("state").display()));
         let console = file.machine.console.as_deref();
         report.detail(format!(

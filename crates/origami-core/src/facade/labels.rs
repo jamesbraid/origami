@@ -3,6 +3,7 @@
 
 use super::diagnostics::{ago, command_line, file_size, utc_time};
 use super::{CpuUse, MachineFacts, MachineView, Redactor, UiString};
+use origami_machine::vocabulary::Shipped;
 use std::time::UNIX_EPOCH;
 
 /// The engine as a person knows it; the id stays `qemu` or `iris` in files
@@ -12,6 +13,15 @@ pub fn engine_name(id: &str) -> String {
         "qemu" => "QEMU (Origami)".into(),
         "iris" => "Iris".into(),
         other => other.into(),
+    }
+}
+
+/// Whether SGI sold a machine this way, for people.
+pub fn shipped_text(shipped: &Shipped) -> String {
+    match shipped {
+        Shipped::AsShipped => "as SGI sold it".into(),
+        Shipped::Beyond(reasons) => format!("more than SGI sold: {}", reasons.join("; ")),
+        Shipped::Unknown => "not known whether SGI sold it this way".into(),
     }
 }
 
