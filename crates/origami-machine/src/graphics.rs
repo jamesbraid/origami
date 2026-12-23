@@ -689,6 +689,12 @@ pub fn show_lines(machines: &Machines, topology: &str, pipes: &[Pipe]) -> Vec<St
     lines
 }
 
+/// Whether a machine file with `pipes` for `engine` has a screen. An iris
+/// machine has its board built in, so its file lists none.
+pub fn has_graphics(pipes: &[Pipe], engine: &str) -> bool {
+    !pipes.is_empty() || engine == "iris"
+}
+
 /// The name of `family` wherever the catalogue offers it.
 pub fn family_name<'a>(machines: &'a Machines, family: &str) -> Option<&'a str> {
     machines
@@ -1170,5 +1176,11 @@ mod tests {
             host_gpu_properties(&machines, "onyx3400-ir", &pipes),
             ["sgi-kona.x-gpu"]
         );
+    }
+
+    #[test]
+    fn an_iris_machine_has_graphics_without_a_pipe() {
+        assert!(has_graphics(&[], "iris"));
+        assert!(!has_graphics(&[], "qemu"));
     }
 }

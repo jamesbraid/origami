@@ -1378,6 +1378,7 @@
 "console: {}"
 "emu-id: {emu_id}"
 "forward {}: {} 127.0.0.1:{} -> guest:{}{}"
+"graphics: built into the machine"
 "identity MAC: {}"
 "network: {}"
 "network: {} ({}{})"

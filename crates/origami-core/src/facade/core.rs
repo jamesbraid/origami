@@ -634,7 +634,10 @@ impl Core {
                         product_label,
                         product: file.machine.model,
                         topology_name,
-                        has_display: !file.pipe.is_empty(),
+                        has_display: origami_machine::graphics::has_graphics(
+                            &file.pipe,
+                            &file.engine.id,
+                        ),
                         topology: file.machine.topology,
                         nodes: file.machine.nodes,
                         memory_per_node_mib,

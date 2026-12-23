@@ -408,11 +408,6 @@ fn no_desktop_warning(
     )
 }
 
-/// An iris machine has its board built in, so its file lists no pipe.
-fn has_graphics(file: &origami_machine::MachineFile) -> bool {
-    !file.pipe.is_empty() || file.engine.id == origami_iris::ENGINE
-}
-
 #[cfg(not(feature = "iris"))]
 fn serve_iris(_: &Path, _: Option<&Path>, _: &str, _: ServeOptions) -> Result<()> {
     Err(NO_IRIS.into())
@@ -1019,7 +1014,10 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 }
             }
             let offer = loaded.offering()?;
-            let display = args.display.resolve_for(has_graphics(file), args.detach)?;
+            let display = args.display.resolve_for(
+                graphics::has_graphics(&file.pipe, &file.engine.id),
+                args.detach,
+            )?;
             if let Some(warning) = no_desktop_warning(display, |name| {
                 std::env::var_os(name).is_some_and(|value| !value.is_empty())
             }) {
@@ -2903,20 +2901,5 @@ mod tests {
         assert_eq!(warns("WAYLAND_DISPLAY"), None);
         assert_eq!(warns("DISPLAY"), None);
         assert_eq!(no_desktop_warning(runtime::Display::None, |_| false), None);
-    }
-
-    #[test]
-    fn an_iris_machine_has_graphics_without_a_pipe() {
-        let file = |engine: &str| {
-            origami_machine::MachineFile::parse(&format!(
-                "format = 5\n[machine]\ntopology = \"indy\"\npopulation = [1]\nmodel = \"indy\"\n\
-                 nodes = 1\ncpus_per_node = 1\nmemory_per_node = \"128MiB\"\n\
-                 [identity]\nmac = \"08:00:69:00:00:01\"\nemu-id = 1\n[network]\nmode = \"user\"\n\
-                 [engine]\nid = \"{engine}\"\n"
-            ))
-            .unwrap()
-        };
-        assert!(super::has_graphics(&file("iris")));
-        assert!(!super::has_graphics(&file("qemu")));
     }
 }

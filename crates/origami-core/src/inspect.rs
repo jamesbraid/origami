@@ -112,8 +112,12 @@ pub fn show(engine: &dyn Engine, dir: &Path) -> std::result::Result<Report, Inco
             listing::plural(offer.nodes, "node"),
             file.machine.memory_per_node,
         ));
-        for line in graphics::show_lines(machines, &offer.topology, &file.pipe) {
-            report.detail(line);
+        if file.pipe.is_empty() && graphics::has_graphics(&file.pipe, &file.engine.id) {
+            report.detail("graphics: built into the machine");
+        } else {
+            for line in graphics::show_lines(machines, &offer.topology, &file.pipe) {
+                report.detail(line);
+            }
         }
         report.detail(match &file.machine.processor {
             Some(id) => format!("processor: {} ({id})", offer.processor),
