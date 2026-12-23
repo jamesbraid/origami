@@ -1,11 +1,8 @@
 name: App (macOS)
 
-# The native macOS app, on GitHub only (Forgejo has no macOS runner), on macOS 15 and 26.
-# Pushes build it on the fake engine; nightly it also runs the headless self-test.
+# The native macOS app, on GitHub only, on macOS 15 and 26. Nightly it builds on the fake engine
+# and runs the headless self-test; pushes to main build the app in build.yml.
 on:
-  push:
-    branches: [main]
-    paths-ignore: ['docs/**', '**.md', 'apps/android/**']
   schedule:
     - cron: '41 5 * * *'
   workflow_dispatch:
@@ -14,37 +11,8 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    if: github.server_url == 'https://github.com' && github.event_name != 'schedule'
-    # One group per commit: pushes build side by side and never wait for the nightly.
-    concurrency:
-      group: app-macos-build-${{ github.sha }}-${{ matrix.os }}
-      cancel-in-progress: false
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          persist-credentials: false
-      - name: Install Rust
-        run: |
-          rustup toolchain install 1.97.1 --profile minimal --component clippy
-          rustup default 1.97.1
-          rustc -Vv
-      # One entry for every job here: both Macs are arm64 and build the same crates with the same compiler.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: fake-engine
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build the app on the fake engine
-        run: APP_OUT="$RUNNER_TEMP/Origami.app" ORIGAMI_FFI_FEATURES=fake apps/macos/build.sh
-
   selftest:
-    if: github.server_url == 'https://github.com' && github.event_name != 'push'
+    if: github.server_url == 'https://github.com'
     concurrency:
       group: app-macos
       cancel-in-progress: false
@@ -66,7 +34,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: fake-engine
-          save-if: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build the app on the fake engine and run its self-test
         run: apps/macos/ci.sh "$RUNNER_TEMP/origami-app-macos"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -83,3 +51,7 @@ jobs:
           cargo clippy --locked -p origami-iris --features runner --all-targets -- -D warnings
           cargo test --locked -p origami-iris -p origami-display -p origami-display-producer -p display-conformance
           cargo test --locked -p origami-engine cpu_load::
+      # Nightly, not on every push to main, to spare Apple silicon runners.
+      - name: Generate the Swift bindings, compile the test program and run it
+        if: always() && matrix.os == 'macos-15'
+        run: crates/origami-ffi/bindings/swift/run.sh

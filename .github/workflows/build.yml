@@ -529,13 +529,14 @@ jobs:
           retention-days: 3
 
   # The universal packages start on both kinds of Mac, as the thin ones start on theirs.
+  # Pushes to main skip Apple silicon to spare its runners; tags and nightly runs do not.
   macos-universal-start:
     if: github.server_url == 'https://github.com'
     needs: macos-universal
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-26, macos-15-intel]
+        runner: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' && '["macos-15-intel"]' || '["macos-26", "macos-15-intel"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:

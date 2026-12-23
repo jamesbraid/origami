@@ -3,8 +3,8 @@ name: Bindings
 # origami-ffi is outside the workspace's default members, so the CLI checks do
 # not build it. Linux builds and tests it on the fake engine, keeps the
 # checked-in C header current, runs the C test program and generates the Swift
-# and C# bindings. macOS compiles and runs the Swift program; Windows builds
-# and runs the C# program.
+# and C# bindings. macOS compiles and runs the Swift program (on pushes to main,
+# app-macos.yml does that nightly instead); Windows builds and runs the C# program.
 
 on:
   push:
@@ -83,7 +83,7 @@ jobs:
         run: cargo check --locked --target x86_64-pc-windows-gnu -p origami-ffi --features fake
 
   macos:
-    if: github.server_url == 'https://github.com'
+    if: github.server_url == 'https://github.com' && github.event_name != 'push'
     runs-on: macos-15
     timeout-minutes: 60
     steps:
