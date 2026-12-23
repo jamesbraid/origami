@@ -29,7 +29,7 @@ fn vnc_bridge_serves_display_sock_frames_and_input_without_stopping_producer() {
             for (x, px) in row.iter_mut().enumerate().take(self.width as usize) {
                 // XR24 little-endian: 0x00_RR_GG_BB -> bytes [B, G, R, X].
                 let r = (x * 40) as u32;
-                let g = (y * 60) as u32;
+                let g = y * 60;
                 let b = 0x80u32;
                 *px = (r << 16) | (g << 8) | b;
             }

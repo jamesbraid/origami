@@ -1379,7 +1379,7 @@ mod tests {
             let s = String::from_utf8_lossy(data);
             r.pending.push_str(&s);
             let mut emit = String::new();
-            while let Some(pos) = r.pending.find(|c| c == '\r' || c == '\n') {
+            while let Some(pos) = r.pending.find(['\r', '\n']) {
                 let line = r.pending[..pos].to_owned();
                 r.pending.drain(..=pos);
                 assert!(

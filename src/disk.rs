@@ -38,26 +38,31 @@ fn find_overlay(machine: &Path, base: &Path, bus: u32, target: u32) -> Option<Pa
         return Some(direct);
     }
     // CHD overlays hash the drive identity including its name/base path.
-    let entries = std::fs::read_dir(&root).ok()?;
-    for entry in entries.flatten() {
-        let dir = entry.path();
-        let disk = dir.join("disk.qcow2");
-        let meta = dir.join("base.json");
-        if !disk.is_file() || !meta.is_file() {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(&meta) else {
-            continue;
-        };
-        let Ok(identity) =
-            serde_json::from_slice::<origami_machine::protected_media::BaseIdentity>(&bytes)
-        else {
-            continue;
-        };
-        if identity.matches(base).unwrap_or(false) {
-            return Some(disk);
+    #[cfg(unix)]
+    {
+        let entries = std::fs::read_dir(&root).ok()?;
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let disk = dir.join("disk.qcow2");
+            let meta = dir.join("base.json");
+            if !disk.is_file() || !meta.is_file() {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&meta) else {
+                continue;
+            };
+            let Ok(identity) =
+                serde_json::from_slice::<origami_machine::protected_media::BaseIdentity>(&bytes)
+            else {
+                continue;
+            };
+            if identity.matches(base).unwrap_or(false) {
+                return Some(disk);
+            }
         }
     }
+    #[cfg(not(unix))]
+    let _ = (&root, base);
     None
 }
 

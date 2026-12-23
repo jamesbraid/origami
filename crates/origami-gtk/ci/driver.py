@@ -585,7 +585,7 @@ def console():
         check("the first boot reaches the PROM", prom_ready(a, "octane2") is not None)
         a.req("invoke machine.force-quit octane2")
         a.wait("stopped", lambda: (a.machine("octane2") or {}).get("state") == "Stopped", 60, 0.5)
-        r = sh(origami, "nvram", os.path.join(lib, "octane2"), "set", "console=d")
+        r = sh(origami, "config", "nvram", "-m", os.path.join(lib, "octane2"), "set", "console=d")
         check("the PROM's NVRAM is changed", r.returncode == 0, r.stderr)
         # The command needs a running machine; the terminal keeps what the guest printed meanwhile.
         a.req("invoke machine.start octane2")
@@ -2988,7 +2988,7 @@ def docs():
         sh("wmctrl", "-c", "Diagnostics")
         a.req("invoke machine.force-quit octane2")
         a.wait("stopped", lambda: (a.machine("octane2") or {}).get("state") == "Stopped", 60, 0.5)
-        sh(origami, "nvram", os.path.join(lib, "octane2"), "set", "console=d")
+        sh(origami, "config", "nvram", "-m", os.path.join(lib, "octane2"), "set", "console=d")
         a.req("invoke machine.start octane2")
         a.wait("Running", lambda: (a.machine("octane2") or {}).get("state") == "Running", 120, 0.5)
         # The console is opened once IRIX has had time to boot, so its window shows only this run's output.

@@ -501,7 +501,7 @@ fn decode_gdb_rle(raw: &[u8]) -> String {
 }
 
 fn decode_hex_bytes(hex: &str) -> Result<Vec<u8>, String> {
-    if hex.len() % 2 != 0 {
+    if !hex.len().is_multiple_of(2) {
         return Err(format!("odd hex length: {}", hex.len()));
     }
     let mut out = Vec::with_capacity(hex.len() / 2);

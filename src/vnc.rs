@@ -47,6 +47,7 @@ pub fn display_socket_for(control_dir: &Path) -> Result<PathBuf> {
     if fallback.exists() {
         return Ok(fallback);
     }
+    #[cfg(unix)]
     if let Ok(rt_dir) = control::runtime_dir() {
         if let Ok(private) = control::PrivatePaths::new(&rt_dir, control_dir) {
             if private.display.exists() {

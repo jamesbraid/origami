@@ -1213,7 +1213,7 @@ mod tests {
             let flags = rec[25];
             let fi_len = rec[32] as usize;
             let fi = &rec[33..33 + fi_len];
-            let susp_off = 33 + fi_len + usize::from(fi_len % 2 == 0);
+            let susp_off = 33 + fi_len + usize::from(fi_len.is_multiple_of(2));
             let (nm, mode, sl, has_sp, has_er) = read_susp(img, &rec[susp_off..]);
             let iso_name = if fi == [0] {
                 ".".to_string()

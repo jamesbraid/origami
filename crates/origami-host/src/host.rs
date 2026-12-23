@@ -2557,7 +2557,7 @@ mod multi_uart_tests {
                 }
 
                 // Process interactive lines terminated by CR or LF.
-                while let Some(pos) = pending.find(|c| c == '\r' || c == '\n') {
+                while let Some(pos) = pending.find(['\r', '\n']) {
                     let line = pending[..pos].to_owned();
                     pending.drain(..=pos);
                     if let Some((eof, cmd_line, mut payload)) = heredoc.take() {
