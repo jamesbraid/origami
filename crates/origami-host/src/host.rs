@@ -2625,7 +2625,7 @@ mod multi_uart_tests {
                             } else if stripped.starts_with("echo __ORIGAMI_") {
                                 let m = extract_guest_marker(&stripped, "__ORIGAMI_");
                                 out.push_str(&format!("{m}\r\n"));
-                                if m.starts_with("__ORIGAMI_CKE_") {
+                                if m.starts_with("__ORIGAMI_CKE_") || m.starts_with("__ORIGAMI_SHX_") {
                                     out.push_str(crate::guest::NORMALIZED_PROMPT);
                                 }
                             } else if stripped.contains("_OB_") {
