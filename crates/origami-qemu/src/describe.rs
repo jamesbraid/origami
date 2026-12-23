@@ -5,7 +5,7 @@ use crate::ENGINE;
 use origami_machine::describe::Problem;
 use origami_machine::model::Machine;
 use origami_machine::supervisor::{ChildIo, Io, ManagedChild};
-use origami_machine::{settings, Build, Description, Result};
+use origami_machine::{settings, vocabulary, Build, Description, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -491,9 +491,8 @@ pub fn read(reply: &Value) -> Result<Description> {
     };
     machines.identity = settings::IDENTITY.map(String::from).to_vec();
     for topology in &mut machines.topologies {
-        // QEMU says which machines have USB ports. Of those, only the Origin
-        // 3000 models no PS/2 port to take the keyboard and mouse.
-        topology.usb_input &= topology.machine == "origin3000";
+        // QEMU says which machines have USB ports; most have PS/2 ports too.
+        topology.usb_input &= vocabulary::get().usb_input_only(&topology.machine);
     }
     for property in &mut machines.properties {
         property.refused = crate::settings::refusal(property);

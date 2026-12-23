@@ -1,10 +1,12 @@
 # Arrangement ids are stored in machine.toml; the first is the default. `name` is shown in
-# listings, `label` replaces the product name, `model` picks another as-shipped rule.
+# listings, `picker-name` where another arrangement has that name, `label` replaces the
+# product name, `model` picks another as-shipped rule, `board` is the system board.
 
 [[product]]
 id = "indy"
 name = "Indy"
 installer = "arcs"
+irix-releases = ["6.5.22", "6.2", "5.3"]
 
 [[product.arrangement]]
 id = "indy"
@@ -27,14 +29,17 @@ model = "indigo-r3000"
 id = "indigo2"
 name = "Indigo2"
 installer = "arcs"
+irix-releases = ["6.5.22", "6.2", "5.3"]
 
 [[product.arrangement]]
 id = "indigo2"
 name = "Indigo2"
+board = "ip22"
 
 [[product.arrangement]]
 id = "indigo2_ip28"
 name = "Indigo2 IP28"
+board = "ip28"
 
 [[product]]
 id = "o2"
@@ -120,6 +125,7 @@ modules = [{ kind = "Origin 200 module", count = 2 }]
 [[product.arrangement]]
 id = "origin200-gigachannel"
 name = "Origin 200"
+picker-name = "Origin 200 GIGAchannel"
 modules = [{ kind = "Origin 200 module", count = 1 }, { kind = "GIGAchannel cabinet", count = 1 }]
 
 [[product.arrangement]]

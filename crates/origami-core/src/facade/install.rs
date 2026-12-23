@@ -14,7 +14,7 @@ use super::operation::{Control as OpControl, InstallFailure, Operation};
 use super::serve_events::{self, LogTail, Status};
 use crate::Report;
 use origami_machine::addressing::Addresses;
-use origami_machine::{install, Build, MachineFile};
+use origami_machine::{install, vocabulary, Build, MachineFile};
 use std::cell::Cell;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -494,10 +494,10 @@ impl Core {
         let file =
             origami_machine::read_machine(Path::new(machine.key())).map_err(CoreError::machine)?;
         let mut choices = Vec::new();
-        if install::needs_rad4_driver(&file) {
+        if let Some(addon) = install::driver_addon(&file) {
             choices.push(InstallAddonChoice {
-                name: "rad4".into(),
-                label: addon_names("rad4").0.into(),
+                name: addon.into(),
+                label: addon_names(addon).0.into(),
                 note: Some("Needed by this machine. Downloaded.".into()),
                 checked: true,
                 locked: true,
@@ -562,10 +562,7 @@ impl Core {
         self.while_no_install(machine.key(), || {
             machine.edit_files(|engine, dir| {
                 let before = origami_machine::read_machine(dir)?;
-                if !install::runs_irix(
-                    &before.machine.model,
-                    before.machine.topology.as_deref().unwrap_or_default(),
-                ) {
+                if !vocabulary::get().runs_irix(&before.machine.model) {
                     return Err("this machine does not run IRIX".into());
                 }
                 let saved = Saved::of(dir);
@@ -712,8 +709,7 @@ impl Core {
         })?;
         let loaded = crate::open(machine.engine().as_ref(), dir).map_err(CoreError::machine)?;
         let offering = loaded.build().map_err(CoreError::machine)?;
-        let (fx_name, source_choice) =
-            install::installer_for(&offering.product, &offering.topology);
+        let (fx_name, source_choice) = vocabulary::get().installer_for(&offering.product);
         let (host, guest, release) = (addresses.host(), addresses.guest(), media.release);
         let fx = format!("boot -f bootp():/{release}/stand/{fx_name}");
         let dist = format!("/{release}/dist");

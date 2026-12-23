@@ -77,7 +77,7 @@ fn create_from_inner(
     let inputs = origami_machine::settings::resolve(
         machines,
         &offer,
-        profiles::preset_inputs(&spec.preset, spec.settings.clone()),
+        profiles::preset_inputs(&machines.engine, &spec.preset, spec.settings.clone()),
     )?;
     if reserved {
         origami_machine::validate_create_settings(

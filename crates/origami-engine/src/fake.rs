@@ -174,9 +174,9 @@ fn machines() -> Description {
             "default": {"family": "fake", "product": "fake-graphics", "settings": []},
             "changeable": false,
             "families": [{
-                "family": "fake", "device": "fake", "name": "Synthetic graphics",
+                "family": "fake", "device": "fake",
                 "products": [{
-                    "product": "fake-graphics", "name": "Synthetic graphics",
+                    "product": "fake-graphics",
                     "description": "Starts before its first frame",
                     "fidelity": "synthetic", "settings": [],
                 }],
@@ -185,6 +185,9 @@ fn machines() -> Description {
     });
     let mut big = topology("fakebig", 1);
     big["engine"][ID]["size"] = json!([1280, 1024]);
+    // The processor the Indy preset names.
+    let mut indy = topology("indy", 0);
+    indy["processors"][0]["id"] = json!("r4400-150mhz");
     let reply = json!({
         "schema": {"major": 4, "minor": 0},
         "machines": [
@@ -194,7 +197,7 @@ fn machines() -> Description {
             // The product of the format 4 machine fixtures, so they can be upgraded here.
             {"name": "origin200", "topologies": [topology("origin200", 0)]},
             // An Indy, whose last IRIX is 6.5.22.
-            {"name": "indy", "topologies": [topology("indy", 0)]},
+            {"name": "indy", "topologies": [indy]},
         ],
     });
     Description::read(ID, reply).expect("the fake description is well formed")

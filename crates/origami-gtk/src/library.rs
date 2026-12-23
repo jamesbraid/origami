@@ -107,15 +107,16 @@ pub fn read(dir: &Path) -> Entry {
     match origami_machine::read_machine(dir) {
         Ok(file) => {
             let m = &file.machine;
+            let names = origami_machine::vocabulary::get();
             Entry {
                 dir: dir.to_path_buf(),
                 name,
-                product_label: origami_machine::product_label(&m.model, m.topology.as_deref()),
+                product_label: names.product_label(&m.model, m.topology.as_deref()).into(),
                 art: crate::art::of(&m.model, m.topology.as_deref()),
                 error: None,
                 needs_upgrade: false,
                 system_disk: None,
-                runs_irix: true,
+                runs_irix: names.runs_irix(&m.model),
                 cards: Vec::new(),
                 summary: None,
             }

@@ -6,8 +6,8 @@
 use crate::error::{Kind, Kinded};
 use crate::model::{EngineChoice, FirmwareRecord, FirstBoot};
 use crate::{
-    graphics, migrate, profiles, Drive, Identity, Machine, MachineFile, Network, OptionBoard, Part,
-    PortBinding, Result, Share,
+    graphics, migrate, profiles, vocabulary, Drive, Identity, Machine, MachineFile, Network,
+    OptionBoard, Part, PortBinding, Result, Share,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -263,7 +263,11 @@ fn split(file: &MachineFile) -> (Definition, Host) {
         format: MACHINE_FORMAT,
         product: machine.model.clone(),
         arrangement: topology.filter(|name| **name != machine.model).cloned(),
-        processor: machine.processor.clone(),
+        processor: machine.processor.as_deref().map(|id| {
+            // An earlier format may hold the name one engine gave it.
+            let topology = topology.unwrap_or(&machine.model);
+            vocabulary::get().processor_id(id, topology).to_owned()
+        }),
         processors: profiles::population(machine),
         memory_per_node: machine.memory_per_node.clone(),
         console: machine.console.clone(),
@@ -617,6 +621,27 @@ mod tests {
         }
         assert!(texts.machine.contains("led-log = \"leds.bin\""));
         assert_eq!(texts.parse().unwrap(), file);
+    }
+
+    #[test]
+    fn the_definition_names_a_processor_as_the_vocabulary_does() {
+        for (stored, saved) in [
+            ("cpu0", "r12000-360mhz-2mb"),
+            ("r10000-195mhz", "r10000-195mhz-1mb"),
+            ("r12000-360mhz-2mb", "r12000-360mhz-2mb"),
+            ("r99", "r99"),
+        ] {
+            let old = format!(
+                "format = 5\n{}[engine]\nid = \"qemu\"\n",
+                ORIGIN200.replace("origin200", "octane2").replace(
+                    "population",
+                    &format!("processor = \"{stored}\"\npopulation")
+                )
+            );
+            let texts = Texts::of(&MachineFile::parse(&old).unwrap()).unwrap();
+            let again = texts.parse().unwrap();
+            assert_eq!(again.machine.processor.as_deref(), Some(saved));
+        }
     }
 
     #[test]

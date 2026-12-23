@@ -43,7 +43,7 @@ fn launches(machines: &Description, build: &Build) -> String {
         None,
         Some(Identity::new("08:00:69:e1:00:20", Some(2))),
         pipes,
-        profiles::preset_inputs(preset, Default::default()),
+        profiles::preset_inputs("qemu", preset, Default::default()),
     );
     let dir = Path::new("/m");
     let mut out = format!("{}\n", build.id);

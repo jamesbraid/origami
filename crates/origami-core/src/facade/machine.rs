@@ -41,7 +41,7 @@ use origami_engine::{
     StartMute, Stop, Wiring,
 };
 use origami_machine::dir::MachineDir;
-use origami_machine::model;
+use origami_machine::{model, vocabulary};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, Weak};
@@ -714,7 +714,9 @@ impl Machine {
     ) -> DiagnosticsGroup {
         let model = {
             let model = self.inner.model.lock().unwrap();
-            origami_machine::product_label(&model.product, model.topology.as_deref())
+            vocabulary::get()
+                .product_label(&model.product, model.topology.as_deref())
+                .to_string()
         };
         let session = self.inner.session().ok();
         let serial = self.run_serial();
@@ -1744,6 +1746,12 @@ pub(super) fn remove_android_cd_folder(folder: &Path, image: Option<&Path>) {
     }
 }
 
+fn shows_the_prom(pipe: &origami_machine::graphics::Pipe) -> bool {
+    !vocabulary::get()
+        .graphics_board(&pipe.family, &pipe.product)
+        .is_some_and(|board| board.no_prom_console)
+}
+
 impl MachineInner {
     pub(crate) fn boot_console(&self) -> CoreResult<BootConsole> {
         let dir = self.dir.path();
@@ -1753,7 +1761,7 @@ impl MachineInner {
             match origami_machine::nvram::console_choice(dir, &offering, &loaded.file).as_deref() {
                 Some("g") => BootConsole::Screen,
                 Some(_) => BootConsole::Serial,
-                None if loaded.file.pipe.iter().any(|p| p.product != "rad4") => BootConsole::Screen,
+                None if loaded.file.pipe.iter().any(shows_the_prom) => BootConsole::Screen,
                 None => BootConsole::Serial,
             },
         )

@@ -190,17 +190,14 @@ pub fn create(root: &Path, name: &str, preset: &str, extra: &[&str]) -> PathBuf 
 fn takes_io_prom(preset: &str) -> bool {
     let machines: serde_json::Value =
         serde_json::from_str(include_str!("../fixtures/sgi-machines.json")).unwrap();
-    let Some(profile) = origami_machine::profiles::STARTERS
-        .iter()
-        .find(|profile| profile.id == preset)
-    else {
+    let Some(starter) = origami_machine::vocabulary::get().starter(preset) else {
         return false;
     };
     machines["offerings"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|offering| offering["id"] == profile.configuration)
+        .filter(|offering| offering["topology"] == starter.arrangement.as_str())
         .flat_map(|offering| offering["init-inputs"].as_array().unwrap())
         .any(|input| input["name"] == "io-prom" && input["required"] == true)
 }

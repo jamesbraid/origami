@@ -1,77 +1,12 @@
 //! What `origami machines` prints: a table of presets, or one preset's
-//! graphics and processor choices. Everything but the machine names comes
-//! from the machine list QEMU reports.
+//! graphics and processor choices. The names are the vocabulary's; the
+//! choices come from the engine's description.
 
 use crate::graphics::{self, Pipe, Product, Slot};
-use crate::{Build, Description, Result};
+use crate::{vocabulary, Build, Description, Result};
 
 /// Where the output wraps.
 const WIDTH: usize = 80;
-
-/// Machine names by topology, in the order the table lists families. The
-/// machine list carries no product names, so these are the one thing here
-/// QEMU does not supply; a topology missing here keeps its own name.
-const NAMES: &[(&str, &str)] = &[
-    ("origin200", "Origin 200"),
-    ("origin200-dual", "Origin 200 dual"),
-    ("origin200-gigachannel", "Origin 200"),
-    ("origin2000-deskside", "Origin 2000 deskside"),
-    ("origin2000-rack", "Origin 2000 rack"),
-    ("onyx2-deskside", "Onyx2 deskside"),
-    ("onyx2-rack", "Onyx2 rack"),
-    ("origin300", "Origin 300"),
-    ("origin300-pci-expansion", "Origin 300 PCI expansion"),
-    (
-        "origin300-numalink-pci-expansion",
-        "Origin 300 NUMAlink PCI expansion",
-    ),
-    ("origin350-ip53", "Origin 350"),
-    ("origin350-ip59", "Origin 350 IP59"),
-    ("origin3200", "Origin 3200"),
-    ("origin3400", "Origin 3400"),
-    ("origin3900-ip53", "Origin 3900"),
-    ("origin3900-ip59", "Origin 3900 IP59"),
-    ("onyx350-ip53", "Onyx 350"),
-    ("onyx350-ip59", "Onyx 350 IP59"),
-    ("onyx4", "Onyx 4"),
-    ("onyx3000", "Onyx 3000"),
-    ("onyx3400-ir", "Onyx 3400"),
-    ("octane", "Octane"),
-    ("octane2", "Octane2"),
-    ("fuel", "Fuel"),
-    ("o2", "O2"),
-    ("o2plus", "O2+"),
-    ("magnum", "MIPS Magnum"),
-    ("tezro-ip53", "Tezro"),
-    ("tezro-ip59", "Tezro IP59"),
-    ("tezro-one-processor", "Tezro"),
-    ("tezro-rack-ip53", "Tezro rack"),
-    ("tezro-rack-ip59", "Tezro rack IP59"),
-    ("indy", "Indy"),
-    ("indigo2", "Indigo2"),
-];
-
-/// The name a person knows a topology by, or the topology itself.
-pub fn machine_name(topology: &str) -> &str {
-    NAMES
-        .iter()
-        .find(|(name, _)| *name == topology)
-        .map_or(topology, |(_, human)| human)
-}
-
-/// The presets in family order, a family keeping the order the presets are
-/// defined in.
-fn ordered(machines: &Description) -> Vec<(String, Build)> {
-    let mut presets = crate::presets(machines);
-    let rank = |build: &Build| {
-        NAMES
-            .iter()
-            .position(|(name, _)| *name == build.topology)
-            .unwrap_or(NAMES.len())
-    };
-    presets.sort_by_key(|(_, build)| rank(build));
-    presets
-}
 
 /// The pipes a preset fits when created without graphics options.
 fn default_pipes(machines: &Description, name: &str, build: &Build) -> Result<Vec<Pipe>> {
@@ -86,17 +21,11 @@ fn find_slot<'a>(machines: &'a Description, build: &Build, name: &str) -> Option
         .find(|slot| slot.name == name)
 }
 
-fn find_product<'a>(machines: &'a Description, build: &Build, pipe: &Pipe) -> Option<&'a Product> {
-    let slot = find_slot(machines, build, &pipe.slot)?;
-    let family = slot.families.iter().find(|f| f.family == pipe.family)?;
-    family.products.iter().find(|p| p.product == pipe.product)
-}
-
 /// A pipe's product named briefly: the name in its last brackets where it
 /// has some ("Solid IMPACT (SI)" is SI), else the whole name. A pipe in a
 /// GIGAchannel position says so.
 fn short_name(machines: &Description, build: &Build, pipe: &Pipe) -> String {
-    let name = find_product(machines, build, pipe).map_or(pipe.product.as_str(), |p| p.label());
+    let name = graphics::product_label(&pipe.family, &pipe.product);
     let short = match name
         .strip_suffix(')')
         .and_then(|rest| rest.rsplit_once(" ("))
@@ -156,12 +85,8 @@ pub fn looks_like_id(text: &str) -> bool {
 /// What a person picks in New Machine: the product, its nodes where it has
 /// several, its CPUs and, where the configuration names a processor, which one.
 pub fn build_label(build: &Build) -> String {
-    // The table above lists it as an Origin 200; a picker needs the two apart.
-    let mut label = match build.topology.as_str() {
-        "origin200-gigachannel" => "Origin 200 GIGAchannel",
-        topology => machine_name(topology),
-    }
-    .to_string();
+    let names = vocabulary::get();
+    let mut label = names.picker_label(&build.topology).to_string();
     if build.nodes > 1 {
         label += &format!(", {}", plural(build.nodes, "node"));
     }
@@ -171,12 +96,12 @@ pub fn build_label(build: &Build) -> String {
     }
     if build.selects_processor {
         let p = &build.processor;
-        label += &format!(
-            ", {} {} MHz, {} MB cache",
-            p.part,
-            p.clock_hz / 1_000_000,
-            p.cache_mib
-        );
+        let name = names.processor_name(names.processor_id(&p.id, &build.topology));
+        label += ", ";
+        label += &name.unwrap_or_else(|| {
+            let mhz = p.clock_hz / 1_000_000;
+            format!("{} {mhz} MHz, {} MB cache", p.part, p.cache_mib)
+        });
     }
     label
 }
@@ -189,7 +114,7 @@ pub fn table(machines: &Description) -> Result<String> {
 /// The presets of `other` that `machines` does not have.
 fn only_in(other: &Description, machines: &Description) -> Vec<(String, Build)> {
     let known = crate::presets(machines);
-    let mut extra = ordered(other);
+    let mut extra = crate::presets(other);
     extra.retain(|(name, _)| !known.iter().any(|(k, _)| k == name));
     extra
 }
@@ -202,7 +127,9 @@ pub fn table_with(machines: &Description, iris: Option<&Description>) -> Result<
             .into_iter()
             .map(move |p| (iris, p, true))
     });
-    let own = ordered(machines).into_iter().map(|p| (machines, p, false));
+    let own = crate::presets(machines)
+        .into_iter()
+        .map(|p| (machines, p, false));
     for (machines, (name, build), iris_only) in own.chain(extra.into_iter().flatten()) {
         let pipes = default_pipes(machines, &name, &build)?;
         let graphics = if pipes.is_empty() && built_in_graphics(&build) {
@@ -223,7 +150,9 @@ pub fn table_with(machines: &Description, iris: Option<&Description>) -> Result<
         };
         rows.push((
             name,
-            machine_name(&build.topology).to_string(),
+            vocabulary::get()
+                .arrangement_label(&build.topology)
+                .to_string(),
             build.cpus.to_string(),
             graphics,
         ));
@@ -259,12 +188,10 @@ fn refusals(machines: &Description, build: &Build) -> Vec<String> {
     let mut refused: Vec<String> = vec![];
     for slot in graphics::slots(record, build.nodes) {
         for refusal in &slot.refusals {
-            let what = refusal
-                .product
-                .as_deref()
-                .and_then(|product| graphics::product_name(machines, product))
-                .or_else(|| graphics::family_name(machines, &refusal.family))
-                .unwrap_or(&refusal.family);
+            let what = match &refusal.product {
+                Some(product) => graphics::product_label(&refusal.family, product),
+                None => graphics::family_label(&refusal.family),
+            };
             let settings: String = refusal
                 .settings
                 .iter()
@@ -334,8 +261,9 @@ fn setting_lines(machines: &Description, name: &str, build: &Build) -> Vec<Strin
                 let names: Vec<_> = setting.choices.iter().map(|c| c.name.as_str()).collect();
                 line.push_str(&format!(" names {}", names.join(" ")));
             }
-            let preset = crate::profiles::starter(name)
-                .and_then(|profile| profile.settings.iter().find(|(n, _)| *n == setting.name));
+            let preset = vocabulary::get()
+                .exceptions(&machines.engine)
+                .and_then(|engine| engine.inputs(name).find(|(n, _)| *n == setting.name));
             // A preset's value is what a new machine gets, whatever the default.
             match (&setting.default, &setting.default_provenance) {
                 _ if preset.is_some() => {
@@ -372,7 +300,7 @@ fn detail_of(machines: &Description, name: &str, build: &Build) -> Result<String
     let pipes = default_pipes(machines, name, build)?;
     let mut header = format!(
         "{name}: {}, {}, {} MiB per node, ",
-        machine_name(&build.topology),
+        vocabulary::get().arrangement_label(&build.topology),
         plural(build.cpus, "CPU"),
         crate::profiles::default_memory(build)
     );
@@ -392,9 +320,12 @@ fn detail_of(machines: &Description, name: &str, build: &Build) -> Result<String
     if let Some(record) = graphics::record(machines, &build.topology) {
         let mut choices: Vec<(&str, &str, String)> = vec![];
         for slot in graphics::slots(record, build.nodes) {
-            for product in slot.families.iter().flat_map(|f| &f.products) {
-                if !choices.iter().any(|(id, ..)| *id == product.product) {
-                    choices.push((&product.product, product.label(), settings(record, product)));
+            for family in &slot.families {
+                for product in &family.products {
+                    if !choices.iter().any(|(id, ..)| *id == product.product) {
+                        let label = graphics::product_label(&family.family, &product.product);
+                        choices.push((&product.product, label, settings(record, product)));
+                    }
                 }
             }
         }
@@ -491,7 +422,7 @@ pub fn all(machines: &Description) -> Result<String> {
 /// [`all`], then the presets only the iris engine has, marked as such.
 pub fn all_with(machines: &Description, iris: Option<&Description>) -> Result<String> {
     let mut sections = vec![];
-    for (name, build) in ordered(machines) {
+    for (name, build) in crate::presets(machines) {
         sections.push(detail_of(machines, &name, &build)?);
     }
     if let Some(iris) = iris {

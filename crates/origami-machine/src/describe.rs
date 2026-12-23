@@ -6,7 +6,7 @@
 //! machine out of it. The [`Build`] is what a launch reads; it is computed
 //! when needed, never stored and never listed by an engine.
 
-use crate::{graphics, profiles, settings, Machine, MachineFile, Result};
+use crate::{graphics, profiles, settings, vocabulary, Machine, MachineFile, Result};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -732,7 +732,7 @@ impl Description {
         let topology = self.topology(&id.arrangement)?;
         let processor = match &id.processor {
             None => topology.default_processor().ok()?,
-            Some(id) => topology.processors.iter().find(|p| p.id == *id)?,
+            Some(id) => topology.processor(id)?,
         };
         topology
             .populations_of(processor)
@@ -771,6 +771,16 @@ impl Topology {
             .iter()
             .find(|p| p.default)
             .ok_or_else(|| format!("{} names no default processor", self.name).into())
+    }
+
+    /// The processor called `id` by this engine, by another or by the
+    /// vocabulary: a stored machine may have any of them.
+    pub fn processor(&self, id: &str) -> Option<&ProcessorOption> {
+        let ours = vocabulary::get().processor_id(id, &self.name);
+        let options = || self.processors.iter();
+        options().find(|p| p.id == id).or_else(|| {
+            options().find(|p| vocabulary::get().processor_id(&p.id, &self.name) == ours)
+        })
     }
 
     /// The populations it takes with `processor`.
@@ -885,6 +895,7 @@ impl Build {
 mod tests {
     use super::*;
     use crate::{test_machines, Identity, OptionBoard, Part};
+    use serde_json::json;
 
     #[test]
     fn an_engine_says_what_it_leaves_out_of_a_machine() {
@@ -946,5 +957,63 @@ mod tests {
         let identity = Identity::new("08:00:69:01:02:03", Some(1));
         crate::model::Machine::from_build(build, None, Some(identity), vec![], BTreeMap::new())
             .to_file()
+    }
+
+    fn description(engine: &str, topology: &str, processors: &[&str]) -> Description {
+        let processors: Vec<_> = processors
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                json!({"id": id, "default": index == 0, "cpu-type": "R9", "clock-hz": 9_000_000,
+                       "cache-mib": 1, "memory": {"accepted-mib": [64], "default-mib": 64}})
+            })
+            .collect();
+        let topology = json!({"name": topology, "populations": [[1]], "processors": processors});
+        let machines = json!([{"name": "m", "topologies": [topology]}]);
+        Description::read(
+            engine,
+            json!({"schema": {"major": 4}, "machines": machines}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_stored_processor_resolves_whatever_the_engine_calls_it() {
+        let machine = |stored: &str| -> Machine {
+            toml::from_str(&format!(
+                "model = \"m\"\ntopology = \"octane2\"\nprocessor = \"{stored}\"\n\
+                 nodes = 1\ncpus_per_node = 1\nmemory_per_node = \"64MiB\"\n"
+            ))
+            .unwrap()
+        };
+        let resolved = |machines: &Description, stored: &str| {
+            machines.build(&machine(stored)).map(|b| b.processor.id)
+        };
+        let (r10000, r12000) = ("r10000-195mhz-1mb", "r12000-360mhz-2mb");
+        let new = description("qemu", "octane2", &[r12000]);
+        assert_eq!(resolved(&new, "cpu0").unwrap(), r12000);
+        assert_eq!(resolved(&new, r12000).unwrap(), r12000);
+        assert!(resolved(&new, "r10000-195mhz").is_err());
+        let old = description("qemu", "octane2", &["cpu0"]);
+        assert_eq!(resolved(&old, r12000).unwrap(), "cpu0");
+        assert_eq!(resolved(&old, "cpu0").unwrap(), "cpu0");
+        let iris = description("iris", "octane2", &[r10000, r12000]);
+        assert_eq!(resolved(&iris, "r10000-195mhz").unwrap(), r10000);
+        assert_eq!(resolved(&iris, "cpu0").unwrap(), r12000);
+    }
+
+    #[test]
+    fn what_the_vocabulary_lacks_is_usable_and_shown_by_its_engine_name() {
+        let machines = description("qemu", "newbox", &["r9-1mb", "r9-new"]);
+        let builds = machines.configurations();
+        let labels: Vec<_> = builds.iter().map(crate::listing::build_label).collect();
+        assert_eq!(
+            labels,
+            ["newbox, 1 CPU", "newbox, 1 CPU, R9 9 MHz, 1 MB cache"]
+        );
+        for build in &builds {
+            assert_eq!(profiles::default_memory(build), 64);
+            assert!(machines.configuration(&build.id).is_some());
+        }
     }
 }

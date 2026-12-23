@@ -15,7 +15,7 @@ use super::AndroidError;
 use crate::Report;
 use origami_engine::{Capabilities, Description, Engine};
 use origami_machine::dir::MachineDir;
-use origami_machine::model;
+use origami_machine::{model, vocabulary};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
@@ -529,9 +529,9 @@ impl Core {
                     engine: id.clone(),
                     product: o.product.clone(),
                     topology: o.topology.clone(),
-                    topology_name: origami_machine::listing::machine_name(&o.topology).into(),
+                    topology_name: vocabulary::get().arrangement_label(&o.topology).into(),
                     has_display,
-                    runs_irix: origami_machine::install::runs_irix(&o.product, &o.topology),
+                    runs_irix: vocabulary::get().runs_irix(&o.product),
                     nodes: o.nodes,
                     cpus: o.cpus,
                     memory_default_mib: origami_machine::profiles::default_memory(o),
@@ -604,11 +604,10 @@ impl Core {
                         .machine
                         .topology
                         .as_deref()
-                        .map(|t| origami_machine::listing::machine_name(t).to_string());
-                    let product_label = origami_machine::product_label(
-                        &file.machine.model,
-                        file.machine.topology.as_deref(),
-                    );
+                        .map(|t| vocabulary::get().arrangement_label(t).to_string());
+                    let product_label = vocabulary::get()
+                        .product_label(&file.machine.model, file.machine.topology.as_deref())
+                        .to_string();
                     let memory_per_node_mib = file
                         .machine
                         .memory_per_node
@@ -618,10 +617,7 @@ impl Core {
                     let system_disk = self.system_disk_label(&path, &file, state);
                     let start_problem = self.listed_start_problem(&key, state);
                     MachineSummary {
-                        runs_irix: origami_machine::install::runs_irix(
-                            &file.machine.model,
-                            file.machine.topology.as_deref().unwrap_or_default(),
-                        ),
+                        runs_irix: vocabulary::get().runs_irix(&file.machine.model),
                         key,
                         name,
                         cards: super::summary_cards(

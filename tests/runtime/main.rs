@@ -267,12 +267,12 @@ fn every_preset_creates_reopens_and_starts_paused() {
     let iris = origami_iris::IrisEngine::new(PathBuf::from(support::ORIGAMI))
         .describe()
         .unwrap();
-    for profile in origami_machine::profiles::STARTERS {
+    for profile in &origami_machine::vocabulary::get().starters {
         // The Indy, Indigo2 and iris's Octane2 are iris's, not QEMU's.
-        if origami_machine::preset(&iris, profile.id).is_ok() {
+        if origami_machine::preset(&iris, &profile.id).is_ok() {
             continue;
         }
-        if let Err(error) = origami_machine::preset(&machines, profile.id) {
+        if let Err(error) = origami_machine::preset(&machines, &profile.id) {
             failures.push(format!("{}: {error}", profile.id));
         }
     }

@@ -61,18 +61,12 @@ pub struct Family {
     /// where the board cannot, and from a QEMU that predates it.
     #[serde(rename = "gpu-property", default)]
     pub gpu_property: Option<String>,
-    /// SGI's name for it; empty from an engine that knows only the board.
-    #[serde(default)]
-    pub name: String,
     pub products: Vec<Product>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Product {
     pub product: String,
-    /// SGI's name for it; empty from an engine that knows only the board.
-    #[serde(default)]
-    pub name: String,
     pub description: String,
     pub fidelity: String,
     #[serde(default)]
@@ -181,24 +175,17 @@ pub fn slots(graphics: &Graphics, nodes: u32) -> impl Iterator<Item = &Slot> {
     })
 }
 
-impl Family {
-    pub fn label(&self) -> &str {
-        or_id(&self.name, &self.family)
-    }
+/// SGI's name for a board, or the engine's own for one not in the vocabulary.
+pub fn product_label<'a>(family: &str, product: &'a str) -> &'a str {
+    crate::vocabulary::get()
+        .graphics_name(family, product)
+        .unwrap_or(product)
 }
 
-impl Product {
-    pub fn label(&self) -> &str {
-        or_id(&self.name, &self.product)
-    }
-}
-
-fn or_id<'a>(name: &'a str, id: &'a str) -> &'a str {
-    if name.is_empty() {
-        id
-    } else {
-        name
-    }
+pub fn family_label(family: &str) -> &str {
+    crate::vocabulary::get()
+        .family_name(family)
+        .unwrap_or(family)
 }
 
 impl Slot {
@@ -236,17 +223,15 @@ impl Slot {
     }
 }
 
-/// The family and name of `product` wherever the description offers it.
-fn catalogue_product<'a>(
-    machines: &'a Description,
-    product: &str,
-) -> Option<(&'a Family, &'a Product)> {
+/// The family of `product` wherever the description offers it.
+fn family_of<'a>(machines: &'a Description, product: &str) -> Option<&'a str> {
     machines
         .topologies
         .iter()
         .filter_map(|t| t.graphics.as_ref())
         .flat_map(|g| &g.slots)
         .find_map(|slot| slot.offer(product))
+        .map(|(family, _)| family.family.as_str())
 }
 
 fn slot_names(graphics: &Graphics, nodes: u32) -> String {
@@ -433,12 +418,12 @@ fn refused_everywhere(
     nodes: u32,
     product: &str,
 ) -> crate::Error {
-    if let Some((family, named)) = catalogue_product(machines, product) {
+    if let Some(family) = family_of(machines, product) {
         for slot in slots(graphics, nodes) {
-            if let Some(refusal) = slot.refusal(&family.family, product, &BTreeMap::new()) {
+            if let Some(refusal) = slot.refusal(family, product, &BTreeMap::new()) {
                 return format!(
                     "{topology} does not take {} ({product}) in {}: {}",
-                    named.label(),
+                    product_label(family, product),
                     slot.name,
                     refusal.reason
                 )
@@ -467,11 +452,11 @@ fn resolve(
     settings: &BTreeMap<String, String>,
 ) -> Result<Pipe> {
     let Some((family, offered)) = slot.offer(product) else {
-        if let Some((family, named)) = catalogue_product(machines, product) {
-            if let Some(refusal) = slot.refusal(&family.family, product, settings) {
+        if let Some(family) = family_of(machines, product) {
+            if let Some(refusal) = slot.refusal(family, product, settings) {
                 return Err(format!(
                     "{topology} does not take {} ({product}) in {}: {}",
-                    named.label(),
+                    product_label(family, product),
                     slot.name,
                     refusal.reason
                 )
@@ -515,7 +500,7 @@ fn resolve(
             .collect();
         return Err(format!(
             "{topology} does not take {} ({product}){} in {}: {}",
-            offered.label(),
+            product_label(&family.family, product),
             choice.concat(),
             slot.name,
             refusal.reason
@@ -715,11 +700,8 @@ pub fn check_change(
 }
 
 /// A pipe in words: "Solid IMPACT (SI) (si) in widget-11".
-pub fn describe(machines: &Description, topology: &str, pipe: &Pipe) -> String {
-    let name = record(machines, topology)
-        .and_then(|g| g.slots.iter().find(|s| s.name == pipe.slot))
-        .and_then(|s| s.offer(&pipe.product))
-        .map_or(pipe.product.as_str(), |(_, p)| p.label());
+pub fn describe(pipe: &Pipe) -> String {
+    let name = product_label(&pipe.family, &pipe.product);
     format!("{name} ({}) in {}", pipe.product, pipe.slot)
 }
 
@@ -732,7 +714,7 @@ pub fn show_lines(machines: &Description, topology: &str, pipes: &[Pipe]) -> Vec
     for pipe in pipes {
         let slot =
             record(machines, topology).and_then(|g| g.slots.iter().find(|s| s.name == pipe.slot));
-        let mut line = format!("graphics: {}", describe(machines, topology, pipe));
+        let mut line = format!("graphics: {}", describe(pipe));
         if let Some(slot) = slot {
             line.push_str(&format!(", {}", slot.description));
         }
@@ -763,23 +745,6 @@ pub fn built_in(topology: &str) -> bool {
 /// machine has its board built in, so its file lists none.
 pub fn has_graphics(pipes: &[Pipe], engine: &str, topology: Option<&str>) -> bool {
     !pipes.is_empty() || engine == "iris" || topology.is_some_and(built_in)
-}
-
-/// The name of `family` wherever the description offers it.
-pub fn family_name<'a>(machines: &'a Description, family: &str) -> Option<&'a str> {
-    machines
-        .topologies
-        .iter()
-        .filter_map(|t| t.graphics.as_ref())
-        .flat_map(|g| &g.slots)
-        .flat_map(|s| &s.families)
-        .find(|f| f.family == family)
-        .map(|f| f.label())
-}
-
-/// The name of `product` wherever the description offers it.
-pub fn product_name<'a>(machines: &'a Description, product: &str) -> Option<&'a str> {
-    catalogue_product(machines, product).map(|(_, p)| p.label())
 }
 
 /// The pipes for a format 3 machine's `graphics` value, and what changes

@@ -62,8 +62,8 @@ pub fn install_init(engine: &dyn Engine, dir: &Path, init: &InstallInit) -> Resu
         report.result(format!("assigned MAC {mac}"));
     }
     report.result(format!("created {}", initialised.manifest.display()));
-    if install::needs_rad4_driver(&file) {
-        report.detail("configured add-on rad4 for the RAD4 graphics");
+    if let Some(addon) = install::driver_addon(&file) {
+        report.detail(format!("configured add-on {addon} for its graphics"));
     }
     Ok(report)
 }

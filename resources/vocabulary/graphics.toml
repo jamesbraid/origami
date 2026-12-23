@@ -1,5 +1,51 @@
 # Graphics boards by family and board id, both stored in machine.toml. Names are what
-# listings show. A part number is given only where a source better than a parts list has it.
+# listings show. `no-prom-console` boards leave the PROM on
+# the serial line. A part number is given only where a source better than a parts list has it.
+
+[[family]]
+id = "newport"
+name = "XL"
+source = "SGI price lists and guides, published part-number lists"
+
+[[family]]
+id = "lg1"
+name = "Entry"
+source = "SGI price lists and guides, published part-number lists"
+
+[[family]]
+id = "gr2"
+name = "Express"
+source = "SGI price lists and guides, published part-number lists"
+
+[[family]]
+id = "mgras"
+name = "IMPACT"
+source = "SGI price lists and guides, published part-number lists"
+
+[[family]]
+id = "odyssey"
+name = "VPro"
+source = "SGI price lists and guides, published part-number lists"
+
+[[family]]
+id = "kona"
+name = "InfiniteReality"
+source = "SGI InfiniteReality4 addendum 007-4525-001"
+
+[[family]]
+id = "crm"
+name = "O2 graphics"
+source = "SGI O2 guides"
+
+[[family]]
+id = "psitech"
+name = "PsiTech"
+source = "QEMU's SGI machine descriptions"
+
+[[family]]
+id = "voyager"
+name = "FireGL"
+source = "SGI Prism user's guide 007-4701-003"
 
 [[graphics]]
 family = "newport"
@@ -231,6 +277,8 @@ source = "SGI O2 guides"
 family = "psitech"
 board = "rad4"
 name = "RAD4"
+no-prom-console = true
+driver-addon = "rad4"
 source = "QEMU's SGI machine descriptions"
 
 [[graphics]]

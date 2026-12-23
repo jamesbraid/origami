@@ -1,5 +1,6 @@
 # Machines that can be created by name, in listing order. Each is a definition fragment.
-# No graphics means the arrangement's own default.
+# No graphics means the arrangement's own default; an engine is named where several build
+# the machine and the starter is for one.
 
 [[starter]]
 id = "indy"
@@ -7,7 +8,6 @@ product = "indy"
 arrangement = "indy"
 processors = [1]
 processor = "r4400-150mhz"
-engine = "iris"
 
 [[starter]]
 id = "indigo2"
@@ -15,14 +15,13 @@ product = "indigo2"
 arrangement = "indigo2"
 processors = [1]
 processor = "r4400-150mhz"
-engine = "iris"
 
 [[starter]]
 id = "octane2-iris"
 product = "octane2"
 arrangement = "octane2"
 processors = [1]
-processor = "r12000-360mhz-2mb"
+processor = "r10000-195mhz-1mb"
 engine = "iris"
 
 [[starter]]
@@ -40,6 +39,14 @@ processors = [2]
 processor = "r10000-180mhz-1mb"
 
 [[starter]]
+id = "origin200-rad4"
+product = "origin200"
+arrangement = "origin200"
+processors = [2]
+processor = "r10000-180mhz-1mb"
+graphics = [{ family = "psitech", board = "rad4" }]
+
+[[starter]]
 id = "origin200-dual"
 product = "origin200"
 arrangement = "origin200-dual"
@@ -47,12 +54,20 @@ processors = [2, 2]
 processor = "r10000-180mhz-1mb"
 
 [[starter]]
-id = "origin200-rad4"
+id = "origin200-impact"
 product = "origin200"
-arrangement = "origin200"
+arrangement = "origin200-gigachannel"
+processors = [1]
+processor = "r10000-180mhz-1mb"
+graphics = [{ family = "mgras", board = "si" }]
+
+[[starter]]
+id = "origin2000-impact"
+product = "origin2000"
+arrangement = "origin2000-deskside"
 processors = [2]
 processor = "r10000-180mhz-1mb"
-graphics = [{ family = "psitech", board = "rad4" }]
+graphics = [{ family = "mgras", board = "si", slot = "io3" }]
 
 [[starter]]
 id = "origin2000-8"
@@ -62,12 +77,18 @@ processors = [2, 2, 2, 2]
 processor = "r10000-180mhz-1mb"
 
 [[starter]]
-id = "origin2000-impact"
-product = "origin2000"
-arrangement = "origin2000-deskside"
-processors = [2]
+id = "onyx2-infinite-reality"
+product = "onyx2"
+arrangement = "onyx2-deskside"
+processors = [2, 2]
 processor = "r10000-180mhz-1mb"
-graphics = [{ family = "mgras", board = "si", slot = "io3" }]
+
+[[starter]]
+id = "onyx2-rack-infinite-reality"
+product = "onyx2"
+arrangement = "onyx2-rack"
+processors = [1]
+processor = "r10000-180mhz-1mb"
 
 [[starter]]
 id = "origin300-2"
@@ -98,65 +119,6 @@ processors = [4, 4, 4, 4]
 processor = "r16000-700mhz-8mb"
 
 [[starter]]
-id = "origin200-impact"
-product = "origin200"
-arrangement = "origin200-gigachannel"
-processors = [1]
-processor = "r10000-180mhz-1mb"
-graphics = [{ family = "mgras", board = "si" }]
-
-[[starter]]
-id = "octane-impact"
-product = "octane"
-arrangement = "octane"
-processors = [1]
-processor = "r10000-195mhz-1mb"
-graphics = [{ family = "mgras", board = "si" }]
-
-[[starter]]
-id = "octane2-impact"
-product = "octane2"
-arrangement = "octane2"
-processors = [1]
-processor = "r12000-360mhz-2mb"
-graphics = [{ family = "mgras", board = "si" }]
-
-[[starter]]
-id = "octane2-vpro"
-product = "octane2"
-arrangement = "octane2"
-processors = [1]
-processor = "r12000-360mhz-2mb"
-
-[[starter]]
-id = "onyx2-infinite-reality"
-product = "onyx2"
-arrangement = "onyx2-deskside"
-processors = [2, 2]
-processor = "r10000-180mhz-1mb"
-
-[[starter]]
-id = "onyx2-rack-infinite-reality"
-product = "onyx2"
-arrangement = "onyx2-rack"
-processors = [1]
-processor = "r10000-180mhz-1mb"
-
-[[starter]]
-id = "fuel-1"
-product = "fuel"
-arrangement = "fuel"
-processors = [1]
-processor = "r14000-500mhz-2mb"
-
-[[starter]]
-id = "o2"
-product = "o2"
-arrangement = "o2"
-processors = [1]
-processor = "r10000-195mhz-1mb"
-
-[[starter]]
 id = "onyx350"
 product = "onyx350"
 arrangement = "onyx350-ip53"
@@ -177,6 +139,45 @@ product = "origin3000"
 arrangement = "onyx3400-ir"
 processors = [4, 4, 4, 4]
 processor = "r12000-400mhz-8mb"
+
+[[starter]]
+id = "octane-impact"
+product = "octane"
+arrangement = "octane"
+processors = [1]
+processor = "r10000-195mhz-1mb"
+graphics = [{ family = "mgras", board = "si" }]
+
+[[starter]]
+id = "octane2-impact"
+product = "octane2"
+arrangement = "octane2"
+processors = [1]
+processor = "r12000-360mhz-2mb"
+graphics = [{ family = "mgras", board = "si" }]
+engine = "qemu"
+
+[[starter]]
+id = "octane2-vpro"
+product = "octane2"
+arrangement = "octane2"
+processors = [1]
+processor = "r12000-360mhz-2mb"
+engine = "qemu"
+
+[[starter]]
+id = "fuel-1"
+product = "fuel"
+arrangement = "fuel"
+processors = [1]
+processor = "r14000-500mhz-2mb"
+
+[[starter]]
+id = "o2"
+product = "o2"
+arrangement = "o2"
+processors = [1]
+processor = "r10000-195mhz-1mb"
 
 [[starter]]
 id = "tezro"

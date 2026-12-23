@@ -3488,7 +3488,7 @@ mod tests {
             let offer = &preset(&machines, name).unwrap();
             let mut file = machine(offer);
             file.machine.inputs =
-                origami_machine::profiles::preset_inputs(name, Default::default());
+                origami_machine::profiles::preset_inputs("qemu", name, Default::default());
             file.drive.push(Drive {
                 name: "disk1".into(),
                 kind: "disk".into(),
@@ -3582,7 +3582,6 @@ mod tests {
             .map_err(|error| error.to_string())
         };
         let mut file = machine(&offer);
-        file.machine.inputs = origami_machine::profiles::preset_inputs("o2", Default::default());
         let args = launch(&offer, &file, Some(Icount::Off)).unwrap();
         assert!(!args.iter().any(|a| a == "-icount" || a == "-rtc"));
         assert!(args.iter().any(|a| a == "tcg"), "{args:?}");
@@ -3614,7 +3613,7 @@ mod tests {
             offer.clock.as_mut().unwrap().icount_shifts = shifts;
             let mut file = machine(&offer);
             file.machine.inputs =
-                origami_machine::profiles::preset_inputs(preset_name, Default::default());
+                origami_machine::profiles::preset_inputs("qemu", preset_name, Default::default());
             launch_arguments(
                 &machines,
                 Path::new("/machine"),
@@ -3716,7 +3715,7 @@ mod tests {
         let mut file = machine(build);
         if build.product == "o2" {
             file.machine.inputs =
-                origami_machine::profiles::preset_inputs("o2", Default::default());
+                origami_machine::profiles::preset_inputs("qemu", "o2", Default::default());
         }
         edit(&mut file);
         let args = arguments(machines, Path::new("/machine"), &file, build, Display::None).unwrap();
@@ -3825,7 +3824,8 @@ mod tests {
             .find(|o| o.id == "o2.1")
             .unwrap();
         let mut file = machine(&o2);
-        file.machine.inputs = origami_machine::profiles::preset_inputs("o2", Default::default());
+        file.machine.inputs =
+            origami_machine::profiles::preset_inputs("qemu", "o2", Default::default());
         let args = arguments(&machines, Path::new("/machine"), &file, &o2, Display::None).unwrap();
         assert!(args.iter().any(|a| a == "-icount") && !has_park(&args));
     }

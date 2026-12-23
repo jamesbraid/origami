@@ -1,6 +1,7 @@
 use crate::console::Console;
 use crate::{
-    addressing::Addresses, resolve, tcp_endpoint, Build, Description, MachineFile, Result,
+    addressing::Addresses, resolve, tcp_endpoint, vocabulary, Build, Description, MachineFile,
+    Result,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -152,12 +153,10 @@ pub fn release(name: &str) -> Option<&'static Release> {
 
 /// The releases a machine of `build` installs.
 pub fn releases_for(build: &Build) -> Vec<&'static Release> {
-    // 6.5.23 and later do not install on the Indy and Indigo2.
-    let listed =
-        matches!(build.product.as_str(), "indy" | "indigo2").then_some(&["6.5.22", "6.2", "5.3"]);
+    let listed = vocabulary::get().irix_releases(&build.product);
     RELEASES
         .iter()
-        .filter(|r| listed.map_or(r.by_default, |names| names.contains(&r.name)))
+        .filter(|r| listed.map_or(r.by_default, |names| names.iter().any(|n| n == r.name)))
         .collect()
 }
 
@@ -201,26 +200,6 @@ fn addon_file(name: &str) -> Option<&'static str> {
             "../../../resources/instigator/configs/addons/rad4.yaml"
         )),
         _ => None,
-    }
-}
-
-/// Whether a configuration runs IRIX. Only the Linux machines are left out.
-pub fn runs_irix(product: &str, topology: &str) -> bool {
-    !(product.starts_with("altix") || topology.starts_with("altix"))
-}
-
-/// The disk formatter and the PROM's "Remote Directory" choice for a
-/// machine. The O2, Indy and Indigo2 PROMs list Remote Tape first and
-/// boot the ARCS formatter (as tools/origami_lib/drivers/irix_installer.py
-/// records); every other machine boots fx.64 and lists Remote Directory first.
-pub fn installer_for(product: &str, topology: &str) -> (&'static str, &'static str) {
-    let arcs = ["o2", "indy", "indigo2"]
-        .iter()
-        .any(|f| product.starts_with(f) || topology.starts_with(f));
-    if arcs {
-        ("fx.ARCS", "2")
-    } else {
-        ("fx.64", "1")
     }
 }
 
@@ -346,10 +325,13 @@ impl std::error::Error for Stopped {}
 /// inst prints this for a failing command and skips the rest of the file.
 const COMMAND_FAILED: &[u8] = b"(command failed)";
 
-/// Whether the machine has a RAD4, whose driver it needs to reach a
+/// The add-on with the driver the machine's graphics needs to reach a
 /// graphical login.
-pub fn needs_rad4_driver(file: &MachineFile) -> bool {
-    file.pipe.iter().any(|pipe| pipe.product == "rad4")
+pub fn driver_addon(file: &MachineFile) -> Option<&'static str> {
+    file.pipe.iter().find_map(|pipe| {
+        let board = vocabulary::get().graphics_board(&pipe.family, &pipe.product)?;
+        board.driver_addon.as_deref()
+    })
 }
 
 /// What `install-init` wrote: the media list, and the MAC address it gave
@@ -399,7 +381,7 @@ fn init_sources(
     {
         return Err(format!(
             "IRIX {release} does not install on the {}",
-            crate::product_label(&file.machine.model, file.machine.topology.as_deref())
+            vocabulary::get().product_label(&file.machine.model, file.machine.topology.as_deref())
         )
         .into());
     }
@@ -425,12 +407,10 @@ fn init_sources(
         profile: profile.into(),
         release: release.into(),
         media,
-        // A RAD4 machine needs the driver to reach a graphical login.
-        addons: if needs_rad4_driver(file) {
-            vec![named_addon("rad4", None)?]
-        } else {
-            vec![]
-        },
+        addons: driver_addon(file)
+            .map(|name| named_addon(name, None))
+            .into_iter()
+            .collect::<Result<_>>()?,
         method: None,
     };
     let old_network = file.network.clone();

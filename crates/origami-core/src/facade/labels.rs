@@ -574,18 +574,18 @@ mod tests {
 
     #[test]
     fn no_card_or_name_shows_an_id() {
-        use origami_machine::listing::{looks_like_id, machine_name};
+        use origami_machine::{listing::looks_like_id, vocabulary};
         let reply = include_str!("../../../../tests/fixtures/describe-mips64.json");
         let machines =
             origami_machine::Description::read("qemu", serde_json::from_str(reply).unwrap())
                 .unwrap();
         for o in &machines.configurations() {
-            let model = machine_name(&o.topology);
+            let model = vocabulary::get().arrangement_label(&o.topology);
             let cards = summary_cards(model, o.nodes, 256, None);
             for card in cards
                 .iter()
                 .map(|c| c.value.as_str())
-                .chain([origami_machine::product_label(&o.product, Some(&o.topology)).as_str()])
+                .chain([vocabulary::get().product_label(&o.product, Some(&o.topology))])
             {
                 assert!(!looks_like_id(card), "{card}");
                 assert!(

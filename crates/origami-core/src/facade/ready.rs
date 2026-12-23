@@ -31,19 +31,12 @@ pub struct CachedDisk {
     pub bytes: u64,
 }
 
-/// Whether `disk` is for a machine of this product and topology. The board
-/// matters only for the Indigo2, whose two boards share a product name.
+/// Whether `disk` is for a machine of this product and topology.
 fn fits(disk: &ready::Disk, product: &str, topology: &str) -> bool {
-    // Iris names its one Indigo2, an IP22, without the board.
-    let topology = if topology == "indigo2" {
-        "indigo2_ip22"
-    } else {
-        topology
-    };
     disk.machines
         .iter()
         .any(|m| m.eq_ignore_ascii_case(product))
-        && (product != "indigo2" || topology.to_ascii_lowercase().contains(&disk.board))
+        && origami_machine::vocabulary::get().takes_disks_of(product, topology, &disk.board)
 }
 
 /// The release, with a mark when the disk adds games to its base disk.
@@ -367,11 +360,12 @@ mod tests {
     fn a_disk_fits_its_products_and_an_indigo2_disk_its_board() {
         let ip30 = disk("ip30", &["octane2", "octane"]);
         assert!(fits(&ip30, "octane", "octane"));
-        assert!(!fits(&ip30, "indy", "indy_ip24"));
+        assert!(!fits(&ip30, "indy", "indy"));
         let ip28 = disk("ip28", &["indigo2"]);
         assert!(fits(&ip28, "indigo2", "indigo2_ip28"));
-        assert!(!fits(&ip28, "indigo2", "indigo2_ip22"));
-        assert!(fits(&disk("ip22", &["indigo2"]), "indigo2", "indigo2"));
         assert!(!fits(&ip28, "indigo2", "indigo2"));
+        let ip22 = disk("ip22", &["indigo2"]);
+        assert!(fits(&ip22, "indigo2", "indigo2"));
+        assert!(!fits(&ip22, "indigo2", "indigo2_ip28"));
     }
 }

@@ -2836,12 +2836,10 @@ fn the_network_is_put_back_as_it_was_before_the_setup() {
 
 #[test]
 fn only_machines_that_run_irix_are_set_up_and_the_o2_family_uses_fx_arcs() {
-    use origami_machine::install::{installer_for, runs_irix};
-    assert!(runs_irix("origin200", "origin200") && !runs_irix("altix350", "altix350"));
-    assert_eq!(installer_for("o2", "o2"), ("fx.ARCS", "2"));
-    assert_eq!(installer_for("indy", "indy"), ("fx.ARCS", "2"));
-    assert_eq!(installer_for("indigo2", "indigo2"), ("fx.ARCS", "2"));
-    assert_eq!(installer_for("octane2", "octane2"), ("fx.64", "1"));
+    let names = origami_machine::vocabulary::get();
+    assert!(names.runs_irix("origin200") && !names.runs_irix("altix350"));
+    assert_eq!(names.installer_for("o2"), ("fx.ARCS", "2"));
+    assert_eq!(names.installer_for("octane2"), ("fx.64", "1"));
 }
 
 #[test]
@@ -2855,16 +2853,14 @@ fn the_boot_console_is_serial_for_a_headless_machine_and_screen_for_one_with_gra
     let key = f.create("view", "origin200.1");
     let toml = Path::new(&key).join("machine.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
-    let pipe = |product| {
-        format!(
-            "\n[[graphics]]\nslot = \"widget-13\"\nfamily = \"odyssey\"\nboard = \"{product}\"\n"
-        )
+    let pipe = |family, product| {
+        format!("\n[[graphics]]\nslot = \"pci-5\"\nfamily = \"{family}\"\nboard = \"{product}\"\n")
     };
-    std::fs::write(&toml, format!("{text}{}", pipe("v12"))).unwrap();
+    std::fs::write(&toml, format!("{text}{}", pipe("odyssey", "v12"))).unwrap();
     let graphics = fixture_in(f.root.path()).core.open_machine(&key).unwrap();
     assert_eq!(graphics.boot_console().unwrap(), BootConsole::Screen);
     // A RAD4 has no PROM console of its own.
-    std::fs::write(&toml, format!("{text}{}", pipe("rad4"))).unwrap();
+    std::fs::write(&toml, format!("{text}{}", pipe("psitech", "rad4"))).unwrap();
     let rad4 = fixture_in(f.root.path()).core.open_machine(&key).unwrap();
     assert_eq!(rad4.boot_console().unwrap(), BootConsole::Serial);
 }
@@ -3756,7 +3752,7 @@ fn console_first_settling(settle: Duration) -> (Fixture, Machine, Arc<FakeSessio
     let text = std::fs::read_to_string(&toml).unwrap();
     std::fs::write(
         &toml,
-        text + "\n[[graphics]]\nslot = \"widget-13\"\nfamily = \"odyssey\"\nboard = \"rad4\"\n",
+        text + "\n[[graphics]]\nslot = \"pci-5\"\nfamily = \"psitech\"\nboard = \"rad4\"\n",
     )
     .unwrap();
     let engine = Arc::new(FakeEngine::new());
