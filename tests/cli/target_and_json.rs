@@ -16,13 +16,14 @@ fn target_resolution_uses_flag_cwd_ancestor_env_and_never_guesses() {
     let root = root.path();
     let xdg = root.join("xdg");
     fs::create_dir_all(&xdg).unwrap();
+    let (rt_var, _) = support::runtime_dir_in(&xdg);
     let machine = create(root, "alpha", "origin200-1", &[]);
     let nested = machine.join("nested/sub");
     fs::create_dir_all(&nested).unwrap();
 
     let _guard = Running::new(root, &machine);
     let started = support::origami(root)
-        .env("XDG_RUNTIME_DIR", &xdg)
+        .env(rt_var, &xdg)
         .args([
             "--json",
             "run",
@@ -44,7 +45,7 @@ fn target_resolution_uses_flag_cwd_ancestor_env_and_never_guesses() {
 
     // `ps --json` reports the active session.
     let ps_out = support::origami(root)
-        .env("XDG_RUNTIME_DIR", &xdg)
+        .env(rt_var, &xdg)
         .args(["ps", "--json"])
         .output()
         .unwrap();
@@ -56,7 +57,7 @@ fn target_resolution_uses_flag_cwd_ancestor_env_and_never_guesses() {
     // Resolve by session id and by unique directory basename.
     for selector in [id.as_str(), "alpha"] {
         let out = support::origami(root)
-            .env("XDG_RUNTIME_DIR", &xdg)
+            .env(rt_var, &xdg)
             .args(["info", "-m", selector, "--json"])
             .output()
             .unwrap();
@@ -72,7 +73,7 @@ fn target_resolution_uses_flag_cwd_ancestor_env_and_never_guesses() {
     // Resolve from a nested subdirectory of a machine directory.
     let from_cwd = support::origami(root)
         .current_dir(&nested)
-        .env("XDG_RUNTIME_DIR", &xdg)
+        .env(rt_var, &xdg)
         .args(["info", "--json"])
         .output()
         .unwrap();
@@ -86,7 +87,7 @@ fn target_resolution_uses_flag_cwd_ancestor_env_and_never_guesses() {
     // Resolve from ORIGAMI_MACHINE.
     let from_env = support::origami(root)
         .current_dir(root)
-        .env("XDG_RUNTIME_DIR", &xdg)
+        .env(rt_var, &xdg)
         .env("ORIGAMI_MACHINE", machine.as_os_str())
         .args(["info", "--json"])
         .output()
@@ -101,7 +102,7 @@ fn target_resolution_uses_flag_cwd_ancestor_env_and_never_guesses() {
     // With no target context, never guess the running VM; print ps table instead.
     let missing = support::origami(root)
         .current_dir(root)
-        .env("XDG_RUNTIME_DIR", &xdg)
+        .env(rt_var, &xdg)
         .env_remove("ORIGAMI_MACHINE")
         .arg("info")
         .output()
@@ -122,7 +123,7 @@ fn target_resolution_uses_flag_cwd_ancestor_env_and_never_guesses() {
         vec!["share", "ls", "-m", &id, "--json"],
     ] {
         let out = support::origami(root)
-            .env("XDG_RUNTIME_DIR", &xdg)
+            .env(rt_var, &xdg)
             .args(&args)
             .output()
             .unwrap();

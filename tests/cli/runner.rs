@@ -513,7 +513,7 @@ fn three_concurrent_runs_appear_in_ps_and_sigkill_evicts_dead_socket() {
     let root = root.path();
     let xdg = root.join("xdg");
     std::fs::create_dir_all(&xdg).unwrap();
-    let rt_dir = xdg.join("origami");
+    let (rt_var, rt_dir) = support::runtime_dir_in(&xdg);
     origami_machine::control::prepare_runtime_dir(&rt_dir).unwrap();
 
     let mut guards = Vec::new();
@@ -522,7 +522,7 @@ fn three_concurrent_runs_appear_in_ps_and_sigkill_evicts_dead_socket() {
         let machine = create(root, name, "origin200-1", &[]);
         let guard = Running::new(root, &machine);
         let out = support::origami(root)
-            .env("XDG_RUNTIME_DIR", &xdg)
+            .env(rt_var, &xdg)
             .args(["run", "-m", machine.to_str().unwrap()])
             .args(START)
             .output()
@@ -546,7 +546,7 @@ fn three_concurrent_runs_appear_in_ps_and_sigkill_evicts_dead_socket() {
     );
 
     let ps_out = support::origami(root)
-        .env("XDG_RUNTIME_DIR", &xdg)
+        .env(rt_var, &xdg)
         .arg("ps")
         .output()
         .unwrap();
@@ -571,7 +571,7 @@ fn three_concurrent_runs_appear_in_ps_and_sigkill_evicts_dead_socket() {
     );
 
     let ps_after = support::origami(root)
-        .env("XDG_RUNTIME_DIR", &xdg)
+        .env(rt_var, &xdg)
         .arg("ps")
         .output()
         .unwrap();
@@ -597,6 +597,7 @@ fn origami_runner_wrapper_receives_machine_env_and_launches_serve() {
     let root = root.path();
     let xdg = root.join("xdg");
     std::fs::create_dir_all(&xdg).unwrap();
+    let (rt_var, _) = support::runtime_dir_in(&xdg);
     let machine = create(root, "wrapped", "origin200-2", &[]);
     let _guard = Running::new(root, &machine);
     let captured = root.join("runner-env.txt");
@@ -609,7 +610,7 @@ fn origami_runner_wrapper_receives_machine_env_and_launches_serve() {
         ),
     );
     let out = support::origami(root)
-        .env("XDG_RUNTIME_DIR", &xdg)
+        .env(rt_var, &xdg)
         .env("ORIGAMI_RUNNER", &wrapper)
         .args(["run", "-m", machine.to_str().unwrap()])
         .args(START)
@@ -622,7 +623,10 @@ fn origami_runner_wrapper_receives_machine_env_and_launches_serve() {
     );
     let env_text = std::fs::read_to_string(&captured).unwrap();
     assert!(
-        env_text.contains(&format!("DIR={}", machine.display())),
+        env_text.contains(&format!(
+            "DIR={}\n",
+            machine.canonicalize().unwrap().display()
+        )),
         "{env_text}"
     );
     assert!(env_text.contains("CPUS=2\n"), "{env_text}");
@@ -638,9 +642,10 @@ fn serve_handles_sigterm_with_clean_shutdown() {
     let root = root.path();
     let xdg = root.join("xdg");
     std::fs::create_dir_all(&xdg).unwrap();
+    let (rt_var, rt_dir) = support::runtime_dir_in(&xdg);
     let machine = create(root, "sigterm-vm", "origin200-1", &[]);
     let mut child = support::origami(root)
-        .env("XDG_RUNTIME_DIR", &xdg)
+        .env(rt_var, &xdg)
         .args(["serve", machine.to_str().unwrap(), "--display", "none"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -650,7 +655,7 @@ fn serve_handles_sigterm_with_clean_shutdown() {
     wait_until("run record", TIMEOUT, || {
         machine.join("state/run.json").exists()
     });
-    let sock = origami_machine::control::runtime_socket(&xdg.join("origami"), &machine).unwrap();
+    let sock = origami_machine::control::runtime_socket(&rt_dir, &machine).unwrap();
     assert!(sock.exists());
     // SAFETY: sends SIGTERM to the serve child started by this test.
     unsafe {
@@ -698,7 +703,7 @@ fn two_concurrent_ephemeral_runs_share_read_only_base_and_reap_orphans() {
     let xdg = root.join("xdg");
     let eph_root = root.join("eph");
     std::fs::create_dir_all(&xdg).unwrap();
-    let rt_dir = xdg.join("origami");
+    let (rt_var, rt_dir) = support::runtime_dir_in(&xdg);
     origami_machine::control::prepare_runtime_dir(&rt_dir).unwrap();
     origami_machine::control::prepare_runtime_dir(&eph_root).unwrap();
 
@@ -741,7 +746,7 @@ fn two_concurrent_ephemeral_runs_share_read_only_base_and_reap_orphans() {
 
     let start_eph = || {
         let out = support::origami(root)
-            .env("XDG_RUNTIME_DIR", &xdg)
+            .env(rt_var, &xdg)
             .env("ORIGAMI_EPHEMERAL_DIR", &eph_root)
             .args(["run", "-m", machine.to_str().unwrap(), "--ephemeral"])
             .args(START)
@@ -788,7 +793,7 @@ fn two_concurrent_ephemeral_runs_share_read_only_base_and_reap_orphans() {
     );
 
     let ps_out = support::origami(root)
-        .env("XDG_RUNTIME_DIR", &xdg)
+        .env(rt_var, &xdg)
         .env("ORIGAMI_EPHEMERAL_DIR", &eph_root)
         .arg("ps")
         .output()

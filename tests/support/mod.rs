@@ -109,6 +109,25 @@ pub fn origami(root: &Path) -> Command {
     command
 }
 
+/// The variable that moves the user's runtime directory under `base`, and where that puts it.
+/// Only Linux reads `XDG_RUNTIME_DIR`.
+pub fn runtime_dir_in(base: &Path) -> (&'static str, PathBuf) {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        ("TMPDIR", base.join(format!("origami-{uid}")))
+    }
+    #[cfg(windows)]
+    {
+        ("LOCALAPPDATA", base.join("Origami").join("running"))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        ("XDG_RUNTIME_DIR", base.join("origami"))
+    }
+}
+
 /// Run `origami args`, and the output whether or not it succeeded.
 pub fn run(root: &Path, args: &[&str]) -> Output {
     origami(root).args(args).output().unwrap()
