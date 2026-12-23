@@ -327,12 +327,15 @@ fn read_dir_nodes(dir: &Path) -> io::Result<Vec<RawNode>> {
             })?;
             RawKind::File(FileSource::Disk(path), len)
         } else if ft.is_symlink() {
-            let target = fs::read_link(&path)?.into_os_string().into_string().map_err(|os| {
-                io::Error::new(
-                    ErrorKind::InvalidInput,
-                    format!("non-UTF-8 symlink target for {}: {:?}", path.display(), os),
-                )
-            })?;
+            let target = fs::read_link(&path)?
+                .into_os_string()
+                .into_string()
+                .map_err(|os| {
+                    io::Error::new(
+                        ErrorKind::InvalidInput,
+                        format!("non-UTF-8 symlink target for {}: {:?}", path.display(), os),
+                    )
+                })?;
             RawKind::Symlink(target)
         } else {
             return Err(io::Error::new(
@@ -473,7 +476,9 @@ fn write_iso<W: Write + Seek>(mut tree: BuildTree, volume_id: &str, mut out: W) 
     let mut file_order: Vec<(usize, usize)> = Vec::new();
     for dir_idx in 0..tree.dirs.len() {
         for child_idx in 0..tree.dirs[dir_idx].children.len() {
-            if let BuildKind::File { len, extent, .. } = &mut tree.dirs[dir_idx].children[child_idx].kind {
+            if let BuildKind::File { len, extent, .. } =
+                &mut tree.dirs[dir_idx].children[child_idx].kind
+            {
                 if *len > 0 {
                     *extent = next_sector;
                     next_sector += (*len as usize).div_ceil(SECTOR_SIZE) as u32;
@@ -542,7 +547,8 @@ fn write_iso<W: Write + Seek>(mut tree: BuildTree, volume_id: &str, mut out: W) 
 
     // File data extents.
     for (dir_idx, child_idx) in file_order {
-        let BuildKind::File { source, len, .. } = &tree.dirs[dir_idx].children[child_idx].kind else {
+        let BuildKind::File { source, len, .. } = &tree.dirs[dir_idx].children[child_idx].kind
+        else {
             continue;
         };
         write_file_extent(&mut out, source, *len as u64)?;
@@ -744,7 +750,7 @@ fn push_record(
     flags: u8,
     susp: &[Vec<u8>],
 ) {
-    let base_len = 33 + file_id.len() + usize::from(file_id.len() % 2 == 0);
+    let base_len = 33 + file_id.len() + usize::from(file_id.len().is_multiple_of(2));
     let max_inline = MAX_DIR_RECORD_LEN - base_len;
     let total_susp: usize = susp.iter().map(Vec::len).sum();
 
@@ -802,11 +808,11 @@ fn encode_dir_record(
     rec.extend_from_slice(&[0u8; 4]);
     rec.push(file_id.len() as u8);
     rec.extend_from_slice(file_id);
-    if file_id.len() % 2 == 0 {
+    if file_id.len().is_multiple_of(2) {
         rec.push(0);
     }
     rec.extend_from_slice(susp);
-    if rec.len() % 2 == 1 {
+    if !rec.len().is_multiple_of(2) {
         rec.push(0);
     }
     both_u32(&mut rec[2..10], extent);
@@ -1036,7 +1042,11 @@ fn write_padded<W: Write>(out: &mut W, data: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn write_file_extent<W: Write>(out: &mut W, source: &FileSource, expected_len: u64) -> io::Result<()> {
+fn write_file_extent<W: Write>(
+    out: &mut W,
+    source: &FileSource,
+    expected_len: u64,
+) -> io::Result<()> {
     let written = match source {
         FileSource::Memory(bytes) => {
             out.write_all(bytes)?;
@@ -1104,7 +1114,10 @@ mod tests {
         has_er: bool,
     }
 
-    fn read_susp<'a>(img: &'a [u8], initial_slice: &'a [u8]) -> (Option<String>, Option<u32>, Option<String>, bool, bool) {
+    fn read_susp<'a>(
+        img: &'a [u8],
+        initial_slice: &'a [u8],
+    ) -> (Option<String>, Option<u32>, Option<String>, bool, bool) {
         let mut nm = Vec::new();
         let mut mode = None;
         let mut sl = String::new();
@@ -1273,7 +1286,9 @@ mod tests {
         assert!(root_entries[0].has_er, "root '.' missing ER via CE");
 
         fn by_name<'a>(list: &'a [ParsedEntry], n: &str) -> &'a ParsedEntry {
-            list.iter().find(|e| e.name == n).unwrap_or_else(|| panic!("missing {n}"))
+            list.iter()
+                .find(|e| e.name == n)
+                .unwrap_or_else(|| panic!("missing {n}"))
         }
         let hello_upper = by_name(&root_entries, "Hello.txt");
         let hello_lower = by_name(&root_entries, "hello.txt");
@@ -1287,8 +1302,14 @@ mod tests {
         assert_eq!(read_file(hello_upper), b"hello world\n");
         assert_eq!(read_file(hello_lower), b"case collision\n");
         assert_eq!(by_name(&root_entries, "empty").len, 0);
-        assert_eq!(read_file(by_name(&root_entries, &long_name)), b"long name payload");
-        assert_eq!(read_file(by_name(&root_entries, "exact.bin")), exact_sector.as_slice());
+        assert_eq!(
+            read_file(by_name(&root_entries, &long_name)),
+            b"long name payload"
+        );
+        assert_eq!(
+            read_file(by_name(&root_entries, "exact.bin")),
+            exact_sector.as_slice()
+        );
 
         let link = by_name(&root_entries, "link");
         assert_eq!(link.mode, S_IFLNK | 0o777);
@@ -1311,7 +1332,11 @@ mod tests {
                 .arg(&iso_path)
                 .output()
                 .unwrap();
-            assert!(desc.status.success(), "{}", String::from_utf8_lossy(&desc.stderr));
+            assert!(
+                desc.status.success(),
+                "{}",
+                String::from_utf8_lossy(&desc.stderr)
+            );
             let desc_text = String::from_utf8_lossy(&desc.stdout);
             assert!(desc_text.contains("Volume id: ORIGAMI_TEST"));
             assert!(desc_text.contains("Rock Ridge signatures version 1 found"));
@@ -1321,7 +1346,11 @@ mod tests {
                 .arg(&iso_path)
                 .output()
                 .unwrap();
-            assert!(ext.status.success(), "{}", String::from_utf8_lossy(&ext.stderr));
+            assert!(
+                ext.status.success(),
+                "{}",
+                String::from_utf8_lossy(&ext.stderr)
+            );
             assert_eq!(ext.stdout, multi_sector);
 
             let listing = Command::new("isoinfo")
@@ -1329,10 +1358,20 @@ mod tests {
                 .arg(&iso_path)
                 .output()
                 .unwrap();
-            assert!(listing.status.success(), "{}", String::from_utf8_lossy(&listing.stderr));
+            assert!(
+                listing.status.success(),
+                "{}",
+                String::from_utf8_lossy(&listing.stderr)
+            );
             let list_text = String::from_utf8_lossy(&listing.stdout);
-            assert!(list_text.contains(&long_name), "missing long name in:\n{list_text}");
-            assert!(list_text.contains("link -> ../Hello.txt"), "missing symlink in:\n{list_text}");
+            assert!(
+                list_text.contains(&long_name),
+                "missing long name in:\n{list_text}"
+            );
+            assert!(
+                list_text.contains("link -> ../Hello.txt"),
+                "missing symlink in:\n{list_text}"
+            );
         }
     }
 
@@ -1373,10 +1412,7 @@ mod tests {
             let esc = root.iter().find(|e| e.name == "escape_dir").unwrap();
             assert!(!esc.is_dir, "symlink to directory must not be followed");
             assert_eq!(esc.mode, S_IFLNK | 0o777);
-            assert_eq!(
-                esc.symlink.as_deref(),
-                Some(outside.to_str().unwrap())
-            );
+            assert_eq!(esc.symlink.as_deref(), Some(outside.to_str().unwrap()));
         }
     }
 }
