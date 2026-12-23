@@ -733,6 +733,7 @@ fn change_cd(app: &Rc<App>, m: &Rc<MachineUi>, image: PathBuf) {
                     let request = origami_core::DriveRequest {
                         file,
                         kind: origami_core::DriveKind::Cdrom,
+                        bus: 0,
                         target: target.ok_or_else(|| {
                             CoreError::new(
                                 ErrorKind::Unsupported,

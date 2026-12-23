@@ -15,6 +15,7 @@ selftest = []
 [dependencies]
 origami-engine = { path = "../origami-engine" }
 origami-machine = { path = "../origami-machine" }
+origami-media = { path = "../origami-media" }
 origami-protocol = { path = "../origami-protocol" }
 disk-detect = { path = "../disk/detect" }
 dunce = "1"

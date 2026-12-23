@@ -106,6 +106,7 @@ fn a_failing_step_leaves_machine_toml_and_the_stores_untouched() {
         Change::AttachDrive(DriveRequest {
             file: image.clone(),
             kind: DriveKind::Disk,
+            bus: 0,
             target,
             overlay: false,
             vendor: None,

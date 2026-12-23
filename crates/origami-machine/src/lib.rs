@@ -1256,11 +1256,13 @@ pub fn validate<'a>(
     let mut occupied = std::collections::HashSet::new();
     for drive in &file.drive {
         let bus = offering.scsi_bus_name(drive.bus);
-        if !offering
-            .scsi_bus(drive.bus)
-            .is_some_and(|s| s.targets.contains(&drive.target))
-        {
-            return Err(format!("unsupported SCSI target {} on {}", drive.target, bus).into());
+        let targets = offering.scsi_bus(drive.bus).map_or(&[][..], |s| &s.targets);
+        if !targets.contains(&drive.target) {
+            return Err(format!(
+                "unsupported SCSI target {} on {bus}, which takes {targets:?}",
+                drive.target
+            )
+            .into());
         }
         if !occupied.insert((drive.bus, drive.target)) {
             return Err(format!("duplicate SCSI target {} on {}", drive.target, bus).into());

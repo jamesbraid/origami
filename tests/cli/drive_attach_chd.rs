@@ -193,3 +193,68 @@ fn a_header_shorter_than_a_chd_header_is_refused() {
     assert!(!out.status.success());
     assert!(stderr(&out).contains("not a CHD image"), "{}", stderr(&out));
 }
+
+#[test]
+fn a_disk_attaches_to_the_second_scsi_bus() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let machine = support::create(root, "machine", "octane2-vpro", &["--graphics", "none"]);
+    let m = machine.to_str().unwrap();
+    let image = root.join("disk.raw");
+    std::fs::write(&image, vec![0; 1 << 20]).unwrap();
+    for target in ["2", "1:2"] {
+        let file = image.to_str().unwrap();
+        support::ok(
+            root,
+            &[
+                "drive", "attach", "-m", m, file, "--type", "disk", "--target", target,
+            ],
+        );
+    }
+    let drives = support::ok(root, &["drive", "ls", "-m", m]);
+    assert!(drives.contains("disk2: disk at scsi.0:2"), "{drives}");
+    assert!(drives.contains("disk1-2: disk at scsi.1:2"), "{drives}");
+}
+
+#[test]
+fn a_missing_image_is_named() {
+    let root = tempfile::tempdir().unwrap();
+    let machine = machine(root.path());
+    let image = root.path().join("absent.img");
+    let out = attach(
+        root.path(),
+        &machine,
+        &image,
+        &["--type", "disk", "--target", "1"],
+    );
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("absent.img"), "{}", stderr(&out));
+}
+
+#[test]
+fn a_tape_must_be_a_tap_image() {
+    let root = tempfile::tempdir().unwrap();
+    let machine = machine(root.path());
+    let tape = ["--type", "tape", "--target", "4"];
+    let tar = root.path().join("files.tar");
+    let mut header = vec![0u8; 10240];
+    header[..9].copy_from_slice(b"hello.txt");
+    fs::write(&tar, header).unwrap();
+    let out = attach(root.path(), &machine, &tar, &tape);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("not a SIMH .tap"), "{}", stderr(&out));
+
+    // A blank tape, and one three-byte record with its padding.
+    let record = [3, 0, 0, 0, b'a', b'b', b'c', 0, 3, 0, 0, 0];
+    for (name, bytes) in [("blank.tap", &[][..]), ("data.tap", &record[..])] {
+        let image = root.path().join(name);
+        fs::write(&image, bytes).unwrap();
+        let out = attach(root.path(), &machine, &image, &tape);
+        assert!(out.status.success(), "{name}: {}", stderr(&out));
+        let detach = run(
+            root.path(),
+            &["drive", "detach", "-m", machine.to_str().unwrap(), "tape4"],
+        );
+        assert!(detach.status.success(), "{}", stderr(&detach));
+    }
+}

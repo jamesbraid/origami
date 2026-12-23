@@ -498,6 +498,7 @@ fn build_machine_dialog(
                             let request = origami_core::DriveRequest {
                                 file,
                                 kind,
+                                bus: 0,
                                 target: t,
                                 overlay: false,
                                 vendor: None,
@@ -1294,6 +1295,7 @@ fn add_image(
             let request = origami_core::DriveRequest {
                 file,
                 kind: origami_core::DriveKind::Disk,
+                bus: 0,
                 target,
                 overlay,
                 vendor: None,

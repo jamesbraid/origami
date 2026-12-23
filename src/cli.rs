@@ -232,8 +232,9 @@ pub enum DriveAction {
         file: PathBuf,
         #[arg(long = "type", value_enum)]
         kind: DriveKind,
-        #[arg(long)]
-        target: u32,
+        /// SCSI target, or BUS:TARGET for a bus other than the first (as `drive ls` prints it)
+        #[arg(long, value_name = "[BUS:]TARGET", value_parser = parse_scsi_address)]
+        target: ScsiAddress,
         /// Keep writes in an overlay file instead of modifying the base image
         #[arg(long)]
         overlay: bool,
@@ -1060,6 +1061,24 @@ fn parse_setting(text: &str) -> Result<(String, String), String> {
     Ok((key.into(), value.into()))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScsiAddress {
+    pub bus: u32,
+    pub target: u32,
+}
+
+fn parse_scsi_address(text: &str) -> Result<ScsiAddress, String> {
+    let (bus, target) = text.split_once(':').unwrap_or(("0", text));
+    let number = |part: &str| {
+        part.parse()
+            .map_err(|_| format!("expected TARGET or BUS:TARGET, got {text}"))
+    };
+    Ok(ScsiAddress {
+        bus: number(bus.strip_prefix("scsi.").unwrap_or(bus))?,
+        target: number(target)?,
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForwardSpec {
     pub host_port: u16,
@@ -1484,6 +1503,19 @@ mod tests {
     use super::{parse_forward_spec, Action, Cli, DisplayArgs, ForwardSpec, Protocol};
     use clap::Parser;
     use origami_qemu::runtime::Display;
+
+    #[test]
+    fn a_scsi_address_may_name_the_bus() {
+        let parse = |text| {
+            super::parse_scsi_address(text)
+                .ok()
+                .map(|a| (a.bus, a.target))
+        };
+        assert_eq!(parse("2"), Some((0, 2)));
+        assert_eq!(parse("1:3"), Some((1, 3)));
+        assert_eq!(parse("scsi.1:3"), Some((1, 3)));
+        assert_eq!(parse("1:"), None);
+    }
 
     #[test]
     fn a_runner_reads_back_the_options_its_starter_wrote() {

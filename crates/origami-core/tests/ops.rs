@@ -138,6 +138,7 @@ fn attach(image: &Path, target: u32) -> Change {
     Change::AttachDrive(DriveRequest {
         file: image.into(),
         kind: DriveKind::Disk,
+        bus: 0,
         target,
         overlay: false,
         vendor: None,

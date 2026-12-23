@@ -36,6 +36,7 @@ fn a_missing_disk_is_repaired_from_a_private_copy_without_reordering_drives() {
         .apply_change(&Change::AttachDrive(crate::DriveRequest {
             file: old.clone(),
             kind: crate::DriveKind::Disk,
+            bus: 0,
             target: 1,
             overlay: false,
             vendor: None,
@@ -108,6 +109,7 @@ fn repairs_two_missing_disks_one_at_a_time() {
             .apply_change(&Change::AttachDrive(crate::DriveRequest {
                 file: path.clone(),
                 kind: crate::DriveKind::Disk,
+                bus: 0,
                 target,
                 overlay: false,
                 vendor: None,
@@ -174,6 +176,7 @@ fn cancellation_before_publication_preserves_the_missing_disk_setting() {
         .apply_change(&Change::AttachDrive(crate::DriveRequest {
             file: old.clone(),
             kind: crate::DriveKind::Disk,
+            bus: 0,
             target: 1,
             overlay: false,
             vendor: None,

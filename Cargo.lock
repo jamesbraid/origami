@@ -4944,6 +4944,7 @@ dependencies = [
  "libc",
  "origami-engine",
  "origami-machine",
+ "origami-media",
  "origami-protocol",
  "regex",
  "serde",

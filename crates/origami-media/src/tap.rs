@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 pub const DEFAULT_BLOCK_SIZE: usize = 10_240;
@@ -8,6 +8,7 @@ const TAR_BLOCK: usize = 512;
 const SIMH_FILEMARK: u32 = 0x0000_0000;
 const SIMH_EOD: u32 = 0xFFFF_FFFF;
 const SIMH_META_BIT: u32 = 0x8000_0000;
+const SIMH_GAP: u32 = 0xFFFF_FFFE;
 
 /// Frame a tar byte stream into SIMH `.tap` records followed by filemark and EOD.
 pub fn tar_to_tap<R: Read, W: Write>(mut tar: R, mut tap: W, block_size: usize) -> io::Result<()> {
@@ -36,6 +37,35 @@ pub fn tar_to_tap<R: Read, W: Write>(mut tar: R, mut tap: W, block_size: usize) 
     tap.write_all(&SIMH_FILEMARK.to_le_bytes())?;
     tap.write_all(&SIMH_EOD.to_le_bytes())?;
     tap.flush()
+}
+
+/// Whether `path` can be a SIMH `.tap` image: blank, or opening with a tape
+/// mark, an erase gap, end of medium, or a record framed by its length.
+pub fn is_tap(path: &Path) -> io::Result<bool> {
+    let mut file = File::open(path)?;
+    let mut word = [0u8; 4];
+    match read_full_or_eof(&mut file, &mut word)? {
+        0 => return Ok(true),
+        4 => {}
+        _ => return Ok(false),
+    }
+    let header = u32::from_le_bytes(word);
+    if matches!(header, SIMH_FILEMARK | SIMH_EOD | SIMH_GAP) {
+        return Ok(true);
+    }
+    // Only the error flag may be set above the 24-bit record length.
+    if header & !SIMH_META_BIT > 0x00ff_ffff {
+        return Ok(false);
+    }
+    let len = u64::from(header & 0x00ff_ffff);
+    // Records of odd length are padded, though some writers leave it out.
+    for trailer_at in [4 + len + len % 2, 4 + len] {
+        file.seek(SeekFrom::Start(trailer_at))?;
+        if read_full_or_eof(&mut file, &mut word)? == 4 && u32::from_le_bytes(word) == header {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Extract the first tape file from a SIMH `.tap` stream, validating record framing.

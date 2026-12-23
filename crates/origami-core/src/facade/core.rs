@@ -325,6 +325,7 @@ pub(crate) fn attach_request(file: &Path, target: u32, overlay: bool) -> crate::
     crate::DriveRequest {
         file: file.to_path_buf(),
         kind: crate::DriveKind::Disk,
+        bus: 0,
         target,
         overlay: overlay && origami_machine::is_chd(file),
         vendor: None,

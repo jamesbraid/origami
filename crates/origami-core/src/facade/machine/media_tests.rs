@@ -10,6 +10,7 @@ fn cd_request(file: &Path, target: u32) -> crate::DriveRequest {
     crate::DriveRequest {
         file: file.into(),
         kind: crate::DriveKind::Cdrom,
+        bus: 0,
         target,
         overlay: false,
         vendor: None,
@@ -166,6 +167,7 @@ fn stopped_android_cd_replacement_keeps_shared_old_copy_and_reclaims_unshared_co
         .apply_change(&Change::AttachDrive(crate::DriveRequest {
             file: old.clone(),
             kind: crate::DriveKind::Cdrom,
+            bus: 0,
             target: 2,
             overlay: false,
             vendor: None,
@@ -401,6 +403,7 @@ fn the_cd_change_says_why_there_is_no_drive_and_why_to_wait() {
             .apply_change(&Change::AttachDrive(crate::DriveRequest {
                 file: disk.clone(),
                 kind: crate::DriveKind::Disk,
+                bus: 0,
                 target,
                 overlay: false,
                 vendor: None,

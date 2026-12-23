@@ -1471,7 +1471,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 DriveAction::Attach {
                     file,
                     kind,
-                    target: scsi_target,
+                    target: address,
                     overlay,
                     vendor,
                     product,
@@ -1484,7 +1484,8 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         Change::AttachDrive(DriveRequest {
                             file,
                             kind: kind.into(),
-                            target: scsi_target,
+                            bus: address.bus,
+                            target: address.target,
                             overlay,
                             vendor,
                             product,

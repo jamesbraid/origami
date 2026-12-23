@@ -330,7 +330,9 @@ impl Staged<'_> {
                 Ok(())
             }
             Change::AttachDrive(request) => {
-                let path = dunce::canonicalize(&request.file)?;
+                let path = dunce::canonicalize(&request.file).map_err(|error| {
+                    format!("cannot open image {}: {error}", request.file.display())
+                })?;
                 let kind = request.kind.as_str();
                 // A file inside the machine's folder stays valid when the folder moves.
                 let inside = dunce::canonicalize(self.dir)
@@ -345,9 +347,12 @@ impl Staged<'_> {
                     None => path.display().to_string(),
                 };
                 self.file.drive.push(Drive {
-                    name: format!("{kind}{}", request.target),
+                    name: match request.bus {
+                        0 => format!("{kind}{}", request.target),
+                        bus => format!("{kind}{bus}-{}", request.target),
+                    },
                     kind: kind.into(),
-                    bus: 0,
+                    bus: request.bus,
                     target: request.target,
                     image,
                     read_only: request.kind == crate::DriveKind::Cdrom,
@@ -358,6 +363,14 @@ impl Staged<'_> {
                     vendor_specific: request.vendor_specific.clone(),
                 });
                 self.check()?;
+                if request.kind == crate::DriveKind::Tape && !origami_media::tap::is_tap(&path)? {
+                    return Err(format!(
+                        "{} is not a SIMH .tap tape image; a plain file such as a .tar must \
+                         be framed as .tap before the guest can read it",
+                        path.display()
+                    )
+                    .into());
+                }
                 self.report.result(format!("attached {}", path.display()));
                 self.dirty = true;
                 Ok(())

@@ -434,6 +434,7 @@ pub(super) fn drive_request(
             OrigamiDriveKind::Cdrom => origami_core::DriveKind::Cdrom,
             OrigamiDriveKind::Tape => origami_core::DriveKind::Tape,
         },
+        bus: 0,
         target,
         overlay,
         vendor: None,

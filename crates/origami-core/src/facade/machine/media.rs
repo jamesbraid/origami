@@ -465,6 +465,7 @@ impl Machine {
             changes.push(Change::AttachDrive(crate::DriveRequest {
                 file: image.to_path_buf(),
                 kind: crate::DriveKind::Cdrom,
+                bus: 0,
                 target: found.target,
                 overlay: false,
                 vendor: None,

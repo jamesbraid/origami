@@ -148,8 +148,11 @@ AutoLoad=Yes` to start the disk without a keypress.
 origami drive attach -m my-origin /path/to/copied-guest-disk.qcow2 --type disk --target 1
 ```
 
-CD-ROM and tape images attach the same way. `drive detach` removes the
-attachment and leaves the image file in place.
+On a machine with a second SCSI bus, `--target 1:4` is target 4 on `scsi.1`.
+
+CD-ROM and tape images attach the same way. A tape image is a SIMH `.tap` file
+(an empty file is a blank tape); a plain `.tar` is refused. `drive detach`
+removes the attachment and leaves the image file in place.
 
 ```sh
 origami drive attach -m my-origin /path/to/irix-install.iso --type cdrom --target 4

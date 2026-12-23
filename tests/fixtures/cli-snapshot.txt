@@ -1606,7 +1606,7 @@ Example: origami net forward add -m o200 ssh 2222:22/tcp
 exit 1
 --- stdout
 --- stderr
-origami: No such file or directory (os error 2)
+origami: cannot open image /no/such/image.img: No such file or directory (os error 2)
 === origami drive detach -m <ROOT>/origin200_1 scsi9
 exit 1
 --- stdout

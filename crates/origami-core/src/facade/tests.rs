@@ -80,6 +80,7 @@ fn cd_request(file: &Path, target: u32) -> crate::DriveRequest {
     crate::DriveRequest {
         file: file.into(),
         kind: crate::DriveKind::Cdrom,
+        bus: 0,
         target,
         overlay: false,
         vendor: None,
@@ -1947,6 +1948,7 @@ fn an_image_is_attached_with_progress_and_refused_while_running() {
     let request = crate::DriveRequest {
         file: image,
         kind: crate::DriveKind::Disk,
+        bus: 0,
         target: 2,
         overlay: false,
         vendor: None,
@@ -1980,6 +1982,7 @@ fn the_cd_is_swapped_and_ejected_on_a_stopped_machine() {
     let cd = |image: &Path| crate::DriveRequest {
         file: image.into(),
         kind: crate::DriveKind::Cdrom,
+        bus: 0,
         target: 4,
         overlay: false,
         vendor: None,
@@ -2092,6 +2095,7 @@ fn the_cd_is_swapped_and_ejected_on_a_running_machine_through_its_session() {
         .apply_change(&Change::AttachDrive(crate::DriveRequest {
             file: a,
             kind: crate::DriveKind::Cdrom,
+            bus: 0,
             target: 4,
             overlay: false,
             vendor: None,
@@ -2974,6 +2978,7 @@ fn a_machine_moves_to_the_trash_unless_it_runs() {
         .apply_change(&Change::AttachDrive(crate::DriveRequest {
             file: disks[1].clone(),
             kind: crate::DriveKind::Disk,
+            bus: 0,
             target: 2,
             overlay: false,
             vendor: None,
@@ -3257,6 +3262,7 @@ fn the_drives_list_titles_each_drive_and_says_what_is_in_it() {
         .apply_change(&Change::AttachDrive(crate::DriveRequest {
             file: iso,
             kind: crate::DriveKind::Cdrom,
+            bus: 0,
             target: 4,
             overlay: false,
             vendor: None,
@@ -4507,6 +4513,7 @@ fn ejecting_a_copied_cd_preserves_shared_and_symlinked_files() {
         .apply_change(&Change::AttachDrive(crate::DriveRequest {
             file: image.clone(),
             kind: crate::DriveKind::Cdrom,
+            bus: 0,
             target: 2,
             overlay: false,
             vendor: None,

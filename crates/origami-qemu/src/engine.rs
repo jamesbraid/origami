@@ -900,7 +900,7 @@ impl Session for QemuSession {
 /// names (`drive0`) and no qdev ids, so `device`.
 #[allow(deprecated)]
 pub(crate) fn change_medium(qmp: &mut Qmp, device: &str, image: Option<&Path>) -> Result<()> {
-    match image {
+    let changed = match image {
         Some(image) => {
             let format = image
                 .extension()
@@ -913,15 +913,21 @@ pub(crate) fn change_medium(qmp: &mut Qmp, device: &str, image: Option<&Path>) -
                 format,
                 force: None,
                 read_only_mode: None,
-            })?
+            })
         }
         None => qmp.execute(&qmp::eject {
             device: Some(device.into()),
             id: None,
             force: None,
-        })?,
+        }),
     };
-    Ok(())
+    match changed {
+        Err(error) if error.to_string().contains("is locked") => Err(
+            "the guest has locked the drive; unmount and eject the disc in the guest first (on IRIX: umount /CDROM; eject)"
+                .into(),
+        ),
+        changed => Ok(changed.map(drop)?),
+    }
 }
 
 #[cfg(test)]

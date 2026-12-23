@@ -63,6 +63,9 @@ impl DriveKind {
 pub struct DriveRequest {
     pub file: PathBuf,
     pub kind: DriveKind,
+    /// The SCSI bus, 0 for the machine's first.
+    #[serde(default)]
+    pub bus: u32,
     pub target: u32,
     /// Keep a CHD disk's writes in its `.diff.chd` file.
     pub overlay: bool,
