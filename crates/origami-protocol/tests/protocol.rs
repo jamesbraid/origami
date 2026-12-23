@@ -314,6 +314,21 @@ fn client_server_calls_and_sse_events() {
 }
 
 #[test]
+fn a_subscriber_gets_an_event_sent_right_after_it_subscribed() {
+    let (srv, _h) = start();
+    let events = srv.events();
+    for _ in 0..200 {
+        let mut watcher = Client::connect(srv.local_addr().port(), T).unwrap();
+        watcher.subscribe_events().unwrap();
+        let sent = Event::StateChanged {
+            state: "running".into(),
+        };
+        events.send(&sent).unwrap();
+        assert_eq!(watcher.next_event(T).unwrap(), Some(sent));
+    }
+}
+
+#[test]
 fn console_upgrades_to_websocket_frames() {
     let (srv, h) = start();
     let c = Client::connect(srv.local_addr().port(), T).unwrap();

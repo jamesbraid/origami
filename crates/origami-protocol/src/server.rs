@@ -1219,15 +1219,16 @@ fn serve_drive_eject_extract(out: &mut Stream, sh: &Shared, drive: Option<String
 }
 
 fn serve_sse(out: &mut Stream, sh: &Shared) {
-    if write_sse_head(out).is_err() {
-        return;
-    }
+    // Before the head: a client that has it expects every later event.
     let (tx, rx) = mpsc::sync_channel(SSE_QUEUE);
     sh.events
         .subscribers
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push(tx);
+    if write_sse_head(out).is_err() {
+        return;
+    }
     loop {
         if sh.stop.load(Ordering::Acquire) {
             return;
