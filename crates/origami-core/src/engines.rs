@@ -5,7 +5,9 @@ use origami_engine::{DiskFormat, DriveKind, Engine, EngineStores};
 use origami_machine::describe::{Difference, Problem};
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
-use origami_machine::{control, disk_format, missing_image, read_machine, stores};
+use origami_machine::{
+    control, disk_format, missing_image, read_machine, settings, stores, vocabulary,
+};
 use origami_machine::{write_machine, Build, Description, Drive, MachineFile, Result};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -111,23 +113,72 @@ impl<'a> View<'a> {
                 return option;
             }
         };
-        option.problems = machines.check(&self.file);
+        let build = machines.build(&self.file.machine);
+        let left = build.as_ref().map(|build| self.left(&option.engine, build));
+        let left = left.unwrap_or_default();
+        let mut file = self.file.clone();
+        file.switch_engine(&option.engine, &left);
+        option.problems = machines.check(&file);
         if !option.remembered {
+            self.name_shared_processors(&machines, &mut option);
             option.problems.extend(self.unknown_engine());
         }
-        let Ok(build) = machines.build(&self.file.machine) else {
+        let Ok(build) = build else {
             return option;
         };
         let (problems, differences) = machines.check_parts(&build, &self.file, self.stand_ins);
         option.problems.extend(problems);
         option.differences = differences;
+        for name in &left {
+            let value = &self.file.machine.inputs[name];
+            let message = format!("{} leaves out the setting {name}={value}", option.engine);
+            option.differences.push(Difference::new("system", message));
+        }
         self.check_drives(engine, &mut option);
         if option.remembered {
             option.differences.extend(self.unseen_writes(engine));
         }
         self.check_stores(&build, &mut option);
-        self.check_rules(engine, &machines, &build, &mut option);
+        self.check_rules(engine, &file, &machines, &build, &mut option);
         option
+    }
+
+    /// The settings that only the engine the machine is on takes, and `build`
+    /// of the engine `id` does not.
+    fn left(&self, id: &str, build: &Build) -> Vec<String> {
+        let current = self.current.as_ref().ok().and_then(Option::as_ref);
+        let theirs = current.and_then(|theirs| theirs.build(&self.file.machine).ok());
+        let Some(theirs) = theirs.filter(|_| self.file.engine.id != id) else {
+            return vec![];
+        };
+        let takes = |build: &Build, key: &str| build.setting(settings::split(key).0).is_some();
+        let inputs = self.file.machine.inputs.keys();
+        let left = inputs.filter(|key| takes(&theirs, key) && !takes(build, key));
+        left.cloned().collect()
+    }
+
+    /// Say which processors both engines have, where this one lacks the machine's.
+    fn name_shared_processors(&self, machines: &Description, option: &mut EngineOption) {
+        let Some(problem) = option.problems.iter_mut().find(|p| p.code == "processor") else {
+            return;
+        };
+        let name = self.file.machine.topology.as_deref().unwrap_or_default();
+        let current = self.current.as_ref().ok().and_then(Option::as_ref);
+        let theirs = current.and_then(|theirs| theirs.topology(name));
+        let (Some(theirs), Some(ours)) = (theirs, machines.topology(name)) else {
+            return;
+        };
+        let ids = theirs.processors.iter();
+        let ids = ids.map(|p| vocabulary::get().processor_id(&p.id, name));
+        let shared: Vec<_> = ids.filter(|id| ours.processor(id).is_some()).collect();
+        if !shared.is_empty() {
+            problem.message.push_str(&format!(
+                "; {} and {} both have {}, which config set --processor fits",
+                self.file.engine.id,
+                option.engine,
+                shared.join(", ")
+            ));
+        }
     }
 
     /// Why no other engine may take the machine: what its own one keeps for it
@@ -244,6 +295,7 @@ impl<'a> View<'a> {
     fn check_rules(
         &self,
         engine: &dyn Engine,
+        file: &MachineFile,
         machines: &Description,
         build: &Build,
         option: &mut EngineOption,
@@ -252,7 +304,7 @@ impl<'a> View<'a> {
             return;
         }
         let refused = |error: String| Problem::new("engine", "system", error);
-        let model = match self.model(machines, &option.engine) {
+        let model = match Machine::from_file(machines, file) {
             Ok(model) => model,
             Err(error) => return option.problems.push(refused(error.to_string())),
         };
@@ -266,13 +318,6 @@ impl<'a> View<'a> {
             let errors = report.errors().map(|p| refused(p.message.clone()));
             option.problems.extend(errors);
         }
-    }
-
-    /// The machine as it would be on the engine `id`.
-    fn model(&self, machines: &Description, id: &str) -> Result<Machine> {
-        let mut file = self.file.clone();
-        file.engine.switch(id);
-        Machine::from_file(machines, &file)
     }
 
     /// The engine to run the machine on: the one `wanted` names, else the
@@ -399,7 +444,7 @@ impl Moved<'_> {
         if file.drive.iter().any(|d| self.to.holds_writes(&dir, d)) {
             return Ok(());
         }
-        file.engine.switch(&self.before);
+        file.switch_engine(&self.before, &[]);
         write_machine(&self.dir, &file)
     }
 }
@@ -455,11 +500,13 @@ pub fn put_on_engine<'a>(
         moved: None,
     };
     let (engine, id) = (engines[index], id(&chosen));
-    let mut file = view.file;
+    let file = &view.file;
     if file.engine.id == id {
         return Ok(chosen);
     }
     let build = engine.describe()?.build(&file.machine)?;
+    let left = view.left(&id, &build);
+    let mut file = view.file;
     file.record_processor(&build);
     let missing = stores::missing(dir, &build);
     let engine_stores = EngineStores(engine);
@@ -472,7 +519,7 @@ pub fn put_on_engine<'a>(
         (None, None),
     )?;
     let before = file.engine.id.clone();
-    file.engine.switch(&id);
+    file.switch_engine(&id, &left);
     let checked = crate::check(engine, dir, &file).and_then(|_| write_machine(dir, &file));
     if let Err(error) = checked {
         for store in missing {

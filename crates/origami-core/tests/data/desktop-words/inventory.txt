@@ -91,6 +91,7 @@
 
 == origami-core/src/engines.rs
 "\n{} can run it"
+"; {} and {} both have {}, which config set --processor fits"
 "changing its engine"
 "missing drive image {} of {name}"
 "missing machine state {}"
@@ -107,6 +108,7 @@
 "{} cannot run it: {}"
 "{} holds what the guest wrote to {} outside its image, where {id} would not see it"
 "{} is {} bytes, and {} needs {}"
+"{} leaves out the setting {name}={value}"
 "{} starts with a new {}"
 
 == origami-core/src/facade/alerts.rs

@@ -230,6 +230,63 @@ fn a_switch_keeps_the_processor_the_machine_had() {
     let (part, message) = f.problem();
     assert_eq!(part, "processor");
     assert!(message.contains("fake-cpu"), "{message}");
+
+    // One they both have is named.
+    let mut f = fixture(|machines| machines.topologies[0].processors[0].id = "shared-cpu".into());
+    f.fake = FakeEngine::second("fake", |machines| {
+        let processors = &mut machines.topologies[0].processors;
+        let mut shared = processors[0].clone();
+        shared.id = "shared-cpu".into();
+        shared.default = false;
+        processors.push(shared);
+    });
+    let message = f.problem().1;
+    assert!(
+        message.contains("both have shared-cpu") && message.contains("--processor"),
+        "{message}"
+    );
+}
+
+/// Only the fake takes `password-clear-input`, which goes with it when the
+/// machine leaves and comes back with it.
+#[test]
+fn a_setting_only_one_engine_takes_stays_with_that_engine() {
+    let jumper = || {
+        let taken = serde_json::json!({"name": "password-clear-input"});
+        serde_json::from_value(taken).unwrap()
+    };
+    let mut f = fixture(|_| ());
+    f.fake = FakeEngine::second("fake", |machines| {
+        let kind = serde_json::json!({"name": "password-clear-input", "kind": "text"});
+        machines.properties = vec![serde_json::from_value(kind).unwrap()];
+        machines.topologies[0].properties.push(jumper());
+    });
+    let inputs = || read_machine(&f.dir).unwrap().machine.inputs;
+    f.edit(|file| {
+        let inputs = &mut file.machine.inputs;
+        inputs.insert("password-clear-input".into(), "1".into());
+    });
+
+    let option = f.other_option();
+    assert_eq!(option.problems, []);
+    let said = &option.differences[0].message;
+    assert!(said.contains("password-clear-input=1"), "{said}");
+
+    let mut chosen = put_on_engine(&f.engines(), &f.dir, Some("other"), &[]).unwrap();
+    assert!(inputs().is_empty());
+    chosen.keep();
+    let mut chosen = put_on_engine(&f.engines(), &f.dir, Some("fake"), &[]).unwrap();
+    assert_eq!(inputs()["password-clear-input"], "1");
+    chosen.keep();
+    assert!(read_machine(&f.dir).unwrap().engine.private.is_empty());
+
+    // A start that fails puts it back, and a name neither knows is refused.
+    drop(put_on_engine(&f.engines(), &f.dir, Some("other"), &[]).unwrap());
+    assert_eq!(inputs()["password-clear-input"], "1");
+    f.edit(|file| {
+        file.machine.inputs.insert("typo".into(), "1".into());
+    });
+    assert!(f.problem().1.contains("typo"));
 }
 
 #[test]

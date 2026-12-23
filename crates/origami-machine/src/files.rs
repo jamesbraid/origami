@@ -221,10 +221,36 @@ impl Texts {
     }
 }
 
+/// Where an engine's table keeps the inputs only it takes, while the machine is
+/// on another.
+const LEFT_INPUTS: &str = "inputs";
+
 impl MachineFile {
     /// Whether the machine has a screen: a graphics board, or one of its own.
     pub fn has_display(&self) -> bool {
         !self.pipe.is_empty() || crate::vocabulary::get().onboard_display(&self.machine.model)
+    }
+
+    /// Run on the engine `id` from now on, with the table and the inputs it had
+    /// before. The inputs `left` names stay with the engine the machine was on.
+    pub fn switch_engine(&mut self, id: &str, left: &[String]) {
+        if self.engine.id == id {
+            return;
+        }
+        let inputs = &mut self.machine.inputs;
+        let left = left.iter().filter_map(|name| inputs.remove_entry(name));
+        let left: toml::Table = left.map(|(name, value)| (name, value.into())).collect();
+        if !left.is_empty() {
+            self.engine.private.insert(LEFT_INPUTS.into(), left.into());
+        }
+        self.engine.switch(id);
+        if let Some(toml::Value::Table(kept)) = self.engine.private.remove(LEFT_INPUTS) {
+            for (name, value) in kept {
+                if let toml::Value::String(value) = value {
+                    inputs.entry(name).or_insert(value);
+                }
+            }
+        }
     }
 
     /// Name the processor `build` fits where the file leaves it to an
