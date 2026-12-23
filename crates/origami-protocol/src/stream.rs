@@ -38,18 +38,18 @@ impl Stream {
         }
     }
     pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        match self {
+        ignore_closed(match self {
             Self::Tcp(s) => s.set_read_timeout(timeout),
             #[cfg(any(unix, windows))]
             Self::Unix(s) => s.set_read_timeout(timeout),
-        }
+        })
     }
     pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        match self {
+        ignore_closed(match self {
             Self::Tcp(s) => s.set_write_timeout(timeout),
             #[cfg(any(unix, windows))]
             Self::Unix(s) => s.set_write_timeout(timeout),
-        }
+        })
     }
     pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
         match self {
@@ -59,6 +59,17 @@ impl Stream {
         }
     }
 }
+
+/// macOS refuses options on a socket the peer has closed. Data already received
+/// is still readable, and no call on the socket can block.
+fn ignore_closed(result: io::Result<()>) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if matches!(&result, Err(e) if e.raw_os_error() == Some(libc::EINVAL)) {
+        return Ok(());
+    }
+    result
+}
+
 impl Read for Stream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
