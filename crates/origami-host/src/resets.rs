@@ -19,18 +19,53 @@ pub(crate) struct Watch {
     thread: JoinHandle<()>,
 }
 
+/// A monitor that QEMU sends events to from now on.
+pub(crate) struct Events {
+    reader: BufReader<Stream>,
+}
+
+/// Connect to the events endpoint and wait for QEMU to accept the monitor.
+/// QEMU drops events that happen before that.
+pub(crate) fn subscribe(port: u16, socket: Option<&Path>) -> Option<Events> {
+    let events = open(port, socket, Instant::now() + Duration::from_secs(10));
+    if events.is_none() {
+        eprintln!("origami: cannot read QEMU's events; guest resets are not counted");
+    }
+    events
+}
+
+fn open(port: u16, socket: Option<&Path>, deadline: Instant) -> Option<Events> {
+    let stream = connect(port, socket, deadline)?;
+    let mut writer = stream.try_clone().ok()?;
+    let mut reader = BufReader::new(stream);
+    read_line(&mut reader, deadline)?;
+    writer
+        .write_all(b"{\"execute\":\"qmp_capabilities\"}\n")
+        .ok()?;
+    read_line(&mut reader, deadline)?;
+    Some(Events { reader })
+}
+
+fn read_line(reader: &mut BufReader<Stream>, deadline: Instant) -> Option<String> {
+    let mut line = String::new();
+    while Instant::now() < deadline {
+        match reader.read_line(&mut line) {
+            Ok(0) => return None,
+            Ok(_) => return Some(line),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
 impl Watch {
-    pub(crate) fn start(
-        dir: &Path,
-        port: u16,
-        socket: Option<std::path::PathBuf>,
-        rec: Record,
-    ) -> Option<Watch> {
+    pub(crate) fn start(dir: &Path, events: Events, rec: Record) -> Option<Watch> {
         let stop = Arc::new(AtomicBool::new(false));
         let (dir, flag) = (dir.to_path_buf(), stop.clone());
         let thread = std::thread::Builder::new()
             .name("origami-resets".into())
-            .spawn(move || run(&dir, port, socket.as_deref(), rec, &flag))
+            .spawn(move || run(&dir, events.reader, rec, &flag))
             .ok()?;
         Some(Watch { stop, thread })
     }
@@ -42,31 +77,13 @@ impl Watch {
     }
 }
 
-fn run(dir: &Path, port: u16, socket: Option<&Path>, mut rec: Record, stop: &AtomicBool) {
-    let Some(stream) = connect(port, socket, stop) else {
-        eprintln!("origami: cannot read QEMU's events; guest resets are not counted");
-        return;
-    };
-    let mut writer = match stream.try_clone() {
-        Ok(w) => w,
-        Err(_) => return,
-    };
-    let mut reader = BufReader::new(stream);
+fn run(dir: &Path, mut reader: BufReader<Stream>, mut rec: Record, stop: &AtomicBool) {
     let mut line = String::new();
-    let mut greeted = false;
     while !stop.load(Ordering::Acquire) {
         match reader.read_line(&mut line) {
             Ok(0) => return,
             Ok(_) => {
-                if !greeted {
-                    greeted = true;
-                    if writer
-                        .write_all(b"{\"execute\":\"qmp_capabilities\"}\n")
-                        .is_err()
-                    {
-                        return;
-                    }
-                } else if is_reset(&line) {
+                if is_reset(&line) {
                     rec.resets += 1;
                     if let Err(e) = record::write(dir, &rec) {
                         eprintln!("origami: cannot record a guest reset: {e}");
@@ -81,9 +98,8 @@ fn run(dir: &Path, port: u16, socket: Option<&Path>, mut rec: Record, stop: &Ato
     }
 }
 
-fn connect(port: u16, socket: Option<&Path>, stop: &AtomicBool) -> Option<Stream> {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
+fn connect(port: u16, socket: Option<&Path>, deadline: Instant) -> Option<Stream> {
+    while Instant::now() < deadline {
         let connected = match socket {
             Some(path) => Stream::connect_unix(path, Duration::from_secs(2)),
             None => TcpStream::connect(("127.0.0.1", port)).map(Stream::Tcp),
@@ -104,57 +120,70 @@ fn is_reset(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
     use std::net::TcpListener;
 
-    #[cfg(unix)]
-    #[test]
-    fn qmp_reset_events_arrive_over_a_unix_socket() {
+    /// QEMU's side of a subscription: greet, take the command, answer it.
+    fn accept_monitor(mut qemu: Stream) -> Stream {
+        qemu.write_all(b"{\"QMP\": {\"version\": {}, \"capabilities\": []}}\n")
+            .unwrap();
+        let mut ask = String::new();
+        BufReader::new(qemu.try_clone().unwrap())
+            .read_line(&mut ask)
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&ask).unwrap()["execute"],
+            "qmp_capabilities"
+        );
+        qemu.write_all(b"{\"return\": {}}\n").unwrap();
+        qemu
+    }
+
+    fn machine() -> (tempfile::TempDir, Record) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("state")).unwrap();
-        let path = dir.path().join("events.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let rec = Record {
             name: "m".into(),
             ..Default::default()
         };
         record::write(dir.path(), &rec).unwrap();
-        let watch = Watch::start(dir.path(), 0, Some(path), rec).unwrap();
-        let (mut qemu, _) = listener.accept().unwrap();
-        qemu.write_all(b"{\"QMP\":{}}\n").unwrap();
-        let mut ask = String::new();
-        assert!(BufReader::new(&qemu).read_line(&mut ask).unwrap() > 0);
-        assert_eq!(
-            serde_json::from_str::<Value>(&ask).unwrap()["execute"],
-            "qmp_capabilities"
-        );
-        qemu.write_all(b"{\"event\":\"RESET\"}\n").unwrap();
+        (dir, rec)
+    }
+
+    fn wait_for_resets(dir: &Path, want: u32) {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while record::read(dir.path()).unwrap().resets < 1 {
-            assert!(Instant::now() < deadline);
+        while u64::from(want) > record::read(dir).unwrap().resets.into() {
+            assert!(Instant::now() < deadline, "{want} resets are counted");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn qmp_reset_events_arrive_over_a_unix_socket() {
+        let (dir, rec) = machine();
+        let path = dir.path().join("events.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let qemu =
+            std::thread::spawn(move || accept_monitor(Stream::Unix(listener.accept().unwrap().0)));
+        let events = subscribe(0, Some(&path)).unwrap();
+        let mut qemu = qemu.join().unwrap();
+        // Sent before the count starts: it waits in the socket.
+        qemu.write_all(b"{\"event\":\"RESET\"}\n").unwrap();
+        let watch = Watch::start(dir.path(), events, rec).unwrap();
+        wait_for_resets(dir.path(), 1);
         watch.finish();
     }
 
     #[test]
     fn each_reset_event_is_counted_into_the_run_record() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("state")).unwrap();
+        let (dir, rec) = machine();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let rec = Record {
-            name: "m".into(),
-            ..Default::default()
-        };
-        record::write(dir.path(), &rec).unwrap();
-        let watch = Watch::start(dir.path(), port, None, rec).unwrap();
-        let (mut qemu, _) = listener.accept().unwrap();
-        qemu.write_all(b"{\"QMP\": {\"version\": {}, \"capabilities\": []}}\n")
-            .unwrap();
-        let mut ask = [0u8; 64];
-        let n = qemu.read(&mut ask).unwrap();
-        assert!(String::from_utf8_lossy(&ask[..n]).contains("qmp_capabilities"));
+        let qemu =
+            std::thread::spawn(move || accept_monitor(Stream::Tcp(listener.accept().unwrap().0)));
+        let events = subscribe(port, None).unwrap();
+        let mut qemu = qemu.join().unwrap();
+        let watch = Watch::start(dir.path(), events, rec).unwrap();
         let reset = br#"{"event": "RESET", "data": {"guest": true, "reason": "guest-reset"}}"#;
         // One line arrives in two writes: it counts once, when complete.
         qemu.write_all(&reset[..20]).unwrap();
@@ -163,11 +192,7 @@ mod tests {
         qemu.write_all(b"\n{\"event\": \"STOP\"}\n").unwrap();
         qemu.write_all(reset).unwrap();
         qemu.write_all(b"\n").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while record::read(dir.path()).unwrap().resets < 2 {
-            assert!(Instant::now() < deadline, "two resets are counted");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        wait_for_resets(dir.path(), 2);
         watch.finish();
         assert_eq!(record::read(dir.path()).unwrap().resets, 2);
     }
