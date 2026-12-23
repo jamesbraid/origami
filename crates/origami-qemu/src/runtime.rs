@@ -3610,14 +3610,10 @@ mod tests {
         let mut args = vec!["-serial".into(), "stdio".into()];
         background_arguments(&mut args, &file, &[], &sockets, true, "test", false).unwrap();
         let joined = args.join(" ");
-        assert!(
-            joined.contains("unix:/machines/o2/state/qmp.sock,server=on"),
-            "{joined}"
-        );
-        assert!(
-            joined.contains("path=/machines/o2/state/console.sock,server=on"),
-            "{joined}"
-        );
+        let qmp = format!("unix:{},server=on", sockets.qmp.display());
+        assert!(joined.contains(&qmp), "{joined}");
+        let console = format!("path={},server=on", sockets.console.display());
+        assert!(joined.contains(&console), "{joined}");
         assert!(
             !joined.contains("127.0.0.1") && !joined.contains("tcp:"),
             "{joined}"

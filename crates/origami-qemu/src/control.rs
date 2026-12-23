@@ -1138,7 +1138,7 @@ mod tests {
         };
         match connect(&record, Duration::from_secs(1)).unwrap() {
             Stream::Tcp(stream) => assert!(stream.nodelay().unwrap()),
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             Stream::Unix(_) => panic!("TCP QMP used a Unix socket"),
         }
     }
