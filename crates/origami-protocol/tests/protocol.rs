@@ -460,3 +460,20 @@ fn unix_connect_does_not_block_on_a_full_backlog() {
         Client::connect_unix(path, Duration::from_millis(100)).is_err()
     });
 }
+
+/// A server that answers and closes at once leaves its last bytes to read.
+#[cfg(unix)]
+#[test]
+fn a_timeout_can_be_set_after_the_peer_has_closed() {
+    let (ours, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    peer.write_all(b"last").unwrap();
+    drop(peer);
+    let mut stream = Stream::Unix(ours);
+    stream.set_read_timeout(None).unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let mut got = String::new();
+    stream.read_to_string(&mut got).unwrap();
+    assert_eq!(got, "last");
+}
