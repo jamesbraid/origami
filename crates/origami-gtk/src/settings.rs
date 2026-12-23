@@ -1798,6 +1798,15 @@ fn new_machine_dialog(
     page.add(&shown);
     g.add(&engine);
     g.add(&combo);
+    // Only for a model whose PROM nobody can download.
+    let prom_row = adw::ActionRow::builder()
+        .title("Boot PROM")
+        .activatable(true)
+        .visible(false)
+        .build();
+    prom_row.set_widget_name("new.prom");
+    let prom = Rc::new(RefCell::new(None::<std::path::PathBuf>));
+    g.add(&prom_row);
     g.add(&name);
     page.add(&g);
 
@@ -1893,20 +1902,62 @@ fn new_machine_dialog(
         .build();
     create.set_widget_name("new.create");
     let ready = {
-        let (create, name, choice, image_ok, id_ok) = (
+        let (create, name, choice, image_ok, id_ok, prom_row, prom) = (
             create.clone(),
             name.clone(),
             choice.clone(),
             image_ok.clone(),
             identity.ok.clone(),
+            prom_row.clone(),
+            prom.clone(),
         );
         Rc::new(move || {
             let named = !name.text().trim().is_empty();
+            let has_prom = !prom_row.get_visible() || prom.borrow().is_some();
             create.set_sensitive(
-                named && id_ok.get() && (choice.get() != DiskChoice::Image || image_ok.get()),
+                named
+                    && has_prom
+                    && id_ok.get()
+                    && (choice.get() != DiskChoice::Image || image_ok.get()),
             );
         })
     };
+    {
+        // A PROM fits one model, so another choice asks again.
+        let (offerings, model, prom_row, prom, ready) = (
+            offerings.clone(),
+            combo.clone(),
+            prom_row.clone(),
+            prom.clone(),
+            ready.clone(),
+        );
+        let ask = Rc::new(move || {
+            let supplied = offerings
+                .borrow()
+                .get(model.selected() as usize)
+                .is_some_and(|o| o.firmware == origami_core::facade::FirmwareSource::UserSupplied);
+            prom_row.set_visible(supplied);
+            prom_row.set_subtitle(UiString::ChooseFile.text());
+            *prom.borrow_mut() = None;
+            ready();
+        });
+        ask();
+        let again = ask.clone();
+        combo.connect_selected_notify(move |_| again());
+        engine.connect_selected_notify(move |_| ask());
+    }
+    {
+        let (parent, prom, ready) = (parent.clone(), prom.clone(), ready.clone());
+        prom_row.connect_activated(move |row| {
+            let (row, prom, ready) = (row.clone(), prom.clone(), ready.clone());
+            disks::pick_path(&parent, "Choose the boot PROM", move |file| {
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
+                row.set_subtitle(&name);
+                *prom.borrow_mut() = Some(file);
+                ready();
+            });
+        });
+    }
     // The preview follows the model, the engine and what is typed in Advanced.
     let refresh = {
         let (app, identity, offerings, engine, combo, ready) = (
@@ -2186,6 +2237,7 @@ fn new_machine_dialog(
                             }),
                         DiskChoice::NoDisk => None,
                     },
+                    boot_prom: prom.borrow().clone(),
                     ..Default::default()
                 };
             b.set_sensitive(false);

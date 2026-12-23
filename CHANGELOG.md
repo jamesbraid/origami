@@ -33,6 +33,8 @@ Changed:
   each engine's options in `[engine.private]` move to `[engines.ID]` there.
 
 Fixed:
+- On Linux, New Machine asks for the boot PROM of a model that needs one of yours,
+  such as the Indigo.
 - `origami console` always says when another client holds the console. It could
   miss that right after it connected.
 - A command that looks for running machines could take the console from another
