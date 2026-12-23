@@ -172,9 +172,7 @@ fn reap_all_if_pid1() {
         return;
     }
     // SAFETY: called only after the engine child has already exited.
-    unsafe {
-        while libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) > 0 {}
-    }
+    unsafe { while libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) > 0 {} }
 }
 
 /// Run the machine in this process until it exits. The background runner
@@ -311,7 +309,8 @@ fn close_runner_log_fds(state_dir: &Path) {
         let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
         if unsafe { libc::fstat(fd, st.as_mut_ptr()) } == 0 {
             let st = unsafe { st.assume_init() };
-            if st.st_dev == dev && st.st_ino == ino {
+            if i128::from(st.st_dev) == i128::from(dev) && i128::from(st.st_ino) == i128::from(ino)
+            {
                 // SAFETY: redirecting matched runner.log fd to open /dev/null fd.
                 unsafe {
                     libc::dup2(null_fd, fd);
@@ -363,7 +362,9 @@ pub fn host(
     start: impl FnOnce(Wake) -> Result<Hosted>,
 ) -> Result<Exit> {
     apply_host_tuning();
-    host_impl(dir, dir, false, started_by, foreground, None, false, true, start)
+    host_impl(
+        dir, dir, false, started_by, foreground, None, false, true, start,
+    )
 }
 
 #[cfg(unix)]
@@ -523,7 +524,10 @@ fn host_impl(
                     Some(bridge)
                 }
                 Err(e) => {
-                    eprintln!("origami: cannot connect display bridge {}: {e}", sock.display());
+                    eprintln!(
+                        "origami: cannot connect display bridge {}: {e}",
+                        sock.display()
+                    );
                     None
                 }
             }
@@ -1075,7 +1079,10 @@ mod private_tests {
 
         let mut client = Client::connect_unix(&socket, Duration::from_secs(2)).unwrap();
         let status = client.call_data(&Request::Status {}).unwrap();
-        assert_eq!(status["ports"]["forwards"], serde_json::json!(["44122->22/tcp"]));
+        assert_eq!(
+            status["ports"]["forwards"],
+            serde_json::json!(["44122->22/tcp"])
+        );
         assert_eq!(status["ports"]["forward_rules"][0]["host_port"], 44122);
 
         let mut header = vec![0u8; 24];
