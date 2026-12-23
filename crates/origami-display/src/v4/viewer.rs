@@ -361,6 +361,18 @@ impl Viewer {
         Some(st.heads.get(head as usize)?.info.as_ref()?.pointer_mode)
     }
 
+    /// Why the pointer cannot be put at a position on `head`, where sending one
+    /// would be dropped unseen.
+    pub fn refuses_position(&self, head: u32) -> Option<&'static str> {
+        let st = lock(&self.state);
+        let info = st.heads.get(head as usize)?.info.as_ref()?;
+        if info.flags & wire::HEAD_UNSUPPORTED != 0 {
+            return Some("this display has no picture here, so it has no positions to move to");
+        }
+        (info.pointer_mode == wire::POINTER_RELATIVE)
+            .then_some("this display's pointer takes only relative motion")
+    }
+
     /// Connect the session on `stream`, serve it until it ends, and say why.
     /// `wake` is called, from this thread, when a head has something new.
     pub fn run(
@@ -1415,6 +1427,40 @@ mod tests {
         peer.read_exact(&mut header).unwrap();
         let mut rest = vec![0; wire::Header::parse(&header).unwrap().len as usize - 8];
         peer.read_exact(&mut rest).unwrap();
+    }
+
+    #[test]
+    fn a_display_without_a_picture_refuses_a_position() {
+        let viewer = Viewer::new();
+        let describe = |flags, pointer_mode| {
+            let info = wire::Head {
+                head: 0,
+                flags,
+                mode_serial: 1,
+                source_index: 0,
+                width: 0,
+                height: 0,
+                refresh_mhz: 0,
+                fourcc: 0,
+                stride: 0,
+                slot_region: vec![],
+                pointer_mode,
+                credit: 0,
+                label: String::new(),
+            };
+            lock(&viewer.state).heads = vec![HeadView {
+                info: Some(info),
+                ..Default::default()
+            }];
+            viewer.refuses_position(0)
+        };
+        assert_eq!(viewer.refuses_position(0), None);
+        let shown = wire::HEAD_PRESENT;
+        assert_eq!(describe(shown, wire::POINTER_STEERED), None);
+        assert_eq!(describe(shown, wire::POINTER_ABSOLUTE), None);
+        assert!(describe(shown, wire::POINTER_RELATIVE).is_some());
+        let hidden = shown | wire::HEAD_UNSUPPORTED;
+        assert!(describe(hidden, wire::POINTER_STEERED).is_some());
     }
 
     #[test]

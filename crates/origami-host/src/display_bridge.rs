@@ -203,6 +203,14 @@ impl ScreenSource for DisplayBridge {
     }
 
     fn send_input(&self, events: &[InputEvent]) -> Result<(), String> {
+        for event in events {
+            let InputEvent::PointerAt { head, .. } = event else {
+                continue;
+            };
+            if let Some(why) = self.attached.viewer().refuses_position(*head) {
+                return Err(why.into());
+            }
+        }
         self.attached.send_input(events).map_err(|e| e.to_string())
     }
 }

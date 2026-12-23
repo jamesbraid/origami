@@ -35,6 +35,8 @@ Changed:
 Fixed:
 - On Linux, New Machine asks for the boot PROM of a model that needs one of yours,
   such as the Indigo.
+- `origami input move` and `click X Y` say so when the machine's pointer cannot be
+  put at a position. They reported the move as sent.
 - `origami console` always says when another client holds the console. It could
   miss that right after it connected.
 - A command that looks for running machines could take the console from another
