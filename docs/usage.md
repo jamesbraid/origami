@@ -80,8 +80,9 @@ processor modules and settings. `origami presets --all` shows them all.
 origami create my-octane --preset octane2-vpro
 ```
 
-This makes a directory called `my-octane` holding `machine.toml` and the
-machine's flash and NVRAM. The first `create` for a preset downloads its
+This makes a directory called `my-octane` holding the machine's
+[two files](#a-machines-two-files), `machine.toml` and `host.toml`, and its
+flash and NVRAM. The first `create` for a preset downloads its
 PROM over HTTPS and checks its size and SHA-256. Verified PROMs are cached
 in your user cache directory, so later creates work offline. To use your
 own PROM file instead:
@@ -93,9 +94,25 @@ origami create my-octane --preset octane2-vpro --prom prom.img
 Presets with a BaseIO or GIGAchannel board, such as the Origin 2000 and
 Onyx2, also need an IO PROM. `--io-prom FILE` supplies a local one.
 
+A preset is a starting point. To choose the machine yourself, name the SGI
+product instead:
+
+```sh
+origami create my-o200 --product origin200
+origami create my-dual --product origin200 --arrangement origin200-dual --processors 2,2 --memory 512
+origami create my-fuel --product fuel --graphics v10
+```
+
+`--arrangement` says how the product is put together, where there is more than
+one way, and `--processors` gives the processors on each node board. What you
+leave out is the usual one for the product. A choice that does not exist is
+refused with the list of those that do, so `--product list` or any other wrong
+name shows the products. QEMU makes the machine if it can, and iris if not.
+`--engine` picks one.
+
 Common options:
 
-- `--memory-per-node MiB` sets memory per node. A size the machine does not
+- `--memory-per-node MiB`, or `--memory`, sets memory per node. A size the machine does not
   take is refused with the list of sizes it does. Origin 200 presets start
   with 256 MiB.
 - `--processor ID` picks a processor module where the machine has a choice,
@@ -720,6 +737,46 @@ Fuel, Origin 300, Origin 3000 and Onyx 3000 also have IOC3 ports A and B
 `origami serial read -m DIR --line ioc3_a`, or give it a socket with
 `origami port bind -m DIR ioc3_a PATH` while the machine is stopped.
 
+## A machine's two files
+
+`machine.toml` says what the machine is: its product, processors, memory,
+graphics, drives, addresses and serial numbers. It names nothing on your
+computer and no engine, so you can give it to someone else. `host.toml` says how
+the machine runs here: where its disk images are, its network, shared folders and
+ports, the engine it runs on and each engine's own options. A `machine.toml` that
+arrives without a `host.toml` opens with the default network. Attach its disks
+with `origami drive attach`.
+
+`[[board]]` entries in `machine.toml` put an option board in a slot. They need a
+QEMU that describes its slots. sgi-origami 11.1.90-16 does not, so Origami
+refuses the board with it.
+
+## Choosing the engine
+
+A machine runs on QEMU or on iris, a second, experimental emulator. `origami
+info` says which engine the machine is on, what each one would leave out or
+replace, and why one cannot run it. Its `shipped` line says whether SGI sold the
+machine as it is.
+
+Stop the machine to move it:
+
+```sh
+origami config set -m my-fuel --engine iris
+origami run -m my-fuel --engine qemu
+```
+
+`run --engine` also remembers the engine once the machine has started. The
+machine keeps its disks, flash and NVRAM. A move is refused where the two
+engines store these differently, as they do for the O2.
+
+`machine.toml` can record a part's number or revision, for a machine copied from
+real hardware. No engine can promise that exact part, so the machine does not
+start until you accept the engine's own in its place, for that run:
+
+```sh
+origami run -m my-fuel --stand-in processor/0
+```
+
 ## Upgrading a machine
 
 A machine made by an older release must be upgraded once before other
@@ -740,7 +797,9 @@ as a topology of its own: a Tezro made by 0.5.1 (`tezro-tower-multi`) is
 `onyx350-compat` is `onyx350-ip53`, and `origin350` and `origin3900` are their
 `-ip53` names. The Origin 3000 clock topologies (`origin3200-r14000-500mhz` and
 the like) are the processor module of `origin3200`, `origin3400` or
-`onyx3000`. A machine that has everything is left unchanged. A machine that
+`onyx3000`. A `machine.toml` from before `host.toml` is split into the two, and the
+old file is kept beside them, as `machine.toml.format5` or the number it had. A
+machine that has everything is left unchanged. A machine that
 cannot be upgraded, such as an Onyx 4 host made by 0.5.1, whose IP53 board no
 longer exists, is left untouched with the reason. Create a new machine and attach
 the old disk.
@@ -748,10 +807,10 @@ the old disk.
 ## Working around a problem
 
 `origami info --command -m DIR` prints the full QEMU command on one line, ready to
-copy, edit and run. To append options instead, add them to `machine.toml`:
+copy, edit and run. To append options instead, add them to `host.toml`:
 
 ```toml
-[engine.private]
+[engines.qemu]
 extra-args = ["-d", "guest_errors", "-D", "qemu.log"]
 ```
 

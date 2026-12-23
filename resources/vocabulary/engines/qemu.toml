@@ -18,8 +18,8 @@ name = "lsi53c810"
 id = "1600sw-adapter"
 name = "1600sw-flat-panel-adapter"
 
-# Inputs the O2 requires and QEMU gives no default. An O2 was booted to IRIX
-# with these values; they are not measurements of the hardware.
+# Inputs a new O2 is made with. An O2 was booted to IRIX with these values;
+# they are not measurements of the hardware.
 [[input]]
 starter = "o2"
 name = "password-clear-input"

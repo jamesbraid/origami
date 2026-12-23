@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.9.0 - 2026-12-DD
+
+A machine is defined by its hardware, and runs on whichever engine can build it.
+
+New:
+- **Move a machine between QEMU and iris.** `origami run --engine` and
+  `config set --engine` run a machine on the other engine with its disks, flash
+  and NVRAM. `origami info` says why an engine cannot run it. On Linux the choice
+  is also in the machine's settings, under General.
+- **Create a machine by its product.** `origami create DIR --product origin200`
+  takes the arrangement, processors, memory and graphics you name, where a
+  preset fixed them. A wrong choice lists the right ones.
+- `origami info` says whether SGI sold the machine as it is.
+
+Changed:
+- A machine is now two files. `machine.toml` says what it is, and the new
+  `host.toml` holds its disk paths, network, engine and engine options. Older
+  machines still open, and are split at the first change or by
+  `origami config upgrade`, which keeps the old file. An older Origami cannot
+  read the new files.
+- `[qemu] extra-args` moves to `[engines.qemu] extra-args` in `host.toml`.
+
+Fixed:
+
 ## Unreleased
 
 New:
