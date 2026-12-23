@@ -45,6 +45,7 @@ logged under `logs/serial-<uart>.log`.
 ```sh
 origami serial ls -m my-o200
 origami serial read -m my-o200 --line ioc3_a
+origami serial send -m my-o200 --enter root      # --enter presses Return
 origami serial wait -m my-o200 "login:" --timeout-ms 60000
 origami logs -m my-o200 -s serial -f
 ```

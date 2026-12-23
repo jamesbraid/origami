@@ -12,9 +12,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-const SEND_CHUNK: usize = 128;
 const READ_WINDOW: usize = 256 * 1024;
 const WAIT_TIMEOUT: Duration = Duration::from_secs(60);
+const PROMPT_TIMEOUT: Duration = Duration::from_secs(30);
+const PS2: &str = "> ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SerialEncoding {
@@ -230,16 +231,18 @@ fn send_line_wait(
     Ok((start, end))
 }
 
-fn wait_head_advance(ch: &mut impl SerialChannel, prev: u64, timeout: Duration) {
+/// Whether the output passed `prev` in time.
+fn wait_head_advance(ch: &mut impl SerialChannel, prev: u64, timeout: Duration) -> bool {
     let deadline = std::time::Instant::now() + timeout;
     while std::time::Instant::now() < deadline {
         if let Ok(h) = ch.head() {
             if h > prev {
-                return;
+                return true;
             }
         }
-        std::thread::sleep(Duration::from_millis(15));
+        std::thread::sleep(Duration::from_millis(2));
     }
+    false
 }
 
 fn mkdir_parent_line(remote_path: &str) -> Option<String> {
@@ -286,10 +289,13 @@ fn probe_encoding(ch: &mut impl SerialChannel) -> Result<SerialEncoding> {
         &beg,
         Duration::from_secs(10),
     )?;
-    ch.send("(echo YQ== | base64 -d >/dev/null 2>&1 && echo B64) || echo UU\n")?;
+    // One line: the echo of a second one can land inside the probe's answer.
     let (_, end_off) = send_line_wait(
         ch,
-        &format!("echo {}", split_marker(&end)),
+        &format!(
+            "(echo YQ== | base64 -d >/dev/null 2>&1 && echo B64) || echo UU; echo {}",
+            split_marker(&end)
+        ),
         &end,
         Duration::from_secs(15),
     )?;
@@ -314,15 +320,17 @@ fn resolve_encoding(
     }
 }
 
-fn send_chunked(ch: &mut impl SerialChannel, payload: &str) -> Result<()> {
-    let bytes = payload.as_bytes();
-    let mut off = 0;
-    while off < bytes.len() {
-        let end = (off + SEND_CHUNK).min(bytes.len());
-        let chunk = std::str::from_utf8(&bytes[off..end])
-            .map_err(|_| "encoded serial payload must be ASCII")?;
-        ch.send(chunk)?;
-        off = end;
+/// Send the lines of a heredoc one by one, waiting for the [`PS2`] that shows the
+/// shell has read each. IRIX can stop reading its console for good when input
+/// runs ahead of the shell.
+fn send_lines(ch: &mut impl SerialChannel, payload: &str) -> Result<()> {
+    for line in payload.split_inclusive('\n') {
+        let before = ch.head()?;
+        ch.send(line)?;
+        let prompt = before + PS2.len() as u64 - 1;
+        if line.ends_with('\n') && !wait_head_advance(ch, prompt, PROMPT_TIMEOUT) {
+            return Err("the guest's shell stopped reading the upload".into());
+        }
     }
     Ok(())
 }
@@ -418,7 +426,7 @@ fn put_bytes_inner(
 
     // Keep icanon on (encoded lines are <= 65B, well under MAX_CANON=256) to avoid SVR4 raw-mode drops.
     let stty_cmd = format!(
-        "_ostty=`stty -g 2>/dev/null`; stty -echo 2>/dev/null; echo {}\n",
+        "_ostty=`stty -g 2>/dev/null`; stty -echo 2>/dev/null; PS2='{PS2}'; echo {}\n",
         split_marker(&stty_ack)
     );
     let stty_start = ch.head()?;
@@ -442,7 +450,7 @@ fn put_bytes_inner(
 
     let res = (|| -> Result<XferResult> {
         ch.send(&cmd_line)?;
-        send_chunked(ch, &encoded)?;
+        send_lines(ch, &encoded)?;
         let eof_head = ch.head()?;
         ch.send(&eof_line)?;
         eof_sent = true;
@@ -461,8 +469,8 @@ fn put_bytes_inner(
         let ckb_start = ch.head()?;
         ch.send(&format!("echo {}\n", split_marker(&ckb)))?;
         let ckb_off = ch.wait_for(&ckb, timeout, ckb_start)?;
-        ch.send(&format!("cksum {quoted}\n"))?;
-        ch.send(&format!("echo {}\n", split_marker(&cke)))?;
+        // One line: the echo of a second one can land inside cksum's answer.
+        ch.send(&format!("cksum {quoted}; echo {}\n", split_marker(&cke)))?;
         let cke_off = ch.wait_for(&cke, timeout, ckb_off)?;
         // Read from ckb_start because broker wait_for returns the offset past the matched marker.
         let output = read_range(ch, ckb_start, cke_off + cke.len() as u64)?;
@@ -813,6 +821,7 @@ mod tests {
         corrupt_next_cksum: bool,
         stty_disabled: bool,
         max_line_len: usize,
+        max_unread: usize,
     }
 
     impl FakeShell {
@@ -826,6 +835,7 @@ mod tests {
                 corrupt_next_cksum: false,
                 stty_disabled: false,
                 max_line_len: 0,
+                max_unread: 0,
             }
         }
 
@@ -864,6 +874,7 @@ mod tests {
                     } else {
                         payload.push_str(&line);
                         payload.push('\n');
+                        self.emit(PS2);
                         self.heredoc = Some((eof, cmd_line, payload));
                     }
                     continue;
@@ -905,6 +916,9 @@ mod tests {
                     self.files.remove(&gz_path);
                 } else if line.contains("echo B64") {
                     self.emit(if self.has_base64 { "B64\n" } else { "UU\n" });
+                    if let Some(m) = try_extract_echo_marker(&line, "__ORIGAMI_EE_") {
+                        self.emit(&format!("{m}\n"));
+                    }
                 } else if line.starts_with("gzip -c '") {
                     let target = line.split('\'').nth(1).unwrap();
                     let raw = self.files.get(target).unwrap();
@@ -931,6 +945,9 @@ mod tests {
                         self.corrupt_next_cksum = false;
                     }
                     self.emit(&format!("{crc} {len} {target}\n"));
+                    if let Some(m) = try_extract_echo_marker(&line, "__ORIGAMI_") {
+                        self.emit(&format!("{m}\n"));
+                    }
                 } else if let Some(m) = try_extract_echo_marker(&line, "__ORIGAMI_") {
                     self.emit(&format!("{m}\n"));
                 }
@@ -961,6 +978,7 @@ mod tests {
         }
 
         fn send(&mut self, data: &str) -> Result<()> {
+            self.max_unread = self.max_unread.max(data.len());
             self.pending_input.push_str(data);
             self.handle_command_buffer();
             Ok(())
@@ -1030,6 +1048,7 @@ mod tests {
                 "serial_xfer sent a line of {} bytes (must be < 200)",
                 sh.max_line_len
             );
+            assert!(sh.max_unread <= 256, "sent {} at once", sh.max_unread);
         }
     }
 
@@ -1048,6 +1067,82 @@ mod tests {
         sh.corrupt_next_cksum = true;
         let err = get_bytes(&mut sh, "/a/b", SerialEncoding::Base64, false).unwrap_err();
         assert!(err.to_string().contains("checksum mismatch"), "{err}");
+    }
+
+    #[test]
+    fn an_upload_waits_for_the_shell_to_read_each_line() {
+        /// Reads what it was sent only when the sender looks at the output again.
+        struct SlowShell {
+            head: u64,
+            unread: usize,
+            most_unread: usize,
+        }
+        impl SerialChannel for SlowShell {
+            fn head(&mut self) -> Result<u64> {
+                let lines = self.unread.min(1);
+                self.unread -= lines;
+                self.head += (lines * PS2.len()) as u64;
+                Ok(self.head)
+            }
+            fn send(&mut self, data: &str) -> Result<()> {
+                self.unread += data.matches('\n').count();
+                self.most_unread = self.most_unread.max(self.unread);
+                Ok(())
+            }
+            fn read_from(&mut self, _: u64, _: usize) -> Result<(String, u64)> {
+                unreachable!()
+            }
+            fn wait_for(&mut self, _: &str, _: Duration, _: u64) -> Result<u64> {
+                unreachable!()
+            }
+        }
+        let mut sh = SlowShell {
+            head: 0,
+            unread: 0,
+            most_unread: 0,
+        };
+        send_lines(&mut sh, &encode_base64(&[7; 5000])).unwrap();
+        assert!(sh.most_unread <= 1, "{}", sh.most_unread);
+    }
+
+    #[test]
+    fn the_encoding_probe_survives_type_ahead_echo() {
+        /// Runs the probe only once the sender waits, echoing any line typed
+        /// behind it into the output first.
+        struct TypeAhead {
+            sh: FakeShell,
+            held: String,
+        }
+        impl SerialChannel for TypeAhead {
+            fn head(&mut self) -> Result<u64> {
+                self.sh.head()
+            }
+            fn send(&mut self, data: &str) -> Result<()> {
+                if self.held.is_empty() && !data.contains("echo B64") {
+                    return self.sh.send(data);
+                }
+                self.held.push_str(data);
+                Ok(())
+            }
+            fn read_from(&mut self, since: u64, max: usize) -> Result<(String, u64)> {
+                self.sh.read_from(since, max)
+            }
+            fn wait_for(&mut self, pattern: &str, t: Duration, since: u64) -> Result<u64> {
+                let held = std::mem::take(&mut self.held);
+                if let Some((_, next)) = held.split_once('\n') {
+                    // The tty's echo stands in for the shell's here.
+                    self.sh.stty_disabled = true;
+                    self.sh.buf.extend(next.chars().next());
+                }
+                self.sh.send(&held)?;
+                self.sh.wait_for(pattern, t, since)
+            }
+        }
+        let mut sh = TypeAhead {
+            sh: FakeShell::new(true),
+            held: String::new(),
+        };
+        assert_eq!(probe_encoding(&mut sh).unwrap(), SerialEncoding::Base64);
     }
 
     #[test]

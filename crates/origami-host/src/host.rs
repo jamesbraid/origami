@@ -2284,6 +2284,18 @@ mod multi_uart_tests {
             .collect();
         assert_eq!(names, ["l1", "ioc3_a", "ioc3_b"]);
 
+        // A client of the host's other server leaves this one's lease alone.
+        let lease = Request::Lease { line: "l1".into() };
+        c.call_data(&lease).unwrap();
+        let second = Server::bind("127.0.0.1:0", host.clone()).unwrap();
+        let mut probe =
+            Client::connect(second.local_addr().port(), Duration::from_secs(3)).unwrap();
+        probe.ping().unwrap();
+        drop(probe);
+        std::thread::sleep(Duration::from_millis(100));
+        let list = c.call_data(&Request::SerialList {}).unwrap();
+        assert!(list["lines"][0]["lease_holder"].is_u64(), "{list}");
+
         let ws_client = Client::connect(port, Duration::from_secs(3)).unwrap();
         let (_, mut ws_l1) = ws_client.console("l1", false, None).unwrap();
         let (mut l1_peer, _) = l1_listener.accept().unwrap();
@@ -2589,6 +2601,7 @@ mod multi_uart_tests {
                         } else {
                             payload.push_str(&line);
                             payload.push('\n');
+                            peer.write_all(b"> ").unwrap();
                             heredoc = Some((eof, cmd_line, payload));
                         }
                         continue;
@@ -2682,6 +2695,11 @@ mod multi_uart_tests {
                                 let raw = files.get(target).cloned().unwrap_or_default();
                                 let (crc, len) = origami_media::cksum::cksum_bytes(&raw);
                                 out.push_str(&format!("{crc} {len} {target}\r\n"));
+                                if stripped.contains("__ORIGAMI_CKE_") {
+                                    let m = extract_guest_marker(&stripped, "__ORIGAMI_CKE_");
+                                    out.push_str(&format!("{m}\r\n"));
+                                    out.push_str(crate::guest::NORMALIZED_PROMPT);
+                                }
                             } else if stripped.starts_with("echo __ORIGAMI_") {
                                 let m = extract_guest_marker(&stripped, "__ORIGAMI_");
                                 out.push_str(&format!("{m}\r\n"));

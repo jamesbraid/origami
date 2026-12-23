@@ -1764,7 +1764,14 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         let _ = std::io::stdout().flush();
                     }
                 }
-                SerialAction::Send { data, line } => {
+                SerialAction::Send {
+                    mut data,
+                    enter,
+                    line,
+                } => {
+                    if enter {
+                        data.push('\r');
+                    }
                     origami_host::client::serial_send_line(
                         &target.control_dir,
                         line.as_deref().unwrap_or(""),

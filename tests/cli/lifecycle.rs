@@ -645,3 +645,102 @@ fn stopping_a_machine_that_is_not_running_says_so() {
         assert_eq!(ok(root, &args).trim(), "not running");
     }
 }
+
+#[test]
+fn a_command_on_a_stopped_machine_says_it_is_not_running() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let machine = create(root, "machine", "origin200-1", &[]);
+    let error = fail(root, &["guest", "state", "-m", machine.to_str().unwrap()]);
+    assert!(error.contains("the machine is not running"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_port_binding_can_be_removed_stopped_or_running() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let machine = create(root, "machine", "origin200-1", &[]);
+    let path = machine.to_str().unwrap();
+    let socket = root.join("uart.sock");
+    let bind = [
+        "port",
+        "bind",
+        "-m",
+        path,
+        "ioc3_b",
+        socket.to_str().unwrap(),
+    ];
+    let unbind = ["port", "unbind", "-m", path, "ioc3_b"];
+
+    ok(root, &bind);
+    ok(root, &unbind);
+    assert_eq!(ok(root, &["port", "ls", "-m", path]), "");
+
+    let _guard = Running::new(root, &machine);
+    start(root, &machine);
+    ok(root, &bind);
+    assert!(socket.exists());
+    ok(root, &unbind);
+    assert!(!socket.exists());
+    assert_eq!(ok(root, &["port", "ls", "-m", path]), "");
+    assert!(fail(root, &unbind).contains("port ioc3_b is not bound"));
+}
+
+#[cfg(not(feature = "iris"))]
+#[test]
+fn an_iris_machine_is_not_created_without_iris() {
+    let root = tempfile::tempdir().unwrap();
+    let machine = root.path().join("indy");
+    let path = machine.to_str().unwrap();
+    for engine in [&["--engine", "iris"][..], &[]] {
+        let output = support::origami(root.path())
+            .args(["create", path, "--preset", "indy"])
+            .args(engine)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{engine:?}");
+        assert!(stderr.contains("built without iris"), "{stderr}");
+        assert!(!machine.exists());
+    }
+}
+
+#[cfg(not(feature = "iris"))]
+#[test]
+fn iris_only_presets_are_listed_when_iris_can_run_them() {
+    let root = tempfile::tempdir().unwrap();
+    assert!(!ok(root.path(), &["presets"]).contains("indy"));
+    let output = support::origami(root.path())
+        .env("ORIGAMI_IRIS", "iris")
+        .arg("presets")
+        .output()
+        .unwrap();
+    let table = String::from_utf8_lossy(&output.stdout);
+    let indy = table.lines().find(|line| line.starts_with("indy "));
+    assert!(
+        indy.is_some_and(|l| l.ends_with("(iris engine only)")),
+        "{table}"
+    );
+}
+
+#[test]
+fn serial_send_can_press_return() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let machine = create(root, "machine", "origin200-1", &[]);
+    let path = machine.to_str().unwrap();
+    let script = root.join("echo.txt");
+    fs::write(&script, "in root\\r\noutln got-return\n").unwrap();
+    let _guard = Running::new(root, &machine);
+    let output = support::origami(root)
+        .env("ORIGAMI_FAKE", format!("guest-file={}", script.display()))
+        .args(["run", "-m", path])
+        .args(START)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    ok(root, &["serial", "send", "-m", path, "--enter", "root"]);
+    let wait = ["serial", "wait", "-m", path, "got-return", "--since", "0"];
+    ok(root, &wait);
+}

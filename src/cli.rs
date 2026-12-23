@@ -511,8 +511,13 @@ pub enum SerialAction {
         max: Option<usize>,
     },
     /// Send text to a running guest's serial console
+    #[command(after_help = "Example: origami serial send -m o200 --enter 'uname -a'")]
     Send {
+        /// Text to send, as it is
         data: String,
+        /// Press Return after the text
+        #[arg(long)]
+        enter: bool,
         /// Serial line (default: primary console)
         #[arg(short = 'l', long, value_name = "UART")]
         line: Option<String>,
