@@ -19,6 +19,7 @@ pub mod android_dns;
 mod dns_limits;
 mod frame;
 mod host;
+mod hub;
 pub mod pcap;
 mod stack;
 mod switch;

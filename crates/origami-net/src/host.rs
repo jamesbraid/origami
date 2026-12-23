@@ -10,6 +10,8 @@
 
 use std::net::Ipv4Addr;
 
+use crate::hub::mac_at;
+
 const ETH_ARP: u16 = 0x0806;
 const ETH_IPV4: u16 = 0x0800;
 const BROADCAST_MAC: [u8; 6] = [0xff; 6];
@@ -22,7 +24,7 @@ const LEASE_SECONDS: u32 = 365 * 24 * 60 * 60;
 const BOOTP_LEN: usize = 300;
 const COOKIE: [u8; 4] = [99, 130, 83, 99];
 
-/// The one machine BOOTP and DHCP answer.
+/// A machine BOOTP and DHCP answer.
 #[derive(Clone, Debug)]
 pub struct Client {
     pub mac: [u8; 6],
@@ -31,10 +33,13 @@ pub struct Client {
     pub hostname: Option<String>,
 }
 
-/// BOOTP and DHCP for one machine.
+/// BOOTP and DHCP for one machine, and for others when asked.
 #[derive(Clone, Debug)]
 pub struct Addressing {
     pub client: Client,
+    /// Gives any other machine the next free address after the client's,
+    /// the same one for as long as the host runs.
+    pub others: bool,
     /// Answers DHCP too; without it a message with a DHCP type option
     /// is left for whatever else owns UDP 67.
     pub dhcp: bool,
@@ -63,6 +68,8 @@ pub struct Host {
     /// ICMP port unreachable.
     pub udp_ports: Vec<u16>,
     pub addressing: Option<Addressing>,
+    /// The other machines given an address, in the order they asked.
+    leases: Vec<[u8; 6]>,
     ident: u16,
 }
 
@@ -82,6 +89,7 @@ impl Host {
             aliases,
             udp_ports,
             addressing,
+            leases: Vec::new(),
             ident: 0,
         }
     }
@@ -291,7 +299,32 @@ impl Host {
         self.reply_frame(self.ip, dst_mac, dst, 17, &u)
     }
 
-    /// Answers a datagram to UDP 67 for the configured machine, as DHCP
+    /// Who `mac` is to BOOTP and DHCP, if it is answered at all.
+    fn client(&mut self, mac: [u8; 6]) -> Option<Client> {
+        let a = self.addressing.as_ref()?;
+        if mac == a.client.mac {
+            return Some(a.client.clone());
+        }
+        if !a.others {
+            return None;
+        }
+        let held = self.leases.iter().position(|m| *m == mac);
+        let index = held.unwrap_or(self.leases.len());
+        // .255 is the broadcast address.
+        let last = usize::from(a.client.ip.octets()[3]) + 1 + index;
+        let ip = u8::try_from(last).ok().filter(|last| *last < 255)?;
+        let [x, y, z, _] = a.client.ip.octets();
+        if held.is_none() {
+            self.leases.push(mac);
+        }
+        Some(Client {
+            mac,
+            ip: Ipv4Addr::new(x, y, z, ip),
+            hostname: None,
+        })
+    }
+
+    /// Answers a datagram to UDP 67 for a machine it serves, as DHCP
     /// when that is on and the message is one, otherwise as BOOTP.
     fn addressing_reply(
         &mut self,
@@ -303,14 +336,14 @@ impl Host {
         let a = self.addressing.clone().expect("addressing is on");
         if a.dhcp {
             if let Some(m) = parse_dhcp(req) {
-                if m.mac != a.client.mac {
-                    return vec![];
-                }
-                let id = a.server_id.unwrap_or(self.ip);
-                let Some(typ) = dhcp_answer(&m, &a.client, id) else {
+                let Some(client) = self.client(m.mac) else {
                     return vec![];
                 };
-                let reply = build_dhcp(&m, &a.client, typ, self.ip, id, self.prefix);
+                let id = a.server_id.unwrap_or(self.ip);
+                let Some(typ) = dhcp_answer(&m, &client, id) else {
+                    return vec![];
+                };
+                let reply = build_dhcp(&m, &client, typ, self.ip, id, self.prefix);
                 // A renewing client that owns its address gets a unicast
                 // ACK; everything else is broadcast, and always a NAK.
                 let (mac, dst) = if typ == 5 && m.ciaddr != Ipv4Addr::UNSPECIFIED {
@@ -324,10 +357,10 @@ impl Host {
         if req.len() < BOOTP_LEN || req[0] != 1 || req[1] != 1 || req[2] != 6 || is_dhcp(req) {
             return vec![];
         }
-        if req[28..34] != a.client.mac {
+        let Some(client) = self.client(mac_at(req, 28)) else {
             return vec![];
-        }
-        let reply = build_bootp(req, &a.client, self.ip, self.prefix);
+        };
+        let reply = build_bootp(req, &client, self.ip, self.prefix);
         // A client that already owns an address gets a unicast reply, and
         // one that doesn't, a broadcast, to the port the request came from.
         let (mac, dst) = if src != Ipv4Addr::UNSPECIFIED {

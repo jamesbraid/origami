@@ -194,7 +194,12 @@ impl Capture {
         let record = encode_packet(frame, SystemTime::now(), SNAPLEN);
         let mut state = self.state.lock().unwrap();
         if let Some(writer) = state.file.as_mut() {
-            if writer.write_record(&record).is_err() {
+            // Flushed per frame, so the file can be read while the guest runs.
+            if writer
+                .write_record(&record)
+                .and_then(|()| writer.flush())
+                .is_err()
+            {
                 state.file = None;
             }
         }
@@ -318,6 +323,19 @@ mod tests {
             count += 1;
         }
         assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn a_captured_frame_is_in_the_file_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("live.pcap");
+        let capture = Capture::new();
+        capture.set_file(Some(&path)).unwrap();
+        capture.capture_frame(&[0; 60]);
+        assert_eq!(
+            std::fs::read(&path).unwrap().len(),
+            GLOBAL_HEADER_LEN + PACKET_HEADER_LEN + 60
+        );
     }
 
     #[test]

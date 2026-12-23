@@ -527,6 +527,23 @@ A private network with no `--endpoint`, or none listening, is hosted by
 `run` itself: the guest gets `10.98.0.65` by DHCP, and the network has no
 route out.
 
+To put two machines on one network, give both the same endpoint, an absolute
+Unix socket path or `tcp:127.0.0.1:PORT`, and start one after the other:
+
+```sh
+origami net set -m first --mode private --endpoint /home/me/lab.sock
+origami net set -m second --mode private --endpoint /home/me/lab.sock
+```
+
+The machine started first hosts the network. It gets `10.98.0.65` by DHCP and
+later ones `.66`, `.67` and so on, up to eight machines, and any shares are the
+first machine's. Each machine needs its own MAC. A guest configured with a
+fixed address keeps it, so two copies of one installed disk may need their
+addresses changed in IRIX. The network lives as long as the machine hosting
+it: if that one stops, the others keep running without a network until it is
+started again. It then forgets which addresses it gave out, so restart the
+others too before adding another machine.
+
 ### Join a real network
 
 To put the guest on your LAN, connect it to a host network device. The

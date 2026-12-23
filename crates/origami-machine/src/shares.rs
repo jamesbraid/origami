@@ -9,7 +9,8 @@
 //! install server, or, when none is listening, this process: the stack
 //! then is the network, answers BOOTP and DHCP as Instigator does, and
 //! serves any shares at the host's own address, 10.98.0.2, and at 10.98.0.4,
-//! where a user network has them.
+//! where a user network has them. When the machine names the endpoint, later
+//! machines with the same one join that network.
 
 use crate::{
     addressing::{self, Addresses},
@@ -214,17 +215,20 @@ impl Running {
 /// or a private network with no server listening. Returns None for any
 /// other.
 pub fn start(dir: &Path, file: &MachineFile) -> Result<Option<Running>> {
-    start_inner(dir, file, None, None)
+    start_inner(dir, dir, file, None, None)
 }
 
 /// Like [`start`], also starting the switch for user networking when
 /// `pcap_file` is requested so packet capture works without NFS shares.
+/// The guest's name and a relative endpoint come from `machine`, which `dir`,
+/// holding the run's state, is not when the run is disposable.
 pub fn start_with_pcap(
     dir: &Path,
+    machine: &Path,
     file: &MachineFile,
     pcap_file: Option<&Path>,
 ) -> Result<Option<Running>> {
-    start_inner(dir, file, None, pcap_file)
+    start_inner(dir, machine, file, None, pcap_file)
 }
 
 #[cfg(unix)]
@@ -233,12 +237,13 @@ pub fn start_private(
     file: &MachineFile,
     socket_root: &Path,
 ) -> Result<Option<Running>> {
-    start_private_with_pcap(dir, file, socket_root, None)
+    start_private_with_pcap(dir, dir, file, socket_root, None)
 }
 
 #[cfg(unix)]
 pub fn start_private_with_pcap(
     dir: &Path,
+    machine: &Path,
     file: &MachineFile,
     socket_root: &Path,
     pcap_file: Option<&Path>,
@@ -248,11 +253,12 @@ pub fn start_private_with_pcap(
     if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
         return Err("share socket root must be private and owned by this user".into());
     }
-    start_inner(dir, file, Some(socket_root), pcap_file)
+    start_inner(dir, machine, file, Some(socket_root), pcap_file)
 }
 
 fn start_inner(
     dir: &Path,
+    machine: &Path,
     file: &MachineFile,
     socket_root: Option<&Path>,
     pcap_file: Option<&Path>,
@@ -262,6 +268,7 @@ fn start_inner(
         return Err("Android private network cannot use an external endpoint".into());
     }
     let mut guest = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let mut guest_path = None;
     if private {
         // Hosting means listening where the NIC will connect. Whatever
         // listens there already, Instigator's install server, keeps the
@@ -269,8 +276,10 @@ fn start_inner(
         if let Some(endpoint) = file.network.endpoint.as_deref() {
             match crate::tcp_endpoint(endpoint)? {
                 Some(address) => guest = address.into(),
-                None if resolve_missing(dir, endpoint) => {}
-                None => return Ok(None),
+                None => match unused_socket(machine, endpoint) {
+                    Some(path) => guest_path = Some(path),
+                    None => return Ok(None),
+                },
             }
         }
     } else if file.share.is_empty() && !(pcap_file.is_some() && file.network.mode == "user") {
@@ -295,8 +304,9 @@ fn start_inner(
             client: Client {
                 mac,
                 ip: Addresses::of(file)?.guest(),
-                hostname: crate::addressing::dhcp_hostname(dir).map(str::to_string),
+                hostname: crate::addressing::dhcp_hostname(machine).map(str::to_string),
             },
+            others: file.network.endpoint.is_some(),
             dhcp: true,
             server_id: None,
         })
@@ -317,6 +327,8 @@ fn start_inner(
         addressing,
     });
     cfg.guest = guest;
+    cfg.guest_path = guest_path;
+    cfg.shared = private && file.network.endpoint.is_some();
     cfg.pcap_file = pcap_file.map(Path::to_path_buf);
     // Behind slirp the switch carries a guest's whole traffic, and QEMU
     // sends each frame with a call of its own, which a Unix socket makes
@@ -352,13 +364,35 @@ fn start_inner(
             }
             Ok(None)
         }
-        Err(error) => Err(error.into()),
+        Err(error) => match &file.network.endpoint {
+            Some(endpoint) if private => {
+                Err(format!("private network endpoint {endpoint}: {error}").into())
+            }
+            _ => Err(error.into()),
+        },
     }
 }
 
-/// Whether a Unix-socket endpoint names a socket nobody has made.
-fn resolve_missing(dir: &Path, endpoint: &str) -> bool {
-    !crate::resolve(dir, endpoint).exists()
+/// The path of a Unix-socket endpoint nobody is listening at, clearing away
+/// the socket a killed host left.
+fn unused_socket(dir: &Path, endpoint: &str) -> Option<PathBuf> {
+    let path = crate::resolve(dir, endpoint);
+    #[cfg(unix)]
+    let stale = dead_socket(&path) && fs::remove_file(&path).is_ok();
+    #[cfg(not(unix))]
+    let stale = false;
+    (stale || !path.exists()).then_some(path)
+}
+
+/// A datagram connect tells a dead socket from a listening one without
+/// connecting: Instigator serves only the first connection it accepts.
+#[cfg(unix)]
+fn dead_socket(path: &Path) -> bool {
+    use std::os::unix::{fs::FileTypeExt, net::UnixDatagram};
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket())
+        && UnixDatagram::unbound()
+            .and_then(|probe| probe.connect(path))
+            .is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
 }
 
 fn server(dir: &Path, file: &MachineFile) -> Result<Server> {
@@ -594,6 +628,37 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_named_socket_is_hosted_once_and_never_probed_by_connecting() {
+        use std::os::unix::net::UnixListener;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("lab.sock");
+        let mut f = file("private");
+        f.share.clear();
+        f.identity = Some(Identity {
+            mac: "08:00:69:12:34:56".into(),
+            emu_id: None,
+        });
+        f.network.endpoint = Some(path.to_str().unwrap().into());
+
+        // Another server's socket is left alone, with no connection made.
+        let server = UnixListener::bind(&path).unwrap();
+        server.set_nonblocking(true).unwrap();
+        assert!(start(root.path(), &f).unwrap().is_none());
+        assert_eq!(
+            server.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        // Dropping the listener leaves the file, as a killed host does.
+        drop(server);
+        let host = start(root.path(), &f).unwrap().expect("hosted");
+        assert_eq!(host.hosted_endpoint().as_deref(), path.to_str());
+        assert!(start(root.path(), &f).unwrap().is_none(), "a second host");
+        drop(host);
+        assert!(!path.exists());
+    }
+
     #[test]
     fn a_private_network_without_a_server_is_hosted() {
         use std::io::{Read, Write};
@@ -644,5 +709,58 @@ mod tests {
         let mut taken = f.clone();
         taken.network.endpoint = Some(endpoint);
         assert!(start(dir, &taken).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_disposable_run_offers_the_machine_name_not_its_state_directory() {
+        use std::io::{Read, Write};
+        let mut f = file("private");
+        f.share.clear();
+        f.identity = Some(Identity {
+            mac: "08:00:69:12:34:56".into(),
+            emu_id: None,
+        });
+        let state = Path::new("/nonexistent/eph-1-2");
+        let machine = Path::new("/nonexistent/indy");
+        let running = start_with_pcap(state, machine, &f, None).unwrap().unwrap();
+        let endpoint = running.hosted_endpoint().unwrap();
+        let mut nic = std::net::TcpStream::connect(endpoint.strip_prefix("tcp:").unwrap()).unwrap();
+        nic.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        // A broadcast BOOTP request, as the PROM sends one.
+        let mut request = vec![0xff; 6];
+        request.extend_from_slice(&[8, 0, 0x69, 0x12, 0x34, 0x56, 8, 0]);
+        request.extend_from_slice(&[0x45, 0, 1, 72, 0, 0, 0, 0, 64, 17, 0, 0]);
+        request.extend_from_slice(&[0, 0, 0, 0, 255, 255, 255, 255]);
+        request.extend_from_slice(&[0, 68, 0, 67, 1, 52, 0, 0, 1, 1, 6, 0]);
+        request.resize(14 + 20 + 8 + 28, 0);
+        request.extend_from_slice(&[8, 0, 0x69, 0x12, 0x34, 0x56]);
+        request.resize(14 + 20 + 8 + 300, 0);
+        nic.write_all(&(request.len() as u32).to_be_bytes())
+            .unwrap();
+        nic.write_all(&request).unwrap();
+        let mut head = [0u8; 4];
+        nic.read_exact(&mut head).unwrap();
+        let mut reply = vec![0u8; u32::from_be_bytes(head) as usize];
+        nic.read_exact(&mut reply).unwrap();
+        // Option 12, after the cookie and the netmask option.
+        let name = &reply[14 + 20 + 8 + 236 + 10..];
+        assert_eq!(&name[..6], b"\x0c\x04indy");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_disposable_run_finds_a_relative_endpoint_in_the_machine_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let [state, machine] = ["state", "machine"].map(|name| root.path().join(name));
+        fs::create_dir(&state).unwrap();
+        fs::create_dir(&machine).unwrap();
+        let mut f = file("private");
+        f.share.clear();
+        f.network.endpoint = Some("lab.sock".into());
+        let _server = std::os::unix::net::UnixListener::bind(machine.join("lab.sock")).unwrap();
+        assert!(start_with_pcap(&state, &machine, &f, None)
+            .unwrap()
+            .is_none());
     }
 }

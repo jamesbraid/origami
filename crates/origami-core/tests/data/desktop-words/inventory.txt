@@ -1942,6 +1942,7 @@
 "duplicate share name: {}"
 "mkdir -p /mnt/{}"
 "mount {}:/{} /mnt/{}"
+"private network endpoint {endpoint}: {error}"
 "private networking needs the machine's MAC; supply --mac"
 "share address '{text}' must look like 192.168.1.50/24"
 "share name must use letters, digits, hyphens, underscores or dots, and not start with a dot"

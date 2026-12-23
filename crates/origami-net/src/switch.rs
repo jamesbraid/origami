@@ -13,6 +13,7 @@ use std::time::Duration;
 use origami_nfs::Server;
 
 use crate::frame::{frames, push_frame, route, Framer, Route};
+use crate::hub::{mac_at, Hub, Joined};
 use crate::pcap::{Capture, Subscription};
 use crate::stack::{Stack, StackConfig};
 use crate::transport::{self, Bind, Conn, Endpoint, Listener};
@@ -29,6 +30,11 @@ pub struct SwitchConfig {
     /// loopback ports, for any side whose address is left at port 0. The
     /// switch removes the directory when it stops.
     pub socket_dir: Option<PathBuf>,
+    /// Listen for the guest on a Unix socket made at this path.
+    pub guest_path: Option<PathBuf>,
+    /// Carry several guests at once. Otherwise each new guest connection
+    /// replaces the last.
+    pub shared: bool,
     /// Optional path to write classic libpcap captures of forwarded frames.
     pub pcap_file: Option<PathBuf>,
 }
@@ -41,6 +47,8 @@ impl SwitchConfig {
             guest: any,
             network: any,
             socket_dir: None,
+            guest_path: None,
+            shared: false,
             pcap_file: None,
         }
     }
@@ -137,6 +145,8 @@ impl Slot {
 struct Shared {
     stack: Mutex<Option<Stack>>,
     guest: Slot,
+    /// Holds the guests instead of `guest` on a shared network.
+    hub: Option<Hub>,
     network: Slot,
     cfg: StackConfig,
     /// The stack's address and its aliases.
@@ -166,7 +176,10 @@ pub struct Switch {
 
 impl Switch {
     pub fn start(cfg: SwitchConfig, server: Option<Arc<Server>>) -> io::Result<Switch> {
-        let guest_l = Listener::bind(&cfg.bind(cfg.guest, "guest.sock"))?;
+        let guest_l = Listener::bind(&match &cfg.guest_path {
+            Some(path) => Bind::Unix(path.clone()),
+            None => cfg.bind(cfg.guest, "guest.sock"),
+        })?;
         let network_l = Listener::bind(&cfg.bind(cfg.network, "net.sock"))?;
         let guest_endpoint = guest_l.endpoint()?;
         let network_endpoint = network_l.endpoint()?;
@@ -177,6 +190,7 @@ impl Switch {
         let shared = Arc::new(Shared {
             stack: Mutex::new(None),
             guest: Slot::default(),
+            hub: cfg.shared.then(Hub::default),
             network: Slot::default(),
             cfg: cfg.stack.clone(),
             ips: std::iter::once(cfg.stack.ip)
@@ -187,6 +201,9 @@ impl Switch {
         let out = shared.clone();
         let stack = Stack::start(cfg.stack, server, move |f| {
             out.capture.capture_frame(&f);
+            if let Some(hub) = &out.hub {
+                return hub.forward(None, &f);
+            }
             let mut framed = Vec::with_capacity(4 + f.len());
             push_frame(&mut framed, &f);
             out.guest.send_framed(&framed)
@@ -263,6 +280,9 @@ impl Switch {
     pub fn stop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         self.shared.guest.close();
+        if let Some(hub) = &self.shared.hub {
+            hub.close();
+        }
         self.shared.network.close();
         // Wake the accept loops.
         self.guest_endpoint.poke();
@@ -350,10 +370,22 @@ fn spawn_accept(
                 break;
             }
             readers.retain(|r| !r.is_finished());
-            let id = current.fetch_add(1, Ordering::SeqCst) + 1;
-            slot.replace(conn);
+            let hub = shared.hub.as_ref().filter(|_| guest);
+            let (id, current) = match hub {
+                Some(hub) => {
+                    let Some(Joined { id, live, writer }) = hub.join(conn) else {
+                        continue;
+                    };
+                    readers.push(writer);
+                    (id, live)
+                }
+                None => {
+                    let id = current.fetch_add(1, Ordering::SeqCst) + 1;
+                    slot.replace(conn);
+                    (id, current.clone())
+                }
+            };
             let shared = shared.clone();
-            let current = current.clone();
             let stop = stop.clone();
             readers.push(thread::spawn(move || {
                 let mut framer = Framer::new();
@@ -372,15 +404,21 @@ fn spawn_accept(
                         break;
                     }
                     if guest {
-                        from_guest(&shared, whole, &mut out);
+                        from_guest(&shared, id, whole, &mut out);
                     } else {
                         for frame in frames(whole) {
                             shared.capture.capture_frame(frame);
                         }
-                        shared.guest.send_framed(whole);
+                        match &shared.hub {
+                            Some(hub) => frames(whole).for_each(|f| hub.forward(None, f)),
+                            None => shared.guest.send_framed(whole),
+                        }
                     }
                     let len = whole.len();
                     framer.consume(len);
+                }
+                if let Some(hub) = shared.hub.as_ref().filter(|_| guest) {
+                    hub.leave(id);
                 }
             }));
         }
@@ -393,12 +431,18 @@ fn spawn_accept(
 /// Sends on what the guest wrote: `whole` is whole frames with their
 /// lengths, `out` a buffer to reuse. A frame for the network is copied once,
 /// into the buffer; only one for the stack is allocated.
-fn from_guest(shared: &Shared, whole: &[u8], out: &mut Vec<u8>) {
+fn from_guest(shared: &Shared, id: u64, whole: &[u8], out: &mut Vec<u8>) {
     out.clear();
     let mut to_stack = Vec::new();
     for frame in frames(whole) {
         shared.capture.capture_frame(frame);
         let r = route(frame, shared.cfg.mac, &shared.ips);
+        if let Some(hub) = shared.hub.as_ref().filter(|_| frame.len() >= 14) {
+            hub.learn(id, mac_at(frame, 6));
+            if matches!(r, Route::Network | Route::Both) {
+                hub.forward(Some(id), frame);
+            }
+        }
         if matches!(r, Route::Network | Route::Both) {
             push_frame(out, frame);
         }

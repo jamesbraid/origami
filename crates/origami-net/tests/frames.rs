@@ -83,6 +83,7 @@ fn parse(text: &str) -> Transcript {
                     }
                 }
                 tr.addressing = Some(Addressing {
+                    others: false,
                     client,
                     dhcp,
                     server_id,

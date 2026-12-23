@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use origami_net::{StackConfig, Switch, SwitchConfig};
+use origami_net::{Addressing, Client, StackConfig, Switch, SwitchConfig};
 use origami_nfs::{Options, Server, Share};
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{self, ChecksumCapabilities, Device, DeviceCapabilities, Medium};
@@ -496,4 +496,137 @@ fn an_alias_answers_as_itself() {
     let h = r.guest.tcp_connect_to(alias, 2049, 49160);
     let w = words(&r.guest.tcp_call(h, &rpc_call(0x42, 100003, 3, 0, &[])));
     assert_eq!(w, [0x42, 1, 0, 0, 0, 0]);
+}
+
+const HOST_MAC: [u8; 6] = [8, 0, 0x69, 0, 0, 2];
+const ONE: [u8; 6] = [8, 0, 0x69, 0, 0, 0x11];
+const TWO: [u8; 6] = [8, 0, 0x69, 0, 0, 0x22];
+
+/// A guest's end of the shared network.
+struct Nic {
+    out: TcpStream,
+    frames: Receiver<Vec<u8>>,
+}
+
+impl Nic {
+    fn connect(switch: &Switch) -> Nic {
+        let out = TcpStream::connect(switch.guest_addr()).unwrap();
+        let frames = spawn_reader(out.try_clone().unwrap());
+        Nic { out, frames }
+    }
+
+    /// The next frame of `kind` from `src`, passing over others.
+    fn from(&self, src: [u8; 6], kind: u16) -> Vec<u8> {
+        loop {
+            let f = self.frames.recv_timeout(Duration::from_secs(5)).unwrap();
+            if f[6..12] == src && f[12..14] == kind.to_be_bytes() {
+                return f;
+            }
+        }
+    }
+
+    /// The address a DHCP DISCOVER from `mac` is offered.
+    fn offer(&mut self, mac: [u8; 6]) -> Ipv4Addr {
+        let mut dhcp = vec![0u8; 300];
+        dhcp[..3].copy_from_slice(&[1, 1, 6]);
+        dhcp[28..34].copy_from_slice(&mac);
+        dhcp[236..244].copy_from_slice(&[99, 130, 83, 99, 53, 1, 1, 255]);
+        let mut f = ether([0xff; 6], mac, 0x0800);
+        f.extend_from_slice(&[0x45, 0, 1, 72, 0, 0, 0, 0, 64, 17, 0, 0]);
+        f.extend_from_slice(&[0, 0, 0, 0, 255, 255, 255, 255]);
+        f.extend_from_slice(&[0, 68, 0, 67, 1, 52, 0, 0]);
+        f.extend_from_slice(&dhcp);
+        write_frame(&mut self.out, &f);
+        loop {
+            let reply = self.from(HOST_MAC, 0x0800);
+            // Offers are broadcast, so another guest's arrive too.
+            if reply[70..76] == mac {
+                return Ipv4Addr::new(reply[58], reply[59], reply[60], reply[61]);
+            }
+        }
+    }
+}
+
+fn ether(dst: [u8; 6], src: [u8; 6], kind: u16) -> Vec<u8> {
+    [&dst[..], &src, &kind.to_be_bytes()].concat()
+}
+
+fn shared_switch() -> Switch {
+    let mut cfg = SwitchConfig::new(StackConfig {
+        mac: HOST_MAC,
+        ip: Ipv4Addr::new(10, 98, 0, 2),
+        prefix: 24,
+        aliases: vec![],
+        addressing: Some(Addressing {
+            client: Client {
+                mac: ONE,
+                ip: Ipv4Addr::new(10, 98, 0, 65),
+                hostname: None,
+            },
+            others: true,
+            dhcp: true,
+            server_id: None,
+        }),
+    });
+    cfg.shared = true;
+    Switch::start(cfg, None).unwrap()
+}
+
+#[test]
+fn two_guests_share_a_network_and_one_reconnects() {
+    let switch = shared_switch();
+    let mut one = Nic::connect(&switch);
+    let mut two = Nic::connect(&switch);
+    assert_eq!(two.offer(TWO), Ipv4Addr::new(10, 98, 0, 66));
+    assert_eq!(one.offer(ONE), Ipv4Addr::new(10, 98, 0, 65));
+
+    let hello = ether([0xff; 6], ONE, 0x88b5);
+    write_frame(&mut one.out, &hello);
+    assert_eq!(two.from(ONE, 0x88b5), hello);
+    let back = ether(ONE, TWO, 0x88b5);
+    write_frame(&mut two.out, &back);
+    assert_eq!(one.from(TWO, 0x88b5), back);
+
+    // The same guest on a new connection: it keeps its address, its old
+    // connection is shut, and the other guest's is not.
+    let mut again = Nic::connect(&switch);
+    assert_eq!(again.offer(TWO), Ipv4Addr::new(10, 98, 0, 66));
+    let ended = loop {
+        match two.frames.recv_timeout(Duration::from_secs(5)) {
+            Ok(_) => {}
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(ended, mpsc::RecvTimeoutError::Disconnected);
+    let to_two = ether(TWO, ONE, 0x88b5);
+    write_frame(&mut one.out, &to_two);
+    assert_eq!(again.from(ONE, 0x88b5), to_two);
+    write_frame(&mut again.out, &back);
+    assert_eq!(one.from(TWO, 0x88b5), back);
+}
+
+#[test]
+fn a_guest_that_stops_reading_holds_up_nobody() {
+    let switch = shared_switch();
+    let mut one = Nic::connect(&switch);
+    let mut two = Nic::connect(&switch);
+    // Connects and never reads.
+    let _stalled = TcpStream::connect(switch.guest_addr()).unwrap();
+    one.offer(ONE);
+    two.offer(TWO);
+    let mut big = ether([0xff; 6], ONE, 0x88b5);
+    big.resize(1514, 0);
+    for _ in 0..20_000 {
+        write_frame(&mut one.out, &big);
+    }
+    let last = ether(TWO, ONE, 0x88b6);
+    write_frame(&mut one.out, &last);
+    while two.from(ONE, 0x88b6) != last {}
+
+    let (done, stopped) = mpsc::channel();
+    thread::spawn(move || {
+        drop(switch);
+        done.send(()).unwrap();
+    });
+    stopped.recv_timeout(Duration::from_secs(5)).unwrap();
 }

@@ -2177,17 +2177,25 @@ pub fn launch(
     let share_net = match options.runner.sockets.private_dir() {
         Some(root) => origami_machine::shares::start_private_with_pcap(
             state_dir,
+            dir,
             file,
             root,
             options.pcap_file.as_deref(),
         )?,
-        None => {
-            origami_machine::shares::start_with_pcap(state_dir, file, options.pcap_file.as_deref())?
-        }
+        None => origami_machine::shares::start_with_pcap(
+            state_dir,
+            dir,
+            file,
+            options.pcap_file.as_deref(),
+        )?,
     };
     #[cfg(not(unix))]
-    let share_net =
-        origami_machine::shares::start_with_pcap(state_dir, file, options.pcap_file.as_deref())?;
+    let share_net = origami_machine::shares::start_with_pcap(
+        state_dir,
+        dir,
+        file,
+        options.pcap_file.as_deref(),
+    )?;
     check()?;
     let pcap = share_net.as_ref().map(|net| net.pcap_subscriber());
     // A hosted private network is the NIC's own peer; any other switch sits
