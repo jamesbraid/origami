@@ -196,6 +196,7 @@ pub fn serve_with_options(
             )?;
         }
     }
+    let clocks = crate::clock::Clocks::take(dir, build)?;
     #[cfg(unix)]
     let disks = if disposable.is_some() {
         crate::overlay::disposable_disks(state_dir, dir, &file)?
@@ -362,7 +363,7 @@ pub fn serve_with_options(
             pcap: None,
             removable: removable.into_iter().map(|(name, _)| name).collect(),
             connect_console: true,
-            keep: Box::new((marker, lock)),
+            keep: Box::new((clocks, marker, lock)),
         })
     };
     #[cfg(unix)]

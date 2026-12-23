@@ -26,6 +26,10 @@ pub struct Data {
     /// not the default Newport.
     #[serde(default)]
     pub board: Option<String>,
+    /// Whether the clock chip's record is one QEMU reads too.
+    #[cfg(any(test, feature = "runner"))]
+    #[serde(default)]
+    pub shares_clock: bool,
 }
 
 pub fn data(build: &origami_machine::Build) -> origami_engine::Result<Data> {
@@ -127,6 +131,7 @@ pub fn description() -> Description {
             "console": "a",
             "display": true,
             "board": "v12",
+            "shares_clock": true,
         }},
     });
     let indy = gio(

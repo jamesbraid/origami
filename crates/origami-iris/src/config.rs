@@ -236,6 +236,7 @@ fn iris_toml_for(
         banks,
         console,
         board,
+        ..
     } = describe::data(build)?;
     let memory = file
         .machine
