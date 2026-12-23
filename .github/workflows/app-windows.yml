@@ -147,6 +147,35 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # The workspace's unit tests, natively, as the GitHub build's unit job runs them.
+  unit:
+    if: github.server_url != 'https://github.com'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          if ($LASTEXITCODE) { throw 'rustup could not install stable' }
+          rustup default stable
+          rustc -Vv
+      - uses: ./.github/actions/qapi-schema-copies
+      - name: Unit tests
+        run: |
+          cargo xtask test --only unit
+          if ($LASTEXITCODE) { throw 'unit tests failed' }
+
   windows:
     if: github.server_url != 'https://github.com'
     needs: native

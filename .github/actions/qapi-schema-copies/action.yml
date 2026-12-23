@@ -13,7 +13,8 @@ runs:
       # checkout, then swap each link for a copy of its target.
       run: |
         cargo fetch --locked
-        $checkouts = Get-ChildItem "$env:USERPROFILE\.cargo\git\checkouts\qapi-rs-*\*" -Directory
+        $cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }
+        $checkouts = Get-ChildItem "$cargo\git\checkouts\qapi-rs-*\*" -Directory
         if (-not $checkouts) { throw 'no qapi-rs checkout' }
         foreach ($root in $checkouts) {
           foreach ($dir in "$root\qmp\schema\qapi", "$root\qga\schema\qga") {
