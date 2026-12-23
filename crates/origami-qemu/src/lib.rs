@@ -10,6 +10,7 @@ use std::path::Path;
 #[cfg(test)]
 mod argv_tests;
 pub mod audio;
+mod boards;
 pub mod control;
 mod cpus;
 pub mod describe;

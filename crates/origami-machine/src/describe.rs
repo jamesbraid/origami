@@ -166,6 +166,25 @@ pub struct BoardSlot {
     /// The board that is there when none is named.
     #[serde(default)]
     pub default: Option<String>,
+    /// The `-device` properties that put a board here.
+    #[serde(default)]
+    pub placement: Vec<graphics::Property>,
+    #[serde(default)]
+    pub min_nodes: Option<u32>,
+    #[serde(default)]
+    pub products: Vec<BoardProduct>,
+}
+
+/// A board a slot takes, by the engine's name for it.
+#[derive(Clone, Debug, Deserialize)]
+pub struct BoardProduct {
+    pub product: String,
+    /// Its `-device` type; absent for a board that is part of the machine and
+    /// chosen by the machine's own properties.
+    #[serde(default)]
+    pub device: Option<String>,
+    #[serde(default)]
+    pub properties: Vec<graphics::Property>,
 }
 
 /// An onboard Ethernet.
@@ -697,20 +716,7 @@ impl Description {
                 ));
             }
         }
-        for board in &file.board {
-            let slots = self.topology(&build.topology).map(|t| &t.board_slots);
-            let slot = slots.and_then(|slots| slots.iter().find(|s| s.name == board.slot));
-            let message = match slot {
-                None => format!("{} has no slot {}", build.topology, board.slot),
-                Some(slot) if slot.default.as_ref() == Some(&board.board) => continue,
-                Some(_) => format!("Origami cannot fit a {} in {} yet", board.board, board.slot),
-            };
-            problems.push(Problem::new(
-                "board",
-                &format!("board/{}", board.slot),
-                message,
-            ));
-        }
+        problems.extend(self.board_problems(build, file));
         (problems, differences)
     }
 
@@ -953,7 +959,7 @@ mod tests {
         let (problems, _) = check(&machines, &file);
         assert_eq!(
             problems,
-            "the machine has no part graphics/io9; Origami cannot fit a menet in io1 yet"
+            "the machine has no part graphics/io9; io1 takes no menet; it takes io6, io6g"
         );
     }
 

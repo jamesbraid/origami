@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 pub mod addressing;
 pub mod assets;
+mod boards;
 pub mod console;
 pub mod control;
 pub mod describe;

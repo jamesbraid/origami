@@ -1098,6 +1098,8 @@ fn launch_arguments(
     for property in crate::graphics::machine_properties(machines, &build.topology, &file.pipe) {
         machine.push_str(&format!(",{}={}", property.name, property.value));
     }
+    let boards = crate::boards::arguments(machines, build, file)?;
+    machine.push_str(&boards.machine);
     // Each store is a block node bound through the machine property of the
     // same name.
     let mut storage = Vec::new();
@@ -1255,6 +1257,7 @@ fn launch_arguments(
         &file.pipe,
         file.engine.host_gpu(),
     ));
+    args.extend(boards.devices);
     // IRIX numbers a keyboard and mouse into /etc/ioconfig.conf at boot, and
     // one plugged in later keeps ID -1, which X never opens. So they are
     // present from power-on on every run. A relative mouse: IRIX reads a
@@ -3664,6 +3667,41 @@ mod tests {
         )
         .unwrap();
         assert!(machine_option(&file).contains(",baseio-preset=io6g"));
+    }
+
+    #[test]
+    fn option_boards_become_devices_and_machine_properties() {
+        let machines = crate::test_machines_v4();
+        let build = &crate::test_build(&machines, "origin2000-deskside.2");
+        let mut file = machine(build);
+        file.board = [("io1", "io6g"), ("io5", "menet")]
+            .map(|(slot, board)| origami_machine::OptionBoard {
+                slot: slot.into(),
+                board: board.into(),
+            })
+            .into();
+        let launch = |file: &MachineFile| {
+            arguments(&machines, Path::new("/machine"), file, build, Display::None)
+        };
+        let args = launch(&file).unwrap();
+        let option = &args[args.iter().position(|a| a == "-M").unwrap() + 1];
+        assert!(option.contains(",baseio-preset=io6g"), "{option}");
+        let device = ["-device", "sgi-xio-baseio,slot=io5,preset=menet"];
+        assert!(args.windows(2).any(|pair| pair == device), "{args:?}");
+
+        // A pipe asks for the same base I/O board, which is given once.
+        file.pipe = origami_machine::graphics::select(
+            &machines,
+            &build.topology,
+            build.nodes,
+            &origami_machine::graphics::Request {
+                product: Some("si"),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let args = launch(&file).unwrap().join(" ");
+        assert_eq!(args.matches("baseio-preset").count(), 1, "{args}");
     }
 
     #[test]

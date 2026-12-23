@@ -1464,6 +1464,14 @@
 "unsafe PROM object path: {path}"
 "unsafe media URL"
 
+== origami-machine/src/boards.rs
+"graphics cannot run beside {}: {}"
+"{engine} does not say how a board goes in {}"
+"{topology} has no slot {}"
+"{topology} with {} has no slot {}; it needs {min}"
+"{} already holds a board"
+"{} takes no {id}; it takes {}"
+
 == origami-machine/src/console.rs
 "guest did not reach {} within {} seconds; machine remains running"
 "guest serial console closed"
@@ -1507,7 +1515,6 @@
 "{} already has a listener; Origami listens there and the peripheral connects"
 
 == origami-machine/src/describe.rs
-"Origami cannot fit a {} in {} yet"
 "part number"
 "the machine has no part {at}"
 "the population lists {} nodes, not {}"
@@ -1522,7 +1529,6 @@
 "{name} is no {}"
 "{text:?} is not a machine configuration"
 "{} MHz {}, {} MB secondary cache"
-"{} has no slot {}"
 "{} names no default processor"
 
 == origami-machine/src/emu_id.rs

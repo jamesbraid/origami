@@ -750,6 +750,14 @@ impl Exceptions {
             .map_or(id, |b| &b.name)
     }
 
+    /// Our id for the board the engine calls `name`.
+    pub fn board_id<'a>(&'a self, name: &'a str) -> &'a str {
+        self.boards
+            .iter()
+            .find(|b| b.name == name)
+            .map_or(name, |b| &b.id)
+    }
+
     /// The inputs a starter sets on this engine, as (name, value).
     pub fn inputs<'a>(&'a self, starter: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
         self.inputs

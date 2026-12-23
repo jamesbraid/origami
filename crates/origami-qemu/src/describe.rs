@@ -124,6 +124,7 @@ pub fn check(qemu: &Path, machine: &Machine, build: &Build) -> Vec<Problem> {
     struct Reply {
         problems: Vec<Problem>,
     }
+    let names = &vocabulary::get().qemu;
     let query = CheckSgiMachine {
         machine: build.machine.clone(),
         topology: build.topology.clone(),
@@ -138,7 +139,7 @@ pub fn check(qemu: &Path, machine: &Machine, build: &Build) -> Vec<Problem> {
         boards: machine
             .boards
             .iter()
-            .map(|board| json!({"slot": board.slot, "product": board.board}))
+            .map(|board| json!({"slot": board.slot, "product": names.board_name(&board.board)}))
             .collect(),
     };
     let limit = Some(crate::runtime::PROBE_TIMEOUT);
