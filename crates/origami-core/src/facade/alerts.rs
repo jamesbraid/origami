@@ -64,6 +64,11 @@ pub enum AlertKind {
     RemoveDownload {
         name: String,
     },
+    /// Starting a machine with an engine's own `parts` in place of the recorded ones.
+    StandIns {
+        engine: String,
+        parts: Vec<String>,
+    },
 }
 
 /// Where a removed machine goes, as the platform names it.
@@ -164,6 +169,14 @@ pub fn alert(kind: &AlertKind, platform: Platform) -> Alert {
             "The download is deleted from this computer. Machines made from it keep their own copies, and Origami downloads it again if you ask for it."
                 .into(),
             vec![cancel(), button(UiString::Remove.text(), Destructive)],
+        ),
+        AlertKind::StandIns { engine, parts } => (
+            "Start with stand-ins?".into(),
+            format!(
+                "For this run IRIX sees {engine}'s own parts, not the ones this machine records: {}.",
+                parts.join(", ")
+            ),
+            vec![cancel(), button(UiString::Start.text(), Destructive)],
         ),
     };
     if let AlertKind::Remove { disk_left, .. } = kind {

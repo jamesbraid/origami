@@ -800,6 +800,20 @@ RemoveDownload { name: "fuel" }: Alert {
         },
     ],
 }
+StandIns { engine: "Iris", parts: ["processor/0", "graphics/io3"] }: Alert {
+    title: "Start with stand-ins?",
+    body: "For this run IRIX sees Iris's own parts, not the ones this machine records: processor/0, graphics/io3.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Start",
+            role: Destructive,
+        },
+    ],
+}
 Remove { name: "fuel", disk_left: [] }: Alert {
     title: "Delete fuel?",
     body: "Its disks, firmware settings and everything in its folder are deleted. This can't be undone.",

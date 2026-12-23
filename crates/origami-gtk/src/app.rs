@@ -489,6 +489,11 @@ pub fn ensure(app: &Rc<App>, entry: &Entry) -> Option<Rc<MachineUi>> {
 }
 
 pub fn start(app: &Rc<App>, m: &Rc<MachineUi>) {
+    start_on(app, m, None, &[]);
+}
+
+/// Start the machine on `engine`, or on its own, with a stand-in for each part in `stand_ins`.
+pub fn start_on(app: &Rc<App>, m: &Rc<MachineUi>, engine: Option<&str>, stand_ins: &[String]) {
     if !m.state.get().startable() {
         return;
     }
@@ -499,7 +504,7 @@ pub fn start(app: &Rc<App>, m: &Rc<MachineUi>) {
     m.started_at.set(Some(std::time::Instant::now()));
     let started = match m.machine.start_problem() {
         Some(p) => Err(CoreError::new(ErrorKind::Busy, p.message)),
-        None => m.machine.start(),
+        None => m.machine.start_on(engine, stand_ins),
     };
     match started {
         Ok(op) => *m.op.borrow_mut() = Some(op),

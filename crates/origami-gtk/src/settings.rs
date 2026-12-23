@@ -15,9 +15,9 @@ use crate::{input, window};
 use adw::prelude::*;
 use gtk::glib;
 use origami_core::facade::NetworkSetting;
-use origami_core::facade::{empty_state, AlertKind, EmptyKind, UiString};
+use origami_core::facade::{empty_state, engine_name, AlertKind, EmptyKind, UiString};
 use origami_core::facade::{CreateRequest, DiskChoice, IdentityField, OperationState, SystemDisk};
-use origami_core::{Change, Line, NetworkMode};
+use origami_core::{Change, EngineOption, Line, NetworkMode};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -96,13 +96,20 @@ fn present_with(
     let (app, parent, m) = (app.clone(), parent.clone(), m.clone());
     glib::spawn_future_local(async move {
         let (machine, dir) = (m.machine.clone(), m.dir.clone());
-        let loaded = gtk::gio::spawn_blocking(move || {
+        let running = m.state.get().is_up();
+        let read = gtk::gio::spawn_blocking(move || {
             // The core reads the machine through the engine, which may start it.
-            load(&machine, &dir)
+            let engines = if running {
+                Ok(vec![])
+            } else {
+                machine.engine_options(&[]).map_err(|e| e.to_string())
+            };
+            (load(&machine, &dir), engines)
         })
-        .await
-        .unwrap_or_else(|_| Err("the settings could not be read".into()));
-        build_machine_dialog(&app, &parent, &m, loaded, notes);
+        .await;
+        let failed = || "the settings could not be read".to_string();
+        let (loaded, engines) = read.unwrap_or_else(|_| (Err(failed()), Err(failed())));
+        build_machine_dialog(&app, &parent, &m, loaded, engines, notes);
     });
 }
 
@@ -254,11 +261,108 @@ fn host_gpu_group(
     g
 }
 
+/// The engines, with why each one that cannot run the machine cannot. Choosing one applies at once.
+fn engine_group(
+    app: &Rc<App>,
+    parent: &adw::ApplicationWindow,
+    m: &Rc<MachineUi>,
+    dialog: &Prefs,
+    options: &[EngineOption],
+) -> adw::PreferencesGroup {
+    let g = adw::PreferencesGroup::builder()
+        .title(UiString::Engine.text())
+        .build();
+    let radios: Vec<gtk::CheckButton> = options.iter().map(|_| gtk::CheckButton::new()).collect();
+    for (option, radio) in options.iter().zip(&radios) {
+        if radio != &radios[0] {
+            radio.set_group(Some(&radios[0]));
+        }
+        let able = option.problems.is_empty();
+        let notes: Vec<&str> = if able {
+            option.differences.iter().map(|d| &*d.message).collect()
+        } else {
+            option.problems.iter().map(|p| &*p.message).collect()
+        };
+        radio.set_valign(gtk::Align::Center);
+        radio.set_active(option.remembered);
+        radio.set_sensitive(able || option.remembered);
+        radio.set_widget_name(&format!("settings.engine.{}", option.engine));
+        let row = adw::ActionRow::builder()
+            .title(engine_name(&option.engine))
+            .subtitle(glib::markup_escape_text(&notes.join("\n")))
+            .subtitle_lines(0)
+            .activatable_widget(radio)
+            .build();
+        row.set_widget_name(&format!("settings.engine-row.{}", option.engine));
+        row.add_prefix(radio);
+        let parts = option.stand_ins_needed();
+        if !parts.is_empty() {
+            row.add_suffix(&stand_ins_button(app, parent, m, dialog, option, parts));
+        }
+        g.add(&row);
+    }
+    let current = options.iter().position(|option| option.remembered);
+    for (option, radio) in options.iter().zip(&radios) {
+        if option.remembered {
+            continue;
+        }
+        let before = current.map(|i| radios[i].clone());
+        let (app, parent, m, d) = (app.clone(), parent.clone(), m.clone(), dialog.clone());
+        let engine = option.engine.clone();
+        radio.connect_toggled(move |r| {
+            if !r.is_active() {
+                return;
+            }
+            let (engine, r, before) = (engine.clone(), r.clone(), before.clone());
+            let edit = move |machine: &origami_core::facade::Machine| {
+                machine.set_engine(&engine).map(|()| Default::default())
+            };
+            apply_with(&app, &parent, &m, &d, edit, move || match &before {
+                Some(before) => before.set_active(true),
+                None => r.set_active(false),
+            });
+        });
+    }
+    g
+}
+
+/// Starts the machine with the engine's own `parts` once the person accepts them, for that run.
+fn stand_ins_button(
+    app: &Rc<App>,
+    parent: &adw::ApplicationWindow,
+    m: &Rc<MachineUi>,
+    dialog: &Prefs,
+    option: &EngineOption,
+    parts: Vec<String>,
+) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .label("Start with stand-ins…")
+        .valign(gtk::Align::Center)
+        .build();
+    button.set_widget_name(&format!("settings.stand-ins.{}", option.engine));
+    let (app, parent, m, dialog) = (app.clone(), parent.clone(), m.clone(), dialog.clone());
+    let engine = option.engine.clone();
+    button.connect_clicked(move |_| {
+        let kind = AlertKind::StandIns {
+            engine: engine_name(&engine),
+            parts: parts.clone(),
+        };
+        let (a, m, dialog) = (app.clone(), m.clone(), dialog.clone());
+        let (engine, parts) = (engine.clone(), parts.clone());
+        alerts::confirm(&app, &parent, kind, move || {
+            dialog.close();
+            crate::app::start_on(&a, &m, Some(&engine), &parts);
+        });
+    });
+    button
+}
+
 fn build_machine_dialog(
     app: &Rc<App>,
     parent: &adw::ApplicationWindow,
     m: &Rc<MachineUi>,
     loaded: Result<Loaded, String>,
+    engines: Result<Vec<EngineOption>, String>,
     notes: Vec<Line>,
 ) {
     let dialog = Prefs::new(&format!("{} Settings", m.name));
@@ -279,6 +383,14 @@ fn build_machine_dialog(
             value_row(UiString::Model.text(), &m.entry.borrow().product_label),
         ],
     ));
+    general.add(&match &engines {
+        Ok(options) if !options.is_empty() => engine_group(app, parent, m, &dialog, options),
+        Ok(_) => {
+            let engine = engine_name(&m.machine.view().engine);
+            group("", vec![value_row(UiString::Engine.text(), &engine)])
+        }
+        Err(e) => group("", vec![value_row(UiString::Engine.text(), e)]),
+    });
     dialog.add(&general);
 
     match &loaded {

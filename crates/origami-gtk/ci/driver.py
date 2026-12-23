@@ -1295,6 +1295,56 @@ def settings():
         a.stop()
 
 
+def engines():
+    """The engine is chosen in Settings, and a machine starts with stand-ins only once they are accepted."""
+    create_machine("octane2")
+    create_machine("o2", "o2")
+    a = App()
+    engine = lambda: re.search('^engine = "(.*)"', machine_files(os.path.join(lib, "octane2")), re.M).group(1)
+    radio = lambda name: a.req("widget settings.engine." + name)
+    def close():
+        gone = lambda: not a.req("widget settings.dialog").get("found")
+        a.wait("the dialog to close", lambda: gone() or (a.req("activate settings.dialog"), time.sleep(1), gone())[2], 30, 0.5)
+    try:
+        a.wait("library", lambda: a.state()["library"], 30)
+        a.req("open o2")
+        a.req("invoke machine.settings o2")
+        a.wait("the engines", lambda: radio("iris").get("found"), 30, 0.5)
+        rows = {r["name"]: r["subtitle"] for r in a.req("rows settings.engine-row").get("rows", [])}
+        check("an engine that cannot run the machine is greyed out and says why",
+              radio("iris").get("sensitive") is False and "NVRAM" in rows.get("settings.engine-row.iris", ""), rows)
+        check("the machine's own engine is chosen", radio("qemu").get("active") and radio("qemu").get("sensitive"), radio("qemu"))
+        shot("engines-o2")
+        close()
+        a.req("open octane2")
+        a.req("invoke machine.settings octane2")
+        for name in ("iris", "qemu"):
+            a.wait("the engine", lambda: radio(name).get("active") is False and a.req("activate settings.engine." + name).get("ok"), 30, 0.5)
+            moved = a.wait("the file", lambda: engine() == name, 30, 0.5)
+            shown = a.wait("the dialog", lambda: radio(name).get("active"), 30, 0.5)
+            check("choosing " + name + " moves the machine to it", moved and shown, [engine(), radio(name)])
+        time.sleep(1)
+        close()
+        file = os.path.join(lib, "octane2", "machine.toml")
+        with open(file, "a") as f:
+            f.write('\n[[part]]\nat = "processor/0"\nrevision = "9.9"\n')
+        recorded = open(file).read()
+        a.req("alerts on")
+        a.req("invoke machine.settings octane2")
+        a.wait("the button", lambda: a.req("activate settings.stand-ins.qemu").get("ok"), 30, 0.5)
+        asked = a.wait("the alert", lambda: a.req("alert") if a.req("alert").get("found") else None, 10, 0.2) or {}
+        check("starting with stand-ins names the parts first", "processor/0" in json.dumps(asked), asked)
+        shot("engines-stand-ins")
+        a.req("activate alert.dialog 1")
+        up = a.wait("up", lambda: (a.machine("octane2") or {}).get("state") == "Running", 120, 0.5)
+        check("accepting them starts the machine and leaves its file alone", up and open(file).read() == recorded, a.machine("octane2"))
+        a.req("alerts off")
+        a.req("invoke machine.force-quit octane2")
+        a.wait("down", lambda: (a.machine("octane2") or {}).get("state") == "Stopped", 60, 0.5)
+    finally:
+        a.stop()
+
+
 def stand_in_runtime():
     """The session's runtime tree with an Instigator that answers check and serves until killed,
     so the install flow runs without discs. Returns the runtime directory to select."""
@@ -3165,7 +3215,7 @@ def crash_report():
     check("the backtrace shows the crash and every thread", "<signal handler called>" in trace and "origami_gtk::main" in trace and trace.count("\nThread ") > 1, trace[-2000:])
 
 
-SCENARIOS = {"crash-report": crash_report, "library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "versions": versions, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "sharp": sharp, "behaviour": behaviour, "late-resize": late_resize, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "stop-captured": stop_captured, "capture-refused": capture_refused, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True), "gpu-handoff": lambda: first_light(True, gpu=True)}
+SCENARIOS = {"crash-report": crash_report, "library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "versions": versions, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "engines": engines, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "sharp": sharp, "behaviour": behaviour, "late-resize": late_resize, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "stop-captured": stop_captured, "capture-refused": capture_refused, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True), "gpu-handoff": lambda: first_light(True, gpu=True)}
 try:
     SCENARIOS[scenario]()
 finally:
