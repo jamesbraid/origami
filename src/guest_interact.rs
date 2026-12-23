@@ -457,10 +457,10 @@ exec = "uname -s"
 expect = "IRIX64"
 
 [[step]]
-cp = {{ src = "{}", dst = "guest:/tmp/in.txt", via = "serial" }}
+cp = {{ src = '{}', dst = "guest:/tmp/in.txt", via = "serial" }}
 
 [[step]]
-cp = {{ src = "guest:/tmp/in.txt", dst = "{}", via = "serial" }}
+cp = {{ src = "guest:/tmp/in.txt", dst = '{}', via = "serial" }}
 "#,
             src.display(),
             dst.display()
