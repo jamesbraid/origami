@@ -1771,6 +1771,8 @@
 "settings: "
 "{:preset$}  {:machine$}  {:>cpus$}  GRAPHICS\n"
 "{count} {noun}{}"
+"{detail}iris engine only.\n"
+"{graphics} (iris engine only)"
 "{name:preset$}  {machine_name:machine$}  {smp:>cpus$}  {graphics}\n"
 "{name}: {}, {}, {} MiB per node, "
 "{short} (GIGAchannel)"

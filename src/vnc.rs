@@ -39,27 +39,33 @@ pub fn display_socket_for(control_dir: &Path) -> Result<PathBuf> {
             "the running machine has no shared-memory display; start it with --display shm".into(),
         );
     }
-    let sock = runtime::display_socket(control_dir);
-    if sock.exists() {
+    if let Some(sock) = existing_display_socket(control_dir) {
         return Ok(sock);
     }
+    Err(format!(
+        "display socket not found for running machine (expected {})",
+        runtime::display_socket(control_dir).display()
+    )
+    .into())
+}
+
+fn existing_display_socket(control_dir: &Path) -> Option<PathBuf> {
+    let sock = runtime::display_socket(control_dir);
+    // An iris machine serves from a directory of its own.
+    let iris = origami_iris::display_socket(control_dir);
     let fallback = control_dir.join("state").join("display.sock");
-    if fallback.exists() {
-        return Ok(fallback);
+    if let Some(found) = [sock, iris, fallback].into_iter().find(|p| p.exists()) {
+        return Some(found);
     }
     #[cfg(unix)]
     if let Ok(rt_dir) = control::runtime_dir() {
         if let Ok(private) = control::PrivatePaths::new(&rt_dir, control_dir) {
             if private.display.exists() {
-                return Ok(private.display);
+                return Some(private.display);
             }
         }
     }
-    Err(format!(
-        "display socket not found for running machine (expected {})",
-        sock.display()
-    )
-    .into())
+    None
 }
 
 fn find_viewer_binary() -> Result<PathBuf> {
@@ -150,4 +156,18 @@ pub fn serve_vnc(
     }
     server.shutdown();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_iris_display_socket_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = origami_iris::display_socket(dir.path());
+        std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
+        std::fs::write(&sock, b"").unwrap();
+        assert_eq!(existing_display_socket(dir.path()), Some(sock));
+    }
 }

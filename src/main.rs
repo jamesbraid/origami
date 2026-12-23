@@ -392,9 +392,22 @@ fn serve_iris(
     origami_iris::runner::exit_now(if exit.success() { 0 } else { 1 })
 }
 
+/// An iris machine has its board built in, so its file lists no pipe.
+fn has_graphics(file: &origami_machine::MachineFile) -> bool {
+    !file.pipe.is_empty() || file.engine.id == origami_iris::ENGINE
+}
+
 #[cfg(not(feature = "iris"))]
 fn serve_iris(_: &Path, _: Option<&Path>, _: &str, _: ServeOptions) -> Result<()> {
-    Err("this origami was built without iris; rebuild it with --features iris, or pass --iris <BIN> / set ORIGAMI_IRIS".into())
+    Err(NO_IRIS.into())
+}
+
+const NO_IRIS: &str = "this origami was built without iris; rebuild it with --features iris, or pass --iris <BIN> / set ORIGAMI_IRIS";
+
+/// Whether this origami can start an iris machine: linked in, or an external
+/// binary named in the environment.
+fn iris_available() -> bool {
+    cfg!(feature = "iris") || resolve_iris_bin(None).is_some()
 }
 
 fn resolve_iris_bin(flag: Option<&Path>) -> Option<PathBuf> {
@@ -433,11 +446,8 @@ fn serve_external_iris(
     };
     let is_ephemeral = eph.is_some();
     let state_dir = eph.as_ref().map_or(dir, |e| e.path.as_path());
-    let lock = if is_ephemeral {
-        None
-    } else {
-        Some(control::lock_for_edit(dir, "starting it again")?)
-    };
+    // Where the run record is: `stop` asks the runner only when this is held.
+    let lock = control::lock_for_edit(state_dir, "starting it again")?;
     let _signals = origami_qemu::interrupt::Interrupt::catch();
     let shares =
         if !file.share.is_empty() && matches!(file.network.mode.as_str(), "user" | "private") {
@@ -818,10 +828,22 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
             let engine = preset
                 .as_deref()
                 .map_or(&engines.qemu as &dyn Engine, |p| engines.offering(p));
-            let text = origami_core::listing(engine, preset.as_deref(), all)?;
+            let iris =
+                (preset.is_none() && iris_available()).then_some(&engines.iris as &dyn Engine);
+            let text = origami_core::listing(engine, iris, preset.as_deref(), all)?;
             if json_out {
                 let catalogue = engine.catalogue()?;
-                let presets: Vec<Value> = origami_machine::profiles::presets(&catalogue)
+                let extra = iris.map(|iris| iris.catalogue()).transpose()?;
+                let mut listed = origami_machine::profiles::presets(&catalogue);
+                for (name, offering) in extra
+                    .iter()
+                    .flat_map(|c| origami_machine::profiles::presets(c))
+                {
+                    if !listed.iter().any(|(known, _)| *known == name) {
+                        listed.push((name, offering));
+                    }
+                }
+                let presets: Vec<Value> = listed
                     .into_iter()
                     .filter(|(name, _)| preset.as_deref().is_none_or(|p| p == *name))
                     .map(|(name, offering)| {
@@ -858,6 +880,9 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 }
                 None => engines.offering(&args.preset),
             };
+            if engine.info().id == origami_iris::ENGINE && !iris_available() {
+                return Err(format!("cannot create an iris machine: {NO_IRIS}").into());
+            }
             emit(&origami_core::create(engine, &spec)?, json_out);
         }
         Action::Clone { src, dst, keep_mac } => {
@@ -978,9 +1003,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 }
             }
             let offer = loaded.offering()?;
-            let display = args
-                .display
-                .resolve_for(!file.pipe.is_empty(), args.detach)?;
+            let display = args.display.resolve_for(has_graphics(file), args.detach)?;
             if iris && iris_bin.is_none() && !args.engine_args.is_empty() {
                 return Err("--engine-arg does not apply to the linked-in iris engine".into());
             }
@@ -2849,5 +2872,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(persistent.control_dir, dir);
+    }
+
+    #[test]
+    fn an_iris_machine_has_graphics_without_a_pipe() {
+        let file = |engine: &str| {
+            origami_machine::MachineFile::parse(&format!(
+                "format = 5\n[machine]\ntopology = \"indy\"\npopulation = [1]\nmodel = \"indy\"\n\
+                 nodes = 1\ncpus_per_node = 1\nmemory_per_node = \"128MiB\"\n\
+                 [identity]\nmac = \"08:00:69:00:00:01\"\nemu-id = 1\n[network]\nmode = \"user\"\n\
+                 [engine]\nid = \"{engine}\"\n"
+            ))
+            .unwrap()
+        };
+        assert!(super::has_graphics(&file("iris")));
+        assert!(!super::has_graphics(&file("qemu")));
     }
 }

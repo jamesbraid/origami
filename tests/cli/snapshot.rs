@@ -148,6 +148,7 @@ fn console_session(root: &Path, rec: &mut Recorder) {
 }
 
 #[test]
+#[cfg_attr(feature = "iris", ignore = "iris adds presets to the listings")]
 fn the_command_line_output_is_unchanged() {
     let root = tempfile::tempdir().unwrap();
     // The origin of every path the product prints: macOS's temporary

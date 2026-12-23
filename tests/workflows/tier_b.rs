@@ -199,6 +199,10 @@ pub fn dual_engine_qemu_vs_iris(cfg: &WorkflowConfig) -> Result<(), String> {
                     if let Err(e) = sb.json(["debug", "regs", "-m", &id]) {
                         failures.push(format!("{label} debug regs: {e}"));
                     }
+                    // The guard ignores failures, so a VM could outlive the test unseen.
+                    if let Err(e) = sb.ok(["stop", "-m", &id]) {
+                        failures.push(format!("{label} stop: {e}"));
+                    }
                     guard.stop_now();
                 }
                 Err(e) => failures.push(format!("{label} parse ephemeral: {e}")),

@@ -105,7 +105,8 @@ pub fn origami(root: &Path) -> Command {
     command
         .env("ORIGAMI_RUNTIME_DIR", fake_runtime(root))
         .env("ORIGAMI_CACHE_DIR", root.join("cache"))
-        .env_remove("ORIGAMI_FAKE");
+        .env_remove("ORIGAMI_FAKE")
+        .env_remove("ORIGAMI_IRIS");
     command
 }
 

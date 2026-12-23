@@ -58,12 +58,19 @@ pub fn open(engine: &dyn Engine, dir: &Path) -> Result<Loaded> {
 
 /// The preset list: a table, every preset in detail, or one preset in
 /// detail.
-pub fn listing(engine: &dyn Engine, preset: Option<&str>, all: bool) -> Result<String> {
+pub fn listing(
+    engine: &dyn Engine,
+    iris: Option<&dyn Engine>,
+    preset: Option<&str>,
+    all: bool,
+) -> Result<String> {
     let machines = engine.catalogue()?;
+    let iris = iris.map(|iris| iris.catalogue()).transpose()?;
+    let iris = iris.as_deref();
     match (preset, all) {
         (Some(preset), _) => listing::detail(&machines, preset),
-        (None, true) => listing::all(&machines),
-        (None, false) => listing::table(&machines),
+        (None, true) => listing::all_with(&machines, iris),
+        (None, false) => listing::table_with(&machines, iris),
     }
 }
 

@@ -184,8 +184,27 @@ pub fn offering_label(offering: &Offering) -> String {
 
 /// One table of the presets: name, machine, CPUs and default graphics.
 pub fn table(machines: &Machines) -> Result<String> {
+    table_with(machines, None)
+}
+
+/// The presets of `other` that `machines` does not have.
+fn only_in<'a>(other: &'a Machines, machines: &Machines) -> Vec<(String, &'a Offering)> {
+    let known = crate::presets(machines);
+    let mut extra = ordered(other);
+    extra.retain(|(name, _)| !known.iter().any(|(k, _)| k == name));
+    extra
+}
+
+/// [`table`], then the presets only the iris engine has, marked as such.
+pub fn table_with(machines: &Machines, iris: Option<&Machines>) -> Result<String> {
     let mut rows = vec![];
-    for (name, offering) in ordered(machines) {
+    let extra = iris.map(|iris| {
+        only_in(iris, machines)
+            .into_iter()
+            .map(move |p| (iris, p, true))
+    });
+    let own = ordered(machines).into_iter().map(|p| (machines, p, false));
+    for (machines, (name, offering), iris_only) in own.chain(extra.into_iter().flatten()) {
         let pipes = default_pipes(machines, &name, offering)?;
         let graphics = if pipes.is_empty() && declares_display(offering) {
             "graphics".to_string()
@@ -197,6 +216,11 @@ pub fn table(machines: &Machines) -> Result<String> {
                 .map(|pipe| short_name(machines, offering, pipe))
                 .collect::<Vec<_>>()
                 .join(", ")
+        };
+        let graphics = if iris_only {
+            format!("{graphics} (iris engine only)")
+        } else {
+            graphics
         };
         rows.push((
             name,
@@ -461,9 +485,20 @@ fn detail_of(machines: &Machines, name: &str, offering: &Offering) -> Result<Str
 
 /// Every preset's detail, in table order, a blank line between.
 pub fn all(machines: &Machines) -> Result<String> {
+    all_with(machines, None)
+}
+
+/// [`all`], then the presets only the iris engine has, marked as such.
+pub fn all_with(machines: &Machines, iris: Option<&Machines>) -> Result<String> {
     let mut sections = vec![];
     for (name, offering) in ordered(machines) {
         sections.push(detail_of(machines, &name, offering)?);
+    }
+    if let Some(iris) = iris {
+        for (name, offering) in only_in(iris, machines) {
+            let detail = detail_of(iris, &name, offering)?;
+            sections.push(format!("{detail}iris engine only.\n"));
+        }
     }
     Ok(sections.join("\n"))
 }
