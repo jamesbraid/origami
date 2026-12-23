@@ -256,13 +256,24 @@ fn with_subshell<C: SerialChannel, T>(
     ch: &mut C,
     f: impl FnOnce(&mut C) -> Result<T>,
 ) -> Result<T> {
-    let enter_head = ch.head().unwrap_or(0);
+    let id = next_nonce();
+    let enter = format!("__ORIGAMI_SH_{id}__");
     ch.send("/bin/sh\n")?;
-    wait_head_advance(ch, enter_head, Duration::from_secs(2));
+    send_line_wait(
+        ch,
+        &format!("echo {}", split_marker(&enter)),
+        &enter,
+        Duration::from_secs(10),
+    )?;
     let res = f(ch);
-    let exit_head = ch.head().unwrap_or(0);
+    let leave = format!("__ORIGAMI_SHX_{id}__");
     let _ = ch.send("exit\n");
-    wait_head_advance(ch, exit_head, Duration::from_secs(2));
+    let _ = send_line_wait(
+        ch,
+        &format!("echo {}", split_marker(&leave)),
+        &leave,
+        Duration::from_secs(5),
+    );
     res
 }
 
@@ -1033,6 +1044,13 @@ mod tests {
                 }
                 if data == "/bin/sh\n" || data == "exit\n" || data.starts_with("mkdir -p ") {
                     self.buf.push_str("$ ");
+                    return Ok(());
+                }
+                let stripped = data.replace("''", "");
+                if stripped.contains("__ORIGAMI_SH") {
+                    if let Some(s) = stripped.find("__ORIGAMI_SH") {
+                        self.buf.push_str(&format!("{}\n", stripped[s..].trim()));
+                    }
                     return Ok(());
                 }
                 if data.contains("stty echo icanon") {
