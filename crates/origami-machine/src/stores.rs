@@ -70,6 +70,45 @@ pub fn check_state(dir: &Path, build: &Build) -> Result<()> {
     Ok(())
 }
 
+/// The stores of `build` the machine in `dir` has no file for.
+pub fn missing<'a>(dir: &Path, build: &'a Build) -> Vec<&'a Store> {
+    let lacks = |item: &&Store| !state_path(dir, item).is_file();
+    build.stores.iter().filter(lacks).collect()
+}
+
+/// Create the stores `missing` names, as `create` would have made them, and
+/// leave every other file alone. The engine makes a whole set in `staging`,
+/// a name under the machine directory, and only these move out of it.
+pub fn add(
+    stores: &dyn StorePreparer,
+    dir: &Path,
+    build: &Build,
+    missing: &[&Store],
+    staging: &str,
+    (boot_prom, io_prom): (Option<&Path>, Option<&Path>),
+) -> Result<()> {
+    let staging = dir.join(staging);
+    // Left by an interrupted run.
+    let _ = std::fs::remove_dir_all(&staging);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    // The engine reads the PROMs before it writes anything, whether or not
+    // these files depend on them.
+    let (boot_prom, io_prom) = stores.firmware(build, boot_prom, io_prom)?;
+    let result = (|| -> Result<()> {
+        stores.create_stores(build, &boot_prom, io_prom.as_deref(), &staging)?;
+        std::fs::create_dir_all(dir.join("state"))?;
+        for item in missing {
+            let to = state_path(dir, item);
+            std::fs::rename(staging.join(format!("{}.raw", item.name)), to)?;
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    result
+}
+
 /// The firmware images that create a machine's stores.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FirmwareSet {

@@ -18,7 +18,7 @@ use crate::{
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
 use origami_machine::stores::FirmwareSet;
-use origami_machine::Build;
+use origami_machine::{Build, Drive};
 use serde_json::json;
 use std::collections::VecDeque;
 use std::fs;
@@ -40,6 +40,9 @@ const HEIGHT: u32 = 48;
 const BANNER: &[u8] = b"fake console\r\nlogin: ";
 
 pub struct FakeEngine {
+    id: String,
+    /// The PROM it falls back on; the first fake has none.
+    prom: Option<tempfile::NamedTempFile>,
     machines: Arc<Description>,
     next_id: AtomicU32,
     sessions: Mutex<Vec<Arc<FakeSession>>>,
@@ -66,6 +69,8 @@ impl Default for FakeEngine {
 impl FakeEngine {
     pub fn new() -> Self {
         Self {
+            id: ID.into(),
+            prom: None,
             machines: Arc::new(machines()),
             next_id: AtomicU32::new(1),
             sessions: Mutex::new(Vec::new()),
@@ -75,6 +80,19 @@ impl FakeEngine {
             cancel_wait: Mutex::new(None),
             start_mute: Mutex::new(crate::StartMute::No),
         }
+    }
+
+    /// Another engine, called `id`: it builds the same machines but for what
+    /// `change` makes of them, and brings its own PROM.
+    pub fn second(id: &str, change: impl FnOnce(&mut Description)) -> Self {
+        let mut engine = Self::new();
+        let mut machines = machines();
+        machines.engine = id.into();
+        change(&mut machines);
+        engine.id = id.into();
+        engine.prom = Some(tempfile::NamedTempFile::new().expect("a temporary PROM"));
+        engine.machines = Arc::new(machines);
+        engine
     }
 
     /// Run `hook` at the start of every later `launch`.
@@ -200,7 +218,7 @@ impl Engine for FakeEngine {
 
     fn info(&self) -> EngineInfo {
         EngineInfo {
-            id: ID.into(),
+            id: self.id.clone(),
             version: Some("fake".into()),
             source: None,
             program: None,
@@ -246,7 +264,8 @@ impl Engine for FakeEngine {
         boot_prom: Option<&Path>,
         io_prom: Option<&Path>,
     ) -> Result<FirmwareSet> {
-        let boot_prom = boot_prom.ok_or("supply --prom FILE")?;
+        let own = self.prom.as_ref().map(|prom| prom.path());
+        let boot_prom = boot_prom.or(own).ok_or("supply --prom FILE")?;
         Ok(FirmwareSet {
             boot_prom: boot_prom.into(),
             io_prom: io_prom.map(Into::into),
@@ -261,10 +280,10 @@ impl Engine for FakeEngine {
             report.push(crate::Severity::Error, error);
             return report;
         }
-        if m.engine.id != ID {
+        if m.engine.id != self.id {
             report.push(
                 crate::Severity::Error,
-                format!("the machine is for {}, not {ID}", m.engine.id),
+                format!("the machine is for {}, not {}", m.engine.id, self.id),
             );
         }
         let build = match self.machines.build(&m.to_file().machine) {
@@ -322,6 +341,10 @@ impl Engine for FakeEngine {
         report
     }
 
+    fn holds_writes(&self, dir: &MachineDir, drive: &Drive) -> bool {
+        dir.holds_writes(&format!("{}-overlays", self.id), &[], drive)
+    }
+
     fn prepare_stores(&self, o: &Build, proms: &FirmwareSet, state: &Path) -> Result<()> {
         for prom in std::iter::once(&proms.boot_prom).chain(&proms.io_prom) {
             if !prom.is_file() {
@@ -360,7 +383,7 @@ impl Engine for FakeEngine {
             .map(|drive| drive.name.as_str())
             .collect();
         Ok(LaunchPlan::new(
-            ID,
+            &self.id,
             dir.path().to_path_buf(),
             json!({
                 "heads": heads_of(build),
@@ -396,7 +419,7 @@ impl Engine for FakeEngine {
         if let Some(hook) = hook {
             hook();
         }
-        if plan.engine() != ID {
+        if plan.engine() != self.id {
             return Err(format!("a {} plan is not a fake plan", plan.engine()).into());
         }
         let payload = plan.payload();

@@ -49,6 +49,8 @@
 //! - `serve-fails`: `instigator serve` writes to its output and its capture
 //!   directory, then exits with status 7 (with `--json`: a `stopped` error
 //!   line and status 1);
+//! - `refuse=TEXT`: with `schema-4`, QEMU would not build a machine it is asked
+//!   about, for the reason TEXT;
 //! - `schema-4`: QEMU describes its machines in schema 4, and it and the init
 //!   tool take only a machine spelled from that; without it they are of
 //!   version 3;
@@ -505,6 +507,11 @@ fn describe(switches: &Switches) -> Result<(), String> {
         let command = command_name(&line);
         match command.as_str() {
             "query-sgi-machines" => reply(&mut out, json!({"return": machines})),
+            "check-sgi-machine" => {
+                let problem = |text| json!({"code": "board", "part": "system", "message": text});
+                let problems: Vec<_> = switches.text("refuse").map(problem).into_iter().collect();
+                reply(&mut out, json!({"return": {"problems": problems}}));
+            }
             "quit" => {
                 reply(&mut out, json!({"return": {}}));
                 break;

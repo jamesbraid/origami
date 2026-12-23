@@ -1,0 +1,211 @@
+//! Which engine runs a machine, and moving one between two fake engines.
+
+use origami_core::{engine_options, put_on_engine, EngineOption};
+use origami_engine::fake::FakeEngine;
+use origami_engine::{Description, Engine, EngineStores};
+use origami_machine::{read_machine, write_machine, Drive, MachineFile, MachineInit, Part};
+use std::fs;
+use std::path::PathBuf;
+
+struct Fixture {
+    root: tempfile::TempDir,
+    fake: FakeEngine,
+    other: FakeEngine,
+    dir: PathBuf,
+}
+
+/// A machine of the fake engine, and another engine `change` sets apart.
+fn fixture(change: impl FnOnce(&mut Description)) -> Fixture {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeEngine::new();
+    let dir = root.path().join("machine");
+    let prom = root.path().join("prom.bin");
+    fs::write(&prom, b"prom").unwrap();
+    let init = MachineInit {
+        stores: &EngineStores(&fake),
+        boot_prom: &prom,
+        io_prom: None,
+    };
+    let machines = fake.describe().unwrap();
+    let build = &machines.configurations()[0];
+    origami_machine::create_configured(&dir, build, &init, None, None, vec![], Default::default())
+        .unwrap();
+    Fixture {
+        root,
+        fake,
+        other: FakeEngine::second("other", change),
+        dir,
+    }
+}
+
+/// Give the other engine's machine a store the fake's lacks.
+fn extra_store(machines: &mut Description) {
+    let stores = &mut machines.topologies[0].stores;
+    let mut extra = stores[0].clone();
+    extra.name = "extra0".into();
+    stores.push(extra);
+}
+
+impl Fixture {
+    fn engines(&self) -> [&dyn Engine; 2] {
+        [&self.fake, &self.other]
+    }
+
+    fn edit(&self, change: impl FnOnce(&mut MachineFile)) {
+        let mut file = read_machine(&self.dir).unwrap();
+        change(&mut file);
+        write_machine(&self.dir, &file).unwrap();
+    }
+
+    fn other_option(&self) -> EngineOption {
+        let options = engine_options(&self.engines(), &self.dir, &[]).unwrap();
+        assert!(options[0].remembered && !options[1].remembered);
+        options.into_iter().nth(1).unwrap()
+    }
+
+    /// The one problem the other engine has with the machine.
+    fn problem(&self) -> (String, String) {
+        let problems = self.other_option().problems;
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        (problems[0].part.clone(), problems[0].message.clone())
+    }
+
+    fn current(&self) -> String {
+        read_machine(&self.dir).unwrap().engine.id
+    }
+
+    fn disk(&self, image: &str) -> Drive {
+        serde_json::from_value(serde_json::json!({
+            "name": "system", "type": "disk", "image": image, "bus": 0, "target": 1,
+        }))
+        .unwrap()
+    }
+}
+
+#[test]
+fn a_switch_adds_the_missing_stores_and_undoes_itself_unless_kept() {
+    let f = fixture(extra_store);
+    let flash = f.dir.join("state/flash0.raw");
+    fs::write(&flash, [7; 4096]).unwrap();
+    f.edit(|file| {
+        file.engine.private.insert("mine".into(), true.into());
+    });
+    let notes = f.other_option().differences;
+    assert!(notes.iter().any(|d| d.part == "store/extra0"), "{notes:?}");
+    assert!(!f.dir.join("state/extra0.raw").exists());
+
+    let chosen = put_on_engine(&f.engines(), &f.dir, Some("other"), &[]).unwrap();
+    assert_eq!((chosen.engine, f.current().as_str()), (1, "other"));
+    assert_eq!(fs::read(&flash).unwrap(), [7; 4096]);
+    assert_eq!(
+        fs::metadata(f.dir.join("state/extra0.raw")).unwrap().len(),
+        256
+    );
+    assert!(!f.dir.join("state.engine").exists());
+    drop(chosen);
+    assert_eq!(f.current(), "fake");
+
+    let mut chosen = put_on_engine(&f.engines(), &f.dir, Some("other"), &[]).unwrap();
+    chosen.keep();
+    drop(chosen);
+    let engine = read_machine(&f.dir).unwrap().engine;
+    assert_eq!(engine.id, "other");
+    assert!(engine.private.is_empty());
+    assert_eq!(engine.others["fake"]["mine"], true.into());
+}
+
+#[test]
+fn a_store_the_machine_lost_or_of_another_size_stops_a_switch() {
+    let f = fixture(|machines| machines.topologies[0].stores[1].size = 8192);
+    let (part, message) = f.problem();
+    assert_eq!(part, "store/flash0");
+    assert!(
+        message.contains("is 4096 bytes, and other needs 8192"),
+        "{message}"
+    );
+
+    let f = fixture(|_| ());
+    fs::remove_file(f.dir.join("state/nvram0.raw")).unwrap();
+    let (part, message) = f.problem();
+    assert_eq!(part, "store/nvram0");
+    assert!(message.contains("missing machine state"), "{message}");
+}
+
+#[test]
+fn state_only_one_engine_reads_stops_a_switch() {
+    let f = fixture(|machines| machines.topologies[0].own_state = true);
+    assert!(f.problem().1.contains("the other does not read"));
+}
+
+#[test]
+fn a_drive_the_other_engine_cannot_see_whole_stops_a_switch() {
+    let f = fixture(|_| ());
+    let image = f.root.path().join("disk.img");
+    fs::write(&image, [0; 512]).unwrap();
+    f.edit(|file| file.drive.push(f.disk(image.to_str().unwrap())));
+    assert_eq!(f.other_option().problems, []);
+
+    let overlay = origami_machine::sha256_hex(b"0:1");
+    let overlay = f.dir.join("state/fake-overlays").join(overlay);
+    fs::create_dir_all(&overlay).unwrap();
+    let (part, message) = f.problem();
+    assert_eq!(part, "drive/system");
+    assert!(
+        message.contains("fake holds what the guest wrote"),
+        "{message}"
+    );
+    fs::remove_dir_all(overlay).unwrap();
+
+    let qcow2 = f.root.path().join("disk.qcow2");
+    fs::rename(&image, &qcow2).unwrap();
+    assert!(f.problem().1.contains("missing drive image"));
+    f.edit(|file| file.drive[0].image = qcow2.to_str().unwrap().into());
+    assert!(f
+        .problem()
+        .1
+        .contains("cannot read the qcow2 image of system"));
+}
+
+#[test]
+fn a_refusal_names_an_engine_that_can_run_the_machine() {
+    let f = fixture(|machines| machines.topologies.retain(|t| t.name != "fake"));
+    let error = put_on_engine(&f.engines(), &f.dir, Some("other"), &[]).unwrap_err();
+    let error = error.to_string();
+    assert!(error.starts_with("other cannot run it: "), "{error}");
+    assert!(error.ends_with("\nfake can run it"), "{error}");
+    let error = put_on_engine(&f.engines(), &f.dir, Some("third"), &[]).unwrap_err();
+    assert!(error.to_string().contains("it has fake, other"), "{error}");
+    assert_eq!(f.current(), "fake");
+}
+
+#[test]
+fn a_machine_on_no_engine_here_goes_to_the_first_that_can_run_it() {
+    let f = fixture(|_| ());
+    f.edit(|file| file.engine.switch("gone"));
+    let chosen = put_on_engine(&f.engines(), &f.dir, None, &[]).unwrap();
+    assert_eq!((chosen.engine, f.current().as_str()), (0, "fake"));
+}
+
+#[test]
+fn a_recorded_part_needs_a_stand_in_and_a_serial_does_not() {
+    let f = fixture(|_| ());
+    f.edit(|file| {
+        file.part.push(Part {
+            at: "processor/0".into(),
+            revision: Some("2.6".into()),
+            serial: Some("ABC123".into()),
+            ..Default::default()
+        });
+    });
+    let error = put_on_engine(&f.engines(), &f.dir, None, &[]).unwrap_err();
+    assert!(
+        error.to_string().contains("processor/0 with revision 2.6"),
+        "{error}"
+    );
+    let stand_ins = ["processor/0".to_string()];
+    let chosen = put_on_engine(&f.engines(), &f.dir, None, &stand_ins).unwrap();
+    let parts: Vec<_> = chosen.differences.iter().map(|d| d.part.as_str()).collect();
+    assert_eq!(parts, ["processor/0", "processor/0"]);
+    let error = put_on_engine(&f.engines(), &f.dir, None, &["memory/0".into()]).unwrap_err();
+    assert!(error.to_string().contains("needs no stand-in"), "{error}");
+}

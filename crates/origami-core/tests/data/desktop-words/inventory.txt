@@ -78,6 +78,25 @@
 "{pipe_count} graphics pipes need {} nodes, so the machine has {} nodes"
 "{} holds {} CPUs, so each node has {}"
 
+== origami-core/src/engines.rs
+"\n{} can run it"
+"changing its engine"
+"missing drive image {} of {name}"
+"missing machine state {}"
+"runs on {}"
+"the machine records no part number or revision for {name}, so it needs no stand-in"
+"this Origami has no engine {wanted}; it has {}"
+"warning: could not put the machine back on {before}: {error}"
+"{from} and {} keep this machine's NVRAM and flash in ways the other does not read"
+"{id} cannot read the {format} image of {name} as a {}"
+"{id} has no {} drive for {name}"
+"{other} holds what the guest wrote to {name} outside its image, where {id} would not see it"
+"{} can run it"
+"{} cannot run it: {}"
+"{} fits a {}, not the {} the machine has under {from}"
+"{} is {} bytes, and {} needs {}"
+"{} starts with a new {}"
+
 == origami-core/src/facade/alerts.rs
 " Its disk image stays where it is: {file}."
 " Its disk images stay where they are: {}."
@@ -1488,12 +1507,22 @@
 "{} already has a listener; Origami listens there and the peripheral connects"
 
 == origami-machine/src/describe.rs
+"Origami cannot fit a {} in {} yet"
+"part number"
+"the machine has no part {at}"
 "the population lists {} nodes, not {}"
+"{engine} cannot fit {at} with {what} {value}; it can run with its own as a stand-in"
 "{engine} describes its machines in schema {major}, and this Origami reads schema {SCHEMA}"
+"{engine} does not give the machine its Ethernet address {}"
+"{engine} does not give the machine its serial number {serial}"
+"{engine} does not give the machine the {name} set for it"
+"{engine} does not give {at} its serial number {serial}"
+"{engine} fits its own {at}, not {what} {value}"
 "{name} does not offer {} with {population:?} CPUs per node"
 "{name} is no {}"
 "{text:?} is not a machine configuration"
 "{} MHz {}, {} MB secondary cache"
+"{} has no slot {}"
 "{} names no default processor"
 
 == origami-machine/src/emu_id.rs

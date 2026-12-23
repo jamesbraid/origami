@@ -8,7 +8,6 @@
 //! are; each step before them ends at format 4. A current machine gains the flash store
 //! each InfiniteReality pipe slot has had since QEMU gave it one.
 
-use crate::describe::Store;
 use crate::error::{Kind, Kinded};
 use crate::graphics::Pipe;
 use crate::model::{EngineChoice, FirmwareRecord, FirstBoot, QEMU_ENGINE};
@@ -123,13 +122,7 @@ fn from_format2(
     let notes = upgrade_graphics(machines, &mut table)?;
     let file = file_from_table(table)?;
     let build = &machines.build(&file.machine)?;
-    let state = dir.join("state");
-    let raw = |root: &Path, item: &Store| root.join(format!("{}.raw", item.name));
-    let missing: Vec<&Store> = build
-        .stores
-        .iter()
-        .filter(|item| !raw(&state, item).is_file())
-        .collect();
+    let missing = crate::stores::missing(dir, build);
     // Only these hold nothing the guest saved, so a fresh file is right.
     if let Some(item) = missing
         .iter()
@@ -137,27 +130,12 @@ fn from_format2(
     {
         return Err(format!(
             "missing machine state {}. Restore it from a backup",
-            raw(&state, item).display()
+            crate::stores::state_path(dir, item).display()
         )
         .into());
     }
-    // Left by an interrupted upgrade.
-    let staging = dir.join("state.format3");
-    let _ = fs::remove_dir_all(&staging);
-    if !missing.is_empty() {
-        // The init tool reads the machine's PROMs before it writes anything,
-        // although these files do not depend on them.
-        let (prom, io_prom) = stores.firmware(build, prom, io_prom)?;
-        let result = (|| -> Result<()> {
-            stores.create_stores(build, &prom, io_prom.as_deref(), &staging)?;
-            for item in &missing {
-                fs::rename(raw(&staging, item), raw(&state, item))?;
-            }
-            Ok(())
-        })();
-        let _ = fs::remove_dir_all(&staging);
-        result?;
-    }
+    let proms = (prom, io_prom);
+    crate::stores::add(stores, dir, build, &missing, "state.format3", proms)?;
     replace_file(dir, &file)?;
     Ok(notes)
 }
@@ -360,31 +338,13 @@ fn add_pipe_flash(
     io_prom: Option<&Path>,
 ) -> Result<Option<Vec<String>>> {
     let build = &machines.build(&file.machine)?;
-    let state = dir.join("state");
-    let raw = |root: &Path, item: &Store| root.join(format!("{}.raw", item.name));
-    let missing: Vec<&Store> = build
-        .stores
-        .iter()
-        .filter(|item| item.initial == PIPE_FLASH && !raw(&state, item).is_file())
-        .collect();
+    let mut missing = crate::stores::missing(dir, build);
+    missing.retain(|item| item.initial == PIPE_FLASH);
     if missing.is_empty() {
         return Ok(None);
     }
-    // Left by an interrupted upgrade.
-    let staging = dir.join("state.pipe-flash");
-    let _ = fs::remove_dir_all(&staging);
-    // The init tool reads the machine's PROMs before it writes anything,
-    // although these files do not depend on them.
-    let (prom, io_prom) = stores.firmware(build, prom, io_prom)?;
-    let result = (|| -> Result<()> {
-        stores.create_stores(build, &prom, io_prom.as_deref(), &staging)?;
-        for item in &missing {
-            fs::rename(raw(&staging, item), raw(&state, item))?;
-        }
-        Ok(())
-    })();
-    let _ = fs::remove_dir_all(&staging);
-    result?;
+    let proms = (prom, io_prom);
+    crate::stores::add(stores, dir, build, &missing, "state.pipe-flash", proms)?;
     Ok(Some(
         missing
             .iter()

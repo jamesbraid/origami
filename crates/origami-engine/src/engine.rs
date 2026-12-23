@@ -12,7 +12,7 @@ use crate::{
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
 use origami_machine::stores::FirmwareSet;
-use origami_machine::Build;
+use origami_machine::{describe, Build, Drive};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -66,6 +66,18 @@ pub trait Engine: Send + Sync {
     /// Check `m` against the rules every engine shares and the engine's own.
     /// Reads the machine directory, never writes it.
     fn validate(&self, m: &Machine, dir: &MachineDir) -> Report;
+
+    /// What this engine refuses in `m`, resolved as `build`, beyond what its
+    /// description says. May start a program.
+    fn problems(&self, _m: &Machine, _build: &Build) -> Vec<describe::Problem> {
+        vec![]
+    }
+
+    /// Whether this engine holds guest writes to `drive` outside its image,
+    /// where no other engine sees them.
+    fn holds_writes(&self, _dir: &MachineDir, _drive: &Drive) -> bool {
+        false
+    }
 
     /// Refuse a create this engine cannot finish, before it downloads
     /// anything. Reads nothing of the machine.

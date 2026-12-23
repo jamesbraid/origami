@@ -2,10 +2,12 @@
 //! that has it build one of those machines.
 
 use crate::ENGINE;
+use origami_machine::describe::Problem;
+use origami_machine::model::Machine;
 use origami_machine::supervisor::{ChildIo, Io, ManagedChild};
 use origami_machine::{settings, Build, Description, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -112,6 +114,49 @@ pub fn program_for(qemu: &Path, arch: &str) -> PathBuf {
 fn ask(qemu: &Path, limit: Option<Duration>) -> std::result::Result<Value, String> {
     ask_machineless(qemu, limit, |qmp| {
         qmp.execute(&QuerySgiMachines {}).map_err(|e| e.to_string())
+    })
+}
+
+/// Why `qemu` would not build the machine, in its own judgement. A QEMU
+/// without the command is one whose description says all it knows.
+pub fn check(qemu: &Path, machine: &Machine, build: &Build) -> Vec<Problem> {
+    #[derive(Deserialize)]
+    struct Reply {
+        problems: Vec<Problem>,
+    }
+    let query = CheckSgiMachine {
+        machine: build.machine.clone(),
+        topology: build.topology.clone(),
+        population: build.cpus_per_node.clone(),
+        processor: build.processor.id.clone(),
+        memory_per_node_mib: machine.memory.per_node_mib,
+        graphics: machine
+            .graphics
+            .iter()
+            .map(|pipe| json!({"slot": pipe.slot, "family": pipe.family, "product": pipe.product}))
+            .collect(),
+        boards: machine
+            .boards
+            .iter()
+            .map(|board| json!({"slot": board.slot, "product": board.board}))
+            .collect(),
+    };
+    let limit = Some(crate::runtime::PROBE_TIMEOUT);
+    let reply = ask_machineless(qemu, limit, |qmp| match qmp.execute(&query) {
+        Err(qapi::ExecuteError::Qapi(error))
+            if error.class == qapi::ErrorClass::CommandNotFound =>
+        {
+            Ok(json!({"problems": []}))
+        }
+        reply => reply.map_err(|error| error.to_string()),
+    });
+    let problems = reply.and_then(|reply| {
+        let reply: Reply = serde_json::from_value(reply).map_err(|error| error.to_string())?;
+        Ok(reply.problems)
+    });
+    problems.unwrap_or_else(|error| {
+        let message = format!("cannot ask {} about the machine: {error}", qemu.display());
+        vec![Problem::new("engine", "system", message)]
     })
 }
 
@@ -400,6 +445,24 @@ fn without_sigpipe<T>(f: impl FnOnce() -> T) -> T {
     }
     #[cfg(not(unix))]
     f()
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+struct CheckSgiMachine {
+    machine: String,
+    topology: String,
+    population: Vec<u32>,
+    processor: String,
+    memory_per_node_mib: u32,
+    graphics: Vec<Value>,
+    boards: Vec<Value>,
+}
+
+impl qapi::Command for CheckSgiMachine {
+    type Ok = Value;
+    const NAME: &'static str = "check-sgi-machine";
+    const ALLOW_OOB: bool = false;
 }
 
 #[derive(serde::Serialize)]

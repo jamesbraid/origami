@@ -12,11 +12,12 @@ use origami_engine::{
     RunProblem, RunState, Session, Stop, Wake, Wiring,
 };
 use origami_machine::control::Record;
+use origami_machine::describe::Problem;
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
 use origami_machine::stores::{FirmwareSet, StorePreparer};
 use origami_machine::supervisor::{ChildIo, Io, ManagedChild};
-use origami_machine::Build;
+use origami_machine::{Build, Drive};
 use origami_protocol::Stream;
 use qapi::qmp;
 use serde::{Deserialize, Serialize};
@@ -176,6 +177,17 @@ impl Engine for QemuEngine {
             Ok(_) => Report::default(),
             Err(error) => Report::error_of(&*error),
         }
+    }
+
+    fn problems(&self, m: &Machine, build: &Build) -> Vec<Problem> {
+        if crate::describe_v3::launch_data(build).is_ok_and(|data| data.is_some()) {
+            return vec![];
+        }
+        crate::describe::check(&self.rt.qemu_for_build(build), m, build)
+    }
+
+    fn holds_writes(&self, dir: &MachineDir, drive: &Drive) -> bool {
+        dir.holds_writes("overlays", &[".diff.chd"], drive)
     }
 
     fn preflight_create(&self) -> Result<()> {

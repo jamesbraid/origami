@@ -8,11 +8,12 @@ use origami_engine::{
     DriveFormats, DriveKind, Engine, EngineInfo, IdentityKind, LaunchPlan, MachineId, Report,
     Result, RunnerOptions, Session, Wake, Wiring,
 };
+use origami_machine::describe::Problem;
 use origami_machine::dir::MachineDir;
 use origami_machine::files::Texts;
 use origami_machine::model::Machine;
 use origami_machine::stores::FirmwareSet;
-use origami_machine::Build;
+use origami_machine::{Build, Drive};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -87,6 +88,23 @@ fn pin() -> Option<String> {
     (rev.len() >= 7 && rev.bytes().all(|b| b.is_ascii_hexdigit())).then(|| rev.to_owned())
 }
 
+impl IrisEngine {
+    /// The rules only iris has.
+    fn check_rules(&self, m: &Machine, build: &Build) -> Result<()> {
+        let file = m.to_file();
+        if self.options.sockets.private_dir().is_some() {
+            crate::config::check_private(&file)?;
+        } else {
+            crate::config::check(&file)?;
+        }
+        let data = describe::data(build)?;
+        let mib = m.memory.per_node_mib;
+        describe::banks_for(mib, &data.bank_sizes, data.banks)
+            .map(|_| ())
+            .ok_or_else(|| format!("{mib} MiB cannot be made from iris's banks").into())
+    }
+}
+
 impl Engine for IrisEngine {
     fn starts_muted(&self) -> origami_engine::StartMute {
         self.options.start_mute()
@@ -156,23 +174,24 @@ impl Engine for IrisEngine {
         if m.engine.id != ENGINE {
             return Report::error(format!("the machine is for {}, not iris", m.engine.id));
         }
-        let file = m.to_file();
-        let checked = origami_machine::validate(&machines, dir.path(), &file).and_then(|build| {
-            if self.options.sockets.private_dir().is_some() {
-                crate::config::check_private(&file)?;
-            } else {
-                crate::config::check(&file)?;
-            }
-            let data = describe::data(&build)?;
-            let mib = m.memory.per_node_mib;
-            describe::banks_for(mib, &data.bank_sizes, data.banks)
-                .map(|_| ())
-                .ok_or_else(|| format!("{mib} MiB cannot be made from iris's banks").into())
-        });
-        match checked {
+        match origami_machine::validate(&machines, dir.path(), &m.to_file())
+            .and_then(|build| self.check_rules(m, &build))
+        {
             Ok(()) => Report::default(),
             Err(error) => Report::error_of(&*error),
         }
+    }
+
+    fn problems(&self, m: &Machine, build: &Build) -> Vec<Problem> {
+        let refused = self.check_rules(m, build).err();
+        refused
+            .map(|error| Problem::new("engine", "system", error))
+            .into_iter()
+            .collect()
+    }
+
+    fn holds_writes(&self, dir: &MachineDir, drive: &Drive) -> bool {
+        dir.holds_writes("iris-overlays", &[".diff.chd", ".overlay"], drive)
     }
 
     fn prepare_stores(&self, o: &Build, proms: &FirmwareSet, state: &Path) -> Result<()> {
