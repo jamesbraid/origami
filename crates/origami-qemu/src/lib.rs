@@ -7,6 +7,8 @@ use origami_machine::addressing::Addresses;
 use origami_machine::{MachineFile, Machines, Offering, Result};
 use std::path::Path;
 
+#[cfg(test)]
+mod argv_tests;
 pub mod audio;
 pub mod catalogue;
 pub mod control;

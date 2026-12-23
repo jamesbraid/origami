@@ -1558,7 +1558,9 @@ fn a_failed_format4_upgrade_changes_nothing() {
 fn upgrade_removes_a_retired_setting_only_where_qemu_no_longer_takes_it() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
-    let machine = support::create(root, "o2", "o2", &["--set", "timer-cpu-time=on"]);
+    let settings = ["timer-cpu-time=on", "password-clear-input=1"];
+    let settings = ["--set", settings[0], "--set", settings[1]];
+    let machine = support::create(root, "o2", "o2", &settings);
     let path = machine.to_str().unwrap();
     let saved = || fs::read_to_string(machine.join("machine.toml")).unwrap();
     let with_retired = |args: &[&str]| {
