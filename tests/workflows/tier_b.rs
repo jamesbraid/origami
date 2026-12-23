@@ -264,7 +264,12 @@ fn check_vnc_non_black(tcp: &mut TcpStream) -> Result<(), String> {
         let rht = u16::from_be_bytes([rh[6], rh[7]]) as usize;
         let mut px = vec![0u8; rw * rht * bpp];
         tcp.read_exact(&mut px).map_err(|e| e.to_string())?;
-        if px.iter().any(|&b| b != 0) {
+        let is_non_black = if bpp >= 4 {
+            px.chunks_exact(bpp).any(|p| p[..3].iter().any(|&b| b != 0))
+        } else {
+            px.iter().any(|&b| b != 0)
+        };
+        if is_non_black {
             any_non_black = true;
             break;
         }
