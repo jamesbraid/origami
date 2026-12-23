@@ -2,10 +2,8 @@
 //! PROM and let the launcher build flash and NVRAM files under its own
 //! names. Format 2 machines predate the module controller NVRAM store.
 //! Formats 1 to 3 name their graphics with one word, which becomes the
-//! pipes the description describes. Format 4 keeps QEMU's options in `[qemu]`,
-//! which format 5 moves to `[engine]`, and format 6 keeps in host.toml with
-//! the rest that is about this computer. Formats 4 and 5 are read as they
-//! are; each step before them ends at format 4. A current machine gains the flash store
+//! pipes the description describes. Formats 4 and 5 are read as they are; each
+//! step before them ends at format 4. A current machine gains the flash store
 //! each InfiniteReality pipe slot has had since QEMU gave it one.
 
 use crate::error::{Kind, Kinded};
@@ -527,7 +525,7 @@ fn current_switches(value: &str, nodes: u32) -> String {
     value.split(',').map(current).collect::<Vec<_>>().join(",")
 }
 
-/// Refuse a machine.toml that needs `origami upgrade` before it can be read.
+/// Refuse a machine.toml that needs `origami config upgrade` before it can be read.
 pub(crate) fn check_readable(text: &str, dir: &Path) -> Result<()> {
     let path = dir.join(crate::files::MACHINE);
     let (path, dir) = (path.display(), dir.display());
@@ -541,7 +539,7 @@ pub(crate) fn check_readable(text: &str, dir: &Path) -> Result<()> {
     if let Some(release) = release {
         return Err(Kinded::new(
             Kind::NeedsUpgrade,
-            format!("{path} is from Origami {release}; upgrade it once with origami upgrade {dir}"),
+            format!("{path} is from Origami {release}; upgrade it once with origami config upgrade -m {dir}"),
         )
         .into());
     }
@@ -555,7 +553,7 @@ pub(crate) fn check_readable(text: &str, dir: &Path) -> Result<()> {
             Kind::NeedsUpgrade,
             format!(
                 "{path} stores a node board, which the machine list no longer takes apart from the \
-                 topology; upgrade it once with origami upgrade {dir}"
+                 topology; upgrade it once with origami config upgrade -m {dir}"
             ),
         )
         .into());
@@ -566,7 +564,7 @@ pub(crate) fn check_readable(text: &str, dir: &Path) -> Result<()> {
     if serial.is_some_and(toml::Value::is_integer) {
         return Err(format!(
             "{path} has the emu-id as [identity] serial, as an unreleased build wrote it; upgrade \
-             it once with origami upgrade {dir}"
+             it once with origami config upgrade -m {dir}"
         )
         .into());
     }
@@ -776,7 +774,7 @@ pub(crate) fn unlisted_topology(engine: &str, name: &str) -> String {
         .collect();
     if !now.is_empty() {
         return format!(
-            "topology '{name}' is {} in this QEMU; upgrade the machine once with origami upgrade",
+            "topology '{name}' is {} in this QEMU; upgrade the machine once with origami config upgrade",
             if now.len() == 1 {
                 format!("now {}", now[0])
             } else {

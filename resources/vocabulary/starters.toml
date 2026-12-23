@@ -1,6 +1,5 @@
-# Machines that can be created by name, in listing order. Each is a definition fragment.
-# No graphics means the arrangement's own default; an engine is named where several build
-# the machine and the starter is for one.
+# Machines that can be created by name, in listing order. No graphics means the arrangement's
+# own default; an engine is named where the starter is for one of several.
 
 [[starter]]
 id = "indy"

@@ -1,9 +1,5 @@
-//! The machines iris runs, in the product's neutral form.
-//!
-//! iris lists no machines in a form we can read, so this is authored here from
-//! its source: `MachineProfile` and `GraphicsBoard` in its `config.rs`, and
-//! the `CPUS` of each machine. Names are the vocabulary's and QEMU's; iris's
-//! own are in `resources/vocabulary/engines/iris.toml`.
+//! The machines iris runs. It lists none in a form we can read, so they are
+//! written here from `config.rs` and the `CPUS` of each machine in its source.
 
 use crate::ENGINE;
 use origami_engine::Result;

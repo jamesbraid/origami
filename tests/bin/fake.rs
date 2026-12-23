@@ -49,11 +49,8 @@
 //! - `serve-fails`: `instigator serve` writes to its output and its capture
 //!   directory, then exits with status 7 (with `--json`: a `stopped` error
 //!   line and status 1);
-//! - `refuse=TEXT`: with `schema-4`, QEMU would not build a machine it is asked
-//!   about, for the reason TEXT;
-//! - `schema-4`: QEMU describes its machines in schema 4, and it and the init
-//!   tool take only a machine spelled from that; without it they are of
-//!   version 3;
+//! - `refuse=TEXT`: with `schema-4`, QEMU refuses any machine, saying TEXT;
+//! - `schema-4`: QEMU and the init tool speak schema 4, not version 3;
 //! - `json`: `instigator --version` says v0.6.0 and `serve --json` writes the
 //!   events of one machine's start, then exits 0 when it leaves;
 //! - `hold-loading`: with `json`, the installer load stops at 42% until the

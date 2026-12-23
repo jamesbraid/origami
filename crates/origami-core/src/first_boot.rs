@@ -21,7 +21,7 @@ pub fn apply_first_boot(engine: &dyn Engine, dir: &Path) -> Result<Report> {
     }
     let _lock = control::lock_for_edit(dir, "applying its first-boot settings")?;
     let mut loaded = open(engine, dir)?;
-    let build = loaded.build()?.clone();
+    let build = loaded.build()?;
     let applied = nvram::apply_first_boot(dir, &build, &mut loaded.file)?;
     if applied.is_empty() {
         return Ok(report);

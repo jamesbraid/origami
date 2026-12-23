@@ -289,7 +289,7 @@ pub struct CreateRequest {
     /// An [`OfferingSummary::id`].
     pub offering: String,
     /// An [`EngineSummary::id`] that lists the configuration; without it the
-    /// first engine that does. The machine keeps this engine for life.
+    /// first engine that does.
     pub engine: Option<String>,
     pub memory_per_node_mib: Option<u32>,
     /// A graphics product, or `none`; without it the topology's default pipe.
@@ -1060,7 +1060,7 @@ impl Core {
             .map_err(|_| CoreError::new(ErrorKind::NotFound, format!("there is no machine {key}")))
     }
 
-    /// Upgrade the stopped machine at `key` as `origami upgrade` does, on the
+    /// Upgrade the stopped machine at `key` as `origami config upgrade` does, on the
     /// engine its file names or else the first. May download: off the UI thread.
     pub fn upgrade_machine(&self, key: &str) -> CoreResult<Report> {
         self.upgrade_machine_with(key, None, None)
@@ -1259,7 +1259,7 @@ impl Core {
             return Err(CoreError::new(
                 ErrorKind::NeedsUpgrade,
                 format!(
-                    "{} is from an older Origami; upgrade it once with origami upgrade {}",
+                    "{} is from an older Origami; upgrade it once with origami config upgrade -m {}",
                     path.display(),
                     path.display()
                 ),

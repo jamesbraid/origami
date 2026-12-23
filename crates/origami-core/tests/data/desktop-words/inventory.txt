@@ -362,7 +362,7 @@
 "{name} could not be moved to the trash."
 "{name} is running. Power off to remove it."
 "{} could not be deleted."
-"{} is from an older Origami; upgrade it once with origami upgrade {}"
+"{} is from an older Origami; upgrade it once with origami config upgrade -m {}"
 
 == origami-core/src/facade/cpu.rs
 "CPU load is not readable yet: {error}"
@@ -1843,16 +1843,16 @@
 "the one-processor IP59 Tezro tower was removed; the one-processor Tezro is the IP53 board, tezro-one-processor"
 "the secondary cache comes from the processor module"
 "topology "
-"topology '{name}' is {} in this QEMU; upgrade the machine once with origami upgrade"
+"topology '{name}' is {} in this QEMU; upgrade the machine once with origami config upgrade"
 "topology '{name}' was removed: {reason}"
 "topology '{topology}' was a clock option of {now} and the machine names processor {}"
 "topology {topology} is now {now}{}"
 "topology {topology} no longer names a board"
 "upgrading it"
 "{engine} has no topology '{name}'"
-"{path} has the emu-id as [identity] serial, as an unreleased build wrote it; upgrade it once with origami upgrade {dir}"
-"{path} is from Origami {release}; upgrade it once with origami upgrade {dir}"
-"{path} stores a node board, which the machine list no longer takes apart from the topology; upgrade it once with origami upgrade {dir}"
+"{path} has the emu-id as [identity] serial, as an unreleased build wrote it; upgrade it once with origami config upgrade -m {dir}"
+"{path} is from Origami {release}; upgrade it once with origami config upgrade -m {dir}"
+"{path} stores a node board, which the machine list no longer takes apart from the topology; upgrade it once with origami config upgrade -m {dir}"
 "{} has an unsupported format"
 "{} is not {} bytes; move it aside to upgrade"
 "{} lacks {}.raw that its new topology needs; recreate the machine"
@@ -1998,7 +1998,7 @@
 "{what} is not started on Android"
 
 == origami-machine/src/stores.rs
-"missing machine state {}. Add it with origami upgrade {}"
+"missing machine state {}. Add it with origami config upgrade -m {}"
 "missing machine state {}. Restore it from a backup, or create a new machine with origami create and attach this machine's disks"
 
 == origami-machine/src/supervisor.rs

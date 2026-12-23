@@ -67,7 +67,7 @@ const IP27_CLOCK_CELLS: std::ops::RangeInclusive<usize> = 0x7ff9..=0x7fff;
 const STORE: &str = "nvram0";
 
 impl Layout {
-    pub fn for_offering(build: &Build) -> Result<Self> {
+    pub fn for_build(build: &Build) -> Result<Self> {
         let topology = build.topology.as_str();
         let layout = if BASEIO_TOPOLOGIES.contains(&topology) {
             Layout::BaseIo
@@ -428,7 +428,7 @@ fn store_path(dir: &Path) -> PathBuf {
 
 /// Read `dir`'s PROM environment store. The caller holds the edit lock.
 pub fn open(dir: &Path, build: &Build) -> Result<Store> {
-    let layout = Layout::for_offering(build)?;
+    let layout = Layout::for_build(build)?;
     let path = store_path(dir);
     let data = fs::read(&path).map_err(|error| {
         crate::error::Kinded::new(
@@ -448,7 +448,7 @@ pub fn console_choice(dir: &Path, build: &Build, file: &crate::MachineFile) -> O
     if let Some(pending) = file.firstboot.as_ref().and_then(|f| f.nvram.get("console")) {
         return Some(pending.clone());
     }
-    let layout = Layout::for_offering(build).ok()?;
+    let layout = Layout::for_build(build).ok()?;
     let data = fs::read(store_path(dir)).ok()?;
     let store = Store::new(layout, data).ok()?;
     layout
@@ -481,7 +481,7 @@ pub fn prefer_serial_console(
     build: &Build,
     file: &mut crate::MachineFile,
 ) -> Result<Console> {
-    let Ok(layout) = Layout::for_offering(build) else {
+    let Ok(layout) = Layout::for_build(build) else {
         return Ok(Console::Unsupported);
     };
     let path = store_path(dir);
@@ -519,7 +519,7 @@ pub fn apply_first_boot(
     let Some(firstboot) = file.firstboot.as_ref().filter(|f| !f.nvram.is_empty()) else {
         return Ok(vec![]);
     };
-    let layout = Layout::for_offering(build)?;
+    let layout = Layout::for_build(build)?;
     let path = store_path(dir);
     let data = fs::read(&path).map_err(|error| {
         crate::error::Kinded::new(
@@ -675,7 +675,7 @@ mod tests {
     fn the_origin_3000_family_keeps_the_baseio_layout() {
         let machines = crate::test_machines();
         let build = &crate::preset(&machines, "origin3200").unwrap();
-        assert_eq!(Layout::for_offering(build).unwrap(), Layout::BaseIo);
+        assert_eq!(Layout::for_build(build).unwrap(), Layout::BaseIo);
         let nvram = store(Layout::BaseIo, ORIGIN3200);
         nvram.check().unwrap();
         assert_eq!(nvram.get("console").unwrap().1, "d");

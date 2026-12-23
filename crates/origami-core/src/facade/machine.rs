@@ -797,9 +797,8 @@ impl Machine {
         self.inner.on_engine(Some(engine), &[], || Ok(()))
     }
 
-    /// [`start`](Self::start) on the engine `engine` names, which the machine
-    /// is on from then on if the start succeeds. A part named in `stand_ins`
-    /// may be another than the one the machine records.
+    /// [`start`](Self::start) on `engine`, and stay there if it succeeds, taking
+    /// another part for each that `stand_ins` names.
     pub fn start_on(&self, engine: Option<&str>, stand_ins: &[String]) -> CoreResult<Operation> {
         let inner = &self.inner;
         let mut run = inner.run.lock().unwrap();

@@ -1733,8 +1733,7 @@ fn new_machine_dialog(
     let g = adw::PreferencesGroup::builder()
         .title(UiString::Machine.text())
         .build();
-    // The engine comes first: it decides which models are offered, and the
-    // machine keeps it for life.
+    // The engine comes first: it decides which models are offered.
     let known = app.core.engines();
     let engines: Vec<String> = known.iter().map(|e| e.id.clone()).collect();
     let engine = adw::ComboRow::builder()

@@ -704,9 +704,8 @@ impl Staged<'_> {
         Ok(())
     }
 
-    /// Write the stores and the machine's files. Those are written beside
-    /// their targets first and moved into place last, so a failure on the
-    /// way leaves the old ones.
+    /// Write the stores, then move the machine's new files into place, so a
+    /// failure on the way leaves the old ones.
     fn commit(&mut self) -> Result<()> {
         let files = match self.dirty {
             true => Some(origami_machine::files::Staged::new(self.dir, &self.file)?),

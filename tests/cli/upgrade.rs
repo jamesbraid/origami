@@ -1,4 +1,4 @@
-//! `origami upgrade` on machine directories laid out as Origami 0.1.1 left
+//! `origami config upgrade` on machine directories laid out as Origami 0.1.1 left
 //! them: the machine.toml its create wrote, the PROM copy in firmware/, and
 //! the state files its first run made. Also on format 2 machines, laid out
 //! as Origami 0.2.1's create and first run left them.
@@ -176,7 +176,7 @@ fn origin200_upgrades_once_and_keeps_its_nvram_drives_and_forwards() {
     assert!(
         // macOS reports temporary directories through the /private symlink.
         stderr(&output).contains(&format!(
-            "origami upgrade {}",
+            "origami config upgrade -m {}",
             dunce::canonicalize(&machine).unwrap().display()
         )),
         "{}",
@@ -517,7 +517,7 @@ fn format2_origin200_gains_module_nvram_and_keeps_everything_else() {
     assert!(!output.status.success());
     assert!(
         stderr(&output).contains(&format!(
-            "is from Origami 0.2; upgrade it once with origami upgrade {}",
+            "is from Origami 0.2; upgrade it once with origami config upgrade -m {}",
             dunce::canonicalize(&machine).unwrap().display()
         )),
         "{}",
@@ -878,7 +878,7 @@ fn a_current_machine_gains_the_pipe_flash_and_keeps_its_state() {
     let output = origami(root.path(), &["config", "validate", "-m", path]);
     assert!(!output.status.success());
     assert!(
-        stderr(&output).contains("io3-kona-flash.raw. Add it with origami upgrade"),
+        stderr(&output).contains("io3-kona-flash.raw. Add it with origami config upgrade"),
         "{}",
         stderr(&output)
     );
@@ -1261,7 +1261,7 @@ fn every_earlier_topology_name_upgrades_to_the_one_the_catalogue_now_has() {
             // refusal says how to move on.
             assert!(!output.status.success(), "{name}");
             assert!(
-                stderr(&output).contains("origami upgrade"),
+                stderr(&output).contains("origami config upgrade"),
                 "{name}: {}",
                 stderr(&output)
             );
@@ -1432,7 +1432,7 @@ fn an_unreleased_builds_identity_serial_becomes_the_emu_id() {
     assert!(!output.status.success());
     assert!(
         stderr(&output).contains("[identity] serial")
-            && stderr(&output).contains("origami upgrade"),
+            && stderr(&output).contains("origami config upgrade"),
         "{}",
         stderr(&output)
     );

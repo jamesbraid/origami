@@ -119,11 +119,11 @@ or a disk image on the pane to start a new machine from it.
 
 A machine made by an older release says **Needs upgrade** in the library and
 cannot start. Open it and choose Upgrade (on Linux, its card in the window
-offers Upgrade, and a toast says when it is done). This is [`origami upgrade`](usage.md#upgrading-a-machine):
+offers Upgrade, and a toast says when it is done). This is [`origami config upgrade`](usage.md#upgrading-a-machine):
 flash, NVRAM, drives, network settings and the Ethernet address are kept, and
 what the guest will notice at its next boot is listed when it is done. A
 machine that needs firmware to be rebuilt downloads it. If that fails, the
-message gives the `origami upgrade` command that takes local firmware files.
+message gives the `origami config upgrade` command that takes local firmware files.
 If an upgrade fails, the reason is shown. The machine file stays as it was unless the upgrade had already rewritten it.
 On macOS a failed upgrade that needs firmware offers Choose firmware files…, and a
 successful one shows a brief toast naming the machine.

@@ -1,10 +1,5 @@
-//! What an engine can build, in its own names, and one machine resolved
-//! against that.
-//!
-//! A [`Description`] lists topologies: what each takes for processors, node
-//! populations, memory, boards and settings. [`Description::build`] picks one
-//! machine out of it. The [`Build`] is what a launch reads; it is computed
-//! when needed, never stored and never listed by an engine.
+//! What an engine can build, in its own names, and the one machine a launch
+//! reads: a [`Build`], computed from a [`Description`] when needed, never stored.
 
 use crate::{graphics, profiles, settings, vocabulary, Machine, MachineFile, Result};
 use serde::Deserialize;
@@ -341,9 +336,8 @@ pub struct Build {
     pub engine: BTreeMap<String, serde_json::Value>,
 }
 
-/// A short spelling of an arrangement, its population and its processor:
-/// `origin200.2.r10000-180mhz-1mb`. The processor is left out where there is
-/// no choice of one.
+/// Such as `origin200.2.r10000-180mhz-1mb`. The processor is left out where
+/// there is no choice of one.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ConfigurationId {
     pub arrangement: String,
@@ -438,9 +432,8 @@ impl Difference {
 const SCHEMA: u64 = 4;
 
 impl Description {
-    /// The description in `reply`, which `engine` gave: machine types, each
-    /// with its topologies. A newer minor version reads, its new fields
-    /// ignored.
+    /// The description in `reply`, which `engine` gave. New fields of a later
+    /// minor version are ignored.
     pub fn read(engine: &str, reply: serde_json::Value) -> Result<Self> {
         #[derive(Deserialize)]
         struct Reply {
@@ -643,9 +636,8 @@ impl Description {
         own.or_else(listed).map(String::as_str)
     }
 
-    /// What the engine makes of the identity, parts and option boards `file`
-    /// records: what stops it, and what it leaves out. A part named in
-    /// `stand_ins` may be another than the one recorded.
+    /// What stops the engine at the identity, parts and option boards in `file`,
+    /// and what it leaves out. `stand_ins` names parts it may replace.
     pub fn check_parts(
         &self,
         build: &Build,

@@ -1,7 +1,5 @@
-//! The files a machine is kept in. `machine.toml` says what the machine is
-//! and nothing about this computer or the engine that runs it; `host.toml`
-//! holds where its disks are, how it is networked and what each engine was
-//! told. The rest of Origami sees the two joined, as a [`MachineFile`].
+//! A machine's two files: `machine.toml` says what it is, `host.toml` how this
+//! computer runs it. The rest of Origami sees them joined, as a [`MachineFile`].
 
 use crate::error::{Kind, Kinded};
 use crate::model::{EngineChoice, FirmwareRecord, FirstBoot};
@@ -18,15 +16,12 @@ use std::path::{Path, PathBuf};
 pub const MACHINE: &str = "machine.toml";
 pub const HOST: &str = "host.toml";
 
-/// The machine.toml format. Format 2 machines keep QEMU-created storage;
-/// format 3 adds the module controller NVRAM; format 4 stores each graphics
-/// pipe in place of one graphics name; format 5 names the engine in
-/// `[engine]` and records the firmware that seeded the stores; format 6
-/// moves everything about the host and the engine to host.toml.
+/// The machine.toml format. Format 6 moved what is about the host and the
+/// engine to host.toml; `migrate` reads the earlier ones.
 pub const MACHINE_FORMAT: u32 = 6;
 pub const HOST_FORMAT: u32 = 1;
 /// The formats of one file that are still read as they are. They are written
-/// in the current one on the first change or `origami upgrade`.
+/// in the current one on the first change or `origami config upgrade`.
 pub const FORMAT_WITH_QEMU_TABLE: u32 = 4;
 pub const FORMAT_WITH_ENGINE_TABLE: u32 = 5;
 
@@ -461,9 +456,8 @@ pub fn read_machine(dir: &Path) -> Result<MachineFile> {
     })
 }
 
-/// A machine's new files, written beside the ones they replace. Dropped
-/// unpublished, they are removed and the machine is as it was. The caller
-/// holds the machine's edit lock.
+/// A machine's new files, beside the ones they replace and removed unless
+/// published. The caller holds the machine's edit lock.
 pub struct Staged {
     dir: PathBuf,
 }
@@ -554,9 +548,8 @@ pub fn write_machine(dir: &Path, file: &MachineFile) -> Result<()> {
     Staged::new(dir, file)?.publish()
 }
 
-/// Keep an earlier format's machine.toml as `machine.toml.format<N>`, so a
-/// release that reads only N still has it. Returns the copy's path, or None
-/// when the file is current or absent.
+/// Keep an earlier format's machine.toml, for a release that reads only that.
+/// Returns the copy's path.
 fn keep_older_format(dir: &Path) -> Result<Option<PathBuf>> {
     let Ok(text) = fs::read_to_string(dir.join(MACHINE)) else {
         return Ok(None);

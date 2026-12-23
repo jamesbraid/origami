@@ -1,5 +1,4 @@
-# Arrangement ids are stored in machine.toml; the first is the default. `name` is shown in
-# listings, `picker-name` where another arrangement has that name, `label` replaces the
+# Arrangement ids are stored in machine.toml; the first is the default. `label` replaces the
 # product name, `model` picks another as-shipped rule, `board` is the system board.
 
 [[product]]

@@ -1,9 +1,5 @@
-//! The guest's clock, passed between iris and QEMU.
-//!
-//! Both keep what the clock chip needs to go on ticking while the machine is
-//! off in a file of the same bytes: a tag naming the chip, then the host's time
-//! at the save. A DS1685's adds the guest's time. iris reads
-//! `<store>.raw.clock`, QEMU the store `<store>-clock`.
+//! The guest's clock, passed between iris's `<store>.raw.clock` and QEMU's store
+//! `<store>-clock`: a tag naming the chip, the host's time and a DS1685's own.
 
 use origami_machine::describe::Store;
 use origami_machine::stores::state_path;

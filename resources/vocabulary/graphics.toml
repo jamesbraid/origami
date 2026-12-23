@@ -1,6 +1,5 @@
-# Graphics boards by family and board id, both stored in machine.toml. Names are what
-# listings show. `no-prom-console` boards leave the PROM on
-# the serial line. A part number is given only where a source better than a parts list has it.
+# Boards by family and board id, both stored in machine.toml. `no-prom-console` leaves the
+# PROM on the serial line. A part number needs a better source than a parts list.
 
 [[family]]
 id = "newport"

@@ -218,7 +218,7 @@ pub struct OrigamiCreateRequest {
     pub boot_prom: Option<String>,
     pub io_prom: Option<String>,
     /// An `OrigamiEngineInfo::id` that lists the offering; without it the
-    /// first engine that does. The machine keeps it for life.
+    /// first engine that does.
     pub engine: Option<String>,
     pub system_disk: Option<OrigamiSystemDisk>,
     /// The ID and Ethernet address to give the machine instead of the next free ones.

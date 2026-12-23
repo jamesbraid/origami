@@ -36,9 +36,8 @@ impl MachineDir {
         crate::resolve(&self.0, value)
     }
 
-    /// Whether guest writes to `drive` are held outside its image: in an
-    /// overlay under `folder`, or in a file beside the image with one of the
-    /// `suffixes`. What cannot be looked at counts as there.
+    /// Whether guest writes to `drive` are held under `folder`, or beside its
+    /// image with one of `suffixes`. What cannot be looked at counts as there.
     pub fn holds_writes(&self, folder: &str, suffixes: &[&str], drive: &Drive) -> bool {
         let there = |path: PathBuf| match path.symlink_metadata() {
             Ok(_) => true,

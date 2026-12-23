@@ -20,7 +20,8 @@ Changed:
   machines still open, and are split at the first change or by
   `origami config upgrade`, which keeps the old file. An older Origami cannot
   read the new files.
-- `[qemu] extra-args` moves to `[engines.qemu] extra-args` in `host.toml`.
+- `[qemu] extra-args` moves to `[engines.qemu] extra-args` in `host.toml`, and
+  each engine's options in `[engine.private]` move to `[engines.ID]` there.
 
 Fixed:
 

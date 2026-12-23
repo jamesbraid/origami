@@ -53,7 +53,7 @@ pub fn check_state(dir: &Path, build: &Build) -> Result<()> {
             // A pipe's flash holds nothing a new one cannot start with.
             if item.initial == "kona-flash" {
                 return Err(format!(
-                    "missing machine state {}. Add it with origami upgrade {}",
+                    "missing machine state {}. Add it with origami config upgrade -m {}",
                     path.display(),
                     dir.display()
                 )
@@ -76,9 +76,8 @@ pub fn missing<'a>(dir: &Path, build: &'a Build) -> Vec<&'a Store> {
     build.stores.iter().filter(lacks).collect()
 }
 
-/// Create the stores `missing` names, as `create` would have made them, and
-/// leave every other file alone. The engine makes a whole set in `staging`,
-/// a name under the machine directory, and only these move out of it.
+/// Create only the stores `missing` names. The engine makes a whole set in
+/// `staging`, a name under the machine directory, and these move out of it.
 pub fn add(
     stores: &dyn StorePreparer,
     dir: &Path,
