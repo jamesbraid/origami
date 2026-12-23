@@ -203,8 +203,6 @@ pub struct Exceptions {
     pub graphics: Vec<GraphicsName>,
     #[serde(default, rename = "board")]
     pub boards: Vec<BoardName>,
-    #[serde(default, rename = "input")]
-    pub inputs: Vec<Input>,
     #[serde(default, rename = "stand-in")]
     pub stand_ins: Vec<StandIn>,
 }
@@ -237,15 +235,6 @@ pub struct GraphicsName {
 pub struct BoardName {
     pub id: String,
     pub name: String,
-}
-
-/// A machine input a starter sets on this engine.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Input {
-    pub starter: String,
-    pub name: String,
-    pub value: String,
 }
 
 /// A part the engine may present in place of one it cannot build.
@@ -496,11 +485,6 @@ impl Vocabulary {
             for board in &exceptions.boards {
                 require(self.board(&board.id).is_some(), || {
                     format!("option board {}", board.id)
-                })?;
-            }
-            for input in &exceptions.inputs {
-                require(self.starter(&input.starter).is_some(), || {
-                    format!("starter {}", input.starter)
                 })?;
             }
             for stand_in in &exceptions.stand_ins {
@@ -780,14 +764,6 @@ impl Exceptions {
             .find(|b| b.name == name)
             .map_or(name, |b| &b.id)
     }
-
-    /// The inputs a starter sets on this engine, as (name, value).
-    pub fn inputs<'a>(&'a self, starter: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
-        self.inputs
-            .iter()
-            .filter(move |i| i.starter == starter)
-            .map(|i| (i.name.as_str(), i.value.as_str()))
-    }
 }
 
 #[cfg(test)]
@@ -1056,16 +1032,6 @@ mod tests {
                 *want
             );
         }
-        let o2: Vec<_> = v.qemu.inputs("o2").collect();
-        assert_eq!(
-            o2,
-            [
-                ("password-clear-input", "1"),
-                ("rom-at29c040a-protection", "disabled"),
-                ("rom-at29c040a-lower-lock", "unlocked"),
-                ("rom-at29c040a-upper-lock", "unlocked"),
-            ]
-        );
     }
 
     fn octane() -> Configuration<'static> {
@@ -1180,7 +1146,7 @@ mod tests {
 
     /// The names in `qemu` that no QEMU this Origami drives has: the version 3
     /// list has some, schema 4 others.
-    fn stale(v: &Vocabulary, qemu: &Exceptions) -> Vec<String> {
+    fn stale(qemu: &Exceptions) -> Vec<String> {
         let (old, new) = (fixture(), schema_4());
         let offerings = items(&old["offerings"]);
         let topologies: Vec<_> = items(&new["machines"])
@@ -1203,15 +1169,6 @@ mod tests {
                 }
             }
         }
-        for input in &qemu.inputs {
-            let arrangement = &v.starter(&input.starter).unwrap().arrangement[..];
-            let known = topologies
-                .iter()
-                .any(|t| t["name"] == *arrangement && named(&t["properties"], "name", &input.name));
-            if !known {
-                stale.push(input.name.clone());
-            }
-        }
         for board in &qemu.boards {
             let known = topologies
                 .iter()
@@ -1227,7 +1184,7 @@ mod tests {
     #[test]
     fn a_stale_exception_is_found() {
         let v = get();
-        assert_eq!(stale(v, &v.qemu), Vec::<String>::new());
+        assert_eq!(stale(&v.qemu), Vec::<String>::new());
         let planted: Exceptions = toml::from_str(
             r#"
             [[processor]]
@@ -1237,14 +1194,10 @@ mod tests {
             [[board]]
             id = "pci-scsi-53c810"
             name = "gone"
-            [[input]]
-            starter = "o2"
-            name = "gone-input"
-            value = "1"
             "#,
         )
         .unwrap();
-        assert_eq!(stale(v, &planted), ["cpu0 on fuel", "gone-input", "gone"]);
+        assert_eq!(stale(&planted), ["cpu0 on fuel", "gone"]);
     }
 
     /// The device, bus, property and address names an engine uses.

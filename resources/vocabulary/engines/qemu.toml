@@ -17,25 +17,3 @@ name = "lsi53c810"
 [[board]]
 id = "1600sw-adapter"
 name = "1600sw-flat-panel-adapter"
-
-# Inputs a new O2 is made with. An O2 was booted to IRIX with these values;
-# they are not measurements of the hardware.
-[[input]]
-starter = "o2"
-name = "password-clear-input"
-value = "1"
-
-[[input]]
-starter = "o2"
-name = "rom-at29c040a-protection"
-value = "disabled"
-
-[[input]]
-starter = "o2"
-name = "rom-at29c040a-lower-lock"
-value = "unlocked"
-
-[[input]]
-starter = "o2"
-name = "rom-at29c040a-upper-lock"
-value = "unlocked"

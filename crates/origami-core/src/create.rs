@@ -44,17 +44,15 @@ pub fn create_product(
         return Err(errors.join("\n").into());
     }
     let arrangement = arrangement(&known, request)?;
-    let mut spec = MachineSpec {
+    let spec = MachineSpec {
         preset: String::new(),
         ..spec.clone()
     };
-    let given = std::mem::take(&mut spec.settings);
     let mut refusals = vec![];
     for (engine, machines) in &described {
         let id = engine.info().id;
         let resolved = machines.as_ref().map_err(ToString::to_string);
         let resolved = resolved.and_then(|machines| {
-            spec.settings = starter_inputs(&id, arrangement, given.clone());
             configuration(machines, arrangement, &spec, request)
                 .and_then(|build| Ok((machines, plan(machines, &spec, &build)?.offer, build)))
                 .map_err(|error| error.to_string())
@@ -143,35 +141,19 @@ fn needs(machines: &Description, topology: &Topology) -> String {
             _ => "--prom".to_owned(),
         })
         .collect();
-    let given = starter_inputs(&machines.engine, &topology.name, BTreeMap::new());
     let usual = MachineSpec::new("", "");
     let usual = configuration(machines, &topology.name, &usual, &Default::default());
     let settings = usual.map(|build| build.settings).unwrap_or_default();
     needs.extend(
         settings
             .iter()
-            .filter(|s| s.required && s.default.is_none() && !given.contains_key(&s.name))
+            .filter(|s| s.required && s.default.is_none())
             .map(|setting| format!("--set {}", setting.name)),
     );
     match needs.is_empty() {
         true => String::new(),
         false => format!("needs {}", needs.join(" and ")),
     }
-}
-
-/// The inputs a starter with this arrangement sets on the engine, under
-/// `given`.
-fn starter_inputs(
-    engine: &str,
-    arrangement: &str,
-    given: BTreeMap<String, String>,
-) -> BTreeMap<String, String> {
-    let starters = vocabulary::get().starters.iter();
-    starters
-        .filter(|starter| starter.arrangement == arrangement)
-        .fold(given, |given, starter| {
-            profiles::preset_inputs(engine, &starter.id, given)
-        })
 }
 
 fn configuration(
@@ -268,11 +250,7 @@ fn plan(machines: &Description, spec: &MachineSpec, preset_offer: &Build) -> Res
         _ => (offer, false),
     };
     let pipes = graphics::select(machines, &offer.topology, offer.nodes, &request)?;
-    let inputs = origami_machine::settings::resolve(
-        machines,
-        &offer,
-        profiles::preset_inputs(&machines.engine, &spec.preset, spec.settings.clone()),
-    )?;
+    let inputs = origami_machine::settings::resolve(machines, &offer, spec.settings.clone())?;
     origami_machine::validate_create_settings(
         &offer,
         spec.memory_per_node_mib,

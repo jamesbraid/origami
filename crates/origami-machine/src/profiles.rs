@@ -221,22 +221,6 @@ pub fn graphics_request<'a>(
     }
 }
 
-/// `given` with the inputs preset `name` sets on `engine` under them: `create
-/// --set` wins.
-pub fn preset_inputs(
-    engine: &str,
-    name: &str,
-    mut given: BTreeMap<String, String>,
-) -> BTreeMap<String, String> {
-    let preset = vocabulary::get().exceptions(engine);
-    for (setting, value) in preset.into_iter().flat_map(|e| e.inputs(name)) {
-        given
-            .entry(setting.to_string())
-            .or_insert_with(|| value.to_string());
-    }
-    given
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,34 +337,6 @@ mod tests {
             has_default_display(&machines, &preset, build)
                 .unwrap_or_else(|e| panic!("{}: {e}", build.id));
         }
-    }
-
-    #[test]
-    fn a_preset_sets_inputs_that_create_set_overrides() {
-        let given = |pairs: &[(&str, &str)]| {
-            pairs
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect::<BTreeMap<_, _>>()
-        };
-        let plain = preset_inputs("qemu", "o2", BTreeMap::new());
-        assert_eq!(plain["password-clear-input"], "1");
-        assert_eq!(plain["rom-at29c040a-protection"], "disabled");
-        assert_eq!(plain.len(), 4);
-        let overridden = preset_inputs(
-            "qemu",
-            "o2",
-            given(&[("password-clear-input", "0"), ("x", "y")]),
-        );
-        assert_eq!(overridden["password-clear-input"], "0");
-        assert_eq!(overridden["x"], "y");
-        assert_eq!(overridden.len(), 5);
-        // A preset with no inputs adds none.
-        assert!(preset_inputs("qemu", "fuel-1", BTreeMap::new()).is_empty());
-        // The inputs satisfy what the machine list requires of the O2.
-        let machines = crate::test_machines();
-        let build = &preset(&machines, "o2").unwrap();
-        crate::settings::validate(&machines, build, &plain).unwrap();
     }
 
     #[test]

@@ -277,6 +277,14 @@ pub(crate) fn launch_data(build: &Build) -> Result<Option<LaunchData>> {
     ) {
         machine_options.push_str(&format!(",population={}", build.population()));
     }
+    // This version describes defaults for an O2's board inputs, and does not
+    // start without them. A later value on the command line wins.
+    let on_board = |name: &str| name == "password-clear-input" || name.starts_with("rom-");
+    for setting in build.settings.iter().filter(|s| on_board(&s.name)) {
+        if let Some(value) = &setting.default {
+            machine_options.push_str(&format!(",{}={value}", setting.name));
+        }
+    }
     Ok(Some(LaunchData {
         machine_options,
         init_options,

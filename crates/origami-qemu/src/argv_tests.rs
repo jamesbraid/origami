@@ -5,7 +5,7 @@ use crate::init::init_arguments;
 use crate::runtime::{self, Display};
 use crate::test_machines;
 use origami_machine::graphics::{self, Request};
-use origami_machine::{mac, model, profiles, Build, Description, Drive, Identity};
+use origami_machine::{mac, model, Build, Description, Drive, Identity};
 use std::fmt::Write;
 use std::path::Path;
 
@@ -30,12 +30,6 @@ fn drive(bus: u32, target: u32) -> Drive {
 /// Two launches of `build`: as created, and with a disk on every bus, the
 /// last console line and one VNC server.
 fn launches(machines: &Description, build: &Build) -> String {
-    // The O2's board inputs come from its preset.
-    let preset = if build.product.starts_with("o2") {
-        "o2"
-    } else {
-        ""
-    };
     let request = Request::default();
     let pipes = graphics::select(machines, &build.topology, build.nodes, &request).unwrap();
     let mut machine = model::Machine::from_build(
@@ -43,7 +37,7 @@ fn launches(machines: &Description, build: &Build) -> String {
         None,
         Some(Identity::new(&mac::from_emu_id(build, 2).unwrap(), Some(2))),
         pipes,
-        profiles::preset_inputs("qemu", preset, Default::default()),
+        Default::default(),
     );
     let dir = Path::new("/m");
     let mut out = format!("{}\n", build.id);

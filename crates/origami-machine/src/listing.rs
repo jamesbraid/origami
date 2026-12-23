@@ -240,7 +240,7 @@ fn settings(record: &graphics::Graphics, product: &Product) -> String {
 
 /// What each setting of `build` takes, one line each: the kind of value,
 /// the slots a list has, and the default with how well it is known.
-fn setting_lines(machines: &Description, name: &str, build: &Build) -> Vec<String> {
+fn setting_lines(machines: &Description, build: &Build) -> Vec<String> {
     build
         .settings
         .iter()
@@ -261,14 +261,7 @@ fn setting_lines(machines: &Description, name: &str, build: &Build) -> Vec<Strin
                 let names: Vec<_> = setting.choices.iter().map(|c| c.name.as_str()).collect();
                 line.push_str(&format!(" names {}", names.join(" ")));
             }
-            let preset = vocabulary::get()
-                .exceptions(&machines.engine)
-                .and_then(|engine| engine.inputs(name).find(|(n, _)| *n == setting.name));
-            // A preset's value is what a new machine gets, whatever the default.
             match (&setting.default, &setting.default_provenance) {
-                _ if preset.is_some() => {
-                    line.push_str(&format!(", preset sets {}", preset.map_or("", |p| p.1)))
-                }
                 (Some(value), Some(how)) => line.push_str(&format!(", default {value} ({how})")),
                 (Some(value), None) => line.push_str(&format!(", default {value}")),
                 (None, _) if setting.required => line.push_str(", required"),
@@ -386,7 +379,7 @@ fn detail_of(machines: &Description, name: &str, build: &Build) -> Result<String
         }
     }
 
-    let settings = setting_lines(machines, name, build);
+    let settings = setting_lines(machines, build);
     if !settings.is_empty() {
         out.push_str("\nSettings (create --set NAME[.SLOT]=VALUE):\n");
         for line in settings {
@@ -482,10 +475,10 @@ Details and graphics choices: origami presets PRESET
             "{o2}"
         );
         for line in [
-            "password-clear-input (0|1), preset sets 1",
-            "rom-at29c040a-protection (disabled|enabled), preset sets disabled",
-            "rom-at29c040a-lower-lock (unlocked|locked), preset sets unlocked",
-            "rom-at29c040a-upper-lock (unlocked|locked), preset sets unlocked",
+            "password-clear-input (0|1), default 0 (approximated)",
+            "rom-at29c040a-protection (disabled|enabled), default disabled (approximated)",
+            "rom-at29c040a-lower-lock (unlocked|locked), default unlocked (approximated)",
+            "rom-at29c040a-upper-lock (unlocked|locked), default unlocked (approximated)",
             "identity-eprom-file (file)",
         ] {
             assert!(o2.contains(line), "{line}\n{o2}");

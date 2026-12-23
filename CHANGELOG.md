@@ -17,8 +17,13 @@ New:
   FILE` makes an R4000 or R3000 Indigo, and `--product magnum` a Magnum for
   Windows NT. You supply the PROM. The Magnum needs a QEMU that comes with
   `qemu-system-mips64el`, which sgi-origami 11.1.90-16 does not.
+- **An O2 moves between QEMU and iris too**, with its flash, NVRAM and clock. The
+  processor they both build is `r12000-400mhz-2mb`, and a new O2 has an R10000:
+  `origami config set --processor` changes it.
 
 Changed:
+- A new O2 starts with QEMU's own board inputs. Origami used to set
+  `password-clear-input` to 1, where QEMU has 0. Existing machines keep theirs.
 - A machine is now two files. `machine.toml` says what it is, and the new
   `host.toml` holds its disk paths, network, engine and engine options. Older
   machines still open, and are split at the first change or by

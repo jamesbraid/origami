@@ -3533,8 +3533,10 @@ mod tests {
         let launch = |name: &str| {
             let offer = &preset(&machines, name).unwrap();
             let mut file = machine(offer);
-            file.machine.inputs =
-                origami_machine::profiles::preset_inputs("qemu", name, Default::default());
+            if name == "o2" {
+                let inputs = &mut file.machine.inputs;
+                inputs.insert("password-clear-input".into(), "1".into());
+            }
             file.drive.push(Drive {
                 name: "disk1".into(),
                 kind: "disk".into(),
@@ -3573,8 +3575,11 @@ mod tests {
             )),
             "{option}"
         );
-        // The preset's board inputs reach QEMU; the O2 has no population.
-        assert!(option.contains(",password-clear-input=1"), "{option}");
+        // QEMU gets every board input, the machine's own last; the O2 has no
+        // population.
+        assert!(option.contains(",rom-at29c040a-lower-lock=unlocked"));
+        let of = |value: &str| option.find(&format!(",password-clear-input={value}"));
+        assert!(of("0").unwrap() < of("1").unwrap(), "{option}");
         assert!(!option.contains("population"), "{option}");
         // The disk goes on the first onboard controller, which QEMU calls aic0.0.
         assert!(args
@@ -3657,9 +3662,7 @@ mod tests {
         let launch = |preset_name: &str, shifts: Option<Vec<u32>>, icount| {
             let mut offer = preset(&machines, preset_name).unwrap().clone();
             offer.clock.as_mut().unwrap().icount_shifts = shifts;
-            let mut file = machine(&offer);
-            file.machine.inputs =
-                origami_machine::profiles::preset_inputs("qemu", preset_name, Default::default());
+            let file = machine(&offer);
             launch_arguments(
                 &machines,
                 Path::new("/machine"),
@@ -3794,10 +3797,6 @@ mod tests {
     ) -> String {
         let build = &crate::test_build(machines, id);
         let mut file = machine(build);
-        if build.product == "o2" {
-            file.machine.inputs =
-                origami_machine::profiles::preset_inputs("qemu", "o2", Default::default());
-        }
         edit(&mut file);
         let args = arguments(machines, Path::new("/machine"), &file, build, Display::None).unwrap();
         args[args.iter().position(|a| a == "-M").unwrap() + 1].clone()
@@ -3904,9 +3903,7 @@ mod tests {
             .into_iter()
             .find(|o| o.id == "o2.1")
             .unwrap();
-        let mut file = machine(&o2);
-        file.machine.inputs =
-            origami_machine::profiles::preset_inputs("qemu", "o2", Default::default());
+        let file = machine(&o2);
         let args = arguments(&machines, Path::new("/machine"), &file, &o2, Display::None).unwrap();
         assert!(args.iter().any(|a| a == "-icount") && !has_park(&args));
     }

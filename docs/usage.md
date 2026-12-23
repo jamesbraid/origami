@@ -335,13 +335,16 @@ origami create my-o2 --preset o2
 The O2 is an IP32 machine: one R10000 at 195 MHz, 1 GiB of memory and CRIME
 graphics, which every O2 has, so there is no `--graphics`. `create` downloads
 its PROM, strips the update header from the published image and pads it with
-0xFF to the board's 512 KiB flash. The `o2.1` machine takes no other memory
-size and no `--processor`.
+0xFF to the board's 512 KiB flash. `origami presets o2` lists the processors for
+`--processor`, and the board inputs `--set` changes.
 
-QEMU asks for four board inputs that no measurement has settled. The preset
-sets them to the values an O2 was booted to IRIX with: `password-clear-input=1`,
-and a ROM part with its protection `disabled` and both boot blocks `unlocked`.
-`origami presets o2` lists them and `--set NAME=VALUE` changes one.
+QEMU and iris both build an O2 with the `r12000-400mhz-2mb` processor, and no
+other. For an O2 that can move between them, name it when you create the machine,
+or fit it later:
+
+```sh
+origami config set -m my-o2 --processor r12000-400mhz-2mb
+```
 
 The drives sit on the first onboard SCSI controller, which QEMU calls
 `aic0.0`, so `drive attach --type disk --target 1` works as on the other
@@ -788,8 +791,9 @@ origami run -m my-fuel --engine qemu
 ```
 
 `run --engine` also remembers the engine once the machine has started. The
-machine keeps its disks, flash and NVRAM. A move is refused where the two
-engines store these differently, as they do for the O2.
+machine keeps its disks, flash and NVRAM. An input that only one engine takes
+stays with that engine, and is back when the machine is. A processor or board the
+engine cannot build stops the move, and the message names the processors both have.
 
 `machine.toml` can record a part's number or revision, for a machine copied from
 real hardware. No engine can promise that exact part, so the machine does not
