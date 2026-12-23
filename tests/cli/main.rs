@@ -25,6 +25,8 @@ mod processor;
 mod runner;
 mod serial_wait;
 mod shares;
+// `info` has a line for each engine linked in; the record is without iris.
+#[cfg(not(feature = "iris"))]
 mod snapshot;
 mod stop;
 mod subnet;

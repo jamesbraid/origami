@@ -748,8 +748,8 @@ fn current_input(name: &str) -> Result<String> {
     Ok(unpart.unwrap_or(name).to_string())
 }
 
-/// What a topology the machine list no longer has became, for a message.
-pub(crate) fn unlisted_topology(name: &str) -> String {
+/// What a topology `engine` does not have became, for a message.
+pub(crate) fn unlisted_topology(engine: &str, name: &str) -> String {
     let now: Vec<_> = RENAMED
         .iter()
         .filter(|rename| rename.old == name)
@@ -767,7 +767,7 @@ pub(crate) fn unlisted_topology(name: &str) -> String {
     }
     match REMOVED.iter().find(|(old, _)| *old == name) {
         Some((_, reason)) => format!("topology '{name}' was removed: {reason}"),
-        None => format!("this QEMU has no topology '{name}'"),
+        None => format!("{engine} has no topology '{name}'"),
     }
 }
 

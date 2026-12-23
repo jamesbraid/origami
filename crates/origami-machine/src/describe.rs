@@ -493,7 +493,7 @@ impl Description {
         let topology = self.topology(name).ok_or_else(|| {
             vec![system(
                 "unknown-topology",
-                crate::migrate::unlisted_topology(name),
+                crate::migrate::unlisted_topology(&self.engine, name),
             )]
         })?;
         let mut problems = vec![];

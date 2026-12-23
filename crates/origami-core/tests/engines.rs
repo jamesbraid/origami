@@ -171,7 +171,10 @@ fn a_refusal_names_an_engine_that_can_run_the_machine() {
     let f = fixture(|machines| machines.topologies.retain(|t| t.name != "fake"));
     let error = put_on_engine(&f.engines(), &f.dir, Some("other"), &[]).unwrap_err();
     let error = error.to_string();
-    assert!(error.starts_with("other cannot run it: "), "{error}");
+    assert!(
+        error.starts_with("other cannot run it: other has no topology 'fake'"),
+        "{error}"
+    );
     assert!(error.ends_with("\nfake can run it"), "{error}");
     let error = put_on_engine(&f.engines(), &f.dir, Some("third"), &[]).unwrap_err();
     assert!(error.to_string().contains("it has fake, other"), "{error}");
