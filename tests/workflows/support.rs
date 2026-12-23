@@ -70,7 +70,11 @@ fn repo_root() -> PathBuf {
 pub fn resolve_config() -> Option<WorkflowConfig> {
     let origami_bin = env_path("ORIGAMI_PRODUCT")
         .map(|p| {
-            let exe = if cfg!(windows) { "origami.exe" } else { "origami" };
+            let exe = if cfg!(windows) {
+                "origami.exe"
+            } else {
+                "origami"
+            };
             p.join("bin").join(exe)
         })
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_origami")));
@@ -163,7 +167,10 @@ impl Sandbox {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        let args: Vec<_> = args.into_iter().map(|a| a.as_ref().to_os_string()).collect();
+        let args: Vec<_> = args
+            .into_iter()
+            .map(|a| a.as_ref().to_os_string())
+            .collect();
         let out = self.run(&args)?;
         if !out.status.success() {
             let cmdline = args
@@ -186,14 +193,16 @@ impl Sandbox {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        let args: Vec<_> = args.into_iter().map(|a| a.as_ref().to_os_string()).collect();
+        let args: Vec<_> = args
+            .into_iter()
+            .map(|a| a.as_ref().to_os_string())
+            .collect();
         let mut with_json = Vec::with_capacity(args.len() + 1);
         with_json.extend(args);
         with_json.push(OsStr::new("--json").to_os_string());
         let stdout = self.ok(&with_json)?;
-        serde_json::from_str(stdout.trim()).map_err(|e| {
-            format!("invalid JSON from origami: {e}\nraw output:\n{stdout}")
-        })
+        serde_json::from_str(stdout.trim())
+            .map_err(|e| format!("invalid JSON from origami: {e}\nraw output:\n{stdout}"))
     }
 
     pub fn freeze_dir_ro(&mut self, base: &Path) -> Result<(), String> {
@@ -402,10 +411,7 @@ pub fn ensure_shared<'a>(
     if guard.is_some() {
         return Ok(guard);
     }
-    let disk = cfg
-        .disk
-        .clone()
-        .ok_or("ORIGAMI_WORKFLOW_DISK is not set")?;
+    let disk = cfg.disk.clone().ok_or("ORIGAMI_WORKFLOW_DISK is not set")?;
     let mut sandbox = Sandbox::new(cfg, "ta")?;
     let base_dir = sandbox.root.join("base");
     let share_dir = sandbox.root.join("share");
@@ -465,7 +471,9 @@ pub fn ensure_shared<'a>(
         "240000",
     ]);
     if let Err(e) = boot_res {
-        eprintln!("shared Tier A guest boot failed (continuing to expose downstream failures): {e}");
+        eprintln!(
+            "shared Tier A guest boot failed (continuing to expose downstream failures): {e}"
+        );
     } else {
         eprintln!("shared Tier A VM reached guest shell");
     }
@@ -577,7 +585,11 @@ pub fn finish_checks(failures: Vec<String>) -> Result<(), String> {
     }
 }
 
-pub fn wait_until(desc: &str, timeout: Duration, mut pred: impl FnMut() -> bool) -> Result<(), String> {
+pub fn wait_until(
+    desc: &str,
+    timeout: Duration,
+    mut pred: impl FnMut() -> bool,
+) -> Result<(), String> {
     let end = Instant::now() + timeout;
     while Instant::now() < end {
         if pred() {

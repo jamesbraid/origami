@@ -111,9 +111,7 @@ pub fn info(target: &Path) -> Result<(Value, String)> {
     if !table.partitions.is_empty() {
         text.push_str("partitions:\n");
         for p in &table.partitions {
-            let slot = p
-                .slot
-                .map_or_else(|| "-".to_owned(), |s| s.to_string());
+            let slot = p.slot.map_or_else(|| "-".to_owned(), |s| s.to_string());
             let fs = p.fs.as_deref().unwrap_or("-");
             text.push_str(&format!(
                 "  slot {slot}: {} start={} len={} fs={fs}\n",
@@ -303,7 +301,11 @@ mod tests {
         assert_eq!(resolve_image(dir.path()).unwrap(), base);
 
         let hash = origami_machine::sha256_hex(b"0:1");
-        let overlay = dir.path().join("state/overlays").join(hash).join("disk.qcow2");
+        let overlay = dir
+            .path()
+            .join("state/overlays")
+            .join(hash)
+            .join("disk.qcow2");
         std::fs::create_dir_all(overlay.parent().unwrap()).unwrap();
         std::fs::write(&overlay, b"ov").unwrap();
         assert_eq!(resolve_image(dir.path()).unwrap(), overlay);

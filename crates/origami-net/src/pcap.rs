@@ -249,7 +249,13 @@ mod tests {
         let incl_len = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
         let orig_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap());
         let end = PACKET_HEADER_LEN + incl_len as usize;
-        (ts_sec, ts_usec, incl_len, orig_len, &bytes[PACKET_HEADER_LEN..end])
+        (
+            ts_sec,
+            ts_usec,
+            incl_len,
+            orig_len,
+            &bytes[PACKET_HEADER_LEN..end],
+        )
     }
 
     #[test]
@@ -325,7 +331,10 @@ mod tests {
         }
         let bytes = std::fs::read(&path).unwrap();
         let (magic, maj, min, _, _, snaplen, linktype) = decode_global_header(&bytes);
-        assert_eq!((magic, maj, min, snaplen, linktype), (MAGIC, 2, 4, SNAPLEN, LINKTYPE_ETHERNET));
+        assert_eq!(
+            (magic, maj, min, snaplen, linktype),
+            (MAGIC, 2, 4, SNAPLEN, LINKTYPE_ETHERNET)
+        );
         let (_, _, incl, orig, payload) = decode_packet(&bytes[GLOBAL_HEADER_LEN..]);
         assert_eq!(incl as usize, frame.len());
         assert_eq!(orig as usize, frame.len());

@@ -32,15 +32,27 @@ struct LoadSpec {
 }
 
 fn push_u16(buf: &mut Vec<u8>, val: u16, be: bool) {
-    buf.extend_from_slice(&if be { val.to_be_bytes() } else { val.to_le_bytes() });
+    buf.extend_from_slice(&if be {
+        val.to_be_bytes()
+    } else {
+        val.to_le_bytes()
+    });
 }
 
 fn push_u32(buf: &mut Vec<u8>, val: u32, be: bool) {
-    buf.extend_from_slice(&if be { val.to_be_bytes() } else { val.to_le_bytes() });
+    buf.extend_from_slice(&if be {
+        val.to_be_bytes()
+    } else {
+        val.to_le_bytes()
+    });
 }
 
 fn push_u64(buf: &mut Vec<u8>, val: u64, be: bool) {
-    buf.extend_from_slice(&if be { val.to_be_bytes() } else { val.to_le_bytes() });
+    buf.extend_from_slice(&if be {
+        val.to_be_bytes()
+    } else {
+        val.to_le_bytes()
+    });
 }
 
 fn build_elf(
@@ -118,11 +130,19 @@ fn build_elf(
     push_u32(&mut out, 1, be); // EV_CURRENT
     if is_64bit {
         push_u64(&mut out, entry, be);
-        push_u64(&mut out, if loads.is_empty() { 0 } else { phoff as u64 }, be);
+        push_u64(
+            &mut out,
+            if loads.is_empty() { 0 } else { phoff as u64 },
+            be,
+        );
         push_u64(&mut out, shoff as u64, be);
     } else {
         push_u32(&mut out, entry as u32, be);
-        push_u32(&mut out, if loads.is_empty() { 0 } else { phoff as u32 }, be);
+        push_u32(
+            &mut out,
+            if loads.is_empty() { 0 } else { phoff as u32 },
+            be,
+        );
         push_u32(&mut out, shoff as u32, be);
     }
     push_u32(&mut out, 0, be); // e_flags
@@ -392,10 +412,7 @@ fn elf64_be_irix_putbuf_eframe_and_crash_report() {
     let elf = ElfImage::parse(&bytes).expect("valid ELF64-BE");
     assert!(elf.is_64bit());
     assert!(elf.is_big_endian());
-    assert_eq!(
-        elf.vaddr_to_offset(0xa800_0000_0010_0010),
-        Some(0x110)
-    );
+    assert_eq!(elf.vaddr_to_offset(0xa800_0000_0010_0010), Some(0x110));
 
     // Ring buffer of 16 bytes: wrote "0123456789ABCDEF" then wrapped with "XY".
     let mut regions = HashMap::new();
@@ -468,8 +485,8 @@ fn irix_putbuf_unwrapped_and_fallback_symbols() {
     let text = decode_irix_putbuf(&elf, mem_reader(regions)).unwrap();
     assert_eq!(text, "IRIX!\n");
 
-    let empty_elf = ElfImage::parse(&build_elf(false, true, EM_MIPS, 0, SHT_SYMTAB, &[], &[]))
-        .unwrap();
+    let empty_elf =
+        ElfImage::parse(&build_elf(false, true, EM_MIPS, 0, SHT_SYMTAB, &[], &[])).unwrap();
     assert_eq!(
         decode_irix_putbuf(&empty_elf, |_, _| Ok(vec![])),
         Err(DebugError::MissingSymbol("putbuf"))
@@ -768,8 +785,16 @@ fn malformed_and_truncated_elfs_return_errors() {
     // Corrupt strtab to omit NUL terminator.
     let mut unterminated = valid.clone();
     let last_shdr = unterminated.len() - 40;
-    let strtab_off = u32::from_be_bytes(unterminated[last_shdr + 16..last_shdr + 20].try_into().unwrap()) as usize;
-    let strtab_sz = u32::from_be_bytes(unterminated[last_shdr + 20..last_shdr + 24].try_into().unwrap()) as usize;
+    let strtab_off = u32::from_be_bytes(
+        unterminated[last_shdr + 16..last_shdr + 20]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    let strtab_sz = u32::from_be_bytes(
+        unterminated[last_shdr + 20..last_shdr + 24]
+            .try_into()
+            .unwrap(),
+    ) as usize;
     for b in &mut unterminated[strtab_off..strtab_off + strtab_sz] {
         *b = b'A';
     }

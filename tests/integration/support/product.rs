@@ -184,7 +184,11 @@ impl Product {
         ])
         .ok()
         .and_then(|o| serde_json::from_str::<serde_json::Value>(&o.stdout).ok())
-        .and_then(|v| v["status"]["summary"].as_str().map(|s| s.starts_with("stopped")))
+        .and_then(|v| {
+            v["status"]["summary"]
+                .as_str()
+                .map(|s| s.starts_with("stopped"))
+        })
         .unwrap_or(false)
     }
 }

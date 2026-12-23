@@ -1,7 +1,5 @@
 use origami_host::broker::{Broker, Config};
-use origami_host::{
-    DebugBackend, Host, Link, LinkSink, RgbFrame, ScreenSource, SerialLineSpec,
-};
+use origami_host::{DebugBackend, Host, Link, LinkSink, RgbFrame, ScreenSource, SerialLineSpec};
 use origami_protocol::{Client, Server};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -49,7 +47,11 @@ impl DebugBackend for LoopDebugBackend {
     }
 
     fn mem(&self, _cpu: u32, space: &str, addr: u64, len: usize) -> Result<Vec<u8>, String> {
-        let fill = if space == "physical" { 0x55 } else { (addr & 0xff) as u8 };
+        let fill = if space == "physical" {
+            0x55
+        } else {
+            (addr & 0xff) as u8
+        };
         Ok(vec![fill; len])
     }
 
@@ -108,12 +110,7 @@ fn debug_endpoints_and_concurrent_requests_work_with_open_gdb_port() {
     std::fs::create_dir_all(dir.path().join("logs")).unwrap();
     let fake = origami_engine::fake::FakeEngine::new();
     let plan = origami_engine::LaunchPlan::new("fake", dir.path().to_path_buf(), json!({}));
-    let session = origami_engine::Engine::launch(
-        &fake,
-        plan,
-        Arc::new(|_| {}),
-    )
-    .unwrap();
+    let session = origami_engine::Engine::launch(&fake, plan, Arc::new(|_| {})).unwrap();
     let (link, tail) = Link::new(dir.path());
     let (broker, writer) = Broker::new(Config::default(), &tail, LinkSink(link.clone()));
     link.set_writer(writer);
@@ -155,7 +152,10 @@ fn debug_endpoints_and_concurrent_requests_work_with_open_gdb_port() {
     assert_eq!(st["cpus"][0]["pc"], "0x88001234");
     assert_eq!(c.debug_pause().unwrap()["running"], false);
     assert_eq!(c.debug_resume().unwrap()["running"], true);
-    assert_eq!(c.debug_regs(0).unwrap()["groups"]["special"][0]["reg"], "pc");
+    assert_eq!(
+        c.debug_regs(0).unwrap()["groups"]["special"][0]["reg"],
+        "pc"
+    );
     let mem = c.debug_mem(0, "virtual", 0x8800_12ab, 16).unwrap();
     assert_eq!(mem, vec![0xab; 16]);
     let pmem = c.debug_mem(0, "physical", 0x1000, 8).unwrap();
@@ -180,7 +180,9 @@ fn debug_endpoints_and_concurrent_requests_work_with_open_gdb_port() {
     });
     let t_status = thread::spawn(move || {
         let mut client = Client::connect(port, Duration::from_secs(5)).unwrap();
-        client.call_data(&origami_protocol::Request::Status {}).unwrap()
+        client
+            .call_data(&origami_protocol::Request::Status {})
+            .unwrap()
     });
     assert_eq!(t_regs.join().unwrap()["cpu"], 0);
     let png = t_shot.join().unwrap();
@@ -200,7 +202,10 @@ fn debug_endpoints_and_concurrent_requests_work_with_open_gdb_port() {
         "/v1/debug/hang",
         "/v1/debug/raw",
     ] {
-        assert!(api["paths"][path].is_object(), "missing {path} in openapi.json");
+        assert!(
+            api["paths"][path].is_object(),
+            "missing {path} in openapi.json"
+        );
     }
 
     drop(gdb_client);

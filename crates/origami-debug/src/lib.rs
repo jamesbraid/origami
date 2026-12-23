@@ -40,7 +40,12 @@ impl std::error::Error for DebugError {}
 
 pub(crate) fn read_u16(bytes: &[u8], offset: usize, big_endian: bool) -> Result<u16, DebugError> {
     let slice = bytes
-        .get(offset..offset.checked_add(2).ok_or(DebugError::Truncated("u16 offset overflow"))?)
+        .get(
+            offset
+                ..offset
+                    .checked_add(2)
+                    .ok_or(DebugError::Truncated("u16 offset overflow"))?,
+        )
         .ok_or(DebugError::Truncated("u16 past end"))?;
     let arr: [u8; 2] = slice.try_into().map_err(|_| DebugError::Truncated("u16"))?;
     Ok(if big_endian {
@@ -52,7 +57,12 @@ pub(crate) fn read_u16(bytes: &[u8], offset: usize, big_endian: bool) -> Result<
 
 pub(crate) fn read_u32(bytes: &[u8], offset: usize, big_endian: bool) -> Result<u32, DebugError> {
     let slice = bytes
-        .get(offset..offset.checked_add(4).ok_or(DebugError::Truncated("u32 offset overflow"))?)
+        .get(
+            offset
+                ..offset
+                    .checked_add(4)
+                    .ok_or(DebugError::Truncated("u32 offset overflow"))?,
+        )
         .ok_or(DebugError::Truncated("u32 past end"))?;
     let arr: [u8; 4] = slice.try_into().map_err(|_| DebugError::Truncated("u32"))?;
     Ok(if big_endian {
@@ -64,7 +74,12 @@ pub(crate) fn read_u32(bytes: &[u8], offset: usize, big_endian: bool) -> Result<
 
 pub(crate) fn read_u64(bytes: &[u8], offset: usize, big_endian: bool) -> Result<u64, DebugError> {
     let slice = bytes
-        .get(offset..offset.checked_add(8).ok_or(DebugError::Truncated("u64 offset overflow"))?)
+        .get(
+            offset
+                ..offset
+                    .checked_add(8)
+                    .ok_or(DebugError::Truncated("u64 offset overflow"))?,
+        )
         .ok_or(DebugError::Truncated("u64 past end"))?;
     let arr: [u8; 8] = slice.try_into().map_err(|_| DebugError::Truncated("u64"))?;
     Ok(if big_endian {

@@ -1,8 +1,6 @@
 use origami_engine::InputEvent;
 use origami_host::broker::{Broker, Config};
-use origami_host::{
-    DebugBackend, Host, Link, LinkSink, RgbFrame, ScreenSource, SerialLineSpec,
-};
+use origami_host::{DebugBackend, Host, Link, LinkSink, RgbFrame, ScreenSource, SerialLineSpec};
 use origami_machine::control::{write as write_record, Record};
 use origami_protocol::Server;
 use serde_json::{json, Value};
@@ -58,7 +56,9 @@ impl ScreenSource for MockScreen {
         Ok(RgbFrame {
             width: 2,
             height: 2,
-            data: vec![0x20, 0x40, 0x80, 0x20, 0x40, 0x80, 0x20, 0x40, 0x80, 0x20, 0x40, 0x80],
+            data: vec![
+                0x20, 0x40, 0x80, 0x20, 0x40, 0x80, 0x20, 0x40, 0x80, 0x20, 0x40, 0x80,
+            ],
         })
     }
     fn send_input(&self, _events: &[InputEvent]) -> Result<(), String> {
@@ -106,7 +106,7 @@ fn build_test_elf32_be(sym_name: &str, sym_addr: u32, sym_size: u32) -> Vec<u8> 
     out.extend_from_slice(&strtab);
 
     out.extend_from_slice(&[0u8; 40]); // SHT_NULL
-    // SHT_SYMTAB
+                                       // SHT_SYMTAB
     for v in [0u32, 2, 0, 0, symtab_off, symtab.len() as u32, 2, 0, 0, 16] {
         out.extend_from_slice(&v.to_be_bytes());
     }
@@ -159,11 +159,19 @@ fn mcp_stdio_exercises_all_seven_tools_end_to_end() {
         "format = 5\n[engine]\nid = \"qemu\"\n[machine]\nmodel = \"origin200\"\nnodes = 1\ncpus_per_node = 1\nmemory_per_node = \"64MiB\"\n",
     )
     .unwrap();
-    std::fs::write(dir.path().join("logs/runner.log"), "boot line 1\nboot line 2\n").unwrap();
+    std::fs::write(
+        dir.path().join("logs/runner.log"),
+        "boot line 1\nboot line 2\n",
+    )
+    .unwrap();
 
     let putbuf_msg = b"IRIX panic test\n";
     let elf_path = dir.path().join("unix");
-    std::fs::write(&elf_path, build_test_elf32_be("putbuf", 0x8800_2000, putbuf_msg.len() as u32)).unwrap();
+    std::fs::write(
+        &elf_path,
+        build_test_elf32_be("putbuf", 0x8800_2000, putbuf_msg.len() as u32),
+    )
+    .unwrap();
 
     let fake = origami_engine::fake::FakeEngine::new();
     let plan = origami_engine::LaunchPlan::new("fake", dir.path().to_path_buf(), json!({}));
@@ -176,7 +184,11 @@ fn mcp_stdio_exercises_all_seven_tools_end_to_end() {
         }
     });
     let (link, _) = Link::new(dir.path());
-    let (broker, writer) = Broker::new(Config::default(), b"Hello\nORIGAMIsh> ", LinkSink(link.clone()));
+    let (broker, writer) = Broker::new(
+        Config::default(),
+        b"Hello\nORIGAMIsh> ",
+        LinkSink(link.clone()),
+    );
     link.set_writer(writer);
     link.set_port(console_port);
     let host = Host::with_lines(
@@ -242,52 +254,117 @@ fn mcp_stdio_exercises_all_seven_tools_end_to_end() {
     let m = dir.path().display().to_string();
 
     // 1. origami_machine
-    let res = rpc("tools/call", json!({ "name": "origami_machine", "arguments": { "action": "info", "machine": m } }));
+    let res = rpc(
+        "tools/call",
+        json!({ "name": "origami_machine", "arguments": { "action": "info", "machine": m } }),
+    );
     assert!(res["result"]["isError"].is_null());
 
     // 2. origami_console (with auto-advancing cursor)
-    let c1 = rpc("tools/call", json!({ "name": "origami_console", "arguments": { "action": "read", "machine": m, "since": 0 } }));
+    let c1 = rpc(
+        "tools/call",
+        json!({ "name": "origami_console", "arguments": { "action": "read", "machine": m, "since": 0 } }),
+    );
     let c1_text = c1["result"]["content"][0]["text"].as_str().unwrap();
     assert!(c1_text.contains("Hello"), "got {c1_text}");
-    let c2 = rpc("tools/call", json!({ "name": "origami_console", "arguments": { "action": "read", "machine": m } }));
-    let c2_json: Value = serde_json::from_str(c2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(c2_json["data"], "", "cursor should have advanced past Hello");
-    let logs = rpc("tools/call", json!({ "name": "origami_console", "arguments": { "action": "logs", "machine": m, "stream": "runner" } }));
-    assert!(logs["result"]["content"][0]["text"].as_str().unwrap().contains("boot line 2"));
+    let c2 = rpc(
+        "tools/call",
+        json!({ "name": "origami_console", "arguments": { "action": "read", "machine": m } }),
+    );
+    let c2_json: Value =
+        serde_json::from_str(c2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        c2_json["data"], "",
+        "cursor should have advanced past Hello"
+    );
+    let logs = rpc(
+        "tools/call",
+        json!({ "name": "origami_console", "arguments": { "action": "logs", "machine": m, "stream": "runner" } }),
+    );
+    assert!(logs["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("boot line 2"));
 
     // 3. origami_guest
-    let gs = rpc("tools/call", json!({ "name": "origami_guest", "arguments": { "action": "state", "machine": m } }));
+    let gs = rpc(
+        "tools/call",
+        json!({ "name": "origami_guest", "arguments": { "action": "state", "machine": m } }),
+    );
     assert!(gs["result"]["isError"].is_null());
 
     // 4. origami_screen (inline PNG Image block!)
-    let shot = rpc("tools/call", json!({ "name": "origami_screen", "arguments": { "action": "shot", "machine": m } }));
+    let shot = rpc(
+        "tools/call",
+        json!({ "name": "origami_screen", "arguments": { "action": "shot", "machine": m } }),
+    );
     let img_block = &shot["result"]["content"][0];
     assert_eq!(img_block["type"], "image");
     assert_eq!(img_block["mimeType"], "image/png");
     let png = decode_b64_simple(img_block["data"].as_str().unwrap());
     assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
-    let px = rpc("tools/call", json!({ "name": "origami_screen", "arguments": { "action": "pixel", "machine": m, "x": 0, "y": 0 } }));
-    assert!(px["result"]["content"][0]["text"].as_str().unwrap().contains("\"r\": 32"));
+    let px = rpc(
+        "tools/call",
+        json!({ "name": "origami_screen", "arguments": { "action": "pixel", "machine": m, "x": 0, "y": 0 } }),
+    );
+    assert!(px["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("\"r\": 32"));
 
     // 5. origami_input
-    let inp = rpc("tools/call", json!({ "name": "origami_input", "arguments": { "machine": m, "steps": [{ "action": "wait_ms", "ms": 1 }] } }));
+    let inp = rpc(
+        "tools/call",
+        json!({ "name": "origami_input", "arguments": { "machine": m, "steps": [{ "action": "wait_ms", "ms": 1 }] } }),
+    );
     assert!(inp["result"]["isError"].is_null());
 
     // 6. origami_debug (sym + crash + hang + status)
-    let sym = rpc("tools/call", json!({ "name": "origami_debug", "arguments": { "action": "sym", "elf": elf_path.display().to_string(), "target": "0x88002004" } }));
-    assert!(sym["result"]["content"][0]["text"].as_str().unwrap().contains("putbuf+0x4"));
-    let crash = rpc("tools/call", json!({ "name": "origami_debug", "arguments": { "action": "crash", "machine": m, "elf": elf_path.display().to_string() } }));
-    assert!(crash["result"]["content"][0]["text"].as_str().unwrap().contains("IRIX panic test"));
-    let hang = rpc("tools/call", json!({ "name": "origami_debug", "arguments": { "action": "hang", "machine": m, "samples": 3, "interval_ms": 0 } }));
-    assert!(hang["result"]["content"][0]["text"].as_str().unwrap().contains("\"verdict\": \"hung\""));
+    let sym = rpc(
+        "tools/call",
+        json!({ "name": "origami_debug", "arguments": { "action": "sym", "elf": elf_path.display().to_string(), "target": "0x88002004" } }),
+    );
+    assert!(sym["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("putbuf+0x4"));
+    let crash = rpc(
+        "tools/call",
+        json!({ "name": "origami_debug", "arguments": { "action": "crash", "machine": m, "elf": elf_path.display().to_string() } }),
+    );
+    assert!(crash["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("IRIX panic test"));
+    let hang = rpc(
+        "tools/call",
+        json!({ "name": "origami_debug", "arguments": { "action": "hang", "machine": m, "samples": 3, "interval_ms": 0 } }),
+    );
+    assert!(hang["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("\"verdict\": \"hung\""));
 
     // 7. origami_disk (offline fixture)
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/machines/disk-irix-6.5.30.img");
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/machines/disk-irix-6.5.30.img");
     if fixture.is_file() {
-        let dinfo = rpc("tools/call", json!({ "name": "origami_disk", "arguments": { "action": "info", "target": fixture.display().to_string() } }));
-        assert!(dinfo["result"]["content"][0]["text"].as_str().unwrap().contains("IRIX"));
-        let dls = rpc("tools/call", json!({ "name": "origami_disk", "arguments": { "action": "ls", "target": fixture.display().to_string(), "path": "/" } }));
-        assert!(dls["result"]["content"][0]["text"].as_str().unwrap().contains("unix"));
+        let dinfo = rpc(
+            "tools/call",
+            json!({ "name": "origami_disk", "arguments": { "action": "info", "target": fixture.display().to_string() } }),
+        );
+        assert!(dinfo["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("IRIX"));
+        let dls = rpc(
+            "tools/call",
+            json!({ "name": "origami_disk", "arguments": { "action": "ls", "target": fixture.display().to_string(), "path": "/" } }),
+        );
+        assert!(dls["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("unix"));
     }
 
     drop(stdin);

@@ -2014,7 +2014,13 @@ mod tests {
             parse_rtc("2001-09-09T01:46:40Z").unwrap().qemu_rtc_arg(),
             "base=2001-09-09T01:46:40"
         );
-        for bad in ["bogus", "2001-02-29", "2001-13-01", "2001-01-01T25:00:00Z", "2001-01-01Z"] {
+        for bad in [
+            "bogus",
+            "2001-02-29",
+            "2001-13-01",
+            "2001-01-01T25:00:00Z",
+            "2001-01-01Z",
+        ] {
             assert!(parse_rtc(bad).is_err(), "expected error for {bad}");
         }
     }

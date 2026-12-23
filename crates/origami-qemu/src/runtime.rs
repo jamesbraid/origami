@@ -138,11 +138,7 @@ pub fn vendor_specific_prop(qemu: &Path) -> VendorSpecificProp {
                 .execute(&qapi::qmp::device_list_properties {
                     typename: "scsi-hd-inquiry".into(),
                 })
-                .is_ok_and(|props| {
-                    props
-                        .iter()
-                        .any(|p| p.name == "inquiry-vendor-specific")
-                })
+                .is_ok_and(|props| props.iter().any(|p| p.name == "inquiry-vendor-specific"))
         {
             return Ok(VendorSpecificProp::ScsiHdInquiry);
         }
@@ -634,10 +630,7 @@ impl Runtime {
             && (dir.join("share").join("origami").join("qemu").is_dir()
                 || has_qemu_system(&prefix_bin))
         {
-            (
-                prefix_bin,
-                dir.join("share").join("origami").join("qemu"),
-            )
+            (prefix_bin, dir.join("share").join("origami").join("qemu"))
         } else {
             (
                 dir.to_path_buf(),
@@ -701,7 +694,11 @@ impl Runtime {
             return self.qemu.clone();
         }
         let want = crate::catalogue::qemu_binary_name(arch);
-        if self.qemu.file_name().is_some_and(|name| name == want.as_str()) {
+        if self
+            .qemu
+            .file_name()
+            .is_some_and(|name| name == want.as_str())
+        {
             return self.qemu.clone();
         }
         match self.qemu.parent() {
@@ -1659,7 +1656,10 @@ fn start_background_inner(
         .arg("--display")
         .arg(display_name);
     if let Some(eph) = &ephemeral {
-        child.arg("--ephemeral").arg("--ephemeral-dir").arg(&eph.path);
+        child
+            .arg("--ephemeral")
+            .arg("--ephemeral-dir")
+            .arg(&eph.path);
     }
     if start.prom_only {
         child.arg("--prom-only");
@@ -1780,7 +1780,13 @@ fn start_background_inner(
             } else {
                 pid
             };
-            end_cancelled_runner(&mut child, state_dir, runner_pid, &cancel_file, CANCEL_GRACE)?;
+            end_cancelled_runner(
+                &mut child,
+                state_dir,
+                runner_pid,
+                &cancel_file,
+                CANCEL_GRACE,
+            )?;
             let _ = fs::remove_file(&cancel_file);
             Err("the start was cancelled".into())
         }
@@ -2157,18 +2163,13 @@ pub fn launch(
             root,
             options.pcap_file.as_deref(),
         )?,
-        None => origami_machine::shares::start_with_pcap(
-            state_dir,
-            file,
-            options.pcap_file.as_deref(),
-        )?,
+        None => {
+            origami_machine::shares::start_with_pcap(state_dir, file, options.pcap_file.as_deref())?
+        }
     };
     #[cfg(not(unix))]
-    let share_net = origami_machine::shares::start_with_pcap(
-        state_dir,
-        file,
-        options.pcap_file.as_deref(),
-    )?;
+    let share_net =
+        origami_machine::shares::start_with_pcap(state_dir, file, options.pcap_file.as_deref())?;
     check()?;
     let pcap = share_net.as_ref().map(|net| net.pcap_subscriber());
     // A hosted private network is the NIC's own peer; any other switch sits
@@ -2368,8 +2369,9 @@ pub fn launch(
         .map_or_else(|| RunSockets::of(state_dir), |p| Ok(RunSockets::from(p)))?;
     #[cfg(not(unix))]
     let sockets = RunSockets::of(state_dir)?;
-    let extra_consoles =
-        background_arguments(&mut args, file, offering, once, &sockets, true, &name, paused)?;
+    let extra_consoles = background_arguments(
+        &mut args, file, offering, once, &sockets, true, &name, paused,
+    )?;
     if let Some(port) = options.gdb_port {
         args.extend([
             "-chardev".into(),
@@ -2464,13 +2466,15 @@ pub fn launch(
                 name,
                 removable,
                 heads,
-                display: matches!(display, Display::Shm { .. } | Display::ShmV4 { .. }).then(|| {
-                    #[cfg(unix)]
-                    if let Some(paths) = &private {
-                        return paths.display.clone();
-                    }
-                    display_socket(state_dir)
-                }),
+                display: matches!(display, Display::Shm { .. } | Display::ShmV4 { .. }).then(
+                    || {
+                        #[cfg(unix)]
+                        if let Some(paths) = &private {
+                            return paths.display.clone();
+                        }
+                        display_socket(state_dir)
+                    },
+                ),
                 display_protocol: match display {
                     Display::Shm { .. } => 3,
                     Display::ShmV4 { .. } => 4,
@@ -2606,10 +2610,10 @@ fn strip_serial_args(args: &mut Vec<String>) {
 }
 
 fn bound_port_chardev(id: &str, socket: &str) -> Result<String> {
-    if let Some(addr) = socket
-        .strip_prefix("tcp:")
-        .or_else(|| (!socket.starts_with('/') && !socket.starts_with("unix:") && socket.contains(':')).then_some(socket))
-    {
+    if let Some(addr) = socket.strip_prefix("tcp:").or_else(|| {
+        (!socket.starts_with('/') && !socket.starts_with("unix:") && socket.contains(':'))
+            .then_some(socket)
+    }) {
         let parsed: std::net::SocketAddr = addr
             .parse()
             .map_err(|_| format!("invalid TCP port binding address '{socket}'"))?;
@@ -3016,7 +3020,14 @@ mod tests {
         let mut args = vec!["-serial".into(), "stdio".into()];
         let sockets = RunSockets::from(&paths);
         background_arguments(
-            &mut args, &file, offering, &[], &sockets, true, "test", false,
+            &mut args,
+            &file,
+            offering,
+            &[],
+            &sockets,
+            true,
+            "test",
+            false,
         )
         .unwrap();
         let joined = args.join(" ");
@@ -3039,7 +3050,14 @@ mod tests {
             let mut args = vec!["-serial".into(), "stdio".into()];
             let sockets = RunSockets::from(&paths);
             background_arguments(
-                &mut args, &file, offering, &[], &sockets, true, "test", paused,
+                &mut args,
+                &file,
+                offering,
+                &[],
+                &sockets,
+                true,
+                "test",
+                paused,
             )
             .unwrap();
             assert_eq!(args.iter().any(|arg| arg == "-S"), paused);
@@ -3311,7 +3329,9 @@ mod tests {
         fs::create_dir_all(prefix.join("share/origami/qemu/keymaps")).unwrap();
         let p_qemu = prefix.join("bin").join(binary_name("qemu-system-mips64"));
         let p_img = prefix.join("bin").join(binary_name("qemu-img"));
-        let p_init = prefix.join("bin").join(binary_name("qemu-sgi-machine-init"));
+        let p_init = prefix
+            .join("bin")
+            .join(binary_name("qemu-sgi-machine-init"));
         fs::write(&p_qemu, "").unwrap();
         fs::write(&p_img, "").unwrap();
         fs::write(&p_init, "").unwrap();
@@ -3326,7 +3346,9 @@ mod tests {
         fs::create_dir_all(meson.join("pc-bios/keymaps")).unwrap();
         fs::write(meson.join("pc-bios/keymaps/en-us"), "").unwrap();
         let m_qemu = meson.join(binary_name("qemu-system-mips64"));
-        let m_init = meson.join("tools/sgi").join(binary_name("qemu-sgi-machine-init"));
+        let m_init = meson
+            .join("tools/sgi")
+            .join(binary_name("qemu-sgi-machine-init"));
         fs::write(&m_qemu, "").unwrap();
         fs::write(&m_init, "").unwrap();
         let env_inst = root.path().join("custom-instigator");
@@ -4097,10 +4119,9 @@ mod tests {
         let mut args =
             arguments(&machines, Path::new("/machine"), &file, fuel, Display::None).unwrap();
         let sockets = RunSockets::of(Path::new("/machine")).unwrap();
-        let extras = background_arguments(
-            &mut args, &file, fuel, &[], &sockets, true, "test", false,
-        )
-        .unwrap();
+        let extras =
+            background_arguments(&mut args, &file, fuel, &[], &sockets, true, "test", false)
+                .unwrap();
         assert_eq!(extras.len(), 2);
         assert_eq!(extras[0].0, "ioc3_a");
         assert_eq!(extras[1].0, "ioc3_b");
@@ -4135,12 +4156,17 @@ mod tests {
             socket: "/run/dongle.sock".into(),
             protocol: "rfc2217".into(),
         });
-        let mut bargs =
-            arguments(&machines, Path::new("/machine"), &bound, fuel, Display::None).unwrap();
-        let bextras = background_arguments(
-            &mut bargs, &bound, fuel, &[], &sockets, true, "test", false,
+        let mut bargs = arguments(
+            &machines,
+            Path::new("/machine"),
+            &bound,
+            fuel,
+            Display::None,
         )
         .unwrap();
+        let bextras =
+            background_arguments(&mut bargs, &bound, fuel, &[], &sockets, true, "test", false)
+                .unwrap();
         assert_eq!(bextras.len(), 1);
         assert_eq!(bextras[0].0, "ioc3_a");
         assert!(bargs
@@ -4175,8 +4201,7 @@ mod tests {
             socket: "/run/dongle.sock".into(),
             protocol: "raw".into(),
         });
-        let args =
-            arguments(&machines, Path::new("/machine"), &file, fuel, Display::None).unwrap();
+        let args = arguments(&machines, Path::new("/machine"), &file, fuel, Display::None).unwrap();
         assert!(args
             .windows(2)
             .any(|p| p == ["-rtc", "base=2001-09-09T01:46:40"]));
@@ -4217,13 +4242,18 @@ mod tests {
         assert!(args
             .windows(2)
             .any(|p| p == ["-icount", "shift=3,align=off,sleep=off"]));
-        assert!(args.windows(2).any(|p| p == ["-accel", "tcg,thread=single"]));
+        assert!(args
+            .windows(2)
+            .any(|p| p == ["-accel", "tcg,thread=single"]));
         assert!(!args.iter().any(|a| a.contains("idle-detect")));
         let inq_dev = args
             .iter()
             .find(|a| a.starts_with("scsi-hd-inquiry,"))
             .expect("scsi-hd-inquiry");
-        assert!(inq_dev.contains(",inquiry-vendor-specific=REV,,A"), "{inq_dev}");
+        assert!(
+            inq_dev.contains(",inquiry-vendor-specific=REV,,A"),
+            "{inq_dev}"
+        );
 
         // Unsupported QEMU returns a clear error instead of emitting a bad flag.
         let err = launch_arguments(
@@ -4600,7 +4630,14 @@ mod tests {
         let file = machine(offering);
         let mut args = vec!["-serial".into(), "stdio".into()];
         background_arguments(
-            &mut args, &file, offering, &[], &sockets, true, "test", false,
+            &mut args,
+            &file,
+            offering,
+            &[],
+            &sockets,
+            true,
+            "test",
+            false,
         )
         .unwrap();
         let joined = args.join(" ");

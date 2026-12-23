@@ -293,7 +293,10 @@ fn a_second_console_beside_a_running_install_does_not_hang() {
     let root = root.path();
     let machine = create(root, "machine", "origin200-1", &[]);
     let path = machine.to_str().unwrap();
-    ok(root, &["install", "init", "-m", path, "--profile", "minimal"]);
+    ok(
+        root,
+        &["install", "init", "-m", path, "--profile", "minimal"],
+    );
     // The recorded install, held back long enough to attach a second client.
     let script = root.join("slow-install.txt");
     std::fs::write(
@@ -562,7 +565,10 @@ fn three_concurrent_runs_appear_in_ps_and_sigkill_evicts_dead_socket() {
     wait_until("killed runner to exit", TIMEOUT, || {
         !control::is_locked(&machines[1]).unwrap()
     });
-    assert!(dead_sock.exists(), "SIGKILL should leave socket for eviction");
+    assert!(
+        dead_sock.exists(),
+        "SIGKILL should leave socket for eviction"
+    );
 
     let ps_after = support::origami(root)
         .env("XDG_RUNTIME_DIR", &xdg)
@@ -641,7 +647,9 @@ fn serve_handles_sigterm_with_clean_shutdown() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    wait_until("run record", TIMEOUT, || machine.join("state/run.json").exists());
+    wait_until("run record", TIMEOUT, || {
+        machine.join("state/run.json").exists()
+    });
     let sock = origami_machine::control::runtime_socket(&xdg.join("origami"), &machine).unwrap();
     assert!(sock.exists());
     // SAFETY: sends SIGTERM to the serve child started by this test.
@@ -774,7 +782,10 @@ fn two_concurrent_ephemeral_runs_share_read_only_base_and_reap_orphans() {
     wait_until("killed ephemeral runner to release lock", TIMEOUT, || {
         !control::is_locked(&eph2).unwrap_or(false)
     });
-    assert!(eph2.exists(), "SIGKILL should leave orphan until ps reaps it");
+    assert!(
+        eph2.exists(),
+        "SIGKILL should leave orphan until ps reaps it"
+    );
 
     let ps_out = support::origami(root)
         .env("XDG_RUNTIME_DIR", &xdg)
@@ -783,7 +794,10 @@ fn two_concurrent_ephemeral_runs_share_read_only_base_and_reap_orphans() {
         .output()
         .unwrap();
     assert!(ps_out.status.success());
-    assert!(!eph2.exists(), "origami ps must delete orphaned ephemeral dir");
+    assert!(
+        !eph2.exists(),
+        "origami ps must delete orphaned ephemeral dir"
+    );
 
     // Clean up eph2's orphaned fake QEMU process now that eph2 is deleted.
     if rec2.qemu_pid != 0 {
@@ -866,7 +880,10 @@ fn clone_produces_standalone_bootable_copy_after_source_removed() {
 
     let dst = root.join("cloned-vm");
     let kept = root.join("kept-mac-vm");
-    ok(root, &["clone", src.to_str().unwrap(), dst.to_str().unwrap()]);
+    ok(
+        root,
+        &["clone", src.to_str().unwrap(), dst.to_str().unwrap()],
+    );
     ok(
         root,
         &[
@@ -895,7 +912,14 @@ fn clone_produces_standalone_bootable_copy_after_source_removed() {
     let _guard = Running::new(root, &dst);
     ok(
         root,
-        &["run", "-m", dst.to_str().unwrap(), "-d", "--display", "none"],
+        &[
+            "run",
+            "-m",
+            dst.to_str().unwrap(),
+            "-d",
+            "--display",
+            "none",
+        ],
     );
     assert!(ok(root, &["info", "-m", dst.to_str().unwrap()]).contains("running"));
 }

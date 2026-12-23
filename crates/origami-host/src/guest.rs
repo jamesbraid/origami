@@ -296,7 +296,9 @@ impl GuestError {
         match self {
             Self::LeaseHeld(holder) => Reply::err(
                 ErrorKind::LeaseHeld,
-                format!("console lease is held by connection {holder}; pass take_lease to override"),
+                format!(
+                    "console lease is held by connection {holder}; pass take_lease to override"
+                ),
             ),
             Self::BadRequest(msg) => Reply::err(ErrorKind::BadRequest, msg),
             Self::Unsupported(msg) => Reply::err(ErrorKind::Unsupported, msg),
@@ -779,7 +781,8 @@ fn probe_tool<S: InputSink>(
     key: &str,
     timeout: Duration,
 ) -> Result<bool, GuestError> {
-    let cmd = format!("(command -v {tool}||which {tool})>/dev/null 2>&1&&echo {key}=1||echo {key}=0");
+    let cmd =
+        format!("(command -v {tool}||which {tool})>/dev/null 2>&1&&echo {key}=1||echo {key}=0");
     let raw = probe_line(session, &cmd, timeout)?;
     Ok(parse_probe_bool(&raw, key))
 }
@@ -990,7 +993,10 @@ pub fn boot_to_with_desktop<S: InputSink>(
             BootTarget::Login => {
                 if matches!(
                     prompt.state,
-                    GuestState::Login | GuestState::Password | GuestState::Tset | GuestState::UnixShell
+                    GuestState::Login
+                        | GuestState::Password
+                        | GuestState::Tset
+                        | GuestState::UnixShell
                 ) {
                     return Ok(json!({
                         "target": target.as_str(),
@@ -1023,7 +1029,10 @@ pub fn boot_to_with_desktop<S: InputSink>(
             BootTarget::Shell | BootTarget::Desktop => {
                 if matches!(
                     prompt.state,
-                    GuestState::Login | GuestState::Password | GuestState::Tset | GuestState::UnixShell
+                    GuestState::Login
+                        | GuestState::Password
+                        | GuestState::Tset
+                        | GuestState::UnixShell
                 ) {
                     let shell = normalize_shell(session, opts, remaining(deadline)?)?;
                     if target == BootTarget::Shell {
@@ -1265,8 +1274,14 @@ mod tests {
             ("001c01-L1> ", GuestState::L1),
             ("L1> ", GuestState::L1),
             ("L1 ", GuestState::L1),
-            ("System Maintenance Menu\n\nEnter Choice: ", GuestState::ArcsMenu),
-            ("System Maintenance Menu\n1) Start System\n", GuestState::ArcsMenu),
+            (
+                "System Maintenance Menu\n\nEnter Choice: ",
+                GuestState::ArcsMenu,
+            ),
+            (
+                "System Maintenance Menu\n1) Start System\n",
+                GuestState::ArcsMenu,
+            ),
             (">> ", GuestState::ArcsMonitor),
             ("Shell> ", GuestState::EfiShell),
             ("fs0:\\> ", GuestState::EfiShell),
@@ -1338,8 +1353,12 @@ mod tests {
         );
         assert!(select_cp_transport(CpTransport::Cdrom, CpDirection::Pull, &cd_only).is_err());
         assert_eq!(
-            select_cp_transport(CpTransport::Auto, CpDirection::Push, &TransportProbe::default())
-                .unwrap(),
+            select_cp_transport(
+                CpTransport::Auto,
+                CpDirection::Push,
+                &TransportProbe::default()
+            )
+            .unwrap(),
             CpTransport::Serial
         );
     }
@@ -1423,7 +1442,9 @@ mod tests {
                                 if r.wm_running {
                                     out.push_str("root 200 100 0 /usr/bin/X11/4Dwm\r\n");
                                 }
-                                emit.push_str(&format!("{xb}\r\n{out}{xe}0\r\n{NORMALIZED_PROMPT}"));
+                                emit.push_str(&format!(
+                                    "{xb}\r\n{out}{xe}0\r\n{NORMALIZED_PROMPT}"
+                                ));
                             } else if line.contains("/etc/init.d/xdm start") {
                                 r.dm_running = true;
                                 emit.push_str(&format!("{xb}\r\n{xe}0\r\n{NORMALIZED_PROMPT}"));
@@ -1547,17 +1568,32 @@ mod tests {
             vec![Notice::LeaseBroken { ctrl_u: false }]
         );
 
-        let prom = boot_to(&mut sess, BootTarget::Prom, &LoginOpts::default(), Duration::from_secs(5))
-            .unwrap();
+        let prom = boot_to(
+            &mut sess,
+            BootTarget::Prom,
+            &LoginOpts::default(),
+            Duration::from_secs(5),
+        )
+        .unwrap();
         assert_eq!(prom["state"], "arcs-monitor");
 
-        let shell = boot_to(&mut sess, BootTarget::Shell, &LoginOpts::default(), Duration::from_secs(5))
-            .unwrap();
+        let shell = boot_to(
+            &mut sess,
+            BootTarget::Shell,
+            &LoginOpts::default(),
+            Duration::from_secs(5),
+        )
+        .unwrap();
         assert_eq!(shell["state"], "unix-shell");
         assert_eq!(shell["os"], "IRIX64");
 
-        let res = exec(&mut sess, "echo boom; exit 42", &LoginOpts::default(), Duration::from_secs(5))
-            .unwrap();
+        let res = exec(
+            &mut sess,
+            "echo boom; exit 42",
+            &LoginOpts::default(),
+            Duration::from_secs(5),
+        )
+        .unwrap();
         assert_eq!(res.stdout, "boom\n");
         assert_eq!(res.exit_code, 42);
         assert!(!res.staged);
@@ -1610,14 +1646,28 @@ mod tests {
         use origami_engine::Key;
         assert_eq!(
             *screen.typed.lock().unwrap(),
-            vec![Key::R, Key::O, Key::O, Key::T, Key::Enter, Key::P, Key::W, Key::Enter]
+            vec![
+                Key::R,
+                Key::O,
+                Key::O,
+                Key::T,
+                Key::Enter,
+                Key::P,
+                Key::W,
+                Key::Enter
+            ]
         );
 
         // A command right below INLINE_CMD_LIMIT must stay well under MAX_CANON=256.
         let near_limit = format!("echo {}", "a".repeat(INLINE_CMD_LIMIT - 6));
         assert_eq!(near_limit.len(), INLINE_CMD_LIMIT - 1);
-        let ok = exec(&mut sess, &near_limit, &LoginOpts::default(), Duration::from_secs(5))
-            .unwrap();
+        let ok = exec(
+            &mut sess,
+            &near_limit,
+            &LoginOpts::default(),
+            Duration::from_secs(5),
+        )
+        .unwrap();
         assert!(!ok.staged);
     }
 

@@ -70,9 +70,8 @@ pub fn resolve(
             return own;
         }
     }
-    let beside = real_exe_dir(exe).unwrap_or_else(|_| {
-        exe.parent().unwrap_or_else(|| Path::new(".")).to_path_buf()
-    });
+    let beside = real_exe_dir(exe)
+        .unwrap_or_else(|_| exe.parent().unwrap_or_else(|| Path::new(".")).to_path_buf());
     product_program(&beside, "instigator")
 }
 
@@ -150,7 +149,10 @@ mod tests {
         let env_err = locate_with(None, Some(&missing), None, &exe)
             .unwrap_err()
             .to_string();
-        assert!(env_err.contains("ORIGAMI_INSTIGATOR not found"), "{env_err}");
+        assert!(
+            env_err.contains("ORIGAMI_INSTIGATOR not found"),
+            "{env_err}"
+        );
 
         let cli_err = locate_with(Some(&missing), None, None, &exe)
             .unwrap_err()

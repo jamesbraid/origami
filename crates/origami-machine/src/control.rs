@@ -386,7 +386,11 @@ pub fn prepare_runtime_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-        match fs::DirBuilder::new().recursive(true).mode(0o700).create(dir) {
+        match fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+        {
             Ok(()) => (),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
             Err(e) => return Err(e),
@@ -587,10 +591,7 @@ fn remove_ephemeral_contents(dir: &Path) {
 /// Delete `ephemeral.lock` and the empty dir after closing the lock fd so NFS never silly-renames it.
 fn finish_ephemeral_removal(dir: &Path) -> bool {
     if let Ok(entries) = fs::read_dir(dir) {
-        if entries
-            .flatten()
-            .any(|e| e.file_name() != EPHEMERAL_LOCK)
-        {
+        if entries.flatten().any(|e| e.file_name() != EPHEMERAL_LOCK) {
             return false;
         }
     }
@@ -958,7 +959,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let rt = root.path().join("origami");
         prepare_runtime_dir(&rt).unwrap();
-        assert_eq!(fs::metadata(&rt).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::metadata(&rt).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
         let sock = runtime_socket(&rt, root.path()).unwrap();
         assert!(sock.as_os_str().len() <= 100);
         assert_eq!(sock.extension().and_then(|e| e.to_str()), Some("sock"));
@@ -1049,14 +1053,20 @@ mod tests {
         assert_eq!(reap_orphaned_ephemerals_in(&eph_root), 1);
         assert!(live_path.exists(), "live ephemeral dir must survive reap");
         assert!(!orphan.exists(), "unlocked orphan must be reaped");
-        assert!(!orphan.join("ephemeral.lock").exists(), "orphan lock must be removed");
+        assert!(
+            !orphan.join("ephemeral.lock").exists(),
+            "orphan lock must be removed"
+        );
         assert!(unmanaged.exists(), "dir without lock must survive reap");
         assert!(external.exists(), "symlink target must survive reap");
         assert!(link.symlink_metadata().is_ok(), "symlink must survive reap");
 
         drop(live);
         assert!(!live_path.exists(), "clean drop removes ephemeral dir");
-        assert!(!live_path.join("ephemeral.lock").exists(), "clean drop removes lock file");
+        assert!(
+            !live_path.join("ephemeral.lock").exists(),
+            "clean drop removes lock file"
+        );
     }
 
     #[cfg(unix)]
@@ -1102,7 +1112,10 @@ mod tests {
         copy_stores_for_ephemeral(&base, &eph, &storage).unwrap();
         let copied = eph.join("state/nvram.raw");
         assert_eq!(fs::read(&copied).unwrap(), b"nvram-bytes");
-        assert_ne!(fs::metadata(&copied).unwrap().permissions().mode() & 0o200, 0);
+        assert_ne!(
+            fs::metadata(&copied).unwrap().permissions().mode() & 0o200,
+            0
+        );
         fs::set_permissions(&store_path, fs::Permissions::from_mode(0o644)).unwrap();
     }
 }

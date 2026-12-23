@@ -151,8 +151,9 @@ impl McpServer {
             }
             "info" => {
                 let control_dir = resolve_control_dir(args)?;
-                let status = client::status_json(&control_dir)?
-                    .unwrap_or_else(|| json!({ "state": "stopped", "dir": control_dir.display().to_string() }));
+                let status = client::status_json(&control_dir)?.unwrap_or_else(
+                    || json!({ "state": "stopped", "dir": control_dir.display().to_string() }),
+                );
                 Ok(text_result(&status))
             }
             "create" => {
@@ -173,7 +174,10 @@ impl McpServer {
             "clone" => {
                 let src = origami_core::directory(Path::new(req_str(args, "src")?))?;
                 let dst = PathBuf::from(req_str(args, "dst")?);
-                let keep_mac = args.get("keep_mac").and_then(Value::as_bool).unwrap_or(false);
+                let keep_mac = args
+                    .get("keep_mac")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let rt = origami_qemu::runtime::Runtime::locate()?;
                 let engine = origami_qemu::QemuEngine::new(rt);
                 let report = origami_core::clone_machine(&engine, &src, &dst, keep_mac)?;
@@ -181,9 +185,15 @@ impl McpServer {
             }
             "start" => {
                 let dir = origami_core::directory(Path::new(req_str(args, "machine")?))?;
-                let ephemeral = args.get("ephemeral").and_then(Value::as_bool).unwrap_or(false);
+                let ephemeral = args
+                    .get("ephemeral")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let hold = args.get("hold").and_then(Value::as_bool).unwrap_or(false);
-                let prom_only = args.get("prom_only").and_then(Value::as_bool).unwrap_or(false);
+                let prom_only = args
+                    .get("prom_only")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let gdb = args.get("gdb").and_then(Value::as_u64).map(|p| p as u16);
                 let display = if opt_str(args, "display") == Some("none") {
                     origami_qemu::runtime::Display::None
@@ -192,7 +202,10 @@ impl McpServer {
                 };
                 let start = origami_qemu::runtime::Start {
                     hold,
-                    no_audio: args.get("no_audio").and_then(Value::as_bool).unwrap_or(true),
+                    no_audio: args
+                        .get("no_audio")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
                     ephemeral,
                     prom_only,
                     gdb_port: gdb,
@@ -254,7 +267,9 @@ impl McpServer {
                 } else {
                     let path = PathBuf::from(req_str(args, "path")?);
                     client::drive_load(&control_dir, &path, drive)?;
-                    Ok(text_result(&json!({ "loaded": path.display().to_string() })))
+                    Ok(text_result(
+                        &json!({ "loaded": path.display().to_string() }),
+                    ))
                 }
             }
             "drive_eject" => {
@@ -262,7 +277,9 @@ impl McpServer {
                 let drive = opt_str(args, "drive");
                 if let Some(extract) = opt_str(args, "extract") {
                     client::drive_eject_extract(&control_dir, drive, Path::new(extract))?;
-                    Ok(text_result(&json!({ "ejected": true, "extracted_to": extract })))
+                    Ok(text_result(
+                        &json!({ "ejected": true, "extracted_to": extract }),
+                    ))
                 } else {
                     client::drive_eject(&control_dir, drive)?;
                     Ok(text_result(&json!({ "ejected": true })))
@@ -277,7 +294,9 @@ impl McpServer {
                         let shares: Vec<Value> = file
                             .share
                             .iter()
-                            .map(|s| json!({ "name": s.name, "path": s.path.display().to_string() }))
+                            .map(
+                                |s| json!({ "name": s.name, "path": s.path.display().to_string() }),
+                            )
                             .collect();
                         Ok(text_result(&json!({ "shares": shares })))
                     }
@@ -359,7 +378,10 @@ impl McpServer {
             "logs" => {
                 let stream = opt_str(args, "stream").unwrap_or("runner");
                 let since = args.get("since").and_then(Value::as_u64);
-                let lines = args.get("lines").and_then(Value::as_u64).map(|n| n as usize);
+                let lines = args
+                    .get("lines")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize);
                 let data = client::logs_read(&control_dir, stream, since, lines)?
                     .ok_or_else(|| "machine is not running".to_owned())?;
                 Ok(text_result(&data))
@@ -553,10 +575,12 @@ impl McpServer {
             }
             "tlb" => {
                 let cpu = args.get("cpu").and_then(Value::as_u64).unwrap_or(0) as u32;
-                let addr = opt_str(args, "addr")
-                    .and_then(parse_u64_radix)
-                    .unwrap_or(0);
-                Ok(text_result(&client::debug_translate(&control_dir, cpu, addr)?))
+                let addr = opt_str(args, "addr").and_then(parse_u64_radix).unwrap_or(0);
+                Ok(text_result(&client::debug_translate(
+                    &control_dir,
+                    cpu,
+                    addr,
+                )?))
             }
             "jit" => Ok(text_result(&client::debug_jit(&control_dir)?)),
             "hang" => {
@@ -692,7 +716,9 @@ fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
-    args.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+    args.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
 }
 
 pub(crate) fn parse_u64_radix(raw: &str) -> Option<u64> {

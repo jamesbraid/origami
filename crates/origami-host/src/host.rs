@@ -438,7 +438,10 @@ impl Host {
     }
 
     pub fn set_input_executor(&self, executor: InputExecutor) {
-        *self.input_executor.lock().unwrap_or_else(|e| e.into_inner()) = executor;
+        *self
+            .input_executor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = executor;
     }
 
     pub fn set_debug_backend(&self, backend: Option<Arc<dyn DebugBackend>>) {
@@ -689,9 +692,9 @@ impl Host {
                     .reader_at(since.unwrap_or(target.broker.ring().head()));
                 self.link_ensure_line(&target)?;
                 match reader.wait_for(pattern.as_bytes(), Duration::from_millis(timeout_ms)) {
-                    crate::broker::WaitResult::Found(offset) => {
-                        ok(Reply::data(json!({ "line": target.name, "offset": offset })))
-                    }
+                    crate::broker::WaitResult::Found(offset) => ok(Reply::data(
+                        json!({ "line": target.name, "offset": offset }),
+                    )),
                     crate::broker::WaitResult::Timeout => {
                         ok(Reply::err(ErrorKind::Timeout, "the pattern did not appear"))
                     }
@@ -876,7 +879,9 @@ impl Host {
 
     fn login_opts(user: Option<String>, password: Option<String>) -> crate::guest::LoginOpts {
         crate::guest::LoginOpts {
-            user: user.filter(|u| !u.is_empty()).unwrap_or_else(|| "root".into()),
+            user: user
+                .filter(|u| !u.is_empty())
+                .unwrap_or_else(|| "root".into()),
             password,
         }
     }
@@ -899,7 +904,12 @@ impl Host {
         let drive = self
             .machine_dir()
             .and_then(|d| origami_machine::read_machine(d).ok())
-            .and_then(|f| f.drive.into_iter().find(|d| d.kind == "cdrom").map(|d| d.name))
+            .and_then(|f| {
+                f.drive
+                    .into_iter()
+                    .find(|d| d.kind == "cdrom")
+                    .map(|d| d.name)
+            })
             .or_else(|| self.cdroms.first().cloned())
             .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "no cdrom drive attached"))?;
         let media_dir = self.media_dir()?;
@@ -954,7 +964,11 @@ impl Host {
             if out.exit_code != 0 {
                 return Err(Reply::err(
                     ErrorKind::Engine,
-                    format!("cdrom copy failed in guest (rc={}): {}", out.exit_code, out.stdout.trim()),
+                    format!(
+                        "cdrom copy failed in guest (rc={}): {}",
+                        out.exit_code,
+                        out.stdout.trim()
+                    ),
                 ));
             }
             verify_remote_cksum(&out.stdout, crc, bytes, remote_path)?;
@@ -980,7 +994,12 @@ impl Host {
         let drive = self
             .machine_dir()
             .and_then(|d| origami_machine::read_machine(d).ok())
-            .and_then(|f| f.drive.into_iter().find(|d| d.kind == "tape").map(|d| d.name))
+            .and_then(|f| {
+                f.drive
+                    .into_iter()
+                    .find(|d| d.kind == "tape")
+                    .map(|d| d.name)
+            })
             .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "no tape drive attached"))?;
         let media_dir = self.media_dir()?;
         let seq = self.media_seq.fetch_add(1, Ordering::Relaxed);
@@ -1062,8 +1081,12 @@ impl Host {
                 let _ = std::fs::remove_file(&self.0);
             }
         }
-        std::fs::write(&dst, data)
-            .map_err(|e| Reply::err(ErrorKind::Io, format!("write NFS share {}: {e}", dst.display())))?;
+        std::fs::write(&dst, data).map_err(|e| {
+            Reply::err(
+                ErrorKind::Io,
+                format!("write NFS share {}: {e}", dst.display()),
+            )
+        })?;
         let _guard = StageGuard(dst.clone());
         let (crc, bytes) = origami_media::cksum::cksum_bytes(data);
         let (_line, mut sess) = self.guest_lease(&params.line, params.take_lease)?;
@@ -1084,7 +1107,11 @@ impl Host {
         if out.exit_code != 0 {
             return Err(Reply::err(
                 ErrorKind::Engine,
-                format!("nfs copy failed in guest (rc={}): {}", out.exit_code, out.stdout.trim()),
+                format!(
+                    "nfs copy failed in guest (rc={}): {}",
+                    out.exit_code,
+                    out.stdout.trim()
+                ),
             ));
         }
         verify_remote_cksum(&out.stdout, crc, bytes, remote_path)?;
@@ -1097,10 +1124,15 @@ impl Host {
         }))
     }
 
-    fn guest_put_ssh(&self, data: &[u8], remote_path: &str, user: &str) -> Result<serde_json::Value, Reply> {
-        let port = self
-            .guest_ssh_port()
-            .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "no TCP forward for guest port 22"))?;
+    fn guest_put_ssh(
+        &self,
+        data: &[u8],
+        remote_path: &str,
+        user: &str,
+    ) -> Result<serde_json::Value, Reply> {
+        let port = self.guest_ssh_port().ok_or_else(|| {
+            Reply::err(ErrorKind::Unsupported, "no TCP forward for guest port 22")
+        })?;
         let stage_dir = self.media_dir()?;
         let seq = self.media_seq.fetch_add(1, Ordering::Relaxed);
         let stage = stage_dir.join(format!(".ssh-put-{}-{seq}", std::process::id()));
@@ -1130,7 +1162,10 @@ impl Host {
         if !status.status.success() {
             return Err(Reply::err(
                 ErrorKind::Engine,
-                format!("scp failed: {}", String::from_utf8_lossy(&status.stderr).trim()),
+                format!(
+                    "scp failed: {}",
+                    String::from_utf8_lossy(&status.stderr).trim()
+                ),
             ));
         }
         let (crc, bytes) = origami_media::cksum::cksum_bytes(data);
@@ -1179,11 +1214,19 @@ impl Host {
         if out.exit_code != 0 {
             return Err(Reply::err(
                 ErrorKind::Engine,
-                format!("nfs get failed in guest (rc={}): {}", out.exit_code, out.stdout.trim()),
+                format!(
+                    "nfs get failed in guest (rc={}): {}",
+                    out.exit_code,
+                    out.stdout.trim()
+                ),
             ));
         }
-        let bytes = std::fs::read(&src)
-            .map_err(|e| Reply::err(ErrorKind::Io, format!("read NFS share {}: {e}", src.display())))?;
+        let bytes = std::fs::read(&src).map_err(|e| {
+            Reply::err(
+                ErrorKind::Io,
+                format!("read NFS share {}: {e}", src.display()),
+            )
+        })?;
         let (crc, len) = origami_media::cksum::cksum_bytes(&bytes);
         Ok(GuestFileStream {
             reader: Box::new(std::io::Cursor::new(bytes)),
@@ -1194,9 +1237,9 @@ impl Host {
     }
 
     fn guest_get_ssh(&self, remote_path: &str, user: &str) -> Result<GuestFileStream, Reply> {
-        let port = self
-            .guest_ssh_port()
-            .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "no TCP forward for guest port 22"))?;
+        let port = self.guest_ssh_port().ok_or_else(|| {
+            Reply::err(ErrorKind::Unsupported, "no TCP forward for guest port 22")
+        })?;
         let stage_dir = self.media_dir()?;
         let seq = self.media_seq.fetch_add(1, Ordering::Relaxed);
         let stage = stage_dir.join(format!(".ssh-get-{}-{seq}", std::process::id()));
@@ -1224,7 +1267,10 @@ impl Host {
         if !out.status.success() {
             return Err(Reply::err(
                 ErrorKind::Engine,
-                format!("scp failed: {}", String::from_utf8_lossy(&out.stderr).trim()),
+                format!(
+                    "scp failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ),
             ));
         }
         let bytes = std::fs::read(&stage)
@@ -1258,11 +1304,10 @@ impl Host {
             "runner" => logs.join("runner.log"),
             "shares" => logs.join("shares.log"),
             "serial" => self.link.log_path().to_path_buf(),
-            other => self
-                .lines
-                .iter()
-                .find(|l| l.name == other)
-                .map_or_else(|| logs.join(format!("serial-{other}.log")), |l| l.link.log_path().to_path_buf()),
+            other => self.lines.iter().find(|l| l.name == other).map_or_else(
+                || logs.join(format!("serial-{other}.log")),
+                |l| l.link.log_path().to_path_buf(),
+            ),
         };
         Ok(path)
     }
@@ -1350,7 +1395,12 @@ impl Host {
     fn drive(&self, drive: Option<String>) -> Result<String, Reply> {
         drive
             .or_else(|| self.cdroms.first().cloned())
-            .ok_or_else(|| Reply::err(ErrorKind::Unsupported, "this machine has no removable drive"))
+            .ok_or_else(|| {
+                Reply::err(
+                    ErrorKind::Unsupported,
+                    "this machine has no removable drive",
+                )
+            })
     }
 
     fn media_dir(&self) -> Result<PathBuf, Reply> {
@@ -1381,7 +1431,11 @@ impl Host {
             .map(|d| d.kind)
     }
 
-    fn resolve_media_format(&self, drive: &str, requested: Option<&str>) -> Result<&'static str, Reply> {
+    fn resolve_media_format(
+        &self,
+        drive: &str,
+        requested: Option<&str>,
+    ) -> Result<&'static str, Reply> {
         match requested {
             Some("iso") => Ok("iso"),
             Some("tap") => Ok("tap"),
@@ -1565,11 +1619,7 @@ impl Handler for Host {
                 let _dir_guard = DirGuard(unpack_dir.clone());
                 origami_media::tap::unpack_tar_to_dir(reader, &unpack_dir).and_then(|()| {
                     let file = std::fs::File::create(&media_path)?;
-                    origami_media::iso9660::build_from_dir(
-                        &unpack_dir,
-                        vol,
-                        BufWriter::new(file),
-                    )
+                    origami_media::iso9660::build_from_dir(&unpack_dir, vol, BufWriter::new(file))
                 })
             }
             "tap" => std::fs::File::create(&media_path).and_then(|file| {
@@ -1746,12 +1796,9 @@ impl Handler for Host {
             crate::guest::CpTransport::parse(&params.via).map_err(|e| e.into_reply())?;
         let forwards = self.forwards_list();
         let probe = crate::guest::probe_transports(self.machine_dir(), &forwards);
-        let chosen = crate::guest::select_cp_transport(
-            requested,
-            crate::guest::CpDirection::Push,
-            &probe,
-        )
-        .map_err(|e| e.into_reply())?;
+        let chosen =
+            crate::guest::select_cp_transport(requested, crate::guest::CpDirection::Push, &probe)
+                .map_err(|e| e.into_reply())?;
         let data = crate::guest::read_payload(reader).map_err(|e| e.into_reply())?;
         let opts = Self::login_opts(params.user.clone(), params.password.clone());
         let is_auto = requested == crate::guest::CpTransport::Auto;
@@ -1780,23 +1827,11 @@ impl Handler for Host {
             }
             crate::guest::CpTransport::Ssh => self
                 .guest_put_ssh(&data, &params.path, &opts.user)
-                .or_else(|e| {
-                    if is_auto {
-                        try_serial()
-                    } else {
-                        Err(e)
-                    }
-                }),
+                .or_else(|e| if is_auto { try_serial() } else { Err(e) }),
             crate::guest::CpTransport::Tape => self.guest_put_tape(&data, &params.path),
-            crate::guest::CpTransport::Cdrom => {
-                self.guest_put_cdrom(&params, &data, &opts).or_else(|e| {
-                    if is_auto {
-                        try_serial()
-                    } else {
-                        Err(e)
-                    }
-                })
-            }
+            crate::guest::CpTransport::Cdrom => self
+                .guest_put_cdrom(&params, &data, &opts)
+                .or_else(|e| if is_auto { try_serial() } else { Err(e) }),
             crate::guest::CpTransport::Serial => try_serial(),
             crate::guest::CpTransport::Auto => unreachable!("auto resolved above"),
         }
@@ -1807,12 +1842,9 @@ impl Handler for Host {
             crate::guest::CpTransport::parse(&params.via).map_err(|e| e.into_reply())?;
         let forwards = self.forwards_list();
         let probe = crate::guest::probe_transports(self.machine_dir(), &forwards);
-        let chosen = crate::guest::select_cp_transport(
-            requested,
-            crate::guest::CpDirection::Pull,
-            &probe,
-        )
-        .map_err(|e| e.into_reply())?;
+        let chosen =
+            crate::guest::select_cp_transport(requested, crate::guest::CpDirection::Pull, &probe)
+                .map_err(|e| e.into_reply())?;
         let opts = Self::login_opts(params.user.clone(), params.password.clone());
         let is_auto = requested == crate::guest::CpTransport::Auto;
 
@@ -1842,15 +1874,15 @@ impl Handler for Host {
                     Err(e)
                 }
             }),
-            crate::guest::CpTransport::Ssh => self
-                .guest_get_ssh(&params.path, &opts.user)
-                .or_else(|e| {
+            crate::guest::CpTransport::Ssh => {
+                self.guest_get_ssh(&params.path, &opts.user).or_else(|e| {
                     if is_auto {
                         try_serial()
                     } else {
                         Err(e)
                     }
-                }),
+                })
+            }
             crate::guest::CpTransport::Tape => Err(Reply::err(
                 ErrorKind::Unsupported,
                 "pulling a single file over tape requires drive eject --extract",
@@ -1904,12 +1936,12 @@ impl Handler for Host {
     fn screen_wait(&self, params: ScreenWaitParams) -> Result<serde_json::Value, Reply> {
         let golden = match params.golden_png_base64.as_deref() {
             Some(b64) => {
-                let bytes = crate::serial_xfer::decode_base64(b64)
-                    .map_err(|e| Reply::err(ErrorKind::BadRequest, format!("bad golden base64: {e}")))?;
-                Some(
-                    RgbFrame::from_png(&bytes)
-                        .map_err(|e| Reply::err(ErrorKind::BadRequest, format!("bad golden PNG: {e}")))?,
-                )
+                let bytes = crate::serial_xfer::decode_base64(b64).map_err(|e| {
+                    Reply::err(ErrorKind::BadRequest, format!("bad golden base64: {e}"))
+                })?;
+                Some(RgbFrame::from_png(&bytes).map_err(|e| {
+                    Reply::err(ErrorKind::BadRequest, format!("bad golden PNG: {e}"))
+                })?)
             }
             None => None,
         };
@@ -1960,7 +1992,9 @@ impl Handler for Host {
 
     fn debug_status(&self) -> Result<serde_json::Value, Reply> {
         let backend = self.debug_backend()?;
-        let mut val = backend.status().map_err(|e| Reply::err(ErrorKind::Engine, e))?;
+        let mut val = backend
+            .status()
+            .map_err(|e| Reply::err(ErrorKind::Engine, e))?;
         if val.get("gdb_port").is_none_or(serde_json::Value::is_null) {
             if let Some(port) = *self.gdb_port.lock().unwrap_or_else(|e| e.into_inner()) {
                 val["gdb_port"] = json!(port);
@@ -2110,7 +2144,10 @@ fn verify_remote_cksum(stdout: &str, crc: u32, bytes: u64, remote_path: &str) ->
     }
     Err(Reply::err(
         ErrorKind::Engine,
-        format!("missing cksum output for {remote_path}: {:?}", stdout.trim()),
+        format!(
+            "missing cksum output for {remote_path}: {:?}",
+            stdout.trim()
+        ),
     ))
 }
 
@@ -2416,14 +2453,9 @@ mod multi_uart_tests {
         assert!(!iso_path.exists(), "temp ISO must be removed on eject");
 
         // 2. Folder-as-tape (.tap) load + eject --extract round-trip with cksum verification.
-        let tap_info = crate::client::drive_load_from(
-            dir.path(),
-            &src_dir,
-            Some("tape5"),
-            Some("tap"),
-            None,
-        )
-        .unwrap();
+        let tap_info =
+            crate::client::drive_load_from(dir.path(), &src_dir, Some("tape5"), Some("tap"), None)
+                .unwrap();
         assert_eq!(tap_info["format"], "tap");
         let tap_path = PathBuf::from(tap_info["path"].as_str().unwrap());
         assert!(tap_path.starts_with(dir.path().join("state/media")));
@@ -2588,15 +2620,30 @@ mod multi_uart_tests {
                                 }
                                 out.push_str(crate::guest::NORMALIZED_PROMPT);
                             } else if line.starts_with("uname -s") {
-                                out.push_str(&format!("IRIX64\r\n{}", crate::guest::NORMALIZED_PROMPT));
+                                out.push_str(&format!(
+                                    "IRIX64\r\n{}",
+                                    crate::guest::NORMALIZED_PROMPT
+                                ));
                             } else if line.contains("&&echo GZIP=1") {
-                                out.push_str(&format!("GZIP=0\r\n{}", crate::guest::NORMALIZED_PROMPT));
+                                out.push_str(&format!(
+                                    "GZIP=0\r\n{}",
+                                    crate::guest::NORMALIZED_PROMPT
+                                ));
                             } else if line.contains("&&echo UU=1") {
-                                out.push_str(&format!("UU=1\r\n{}", crate::guest::NORMALIZED_PROMPT));
+                                out.push_str(&format!(
+                                    "UU=1\r\n{}",
+                                    crate::guest::NORMALIZED_PROMPT
+                                ));
                             } else if line.contains("&&echo B64=1") {
-                                out.push_str(&format!("B64=1\r\n{}", crate::guest::NORMALIZED_PROMPT));
+                                out.push_str(&format!(
+                                    "B64=1\r\n{}",
+                                    crate::guest::NORMALIZED_PROMPT
+                                ));
                             } else if line.contains("&&echo CKSUM=1") {
-                                out.push_str(&format!("CKSUM=1\r\n{}", crate::guest::NORMALIZED_PROMPT));
+                                out.push_str(&format!(
+                                    "CKSUM=1\r\n{}",
+                                    crate::guest::NORMALIZED_PROMPT
+                                ));
                             } else if line.contains("stty -echo") {
                                 stty_disabled = true;
                                 if stripped.contains("__ORIGAMI_ST_") {
@@ -2625,7 +2672,9 @@ mod multi_uart_tests {
                             } else if stripped.starts_with("echo __ORIGAMI_") {
                                 let m = extract_guest_marker(&stripped, "__ORIGAMI_");
                                 out.push_str(&format!("{m}\r\n"));
-                                if m.starts_with("__ORIGAMI_CKE_") || m.starts_with("__ORIGAMI_SHX_") {
+                                if m.starts_with("__ORIGAMI_CKE_")
+                                    || m.starts_with("__ORIGAMI_SHX_")
+                                {
                                     out.push_str(crate::guest::NORMALIZED_PROMPT);
                                 }
                             } else if stripped.contains("_OB_") {
@@ -2659,9 +2708,8 @@ mod multi_uart_tests {
                                         .next()
                                         .unwrap()
                                         .to_owned();
-                                    let script =
-                                        String::from_utf8_lossy(files.get(&path).unwrap())
-                                            .into_owned();
+                                    let script = String::from_utf8_lossy(files.get(&path).unwrap())
+                                        .into_owned();
                                     files.remove(&path);
                                     assert!(script.len() >= crate::guest::INLINE_CMD_LIMIT);
                                     out.push_str(&format!(
@@ -2817,7 +2865,10 @@ mod multi_uart_tests {
 
         // Short inline exec returning exact stdout and nonzero exit code.
         let short = c
-            .guest_exec(&json!({ "command": "echo inline-fail; exit 42" }), Duration::from_secs(5))
+            .guest_exec(
+                &json!({ "command": "echo inline-fail; exit 42" }),
+                Duration::from_secs(5),
+            )
             .unwrap();
         assert_eq!(short["stdout"], "inline-fail\n");
         assert_eq!(short["exit_code"], 42);
@@ -2856,7 +2907,15 @@ mod multi_uart_tests {
 
         let mut got = Vec::new();
         let (bytes, transport, got_crc) = c
-            .guest_get_file("/tmp/roundtrip.bin", "auto", "", false, None, None, &mut got)
+            .guest_get_file(
+                "/tmp/roundtrip.bin",
+                "auto",
+                "",
+                false,
+                None,
+                None,
+                &mut got,
+            )
             .unwrap();
         assert_eq!(transport, "serial");
         assert_eq!(bytes, payload.len() as u64);
@@ -2967,11 +3026,17 @@ mod multi_uart_tests {
 
         // First frame is black; subsequent frames are frame_b.
         let px0 = c.screen_pixel(0, 0, 0).unwrap();
-        assert_eq!((px0["r"].as_u64(), px0["g"].as_u64(), px0["b"].as_u64()), (Some(0), Some(0), Some(0)));
+        assert_eq!(
+            (px0["r"].as_u64(), px0["g"].as_u64(), px0["b"].as_u64()),
+            (Some(0), Some(0), Some(0))
+        );
         assert_eq!(px0["frame_hash"], frame_a.hash_hex());
 
         let px1 = c.screen_pixel(0, 2, 1).unwrap();
-        assert_eq!((px1["r"].as_u64(), px1["g"].as_u64(), px1["b"].as_u64()), (Some(60), Some(60), Some(3)));
+        assert_eq!(
+            (px1["r"].as_u64(), px1["g"].as_u64(), px1["b"].as_u64()),
+            (Some(60), Some(60), Some(3))
+        );
         assert_eq!(px1["frame_hash"], frame_b.hash_hex());
 
         // Crop 2,1,4,2 -> max_width 2 => 2x1 PNG.
@@ -3013,14 +3078,10 @@ mod multi_uart_tests {
         assert_eq!(inp["woken"], true);
         assert_eq!(inp["cursor"]["x"], 120);
         assert_eq!(inp["cursor"]["y"], 85);
-        assert!(screen
-            .events
-            .lock()
-            .unwrap()
-            .contains(&InputEvent::Key {
-                key: Key::ShiftLeft,
-                down: true
-            }));
+        assert!(screen.events.lock().unwrap().contains(&InputEvent::Key {
+            key: Key::ShiftLeft,
+            down: true
+        }));
 
         drop(server);
         session.stop(Stop::Force).unwrap();

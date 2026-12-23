@@ -43,7 +43,14 @@ fn machine(root: &Path) -> String {
     fs::create_dir(&code).unwrap();
     ok(
         root,
-        &["share", "add", "-m", &machine, "src", code.to_str().unwrap()],
+        &[
+            "share",
+            "add",
+            "-m",
+            &machine,
+            "src",
+            code.to_str().unwrap(),
+        ],
     );
     machine
 }
@@ -184,14 +191,7 @@ fn only_private_slash_24_subnets_are_accepted() {
         let err = fail(
             root.path(),
             &[
-                "net",
-                "set",
-                "-m",
-                &machine,
-                "--mode",
-                "user",
-                "--subnet",
-                subnet,
+                "net", "set", "-m", &machine, "--mode", "user", "--subnet", subnet,
             ],
         );
         assert!(err.contains(&format!("subnet '{subnet}'")), "{err}");

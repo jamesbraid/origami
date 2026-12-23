@@ -23,7 +23,10 @@ use crate::support::{
 /// Trial 1: concurrent `--ephemeral` runs on a 0555 base, distinct ports,
 /// `origami clone`, `ORIGAMI_RUNNER` wrapper, clean stop, and SIGKILL reaping.
 pub fn sandbox_and_concurrency(cfg: &WorkflowConfig) -> Result<(), String> {
-    let disk = cfg.disk.as_ref().ok_or("ORIGAMI_WORKFLOW_DISK is not set")?;
+    let disk = cfg
+        .disk
+        .as_ref()
+        .ok_or("ORIGAMI_WORKFLOW_DISK is not set")?;
     let mut sb = Sandbox::new(cfg, "t1")?;
     let mut failures = Vec::new();
 
@@ -41,11 +44,7 @@ pub fn sandbox_and_concurrency(cfg: &WorkflowConfig) -> Result<(), String> {
 
     // Check `origami clone` before freezing the base directory.
     let cloned = sb.root.join("cl");
-    if let Err(e) = sb.ok([
-        OsStr::new("clone"),
-        base.as_os_str(),
-        cloned.as_os_str(),
-    ]) {
+    if let Err(e) = sb.ok([OsStr::new("clone"), base.as_os_str(), cloned.as_os_str()]) {
         failures.push(format!("clone: {e}"));
     }
 
@@ -99,7 +98,10 @@ pub fn sandbox_and_concurrency(cfg: &WorkflowConfig) -> Result<(), String> {
             eprintln!("t1 origami ps --json took {elapsed:?}");
             let rows = ps.as_array().cloned().unwrap_or_default();
             if rows.len() < 2 {
-                failures.push(format!("expected >=2 sessions in ps, got {}: {ps}", rows.len()));
+                failures.push(format!(
+                    "expected >=2 sessions in ps, got {}: {ps}",
+                    rows.len()
+                ));
             }
             let p1 = rows
                 .iter()
@@ -162,13 +164,19 @@ pub fn sandbox_and_concurrency(cfg: &WorkflowConfig) -> Result<(), String> {
             failures.push(format!("ps after SIGKILL: {e}"));
         }
         if eph2.exists() {
-            failures.push(format!("orphan ephemeral dir was not reaped by ps: {}", eph2.display()));
+            failures.push(format!(
+                "orphan ephemeral dir was not reaped by ps: {}",
+                eph2.display()
+            ));
         }
     } else {
         if pids.1 != 0 {
             kill_pid(pids.1);
         }
-        failures.push(format!("could not read runner pid from {}", run_json.display()));
+        failures.push(format!(
+            "could not read runner pid from {}",
+            run_json.display()
+        ));
     }
 
     // Verify ORIGAMI_RUNNER receives machine env vars and launches serve.
@@ -200,7 +208,10 @@ pub fn sandbox_and_concurrency(cfg: &WorkflowConfig) -> Result<(), String> {
                     let id3 = resolve_session_id(&sb, &eph3).unwrap_or_default();
                     let mut g3 = VmGuard::new(&sb, id3, eph3);
                     let env_text = fs::read_to_string(&captured).unwrap_or_default();
-                    if !env_text.contains("CPUS=1\n") || !env_text.contains("MEM=256\n") || !env_text.contains(" serve ") {
+                    if !env_text.contains("CPUS=1\n")
+                        || !env_text.contains("MEM=256\n")
+                        || !env_text.contains(" serve ")
+                    {
                         failures.push(format!("ORIGAMI_RUNNER env mismatch:\n{env_text}"));
                     }
                     g3.stop_now();
@@ -245,7 +256,10 @@ pub fn boot_and_exec_stock_irix(
     }
 
     // Short inline command.
-    match s.sandbox.json(["guest", "exec", "-m", id, "echo origami_short_ok"]) {
+    match s
+        .sandbox
+        .json(["guest", "exec", "-m", id, "echo origami_short_ok"])
+    {
         Ok(v) => {
             let out = v["stdout"].as_str().unwrap_or("");
             if !out.contains("origami_short_ok") || v["exit_code"].as_i64() != Some(0) {
@@ -303,14 +317,9 @@ pub fn boot_and_exec_stock_irix(
     {
         match hold_ws_lease(&s.eph_dir) {
             Ok(_lease) => {
-                let conflict = s.sandbox.run([
-                    "guest",
-                    "exec",
-                    "-m",
-                    id,
-                    "echo should_conflict",
-                    "--json",
-                ])?;
+                let conflict =
+                    s.sandbox
+                        .run(["guest", "exec", "-m", id, "echo should_conflict", "--json"])?;
                 let combined = format!(
                     "{}{}",
                     String::from_utf8_lossy(&conflict.stdout),
@@ -372,7 +381,9 @@ pub fn data_movement_networked_and_airgapped(
             let out_path = s.share_dir.join("out.bin");
             match sha256_file(&out_path) {
                 Ok(got) if got == share_in_sha => {}
-                Ok(got) => failures.push(format!("nfs out.bin sha256 mismatch: {got} != {share_in_sha}")),
+                Ok(got) => failures.push(format!(
+                    "nfs out.bin sha256 mismatch: {got} != {share_in_sha}"
+                )),
                 Err(e) => failures.push(format!("nfs out.bin missing: {e}")),
             }
         }
@@ -382,7 +393,11 @@ pub fn data_movement_networked_and_airgapped(
 
     match fs::metadata(&s.pcap_path) {
         Ok(md) if md.len() > 24 => {}
-        Ok(md) => failures.push(format!("pcap file too small ({} bytes): {}", md.len(), s.pcap_path.display())),
+        Ok(md) => failures.push(format!(
+            "pcap file too small ({} bytes): {}",
+            md.len(),
+            s.pcap_path.display()
+        )),
         Err(e) => failures.push(format!("pcap file missing: {e}")),
     }
 
@@ -392,7 +407,9 @@ pub fn data_movement_networked_and_airgapped(
     let ser_local_in = s.sandbox.root.join("ser_in.bin");
     let ser_local_out = s.sandbox.root.join("ser_out.bin");
     fs::write(&ser_local_in, &ser_data).map_err(|e| e.to_string())?;
-    let _ = s.sandbox.run(["serial", "send", "-m", id, "exec /bin/csh\n"]);
+    let _ = s
+        .sandbox
+        .run(["serial", "send", "-m", id, "exec /bin/csh\n"]);
     std::thread::sleep(Duration::from_millis(400));
     if let Err(e) = s.sandbox.json([
         OsStr::new("serial"),
@@ -415,7 +432,9 @@ pub fn data_movement_networked_and_airgapped(
     } else {
         match sha256_file(&ser_local_out) {
             Ok(got) if got == ser_sha => {}
-            Ok(got) => failures.push(format!("serial round-trip sha256 mismatch: {got} != {ser_sha}")),
+            Ok(got) => failures.push(format!(
+                "serial round-trip sha256 mismatch: {got} != {ser_sha}"
+            )),
             Err(e) => failures.push(format!("serial get output missing: {e}")),
         }
     }
@@ -428,7 +447,14 @@ pub fn data_movement_networked_and_airgapped(
     fs::write(&cp_in, &cp_data).map_err(|e| e.to_string())?;
     let mut ag_sb = Sandbox::new(cfg, "t3ag")?;
     let ag_base = ag_sb.root.join("base");
-    if let Err(e) = create_origin200(&ag_sb, &ag_base, cfg.prom.as_deref(), &s.disk_path, "none", &[]) {
+    if let Err(e) = create_origin200(
+        &ag_sb,
+        &ag_base,
+        cfg.prom.as_deref(),
+        &s.disk_path,
+        "none",
+        &[],
+    ) {
         failures.push(format!("airgapped create: {e}"));
     } else {
         ag_sb.freeze_dir_ro(&ag_base)?;
@@ -517,12 +543,22 @@ pub fn peripheral_dongle_and_identity(
     cfg: &WorkflowConfig,
     _slot: &Mutex<Option<SharedTierA>>,
 ) -> Result<(), String> {
-    let disk = cfg.disk.as_ref().ok_or("ORIGAMI_WORKFLOW_DISK is not set")?;
+    let disk = cfg
+        .disk
+        .as_ref()
+        .ok_or("ORIGAMI_WORKFLOW_DISK is not set")?;
     let mut sb = Sandbox::new(cfg, "t4")?;
     let mut failures = Vec::new();
 
     let base = sb.root.join("base");
-    let extra = ["--vendor", "ORIGAMI", "--product", "WFDISK", "--serial", "WF0001"];
+    let extra = [
+        "--vendor",
+        "ORIGAMI",
+        "--product",
+        "WFDISK",
+        "--serial",
+        "WF0001",
+    ];
     if let Err(e) = create_origin200(&sb, &base, cfg.prom.as_deref(), disk, "none", &extra) {
         return Err(format!("t4 create with SCSI INQUIRY flags: {e}"));
     }
@@ -582,7 +618,9 @@ pub fn peripheral_dongle_and_identity(
         Ok(v) => {
             let out = v["stdout"].as_str().unwrap_or("");
             if !out.contains("2005-06-15") {
-                failures.push(format!("pinned --rtc mismatch: expected 2005-06-15, got {v}"));
+                failures.push(format!(
+                    "pinned --rtc mismatch: expected 2005-06-15, got {v}"
+                ));
             }
         }
         Err(e) => failures.push(format!("rtc check exec: {e}")),
@@ -627,7 +665,9 @@ pub fn peripheral_dongle_and_identity(
             let tail = sb
                 .ok(["logs", "-m", &id, "-s", "serial", "-n", "40"])
                 .unwrap_or_default();
-            failures.push(format!("rfc2217 guest tty_cmd exec failed: {e}\nserial tail:\n{tail}"));
+            failures.push(format!(
+                "rfc2217 guest tty_cmd exec failed: {e}\nserial tail:\n{tail}"
+            ));
         }
         thread::sleep(Duration::from_millis(800));
         stop_flag.store(true, std::sync::atomic::Ordering::Release);
@@ -636,13 +676,20 @@ pub fn peripheral_dongle_and_identity(
         }
         let st = stats.lock().unwrap().clone();
         if !st.connected {
-            failures.push(format!("mock dongle could not connect to {}", dongle_sock.display()));
+            failures.push(format!(
+                "mock dongle could not connect to {}",
+                dongle_sock.display()
+            ));
         } else {
             if st.baud_updates == 0 {
-                failures.push("RFC 2217 server never forwarded guest /dev/ttyd2 baud change".into());
+                failures
+                    .push("RFC 2217 server never forwarded guest /dev/ttyd2 baud change".into());
             }
             if st.data_bytes < 80 {
-                failures.push(format!("mock dongle received {} data bytes (expected >=80)", st.data_bytes));
+                failures.push(format!(
+                    "mock dongle received {} data bytes (expected >=80)",
+                    st.data_bytes
+                ));
             }
         }
     }
@@ -673,25 +720,17 @@ pub fn live_triage_and_nonlocking_gdb(
 
     match s.sandbox.json(["debug", "regs", "-m", id]) {
         Ok(v) => {
-            let has_gpr = v["groups"]["gpr"]
-                .as_array()
-                .is_some_and(|a| a.len() >= 32);
+            let has_gpr = v["groups"]["gpr"].as_array().is_some_and(|a| a.len() >= 32);
             if !has_gpr {
                 failures.push(format!("debug regs missing gpr entries: {v}"));
             }
         }
         Err(e) => failures.push(format!("debug regs: {e}")),
     }
-    match s.sandbox.json([
-        "debug",
-        "mem",
-        "-m",
-        id,
-        "0x0",
-        "--len",
-        "64",
-        "--physical",
-    ]) {
+    match s
+        .sandbox
+        .json(["debug", "mem", "-m", id, "0x0", "--len", "64", "--physical"])
+    {
         Ok(v) => {
             let len = v["hex"].as_str().map(str::len).unwrap_or(0);
             if len < 128 && v["bytes"].as_array().is_none_or(|a| a.len() < 64) {
@@ -846,7 +885,9 @@ pub fn live_triage_and_nonlocking_gdb(
         Ok(v) => {
             let verdict = v["verdict"].as_str().unwrap_or("");
             if !matches!(verdict, "hung" | "livelock") {
-                failures.push(format!("debug hang expected hung/livelock during spinloop: {v}"));
+                failures.push(format!(
+                    "debug hang expected hung/livelock during spinloop: {v}"
+                ));
             }
         }
         Err(e) => failures.push(format!("debug hang: {e}")),
@@ -911,9 +952,18 @@ pub fn agent_mcp_end_to_end(
 
     let calls: Vec<(&str, Value)> = vec![
         ("origami_machine", json!({ "action": "ps" })),
-        ("origami_console", json!({ "action": "list", "machine": machine })),
-        ("origami_console", json!({ "action": "read", "machine": machine })),
-        ("origami_guest", json!({ "action": "state", "machine": machine })),
+        (
+            "origami_console",
+            json!({ "action": "list", "machine": machine }),
+        ),
+        (
+            "origami_console",
+            json!({ "action": "read", "machine": machine }),
+        ),
+        (
+            "origami_guest",
+            json!({ "action": "state", "machine": machine }),
+        ),
         (
             "origami_guest",
             json!({
@@ -932,9 +982,18 @@ pub fn agent_mcp_end_to_end(
                 "command": "echo mcp_exec_ok && ls -l /var/tmp/mcp_in.bin"
             }),
         ),
-        ("origami_debug", json!({ "action": "status", "machine": machine })),
-        ("origami_debug", json!({ "action": "regs", "machine": machine })),
-        ("origami_debug", json!({ "action": "jit", "machine": machine })),
+        (
+            "origami_debug",
+            json!({ "action": "status", "machine": machine }),
+        ),
+        (
+            "origami_debug",
+            json!({ "action": "regs", "machine": machine }),
+        ),
+        (
+            "origami_debug",
+            json!({ "action": "jit", "machine": machine }),
+        ),
         (
             "origami_disk",
             json!({ "action": "info", "target": s.disk_path.display().to_string() }),
@@ -942,14 +1001,20 @@ pub fn agent_mcp_end_to_end(
     ];
 
     for (name, arguments) in calls {
-        match rpc("tools/call", json!({ "name": name, "arguments": arguments })) {
+        match rpc(
+            "tools/call",
+            json!({ "name": name, "arguments": arguments }),
+        ) {
             Ok(res) if res["isError"].as_bool() == Some(true) => {
                 failures.push(format!("mcp {name} returned isError: {res}"));
             }
             Ok(res) => {
                 if name == "origami_guest" && arguments["action"] == "exec" {
                     let text = res["content"][0]["text"].as_str().unwrap_or("");
-                    if !text.contains("mcp_exec_ok") || !text.contains("256") || !text.contains("/var/tmp/mcp_in.bin") {
+                    if !text.contains("mcp_exec_ok")
+                        || !text.contains("256")
+                        || !text.contains("/var/tmp/mcp_in.bin")
+                    {
                         failures.push(format!("mcp exec missing marker/size: {text}"));
                     }
                 }
@@ -1007,12 +1072,14 @@ Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
 Sec-WebSocket-Version: 13\r\n\r\n";
     let mut buf = [0u8; 512];
     if let Some(sock_path) = val["control_socket"].as_str().filter(|s| !s.is_empty()) {
-        let mut stream = UnixStream::connect(sock_path)
-            .map_err(|e| format!("connect {sock_path}: {e}"))?;
+        let mut stream =
+            UnixStream::connect(sock_path).map_err(|e| format!("connect {sock_path}: {e}"))?;
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
             .map_err(|e| e.to_string())?;
-        stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+        stream
+            .write_all(req.as_bytes())
+            .map_err(|e| e.to_string())?;
         let n = stream.read(&mut buf).map_err(|e| e.to_string())?;
         let head = String::from_utf8_lossy(&buf[..n]);
         if !head.contains("101") {
@@ -1029,7 +1096,9 @@ Sec-WebSocket-Version: 13\r\n\r\n";
     stream
         .set_read_timeout(Some(Duration::from_secs(2)))
         .map_err(|e| e.to_string())?;
-    stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| e.to_string())?;
     let n = stream.read(&mut buf).map_err(|e| e.to_string())?;
     let head = String::from_utf8_lossy(&buf[..n]);
     if !head.contains("101") {
@@ -1054,7 +1123,7 @@ fn spinloop_elf() -> [u8; 0x88] {
     elf[0x28..0x2a].copy_from_slice(&0x34u16.to_be_bytes()); // e_ehsize
     elf[0x2a..0x2c].copy_from_slice(&0x20u16.to_be_bytes()); // e_phentsize
     elf[0x2c..0x2e].copy_from_slice(&1u16.to_be_bytes()); // e_phnum
-    // PT_LOAD covering the full 0x88-byte image at 0x10000000 (PF_R | PF_X).
+                                                          // PT_LOAD covering the full 0x88-byte image at 0x10000000 (PF_R | PF_X).
     elf[0x34..0x38].copy_from_slice(&1u32.to_be_bytes());
     elf[0x3c..0x40].copy_from_slice(&0x1000_0000u32.to_be_bytes());
     elf[0x40..0x44].copy_from_slice(&0x1000_0000u32.to_be_bytes());
@@ -1120,7 +1189,8 @@ fn run_mock_dongle(
                 while i < raw.len() {
                     if raw[i] == 255 && i + 1 < raw.len() {
                         if raw[i + 1] == 250 {
-                            if let Some(end) = raw[i + 2..].windows(2).position(|w| w == [255, 240]) {
+                            if let Some(end) = raw[i + 2..].windows(2).position(|w| w == [255, 240])
+                            {
                                 let sb = &raw[i + 2..i + 2 + end];
                                 if sb.len() >= 2 && sb[0] == 44 && (sb[1] == 1 || sb[1] == 101) {
                                     stats.lock().unwrap().baud_updates += 1;
@@ -1153,7 +1223,9 @@ fn run_mock_dongle(
                     }
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut => {}
             Err(_) => break,
         }
     }

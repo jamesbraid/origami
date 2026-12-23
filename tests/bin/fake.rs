@@ -1001,8 +1001,7 @@ fn qemu_img(args: &[String]) -> Result<(), String> {
                 };
                 let (bfmt, size) = fake_image_info(&base)?;
                 let bfmt = backing_format.unwrap_or_else(|| bfmt.to_owned());
-                fs::write(path, qcow2_header(size))
-                    .map_err(|error| format!("{path}: {error}"))?;
+                fs::write(path, qcow2_header(size)).map_err(|error| format!("{path}: {error}"))?;
                 let meta = json!({
                     "backing-filename": base,
                     "backing-filename-format": bfmt,

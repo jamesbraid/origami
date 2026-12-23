@@ -24,4 +24,6 @@ pub use input::{InputExecutor, PacingPolicy, RgbFrame, ScreenSource, SteerOpts};
 pub use link::{Link, LinkSink};
 #[cfg(unix)]
 pub use runner::host_private;
-pub use runner::{apply_host_tuning, host, host_session, serve, Exit, ExtraConsole, Hosted, ServeArgs};
+pub use runner::{
+    apply_host_tuning, host, host_session, serve, Exit, ExtraConsole, Hosted, ServeArgs,
+};

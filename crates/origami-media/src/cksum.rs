@@ -113,17 +113,16 @@ mod tests {
         {
             return;
         }
-        let samples: &[&[u8]] = &[
-            b"",
-            b"hello\n",
-            b"123456789",
-            b"\x00\xff\x01\xfe\x7f\x80",
-        ];
+        let samples: &[&[u8]] = &[b"", b"hello\n", b"123456789", b"\x00\xff\x01\xfe\x7f\x80"];
         let mut big = Vec::with_capacity(131_077);
         for i in 0..131_077usize {
             big.push((i.wrapping_mul(131).wrapping_add(17)) as u8);
         }
-        for sample in samples.iter().copied().chain(std::iter::once(big.as_slice())) {
+        for sample in samples
+            .iter()
+            .copied()
+            .chain(std::iter::once(big.as_slice()))
+        {
             let mut child = Command::new("cksum")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())

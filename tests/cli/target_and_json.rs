@@ -23,7 +23,15 @@ fn target_resolution_uses_flag_cwd_ancestor_env_and_never_guesses() {
     let _guard = Running::new(root, &machine);
     let started = support::origami(root)
         .env("XDG_RUNTIME_DIR", &xdg)
-        .args(["--json", "run", "-m", machine.to_str().unwrap(), "-d", "--display", "none"])
+        .args([
+            "--json",
+            "run",
+            "-m",
+            machine.to_str().unwrap(),
+            "-d",
+            "--display",
+            "none",
+        ])
         .output()
         .unwrap();
     assert!(
@@ -147,5 +155,7 @@ fn presets_and_version_emit_valid_json() {
         .unwrap();
     assert!(version.status.success());
     let parsed = parse_json(&version.stdout);
-    assert!(parsed["components"].as_array().is_some_and(|a| !a.is_empty()));
+    assert!(parsed["components"]
+        .as_array()
+        .is_some_and(|a| !a.is_empty()));
 }

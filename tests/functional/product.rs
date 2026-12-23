@@ -114,11 +114,20 @@ impl Product {
     }
 
     pub fn is_stopped(&self, machine: &Path) -> bool {
-        self.origami([OsStr::new("info"), OsStr::new("-m"), machine.as_os_str(), OsStr::new("--json")])
-            .ok()
-            .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
-            .and_then(|v| v["status"]["summary"].as_str().map(|s| s.starts_with("stopped")))
-            .unwrap_or(false)
+        self.origami([
+            OsStr::new("info"),
+            OsStr::new("-m"),
+            machine.as_os_str(),
+            OsStr::new("--json"),
+        ])
+        .ok()
+        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+        .and_then(|v| {
+            v["status"]["summary"]
+                .as_str()
+                .map(|s| s.starts_with("stopped"))
+        })
+        .unwrap_or(false)
     }
 }
 
@@ -131,9 +140,11 @@ pub struct RunningGuard<'a> {
 impl Drop for RunningGuard<'_> {
     fn drop(&mut self) {
         if !self.product.is_stopped(&self.machine) {
-            let _ = self
-                .product
-                .origami([OsStr::new("stop"), OsStr::new("-m"), self.machine.as_os_str()]);
+            let _ = self.product.origami([
+                OsStr::new("stop"),
+                OsStr::new("-m"),
+                self.machine.as_os_str(),
+            ]);
         }
     }
 }

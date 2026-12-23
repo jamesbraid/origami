@@ -281,7 +281,8 @@ fn open_backing(
             let f = File::open(&canon)?;
             let size = f.metadata()?.len();
             let mut magic = [0u8; 4];
-            let is_qcow2 = size >= 4 && f.read_exact_at(0, &mut magic).is_ok() && magic == *b"QFI\xfb";
+            let is_qcow2 =
+                size >= 4 && f.read_exact_at(0, &mut magic).is_ok() && magic == *b"QFI\xfb";
             if is_qcow2 {
                 let b = Qcow2::open_with_visited(&canon, visited)?;
                 let mut chain = vec![canon.clone()];
@@ -343,7 +344,10 @@ impl Qcow2 {
                 if backing_size == 0 || backing_size > QCOW_MAX_BACKING_NAME {
                     return Err(invalid("qcow2: invalid backing file name size"));
                 }
-                if backing_off.checked_add(backing_size).is_none_or(|e| e > flen) {
+                if backing_off
+                    .checked_add(backing_size)
+                    .is_none_or(|e| e > flen)
+                {
                     return Err(invalid(
                         "qcow2: backing file name runs past the end of the file",
                     ));
@@ -601,7 +605,11 @@ mod tests {
             ("invalid deflate stream", desc(3 * 4096, 1), None),
             ("zero offset", desc(0, 1), None),
             ("past EOF", desc(10 * 4096, 1), None),
-            ("oversized decompressed data", desc(3 * 4096, 1), Some(&bomb)),
+            (
+                "oversized decompressed data",
+                desc(3 * 4096, 1),
+                Some(&bomb),
+            ),
         ];
         for (what, entry, payload) in cases {
             let mut img = qcow2();

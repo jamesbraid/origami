@@ -266,8 +266,9 @@ where
     } else {
         buf_sym.size
     };
-    let len = usize::try_from(raw_len)
-        .map_err(|_| DebugError::InvalidBuffer(format!("ring buffer length overflow: {raw_len}")))?;
+    let len = usize::try_from(raw_len).map_err(|_| {
+        DebugError::InvalidBuffer(format!("ring buffer length overflow: {raw_len}"))
+    })?;
     if len == 0 || len > MAX_RING_BUF_LEN {
         return Err(DebugError::InvalidBuffer(format!(
             "invalid ring buffer length: {len}"

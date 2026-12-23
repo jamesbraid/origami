@@ -251,8 +251,12 @@ impl Drop for Server {
 
 fn wake_listener(addr: SocketAddr) {
     let target = match addr.ip() {
-        IpAddr::V4(ip) if ip.is_unspecified() => SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), addr.port()),
-        IpAddr::V6(ip) if ip.is_unspecified() => SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), addr.port()),
+        IpAddr::V4(ip) if ip.is_unspecified() => {
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), addr.port())
+        }
+        IpAddr::V6(ip) if ip.is_unspecified() => {
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), addr.port())
+        }
         _ => addr,
     };
     let _ = TcpStream::connect_timeout(&target, SHUTDOWN_WAKE_TIMEOUT);
@@ -494,7 +498,10 @@ fn handle_client(
 }
 
 fn is_timeout(err: &io::Error) -> bool {
-    matches!(err.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock)
+    matches!(
+        err.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+    )
 }
 
 fn read_exact_checking_shutdown(
@@ -594,7 +601,12 @@ fn clamp_rect(rect: Rect, frame_w: u16, frame_h: u16) -> Rect {
     let y = rect.y.min(frame_h);
     let width = rect.width.min(frame_w.saturating_sub(x));
     let height = rect.height.min(frame_h.saturating_sub(y));
-    Rect { x, y, width, height }
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
 }
 
 fn write_framebuffer_update(
@@ -786,14 +798,7 @@ mod tests {
         )
     }
 
-    fn send_update_request(
-        s: &mut TcpStream,
-        incremental: bool,
-        x: u16,
-        y: u16,
-        w: u16,
-        h: u16,
-    ) {
+    fn send_update_request(s: &mut TcpStream, incremental: bool, x: u16, y: u16, w: u16, h: u16) {
         let mut msg = [0u8; 10];
         msg[0] = MSG_C2S_FRAMEBUFFER_UPDATE_REQUEST;
         msg[1] = u8::from(incremental);
@@ -929,8 +934,20 @@ mod tests {
         s.write_all(&[MSG_C2S_POINTER_EVENT, 0x05, 0x01, 0x40, 0x00, 0xf0])
             .unwrap();
         // ClientCutText: "hi\xe9" (ISO 8859-1 -> "hié").
-        s.write_all(&[MSG_C2S_CLIENT_CUT_TEXT, 0, 0, 0, 0, 0, 0, 3, b'h', b'i', 0xe9])
-            .unwrap();
+        s.write_all(&[
+            MSG_C2S_CLIENT_CUT_TEXT,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            3,
+            b'h',
+            b'i',
+            0xe9,
+        ])
+        .unwrap();
         // Follow with SetEncodings + update request to synchronize server processing.
         s.write_all(&[MSG_C2S_SET_ENCODINGS, 0, 0, 1, 0, 0, 0, 0])
             .unwrap();
@@ -939,7 +956,10 @@ mod tests {
         s.read_exact(&mut empty_update).unwrap();
         assert_eq!(empty_update, [MSG_S2C_FRAMEBUFFER_UPDATE, 0, 0, 0]);
 
-        assert_eq!(*source.keys.lock().unwrap(), vec![(0x41, true), (0x41, false)]);
+        assert_eq!(
+            *source.keys.lock().unwrap(),
+            vec![(0x41, true), (0x41, false)]
+        );
         assert_eq!(*source.pointers.lock().unwrap(), vec![(320, 240, 0x05)]);
         assert_eq!(*source.clipboard.lock().unwrap(), vec!["hié".to_string()]);
 

@@ -148,7 +148,10 @@ fn pack_dir_recursive<W: Write>(dir: &Path, prefix: &str, out: &mut W) -> io::Re
             if copied != size {
                 return Err(io::Error::new(
                     ErrorKind::InvalidData,
-                    format!("file size changed while packing {}: expected {size}, read {copied}", path.display()),
+                    format!(
+                        "file size changed while packing {}: expected {size}, read {copied}",
+                        path.display()
+                    ),
                 ));
             }
             let rem = (copied as usize) % TAR_BLOCK;
@@ -157,12 +160,15 @@ fn pack_dir_recursive<W: Write>(dir: &Path, prefix: &str, out: &mut W) -> io::Re
                 out.write_all(&pad[..TAR_BLOCK - rem])?;
             }
         } else if ft.is_symlink() {
-            let target = fs::read_link(&path)?.into_os_string().into_string().map_err(|os| {
-                io::Error::new(
-                    ErrorKind::InvalidInput,
-                    format!("non-UTF-8 symlink target for {}: {:?}", path.display(), os),
-                )
-            })?;
+            let target = fs::read_link(&path)?
+                .into_os_string()
+                .into_string()
+                .map_err(|os| {
+                    io::Error::new(
+                        ErrorKind::InvalidInput,
+                        format!("non-UTF-8 symlink target for {}: {:?}", path.display(), os),
+                    )
+                })?;
             let hdr = build_ustar_header(&rel, 0o777, 0, b'2', &target)?;
             out.write_all(&hdr)?;
         } else {
@@ -514,7 +520,10 @@ fn create_symlink(target: &str, path: &Path) -> io::Result<()> {
 fn create_symlink(_target: &str, path: &Path) -> io::Result<()> {
     Err(io::Error::new(
         ErrorKind::Unsupported,
-        format!("symlinks are not supported on this platform: {}", path.display()),
+        format!(
+            "symlinks are not supported on this platform: {}",
+            path.display()
+        ),
     ))
 }
 
@@ -569,7 +578,9 @@ mod tests {
         fs::create_dir_all(src.join("a/b/c")).unwrap();
         fs::write(src.join("readme.txt"), b"hello tape\n").unwrap();
         fs::write(src.join("run.sh"), b"#!/bin/sh\nexit 0\n").unwrap();
-        let big: Vec<u8> = (0..25_000usize).map(|i| (i.wrapping_mul(73) ^ (i >> 3)) as u8).collect();
+        let big: Vec<u8> = (0..25_000usize)
+            .map(|i| (i.wrapping_mul(73) ^ (i >> 3)) as u8)
+            .collect();
         fs::write(src.join("a/b/c/big.bin"), &big).unwrap();
 
         #[cfg(unix)]
@@ -599,7 +610,11 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(dst.join("run.sh")).unwrap().permissions().mode() & 0o777;
+            let mode = fs::metadata(dst.join("run.sh"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
             assert_eq!(mode, 0o755);
             assert_eq!(
                 fs::read_link(dst.join("a/b/link")).unwrap(),
@@ -616,7 +631,11 @@ mod tests {
                 .arg(&tar_path)
                 .output()
                 .unwrap();
-            assert!(list.status.success(), "{}", String::from_utf8_lossy(&list.stderr));
+            assert!(
+                list.status.success(),
+                "{}",
+                String::from_utf8_lossy(&list.stderr)
+            );
             let text = String::from_utf8_lossy(&list.stdout);
             assert!(text.contains("readme.txt"));
             assert!(text.contains("a/b/c/big.bin"));
@@ -632,10 +651,8 @@ mod tests {
         assert_eq!(
             tap,
             vec![
-                3, 0, 0, 0, b'1', b'2', b'3', 0, 3, 0, 0, 0,
-                2, 0, 0, 0, b'4', b'5', 2, 0, 0, 0,
-                0, 0, 0, 0,
-                0xFF, 0xFF, 0xFF, 0xFF,
+                3, 0, 0, 0, b'1', b'2', b'3', 0, 3, 0, 0, 0, 2, 0, 0, 0, b'4', b'5', 2, 0, 0, 0, 0,
+                0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF,
             ]
         );
         // Append a second tape file after the filemark; tap_to_tar must stop at the first filemark.
@@ -648,9 +665,7 @@ mod tests {
 
     #[test]
     fn tap_rejects_mismatched_trailer() {
-        let bad_tap = vec![
-            4, 0, 0, 0, b'a', b'b', b'c', b'd', 5, 0, 0, 0,
-        ];
+        let bad_tap = vec![4, 0, 0, 0, b'a', b'b', b'c', b'd', 5, 0, 0, 0];
         let mut out = Vec::new();
         let err = tap_to_tar(Cursor::new(&bad_tap), &mut out).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidData);

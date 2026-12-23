@@ -299,9 +299,8 @@ pub fn fresh_identity(
         }
     }
     let mac = generate(offering, &all_claims)?;
-    let emu_id = old_emu_id.and_then(|_| {
-        (1..=crate::emu_id::LAST_MINTED).find(|id| !held.contains(id))
-    });
+    let emu_id =
+        old_emu_id.and_then(|_| (1..=crate::emu_id::LAST_MINTED).find(|id| !held.contains(id)));
     Ok(crate::Identity { mac, emu_id })
 }
 

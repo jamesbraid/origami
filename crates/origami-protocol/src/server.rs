@@ -752,7 +752,9 @@ enum Route {
     DebugStatus,
     DebugPause,
     DebugResume,
-    DebugRegs { cpu: u32 },
+    DebugRegs {
+        cpu: u32,
+    },
     DebugMem(DebugMemParams),
     DebugTranslate(DebugTranslateParams),
     DebugJit,
@@ -802,9 +804,7 @@ fn route(req: &HttpRequest) -> Result<Route, Reply> {
         ("GET", ["v1", "status"]) => Ok(Route::Rpc(Request::Status {})),
         ("GET", ["v1", "events"]) => Ok(Route::Events),
         ("GET", ["v1", "logs"]) => {
-            let stream = req
-                .query_param("stream")
-                .unwrap_or_else(|| "runner".into());
+            let stream = req.query_param("stream").unwrap_or_else(|| "runner".into());
             let since = req
                 .query_param("since")
                 .map(|v| {
@@ -987,7 +987,10 @@ fn route(req: &HttpRequest) -> Result<Route, Reply> {
         }
         ("GET", ["v1", "net", "pcap"]) => Ok(Route::NetPcap),
         ("GET", ["v1", "guest", "state"]) => {
-            let line = req.query_param("line").map(|l| norm_line(&l)).unwrap_or_default();
+            let line = req
+                .query_param("line")
+                .map(|l| norm_line(&l))
+                .unwrap_or_default();
             Ok(Route::GuestState { line })
         }
         ("POST", ["v1", "guest", "boot"]) => {
@@ -1038,12 +1041,16 @@ fn route(req: &HttpRequest) -> Result<Route, Reply> {
                 .unwrap_or(0);
             let x = req
                 .query_param("x")
-                .ok_or_else(|| Reply::err(ErrorKind::BadRequest, "missing required query param 'x'"))?
+                .ok_or_else(|| {
+                    Reply::err(ErrorKind::BadRequest, "missing required query param 'x'")
+                })?
                 .parse::<u32>()
                 .map_err(|_| Reply::err(ErrorKind::BadRequest, "invalid x coordinate"))?;
             let y = req
                 .query_param("y")
-                .ok_or_else(|| Reply::err(ErrorKind::BadRequest, "missing required query param 'y'"))?
+                .ok_or_else(|| {
+                    Reply::err(ErrorKind::BadRequest, "missing required query param 'y'")
+                })?
                 .parse::<u32>()
                 .map_err(|_| Reply::err(ErrorKind::BadRequest, "invalid y coordinate"))?;
             Ok(Route::ScreenPixel(ScreenPixelParams { head, x, y }))
@@ -1065,18 +1072,16 @@ fn route(req: &HttpRequest) -> Result<Route, Reply> {
         }
         ("GET", ["v1", "debug", "mem"]) => {
             let cpu = parse_opt_u32_param(req, "cpu")?.unwrap_or(0);
-            let space = req
-                .query_param("space")
-                .unwrap_or_else(|| "virtual".into());
+            let space = req.query_param("space").unwrap_or_else(|| "virtual".into());
             if !matches!(space.as_str(), "virtual" | "physical") {
                 return Err(Reply::err(
                     ErrorKind::BadRequest,
                     "space must be 'virtual' or 'physical'",
                 ));
             }
-            let addr_raw = req
-                .query_param("addr")
-                .ok_or_else(|| Reply::err(ErrorKind::BadRequest, "missing required query param 'addr'"))?;
+            let addr_raw = req.query_param("addr").ok_or_else(|| {
+                Reply::err(ErrorKind::BadRequest, "missing required query param 'addr'")
+            })?;
             let addr = parse_u64_radix(&addr_raw)
                 .ok_or_else(|| Reply::err(ErrorKind::BadRequest, "invalid addr"))?;
             let len = req
@@ -1119,8 +1124,7 @@ fn route(req: &HttpRequest) -> Result<Route, Reply> {
         }
         ("GET", ["v1", "debug", "jit"]) => Ok(Route::DebugJit),
         ("POST", ["v1", "debug", "hang"]) => {
-            let params: DebugHangParams =
-                parse_optional_body(&req.body)?.unwrap_or_default();
+            let params: DebugHangParams = parse_optional_body(&req.body)?.unwrap_or_default();
             Ok(Route::DebugHang(params))
         }
         ("POST", ["v1", "debug", "raw"]) => {
@@ -1272,7 +1276,8 @@ fn serve_logs_sse(
                 let next = chunk["next_offset"].as_u64().unwrap_or(offset);
                 let content = chunk["content"].as_str().unwrap_or("");
                 if !content.is_empty() || next < offset {
-                    if !content.is_empty() && write_sse_event(out, "log", &chunk.to_string()).is_err()
+                    if !content.is_empty()
+                        && write_sse_event(out, "log", &chunk.to_string()).is_err()
                     {
                         return;
                     }
@@ -1660,8 +1665,13 @@ fn run(conn: &Conn, stream: Stream, out: &mut Stream, sh: &Shared) {
                 let _busy = Busy::enter(&sh.busy);
                 match handler.screenshot_png_opts(params) {
                     Ok(png) => {
-                        if write_response_with_headers(out, 200, &[("Content-Type", "image/png")], &png)
-                            .is_err()
+                        if write_response_with_headers(
+                            out,
+                            200,
+                            &[("Content-Type", "image/png")],
+                            &png,
+                        )
+                        .is_err()
                             || close_after
                         {
                             return;
@@ -1887,7 +1897,12 @@ fn run(conn: &Conn, stream: Stream, out: &mut Stream, sh: &Shared) {
                         }
                     }
                     Outcome::Raw(r) => {
-                        if send_error(out, ErrorKind::BadRequest, "use WebSocket endpoint for raw console").is_err()
+                        if send_error(
+                            out,
+                            ErrorKind::BadRequest,
+                            "use WebSocket endpoint for raw console",
+                        )
+                        .is_err()
                             || r.ok
                             || close_after
                         {

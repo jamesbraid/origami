@@ -204,9 +204,7 @@ impl Running {
     }
 
     /// Returns a cloneable factory for streaming live pcap frames.
-    pub fn pcap_subscriber(
-        &self,
-    ) -> Arc<dyn Fn() -> Box<dyn io::Read + Send> + Send + Sync> {
+    pub fn pcap_subscriber(&self) -> Arc<dyn Fn() -> Box<dyn io::Read + Send> + Send + Sync> {
         let handle = self.switch.pcap_handle();
         Arc::new(move || Box::new(handle.subscribe()))
     }

@@ -386,7 +386,13 @@ fn each_network_mode_starts_paused() {
                     )
                     .map(drop)
                 } else if name == "shared" {
-                    run(root, "share add", &machine, &["src", code.to_str().unwrap()]).map(drop)
+                    run(
+                        root,
+                        "share add",
+                        &machine,
+                        &["src", code.to_str().unwrap()],
+                    )
+                    .map(drop)
                 } else {
                     Ok(())
                 }

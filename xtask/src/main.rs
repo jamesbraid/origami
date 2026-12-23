@@ -302,9 +302,7 @@ fn test_parts(only: Option<&str>) -> Result<(bool, bool, bool)> {
         Some("unit") => Ok((true, false, false)),
         Some("runtime") => Ok((false, true, false)),
         Some("workflows") => Ok((false, false, true)),
-        Some(other) => {
-            Err(format!("--only takes unit, runtime, or workflows, not {other}").into())
-        }
+        Some(other) => Err(format!("--only takes unit, runtime, or workflows, not {other}").into()),
     }
 }
 
@@ -344,7 +342,14 @@ fn test(options: &Options) -> Result<()> {
     if workflows {
         let rt_dir = runtime_dir.as_ref().unwrap();
         run(cargo(&["build", "--locked", "--bin", "origami"]))?;
-        let mut command = cargo(&["test", "--locked", "--test", "workflows", "--", "--test-threads=1"]);
+        let mut command = cargo(&[
+            "test",
+            "--locked",
+            "--test",
+            "workflows",
+            "--",
+            "--test-threads=1",
+        ]);
         command.env("ORIGAMI_RUNTIME_DIR", rt_dir);
         run(command)?;
     }

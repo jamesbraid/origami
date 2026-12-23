@@ -93,7 +93,10 @@ fn vnc_bridge_serves_display_sock_frames_and_input_without_stopping_producer() {
     let bridge = DisplayBridge::connect(sock.clone()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while bridge.latest_bgra_frame(0).is_none() {
-        assert!(Instant::now() < deadline, "timed out waiting for first shm frame");
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for first shm frame"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 
@@ -237,7 +240,10 @@ fn display_bridge_negotiates_v4_steering_and_steers_cursor() {
     let bridge = DisplayBridge::connect(sock).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while !bridge.cursor_follow_active() || bridge.cursor_pos(0) != Some((20, 30)) {
-        assert!(Instant::now() < deadline, "v4 steering did not become active");
+        assert!(
+            Instant::now() < deadline,
+            "v4 steering did not become active"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 

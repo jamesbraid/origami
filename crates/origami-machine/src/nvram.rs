@@ -593,7 +593,8 @@ pub fn sync_ip27_rtc(dir: &Path, offering: &Offering, rtc: &crate::RtcSpec) -> R
         return Ok(());
     }
     let mut updated = data.clone();
-    let checksum_ok = updated[Layout::BaseIo.checksum_offset()] == Layout::BaseIo.checksum(&updated);
+    let checksum_ok =
+        updated[Layout::BaseIo.checksum_offset()] == Layout::BaseIo.checksum(&updated);
     if checksum_ok || updated[IP27_LEAP_CYCLE_OFFSET] != 0 {
         sync_ip27_leap_cycle(&mut updated, year, month)?;
     }

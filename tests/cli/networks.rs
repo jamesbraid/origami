@@ -18,7 +18,14 @@ fn start(root: &Path, machine: &Path) -> Running {
     let guard = Running::new(root, machine);
     ok(
         root,
-        &["run", "-m", machine.to_str().unwrap(), "-d", "--display", "none"],
+        &[
+            "run",
+            "-m",
+            machine.to_str().unwrap(),
+            "-d",
+            "--display",
+            "none",
+        ],
     );
     guard
 }
@@ -51,7 +58,14 @@ fn a_machine_with_no_network_gets_no_netdev() {
     let machine = machine(root);
     ok(
         root,
-        &["net", "set", "-m", machine.to_str().unwrap(), "--mode", "none"],
+        &[
+            "net",
+            "set",
+            "-m",
+            machine.to_str().unwrap(),
+            "--mode",
+            "none",
+        ],
     );
     let _guard = start(root, &machine);
     let argv = fake_argv(&machine);

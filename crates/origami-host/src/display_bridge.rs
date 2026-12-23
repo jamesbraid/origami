@@ -55,7 +55,10 @@ impl DisplayBridge {
                     let h = update.height;
                     let row_bytes = w as usize * 4;
                     let total = row_bytes * h as usize;
-                    if update.resized || buf.width != w || buf.height != h || buf.bgra.len() != total
+                    if update.resized
+                        || buf.width != w
+                        || buf.height != h
+                        || buf.bgra.len() != total
                     {
                         buf.width = w;
                         buf.height = h;
@@ -78,7 +81,9 @@ impl DisplayBridge {
         }
         heads
             .get(&head)
-            .filter(|b| b.width > 0 && b.height > 0 && b.bgra.len() == (b.width * b.height * 4) as usize)
+            .filter(|b| {
+                b.width > 0 && b.height > 0 && b.bgra.len() == (b.width * b.height * 4) as usize
+            })
             .map(|b| (b.width, b.height, b.bgra.clone()))
     }
 
@@ -147,8 +152,14 @@ impl DisplayBridge {
             if now >= deadline {
                 return Err(format!("no frame received from display head {head}"));
             }
-            let wait = deadline.saturating_duration_since(now).min(Duration::from_millis(25));
-            let gen = self.frame_notify.0.lock().unwrap_or_else(|e| e.into_inner());
+            let wait = deadline
+                .saturating_duration_since(now)
+                .min(Duration::from_millis(25));
+            let gen = self
+                .frame_notify
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let _ = self.frame_notify.1.wait_timeout(gen, wait);
         }
     }

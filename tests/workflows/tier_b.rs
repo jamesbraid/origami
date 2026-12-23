@@ -127,7 +127,10 @@ pub fn graphical_desktop_input_and_vnc(cfg: &WorkflowConfig) -> Result<(), Strin
     ]) {
         Ok(_) => match fs::read(&shot_path) {
             Ok(bytes) if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.len() > 256 => {}
-            Ok(bytes) => failures.push(format!("cropped screenshot invalid/tiny ({} bytes)", bytes.len())),
+            Ok(bytes) => failures.push(format!(
+                "cropped screenshot invalid/tiny ({} bytes)",
+                bytes.len()
+            )),
             Err(e) => failures.push(format!("cropped screenshot missing: {e}")),
         },
         Err(e) => failures.push(format!("screen shot: {e}")),
@@ -140,7 +143,10 @@ pub fn graphical_desktop_input_and_vnc(cfg: &WorkflowConfig) -> Result<(), Strin
 /// Trial 8: side-by-side `--engine qemu` vs `--engine iris --iris $ORIGAMI_IRIS`
 /// on the same base machine disk.
 pub fn dual_engine_qemu_vs_iris(cfg: &WorkflowConfig) -> Result<(), String> {
-    let disk = cfg.disk.as_ref().ok_or("ORIGAMI_WORKFLOW_DISK is not set")?;
+    let disk = cfg
+        .disk
+        .as_ref()
+        .ok_or("ORIGAMI_WORKFLOW_DISK is not set")?;
     let iris = cfg.iris_bin.as_ref().ok_or("ORIGAMI_IRIS is not set")?;
     let mut sb = Sandbox::new(cfg, "t8")?;
     let mut failures = Vec::new();
@@ -150,10 +156,7 @@ pub fn dual_engine_qemu_vs_iris(cfg: &WorkflowConfig) -> Result<(), String> {
     sb.freeze_dir_ro(&base)?;
 
     for (label, args) in [
-        (
-            "qemu",
-            vec!["--engine".to_owned(), "qemu".to_owned()],
-        ),
+        ("qemu", vec!["--engine".to_owned(), "qemu".to_owned()]),
         (
             "iris",
             vec![

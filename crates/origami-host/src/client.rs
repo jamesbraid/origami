@@ -269,7 +269,11 @@ pub fn drive_load_from(
 ) -> Result<serde_json::Value> {
     let meta = std::fs::symlink_metadata(src)?;
     if !meta.file_type().is_dir() && !meta.file_type().is_file() {
-        return Err(format!("source must be a directory or regular file: {}", src.display()).into());
+        return Err(format!(
+            "source must be a directory or regular file: {}",
+            src.display()
+        )
+        .into());
     }
     let record = read(dir)?;
     let mut client = connect(&record).ok_or("the machine's runner does not answer")?;
@@ -795,13 +799,7 @@ pub fn debug_regs(dir: &Path, cpu: u32) -> Result<serde_json::Value> {
 }
 
 /// Read raw virtual or physical guest memory (`GET /v1/debug/mem`).
-pub fn debug_mem(
-    dir: &Path,
-    cpu: u32,
-    space: &str,
-    addr: u64,
-    len: usize,
-) -> Result<Vec<u8>> {
+pub fn debug_mem(dir: &Path, cpu: u32, space: &str, addr: u64, len: usize) -> Result<Vec<u8>> {
     let mut client = guest_client(dir, Duration::from_secs(30))?;
     client
         .debug_mem(cpu, space, addr, len)
@@ -825,11 +823,7 @@ pub fn debug_jit(dir: &Path) -> Result<serde_json::Value> {
 }
 
 /// Run a multi-sample hang/livelock probe (`POST /v1/debug/hang`).
-pub fn debug_hang(
-    dir: &Path,
-    samples: u32,
-    interval_ms: u64,
-) -> Result<serde_json::Value> {
+pub fn debug_hang(dir: &Path, samples: u32, interval_ms: u64) -> Result<serde_json::Value> {
     let timeout_ms = (u64::from(samples) * interval_ms).saturating_add(15_000);
     let mut client = guest_client(dir, Duration::from_millis(timeout_ms))?;
     client

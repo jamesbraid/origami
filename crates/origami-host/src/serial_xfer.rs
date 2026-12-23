@@ -130,10 +130,9 @@ fn validate_remote_path(path: &str, encoding: SerialEncoding) -> Result<()> {
         return Err(format!("invalid remote path: {path:?}").into());
     }
     if encoding == SerialEncoding::Uuencode && path.bytes().any(|b| b.is_ascii_whitespace()) {
-        return Err(format!(
-            "remote path cannot contain whitespace with uuencode: {path:?}"
-        )
-        .into());
+        return Err(
+            format!("remote path cannot contain whitespace with uuencode: {path:?}").into(),
+        );
     }
     Ok(())
 }
@@ -281,9 +280,19 @@ fn probe_encoding(ch: &mut impl SerialChannel) -> Result<SerialEncoding> {
     let id = next_nonce();
     let beg = format!("__ORIGAMI_EB_{id}__");
     let end = format!("__ORIGAMI_EE_{id}__");
-    let (start, _) = send_line_wait(ch, &format!("echo {}", split_marker(&beg)), &beg, Duration::from_secs(10))?;
+    let (start, _) = send_line_wait(
+        ch,
+        &format!("echo {}", split_marker(&beg)),
+        &beg,
+        Duration::from_secs(10),
+    )?;
     ch.send("(echo YQ== | base64 -d >/dev/null 2>&1 && echo B64) || echo UU\n")?;
-    let (_, end_off) = send_line_wait(ch, &format!("echo {}", split_marker(&end)), &end, Duration::from_secs(15))?;
+    let (_, end_off) = send_line_wait(
+        ch,
+        &format!("echo {}", split_marker(&end)),
+        &end,
+        Duration::from_secs(15),
+    )?;
     let output = read_range(ch, start, end_off + end.len() as u64)?;
     let body = extract_between(&output, &beg, &end)?;
     if body.lines().any(|l| strip_prompt_prefix(l) == "B64") {
@@ -295,7 +304,10 @@ fn probe_encoding(ch: &mut impl SerialChannel) -> Result<SerialEncoding> {
     }
 }
 
-fn resolve_encoding(ch: &mut impl SerialChannel, requested: SerialEncoding) -> Result<SerialEncoding> {
+fn resolve_encoding(
+    ch: &mut impl SerialChannel,
+    requested: SerialEncoding,
+) -> Result<SerialEncoding> {
     match requested {
         SerialEncoding::Auto => probe_encoding(ch),
         other => Ok(other),
@@ -346,7 +358,9 @@ pub fn put_bytes(
     requested: SerialEncoding,
     gzip: bool,
 ) -> Result<XferResult> {
-    with_subshell(ch, |ch| put_bytes_inner(ch, data, remote_path, requested, gzip))
+    with_subshell(ch, |ch| {
+        put_bytes_inner(ch, data, remote_path, requested, gzip)
+    })
 }
 
 fn put_bytes_inner(
@@ -545,16 +559,32 @@ fn get_bytes_inner(
 
     let res = (|| -> Result<(Vec<u8>, XferResult)> {
         // Emit each command on its own short line to stay well under IRIX MAX_CANON=256.
-        let (beg_start, _) =
-            send_line_wait(ch, &format!("echo {}", split_marker(&beg)), &beg, WAIT_TIMEOUT)?;
+        let (beg_start, _) = send_line_wait(
+            ch,
+            &format!("echo {}", split_marker(&beg)),
+            &beg,
+            WAIT_TIMEOUT,
+        )?;
         ch.send(&format!("{encode_cmd}\n"))?;
-        let (_, end_off) =
-            send_line_wait(ch, &format!("echo {}", split_marker(&end)), &end, WAIT_TIMEOUT)?;
-        let (ckb_start, _) =
-            send_line_wait(ch, &format!("echo {}", split_marker(&ckb)), &ckb, WAIT_TIMEOUT)?;
+        let (_, end_off) = send_line_wait(
+            ch,
+            &format!("echo {}", split_marker(&end)),
+            &end,
+            WAIT_TIMEOUT,
+        )?;
+        let (ckb_start, _) = send_line_wait(
+            ch,
+            &format!("echo {}", split_marker(&ckb)),
+            &ckb,
+            WAIT_TIMEOUT,
+        )?;
         ch.send(&format!("cksum {quoted}\n"))?;
-        let (_, cke_off) =
-            send_line_wait(ch, &format!("echo {}", split_marker(&cke)), &cke, WAIT_TIMEOUT)?;
+        let (_, cke_off) = send_line_wait(
+            ch,
+            &format!("echo {}", split_marker(&cke)),
+            &cke,
+            WAIT_TIMEOUT,
+        )?;
 
         let payload_out = read_range(ch, beg_start, end_off + end.len() as u64)?;
         let cksum_out = read_range(ch, ckb_start, cke_off + cke.len() as u64)?;
@@ -633,10 +663,7 @@ pub fn encode_base64(data: &[u8]) -> String {
 }
 
 pub fn decode_base64(input: &str) -> Result<Vec<u8>> {
-    let clean: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if clean.len() % 4 != 0 {
         return Err("invalid base64 length".into());
     }
@@ -1013,7 +1040,10 @@ mod tests {
         sh.corrupt_next_cksum = true;
         let err = put_bytes(&mut sh, payload, "/a/b", SerialEncoding::Base64, false).unwrap_err();
         assert!(err.to_string().contains("checksum mismatch"), "{err}");
-        assert!(!sh.stty_disabled, "tty must be restored after checksum mismatch");
+        assert!(
+            !sh.stty_disabled,
+            "tty must be restored after checksum mismatch"
+        );
 
         sh.corrupt_next_cksum = true;
         let err = get_bytes(&mut sh, "/a/b", SerialEncoding::Base64, false).unwrap_err();

@@ -86,7 +86,10 @@ impl Write for RawWriter {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.writer.lock().unwrap_or_else(|e| e.into_inner()).flush()
+        self.writer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .flush()
     }
 }
 
@@ -223,6 +226,9 @@ impl Write for RawStream {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.writer.lock().unwrap_or_else(|e| e.into_inner()).flush()
+        self.writer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .flush()
     }
 }

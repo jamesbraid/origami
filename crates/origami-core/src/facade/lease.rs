@@ -159,8 +159,7 @@ fn runner(dir: &Path) -> Result<Client, Failure> {
             .downcast_ref::<io::Error>()
             .is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
         {
-            "install commands require a background run; start with origami run -m DIR -d"
-                .into()
+            "install commands require a background run; start with origami run -m DIR -d".into()
         } else {
             error
         }

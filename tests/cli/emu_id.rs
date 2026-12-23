@@ -50,7 +50,11 @@ fn create_takes_the_next_free_emu_id_and_derives_the_mac() {
     create(root, "b", "origin200-1", &[]).unwrap();
     assert_eq!(identity(root, "a"), ("08:00:69:e1:00:10".into(), Some(1)));
     assert_eq!(identity(root, "b"), ("08:00:69:e1:00:20".into(), Some(2)));
-    let show = origami(root, &["config", "show", "-m", root.join("b").to_str().unwrap()]).unwrap();
+    let show = origami(
+        root,
+        &["config", "show", "-m", root.join("b").to_str().unwrap()],
+    )
+    .unwrap();
     assert!(show.contains("emu-id: 2\n"), "{show}");
 }
 
@@ -117,8 +121,11 @@ fn a_launch_passes_the_emu_id_and_the_derived_mac_on_every_machine() {
     ] {
         create(root, name, preset, &["--emu-id", emu_id]).unwrap();
         assert_eq!(identity(root, name).1, Some(emu_id.parse().unwrap()));
-        let command =
-            origami(root, &["info", "--command", "-m", root.join(name).to_str().unwrap()]).unwrap();
+        let command = origami(
+            root,
+            &["info", "--command", "-m", root.join(name).to_str().unwrap()],
+        )
+        .unwrap();
         assert!(command.contains(&format!(",emu-id={emu_id}")), "{command}");
         assert!(command.contains(&format!(",mac={mac}")), "{command}");
     }
@@ -211,7 +218,14 @@ fn network_set_gives_a_machine_without_an_identity_a_emu_id_and_its_mac() {
             .identity
             .is_none());
 
-        let mut args = vec!["net", "set", "-m", dir.to_str().unwrap(), "--mode", "private"];
+        let mut args = vec![
+            "net",
+            "set",
+            "-m",
+            dir.to_str().unwrap(),
+            "--mode",
+            "private",
+        ];
         args.extend(extra);
         origami(root, &args).unwrap();
         assert_eq!(identity(root, name), (mac.into(), Some(emu_id)), "{name}");
@@ -263,10 +277,7 @@ fn run_warns_about_a_clone_while_its_twin_is_running_and_still_starts_it() {
             + &String::from_utf8_lossy(&output.stderr)
     };
     let warning = "warning: emu-id 42 is also the emu-id of the running machine";
-    assert!(
-        !run(&["-d"]).contains(warning),
-        "no twin runs yet"
-    );
+    assert!(!run(&["-d"]).contains(warning), "no twin runs yet");
     // A running machine holds its edit lock.
     let _running = origami_machine::control::lock_for_edit(&root.join("twin"), "test").unwrap();
     let foreground = run(&[]);

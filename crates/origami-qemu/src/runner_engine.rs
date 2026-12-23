@@ -877,12 +877,7 @@ impl Session for RunnerSession {
     // The runner started QEMU from this file, whose drive order names the devices.
     fn media(&self, drive: &str, image: Option<&Path>) -> Result<()> {
         let file = origami_machine::read_machine(&self.shown.dir)?;
-        let Some((at, d)) = file
-            .drive
-            .iter()
-            .enumerate()
-            .find(|(_, d)| d.name == drive)
-        else {
+        let Some((at, d)) = file.drive.iter().enumerate().find(|(_, d)| d.name == drive) else {
             return Err(format!("{drive} is not a drive of this machine").into());
         };
         if d.kind == "tape" {

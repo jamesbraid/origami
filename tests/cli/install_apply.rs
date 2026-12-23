@@ -40,10 +40,7 @@ fn install_apply_runs_a_recorded_install_to_the_login_prompt() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let (machine, _guard) = installing(root, "install-6.5.30-minimal");
-    let output = ok(
-        root,
-        &["install", "apply", "-m", machine.to_str().unwrap()],
-    );
+    let output = ok(root, &["install", "apply", "-m", machine.to_str().unwrap()]);
     assert!(output.contains("Load the package script"), "{output}");
     assert!(
         output.contains("instigator: post-install commands finished"),
@@ -69,10 +66,7 @@ fn install_apply_stops_at_unresolved_conflicts() {
     )
     .unwrap();
     let (machine, _guard) = installing(root, script.to_str().unwrap());
-    let error = fail(
-        root,
-        &["install", "apply", "-m", machine.to_str().unwrap()],
-    );
+    let error = fail(root, &["install", "apply", "-m", machine.to_str().unwrap()]);
     assert!(
         error.contains("unresolved installation conflicts"),
         "{error}"
@@ -103,9 +97,7 @@ fn install_check_runs_the_bundled_instigator() {
         root,
         &["install", "init", "-m", path, "--profile", "minimal"],
     );
-    assert!(
-        ok(root, &["install", "check", "-m", path]).contains("install media validated")
-    );
+    assert!(ok(root, &["install", "check", "-m", path]).contains("install media validated"));
     let output = support::origami(root)
         .env("ORIGAMI_FAKE", "check-fails")
         .args(["install", "check", "-m", path])

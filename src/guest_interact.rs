@@ -24,12 +24,8 @@ pub fn parse_guest_cp(src: &str, dst: &str) -> Result<GuestPathSpec> {
             remote: remote.to_owned(),
             local: dst.to_owned(),
         }),
-        (Some(_), Some(_)) => {
-            Err("only one of SRC or DST may use the guest:<PATH> prefix".into())
-        }
-        (None, None) => {
-            Err("one of SRC or DST must use the guest:<PATH> prefix".into())
-        }
+        (Some(_), Some(_)) => Err("only one of SRC or DST may use the guest:<PATH> prefix".into()),
+        (None, None) => Err("one of SRC or DST must use the guest:<PATH> prefix".into()),
         _ => Err("guest:<PATH> cannot be empty".into()),
     }
 }
@@ -71,8 +67,7 @@ impl Step {
 
 /// Parse a `[[step]]` TOML scenario document.
 pub fn parse_scenario(text: &str) -> Result<Vec<Step>> {
-    let doc: toml::Value =
-        toml::from_str(text).map_err(|e| format!("parse scenario TOML: {e}"))?;
+    let doc: toml::Value = toml::from_str(text).map_err(|e| format!("parse scenario TOML: {e}"))?;
     let arr = doc
         .get("step")
         .and_then(toml::Value::as_array)
@@ -141,12 +136,7 @@ pub fn parse_scenario(text: &str) -> Result<Vec<Step>> {
 }
 
 /// Run a parsed scenario sequentially against a running guest via the runner HTTP API.
-pub fn run_scenario(
-    control_dir: &Path,
-    steps: &[Step],
-    line: &str,
-    take_lease: bool,
-) -> Value {
+pub fn run_scenario(control_dir: &Path, steps: &[Step], line: &str, take_lease: bool) -> Value {
     let total_start = Instant::now();
     let mut results = Vec::with_capacity(steps.len());
     let mut all_ok = true;
@@ -196,7 +186,8 @@ fn run_step(
 ) -> Result<Value> {
     if let Some(ms) = step.sleep_ms {
         std::thread::sleep(Duration::from_millis(ms));
-        if step.send.is_none() && step.expect.is_none() && step.exec.is_none() && step.cp.is_none() {
+        if step.send.is_none() && step.expect.is_none() && step.exec.is_none() && step.cp.is_none()
+        {
             return Ok(json!({ "slept_ms": ms }));
         }
     }
@@ -341,7 +332,9 @@ sleep_ms = 25
                     Request::Ping {} => Outcome::Reply(Reply::ok()),
                     Request::SerialRead { .. } => {
                         let n = self.buf.lock().unwrap().len() as u64;
-                        Outcome::Reply(Reply::data(json!({ "line": "console", "data": "", "next": n })))
+                        Outcome::Reply(Reply::data(
+                            json!({ "line": "console", "data": "", "next": n }),
+                        ))
                     }
                     Request::SerialSend { data, .. } => {
                         let mut b = self.buf.lock().unwrap();

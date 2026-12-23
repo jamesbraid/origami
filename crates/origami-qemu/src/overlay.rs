@@ -115,7 +115,9 @@ impl QemuImg<'_> {
                 .as_u64()
                 .is_some_and(|n| n > 0 && Some(n) == chain[1]["virtual-size"].as_u64())
         {
-            return Err(format!("overlay backing chain is not a qcow2 over {expected_format}").into());
+            return Err(
+                format!("overlay backing chain is not a qcow2 over {expected_format}").into(),
+            );
         }
         let path = chain[0]["full-backing-filename"]
             .as_str()
@@ -892,8 +894,14 @@ mod tests {
         let r_out = ensure(&tool, dir.path(), "0:2", &raw, "raw").unwrap();
         assert!(q_out.starts_with(dir.path().join("state/overlays")));
         assert!(r_out.starts_with(dir.path().join("state/overlays")));
-        assert_eq!(q_out.file_name().and_then(|n| n.to_str()), Some("disk.qcow2"));
-        assert_eq!(r_out.file_name().and_then(|n| n.to_str()), Some("disk.qcow2"));
+        assert_eq!(
+            q_out.file_name().and_then(|n| n.to_str()),
+            Some("disk.qcow2")
+        );
+        assert_eq!(
+            r_out.file_name().and_then(|n| n.to_str()),
+            Some("disk.qcow2")
+        );
         let calls = tool.0.lock().unwrap();
         assert_eq!(calls[0].1, "qcow2");
         assert_eq!(calls[1].1, "raw");
@@ -959,8 +967,12 @@ mod tests {
         ];
         let tool = FakeTool(Default::default());
         let staged = prepare_ephemeral_with(&tool, eph_dir.path(), base_dir.path(), &file).unwrap();
-        assert!(Path::new(&staged.drive[0].image).starts_with(eph_dir.path().join("state/overlays")));
-        assert!(Path::new(&staged.drive[1].image).starts_with(eph_dir.path().join("state/overlays")));
+        assert!(
+            Path::new(&staged.drive[0].image).starts_with(eph_dir.path().join("state/overlays"))
+        );
+        assert!(
+            Path::new(&staged.drive[1].image).starts_with(eph_dir.path().join("state/overlays"))
+        );
         assert_eq!(staged.drive[2].image, "c.iso");
         assert!(!base_dir.path().join("state").exists());
         let calls = tool.0.lock().unwrap();

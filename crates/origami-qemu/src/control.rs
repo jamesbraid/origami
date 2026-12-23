@@ -143,7 +143,8 @@ impl RawQmp {
         if !line.contains("\"QMP\"") {
             return Err("unexpected QMP greeting".into());
         }
-        raw.writer.write_all(b"{\"execute\":\"qmp_capabilities\"}\n")?;
+        raw.writer
+            .write_all(b"{\"execute\":\"qmp_capabilities\"}\n")?;
         raw.writer.flush()?;
         let _ = raw.read_reply()?;
         let name = raw.execute("query-name", None)?;
@@ -627,8 +628,7 @@ pub fn connect_console(dir: &Path) -> Result<Console> {
             .downcast_ref::<io::Error>()
             .is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
         {
-            "install commands require a background run; start with origami run -m DIR -d"
-                .into()
+            "install commands require a background run; start with origami run -m DIR -d".into()
         } else {
             error
         }

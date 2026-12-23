@@ -33,8 +33,7 @@ impl FramebufferSource for VncBridge {
 
 /// Resolve the live `display.sock` path for a running machine.
 pub fn display_socket_for(control_dir: &Path) -> Result<PathBuf> {
-    let rec = origami_host::client::running(control_dir)?
-        .ok_or("the machine is not running")?;
+    let rec = origami_host::client::running(control_dir)?.ok_or("the machine is not running")?;
     if rec.display_protocol == 0 {
         return Err(
             "the running machine has no shared-memory display; start it with --display shm".into(),

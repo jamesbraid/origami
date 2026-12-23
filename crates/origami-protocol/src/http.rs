@@ -154,7 +154,10 @@ impl<R: Read> HttpReader<R> {
         self.read_chunk_with_limit(MAX_BODY_BYTES)
     }
 
-    pub fn read_chunk_with_limit(&mut self, max_bytes: usize) -> Result<Option<Vec<u8>>, HttpError> {
+    pub fn read_chunk_with_limit(
+        &mut self,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, HttpError> {
         let Some(size_line) = self.read_crlf_line()? else {
             return Ok(None);
         };
@@ -585,9 +588,7 @@ impl HttpResponse {
 }
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .map(|i| i + 4)
+    buf.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
 }
 
 fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {

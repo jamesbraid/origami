@@ -88,7 +88,14 @@ fn shares_need_a_network_that_can_carry_them() {
     fs::create_dir(&code).unwrap();
     ok(
         root.path(),
-        &["share", "add", "-m", &machine, "src", code.to_str().unwrap()],
+        &[
+            "share",
+            "add",
+            "-m",
+            &machine,
+            "src",
+            code.to_str().unwrap(),
+        ],
     );
 
     let err = fail(

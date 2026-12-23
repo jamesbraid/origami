@@ -222,7 +222,14 @@ fn origin2000_and_onyx2_read_the_io_prom_given() {
         let path = machine.to_str().unwrap();
         let output = origami(
             root.path(),
-            &["config", "upgrade", "-m", path, "--io-prom", io_prom.to_str().unwrap()],
+            &[
+                "config",
+                "upgrade",
+                "-m",
+                path,
+                "--io-prom",
+                io_prom.to_str().unwrap(),
+            ],
         );
         assert!(output.status.success(), "{name}: {}", stderr(&output));
         let arguments = support::init_args(root.path());
@@ -260,7 +267,14 @@ fn a_failed_upgrade_changes_nothing_and_a_later_one_keeps_every_old_file() {
     let upgrade = || {
         origami(
             root.path(),
-            &["config", "upgrade", "-m", path, "--io-prom", io_prom.to_str().unwrap()],
+            &[
+                "config",
+                "upgrade",
+                "-m",
+                path,
+                "--io-prom",
+                io_prom.to_str().unwrap(),
+            ],
         )
     };
     let before = snapshot(&machine);
@@ -300,7 +314,14 @@ fn a_machine_without_a_topology_takes_the_one_it_ran_on() {
     let path = machine.to_str().unwrap();
     let output = origami(
         root.path(),
-        &["config", "upgrade", "-m", path, "--io-prom", io_prom.to_str().unwrap()],
+        &[
+            "config",
+            "upgrade",
+            "-m",
+            path,
+            "--io-prom",
+            io_prom.to_str().unwrap(),
+        ],
     );
     assert!(output.status.success(), "{}", stderr(&output));
     let text = fs::read_to_string(machine.join("machine.toml")).unwrap();
@@ -327,7 +348,10 @@ fn io_prom_without_a_file_or_cached_copy_names_the_option() {
     fs::write(root.path().join("cache"), b"").unwrap();
     fs::write(root.path().join("home"), b"").unwrap();
     let before = snapshot(&machine);
-    let output = origami(root.path(), &["config", "upgrade", "-m", machine.to_str().unwrap()]);
+    let output = origami(
+        root.path(),
+        &["config", "upgrade", "-m", machine.to_str().unwrap()],
+    );
     assert!(!output.status.success());
     assert!(
         stderr(&output).contains("--io-prom FILE"),
@@ -351,7 +375,10 @@ fn nvram_already_under_its_new_name_stays_in_place() {
     fs::write(machine.join("drives/system.qcow2"), b"disk").unwrap();
     let nvram = machine.join("state/nvram0.raw");
     let inode = fs::metadata(&nvram).unwrap().ino();
-    let output = origami(root.path(), &["config", "upgrade", "-m", machine.to_str().unwrap()]);
+    let output = origami(
+        root.path(),
+        &["config", "upgrade", "-m", machine.to_str().unwrap()],
+    );
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(fs::metadata(&nvram).unwrap().ino(), inode);
     assert_eq!(fs::read(&nvram).unwrap(), [0x5a; 32768]);
@@ -365,7 +392,10 @@ fn nvram_already_under_its_new_name_stays_in_place() {
     );
     fs::write(machine.join("drives/system.qcow2"), b"disk").unwrap();
     let before = snapshot(&machine);
-    let output = origami(root.path(), &["config", "upgrade", "-m", machine.to_str().unwrap()]);
+    let output = origami(
+        root.path(),
+        &["config", "upgrade", "-m", machine.to_str().unwrap()],
+    );
     assert!(!output.status.success());
     assert!(
         stderr(&output).contains("nvram0.raw is not 32768 bytes"),
@@ -392,7 +422,10 @@ fn upgrade_refuses_a_machine_that_holds_its_lock() {
         .unwrap();
     lock.try_lock().unwrap();
     let before = snapshot(&machine);
-    let output = origami(root.path(), &["config", "upgrade", "-m", machine.to_str().unwrap()]);
+    let output = origami(
+        root.path(),
+        &["config", "upgrade", "-m", machine.to_str().unwrap()],
+    );
     assert!(!output.status.success());
     assert!(
         stderr(&output).contains("stop the machine"),
@@ -494,7 +527,14 @@ fn format2_origin200_gains_module_nvram_and_keeps_everything_else() {
 
     let output = origami(
         root.path(),
-        &["config", "upgrade", "-m", path, "--prom", prom.to_str().unwrap()],
+        &[
+            "config",
+            "upgrade",
+            "-m",
+            path,
+            "--prom",
+            prom.to_str().unwrap(),
+        ],
     );
     assert!(output.status.success(), "{}", stderr(&output));
     let arguments = support::init_args(root.path());
@@ -579,7 +619,10 @@ fn a_format2_upgrade_without_a_prom_names_the_option_and_changes_nothing() {
     );
     no_downloads(root.path());
     let before = snapshot(&machine);
-    let output = origami(root.path(), &["config", "upgrade", "-m", machine.to_str().unwrap()]);
+    let output = origami(
+        root.path(),
+        &["config", "upgrade", "-m", machine.to_str().unwrap()],
+    );
     assert!(!output.status.success());
     assert!(
         stderr(&output).contains("--prom FILE"),
@@ -691,7 +734,10 @@ fn format2_origin2000_reads_both_proms_and_a_fuel_needs_none() {
     );
     no_downloads(root.path());
     let before = snapshot(&fuel);
-    let output = origami(root.path(), &["config", "upgrade", "-m", fuel.to_str().unwrap()]);
+    let output = origami(
+        root.path(),
+        &["config", "upgrade", "-m", fuel.to_str().unwrap()],
+    );
     assert!(output.status.success(), "{}", stderr(&output));
     // Its old topology left out the VPro board every Fuel has.
     assert!(
@@ -730,7 +776,10 @@ fn format3_graphics_become_pipes_or_the_upgrade_is_refused() {
         )
     };
     let machine = format3(root.path(), "impact", &rack("esi"));
-    let output = origami(root.path(), &["config", "upgrade", "-m", machine.to_str().unwrap()]);
+    let output = origami(
+        root.path(),
+        &["config", "upgrade", "-m", machine.to_str().unwrap()],
+    );
     assert!(output.status.success(), "{}", stderr(&output));
     let text = fs::read_to_string(machine.join("machine.toml")).unwrap();
     assert!(text.starts_with("format = 5"), "{text}");
@@ -742,7 +791,10 @@ fn format3_graphics_become_pipes_or_the_upgrade_is_refused() {
 
     let machine = format3(root.path(), "kona", &rack("infinite-reality"));
     let before = snapshot(&machine);
-    let output = origami(root.path(), &["config", "upgrade", "-m", machine.to_str().unwrap()]);
+    let output = origami(
+        root.path(),
+        &["config", "upgrade", "-m", machine.to_str().unwrap()],
+    );
     assert!(!output.status.success());
     assert_eq!(
         stderr(&output).trim(),
@@ -903,10 +955,16 @@ fn a_current_machine_without_a_pipe_has_nothing_to_add() {
          model = \"origin2000\"\nnodes = 4\ncpus_per_node = 2\n\
          memory_per_node = \"64MiB\"\ngraphics = \"none\"\n",
     );
-    let output = origami(root.path(), &["config", "upgrade", "-m", dir.to_str().unwrap()]);
+    let output = origami(
+        root.path(),
+        &["config", "upgrade", "-m", dir.to_str().unwrap()],
+    );
     assert!(output.status.success(), "{}", stderr(&output));
     let before = snapshot(&dir);
-    let output = origami(root.path(), &["config", "upgrade", "-m", dir.to_str().unwrap()]);
+    let output = origami(
+        root.path(),
+        &["config", "upgrade", "-m", dir.to_str().unwrap()],
+    );
     assert!(String::from_utf8_lossy(&output.stdout).contains("is current"));
     assert_eq!(snapshot(&dir), before);
 }
@@ -1277,7 +1335,10 @@ fn a_cpu_input_of_an_earlier_list_becomes_the_settings_prid() {
     let toml = toml.replace("\n[identity]", &format!("{extra}\n[identity]"));
     fs::write(dir.join("machine.toml"), toml).unwrap();
     catalogue_state(&dir, id);
-    let output = origami(root.path(), &["config", "upgrade", "-m", dir.to_str().unwrap()]);
+    let output = origami(
+        root.path(),
+        &["config", "upgrade", "-m", dir.to_str().unwrap()],
+    );
     assert!(output.status.success(), "{}", stderr(&output));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -1289,7 +1350,10 @@ fn a_cpu_input_of_an_earlier_list_becomes_the_settings_prid() {
     assert!(text.contains("prid = \"0xf14\""), "{text}");
     assert!(text.contains("board-id-word = \"0x4000\""), "{text}");
     assert!(!text.contains("r14000-prid"), "{text}");
-    let output = origami(root.path(), &["config", "validate", "-m", dir.to_str().unwrap()]);
+    let output = origami(
+        root.path(),
+        &["config", "validate", "-m", dir.to_str().unwrap()],
+    );
     assert!(output.status.success(), "{}", stderr(&output));
 }
 
@@ -1330,7 +1394,10 @@ fn removed_topologies_and_inputs_are_refused_with_their_reason() {
             if !extra.is_empty() && command == "validate" {
                 continue;
             }
-            let output = origami(root.path(), &["config", command, "-m", dir.to_str().unwrap()]);
+            let output = origami(
+                root.path(),
+                &["config", command, "-m", dir.to_str().unwrap()],
+            );
             assert!(!output.status.success(), "{removed} {command}");
             assert!(
                 stderr(&output).contains(reason),
@@ -1447,7 +1514,10 @@ fn a_machine_of_a_newer_format_is_refused_and_left_alone() {
     .unwrap();
     let before = snapshot(&dir);
     for command in ["show", "validate", "upgrade"] {
-        let output = origami(root.path(), &["config", command, "-m", dir.to_str().unwrap()]);
+        let output = origami(
+            root.path(),
+            &["config", command, "-m", dir.to_str().unwrap()],
+        );
         assert!(!output.status.success(), "{command}");
         assert!(
             stderr(&output).contains("machine format 6")
@@ -1469,7 +1539,10 @@ fn a_failed_format4_upgrade_changes_nothing() {
     fs::write(dir.join("machine.toml"), old).unwrap();
     catalogue_state(&dir, ORIGIN200_ID);
     let before = snapshot(&dir);
-    let output = origami(root.path(), &["config", "upgrade", "-m", dir.to_str().unwrap()]);
+    let output = origami(
+        root.path(),
+        &["config", "upgrade", "-m", dir.to_str().unwrap()],
+    );
     assert!(!output.status.success());
     assert!(
         stderr(&output).contains("its machine.toml is unchanged"),

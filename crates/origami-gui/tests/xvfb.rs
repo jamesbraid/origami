@@ -192,7 +192,11 @@ struct StopMachine(PathBuf, PathBuf);
 
 impl Drop for StopMachine {
     fn drop(&mut self) {
-        let _ = Command::new(&self.0).arg("stop").arg("-m").arg(&self.1).status();
+        let _ = Command::new(&self.0)
+            .arg("stop")
+            .arg("-m")
+            .arg(&self.1)
+            .status();
     }
 }
 
@@ -271,9 +275,7 @@ impl Rig {
     /// `origami run` options that publish the display and, where the GUI can
     /// import QEMU's memory, export it on the GUI's adapter.
     fn display_args(&self) -> Vec<String> {
-        let mut args: Vec<String> = ["--display", "shm", "-d"]
-            .map(String::from)
-            .into();
+        let mut args: Vec<String> = ["--display", "shm", "-d"].map(String::from).into();
         if let Some(gpu) = &self.gpu {
             args.extend(["--display-gpu".into(), gpu.clone()]);
         }
@@ -283,7 +285,10 @@ impl Rig {
     /// The machine runs apart from every view: start it here, attach below.
     fn run(&self, machine: &Path) -> StopMachine {
         let mut cmd = Command::new(&self.origami);
-        cmd.arg("run").arg("-m").arg(machine).args(self.display_args());
+        cmd.arg("run")
+            .arg("-m")
+            .arg(machine)
+            .args(self.display_args());
         // Extra QEMU arguments, for tracing, as in
         // ORIGAMI_GUI_TEST_QEMU_ARGS="-d trace:sgi_scanout_frame".
         for a in std::env::var("ORIGAMI_GUI_TEST_QEMU_ARGS")
@@ -651,7 +656,13 @@ fn closing_the_window_exits_cleanly_with_the_machine_still_running() {
         "errors on exit: {text}"
     );
     // The machine outlives the view.
-    assert!(run_ok(Command::new(&rig.origami).arg("info").arg("-m").arg(&machine)).contains("running"));
+    assert!(run_ok(
+        Command::new(&rig.origami)
+            .arg("info")
+            .arg("-m")
+            .arg(&machine)
+    )
+    .contains("running"));
 }
 
 /// The published IRIX 6.5.30 Octane disk with a graphics login, checked
@@ -1479,7 +1490,13 @@ fn irix_serial_login_command_scrollback_copy_paste_logs_and_restart() {
         "{status}"
     );
     wait_for("the runner to exit", Duration::from_secs(20), || {
-        run_ok(Command::new(&rig.origami).arg("info").arg("-m").arg(&machine)).contains("stopped")
+        run_ok(
+            Command::new(&rig.origami)
+                .arg("info")
+                .arg("-m")
+                .arg(&machine),
+        )
+        .contains("stopped")
     });
     shot("controls-1-stopped.png");
 
@@ -1498,7 +1515,13 @@ fn irix_serial_login_command_scrollback_copy_paste_logs_and_restart() {
                 || text_of(m, "serial_screen").contains("login:")
         },
     );
-    assert!(run_ok(Command::new(&rig.origami).arg("info").arg("-m").arg(&machine)).contains("running"));
+    assert!(run_ok(
+        Command::new(&rig.origami)
+            .arg("info")
+            .arg("-m")
+            .arg(&machine)
+    )
+    .contains("running"));
     eprintln!("after restart: {}", text_of(&m, "status"));
     shot("controls-2-restarted.png");
     assert_eq!(counter(&s, "input_errors"), 0);
@@ -1513,11 +1536,13 @@ fn the_status_says_why_there_is_no_picture_and_the_controls_recover_it() {
     let machine = rig.create("octane2", "octane2-vpro");
     // Started the way a failed display looks to the viewer: QEMU runs and
     // there is no display socket to connect to.
-    run_ok(Command::new(&rig.origami).arg("run").arg("-m").arg(&machine).args([
-        "--display",
-        "none",
-        "-d",
-    ]));
+    run_ok(
+        Command::new(&rig.origami)
+            .arg("run")
+            .arg("-m")
+            .arg(&machine)
+            .args(["--display", "none", "-d"]),
+    );
     let _stop = StopMachine(rig.origami.clone(), machine.clone());
     let (mut gui, s, log) = rig.spawn_gui(&machine, "status", &["--debug"]);
     let shot = |name: &str| screenshot(&display, &rig.out.join(name));
@@ -1567,7 +1592,13 @@ fn the_status_says_why_there_is_no_picture_and_the_controls_recover_it() {
     // The runner drops its run record, which the viewer goes by, a moment
     // before it lets go of the machine lock.
     wait_for("the runner to exit", Duration::from_secs(20), || {
-        run_ok(Command::new(&rig.origami).arg("info").arg("-m").arg(&machine)).contains("stopped")
+        run_ok(
+            Command::new(&rig.origami)
+                .arg("info")
+                .arg("-m")
+                .arg(&machine),
+        )
+        .contains("stopped")
     });
     shot("status-3-force-stopped.png");
 
@@ -1618,6 +1649,12 @@ fn the_status_says_why_there_is_no_picture_and_the_controls_recover_it() {
     wait("the reset", 60, &mut gui, &mut |m| {
         text_of(m, "notice") == "reset sent"
     });
-    assert!(run_ok(Command::new(&rig.origami).arg("info").arg("-m").arg(&machine)).contains("running"));
+    assert!(run_ok(
+        Command::new(&rig.origami)
+            .arg("info")
+            .arg("-m")
+            .arg(&machine)
+    )
+    .contains("running"));
     assert_eq!(counter(&s, "gpu_errors"), 0);
 }

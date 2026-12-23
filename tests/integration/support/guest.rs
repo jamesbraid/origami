@@ -120,8 +120,12 @@ impl Guest {
     }
 
     pub fn network(&self, args: &[&str]) -> Result<()> {
-        let mut all: Vec<&std::ffi::OsStr> =
-            vec!["net".as_ref(), "set".as_ref(), "-m".as_ref(), self.dir.as_os_str()];
+        let mut all: Vec<&std::ffi::OsStr> = vec![
+            "net".as_ref(),
+            "set".as_ref(),
+            "-m".as_ref(),
+            self.dir.as_os_str(),
+        ];
         all.extend(args.iter().map(|a| std::ffi::OsStr::new(*a)));
         self.product.origami_ok(all)?;
         Ok(())
