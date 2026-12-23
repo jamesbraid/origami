@@ -1,5 +1,6 @@
 
 == origami-core/src/change.rs
+" and {}"
 " or "
 "A guest that booted on {} keeps its old address until, as root in IRIX, you run {CLEAR_LEASE} and restart it."
 "A guest that ran on the old network keeps its address until, as root in IRIX, you run {CLEAR_LEASE} and restart it."
@@ -10,6 +11,7 @@
 "assigned MAC {mac}"
 "attached {}"
 "cannot open image {}: {error}"
+"cannot remove {at}, which is no longer used: {error}"
 "changing drives"
 "changing its GPU-accelerated graphics"
 "changing its clock"
@@ -25,7 +27,8 @@
 "created {}"
 "detached {name}"
 "detaching a drive"
-"expected one drive named {name}, found {}"
+"expected one drive named {name}, found {found}"
+"folding a drive"
 "forward added: {}"
 "forward removed: {name}"
 "forwards inactive in {} mode"
@@ -54,10 +57,14 @@
 "system disk already attached"
 "system disk target 1 is occupied"
 "this machine has no system disk target"
+"this machine no longer uses {}"
 "this machine was made with {}, and its node flash records the processor module, so {module} needs a new machine"
 "unbound {name}"
 "unknown forward: {name}"
 "unknown share: {name}"
+"{at} and {other} both hold writes to {name}"
+"{name} has nothing outside its image, {}"
+"{name} is {}, with what the guest wrote"
 "{} is not a SIMH .tap tape image; a plain file such as a .tar must be framed as .tap before the guest can read it"
 "{} is not a directory"
 "{} with {} takes {} CPUs per node, not {cpus}"
@@ -106,6 +113,7 @@
 "warning: could not put the machine back on {before}: {error}"
 "{id} cannot read the {format} image of {name} as a {}"
 "{id} has no {} drive for {name}"
+"{message}; `origami drive fold {name}` puts it in a new image that both read"
 "{} can run it"
 "{} cannot run it: {}"
 "{} holds what the guest wrote to {} outside its image, where {id} would not see it"
@@ -1375,6 +1383,19 @@
 
 == origami-core/src/first_boot.rs
 "applying its first-boot settings"
+
+== origami-core/src/fold.rs
+"an unused name"
+"cannot read {} on this system"
+"cannot read {}: {e}"
+"changed while it was read; stop whatever else uses it"
+"{} holds no writes that can be read"
+"{} holds writes to {} as it was when they were made, not to {}"
+"{} is cut short"
+"{} is not over a raw image"
+"{} is not over {}"
+"{} is unfinished; start and stop the machine once"
+"{} {message}"
 
 == origami-core/src/hinv.rs
 " Processor"

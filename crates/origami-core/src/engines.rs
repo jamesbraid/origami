@@ -223,7 +223,9 @@ impl<'a> View<'a> {
                     drive.kind
                 ),
                 // Refused only on a move, which would leave the writes behind.
-                (_, Some(message)) if !option.remembered => message,
+                (_, Some(message)) if !option.remembered => {
+                    format!("{message}; `origami drive fold {name}` puts it in a new image that both read")
+                }
                 _ => continue,
             };
             let part = format!("drive/{name}");
@@ -235,7 +237,7 @@ impl<'a> View<'a> {
     fn held_by_another(&self, engine: &dyn Engine, drive: &Drive) -> Option<String> {
         let id = engine.info().id;
         let mut others = self.engines.iter().filter(|other| other.info().id != id);
-        let other = others.find(|other| other.holds_writes(&self.dir, drive))?;
+        let other = others.find(|other| !other.guest_writes(&self.dir, drive).is_empty())?;
         Some(format!(
             "{} holds what the guest wrote to {} outside its image, where {id} would not see it",
             other.info().id,
@@ -246,7 +248,7 @@ impl<'a> View<'a> {
     /// What the engine the machine is on does not see of its disks, left by a
     /// start on another. One that has writes of its own is where the guest is.
     fn unseen_writes(&self, engine: &dyn Engine) -> Vec<Difference> {
-        let mine = |drive: &&Drive| !engine.holds_writes(&self.dir, drive);
+        let mine = |drive: &&Drive| engine.guest_writes(&self.dir, drive).is_empty();
         let drives = self.file.drive.iter().filter(mine);
         drives
             .filter_map(|drive| {
@@ -446,7 +448,11 @@ impl Moved<'_> {
         let mut file = read_machine(&self.dir)?;
         let dir = MachineDir::new(&self.dir);
         // Only the engine that holds the guest's writes sees them.
-        if file.drive.iter().any(|d| self.to.holds_writes(&dir, d)) {
+        if file
+            .drive
+            .iter()
+            .any(|d| !self.to.guest_writes(&dir, d).is_empty())
+        {
             return Ok(());
         }
         file.switch_engine(&self.before, &[]);

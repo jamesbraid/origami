@@ -558,6 +558,7 @@ Commands:
   create  Create and attach a new system disk
   attach  Attach an existing disk, CD, or tape image
   detach  Detach a drive without deleting its image
+  fold    Write a disk and its overlay to a new image that every engine reads
   load    Hot-load media into a removable drive on a running guest
   eject   Eject media from a removable drive on a running guest
   help    Print this message or the help of the given subcommand(s)

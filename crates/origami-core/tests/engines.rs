@@ -168,6 +168,110 @@ fn a_drive_the_other_engine_cannot_see_whole_stops_a_switch() {
         .contains("cannot read the qcow2 image of system"));
 }
 
+/// A qcow2 of two 64 KiB clusters over the raw `base`, with a second one of `N`s.
+#[cfg(unix)]
+fn qcow2_over(base: &std::path::Path) -> Vec<u8> {
+    let base = base.to_str().unwrap().as_bytes();
+    let mut image = vec![0; 3 << 16];
+    image[..4].copy_from_slice(b"QFI\xfb");
+    for (at, value) in [(4, 2), (12, 80), (16, base.len() as u32), (20, 16)] {
+        image[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    for (at, value) in [(28, 2 << 16), (36, 1), (44, 4096)] {
+        image[at..at + 4].copy_from_slice(&u32::to_be_bytes(value));
+    }
+    image[80..80 + base.len()].copy_from_slice(base);
+    image[4096..4104].copy_from_slice(&(1u64 << 16).to_be_bytes());
+    image[(1 << 16) + 8..(1 << 16) + 16].copy_from_slice(&(2u64 << 16).to_be_bytes());
+    image[2 << 16..].fill(b'N');
+    image
+}
+
+/// A machine whose engine keeps what the guest wrote in an overlay over `disk.img`.
+#[cfg(unix)]
+fn with_overlay() -> (Fixture, PathBuf, PathBuf) {
+    let f = fixture(|_| ());
+    let image = f.root.path().join("disk.img");
+    fs::write(&image, [b'B'; 2 << 16]).unwrap();
+    f.edit(|file| {
+        let mut drive = f.disk(image.to_str().unwrap());
+        drive.overlay = true;
+        file.drive.push(drive);
+    });
+    let slot = origami_machine::sha256_hex(b"0:1");
+    let overlay = f.dir.join("state/fake-overlays").join(slot);
+    fs::create_dir_all(&overlay).unwrap();
+    let base = origami_machine::protected_media::BaseIdentity::read(&image).unwrap();
+    fs::write(
+        overlay.join("base.json"),
+        serde_json::to_vec(&base).unwrap(),
+    )
+    .unwrap();
+    fs::write(overlay.join("disk.qcow2"), qcow2_over(&base.path)).unwrap();
+    (f, image, overlay)
+}
+
+#[cfg(unix)]
+fn fold(f: &Fixture) -> origami_machine::Result<origami_core::Report> {
+    let fold = origami_core::Change::FoldDrive("system".into());
+    origami_core::apply_change(&f.fake, &f.dir, &fold)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folded_disk_goes_to_the_other_engine_with_the_guests_writes() {
+    let (f, image, overlay) = with_overlay();
+    let (_, message) = f.problem();
+    assert!(message.contains("`origami drive fold system`"), "{message}");
+
+    fold(&f).unwrap();
+    let drive = read_machine(&f.dir).unwrap().drive.remove(0);
+    assert_eq!(drive.image, "drives/system-folded.raw");
+    assert!(!drive.overlay);
+    let both = [[b'B'; 1 << 16], [b'N'; 1 << 16]].concat();
+    assert!(fs::read(f.dir.join(&drive.image)).unwrap() == both);
+    assert!(fs::read(image).unwrap() == [b'B'; 2 << 16]);
+    assert!(!overlay.exists());
+    assert_eq!(f.other_option().problems, []);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fold_cut_short_is_finished_or_made_again() {
+    let (f, _, overlay) = with_overlay();
+    let folded = f.dir.join("drives/system-folded.raw");
+    fs::write(overlay.join("folded"), "drives/system-folded.raw").unwrap();
+    fs::write(&folded, b"never used").unwrap();
+    fold(&f).unwrap();
+    assert_eq!(fs::metadata(&folded).unwrap().len(), 2 << 16);
+
+    // The disk was full when the first run noted the image.
+    let (f, _, overlay) = with_overlay();
+    fs::write(overlay.join("folded"), "").unwrap();
+    fold(&f).unwrap();
+    assert!(!overlay.exists());
+
+    // The machine has its new image, and the overlay was not removed yet.
+    let folded = f.dir.join("drives/system-folded.raw");
+    fs::create_dir_all(&overlay).unwrap();
+    fs::write(overlay.join("folded"), "drives/system-folded.raw").unwrap();
+    fold(&f).unwrap();
+    assert_eq!(fs::metadata(&folded).unwrap().len(), 2 << 16);
+    assert!(!overlay.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fold_refuses_writes_to_another_image() {
+    let (f, image, overlay) = with_overlay();
+    fs::write(&image, [b'X'; 2 << 16]).unwrap();
+    let error = fold(&f).unwrap_err().to_string();
+    assert!(error.contains("as it was when they were made"), "{error}");
+    assert!(overlay.join("disk.qcow2").exists());
+    let drives = fs::read_dir(f.dir.join("drives")).unwrap();
+    assert_eq!(drives.count(), 0);
+}
+
 #[test]
 fn a_refusal_names_an_engine_that_can_run_the_machine() {
     let f = fixture(|machines| machines.topologies.retain(|t| t.name != "fake"));

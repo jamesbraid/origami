@@ -276,6 +276,14 @@ pub enum DriveAction {
         /// Drive name, as `drive ls` prints it
         name: String,
     },
+    /// Write a disk and its overlay to a new image that every engine reads
+    ///
+    /// The machine uses the new image from then on, in its drives folder. The
+    /// image the disk had is not changed. It needs room for all the disk holds.
+    Fold {
+        /// Drive name, as `drive ls` prints it
+        name: String,
+    },
     /// Hot-load media into a removable drive on a running guest
     Load {
         /// Removable drive name (or media file when only one positional argument is given)

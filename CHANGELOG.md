@@ -17,6 +17,8 @@ New:
   FILE` makes an R4000 or R3000 Indigo, and `--product magnum` a Magnum for
   Windows NT. You supply the PROM. The Magnum needs a QEMU that comes with
   `qemu-system-mips64el`, which sgi-origami 11.1.90-16 does not.
+- `origami drive fold` puts what a guest wrote to an `--overlay` disk in a new
+  image that both engines read, so that machine can change engine too.
 - **An O2 moves between QEMU and iris too**, with its flash, NVRAM and clock. The
   processor they both build is `r12000-400mhz-2mb`, and a new O2 has an R10000.
   `origami config set --processor` now changes an O2's processor.

@@ -186,8 +186,8 @@ impl Engine for IrisEngine {
             .collect()
     }
 
-    fn holds_writes(&self, dir: &MachineDir, drive: &Drive) -> bool {
-        dir.holds_writes("iris-overlays", &[".diff.chd", ".overlay"], drive)
+    fn guest_writes(&self, dir: &MachineDir, drive: &Drive) -> Vec<PathBuf> {
+        dir.guest_writes("iris-overlays", &[".diff.chd", ".overlay"], drive)
     }
 
     fn prepare_stores(&self, o: &Build, proms: &FirmwareSet, state: &Path) -> Result<()> {

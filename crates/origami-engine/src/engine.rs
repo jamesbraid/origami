@@ -73,10 +73,10 @@ pub trait Engine: Send + Sync {
         vec![]
     }
 
-    /// Whether this engine holds guest writes to `drive` outside its image,
-    /// where no other engine sees them.
-    fn holds_writes(&self, _dir: &MachineDir, _drive: &Drive) -> bool {
-        false
+    /// Where this engine holds guest writes to `drive` outside its image, which
+    /// no other engine sees: an overlay's folder, or a file beside the image.
+    fn guest_writes(&self, _dir: &MachineDir, _drive: &Drive) -> Vec<PathBuf> {
+        vec![]
     }
 
     /// Refuse a create this engine cannot finish, before it downloads

@@ -246,6 +246,19 @@ a different way when you want the changes in the image.
 > `.diff.chd` together. They share file names and the same MAME code, but
 > running one against the other's diff has not been tested.
 
+Each engine keeps the writes of an `--overlay` disk in a form the other does not
+read, so a machine with one cannot change engine. `drive fold` writes the image
+and those writes to a new raw image in the machine's `drives` folder, which both
+read, and the machine uses that from then on:
+
+```sh
+origami drive fold -m my-origin disk1
+```
+
+It does not change the image the disk had, so a shared one stays as it was. A
+copy takes minutes for a large disk and needs room for all the disk holds. If it
+is cut short, run it again.
+
 Stop the machine before changing its drives.
 
 ## Run it

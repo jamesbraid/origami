@@ -1664,6 +1664,10 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         json_out,
                     )?;
                 }
+                DriveAction::Fold { name } => {
+                    eprintln!("Writing {name} to a new image. A large disk takes minutes.");
+                    change(&engines, dir, Change::FoldDrive(name), json_out)?;
+                }
                 DriveAction::Detach { name } => {
                     change(&engines, dir, Change::DetachDrive(name), json_out)?;
                 }

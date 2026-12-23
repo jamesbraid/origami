@@ -36,10 +36,10 @@ impl MachineDir {
         crate::resolve(&self.0, value)
     }
 
-    /// Whether guest writes to `drive` are held under `folder`, or beside its
+    /// Where guest writes to `drive` are held under `folder`, or beside its
     /// image with one of `suffixes`. What cannot be looked at counts as there.
-    pub fn holds_writes(&self, folder: &str, suffixes: &[&str], drive: &Drive) -> bool {
-        let there = |path: PathBuf| match path.symlink_metadata() {
+    pub fn guest_writes(&self, folder: &str, suffixes: &[&str], drive: &Drive) -> Vec<PathBuf> {
+        let there = |path: &PathBuf| match path.symlink_metadata() {
             Ok(_) => true,
             Err(error) => error.kind() != std::io::ErrorKind::NotFound,
         };
@@ -53,13 +53,11 @@ impl MachineDir {
         let beside = |suffix: &&str| {
             let mut path = image.clone();
             path.push(suffix);
-            there(path.into())
+            PathBuf::from(path)
         };
-        overlays
-            .into_iter()
-            .flatten()
-            .any(|name| there(root.join(name)))
-            || (!drive.image.is_empty() && suffixes.iter().any(beside))
+        let suffixes = suffixes.iter().filter(|_| !drive.image.is_empty());
+        let overlays = overlays.into_iter().flatten().map(|name| root.join(name));
+        overlays.chain(suffixes.map(beside)).filter(there).collect()
     }
 }
 

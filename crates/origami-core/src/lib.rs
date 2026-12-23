@@ -16,6 +16,7 @@ mod clone;
 mod create;
 mod engines;
 mod first_boot;
+mod fold;
 pub mod hinv;
 mod inspect;
 mod install;

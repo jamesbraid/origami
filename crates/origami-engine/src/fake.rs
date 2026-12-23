@@ -344,8 +344,8 @@ impl Engine for FakeEngine {
         report
     }
 
-    fn holds_writes(&self, dir: &MachineDir, drive: &Drive) -> bool {
-        dir.holds_writes(&format!("{}-overlays", self.id), &[], drive)
+    fn guest_writes(&self, dir: &MachineDir, drive: &Drive) -> Vec<PathBuf> {
+        dir.guest_writes(&format!("{}-overlays", self.id), &[], drive)
     }
 
     fn prepare_stores(&self, o: &Build, proms: &FirmwareSet, state: &Path) -> Result<()> {

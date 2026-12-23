@@ -78,6 +78,13 @@ pub fn open_with_info(path: &Path) -> io::Result<(Dev, ImageInfo)> {
     }
 }
 
+/// Opens the CHD `base` with the writes that `diff`, a CHD made from it, holds.
+pub fn open_with_diff(base: &Path, diff: &Path) -> io::Result<(Dev, u64)> {
+    let d = ChdDev::open_over(diff, Some(base))?;
+    let size = d.size;
+    Ok((Arc::new(d), size))
+}
+
 const HUNKS_CACHED: usize = 32;
 const MAX_HUNK: u64 = 1 << 20;
 /// Bounds the map the chd crate allocates for a header it has not checked.
@@ -136,11 +143,20 @@ fn guarded<T>(what: &str, f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
 
 impl ChdDev {
     pub fn open(path: &Path) -> io::Result<Self> {
-        let file = File::open(path)?;
-        check_chd_header(&file)?;
+        Self::open_over(path, None)
+    }
+
+    fn open_over(path: &Path, parent: Option<&Path>) -> io::Result<Self> {
+        let checked = |path: &Path| {
+            let file = File::open(path)?;
+            check_chd_header(&file)?;
+            Ok::<_, io::Error>(BufReader::new(file))
+        };
+        let (file, parent) = (checked(path)?, parent.map(checked).transpose()?);
         guarded("header", || {
-            let chd =
-                Chd::open(BufReader::new(file), None).map_err(|e| invalid(format!("chd: {e}")))?;
+            let failed = |e| invalid(format!("chd: {e}"));
+            let parent = parent.map(|file| Chd::open(file, None).map(Box::new));
+            let chd = Chd::open(file, parent.transpose().map_err(failed)?).map_err(failed)?;
             let (hunk, size) = (
                 chd.header().hunk_size() as u64,
                 chd.header().logical_bytes(),
@@ -746,6 +762,38 @@ mod tests {
         h[56..60].copy_from_slice(&4096u32.to_be_bytes());
         patch(&mut h);
         h
+    }
+
+    #[test]
+    fn a_chd_diff_reads_over_the_image_it_was_made_from() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let uncompressed = |name: &str, sha1: u8, parent: u8, map: [u32; 2], data: u8| {
+            let mut chd = chd_header(|h| h[32..40].copy_from_slice(&8192u64.to_be_bytes()));
+            chd[60..64].copy_from_slice(&512u32.to_be_bytes());
+            chd[84..104].fill(sha1);
+            chd[104..124].fill(parent);
+            chd[1024..1028].copy_from_slice(&map[0].to_be_bytes());
+            chd[1028..1032].copy_from_slice(&map[1].to_be_bytes());
+            chd.extend([data; 4096]);
+            let path = dir.path().join(name);
+            std::fs::write(&path, chd).unwrap();
+            path
+        };
+        let base = uncompressed("base.chd", 1, 0, [1, 1], b'B');
+        let diff = uncompressed("diff.chd", 2, 1, [0, 1], b'D');
+        let (dev, size) = open_with_diff(&base, &diff).unwrap();
+        let mut got = vec![0; size as usize];
+        dev.read_exact_at(0, &mut got).unwrap();
+        assert_eq!(got, [[b'B'; 4096], [b'D'; 4096]].concat());
+
+        let other = uncompressed("other.chd", 3, 0, [1, 1], b'B');
+        assert!(open_with_diff(&other, &diff).is_err());
+
+        let over = dir.path().join("over.qcow2");
+        std::fs::write(&over, qcow2_with_backing("base.chd", Some("chd"))).unwrap();
+        let (dev, _) = open(&over).unwrap();
+        dev.read_exact_at(0, &mut got[..1]).unwrap();
+        assert_eq!(got[0], b'B');
     }
 
     #[test]

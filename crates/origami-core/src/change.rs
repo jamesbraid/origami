@@ -2,10 +2,12 @@
 //! of `machine.toml` under the machine's edit lock; the file and the stores
 //! are written only when every step succeeded.
 
+use crate::fold::Held;
 use crate::inspect::check;
 use crate::spec::{DriveRequest, GraphicsRequest, NetworkChange, NetworkMode};
 use crate::Report;
 use origami_engine::{Description, Engine};
+use origami_machine::dir::MachineDir;
 use origami_machine::{
     addressing, control, graphics, nvram, read_machine, serial, shares, vocabulary, Build, Drive,
     MachineFile, Network, PortForward, Result, Share,
@@ -42,6 +44,9 @@ pub enum Change {
     RemoveShare(String),
     AttachDrive(DriveRequest),
     DetachDrive(String),
+    /// Write a disk with what the guest wrote outside its image to a new image
+    /// that every engine reads, and use that.
+    FoldDrive(String),
     /// A new, empty system disk in the engine's preferred format.
     CreateDisk {
         size_mib: u64,
@@ -76,6 +81,7 @@ impl Change {
             Self::AddShare { .. } | Self::RemoveShare(_) => "changing its shares",
             Self::AttachDrive(_) | Self::CreateDisk { .. } => "changing drives",
             Self::DetachDrive(_) => "detaching a drive",
+            Self::FoldDrive(_) => "folding a drive",
             Self::SetProcessor { .. } => "changing its processor",
             Self::SetMemory(_) => "changing its memory",
             Self::SetSettings(_) => "changing its settings",
@@ -144,6 +150,7 @@ pub(crate) fn apply_changes_with(
         dirty: false,
         store: None,
         created: vec![],
+        folded: vec![],
         locks: vec![],
         report: Report::default(),
     };
@@ -157,6 +164,13 @@ pub(crate) fn apply_changes_with(
     })();
     match result {
         Ok(()) => {
+            for held in &staged.folded {
+                if let Err(error) = held.retire() {
+                    let at = held.at.display();
+                    let line = format!("cannot remove {at}, which is no longer used: {error}");
+                    staged.report.warning(line);
+                }
+            }
             after(&original);
             Ok(staged.report)
         }
@@ -199,6 +213,8 @@ struct Staged<'a> {
     store: Option<nvram::Store>,
     /// Files made on the way, removed if a later step fails.
     created: Vec<PathBuf>,
+    /// The writes that new images now have, dropped once the machine uses those.
+    folded: Vec<Held>,
     /// Held until the machine file is written.
     locks: Vec<origami_machine::control::EditLock>,
     report: Report,
@@ -389,27 +405,14 @@ impl Staged<'_> {
                 Ok(())
             }
             Change::DetachDrive(name) => {
-                let matches: Vec<_> = self
-                    .file
-                    .drive
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, drive)| &drive.name == name)
-                    .map(|(index, _)| index)
-                    .collect();
-                if matches.len() != 1 {
-                    return Err(format!(
-                        "expected one drive named {name}, found {}",
-                        matches.len()
-                    )
-                    .into());
-                }
-                self.file.drive.remove(matches[0]);
+                let index = self.drive_named(name)?;
+                self.file.drive.remove(index);
                 self.check()?;
                 self.report.result(format!("detached {name}"));
                 self.dirty = true;
                 Ok(())
             }
+            Change::FoldDrive(name) => self.fold_drive(name),
             Change::CreateDisk { size_mib } => self.create_disk(*size_mib),
             Change::SetProcessor {
                 module,
@@ -674,6 +677,57 @@ impl Staged<'_> {
             self.report.detail(line);
         }
         self.dirty = true;
+        Ok(())
+    }
+
+    fn drive_named(&self, name: &str) -> Result<usize> {
+        let named = |(_, drive): &(usize, &Drive)| drive.name == name;
+        let mut matches = self.file.drive.iter().enumerate().filter(named);
+        match (matches.next(), matches.count()) {
+            (Some((index, _)), 0) => Ok(index),
+            (first, more) => {
+                let found = more + usize::from(first.is_some());
+                Err(format!("expected one drive named {name}, found {found}").into())
+            }
+        }
+    }
+
+    fn fold_drive(&mut self, name: &str) -> Result<()> {
+        self.check()?;
+        let index = self.drive_named(name)?;
+        let dir = MachineDir::new(self.dir);
+        let drive = self.file.drive[index].clone();
+        let mut held = self.engine.guest_writes(&dir, &drive);
+        let Some(at) = held.pop() else {
+            let line = format!("{name} has nothing outside its image, {}", drive.image);
+            self.report.result(line);
+            return Ok(());
+        };
+        if let Some(other) = held.pop() {
+            let (at, other) = (at.display(), other.display());
+            return Err(format!("{at} and {other} both hold writes to {name}").into());
+        }
+        let held = Held { dir, drive, at };
+        if !held.finished()? {
+            let image = held.fold()?;
+            self.created.push(self.dir.join(&image));
+            let base = held.dir.resolve(&held.drive.image);
+            let mut unused = format!("this machine no longer uses {}", base.display());
+            if !held.at.is_dir() {
+                unused.push_str(&format!(" and {}", held.at.display()));
+            }
+            self.report.detail(unused);
+            let folded = &mut self.file.drive[index];
+            (folded.image, folded.overlay) = (image, false);
+            self.check()?;
+            self.dirty = true;
+        }
+        let line = format!(
+            "{name} is {}, with what the guest wrote",
+            self.file.drive[index].image
+        );
+        self.report.result(line);
+        self.folded.push(held);
         Ok(())
     }
 

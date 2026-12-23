@@ -186,8 +186,8 @@ impl Engine for QemuEngine {
         crate::describe::check(&self.rt.qemu_for_build(build), m, build)
     }
 
-    fn holds_writes(&self, dir: &MachineDir, drive: &Drive) -> bool {
-        dir.holds_writes("overlays", &[".diff.chd"], drive)
+    fn guest_writes(&self, dir: &MachineDir, drive: &Drive) -> Vec<PathBuf> {
+        dir.guest_writes("overlays", &[".diff.chd"], drive)
     }
 
     fn preflight_create(&self) -> Result<()> {
