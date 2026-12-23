@@ -566,8 +566,25 @@ fn qmp_session(
         let _ = writer.flush();
     };
     send(greeting());
-    for line in BufReader::new(stream).lines() {
-        let Ok(line) = line else { return };
+    // Windows can lose a client's close to a read that is already waiting; the next read sees it.
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        match reader.read_line(&mut line) {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue
+            }
+            Err(_) => return,
+        }
+        let line = std::mem::take(&mut line);
         let command = command_name(&line);
         log.line(format!("qmp {command}"));
         match command.as_str() {
