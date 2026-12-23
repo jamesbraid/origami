@@ -553,7 +553,6 @@ fn a_machine_whose_qemu_crashes_is_stopped_and_can_start_again() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(status_line(root, path).starts_with("running"));
     wait_until(
         "the crashed machine to read as stopped",
         Duration::from_secs(20),

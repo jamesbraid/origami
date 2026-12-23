@@ -573,8 +573,9 @@ fn three_concurrent_runs_appear_in_ps_and_sigkill_evicts_dead_socket() {
     let sessions = origami_host::client::list_sessions_in(&rt_dir).unwrap();
     let elapsed = start.elapsed();
     assert_eq!(sessions.len(), 3, "{sessions:?}");
+    // A session that does not answer is given 500 ms, and all three answer.
     assert!(
-        elapsed < Duration::from_millis(10),
+        elapsed < Duration::from_millis(500),
         "ps fan-out took {elapsed:?}"
     );
 

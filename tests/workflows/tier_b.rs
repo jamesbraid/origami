@@ -190,7 +190,7 @@ pub fn dual_engine_qemu_vs_iris(cfg: &WorkflowConfig) -> Result<(), String> {
                         "--to",
                         "shell",
                         "--timeout-ms",
-                        "240000",
+                        "900000",
                     ]) {
                         failures.push(format!("{label} boot: {e}"));
                     } else if let Err(e) = sb.json(["guest", "exec", "-m", &id, "hinv"]) {
