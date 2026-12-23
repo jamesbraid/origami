@@ -1,6 +1,6 @@
 //! [`IrisEngine`]: iris machines, run by a runner process this engine starts.
 
-use crate::describe;
+use crate::describe::{self, Iris};
 use crate::session::{self, IrisSession};
 use crate::ENGINE;
 use origami_engine::{
@@ -93,15 +93,11 @@ impl IrisEngine {
     fn check_rules(&self, m: &Machine, build: &Build) -> Result<()> {
         let file = m.to_file();
         if self.options.sockets.private_dir().is_some() {
-            crate::config::check_private(&file)?;
+            crate::config::check_private(build, &file)?;
         } else {
-            crate::config::check(&file)?;
+            crate::config::check(build, &file)?;
         }
-        let data = describe::data(build)?;
-        let mib = m.memory.per_node_mib;
-        describe::banks_for(mib, &data.bank_sizes, data.banks)
-            .map(|_| ())
-            .ok_or_else(|| format!("{mib} MiB cannot be made from iris's banks").into())
+        describe::banks_for(build, m.memory.per_node_mib).map(|_| ())
     }
 }
 
@@ -138,7 +134,7 @@ impl Engine for IrisEngine {
     }
 
     fn describe(&self) -> Result<Arc<Description>> {
-        let described = || Arc::new(describe::description());
+        let described = || Arc::new(describe::description(Iris::Linked));
         Ok(self.description.get_or_init(described).clone())
     }
 
@@ -203,7 +199,10 @@ impl Engine for IrisEngine {
         fs::create_dir(state)?;
         let result = o.stores.iter().try_for_each(|item| -> Result<()> {
             let bytes = match (item.initial.as_str(), crate::nvram::Kind::of(&item.initial)) {
-                ("zero", _) => vec![0u8; item.size as usize],
+                // The runner fills the last two before the first start: only
+                // iris has their contents.
+                ("zero" | "boot-prom" | "controller-nvram", _) => vec![0u8; item.size as usize],
+                ("erased", _) => vec![0xffu8; item.size as usize],
                 (_, Some(kind)) => kind.blank(),
                 (other, None) => return Err(format!("iris cannot create a {other} store").into()),
             };
@@ -320,7 +319,7 @@ mod tests {
             boot_prom,
             io_prom: None,
         };
-        let mut build = describe::description()
+        let mut build = describe::description(Iris::Linked)
             .configurations()
             .into_iter()
             .find(|build| build.id == "indy.1")

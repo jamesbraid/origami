@@ -30,6 +30,7 @@ product = "origin200"
 arrangement = "origin200"
 processors = [1]
 processor = "r10000-180mhz-1mb"
+engine = "qemu"
 
 [[starter]]
 id = "origin200-2"
@@ -147,6 +148,7 @@ arrangement = "octane"
 processors = [1]
 processor = "r10000-195mhz-1mb"
 graphics = [{ family = "mgras", board = "si" }]
+engine = "qemu"
 
 [[starter]]
 id = "octane2-impact"
@@ -171,6 +173,7 @@ product = "fuel"
 arrangement = "fuel"
 processors = [1]
 processor = "r14000-500mhz-2mb"
+engine = "qemu"
 
 [[starter]]
 id = "o2"
@@ -186,3 +189,4 @@ arrangement = "tezro-ip53"
 processors = [4]
 processor = "r16000-700mhz-4mb"
 graphics = [{ family = "odyssey", board = "v12", slot = "widget-12" }]
+engine = "qemu"

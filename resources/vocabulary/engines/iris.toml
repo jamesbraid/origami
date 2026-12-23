@@ -1,4 +1,5 @@
 # Only where iris's names differ from the vocabulary's.
+# There are no stand-ins: iris has the VPro V6, V8, V10 and V12 each as a board of its own.
 
 [[machine]]
 arrangement = "indy"
@@ -45,6 +46,14 @@ arrangement = "tezro-ip53"
 profile = "tezro_ip53"
 
 [[machine]]
+arrangement = "tezro-one-processor"
+profile = "tezro_ip53"
+
+[[machine]]
+arrangement = "tezro-ip59"
+profile = "tezro_ip53"
+
+[[machine]]
 arrangement = "origin3200"
 profile = "origin3200_ip35"
 
@@ -59,11 +68,33 @@ name = "r10000-195mhz"
 arrangements = ["octane2"]
 
 [[graphics]]
+family = "newport"
+board = "xl24"
+name = "newport"
+
+[[graphics]]
 family = "mgras"
 board = "si"
 name = "solidimpact"
 
 [[graphics]]
-family = "newport"
-board = "xl24"
-name = "newport"
+family = "mgras"
+board = "high-impact"
+name = "highimpact"
+
+[[graphics]]
+family = "mgras"
+board = "max-impact"
+name = "maximpact"
+
+# On an Octane iris builds High IMPACT as the SI with texture and Maximum
+# IMPACT as the MXI.
+[[graphics]]
+family = "mgras"
+board = "si-t"
+name = "highimpact"
+
+[[graphics]]
+family = "mgras"
+board = "mxi"
+name = "maximpact"

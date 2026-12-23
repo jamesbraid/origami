@@ -467,6 +467,18 @@ fn iris_available() -> bool {
     cfg!(feature = "iris") || matches!(resolve_iris_bin(origami_iris::ENGINE, None), Ok(Some(_)))
 }
 
+/// `file` with the processor of `build` named, which an engine that has
+/// another default would otherwise replace.
+fn with_processor(
+    file: &origami_machine::MachineFile,
+    build: &origami_machine::Build,
+) -> origami_machine::MachineFile {
+    let mut file = file.clone();
+    let processor = &mut file.machine.processor;
+    processor.get_or_insert_with(|| build.processor.id.clone());
+    file
+}
+
 fn resolve_iris_bin(engine: &str, flag: Option<&Path>) -> Result<Option<PathBuf>> {
     if engine != origami_iris::ENGINE {
         return match flag {
@@ -557,17 +569,20 @@ fn serve_external_iris(
                 launched.gdb_port,
                 "mips64",
             ));
+            let mut lines = launched.lines.into_iter();
+            let console = lines.next().ok_or("iris serves no console")?;
+            let extra = lines.map(|line| origami_host::ExtraConsole {
+                name: line.name,
+                port: line.port,
+                socket: line.socket,
+            });
             Ok(origami_host::Hosted {
                 session: launched.session,
                 engine: origami_iris::ENGINE,
-                engine_console: 0,
-                engine_socket: Some(launched.primary_socket),
-                primary_console: Some(launched.primary_line),
-                extra_consoles: vec![origami_host::ExtraConsole {
-                    name: launched.secondary_line,
-                    port: 0,
-                    socket: Some(launched.secondary_socket),
-                }],
+                engine_console: console.port,
+                engine_socket: console.socket,
+                primary_console: Some(console.name),
+                extra_consoles: extra.collect(),
                 port_bindings: file.port.clone(),
                 qmp_port: 0,
                 qmp_socket: None,
@@ -1077,17 +1092,18 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
             let iris = iris || engine.info().id == origami_iris::ENGINE;
             let loaded = origami_core::open(engine, dir)?;
             let (machines, file) = (&loaded.machines, &loaded.file);
-            if iris && file.engine.id != origami_iris::ENGINE {
-                if iris_bin.is_none() {
-                    return Err(
-                        "--engine iris on a QEMU machine requires --iris <BIN> or ORIGAMI_IRIS \
-                         here"
-                            .into(),
-                    );
-                }
-                origami_iris::external::resolve_profile(file)?;
+            if iris && file.engine.id != origami_iris::ENGINE && iris_bin.is_none() {
+                return Err(
+                    "--engine iris on a QEMU machine requires --iris <BIN> or ORIGAMI_IRIS here"
+                        .into(),
+                );
             }
             let offer = loaded.build()?;
+            let named = iris_bin.as_ref().map(|_| with_processor(file, &offer));
+            let file = named.as_ref().unwrap_or(file);
+            if named.is_some() {
+                origami_iris::external::resolve(file)?;
+            }
             let display = args.display.resolve_for(
                 graphics::has_graphics(
                     &file.pipe,
@@ -1314,6 +1330,8 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
             }
             if effective_engine == origami_iris::ENGINE {
                 refuse_qemu_clock(args.icount.is_some(), args.rtc.as_deref())?;
+                let named = with_processor(file, &offer);
+                let file = &named;
                 let display = args.display.resolve(!file.pipe.is_empty())?;
                 if let Some(bin) = &iris_bin {
                     return serve_external_iris(

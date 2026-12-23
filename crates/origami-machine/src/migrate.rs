@@ -474,12 +474,16 @@ impl From<Format5> for MachineFile {
         if let Some(value) = machine.inputs.get_mut("dip-switches") {
             *value = current_switches(value, machine.nodes);
         }
+        let mut pipe = old.pipe;
+        if old.engine.id == "iris" && pipe.is_empty() {
+            pipe.extend(iris_board(&machine.model));
+        }
         Self {
             format: crate::MACHINE_FORMAT,
             machine,
             identity: old.identity,
             network: old.network,
-            pipe: old.pipe,
+            pipe,
             board: vec![],
             drive: old.drive,
             part: vec![],
@@ -494,6 +498,21 @@ impl From<Format5> for MachineFile {
             },
         }
     }
+}
+
+/// The board an iris machine had while there was no choice, and so no record.
+fn iris_board(model: &str) -> Option<Pipe> {
+    let (slot, family, product) = match model {
+        "indy" | "indigo2" => ("gio-graphics", "newport", "xl24"),
+        "octane2" => ("widget-11", "odyssey", "v12"),
+        _ => return None,
+    };
+    Some(Pipe {
+        slot: slot.into(),
+        family: family.into(),
+        product: product.into(),
+        settings: Default::default(),
+    })
 }
 
 /// `dip-switches` without the two second names that the machine description

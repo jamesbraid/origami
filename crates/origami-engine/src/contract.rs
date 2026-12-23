@@ -12,7 +12,7 @@ use crate::{
 use origami_machine::dir::MachineDir;
 use origami_machine::model::{EngineChoice, Machine};
 use origami_machine::stores::FirmwareSet;
-use origami_machine::{Build, Drive};
+use origami_machine::{graphics, Build, Drive};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
@@ -167,7 +167,9 @@ fn fixture(h: &dyn Harness, name: &str, stores: bool) -> Fixture {
             .prepare_stores(&build, &h.firmware(), &dir.state())
             .expect("prepare_stores");
     }
-    let mut machine = Machine::from_build(&build, None, None, vec![], BTreeMap::new());
+    let machines = h.engine().describe().unwrap();
+    let pipes = graphics::select(&machines, &build.topology, build.nodes, &Default::default());
+    let mut machine = Machine::from_build(&build, None, None, pipes.unwrap(), BTreeMap::new());
     machine.engine = EngineChoice {
         id: h.engine().info().id,
         ..Default::default()

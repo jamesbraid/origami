@@ -136,8 +136,10 @@ The dialog asks for three things.
 ![The Engine list open in the New machine dialog, offering QEMU (Origami) and Iris](images/app/linux-engine.png)
 
 Engine is the emulator that runs the machine. QEMU runs every machine
-Origami knows. Iris is a second, experimental engine for the Indy, Indigo2
-and Octane2. When a model is offered by one engine only, the list has one entry.
+Origami knows. Iris is a second, experimental engine. It runs the Indy,
+Indigo2, O2, Octane, Octane2, Origin, Onyx, Fuel and Tezro, though most of them
+have been tried less there than on QEMU. When a model is offered by one engine
+only, the list has one entry.
 On macOS the list is left out when there is only one engine.
 
 ![New machine with Iris chosen, the Indy model and a name typed](images/app/linux-new-machine.png)

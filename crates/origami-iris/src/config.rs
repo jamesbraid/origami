@@ -1,8 +1,8 @@
 //! A machine as an iris configuration.
 
-use crate::describe::{self, Data};
+use crate::describe::{self, Console, Iris, Model, Scsi};
 use origami_machine::dir::MachineDir;
-use origami_machine::{Build, MachineFile, Result};
+use origami_machine::{Build, Drive, MachineFile, Result};
 use std::fmt::Write;
 use std::path::Path;
 
@@ -10,10 +10,12 @@ use std::path::Path;
 /// different ones, and iris's defaults are shared.
 #[derive(Clone, Copy, Debug)]
 pub struct Ports {
-    /// The console line: serial channel B, the PROM's `tty1`.
+    /// The PROM's console line.
     pub console: u16,
-    /// The other serial channel.
+    /// The other serial channel; channel A where the console is on neither.
     pub second: u16,
+    /// Channel B where the console is on neither.
+    pub third: u16,
     /// 0 lets iris pick when it binds. A free port found here and released can
     /// be taken before iris binds it, and iris then runs without a monitor.
     pub monitor: u16,
@@ -21,7 +23,7 @@ pub struct Ports {
 
 impl Ports {
     pub fn free() -> Result<Self> {
-        let mut ports = [0u16; 2];
+        let mut ports = [0u16; 3];
         for i in 0..ports.len() {
             loop {
                 let port = origami_machine::control::free_port()?;
@@ -34,6 +36,7 @@ impl Ports {
         Ok(Self {
             console: ports[0],
             second: ports[1],
+            third: ports[2],
             monitor: 0,
         })
     }
@@ -48,15 +51,23 @@ fn quote_str(text: &str) -> String {
 }
 
 /// Refuse what iris cannot run, in the model's words.
-pub fn check(file: &MachineFile) -> Result<()> {
-    check_mode(file, false)
+pub fn check(build: &Build, file: &MachineFile) -> Result<()> {
+    check_mode(build, file, false)
 }
 
-pub fn check_private(file: &MachineFile) -> Result<()> {
-    check_mode(file, true)
+pub fn check_private(build: &Build, file: &MachineFile) -> Result<()> {
+    check_mode(build, file, true)
 }
 
-fn check_mode(file: &MachineFile, private: bool) -> Result<()> {
+fn check_mode(build: &Build, file: &MachineFile, private: bool) -> Result<()> {
+    let model = Model::of(build)?;
+    if private && model.console == Console::L1 {
+        return Err(format!(
+            "iris serves the {} console on a TCP port only, and this app uses private sockets",
+            build.topology
+        )
+        .into());
+    }
     if private
         && (!matches!(file.network.mode.as_str(), "none" | "user" | "private")
             || (file.network.mode == "private" && file.network.endpoint.is_some()))
@@ -85,14 +96,115 @@ fn check_mode(file: &MachineFile, private: bool) -> Result<()> {
         if drive.kind == "tape" {
             return Err(format!("iris machines have no tape drive ({})", drive.name).into());
         }
-        if drive.bus != 0 {
-            return Err(format!("iris machines have one SCSI bus ({})", drive.name).into());
-        }
+        check_disk(model, drive)?;
     }
-    if file.machine.console.as_deref().is_some_and(|c| c != "tty1") {
-        return Err("the PROM console of an iris machine is tty1".into());
+    let console = model.line(model.console);
+    if file
+        .machine
+        .console
+        .as_deref()
+        .is_some_and(|c| c != console)
+    {
+        return Err(format!(
+            "the PROM console of an iris {} is {console}",
+            build.topology
+        )
+        .into());
     }
     Ok(())
+}
+
+pub(crate) fn check_disk(model: &Model, drive: &Drive) -> Result<()> {
+    if model.scsi == Scsi::Fibre && drive.kind != "disk" {
+        return Err(format!("only disks go on a Fibre Channel loop ({})", drive.name).into());
+    }
+    Ok(())
+}
+
+/// iris's key for the file of store `name`; None for the module controller's,
+/// which goes in the machine's own table.
+pub(crate) fn store_key(name: &str) -> Option<&'static str> {
+    match name {
+        // The Indigo2 keeps its settings in an EEPROM; the others in NVRAM,
+        // or in the PROM's flash on an O2, which iris also calls NVRAM.
+        "nveeprom" => Some("nveeprom"),
+        "module0-nvram" => None,
+        _ => Some("nvram"),
+    }
+}
+
+/// The tables that say which machine it is. `l1` is the port of its system
+/// controller, and `controller` the module controller's store.
+pub(crate) fn machine_tables(
+    build: &Build,
+    l1: Option<u16>,
+    controller: Option<&Path>,
+) -> Result<String> {
+    let model = Model::of(build)?;
+    let mut t = String::new();
+    writeln!(t, "\n[machine]\nprofile = \"{}\"", model.profile())?;
+    writeln!(t, "cpu = \"{}\"", describe::cpu_word(build)?)?;
+    let cpus = build.cpus_per_node[0];
+    // iris fits a Tezro with four when none are named.
+    if cpus != 1 || model.section == Some("tezro") {
+        writeln!(t, "cpus = {cpus}")?;
+    }
+    let Some(section) = model.section else {
+        return Ok(t);
+    };
+    let mut keys = String::new();
+    match section {
+        "origin2000" | "onyx2" => writeln!(keys, "nodes = {}", build.nodes)?,
+        "origin3200" => writeln!(keys, "c_bricks = {}", build.nodes)?,
+        _ => (),
+    }
+    if let Some(path) = controller {
+        writeln!(keys, "controller_store = {}", quote(path))?;
+    }
+    if let Some(port) = l1 {
+        writeln!(keys, "l1_port = {port}")?;
+    }
+    if !keys.is_empty() {
+        write!(t, "\n[{section}]\n{keys}")?;
+    }
+    Ok(t)
+}
+
+/// The `[graphics]` table for `board`.
+pub(crate) fn graphics_table(board: Option<&str>) -> String {
+    match board {
+        None => String::new(),
+        Some("none") => "\n[graphics]\nboard = \"none\"\n".into(),
+        // The raster runs on the CPU threads: no host GPU needed.
+        Some(board) => format!("\n[graphics]\nboard = \"{board}\"\nraster = \"cpu\"\n"),
+    }
+}
+
+/// The table that stands before the machine's drives.
+pub(crate) fn drives_table(iris: Iris, model: &Model) -> &'static str {
+    match (model.scsi, iris) {
+        // The linked iris takes no `scsi` table where it has a loop.
+        (Scsi::Fibre, Iris::Linked) => "",
+        // Present, it replaces iris's default drives.
+        _ => "\n[scsi]\n",
+    }
+}
+
+/// The head of a drive's table.
+pub(crate) fn drive_table(iris: Iris, model: &Model, drive: &Drive, image: &Path) -> String {
+    let (target, path) = (drive.target, quote(image));
+    match (model.scsi, iris) {
+        // iris numbers the second bus's targets from 16.
+        (Scsi::Parallel(_), _) => {
+            let key = drive.bus * 16 + target;
+            format!("\n[scsi.{key}]\npath = {path}\n")
+        }
+        (Scsi::Fibre, Iris::Linked) => format!("\n[fibre_channel.disk.{target}]\npath = {path}\n"),
+        (Scsi::Fibre, Iris::External) => {
+            let at = format!("xio15/pci0/1/loop{target}");
+            format!("\n[[devices]]\ntype = \"hdd\"\nat = \"{at}\"\npath = {path}\n")
+        }
+    }
 }
 
 /// The PROM console a new machine is seeded with: the graphics head, since every
@@ -211,6 +323,13 @@ pub(crate) fn iris_toml_shared(
     )
 }
 
+/// The `banks` line of each node of `build`, which has `mib` a node.
+pub(crate) fn banks_line(build: &Build, mib: u32) -> Result<String> {
+    let mut banks = describe::banks_for(build, mib)?;
+    banks.resize(banks.len().max(4), 0);
+    Ok(format!("banks = {banks:?}"))
+}
+
 fn iris_toml_for(
     build: &Build,
     file: &MachineFile,
@@ -225,28 +344,18 @@ fn iris_toml_for(
         guest: guest_socket,
     } = sockets;
     if serial_socket.is_some() {
-        check_mode(file, true)?;
+        check_mode(build, file, true)?;
     } else {
-        check(file)?;
+        check(build, file)?;
     }
-    let Data {
-        profile,
-        cpu,
-        bank_sizes,
-        banks,
-        console,
-        board,
-        ..
-    } = describe::data(build)?;
+    let model = Model::of(build)?;
     let memory = file
         .machine
         .memory_per_node
         .strip_suffix("MiB")
         .ok_or("memory_per_node must use MiB")?
         .parse::<u32>()?;
-    let mut filled = describe::banks_for(memory, &bank_sizes, banks)
-        .ok_or_else(|| format!("{memory} MiB cannot be made from {bank_sizes:?} MiB banks"))?;
-    filled.resize(4, 0);
+    let banks = banks_line(build, memory)?;
     let mut t = String::new();
     let prom = dir.path().join("state/iris-prom.bin");
     if prom.is_file() {
@@ -256,41 +365,46 @@ fn iris_toml_for(
     }
     // iris saves an NVRAM file even where the machine has none (the
     // Indigo2), by default into the working directory.
-    if !build.stores.iter().any(|item| item.name != "nveeprom") {
+    let named = |key| build.stores.iter().any(|item| store_key(&item.name) == key);
+    if !named(Some("nvram")) {
         let spare = dir.path().join("state/iris-nvram.raw");
         writeln!(t, "nvram = {}", quote(&spare))?;
     }
+    let mut controller = None;
     for item in &build.stores {
-        // The Indigo2 keeps its settings in an EEPROM; the others in NVRAM.
-        let key = if item.name == "nveeprom" {
-            "nveeprom"
-        } else {
-            "nvram"
-        };
         let path = origami_machine::stores::state_path(dir.path(), item);
-        writeln!(t, "{key} = {}", quote(&path))?;
+        match store_key(&item.name) {
+            Some(key) => writeln!(t, "{key} = {}", quote(&path))?,
+            None => controller = Some(path),
+        }
     }
-    writeln!(t, "banks = {filled:?}")?;
+    writeln!(t, "{banks}")?;
     writeln!(t, "no_audio = {no_audio}")?;
     // Without the line iris binds its default monitor port, which a second
     // machine cannot share.
     writeln!(t, "monitor_port = {}", ports.monitor)?;
+    let mut l1 = None;
     if let Some(path) = serial_socket {
-        writeln!(t, "serial_socket_{console} = {}", quote(path))?;
-    } else {
-        let (a, b) = if console == "a" {
-            (ports.console, ports.second)
+        let channel = if model.console == Console::A {
+            "a"
         } else {
-            (ports.second, ports.console)
+            "b"
+        };
+        writeln!(t, "serial_socket_{channel} = {}", quote(path))?;
+    } else {
+        let (a, b) = match model.console {
+            Console::A => (ports.console, ports.second),
+            Console::B => (ports.second, ports.console),
+            Console::L1 => {
+                l1 = Some(ports.console);
+                (ports.second, ports.third)
+            }
         };
         writeln!(t, "serial_port_a = {a}")?;
         writeln!(t, "serial_port_b = {b}")?;
     }
-    writeln!(t, "\n[machine]\nprofile = \"{profile}\"\ncpu = \"{cpu}\"")?;
-    if let Some(board) = board {
-        // The VPro's raster runs on the CPU threads: no host GPU needed.
-        writeln!(t, "\n[graphics]\nboard = \"{board}\"\nraster = \"cpu\"")?;
-    }
+    t += &machine_tables(build, l1, controller.as_deref())?;
+    t += &graphics_table(model.board(&file.pipe).as_deref());
     // A private network is the install server's, which iris joins as a client.
     match (
         file.network.mode.as_str(),
@@ -322,11 +436,10 @@ fn iris_toml_for(
         .as_ref()
         .map_or(crate::nvram::DEFAULT_MAC, |i| &i.mac);
     writeln!(t, "mac = \"{mac}\"")?;
-    // A `scsi` table that is present replaces iris's default drives.
-    writeln!(t, "\n[scsi]")?;
+    t += drives_table(Iris::Linked, model);
     for drive in &file.drive {
         let image = dir.resolve(&drive.image);
-        writeln!(t, "\n[scsi.{}]\npath = {}", drive.target, quote(&image))?;
+        t += &drive_table(Iris::Linked, model, drive, &image);
         if drive.kind == "cdrom" {
             writeln!(t, "cdrom = true")?;
         }
@@ -350,7 +463,7 @@ mod tests {
     use origami_machine::model::Machine;
 
     fn indy() -> (Build, MachineFile) {
-        let machines = describe::description();
+        let machines = describe::description(Iris::Linked);
         let build = machines.configurations()[0].clone();
         let mut machine = Machine::from_build(&build, None, None, vec![], Default::default());
         machine.engine.id = crate::ENGINE.into();
@@ -363,6 +476,7 @@ mod tests {
         let ports = Ports {
             console: 1001,
             second: 1002,
+            third: 0,
             monitor: 1003,
         };
         let text = iris_toml(&build, &file, &MachineDir::new("/m"), ports, &[]).unwrap();
@@ -384,10 +498,11 @@ mod tests {
         let ports = Ports {
             console: 1001,
             second: 1002,
+            third: 0,
             monitor: 0,
         };
         let dir = MachineDir::new("/m");
-        let machines = describe::description();
+        let machines = describe::description(Iris::Linked);
         let mut text = String::new();
         for (id, sizes) in [
             ("indy.1", [32, 64, 128, 256]),
@@ -395,8 +510,14 @@ mod tests {
             ("octane2.1", [128, 256, 512, 1024]),
         ] {
             let build = machines.configuration(&id.parse().unwrap()).unwrap();
-            let machine = |memory| {
-                Machine::from_build(&build, memory, None, vec![], Default::default()).to_file()
+            let machine = |memory: Option<u32>| {
+                let (model, memory) = (&build.product, memory.unwrap_or(build.memory.default));
+                MachineFile::parse(&format!(
+                    "format = 5\n[engine]\nid = \"iris\"\n[machine]\nmodel = \"{model}\"\n\
+                     topology = \"{model}\"\nnodes = 1\ncpus_per_node = 1\n\
+                     memory_per_node = \"{memory}MiB\"\n"
+                ))
+                .unwrap()
             };
             for memory in sizes {
                 let toml = iris_toml(&build, &machine(Some(memory)), &dir, ports, &[]).unwrap();
@@ -457,6 +578,7 @@ mod tests {
         let ports = Ports {
             console: 1,
             second: 2,
+            third: 0,
             monitor: 3,
         };
         let text = iris_toml(&build, &file, &MachineDir::new(dir.path()), ports, &[]).unwrap();
@@ -470,6 +592,7 @@ mod tests {
         let ports = Ports {
             console: 0,
             second: 0,
+            third: 0,
             monitor: 0,
         };
         let text = iris_toml_private(
@@ -510,6 +633,7 @@ mod tests {
         let ports = Ports {
             console: 0,
             second: 0,
+            third: 0,
             monitor: 0,
         };
         let diffs = [(1, Path::new("/private/diff.chd").to_path_buf())];
@@ -537,6 +661,7 @@ mod tests {
         let ports = Ports {
             console: 0,
             second: 0,
+            third: 0,
             monitor: 0,
         };
         let text = iris_toml_private(
@@ -554,20 +679,20 @@ mod tests {
 
     #[test]
     fn shares_keep_user_mode_and_join_the_switch() {
-        let (_, mut file) = indy();
+        let (build, mut file) = indy();
         file.share.push(origami_machine::Share {
             name: "shared".into(),
             path: "/private/shared".into(),
         });
-        assert!(check_private(&file).is_ok());
-        assert!(check(&file).is_ok());
+        assert!(check_private(&build, &file).is_ok());
+        assert!(check(&build, &file).is_ok());
         file.network.mode = "tap".into();
-        assert!(check(&file).is_err());
+        assert!(check(&build, &file).is_err());
         file.network.mode = "user".into();
-        let (build, _) = indy();
         let ports = Ports {
             console: 0,
             second: 0,
+            third: 0,
             monitor: 0,
         };
         for mode in ["user", "private"] {
@@ -596,6 +721,7 @@ mod tests {
             Ports {
                 console: 1,
                 second: 2,
+                third: 0,
                 monitor: 3,
             },
             "tcp:127.0.0.1:4000",
@@ -605,7 +731,7 @@ mod tests {
         assert!(text.contains("serial_port_a"), "{text}");
         assert!(text.contains("stream = \"tcp:127.0.0.1:4000\""), "{text}");
         file.network.mode = "none".into();
-        assert!(check_private(&file).is_err());
+        assert!(check_private(&build, &file).is_err());
     }
 
     #[test]
@@ -614,6 +740,7 @@ mod tests {
         let ports = Ports {
             console: 0,
             second: 0,
+            third: 0,
             monitor: 0,
         };
         let user = iris_toml_private(
@@ -628,11 +755,11 @@ mod tests {
         let text = user.unwrap();
         assert!(text.contains("mode = \"nat\""), "{text}");
         file.network.mode = "tap".into();
-        assert!(check_private(&file).is_err());
+        assert!(check_private(&build, &file).is_err());
         file.network.mode = "private".into();
-        assert!(check_private(&file).is_ok());
+        assert!(check_private(&build, &file).is_ok());
         file.network.endpoint = Some("tcp:127.0.0.1:1234".into());
-        assert!(check_private(&file).is_err());
+        assert!(check_private(&build, &file).is_err());
         file.network.endpoint = None;
         file.network.mode = "none".into();
         let text = iris_toml_private(
@@ -665,6 +792,7 @@ mod tests {
         let ports = Ports {
             console: 1,
             second: 2,
+            third: 0,
             monitor: 3,
         };
         let error = iris_toml(&build, &file, &MachineDir::new("/m"), ports, &[]).unwrap_err();
@@ -680,6 +808,7 @@ mod tests {
         let ports = Ports {
             console: 1,
             second: 2,
+            third: 0,
             monitor: 3,
         };
         let toml = |file: &MachineFile| iris_toml(&build, file, &MachineDir::new("/m"), ports, &[]);

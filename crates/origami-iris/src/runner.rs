@@ -2,8 +2,9 @@
 //! `origami _serve`. Needs the `runner` feature.
 
 use crate::config::{self, Ports};
+use crate::describe::{self, Iris};
 use crate::session::CONSOLE;
-use crate::{describe, ENGINE};
+use crate::ENGINE;
 use iris::gdb_stub::CpuDebug;
 use iris::gfx_display::GfxDisplay;
 use iris::workstation::Workstation;
@@ -101,12 +102,12 @@ pub fn serve_with_options(
         Some(path) => toml::from_str::<Texts>(&std::fs::read_to_string(path)?)?.parse()?,
         None => read_machine(dir)?,
     };
-    let machines = describe::description();
+    let machines = describe::description(Iris::Linked);
     let build = &origami_machine::validate(&machines, dir, &file)?;
     if socket_root.is_some() {
-        config::check_private(&file)?;
+        config::check_private(build, &file)?;
     } else {
-        config::check(&file)?;
+        config::check(build, &file)?;
     }
     if disposable.is_some() {
         origami_machine::stores::check_state(dir, build)?;
@@ -196,6 +197,7 @@ pub fn serve_with_options(
             )?;
         }
     }
+    fill_blank_stores(dir, build)?;
     let clocks = crate::clock::Clocks::take(dir, build)?;
     #[cfg(unix)]
     let disks = if disposable.is_some() {
@@ -219,6 +221,7 @@ pub fn serve_with_options(
         Ports {
             console: 0,
             second: 0,
+            third: 0,
             monitor: 0,
         }
     } else {
@@ -379,6 +382,31 @@ pub fn serve_with_options(
         false,
         start,
     )
+}
+
+/// Give the stores whose first contents only iris has those contents, where
+/// they are still blank.
+fn fill_blank_stores(dir: &Path, build: &origami_machine::Build) -> Result<()> {
+    use iris::dev::{elsc_nvram, embedded_prom};
+    for item in &build.stores {
+        let path = origami_machine::stores::state_path(dir, item);
+        let blank = || std::fs::read(&path).map(|bytes| bytes.iter().all(|&b| b == 0));
+        let contents = match item.initial.as_str() {
+            "boot-prom" if blank()? => {
+                let mut flash = embedded_prom::get(embedded_prom::EmbeddedProm::Ip32)?;
+                flash.resize(item.size as usize, 0xff);
+                flash
+            }
+            "controller-nvram" if blank()? && build.product == "origin200" => {
+                elsc_nvram::origin200_image().to_vec()
+            }
+            // Module 1, as iris starts one itself.
+            "controller-nvram" if blank()? => elsc_nvram::origin2000_image(1).to_vec(),
+            _ => continue,
+        };
+        std::fs::write(&path, contents)?;
+    }
+    Ok(())
 }
 
 type Published = origami_display_producer::Producer;
@@ -936,6 +964,127 @@ mod tests {
     use super::*;
     use origami_machine::model::Machine;
 
+    /// A configuration `toml` parsed and checked by iris itself.
+    fn accepted(toml: &str) -> iris::config::MachineConfig {
+        let config: iris::config::MachineConfig =
+            toml::from_str(toml).unwrap_or_else(|e| panic!("{e}\n{toml}"));
+        config.validate().unwrap_or_else(|e| panic!("{e}\n{toml}"));
+        config
+    }
+
+    /// `build` with the graphics board it comes with.
+    fn usual(
+        machines: &origami_machine::Description,
+        build: &origami_machine::Build,
+        memory: Option<u32>,
+    ) -> Machine {
+        let request = Default::default();
+        let pipes =
+            origami_machine::graphics::select(machines, &build.topology, build.nodes, &request);
+        Machine::from_build(build, memory, None, pipes.unwrap(), Default::default())
+    }
+
+    #[test]
+    fn iris_accepts_every_machine_the_description_offers() {
+        let machines = describe::description(Iris::Linked);
+        let dir = MachineDir::new("/m");
+        let ports = Ports {
+            console: 1001,
+            second: 1002,
+            third: 1003,
+            monitor: 0,
+        };
+        for build in machines.configurations() {
+            let slots = machines
+                .topology(&build.topology)
+                .unwrap()
+                .graphics
+                .as_ref();
+            let families = slots.into_iter().flat_map(|g| &g.slots[0].families);
+            let boards: Vec<_> = families
+                .flat_map(|f| f.products.iter().map(|p| p.product.as_str()))
+                .collect();
+            let default = [None];
+            let boards = boards.into_iter().map(Some).chain(default);
+            let machine = |product, memory| {
+                let request = origami_machine::graphics::Request {
+                    product,
+                    ..Default::default()
+                };
+                let pipes = origami_machine::graphics::select(
+                    &machines,
+                    &build.topology,
+                    build.nodes,
+                    &request,
+                );
+                let mut file =
+                    Machine::from_build(&build, memory, None, pipes.unwrap(), Default::default())
+                        .to_file();
+                for (bus, scsi) in build.scsi_buses.iter().enumerate() {
+                    let target = *scsi.targets.last().unwrap();
+                    file.drive.push(origami_machine::Drive {
+                        name: format!("disk{bus}"),
+                        kind: "disk".into(),
+                        bus: bus as u32,
+                        target,
+                        image: "/d.raw".into(),
+                        read_only: false,
+                        overlay: false,
+                        vendor: None,
+                        product: None,
+                        serial: None,
+                        vendor_specific: None,
+                    });
+                }
+                accepted(&config::iris_toml(&build, &file, &dir, ports, &[]).unwrap())
+            };
+            for board in boards {
+                machine(board, None);
+            }
+            for &mib in &build.memory.accepted {
+                let config = machine(None, Some(mib));
+                assert_eq!(config.banks.iter().sum::<u32>(), mib, "{}", build.id);
+                assert_eq!(u32::from(config.machine.cpus()), build.cpus_per_node[0]);
+                let part = config.cpu();
+                assert_eq!(
+                    u64::from(part.mhz) * 1_000_000,
+                    build.processor.clock_hz,
+                    "{}",
+                    build.id
+                );
+                assert_eq!(part.l2_kb / 1024, build.processor.cache_mib, "{}", build.id);
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_store_gets_the_contents_iris_starts_it_with() {
+        let machines = describe::description(Iris::Linked);
+        for (id, store) in [
+            ("o2.1", "node0-flash"),
+            ("origin200.1", "module0-nvram"),
+            ("onyx2-deskside.1-1", "module0-nvram"),
+        ] {
+            let build = machines.configuration(&id.parse().unwrap()).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir(dir.path().join("state")).unwrap();
+            for item in &build.stores {
+                let path = origami_machine::stores::state_path(dir.path(), item);
+                std::fs::write(path, vec![0u8; item.size as usize]).unwrap();
+            }
+            fill_blank_stores(dir.path(), &build).unwrap();
+            let path = dir.path().join(format!("state/{store}.raw"));
+            let filled = std::fs::read(&path).unwrap();
+            assert!(filled.iter().any(|&b| b != 0), "{id}");
+            let size = build.stores.iter().find(|s| s.name == store).unwrap().size;
+            assert_eq!(filled.len() as u64, size, "{id}");
+            // The guest's own contents stay.
+            std::fs::write(&path, vec![7u8; size as usize]).unwrap();
+            fill_blank_stores(dir.path(), &build).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap()[0], 7);
+        }
+    }
+
     #[test]
     fn a_disk_write_problem_requires_a_confirmed_pause() {
         use iris::block_node::DiskWriteObserver;
@@ -978,9 +1127,9 @@ mod tests {
     #[cfg(unix)]
     fn a_runner_that_finds_a_cancel_gives_up_before_building_the_machine() {
         use origami_machine::dir::MachineDir;
-        let machines = describe::description();
+        let machines = describe::description(Iris::Linked);
         let build = &machines.configurations()[0];
-        let mut machine = Machine::from_build(build, Some(256), None, vec![], Default::default());
+        let mut machine = usual(&machines, build, Some(256));
         machine.engine.id = ENGINE.into();
         let root = tempfile::tempdir().unwrap();
         let dir = MachineDir::new(root.path().join("indy"));
@@ -1020,9 +1169,9 @@ mod tests {
 
     #[test]
     fn the_generated_configuration_is_one_iris_accepts() {
-        let machines = describe::description();
+        let machines = describe::description(Iris::Linked);
         let build = &machines.configurations()[0];
-        let mut machine = Machine::from_build(build, Some(256), None, vec![], Default::default());
+        let mut machine = usual(&machines, build, Some(256));
         machine.engine.id = ENGINE.into();
         let text = config::iris_toml(
             build,

@@ -1,8 +1,9 @@
 //! The guest's clock, passed between iris and QEMU.
 //!
-//! Both keep what a DS1685 needs to go on ticking while the machine is off in
-//! a file of the same bytes: a tag naming the chip, then the host's time at the
-//! save. iris reads `<store>.raw.clock`, QEMU the store `<store>-clock`.
+//! Both keep what the clock chip needs to go on ticking while the machine is
+//! off in a file of the same bytes: a tag naming the chip, then the host's time
+//! at the save. A DS1685's adds the guest's time. iris reads
+//! `<store>.raw.clock`, QEMU the store `<store>-clock`.
 
 use origami_machine::describe::Store;
 use origami_machine::stores::state_path;
@@ -22,7 +23,7 @@ struct Pair {
 impl Clocks {
     /// Give iris the clocks QEMU last kept for the machine in `dir`.
     pub fn take(dir: &Path, build: &Build) -> Result<Self> {
-        if !crate::describe::data(build)?.shares_clock {
+        if !crate::describe::Model::of(build)?.shares_clock {
             return Ok(Self(vec![]));
         }
         let pair = |store: &Store| {
@@ -86,7 +87,7 @@ mod tests {
 
     #[test]
     fn the_later_clock_wins_in_both_directions() {
-        let machines = crate::describe::description();
+        let machines = crate::describe::description(crate::describe::Iris::Linked);
         let builds = machines.configurations();
         let octane2 = builds.iter().find(|b| b.product == "octane2").unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -114,6 +115,13 @@ mod tests {
         std::fs::write(&qemu, record(150)).unwrap();
         drop(Clocks::take(dir.path(), octane2).unwrap());
         assert_eq!(std::fs::read(&iris).unwrap(), record(200));
+
+        // A Fuel's record ends with the time of the save.
+        let fuel = builds.iter().find(|b| b.product == "fuel").unwrap();
+        let short = [&b"M48TREF1"[..], &300_i64.to_le_bytes()].concat();
+        std::fs::write(&qemu, &short).unwrap();
+        drop(Clocks::take(dir.path(), fuel).unwrap());
+        assert_eq!(std::fs::read(&iris).unwrap(), short);
 
         let indy = builds.iter().find(|b| b.product == "indy").unwrap();
         assert!(Clocks::take(dir.path(), indy).unwrap().0.is_empty());

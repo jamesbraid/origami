@@ -13,7 +13,7 @@ pub const DEFAULT_MAC: &str = "08:00:69:e2:00:00";
 pub const OCTANE_SIZE: u64 = 512;
 
 /// The Indigo2's 93C56 EEPROM.
-const EEPROM_SIZE: u64 = 256;
+pub const EEPROM_SIZE: u64 = 256;
 
 /// The DS1386's size, which iris saves the whole of.
 pub const SIZE: u64 = 8192;

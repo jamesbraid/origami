@@ -41,6 +41,10 @@ pub struct Topology {
     /// Whether the machine type builds it when none is named.
     #[serde(default)]
     pub default: bool,
+    /// Whether a configuration id leaves out the default processor, though
+    /// there is a choice.
+    #[serde(default)]
+    pub plain_id: bool,
     #[serde(default)]
     pub description: String,
     /// The CPUs on each node board, for each population it takes; the default
@@ -801,9 +805,9 @@ impl Topology {
         let mut consoles: Vec<_> = self.serial_lines.clone();
         consoles.retain(|line| line.serial.is_some() && fitted(line.min_nodes));
         consoles.sort_by_key(|line| line.serial);
-        // The O2's default module has never been spelled out.
-        let spelled = self.processors.len() > 1
-            && !(processor.default && matches!(self.name.as_str(), "o2" | "o2plus"));
+        // QEMU's O2 has never spelled out its default module.
+        let plain = self.plain_id || matches!(self.name.as_str(), "o2" | "o2plus");
+        let spelled = self.processors.len() > 1 && !(processor.default && plain);
         Build {
             id: ConfigurationId {
                 arrangement: self.name.clone(),

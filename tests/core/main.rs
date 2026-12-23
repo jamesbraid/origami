@@ -5,9 +5,13 @@
 mod support;
 
 use origami_core::{
-    apply_changes, apply_first_boot, create, nvram_read, Change, DriveKind, DriveRequest,
-    MachineSpec,
+    apply_changes, apply_first_boot, create, engine_options, nvram_read, put_on_engine, Change,
+    DriveKind, DriveRequest, MachineSpec,
 };
+use origami_engine::fake::FakeEngine;
+use origami_engine::{Description, Engine, EngineStores, RunnerOptions, Sockets};
+use origami_iris::IrisEngine;
+use origami_machine::{create_configured, graphics, read_machine, write_machine, MachineInit};
 use origami_qemu::{QemuEngine, Runtime};
 use std::collections::BTreeMap;
 use std::fs;
@@ -280,4 +284,111 @@ fn a_running_machine_refuses_edits_to_its_hardware() {
         assert!(error.to_string().contains("stop the machine"), "{error}");
     }
     assert_eq!(snapshot(&dir), before);
+}
+
+fn iris() -> IrisEngine {
+    IrisEngine::new("origami")
+}
+
+fn switch(dir: &Path, engine: &str) {
+    let mut file = read_machine(dir).unwrap();
+    file.engine.switch(engine);
+    write_machine(dir, &file).unwrap();
+}
+
+/// A new machine of `iris`'s, in the configuration `id`.
+fn iris_machine(iris: &IrisEngine, id: &str) -> PathBuf {
+    let dir = root().join("iris").join(id);
+    let prom = support::synthetic_prom(root());
+    let init = MachineInit {
+        stores: &EngineStores(iris),
+        boot_prom: &prom,
+        io_prom: None,
+    };
+    let machines = iris.describe().unwrap();
+    let build = machines.configuration(&id.parse().unwrap()).unwrap();
+    let request = Default::default();
+    let pipes = graphics::select(&machines, &build.topology, build.nodes, &request).unwrap();
+    create_configured(&dir, &build, &init, None, None, pipes, Default::default()).unwrap();
+    switch(&dir, "iris");
+    dir
+}
+
+#[test]
+fn an_octane2_moves_between_qemu_and_iris_as_the_same_machine() {
+    let dir = root().join("switch").join("octane2");
+    let mut spec = MachineSpec::new(&dir, "octane2-vpro");
+    spec.firmware.boot_prom = Some(support::synthetic_prom(root()));
+    create(&engine(), &spec).unwrap();
+    let (qemu, iris) = (engine(), iris());
+    let engines: [&dyn Engine; 2] = [&qemu, &iris];
+    let definition = || fs::read_to_string(dir.join("machine.toml")).unwrap();
+    let before = definition();
+    fs::write(dir.join("state/nvram0.raw"), OCTANE_NVRAM).unwrap();
+
+    for (id, processor) in [
+        ("iris", "iris fits a 195 MHz R10000"),
+        ("qemu", "qemu fits a 360 MHz R12000"),
+    ] {
+        let mut chosen = put_on_engine(&engines, &dir, Some(id), &[]).unwrap();
+        chosen.keep();
+        let said: Vec<_> = chosen.differences.iter().map(|d| &d.message).collect();
+        assert!(
+            said.len() == 1 && said[0].starts_with(processor),
+            "{said:?}"
+        );
+        assert_eq!(read_machine(&dir).unwrap().engine.id, id);
+        assert_eq!(definition(), before);
+    }
+    let kept = fs::read(dir.join("state/nvram0.raw")).unwrap();
+    assert_eq!(kept, OCTANE_NVRAM);
+}
+
+#[test]
+fn an_o2_stays_on_the_engine_that_keeps_its_state() {
+    let iris = iris();
+    let dir = iris_machine(&iris, "o2.1.r12000-400mhz-2mb");
+    let reply = include_str!("../fixtures/describe-mips64.json");
+    let qemu = FakeEngine::second("qemu", |machines| {
+        *machines = Description::read("qemu", serde_json::from_str(reply).unwrap()).unwrap();
+    });
+    let definition = fs::read_to_string(dir.join("machine.toml")).unwrap();
+    assert!(!definition.contains("iris") && !definition.contains("engine"));
+    switch(&dir, "qemu");
+    let options = engine_options(&[&qemu, &iris], &dir, &[]).unwrap();
+    let problems: Vec<_> = options[1].problems.iter().map(|p| &p.message).collect();
+    assert_eq!(
+        problems,
+        ["qemu and iris keep this machine's NVRAM and flash in ways the other does not read"]
+    );
+    put_on_engine(&[&qemu, &iris], &dir, Some("iris"), &[]).unwrap_err();
+    assert_eq!(read_machine(&dir).unwrap().engine.id, "qemu");
+}
+
+#[test]
+fn a_console_iris_serves_on_tcp_is_a_problem_only_with_private_sockets() {
+    let ports = iris();
+    let options = RunnerOptions {
+        sockets: Sockets::PrivateDir(root().join("sockets")),
+        ..Default::default()
+    };
+    let private = IrisEngine::with_options("origami", options);
+    for (id, private_only) in [
+        ("fuel.1", true),
+        ("tezro-ip53.4", true),
+        ("origin3200.1", true),
+        ("onyx3000.1-1", true),
+        ("octane.1", false),
+    ] {
+        let dir = iris_machine(&ports, id);
+        let problems = |engine: &IrisEngine| {
+            let options = engine_options(&[engine], &dir, &[]).unwrap();
+            let problems = options[0].problems.iter();
+            problems.map(|p| p.message.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(problems(&ports), [""; 0], "{id}");
+        let refused = problems(&private);
+        assert_eq!(refused.len(), usize::from(private_only), "{id} {refused:?}");
+        assert!(refused.iter().all(|p| p.contains("on a TCP port only")));
+    }
 }

@@ -3,14 +3,15 @@
 //! Avoids linking the pinned `iris` crate so newer local forks work without
 //! updating `runtime.lock` or breaking default/Android builds.
 
-use crate::describe;
-use crate::SOCKET_PATH_MAX;
+use crate::config;
+use crate::describe::{self, Console, Iris, Model};
+use crate::{ENGINE, SOCKET_PATH_MAX};
 use origami_engine::{
     ConsoleInfo, ConsoleIo, Control, DisplayEndpoint, Facts, MachineId, Result, RunState, Session,
     Stop, Wake,
 };
 use origami_machine::dir::MachineDir;
-use origami_machine::{MachineFile, PortForward};
+use origami_machine::{stores, Build, MachineFile, PortForward};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt::Write as _;
@@ -22,7 +23,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -67,272 +68,23 @@ impl FlagSet {
     }
 }
 
-/// Target Iris machine profile derived from an Origami `MachineFile`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProfileSpec {
-    pub profile: &'static str,
-    pub cpu: &'static str,
-    pub bank_sizes: Vec<u32>,
-    pub banks: usize,
-    /// Iris serial channel carrying the primary console (`"a"` or `"b"`).
-    pub console_channel: &'static str,
-    /// Origami UART name for the primary console.
-    pub primary_line: &'static str,
-    /// Origami UART name for the secondary console.
-    pub secondary_line: &'static str,
-    /// Storage key Iris expects (`"nvram"`, `"nveeprom"`, `"flash"` or `"none"`).
-    pub store_key: &'static str,
-    /// Default graphics board when display output is enabled.
-    pub board: Option<&'static str>,
-    /// Whether `board = "none"` is accepted when headless.
-    pub allows_no_graphics: bool,
-}
-
-impl ProfileSpec {
-    pub fn secondary_channel(&self) -> &'static str {
-        if self.console_channel == "a" {
-            "b"
-        } else {
-            "a"
-        }
+/// The machine in `file` as an external iris builds it, or why it cannot. The
+/// settings of another engine's machine say nothing to iris and are left out.
+pub fn resolve(file: &MachineFile) -> Result<Build> {
+    let machines = describe::description(Iris::External);
+    let problems = machines.check(file).into_iter();
+    let problems: Vec<_> = problems
+        .filter(|problem| problem.code != "setting")
+        .map(|problem| problem.message)
+        .collect();
+    if !problems.is_empty() {
+        return Err(format!("iris cannot run this machine: {}", problems.join("; ")).into());
     }
-}
-
-/// Map an Origami preset/topology onto a compatible Iris profile.
-pub fn resolve_profile(file: &MachineFile) -> Result<ProfileSpec> {
-    let model = file.machine.model.to_ascii_lowercase();
-    let topo = file
-        .machine
-        .topology
-        .as_deref()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let key = if topo.is_empty() {
-        model.as_str()
-    } else {
-        topo.as_str()
-    };
-    let cpu_hint = file
-        .machine
-        .processor
-        .as_deref()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if key.starts_with("indy") {
-        return Ok(ProfileSpec {
-            profile: "indy_ip24",
-            cpu: if cpu_hint.contains("r5000") {
-                "r5000"
-            } else {
-                "r4400"
-            },
-            bank_sizes: vec![8, 16, 32, 64, 128],
-            banks: 2,
-            console_channel: "b",
-            primary_line: "tty1",
-            secondary_line: "tty2",
-            store_key: "nvram",
-            board: Some("newport"),
-            allows_no_graphics: false,
-        });
+    let build = machines.build(&file.machine)?;
+    for drive in file.drive.iter().filter(|drive| drive.kind != "tape") {
+        config::check_disk(Model::of(&build)?, drive)?;
     }
-    if key.starts_with("indigo2") && key.contains("ip28") {
-        return Ok(ProfileSpec {
-            profile: "indigo2_ip28",
-            cpu: "r10000",
-            bank_sizes: vec![8, 16, 32, 64, 128, 256, 512],
-            banks: 4,
-            console_channel: "b",
-            primary_line: "tty1",
-            secondary_line: "tty2",
-            store_key: "nveeprom",
-            board: Some("solidimpact"),
-            allows_no_graphics: false,
-        });
-    }
-    if key.starts_with("indigo2") {
-        return Ok(ProfileSpec {
-            profile: "indigo2_ip22",
-            cpu: if cpu_hint.contains("r5000") {
-                "r5000"
-            } else {
-                "r4400"
-            },
-            bank_sizes: vec![8, 16, 32, 64, 128],
-            banks: 2,
-            console_channel: "b",
-            primary_line: "tty1",
-            secondary_line: "tty2",
-            store_key: "nveeprom",
-            board: Some("newport"),
-            allows_no_graphics: false,
-        });
-    }
-    if key.starts_with("origin2000") {
-        return Ok(ProfileSpec {
-            profile: "origin2000_ip27",
-            cpu: if cpu_hint.contains("r12000") {
-                "r12000"
-            } else {
-                "r10000"
-            },
-            bank_sizes: vec![64, 128, 256, 512],
-            banks: 4,
-            console_channel: "a",
-            primary_line: "ioc3_a",
-            secondary_line: "ioc3_b",
-            store_key: "none",
-            board: None,
-            allows_no_graphics: true,
-        });
-    }
-    if key.starts_with("origin200") {
-        let is_r12k = cpu_hint.contains("r12000");
-        // The 180 MHz R10000 IP27 PROM disables 256 MiB banks, so cap at 128 MiB.
-        let bank_sizes = if is_r12k {
-            vec![64, 128, 256, 512]
-        } else {
-            vec![64, 128]
-        };
-        return Ok(ProfileSpec {
-            profile: "origin200_ip29",
-            cpu: if is_r12k { "r12000" } else { "r10000_180" },
-            bank_sizes,
-            banks: 4,
-            console_channel: "a",
-            primary_line: "ioc3_a",
-            secondary_line: "ioc3_b",
-            store_key: "none",
-            board: None,
-            allows_no_graphics: true,
-        });
-    }
-    if key.starts_with("onyx2") {
-        return Ok(ProfileSpec {
-            profile: "onyx2_ip27",
-            cpu: "r10000",
-            bank_sizes: vec![64, 128, 256, 512],
-            banks: 4,
-            console_channel: "a",
-            primary_line: "ioc3_a",
-            secondary_line: "ioc3_b",
-            store_key: "none",
-            board: Some("ir2"),
-            allows_no_graphics: true,
-        });
-    }
-    if key.starts_with("octane") {
-        let cpu = if cpu_hint.contains("r14000") {
-            "r14000"
-        } else if cpu_hint.contains("r12000") {
-            "r12000"
-        } else {
-            "r10000_195"
-        };
-        let board = if file.pipe.iter().any(|p| p.product == "v12") {
-            Some("v12")
-        } else if file.pipe.iter().any(|p| p.product == "si") {
-            Some("solidimpact")
-        } else {
-            None
-        };
-        return Ok(ProfileSpec {
-            profile: "octane_ip30",
-            cpu,
-            bank_sizes: vec![64, 128, 256, 512, 1024, 2048],
-            banks: 4,
-            console_channel: "a",
-            primary_line: "ioc3_a",
-            secondary_line: "ioc3_b",
-            store_key: "nvram",
-            board,
-            allows_no_graphics: true,
-        });
-    }
-    if key == "o2" || key.starts_with("o2-") {
-        return Ok(ProfileSpec {
-            profile: "o2_ip32",
-            cpu: if cpu_hint.contains("r12000") {
-                "r12000"
-            } else if cpu_hint.contains("r10000") {
-                "r10000"
-            } else {
-                "r5000"
-            },
-            bank_sizes: vec![32, 64, 128, 256],
-            banks: 4,
-            console_channel: "a",
-            primary_line: "ioc3_a",
-            secondary_line: "ioc3_b",
-            store_key: "flash",
-            board: None,
-            allows_no_graphics: true,
-        });
-    }
-    if key.starts_with("fuel") {
-        return Ok(ProfileSpec {
-            profile: "fuel_ip34",
-            cpu: "r14000",
-            bank_sizes: vec![256],
-            banks: 2,
-            console_channel: "a",
-            primary_line: "ioc3_a",
-            secondary_line: "ioc3_b",
-            store_key: "none",
-            board: Some("v12"),
-            allows_no_graphics: true,
-        });
-    }
-    if key.starts_with("tezro") {
-        return Ok(ProfileSpec {
-            profile: "tezro_ip53",
-            cpu: "r16000",
-            bank_sizes: vec![512, 1024],
-            banks: 8,
-            console_channel: "a",
-            primary_line: "ioc3_a",
-            secondary_line: "ioc3_b",
-            store_key: "none",
-            board: Some("v12"),
-            allows_no_graphics: true,
-        });
-    }
-    if key.starts_with("origin3200") {
-        return Ok(ProfileSpec {
-            profile: "origin3200_ip35",
-            cpu: "r12000",
-            bank_sizes: vec![256, 512],
-            banks: 8,
-            console_channel: "a",
-            primary_line: "ioc3_a",
-            secondary_line: "ioc3_b",
-            store_key: "none",
-            board: None,
-            allows_no_graphics: true,
-        });
-    }
-    if key.starts_with("onyx3000") {
-        return Ok(ProfileSpec {
-            profile: "onyx3000_ip35",
-            cpu: "r12000",
-            bank_sizes: vec![256, 512],
-            banks: 8,
-            console_channel: "a",
-            primary_line: "ioc3_a",
-            secondary_line: "ioc3_b",
-            store_key: "none",
-            board: Some("v12"),
-            allows_no_graphics: true,
-        });
-    }
-    Err(format!(
-        "machine topology '{}' has no compatible Iris profile",
-        file.machine
-            .topology
-            .as_deref()
-            .unwrap_or(&file.machine.model)
-    )
-    .into())
+    Ok(build)
 }
 
 /// Options for launching an external `iris` binary.
@@ -350,13 +102,18 @@ pub struct ExternalOptions {
     pub extra_args: Vec<String>,
 }
 
+/// A serial line, on a Unix socket or, without one, a loopback port.
+pub struct Line {
+    pub name: String,
+    pub socket: Option<PathBuf>,
+    pub port: u16,
+}
+
 /// Handles returned to the runner host after spawning the external `iris` child.
 pub struct ExternalLaunched {
     pub session: Arc<ExternalIrisSession>,
-    pub primary_line: String,
-    pub primary_socket: PathBuf,
-    pub secondary_line: String,
-    pub secondary_socket: PathBuf,
+    /// The serial lines, the PROM's console first.
+    pub lines: Vec<Line>,
     pub monitor_port: Arc<AtomicU16>,
     pub gdb_port: Option<u16>,
     pub pid: u32,
@@ -389,79 +146,39 @@ fn find_prom(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn is_ip27(spec: &ProfileSpec) -> bool {
-    matches!(
-        spec.profile,
-        "origin200_ip29" | "origin2000_ip27" | "onyx2_ip27"
-    )
-}
-
-/// After iris has saved the shared Timekeeper image, date QEMU's clock record to
-/// that save, or QEMU would count the time of the iris run twice.
-fn date_clock_record(image: &Path, before: SystemTime) -> Result<()> {
-    let record = image.with_file_name("nvram0-clock.raw");
-    let saved = image.metadata()?.modified()?;
-    if saved == before || !record.is_file() {
-        return Ok(());
-    }
-    // The M48T35 record both engines read: a tag and the host time of the save.
-    let mut bytes = *b"M48TREF1\0\0\0\0\0\0\0\0";
-    let seconds = saved.duration_since(UNIX_EPOCH)?.as_secs() as i64;
-    bytes[8..].copy_from_slice(&seconds.to_le_bytes());
-    fs::write(record, bytes)?;
-    Ok(())
-}
-
-fn prepare_store(dir: &Path, state_dir: &Path, spec: &ProfileSpec) -> Result<PathBuf> {
-    let (target_name, candidates): (&str, &[&str]) = match spec.store_key {
-        "nveeprom" => ("nveeprom.raw", &["nveeprom.raw"]),
-        // The O2 keeps its settings in the PROM's flash. iris's copy starts as
-        // QEMU's; nvram0 is only the O2's clock chip.
-        "flash" => ("iris-flash.raw", &["iris-flash.raw", "node0-flash.raw"]),
-        _ => ("nvram.raw", &["nvram0.raw", "nvram.raw"]),
-    };
-    let mut target = state_dir.join("state").join(target_name);
-    for src_name in candidates {
-        let src = dir.join("state").join(src_name);
-        if src.is_file() {
-            if is_ip27(spec) && *src_name == "nvram0.raw" {
-                // Both engines model this chip, so a saved run uses QEMU's image in
-                // place. iris looks for the clock record under its own name.
-                if dir == state_dir {
-                    target = src.clone();
-                }
-                let record = dir.join("state/nvram0-clock.raw");
-                if record.is_file() {
-                    fs::copy(record, format!("{}.clock", target.display()))?;
-                }
-            }
-            if src != target {
-                fs::copy(&src, &target)?;
-            }
-            return Ok(target);
-        }
-    }
-    // Leave missing NVRAM absent so Iris's Timekeeper/DS1744 initializes it cleanly.
-    Ok(target)
-}
-
-fn prepare_controller_store(
+/// The file iris keeps each store of `build` in: the machine's own, or a copy
+/// where the run has a state directory of its own.
+fn prepare_stores(
     dir: &Path,
     state_dir: &Path,
-    spec: &ProfileSpec,
-) -> Result<Option<PathBuf>> {
-    if !is_ip27(spec) {
-        return Ok(None);
+    file: &MachineFile,
+    build: &Build,
+) -> Result<Vec<(String, PathBuf)>> {
+    let mut stores = vec![];
+    for item in &build.stores {
+        // QEMU keeps a record of an O2's flash, which a write by iris would
+        // leave out of date.
+        let borrowed = item.name == "node0-flash" && file.engine.id != ENGINE;
+        let prefix = if borrowed { "iris-" } else { "" };
+        let name = format!("state/{prefix}{}.raw", item.name);
+        let (kept, used) = (dir.join(&name), state_dir.join(&name));
+        let from = if kept.is_file() {
+            kept
+        } else {
+            stores::state_path(dir, item)
+        };
+        // iris fills a store that is missing, not one that is blank.
+        let filled_by_iris = matches!(item.initial.as_str(), "boot-prom" | "controller-nvram");
+        if filled_by_iris && fs::read(&from).is_ok_and(|b| b.iter().all(|&b| b == 0)) {
+            if from == used {
+                fs::remove_file(&used)?;
+            }
+        } else if from != used && from.is_file() {
+            fs::copy(&from, &used)?;
+        }
+        stores.push((item.name.clone(), used));
     }
-    let src = dir.join("state").join("module0-nvram.raw");
-    if !src.is_file() {
-        return Ok(None);
-    }
-    let target = state_dir.join("state").join("module0-nvram.raw");
-    if src != target {
-        fs::copy(&src, &target)?;
-    }
-    Ok(Some(target))
+    Ok(stores)
 }
 
 fn is_qcow2(path: &Path) -> bool {
@@ -552,13 +269,15 @@ fn needs_own_overlay(
 
 pub struct TomlInputs<'a> {
     pub file: &'a MachineFile,
-    pub spec: &'a ProfileSpec,
+    pub build: &'a Build,
     pub dir: &'a MachineDir,
     pub state_dir: &'a Path,
     pub serial_a: &'a Path,
     pub serial_b: &'a Path,
-    pub nvram_path: &'a Path,
-    pub controller_store: Option<&'a Path>,
+    /// The system controller's port, for a machine that has one.
+    pub l1_port: Option<u16>,
+    /// Each store and its file.
+    pub stores: &'a [(String, PathBuf)],
     pub prom_path: Option<&'a Path>,
     pub display: bool,
     pub no_audio: bool,
@@ -612,28 +331,30 @@ pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
         .strip_suffix("MiB")
         .ok_or("memory_per_node must use MiB")?
         .parse::<u32>()?;
-    let mut filled =
-        describe::banks_for(memory, &inp.spec.bank_sizes, inp.spec.banks).ok_or_else(|| {
-            format!(
-                "{memory} MiB cannot be made from {:?} MiB banks for {}",
-                inp.spec.bank_sizes, inp.spec.profile
-            )
-        })?;
-    filled.resize(inp.spec.banks, 0);
+    let model = Model::of(inp.build)?;
+    let banks = config::banks_line(inp.build, memory)?;
 
     let mut t = String::new();
     match inp.prom_path {
         Some(p) => writeln!(t, "prom = {}", quote(p))?,
         None => writeln!(t, "prom = \"(embedded)\"")?,
     }
-    if inp.spec.store_key == "nveeprom" {
-        writeln!(t, "nveeprom = {}", quote(inp.nvram_path))?;
-        let spare = inp.state_dir.join("state/iris-nvram.raw");
-        writeln!(t, "nvram = {}", quote(&spare))?;
-    } else {
-        writeln!(t, "nvram = {}", quote(inp.nvram_path))?;
+    let mut controller = None;
+    let mut spare = true;
+    for (name, path) in inp.stores {
+        match config::store_key(name) {
+            Some(key) => {
+                writeln!(t, "{key} = {}", quote(path))?;
+                spare &= key != "nvram";
+            }
+            None => controller = Some(path.as_path()),
+        }
     }
-    writeln!(t, "banks = {filled:?}")?;
+    if spare {
+        let path = inp.state_dir.join("state/iris-nvram.raw");
+        writeln!(t, "nvram = {}", quote(&path))?;
+    }
+    writeln!(t, "{banks}")?;
     writeln!(t, "headless = {}", !inp.display)?;
     writeln!(t, "no_audio = {}", inp.no_audio)?;
     let subnet = origami_machine::addressing::Addresses::of(inp.file)?;
@@ -642,33 +363,13 @@ pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
     writeln!(t, "monitor_port = 0")?;
     writeln!(t, "serial_socket_a = {}", quote(inp.serial_a))?;
     writeln!(t, "serial_socket_b = {}", quote(inp.serial_b))?;
-    writeln!(
-        t,
-        "\n[machine]\nprofile = {}\ncpu = {}",
-        quote_str(inp.spec.profile),
-        quote_str(inp.spec.cpu)
-    )?;
-
-    if let Some(store) = inp.controller_store {
-        let section = match inp.spec.profile {
-            "origin2000_ip27" => "origin2000",
-            "onyx2_ip27" => "onyx2",
-            _ => "origin200",
-        };
-        writeln!(t, "\n[{section}]\ncontroller_store = {}", quote(store))?;
-    }
-
-    if inp.display {
-        if let Some(board) = inp.spec.board {
-            writeln!(
-                t,
-                "\n[graphics]\nboard = {}\nraster = \"cpu\"",
-                quote_str(board)
-            )?;
-        }
-    } else if inp.spec.allows_no_graphics {
-        writeln!(t, "\n[graphics]\nboard = \"none\"")?;
-    }
+    t += &config::machine_tables(inp.build, inp.l1_port, controller)?;
+    let board = if !inp.display && model.runs_bare() {
+        Some("none".into())
+    } else {
+        model.board(&inp.file.pipe)
+    };
+    t += &config::graphics_table(board.as_deref());
 
     match (
         inp.file.network.mode.as_str(),
@@ -719,19 +420,11 @@ pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
         }
     }
 
-    writeln!(t, "\n[scsi]")?;
+    t += config::drives_table(Iris::External, model);
     if !inp.prom_only {
         for drive in &inp.file.drive {
             if drive.kind == "tape" {
                 continue;
-            }
-            // `[scsi.N]` names the target alone, so iris would put this drive on bus 0.
-            if drive.bus != 0 {
-                return Err(format!(
-                    "an external iris takes drives on SCSI bus 0 only; {} is on bus {}",
-                    drive.name, drive.bus
-                )
-                .into());
             }
             let base = inp.dir.resolve(&drive.image);
             if is_qcow2(&base) {
@@ -758,12 +451,8 @@ pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
             if drive.kind == "tape" {
                 continue;
             }
-            writeln!(
-                t,
-                "\n[scsi.{}]\npath = {}",
-                drive.target,
-                quote(&inp.dir.resolve(&drive.image))
-            )?;
+            let path = inp.dir.resolve(&drive.image);
+            t += &config::drive_table(Iris::External, model, drive, &path);
             if drive.kind == "cdrom" {
                 writeln!(t, "cdrom = true")?;
             } else if inp.ephemeral || drive.overlay {
@@ -1083,7 +772,8 @@ pub fn launch(
         return Err(format!("iris binary not found: {}", opts.bin.display()).into());
     }
     let flags = FlagSet::probe(&opts.bin)?;
-    let spec = resolve_profile(file)?;
+    let build = resolve(file)?;
+    let model = Model::of(&build)?;
     fs::create_dir_all(state_dir.join("state"))?;
     let (sock_dir, sock_tmp) = pick_socket_dir(state_dir)?;
     let serial_a = sock_dir.join("serial-a.sock");
@@ -1092,12 +782,10 @@ pub fn launch(
         let _ = fs::remove_file(s);
     }
 
-    let nvram_path = prepare_store(dir, state_dir, &spec)?;
-    let controller_store = prepare_controller_store(dir, state_dir, &spec)?;
-    let shared_store = if nvram_path == dir.join("state/nvram0.raw") {
-        Some((nvram_path.clone(), nvram_path.metadata()?.modified()?))
-    } else {
-        None
+    let stores = prepare_stores(dir, state_dir, file, &build)?;
+    let l1_port = match model.console {
+        Console::L1 => Some(origami_machine::control::free_port()?),
+        _ => None,
     };
     let prom_path = find_prom(dir);
     let mut file = file.clone();
@@ -1105,13 +793,13 @@ pub fn launch(
     let file = &file;
     let toml_text = render_external_toml(&TomlInputs {
         file,
-        spec: &spec,
+        build: &build,
         dir: &MachineDir::new(dir),
         state_dir,
         serial_a: &serial_a,
         serial_b: &serial_b,
-        nvram_path: &nvram_path,
-        controller_store: controller_store.as_deref(),
+        l1_port,
+        stores: &stores,
         prom_path: prom_path.as_deref(),
         display: opts.display,
         no_audio: opts.no_audio,
@@ -1253,12 +941,6 @@ pub fn launch(
                 }
             };
             let code = status.and_then(|s| s.code());
-            // Before the exit is published: `stop` returns once it is.
-            if let Some((image, before)) = &shared_store {
-                if let Err(e) = date_clock_record(image, *before) {
-                    eprintln!("origami: could not date the clock record: {e}");
-                }
-            }
             let err = if code == Some(0) {
                 None
             } else {
@@ -1276,14 +958,23 @@ pub fn launch(
         })
         .ok();
 
-    let (primary_socket, secondary_socket) = if spec.console_channel == "a" {
-        (serial_a.clone(), serial_b.clone())
-    } else {
-        (serial_b.clone(), serial_a.clone())
+    let line = |channel, socket: Option<&PathBuf>, port| Line {
+        name: model.line(channel).into(),
+        socket: socket.cloned(),
+        port,
     };
-    // Wait until Iris binds the primary serial socket or exits early.
+    let mut lines = vec![
+        line(Console::A, Some(&serial_a), 0),
+        line(Console::B, Some(&serial_b), 0),
+    ];
+    match model.console {
+        Console::A => (),
+        Console::B => lines.reverse(),
+        Console::L1 => lines.insert(0, line(Console::L1, None, l1_port.unwrap_or(0))),
+    }
+    // Wait until iris binds its serial sockets, B the last, or exits early.
     let deadline = Instant::now() + READY_TIMEOUT;
-    while !primary_socket.exists() {
+    while !serial_b.exists() {
         if inner
             .exit
             .lock()
@@ -1316,7 +1007,7 @@ pub fn launch(
             }
             return Err(format!(
                 "external iris did not bind {} within {}s",
-                primary_socket.display(),
+                serial_b.display(),
                 READY_TIMEOUT.as_secs()
             )
             .into());
@@ -1360,10 +1051,7 @@ pub fn launch(
     Ok(ExternalLaunched {
         forwards: file.network.forward.clone(),
         session,
-        primary_line: spec.primary_line.into(),
-        primary_socket,
-        secondary_line: spec.secondary_line.into(),
-        secondary_socket,
+        lines,
         monitor_port,
         gdb_port,
         pid,
@@ -1377,6 +1065,7 @@ pub fn launch(
 mod tests {
     use super::*;
     use origami_machine::model::Machine;
+    use origami_machine::Drive;
 
     #[test]
     fn flag_probe_extracts_long_options() {
@@ -1390,91 +1079,154 @@ mod tests {
         assert!(!flags.has("--bogus"));
     }
 
-    #[test]
-    fn origin200_caps_r10000_180_banks_and_renders_valid_toml() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = tempfile::tempdir().unwrap();
-        let raw = dir.path().join("disk.raw");
-        fs::write(&raw, vec![0u8; 512]).unwrap();
-        let mut m = Machine::from_build(
-            &describe::description().configurations()[0],
-            None,
-            None,
-            vec![],
-            Default::default(),
+    fn machine(topology: &str, population: &[u32], processor: &str) -> MachineFile {
+        let machines = describe::description(Iris::External);
+        let id = format!(
+            "{topology}.{}.{processor}",
+            population
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join("-")
         );
-        m.topology = Some("origin200".into());
-        m.product = "origin200".into();
-        m.memory.per_node_mib = 256;
-        let mut file = m.to_file();
-        file.drive.push(origami_machine::Drive {
+        let build = machines.configuration(&id.parse().unwrap()).expect(&id);
+        let pipes = origami_machine::graphics::select(
+            &machines,
+            topology,
+            build.nodes,
+            &Default::default(),
+        );
+        Machine::from_build(&build, None, None, pipes.unwrap(), Default::default()).to_file()
+    }
+
+    fn drive(bus: u32, target: u32, image: &Path) -> Drive {
+        Drive {
             name: "disk1".into(),
             kind: "disk".into(),
-            bus: 0,
-            target: 1,
-            image: raw.display().to_string(),
+            bus,
+            target,
+            image: image.display().to_string(),
             read_only: false,
             overlay: false,
             vendor: None,
             product: None,
             serial: None,
             vendor_specific: None,
-        });
-        let spec = resolve_profile(&file).unwrap();
-        assert_eq!(spec.profile, "origin200_ip29");
-        assert_eq!(spec.primary_line, "ioc3_a");
-        let render = |file: &MachineFile| {
-            render_external_toml(&TomlInputs {
-                file,
-                spec: &spec,
-                dir: &MachineDir::new(dir.path()),
-                state_dir: state.path(),
-                serial_a: Path::new("/s/a.sock"),
-                serial_b: Path::new("/s/b.sock"),
-                nvram_path: Path::new("/s/nvram.raw"),
-                controller_store: None,
-                prom_path: None,
-                display: false,
-                no_audio: true,
-                ephemeral: true,
-                prom_only: false,
-                guest_stream: None,
-            })
-        };
-        let text = render(&file).unwrap();
-        assert!(text.contains("banks = [128, 128, 0, 0]"), "{text}");
-        assert!(text.contains("monitor_port = 0"), "{text}");
-        assert!(text.contains("nat_subnet = \"10.98.0.0/24\""), "{text}");
-        assert!(text.contains("serial_socket_a = \"/s/a.sock\""), "{text}");
-        assert!(text.contains("serial_socket_b = \"/s/b.sock\""), "{text}");
-        assert!(text.contains("overlay = true"), "{text}");
+        }
+    }
+
+    fn render(file: &MachineFile, dir: &Path, state: &Path, ephemeral: bool) -> String {
+        let text = render_in(dir, state, file, ephemeral).unwrap();
+        text.parse::<toml::Table>().unwrap();
+        text
+    }
+
+    fn render_in(dir: &Path, state: &Path, file: &MachineFile, ephemeral: bool) -> Result<String> {
+        let build = resolve(file)?;
+        fs::create_dir_all(state.join("state"))?;
+        let stores = prepare_stores(dir, state, file, &build)?;
+        let l1 = Model::of(&build)?.console == Console::L1;
+        render_external_toml(&TomlInputs {
+            file,
+            build: &build,
+            dir: &MachineDir::new(dir),
+            state_dir: state,
+            serial_a: Path::new("/s/a.sock"),
+            serial_b: Path::new("/s/b.sock"),
+            l1_port: l1.then_some(9001),
+            stores: &stores,
+            prom_path: None,
+            display: true,
+            no_audio: true,
+            ephemeral,
+            prom_only: false,
+            guest_stream: None,
+        })
+    }
+
+    #[test]
+    fn an_origin200_from_qemu_becomes_valid_toml() {
+        let (dir, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let raw = dir.path().join("disk.raw");
+        fs::write(&raw, vec![0u8; 512]).unwrap();
+        let mut file = machine("origin200", &[2], "r10000-180mhz-1mb");
+        file.engine.id = "qemu".into();
+        file.machine.memory_per_node = "256MiB".into();
+        file.drive.push(drive(1, 3, &raw));
+        let text = render(&file, dir.path(), state.path(), true);
+        for line in [
+            "banks = [128, 128, 0, 0]",
+            "monitor_port = 0",
+            "nat_subnet = \"10.98.0.0/24\"",
+            "serial_socket_a = \"/s/a.sock\"",
+            "serial_socket_b = \"/s/b.sock\"",
+            "cpu = \"r10000_180\"\ncpus = 2",
+            "\n[origin200]\ncontroller_store = ",
+            "\n[scsi.19]\n",
+            "overlay = true",
+        ] {
+            assert!(text.contains(line), "{line}\n{text}");
+        }
         assert!(
             !text.contains(&raw.display().to_string()),
             "ephemeral must symlink into state_dir"
         );
-        text.parse::<toml::Table>().unwrap();
-
-        file.drive[0].bus = 1;
-        let error = render(&file).unwrap_err().to_string();
-        assert!(error.contains("disk1 is on bus 1"), "{error}");
     }
 
     #[test]
-    fn an_o2_starts_from_its_flash_and_keeps_what_iris_saved() {
+    fn a_c_brick_machine_has_its_disks_on_the_loop_and_its_console_on_the_l1() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = machine("origin3200", &[4, 4], "r12000-400mhz-8mb");
+        file.drive.push(drive(0, 1, Path::new("/d.raw")));
+        let text = render(&file, dir.path(), dir.path(), false);
+        for line in [
+            "cpus = 4\n\n[origin3200]\nc_bricks = 2\nl1_port = 9001\n",
+            "type = \"hdd\"\nat = \"xio15/pci0/1/loop1\"\npath = \"/d.raw\"",
+        ] {
+            assert!(text.contains(line), "{line}\n{text}");
+        }
+        file.drive[0].kind = "cdrom".into();
+        assert!(resolve(&file).is_err());
+    }
+
+    #[test]
+    fn iris_works_on_a_copy_of_the_flash_of_an_o2_of_qemus() {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("state");
         fs::create_dir(&state).unwrap();
-        fs::write(state.join("nvram0.raw"), "clock").unwrap();
-        fs::write(state.join("node0-flash.raw"), "flash").unwrap();
-        let mut o2 = origin200_with_disk("disk.raw", false);
-        o2.machine.topology = Some("o2".into());
-        let spec = resolve_profile(&o2).unwrap();
-        let store = prepare_store(dir.path(), dir.path(), &spec).unwrap();
-        assert_eq!(fs::read(&store).unwrap(), b"flash");
-        fs::write(&store, "saved").unwrap();
-        prepare_store(dir.path(), dir.path(), &spec).unwrap();
-        assert_eq!(fs::read(&store).unwrap(), b"saved");
-        assert_eq!(fs::read(state.join("node0-flash.raw")).unwrap(), b"flash");
+        fs::write(state.join("node0-flash.raw"), [1u8; 16]).unwrap();
+        let mut file = machine("o2", &[1], "r12000-400mhz-2mb");
+        file.engine.id = "qemu".into();
+        let text = render(&file, dir.path(), dir.path(), false);
+        assert!(
+            text.contains("/state/iris-node0-flash.raw\"\nbanks"),
+            "{text}"
+        );
+        assert_eq!(
+            fs::read(state.join("iris-node0-flash.raw")).unwrap(),
+            [1; 16]
+        );
+        // What iris wrote to its copy is there the next time.
+        fs::write(state.join("iris-node0-flash.raw"), [2u8; 16]).unwrap();
+        render(&file, dir.path(), dir.path(), false);
+        assert_eq!(
+            fs::read(state.join("iris-node0-flash.raw")).unwrap(),
+            [2; 16]
+        );
+    }
+
+    #[test]
+    fn what_iris_lacks_is_refused_with_what_it_has() {
+        let mut file = machine("octane2", &[1], "r12000-360mhz-2mb");
+        file.pipe[0].family = "mgras".into();
+        file.pipe[0].product = "ssi".into();
+        let error = resolve(&file).unwrap_err().to_string();
+        assert!(
+            error.contains("offers no graphics product ssi; choose si,"),
+            "{error}"
+        );
+        file.machine.topology = Some("origin300".into());
+        assert!(resolve(&file).is_err());
     }
 
     #[cfg(unix)]
@@ -1533,94 +1285,25 @@ mod tests {
         overlay[47] = 48;
         fs::write(folder.join("disk.qcow2"), overlay).unwrap();
         let file = origin200_with_disk("disk.raw", true);
-        render(dir.path(), &file).unwrap();
+        try_render(dir.path(), &file).unwrap();
         overlay[55] = 1;
         fs::write(folder.join("disk.qcow2"), overlay).unwrap();
-        let error = render(dir.path(), &file).unwrap_err().to_string();
+        let error = try_render(dir.path(), &file).unwrap_err().to_string();
         assert!(error.contains("QEMU saved for disk1"), "{error}");
     }
 
     fn origin200_with_disk(image: &str, overlay: bool) -> MachineFile {
-        let machines = crate::describe::description();
-        let mut m = Machine::from_build(
-            &machines.configurations()[0],
-            None,
-            None,
-            vec![],
-            Default::default(),
-        );
-        m.topology = Some("origin200".into());
-        m.product = "origin200".into();
-        m.memory.per_node_mib = 256;
-        let mut file = m.to_file();
-        file.drive.push(origami_machine::Drive {
-            name: "disk1".into(),
-            kind: "disk".into(),
-            bus: 0,
-            target: 1,
-            image: image.into(),
-            read_only: false,
+        let mut file = machine("origin200", &[1], "r10000-180mhz-1mb");
+        file.drive.push(Drive {
             overlay,
-            vendor: None,
-            product: None,
-            serial: None,
-            vendor_specific: None,
+            ..drive(0, 1, Path::new(image))
         });
         file
     }
 
-    fn render(dir: &Path, file: &MachineFile) -> Result<String> {
+    fn try_render(dir: &Path, file: &MachineFile) -> Result<String> {
         let state = tempfile::tempdir().unwrap();
         render_in(dir, state.path(), file, false)
-    }
-
-    fn render_in(dir: &Path, state: &Path, file: &MachineFile, ephemeral: bool) -> Result<String> {
-        render_external_toml(&TomlInputs {
-            file,
-            spec: &resolve_profile(file)?,
-            dir: &MachineDir::new(dir),
-            state_dir: state,
-            serial_a: Path::new("/s/a.sock"),
-            serial_b: Path::new("/s/b.sock"),
-            nvram_path: Path::new("/s/nvram.raw"),
-            controller_store: None,
-            prom_path: None,
-            display: false,
-            no_audio: true,
-            ephemeral,
-            prom_only: false,
-            guest_stream: None,
-        })
-    }
-
-    #[test]
-    fn an_origin_keeps_one_nvram_for_both_engines() {
-        let dir = tempfile::tempdir().unwrap();
-        let other = tempfile::tempdir().unwrap();
-        for root in [dir.path(), other.path()] {
-            fs::create_dir(root.join("state")).unwrap();
-        }
-        let image = dir.path().join("state/nvram0.raw");
-        let record = dir.path().join("state/nvram0-clock.raw");
-        fs::write(&image, b"qemu settings").unwrap();
-        fs::write(&record, b"M48TREF1........").unwrap();
-        let spec = resolve_profile(&origin200_with_disk("disk.raw", false)).unwrap();
-
-        let used = prepare_store(dir.path(), dir.path(), &spec).unwrap();
-        assert_eq!(used, image);
-        let companion = dir.path().join("state/nvram0.raw.clock");
-        assert_eq!(fs::read(companion).unwrap(), b"M48TREF1........");
-        // A disposable run gets a copy.
-        let copy = prepare_store(dir.path(), other.path(), &spec).unwrap();
-        assert_eq!(copy, other.path().join("state/nvram.raw"));
-        assert_eq!(fs::read(copy).unwrap(), b"qemu settings");
-
-        date_clock_record(&image, image.metadata().unwrap().modified().unwrap()).unwrap();
-        assert_eq!(fs::read(&record).unwrap(), b"M48TREF1........");
-        date_clock_record(&image, UNIX_EPOCH).unwrap();
-        let saved = image.metadata().unwrap().modified().unwrap();
-        let seconds = saved.duration_since(UNIX_EPOCH).unwrap().as_secs();
-        assert_eq!(fs::read(&record).unwrap()[8..], seconds.to_le_bytes());
     }
 
     #[test]
@@ -1638,7 +1321,7 @@ mod tests {
         file.network.forward = resolve_forwards(&file, None).unwrap();
         let port = file.network.forward[0].host_port;
         assert_ne!(port, 0);
-        let text = render(dir.path(), &file).unwrap();
+        let text = try_render(dir.path(), &file).unwrap();
         let toml: toml::Table = text.parse().unwrap();
         let rule = &toml["port_forward"][0];
         assert_eq!(rule["host_port"].as_integer(), Some(port.into()), "{text}");
@@ -1778,30 +1461,5 @@ mod tests {
             Some(41234)
         );
         assert_eq!(parse_monitor_port("other line"), None);
-    }
-
-    #[test]
-    fn ip35_profiles_match_iris_bank_rules() {
-        let cases = [
-            ("fuel", "fuel_ip34", 2usize, vec![256u32]),
-            ("tezro", "tezro_ip53", 8usize, vec![512, 1024]),
-            ("origin3200", "origin3200_ip35", 8usize, vec![256, 512]),
-            ("onyx3000", "onyx3000_ip35", 8usize, vec![256, 512]),
-        ];
-        for (topo, profile, banks, sizes) in cases {
-            let mut m = Machine::from_build(
-                &describe::description().configurations()[0],
-                None,
-                None,
-                vec![],
-                Default::default(),
-            );
-            m.topology = Some(topo.into());
-            m.product = topo.into();
-            let spec = resolve_profile(&m.to_file()).unwrap();
-            assert_eq!(spec.profile, profile);
-            assert_eq!(spec.banks, banks);
-            assert_eq!(spec.bank_sizes, sizes);
-        }
     }
 }

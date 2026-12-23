@@ -963,6 +963,7 @@ mod tests {
         assert_eq!(v.graphics_name("mgras", "si"), Some("Solid IMPACT (SI)"));
         assert_eq!(v.graphics_name("odyssey", "v12"), Some("VPro V12"));
         assert!(v.board_name("menet").is_some());
+        assert_eq!(v.qemu.board_name("pci-scsi-53c810"), "lsi53c810");
         assert_eq!(v.processor_name("cpu0"), None);
     }
 
@@ -1213,40 +1214,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(stale(v, &planted), ["cpu0 on fuel", "gone-input", "gone"]);
-    }
-
-    #[test]
-    fn iris_exceptions_name_what_iris_has() {
-        let v = get();
-        // iris lists nothing a test can read; these are its names at the
-        // pinned revision.
-        let profiles = [
-            "indy_ip24",
-            "indigo2_ip22",
-            "indigo2_ip28",
-            "o2_ip32",
-            "octane_ip30",
-            "origin200_ip29",
-            "origin2000_ip27",
-            "onyx2_ip27",
-            "fuel_ip34",
-            "tezro_ip53",
-            "origin3200_ip35",
-            "onyx3000_ip35",
-        ];
-        for machine in &v.iris.machines {
-            assert!(
-                profiles.contains(&machine.profile.as_str()),
-                "{}",
-                machine.profile
-            );
-        }
-        for graphics in &v.iris.graphics {
-            assert!(["solidimpact", "newport"].contains(&graphics.name.as_str()));
-        }
-        assert_eq!(v.iris.profile("indigo2_ip28"), "indigo2_ip28");
-        assert_eq!(v.iris.graphics_name("mgras", "si"), "solidimpact");
-        assert_eq!(v.qemu.board_name("pci-scsi-53c810"), "lsi53c810");
     }
 
     /// The device, bus, property and address names an engine uses.
