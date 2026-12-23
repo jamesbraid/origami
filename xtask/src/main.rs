@@ -324,7 +324,8 @@ fn test(options: &Options) -> Result<()> {
         None
     };
     if unit {
-        run(cargo(&["test", "--locked"]))?;
+        // Every failing test binary in one run, not just the first.
+        run(cargo(&["test", "--locked", "--no-fail-fast"]))?;
     }
     if contract {
         let rt_dir = runtime_dir.as_ref().unwrap();
