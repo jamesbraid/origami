@@ -520,11 +520,17 @@ impl Host {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        if let Some(src) = source {
-            return src
-                .capture_frame(head)
-                .map_err(|e| Reply::err(ErrorKind::Engine, e));
+        // The shared display may not carry a head the engine can still dump.
+        match source.map(|source| source.capture_frame(head)) {
+            Some(Ok(frame)) => Ok(frame),
+            Some(Err(error)) => self
+                .dump_rgb_frame(head)
+                .map_err(|_| Reply::err(ErrorKind::Engine, error)),
+            None => self.dump_rgb_frame(head),
         }
+    }
+
+    fn dump_rgb_frame(&self, head: u32) -> Result<RgbFrame, Reply> {
         let base = self
             .dir
             .as_deref()
@@ -3040,6 +3046,30 @@ mod multi_uart_tests {
             .or_else(|| rest.find('\n'))
             .unwrap_or(rest.len());
         rest[..end].trim().to_owned()
+    }
+
+    #[test]
+    fn a_head_the_shared_display_does_not_carry_is_dumped_by_the_engine() {
+        struct NoFrame;
+        impl ScreenSource for NoFrame {
+            fn capture_frame(&self, _head: u32) -> Result<RgbFrame, String> {
+                Err("no frame received".into())
+            }
+            fn send_input(&self, _events: &[origami_engine::InputEvent]) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("logs")).unwrap();
+        let (link, tail) = Link::new(dir.path());
+        let (broker, writer) = Broker::new(Config::default(), &tail, LinkSink(link.clone()));
+        link.set_writer(writer);
+        let plan = LaunchPlan::new("fake", dir.path().into(), json!({"display": true}));
+        let session = FakeEngine::new().launch(plan, Arc::new(|_| {})).unwrap();
+        let host = Host::with_dir("fake", dir.path(), session, broker, link, vec![]);
+        let dumped = host.capture_rgb_frame(0).unwrap();
+        host.set_screen_source(Arc::new(NoFrame));
+        assert_eq!(host.capture_rgb_frame(0).unwrap().to_png(), dumped.to_png());
     }
 
     #[test]
