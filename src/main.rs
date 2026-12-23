@@ -534,14 +534,18 @@ fn serve_runtime(args: &cli::ServeArgs) -> Result<runtime::Runtime> {
             &args.machine_init_executable,
             &args.qemu_data,
         ) {
-            (Some(qemu), Some(img), Some(init), Some(data)) => {
+            (Some(qemu), Some(img), Some(init), data) => {
                 let runtime = runtime::Runtime::with_executables(
                     qemu.clone(),
                     img.clone(),
                     init.clone(),
-                    data.clone(),
+                    data.clone().unwrap_or_default(),
                     args.instigator_executable.clone(),
                 );
+                let runtime = match data {
+                    Some(_) => runtime,
+                    None => runtime.without_data(),
+                };
                 let runtime = match &args.cache_dir {
                     Some(cache) => runtime.with_cache_dir(cache),
                     None => runtime,
@@ -558,7 +562,7 @@ fn serve_runtime(args: &cli::ServeArgs) -> Result<runtime::Runtime> {
             {
                 runtime::Runtime::locate()?
             }
-            _ => return Err("all QEMU executable and data paths are required together".into()),
+            _ => return Err("all QEMU executable paths are required together".into()),
         },
     )
 }

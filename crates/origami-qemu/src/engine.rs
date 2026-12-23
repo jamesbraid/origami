@@ -73,7 +73,8 @@ impl QemuEngine {
 struct QemuPlan {
     program: PathBuf,
     args: Vec<String>,
-    keymap: PathBuf,
+    /// None when QEMU finds its own data.
+    keymap: Option<PathBuf>,
     /// QEMU's QMP and console sockets.
     qmp: PathBuf,
     console: PathBuf,
@@ -259,7 +260,7 @@ impl Engine for QemuEngine {
         let plan = QemuPlan {
             program: self.rt.qemu_for_offering(offering),
             args,
-            keymap: self.rt.data().join("keymaps/en-us"),
+            keymap: self.rt.data().map(|data| data.join("keymaps/en-us")),
             qmp: sockets.qmp,
             console: sockets.console,
             name: w.name.clone(),
@@ -292,8 +293,8 @@ impl Engine for QemuEngine {
         if !spec.program.is_file() {
             return Err(format!("packaged QEMU missing: {}", spec.program.display()).into());
         }
-        if !spec.keymap.is_file() {
-            return Err(format!("packaged QEMU keymap missing: {}", spec.keymap.display()).into());
+        if let Some(keymap) = spec.keymap.as_ref().filter(|path| !path.is_file()) {
+            return Err(format!("packaged QEMU keymap missing: {}", keymap.display()).into());
         }
         for sub in ["logs", "state"] {
             std::fs::create_dir_all(plan.dir().join(sub))?;

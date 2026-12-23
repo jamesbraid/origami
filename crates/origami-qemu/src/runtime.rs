@@ -472,7 +472,8 @@ pub struct Runtime {
     qemu: PathBuf,
     qemu_img: PathBuf,
     machine_init: PathBuf,
-    data: PathBuf,
+    /// None for a build tree, whose QEMU finds its own data.
+    data: Option<PathBuf>,
     instigator: Option<PathBuf>,
     cache_dir: Option<PathBuf>,
     release_digest: Option<String>,
@@ -506,11 +507,17 @@ impl Runtime {
             qemu: qemu.into(),
             qemu_img: qemu_img.into(),
             machine_init: machine_init.into(),
-            data: data.into(),
+            data: Some(data.into()),
             instigator,
             cache_dir: None,
             release_digest: None,
         }
+    }
+
+    /// Leave QEMU to find its own data, as it does from the directory it was built in.
+    pub fn without_data(mut self) -> Self {
+        self.data = None;
+        self
     }
 
     /// The digest of the release manifest the Android APK shipped.
@@ -540,9 +547,11 @@ impl Runtime {
             self.qemu_img.as_os_str().into(),
             "--machine-init-executable".into(),
             self.machine_init.as_os_str().into(),
-            "--qemu-data".into(),
-            self.data.as_os_str().into(),
         ];
+        if let Some(path) = &self.data {
+            args.push("--qemu-data".into());
+            args.push(path.as_os_str().into());
+        }
         if let Some(path) = &self.instigator {
             args.push("--instigator-executable".into());
             args.push(path.as_os_str().into());
@@ -621,9 +630,8 @@ impl Runtime {
                 packaged.qemu_img()
             };
             let qemu = find_qemu_system(dir, arch);
-            // QEMU's -L expects the parent containing keymaps/en-us.
-            let data = dir.join("pc-bios");
-            return Self::with_executables(qemu, qemu_img, meson_init, data, instigator);
+            return Self::with_executables(qemu, qemu_img, meson_init, "", instigator)
+                .without_data();
         }
         let prefix_bin = dir.join("bin");
         let (bin_dir, data) = if prefix_bin.is_dir()
@@ -723,14 +731,16 @@ impl Runtime {
         self.machine_init.clone()
     }
 
-    /// QEMU's data directory, which holds the keymaps.
-    pub fn data(&self) -> &Path {
-        &self.data
+    /// A packaged QEMU's data directory, which holds the keymaps.
+    pub fn data(&self) -> Option<&Path> {
+        self.data.as_deref()
     }
 
-    /// The options that point QEMU at its data directory.
-    pub fn data_arguments(&self) -> [String; 2] {
-        ["-L".into(), self.data.display().to_string()]
+    /// The options that point a packaged QEMU at its data directory.
+    pub fn data_arguments(&self) -> Vec<String> {
+        self.data()
+            .map(|data| vec!["-L".into(), data.display().to_string()])
+            .unwrap_or_default()
     }
 
     /// The bundled Instigator, which must exist.
@@ -2077,7 +2087,8 @@ pub fn launch(
     }
     // A runtime given the signed release digest is checked against it.
     let android_release = if rt.release_digest().is_some() {
-        crate::catalogue::load_android_archive(rt.data(), rt.release_digest())?
+        let data = rt.data().ok_or("Android requires a packaged QEMU")?;
+        crate::catalogue::load_android_archive(data, rt.release_digest())?
     } else {
         None
     };
@@ -2085,8 +2096,8 @@ pub fn launch(
         release.check_executable(&qemu)?;
         release.check_helpers(rt)?;
         release.check_chd(&qemu, &rt.qemu_img())?;
-    } else {
-        let keymap = rt.data().join("keymaps/en-us");
+    } else if let Some(data) = rt.data() {
+        let keymap = data.join("keymaps/en-us");
         if !keymap.is_file() {
             return Err(format!("packaged QEMU keymap missing: {}", keymap.display()).into());
         }
@@ -3008,7 +3019,7 @@ mod tests {
             runtime.qemu(),
             Path::new("/installed/lib").join(binary_name("qemu-system-mips64"))
         );
-        assert_eq!(runtime.data(), Path::new("/private/data"));
+        assert_eq!(runtime.data(), Some(Path::new("/private/data")));
         assert!(runtime.instigator().is_err());
     }
 
@@ -3024,7 +3035,7 @@ mod tests {
         assert_eq!(runtime.qemu(), Path::new("/lib/libqemu.so"));
         assert_eq!(runtime.qemu_img(), Path::new("/lib/libimg.so"));
         assert_eq!(runtime.machine_init(), Path::new("/lib/libinit.so"));
-        assert_eq!(runtime.data(), Path::new("/data/qemu"));
+        assert_eq!(runtime.data(), Some(Path::new("/data/qemu")));
     }
 
     #[cfg(unix)]
@@ -3358,12 +3369,11 @@ mod tests {
         assert_eq!(rt.qemu(), p_qemu);
         assert_eq!(rt.qemu_img(), p_img);
         assert_eq!(rt.machine_init(), p_init);
-        assert_eq!(rt.data(), prefix.join("share/origami/qemu"));
+        assert_eq!(rt.data(), Some(&*prefix.join("share/origami/qemu")));
 
         let meson = root.path().join("build");
         fs::create_dir_all(meson.join("tools/sgi")).unwrap();
         fs::create_dir_all(meson.join("pc-bios/keymaps")).unwrap();
-        fs::write(meson.join("pc-bios/keymaps/en-us"), "").unwrap();
         let m_qemu = meson.join(binary_name("qemu-system-mips64"));
         let m_init = meson
             .join("tools/sgi")
@@ -3377,8 +3387,8 @@ mod tests {
         assert_eq!(rt.qemu(), m_qemu);
         assert_eq!(rt.qemu_img(), packaged.qemu_img());
         assert_eq!(rt.machine_init(), m_init);
-        assert_eq!(rt.data(), meson.join("pc-bios"));
-        assert!(rt.data().join("keymaps/en-us").is_file());
+        assert!(rt.data_arguments().is_empty());
+        assert!(!rt.runner_arguments().contains(&"--qemu-data".into()));
         assert_eq!(rt.instigator().unwrap(), env_inst);
 
         let m_img = meson.join(binary_name("qemu-img"));

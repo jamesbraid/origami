@@ -80,7 +80,20 @@ repository's packaging notes describe.
 
 ### Before a QEMU release exists, or for a QEMU change
 
-Build an archive in a QEMU worktree (`python3 packaging/sgi-package.py`; see
+To try a QEMU change, run its build directory. There is nothing to package:
+
+```sh
+origami run -m my-octane -d --ephemeral --qemu ~/qemu/build
+```
+
+`ORIGAMI_QEMU` does the same for every command. The build directory supplies `qemu-system-mips64`,
+`tools/sgi/qemu-sgi-machine-init` and, if it has one, `qemu-img`. QEMU finds its
+own keymaps through `qemu-bundle/`, which Meson fills with absolute links to
+the source tree. Only `--display vnc` reads them. A tree built in a container
+at another path therefore cannot serve `--display vnc`: use the default
+display and `origami vnc`.
+
+To test the packaged product with the change, build an archive in a QEMU worktree (`python3 packaging/sgi-package.py`; see
 `packaging/README.md` there) and pass it in:
 
 ```sh

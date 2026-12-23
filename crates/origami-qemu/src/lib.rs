@@ -40,9 +40,8 @@ pub use runtime::Runtime;
 pub fn machines(runtime: &Runtime) -> Result<Machines> {
     let qemu = runtime.qemu();
     if runtime.release_digest().is_some() {
-        if let Some(release) =
-            catalogue::load_android_archive(runtime.data(), runtime.release_digest())?
-        {
+        let data = runtime.data().ok_or("Android requires a packaged QEMU")?;
+        if let Some(release) = catalogue::load_android_archive(data, runtime.release_digest())? {
             release.check_executable(&qemu)?;
             release.check_helpers(runtime)?;
         }
