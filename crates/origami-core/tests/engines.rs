@@ -1,6 +1,7 @@
 //! Which engine runs a machine, and moving one between two fake engines.
 
-use origami_core::{engine_options, put_on_engine, EngineOption};
+use origami_core::{create_product, engine_options, put_on_engine};
+use origami_core::{EngineOption, MachineSpec, ProductRequest};
 use origami_engine::fake::FakeEngine;
 use origami_engine::{Description, Engine, EngineStores};
 use origami_machine::{read_machine, write_machine, Drive, MachineFile, MachineInit, Part};
@@ -211,4 +212,37 @@ fn a_recorded_part_needs_a_stand_in_and_a_serial_does_not() {
     assert_eq!(parts, ["processor/0", "processor/0"]);
     let error = put_on_engine(&f.engines(), &f.dir, None, &["memory/0".into()]).unwrap_err();
     assert!(error.to_string().contains("needs no stand-in"), "{error}");
+}
+
+#[test]
+fn a_new_machine_goes_to_the_first_engine_that_can_build_it() {
+    let f = fixture(|machines| {
+        let topology = &mut machines.topologies[0];
+        topology.populations = vec![vec![2]];
+        topology.processors[0].populations = None;
+    });
+    let fake = f.fake.describe().unwrap();
+    let topology = &fake.topologies[0];
+    let create = |name: &str, processors| {
+        let mut spec = MachineSpec::new(f.root.path().join(name), "");
+        spec.firmware.boot_prom = Some(f.root.path().join("prom.bin"));
+        let request = ProductRequest {
+            product: topology.product().into(),
+            arrangement: Some(topology.name.clone()),
+            processors,
+        };
+        create_product(&f.engines(), &spec, &request)?;
+        origami_machine::read_machine(&spec.dir)
+    };
+    assert_eq!(create("one", None).unwrap().engine.id, "fake");
+    let two = create("two", Some(vec![2])).unwrap();
+    assert_eq!(
+        (&*two.engine.id, two.machine.population),
+        ("other", vec![2])
+    );
+    let error = create("three", Some(vec![3])).unwrap_err().to_string();
+    assert!(
+        error.contains("fake cannot build it") && error.contains("\nother cannot build it"),
+        "{error}"
+    );
 }

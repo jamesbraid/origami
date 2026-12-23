@@ -143,6 +143,18 @@ pub struct NetworkChange {
     pub mac: Option<String>,
 }
 
+/// A machine to create by what it is, for [`crate::create_product`], where
+/// [`MachineSpec`] names a preset.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProductRequest {
+    /// The product's id, such as `origin200`.
+    pub product: String,
+    /// One of the product's arrangements; the usual one if left out.
+    pub arrangement: Option<String>,
+    /// The processors on each node board; the engine's default if left out.
+    pub processors: Option<Vec<u32>>,
+}
+
 /// A machine to create.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineSpec {

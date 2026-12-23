@@ -1,5 +1,7 @@
-use clap::{Args, Parser, Subcommand, ValueEnum};
-use origami_core::{FirmwareRequest, GraphicsRequest, IdentityRequest, MachineSpec, NetworkChange};
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
+use origami_core::{
+    FirmwareRequest, GraphicsRequest, IdentityRequest, MachineSpec, NetworkChange, ProductRequest,
+};
 use origami_qemu::runtime::{Display, GpuUuid};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -39,7 +41,9 @@ pub enum Action {
         all: bool,
     },
     /// Create a machine configuration and acquire its verified PROM
-    #[command(after_help = "Example: origami create o200 --preset origin200-1")]
+    #[command(
+        after_help = "Examples:\n  origami create o200 --preset origin200-1\n  origami create o200 --product origin200 --processors 2 --processor r12000-270mhz-4mb"
+    )]
     Create(Box<CreateArgs>),
     /// Clone a stopped machine into a standalone copy
     #[command(after_help = "Example: origami clone o200 o200-copy")]
@@ -1062,14 +1066,29 @@ pub struct StopArgs {
 }
 
 #[derive(Debug, Args)]
+#[command(group(ArgGroup::new("machine_kind").required(true)))]
 pub struct CreateArgs {
     /// Destination machine directory
     #[arg(value_name = "DIR")]
     pub dir: PathBuf,
     /// Machine preset from origami presets
-    #[arg(long)]
-    pub preset: String,
-    /// Engine to create the machine for
+    #[arg(long, group = "machine_kind")]
+    pub preset: Option<String>,
+    /// SGI product instead of a preset, such as origin200; a wrong one lists them
+    #[arg(long, value_name = "ID", group = "machine_kind")]
+    pub product: Option<String>,
+    /// How the product is put together, such as origin200-dual; omit for the usual one
+    #[arg(long, value_name = "ID", requires = "product")]
+    pub arrangement: Option<String>,
+    /// Processors on each node board, such as 2,2
+    #[arg(
+        long,
+        value_name = "N,...",
+        value_delimiter = ',',
+        requires = "product"
+    )]
+    pub processors: Option<Vec<u32>>,
+    /// Engine to create the machine for; omit for one that can build it
     #[arg(long, value_enum)]
     pub engine: Option<EngineChoice>,
     #[command(flatten)]
@@ -1080,7 +1099,8 @@ impl CreateArgs {
     /// The machine this command line describes.
     pub fn spec(&self) -> Result<MachineSpec, String> {
         let options = &self.options;
-        let mut spec = MachineSpec::new(&self.dir, &self.preset);
+        let preset = self.preset.clone().unwrap_or_default();
+        let mut spec = MachineSpec::new(&self.dir, preset);
         spec.processor = options.processor.clone();
         spec.memory_per_node_mib = options.memory_per_node;
         spec.graphics = options.graphics.request()?;
@@ -1095,6 +1115,15 @@ impl CreateArgs {
         };
         Ok(spec)
     }
+
+    /// The machine by its product, where it is not named by a preset.
+    pub fn product(&self) -> Option<ProductRequest> {
+        Some(ProductRequest {
+            product: self.product.clone()?,
+            arrangement: self.arrangement.clone(),
+            processors: self.processors.clone(),
+        })
+    }
 }
 
 #[derive(Debug, Default, Args)]
@@ -1105,11 +1134,11 @@ pub struct CreateOptions {
     /// Local IO PROM for presets with a BASEIO or GIGAchannel board
     #[arg(long, value_name = "FILE")]
     pub io_prom: Option<PathBuf>,
-    /// Processor module, for presets that offer a choice (see origami presets)
+    /// Processor module, where there is a choice (see origami presets)
     #[arg(long, value_name = "ID")]
     pub processor: Option<String>,
     /// Memory per node in MiB
-    #[arg(long, value_name = "MiB")]
+    #[arg(long, visible_alias = "memory", value_name = "MiB")]
     pub memory_per_node: Option<u32>,
     #[command(flatten)]
     pub graphics: GraphicsArgs,

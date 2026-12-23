@@ -22,6 +22,7 @@ mod machine_set;
 mod networks;
 mod pipes;
 mod processor;
+mod product;
 mod runner;
 mod serial_wait;
 mod shares;

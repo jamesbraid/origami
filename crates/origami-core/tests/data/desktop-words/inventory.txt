@@ -72,11 +72,18 @@
 "stop the machine before cloning it"
 
 == origami-core/src/create.rs
+" or "
 "created {}"
+"it has no {arrangement}"
+"no engine here builds the product {product}; choose {products}"
+"no engine here builds the {product} arrangement {wanted}; choose {offered}"
 "the PROM console becomes the serial line when the PROM first initialises the NVRAM"
 "the PROM console is the serial line"
+"{arrangement} with {} does not take the processors {}; choose {}"
+"{id} cannot build it: {error}"
 "{pipe_count} graphics pipes need {} nodes, so the machine has {} nodes"
 "{} holds {} CPUs, so each node has {}"
+"{}, on {id}"
 
 == origami-core/src/engines.rs
 "\n{} can run it"
@@ -1871,8 +1878,8 @@
 
 == origami-machine/src/profiles.rs
 "no such topology"
+"{topology} has no processor module {id}, only {only}"
 "{topology} has no processor module {id}; choose {}"
-"{topology} offers no processor choice"
 "{} does not offer {id} with {population:?} CPUs per node"
 "{} does not offer {nodes} nodes of {} CPUs"
 

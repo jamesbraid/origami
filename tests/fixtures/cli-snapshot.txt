@@ -123,20 +123,23 @@ exit 0
 --- stdout
 Create a machine configuration and acquire its verified PROM
 
-Usage: origami create [OPTIONS] --preset <PRESET> <DIR>
+Usage: origami create [OPTIONS] <--preset <PRESET>|--product <ID>> <DIR>
 
 Arguments:
   <DIR>  Destination machine directory
 
 Options:
       --preset <PRESET>        Machine preset from origami presets
-      --engine <ENGINE>        Engine to create the machine for [possible values: qemu, iris]
       --json                   Emit structured JSON on stdout
+      --product <ID>           SGI product instead of a preset, such as origin200; a wrong one lists them
+      --arrangement <ID>       How the product is put together, such as origin200-dual; omit for the usual one
   -m, --machine <DIR_OR_ID>    Target machine directory, running session ID, or unique basename
+      --processors <N,...>     Processors on each node board, such as 2,2
+      --engine <ENGINE>        Engine to create the machine for; omit for one that can build it [possible values: qemu, iris]
       --prom <FILE>            Local boot PROM instead of a download
       --io-prom <FILE>         Local IO PROM for presets with a BASEIO or GIGAchannel board
-      --processor <ID>         Processor module, for presets that offer a choice (see origami presets)
-      --memory-per-node <MiB>  Memory per node in MiB
+      --processor <ID>         Processor module, where there is a choice (see origami presets)
+      --memory-per-node <MiB>  Memory per node in MiB [alias: --memory]
   -h, --help                   Print help
 
 Graphics options:
@@ -150,7 +153,9 @@ Hardware options:
       --emu-id <N>               The machine's emu-id, 1 to 2999, which derives the host id and default MAC
       --set <NAME[.SLOT]=VALUE>  Give a machine input its preset takes, such as board-id-word=0x4000, prid=0xe24 or, for a list, chassis-eeprom.0=FILE; repeatable. origami presets PRESET lists them
 
-Example: origami create o200 --preset origin200-1
+Examples:
+  origami create o200 --preset origin200-1
+  origami create o200 --product origin200 --processors 2 --processor r12000-270mhz-4mb
 --- stderr
 === origami clone --help
 exit 0

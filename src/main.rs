@@ -951,20 +951,29 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
         }
         Action::Create(args) => {
             let spec = args.spec()?;
+            if let Some(product) = args.product() {
+                let able: Vec<&dyn Engine> = match args.engine {
+                    Some(choice) => vec![engines.by_choice(choice)],
+                    None => vec![&engines.qemu, &engines.iris],
+                };
+                let report = origami_core::create_product(&able, &spec, &product)?;
+                emit(&report, json_out);
+                return Ok(());
+            }
             let engine: &dyn Engine = match args.engine {
                 Some(choice) => {
                     let chosen = engines.by_choice(choice);
                     let cat = chosen.describe()?;
-                    origami_machine::preset(&cat, &args.preset).map_err(|_| {
+                    origami_machine::preset(&cat, &spec.preset).map_err(|_| {
                         format!(
                             "engine {} does not offer preset '{}'",
                             choice.as_str(),
-                            args.preset
+                            spec.preset
                         )
                     })?;
                     chosen
                 }
-                None => engines.for_preset(&args.preset),
+                None => engines.for_preset(&spec.preset),
             };
             if engine.info().id == origami_iris::ENGINE && !iris_available() {
                 return Err(format!("cannot create an iris machine: {NO_IRIS}").into());

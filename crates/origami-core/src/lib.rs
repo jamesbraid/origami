@@ -26,7 +26,7 @@ mod upgrade;
 
 pub use change::{apply_change, apply_changes, nvram_read, Change};
 pub use clone::clone_machine;
-pub use create::create;
+pub use create::{create, create_product};
 pub use engines::{
     choose_engine, engine_options, engine_report, put_on_engine, Chosen, EngineOption,
 };
@@ -37,7 +37,7 @@ pub use origami_machine::PortForward;
 pub use report::{Incomplete, Kind, Line, Report, Stream};
 pub use spec::{
     DriveKind, DriveRequest, FirmwareRequest, GraphicsRequest, IdentityRequest, MachineSpec,
-    NetworkChange, NetworkMode, Protocol,
+    NetworkChange, NetworkMode, ProductRequest, Protocol,
 };
 pub use status::Status;
 pub use upgrade::upgrade;

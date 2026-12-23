@@ -1,14 +1,17 @@
 //! Creating a machine from a [`MachineSpec`].
 
 use crate::change::apply_changes;
-use crate::spec::MachineSpec;
+use crate::spec::{MachineSpec, ProductRequest};
 use crate::{Change, Report};
 use origami_engine::{Engine, EngineStores};
 use origami_machine::{
-    graphics, nvram, preset, profiles, read_machine, validate_create_inputs, write_machine, Build,
-    Identity, MachineCreateOptions, MachineInit, Result,
+    graphics, listing, nvram, preset, profiles, read_machine, validate_create_inputs, vocabulary,
+    write_machine, Build, ConfigurationId, Description, Identity, MachineCreateOptions,
+    MachineInit, Result,
 };
+use std::collections::BTreeMap;
 use std::fs;
+use std::sync::Arc;
 
 /// Create the machine `spec` describes. Validates the whole request before
 /// it downloads firmware or writes anything, and leaves no directory behind
@@ -17,6 +20,137 @@ pub fn create(engine: &dyn Engine, spec: &MachineSpec) -> Result<Report> {
     let machines = engine.describe()?;
     let preset_offer = preset(&machines, &spec.preset)?;
     create_from(engine, &machines, spec, &preset_offer)
+}
+
+/// Create the machine `request` describes on the first of `engines` that can
+/// build it, with everything else as `spec` says; its preset is not read.
+pub fn create_product(
+    engines: &[&dyn Engine],
+    spec: &MachineSpec,
+    request: &ProductRequest,
+) -> Result<Report> {
+    let described: Vec<_> = engines
+        .iter()
+        .map(|engine| (*engine, engine.describe()))
+        .collect();
+    let known: Vec<_> = described
+        .iter()
+        .filter_map(|(_, machines)| machines.as_ref().ok())
+        .collect();
+    if known.is_empty() {
+        let errors = described.iter().filter_map(|(_, m)| m.as_ref().err());
+        let errors: Vec<_> = errors.map(ToString::to_string).collect();
+        return Err(errors.join("\n").into());
+    }
+    let arrangement = arrangement(&known, request)?;
+    let mut spec = MachineSpec {
+        preset: String::new(),
+        ..spec.clone()
+    };
+    let given = std::mem::take(&mut spec.settings);
+    let mut refusals = vec![];
+    for (engine, machines) in &described {
+        let id = engine.info().id;
+        let resolved = machines.as_ref().map_err(ToString::to_string);
+        let resolved = resolved.and_then(|machines| {
+            spec.settings = starter_inputs(&id, arrangement, given.clone());
+            configuration(machines, arrangement, &spec, request)
+                .and_then(|build| Ok((machines, plan(machines, &spec, &build)?.offer, build)))
+                .map_err(|error| error.to_string())
+        });
+        match resolved {
+            Ok((machines, whole, build)) => {
+                let mut report = create_from(*engine, machines, &spec, &build)?;
+                report.detail(format!("{}, on {id}", listing::build_label(&whole)));
+                return Ok(report);
+            }
+            Err(error) => refusals.push(format!("{id} cannot build it: {error}")),
+        }
+    }
+    Err(refusals.join("\n").into())
+}
+
+/// The arrangement `request` names, or the product's usual one, where any
+/// engine builds it.
+fn arrangement<'a>(known: &[&'a Arc<Description>], request: &ProductRequest) -> Result<&'a str> {
+    let product = &request.product;
+    let topologies = || known.iter().flat_map(|machines| &machines.topologies);
+    let mut offered: Vec<&str> = vec![];
+    for topology in topologies().filter(|t| t.product() == product) {
+        if !offered.contains(&&*topology.name) {
+            offered.push(&topology.name);
+        }
+    }
+    if offered.is_empty() {
+        let mut products: Vec<_> = topologies().map(|t| t.product()).collect();
+        products.sort_unstable();
+        products.dedup();
+        let products = products.join(", ");
+        return Err(
+            format!("no engine here builds the product {product}; choose {products}").into(),
+        );
+    }
+    let usual = vocabulary::get().arrangement(product, None);
+    let wanted = request.arrangement.as_deref();
+    let wanted = wanted.or(usual.map(|usual| usual.id.as_str()));
+    let found = wanted.map_or(Some(&offered[0]), |id| offered.iter().find(|t| **t == id));
+    found.copied().ok_or_else(|| {
+        let wanted = wanted.unwrap_or_default();
+        let offered = offered.join(", ");
+        format!("no engine here builds the {product} arrangement {wanted}; choose {offered}").into()
+    })
+}
+
+/// The inputs a starter with this arrangement sets on the engine, under
+/// `given`.
+fn starter_inputs(
+    engine: &str,
+    arrangement: &str,
+    given: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let starters = vocabulary::get().starters.iter();
+    starters
+        .filter(|starter| starter.arrangement == arrangement)
+        .fold(given, |given, starter| {
+            profiles::preset_inputs(engine, &starter.id, given)
+        })
+}
+
+fn configuration(
+    machines: &Description,
+    arrangement: &str,
+    spec: &MachineSpec,
+    request: &ProductRequest,
+) -> Result<Build> {
+    let topology = machines
+        .topology(arrangement)
+        .ok_or_else(|| format!("it has no {arrangement}"))?;
+    let processor = match &spec.processor {
+        Some(id) => profiles::processor_option(machines, arrangement, id)?,
+        None => topology.default_processor()?,
+    };
+    let offered = topology.populations_of(processor);
+    let population = request.processors.as_ref().or(offered.first());
+    let population = population.cloned().unwrap_or_default();
+    let id = ConfigurationId {
+        arrangement: arrangement.into(),
+        population,
+        processor: Some(processor.id.clone()),
+    };
+    machines.configuration(&id).ok_or_else(|| {
+        let spell = |population: &Vec<u32>| {
+            let counts: Vec<_> = population.iter().map(u32::to_string).collect();
+            counts.join(",")
+        };
+        let offered: Vec<_> = offered.iter().map(spell).collect();
+        format!(
+            "{arrangement} with {} does not take the processors {}; choose {}",
+            processor.id,
+            spell(&id.population),
+            offered.join(" or ")
+        )
+        .into()
+    })
 }
 
 /// [`create`] for a machine that starts from `preset_offer`; `spec.preset`
@@ -39,13 +173,16 @@ pub(crate) fn create_from_reserved(
     create_from_inner(engine, machines, spec, preset_offer, true)
 }
 
-fn create_from_inner(
-    engine: &dyn Engine,
-    machines: &origami_machine::Description,
-    spec: &MachineSpec,
-    preset_offer: &Build,
-    reserved: bool,
-) -> Result<Report> {
+/// A request resolved against one engine's description.
+struct Plan {
+    offer: Build,
+    /// Whether the pipes needed more nodes than were asked for.
+    nodes_added: bool,
+    pipes: Vec<graphics::Pipe>,
+    inputs: BTreeMap<String, String>,
+}
+
+fn plan(machines: &Description, spec: &MachineSpec, preset_offer: &Build) -> Result<Plan> {
     let offer = match &spec.processor {
         Some(processor) => profiles::with_processor(machines, preset_offer, processor)?,
         None => preset_offer.clone(),
@@ -73,19 +210,39 @@ fn create_from_inner(
         _ => (offer, false),
     };
     let pipes = graphics::select(machines, &offer.topology, offer.nodes, &request)?;
-    let pipe_count = pipes.len();
     let inputs = origami_machine::settings::resolve(
         machines,
         &offer,
         profiles::preset_inputs(&machines.engine, &spec.preset, spec.settings.clone()),
     )?;
-    if reserved {
-        origami_machine::validate_create_settings(
-            &offer,
-            spec.memory_per_node_mib,
-            spec.identity.mac.as_deref(),
-        )?;
-    } else {
+    origami_machine::validate_create_settings(
+        &offer,
+        spec.memory_per_node_mib,
+        spec.identity.mac.as_deref(),
+    )?;
+    Ok(Plan {
+        offer,
+        nodes_added,
+        pipes,
+        inputs,
+    })
+}
+
+fn create_from_inner(
+    engine: &dyn Engine,
+    machines: &origami_machine::Description,
+    spec: &MachineSpec,
+    preset_offer: &Build,
+    reserved: bool,
+) -> Result<Report> {
+    let Plan {
+        offer,
+        nodes_added,
+        pipes,
+        inputs,
+    } = plan(machines, spec, preset_offer)?;
+    let pipe_count = pipes.len();
+    if !reserved {
         validate_create_inputs(
             &spec.dir,
             &offer,

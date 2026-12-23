@@ -121,7 +121,8 @@ pub fn processor_option<'a>(
     }
     let options = found.map_or(&[][..], |t| &t.processors);
     if options.len() < 2 {
-        return Err(format!("{topology} offers no processor choice").into());
+        let only = options.first().map_or("none", |option| &option.id);
+        return Err(format!("{topology} has no processor module {id}, only {only}").into());
     }
     let ids: Vec<_> = options.iter().map(|o| o.id.as_str()).collect();
     Err(format!(
