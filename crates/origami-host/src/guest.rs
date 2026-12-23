@@ -24,6 +24,7 @@ pub const CLASSIFY_TAIL_BYTES: usize = 4096;
 /// Prompt string set on normalized POSIX `/bin/sh` sessions.
 pub const NORMALIZED_PROMPT: &str = "ORIGAMIsh> ";
 
+const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL_STEP: Duration = Duration::from_millis(150);
 /// `ps` keeps a one-CPU guest busy, so starting a desktop is not polled any faster.
@@ -497,10 +498,14 @@ pub fn classify_console(tail: &str) -> ClassifiedPrompt {
     }
 }
 
-/// Read the last `max_bytes` from `broker`'s ring and classify its prompt.
+/// Classify the prompt at the end of `broker`'s ring. A prompt from before this
+/// boot does not count: the guest is no longer at it.
 pub fn classify_broker<S: InputSink>(broker: &Broker<S>) -> ClassifiedPrompt {
     let head = broker.ring().head();
-    let start = head.saturating_sub(CLASSIFY_TAIL_BYTES as u64);
+    let start = head
+        .saturating_sub(CLASSIFY_TAIL_BYTES as u64)
+        .max(broker.live_from())
+        .max(broker.boot_offset());
     let mut reader = broker.reader_at(start);
     let mut buf = vec![0u8; CLASSIFY_TAIL_BYTES];
     let o = reader.read(&mut buf);
@@ -845,6 +850,21 @@ fn read_after_end<S: InputSink>(
     }
 }
 
+/// Stop a command that ran out of time, so the next one finds a shell.
+fn interrupt<S: InputSink>(session: &mut LeaseSession<S>) -> GuestError {
+    let since = session.ring_head();
+    let stopped = session.send_str("\x03").is_ok()
+        && session
+            .wait_pattern(NORMALIZED_PROMPT, INTERRUPT_TIMEOUT, since)
+            .is_ok();
+    let fate = if stopped {
+        "was interrupted"
+    } else {
+        "did not stop for Ctrl-C and still has the console"
+    };
+    GuestError::Timeout(format!("the command ran out of time and {fate}"))
+}
+
 fn exec_inline<S: InputSink>(
     session: &mut LeaseSession<S>,
     command: &str,
@@ -873,7 +893,11 @@ fn exec_inline<S: InputSink>(
         )
     };
     session.send_str(&cmd)?;
-    let end_off = session.wait_pattern(&end, timeout, start)?;
+    let end_off = match session.wait_pattern(&end, timeout, start) {
+        Ok(off) => off,
+        Err(GuestError::Timeout(_)) => return Err(interrupt(session)),
+        Err(e) => return Err(e),
+    };
     let raw = read_after_end(session, start, end_off, &end);
     let stdout = normalize_crlf(extract_between(&raw, &beg, &end)?);
     let after_end = &raw[raw.find(&end).unwrap() + end.len()..];
@@ -992,7 +1016,13 @@ pub fn boot_to_with_desktop<S: InputSink>(
                     }
                     _ => {}
                 }
-                let _ = session.wait_change(h, POLL_STEP.min(remaining(deadline)?));
+                let left = remaining(deadline).map_err(|_| {
+                    GuestError::Timeout(
+                        "no PROM prompt on the serial console; a machine with graphics may show it on its screen instead (see origami screen shot)"
+                            .into(),
+                    )
+                })?;
+                let _ = session.wait_change(h, POLL_STEP.min(left));
             }
             BootTarget::Login => {
                 if matches!(
@@ -1456,6 +1486,10 @@ mod tests {
             let s = String::from_utf8_lossy(data);
             r.pending.push_str(&s);
             let mut emit = String::new();
+            if r.pending.contains('\x03') {
+                r.pending.clear();
+                emit.push_str(&format!("^C\r\n{NORMALIZED_PROMPT}"));
+            }
             while let Some(pos) = r.pending.find(['\r', '\n']) {
                 let line = r.pending[..pos].to_owned();
                 r.pending.drain(..=pos);
@@ -1506,6 +1540,7 @@ mod tests {
                             emit.push_str(&format!("B64=1\r\n{NORMALIZED_PROMPT}"));
                         } else if line.contains("&&echo CKSUM=1") {
                             emit.push_str(&format!("CKSUM=1\r\n{NORMALIZED_PROMPT}"));
+                        } else if line.contains("sleep 1000") {
                         } else if line.replace("''", "").contains("_OB_") {
                             let stripped = line.replace("''", "");
                             let xb = extract_tok(&stripped, "_OB_");
@@ -1570,9 +1605,44 @@ mod tests {
             dm_running: false,
             wm_running: false,
         }));
-        let (broker, writer) = Broker::new(Config::default(), banner, MockSink(state.clone()));
+        let (broker, mut writer) = Broker::new(Config::default(), b"", MockSink(state.clone()));
+        writer.append(banner);
         state.lock().unwrap().writer = Arc::new(Mutex::new(writer));
         (broker, state)
+    }
+
+    #[test]
+    fn a_command_that_times_out_leaves_the_shell_free() {
+        let (broker, _state) = setup_broker("shell", b"ORIGAMIsh> ");
+        let mut session = LeaseSession::acquire(&broker, None, false).unwrap();
+        let mut run = |cmd, ms| {
+            exec(
+                &mut session,
+                cmd,
+                &LoginOpts::default(),
+                Duration::from_millis(ms),
+            )
+        };
+        let err = run("sleep 1000", 500).unwrap_err().to_string();
+        assert!(err.contains("was interrupted"), "{err}");
+        assert_eq!(run("ps -ef", 5000).unwrap().exit_code, 0);
+    }
+
+    #[test]
+    fn a_prompt_from_before_a_restart_is_ignored() {
+        let state = Arc::new(Mutex::new(MockResponder {
+            writer: Arc::new(Mutex::new(crate::broker::ring::new(1024).0)),
+            pending: String::new(),
+            state: "shell",
+            dm_running: false,
+            wm_running: false,
+        }));
+        let (broker, mut writer) = Broker::new(Config::default(), b"ORIGAMIsh> ", MockSink(state));
+        assert_eq!(classify_broker(&broker).state, GuestState::Unknown);
+        writer.append(b"ORIGAMIsh> ");
+        assert_eq!(classify_broker(&broker).state, GuestState::UnixShell);
+        broker.mark_boot();
+        assert_eq!(classify_broker(&broker).state, GuestState::Unknown);
     }
 
     struct MockDesktopScreen {

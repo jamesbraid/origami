@@ -940,22 +940,27 @@ impl Host {
             let (_line, mut sess) = self.guest_lease(&params.line, params.take_lease)?;
             let parent_stmt = mkdir_parent_stmt(remote_path);
             let q_dst = sh_quote(remote_path);
+            // IRIX's mediad mounts the disc on /CDROM itself, a few seconds after it
+            // arrives, and the drive stays locked until the disc is ejected.
             let script = format!(
-                "_mp=/tmp/.origami-cd\n\
+                "_mp=/tmp/.origami-cd; _at=; _n=0\n\
                  mkdir -p \"$_mp\"\n\
-                 _ok=0\n\
-                 for _d in /dev/dsk/dks*d*vol /dev/cdrom /dev/sr*; do\n\
-                   [ -b \"$_d\" ] || [ -c \"$_d\" ] || continue\n\
-                   if mount -r -t iso9660 \"$_d\" \"$_mp\" 2>/dev/null || mount -r -t cdfs \"$_d\" \"$_mp\" 2>/dev/null; then\n\
-                     if [ -f \"$_mp/{iso_name}\" ]; then _ok=1; break; fi\n\
+                 while [ -z \"$_at\" ] && [ $_n -lt 10 ]; do\n\
+                   for _d in /dev/rdsk/dks*d*vol /dev/cdrom /dev/sr*; do\n\
+                     [ -f /CDROM/{iso_name} ] && _at=/CDROM && break\n\
+                     [ -b \"$_d\" ] || [ -c \"$_d\" ] || continue\n\
+                     mount -r -t iso9660 \"$_d\" \"$_mp\" >/dev/null 2>&1 || continue\n\
+                     [ -f \"$_mp/{iso_name}\" ] && _at=$_mp && break\n\
                      umount \"$_mp\" 2>/dev/null\n\
-                   fi\n\
+                   done\n\
+                   _n=`expr $_n + 1`; [ -n \"$_at\" ] || sleep 1\n\
                  done\n\
-                 if [ \"$_ok\" -ne 1 ]; then rmdir \"$_mp\" 2>/dev/null; echo ORIGAMI_NO_CD; exit 1; fi\n\
+                 if [ -z \"$_at\" ]; then rmdir \"$_mp\"; echo no disc could be mounted; exit 1; fi\n\
                  {parent_stmt}\
-                 cp \"$_mp/{iso_name}\" {q_dst}; _rc=$?\n\
-                 umount \"$_mp\" 2>/dev/null\n\
+                 cp \"$_at/{iso_name}\" {q_dst}; _rc=$?\n\
+                 umount \"$_at\"\n\
                  rmdir \"$_mp\" 2>/dev/null\n\
+                 eject >/dev/null 2>&1\n\
                  [ \"$_rc\" -eq 0 ] || exit \"$_rc\"\n\
                  cksum {q_dst}\n"
             );
@@ -1152,6 +1157,10 @@ impl Host {
                 "BatchMode=yes",
                 "-o",
                 "StrictHostKeyChecking=no",
+                "-o",
+                "UserKnownHostsFile=/dev/null",
+                "-o",
+                "ConnectTimeout=15",
                 "-P",
                 &port.to_string(),
             ])
@@ -1257,6 +1266,10 @@ impl Host {
                 "BatchMode=yes",
                 "-o",
                 "StrictHostKeyChecking=no",
+                "-o",
+                "UserKnownHostsFile=/dev/null",
+                "-o",
+                "ConnectTimeout=15",
                 "-P",
                 &port.to_string(),
             ])

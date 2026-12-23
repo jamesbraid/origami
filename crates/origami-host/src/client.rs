@@ -495,6 +495,28 @@ pub fn guest_cp_put(
         .map_err(|e| format!("guest cp: {e}").into())
 }
 
+/// Creates its file at the first byte, so a refused copy leaves an old file alone.
+struct CreateOnWrite<'a>(&'a Path, Option<std::fs::File>);
+
+impl CreateOnWrite<'_> {
+    fn open(&mut self) -> std::io::Result<&mut std::fs::File> {
+        if self.1.is_none() {
+            self.1 = Some(std::fs::File::create(self.0)?);
+        }
+        Ok(self.1.as_mut().expect("just opened"))
+    }
+}
+
+impl Write for CreateOnWrite<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.open()?.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.1.as_mut().map_or(Ok(()), Write::flush)
+    }
+}
+
 /// Pull a guest file to a local path via `GET /v1/guest/files`.
 pub fn guest_cp_get(
     dir: &Path,
@@ -507,11 +529,12 @@ pub fn guest_cp_get(
     if let Some(parent) = local_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
-    let mut file = std::fs::File::create(local_path)?;
+    let mut file = CreateOnWrite(local_path, None);
     let mut client = guest_client(dir, Duration::from_secs(120))?;
     let (bytes, transport, crc) = client
         .guest_get_file(remote_path, via, line, take_lease, None, None, &mut file)
         .map_err(|e| format!("guest cp: {e}"))?;
+    file.open()?;
     Ok(serde_json::json!({
         "path": remote_path,
         "local": local_path.display().to_string(),
@@ -989,6 +1012,22 @@ fn copy_flushing(from: &mut impl Read, to: &mut impl Write) -> io::Result<()> {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_that_sends_nothing_leaves_the_old_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kept");
+        std::fs::write(&path, "old").unwrap();
+        drop(CreateOnWrite(&path, None));
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        CreateOnWrite(&path, None).write_all(b"new").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
     }
 }
 
