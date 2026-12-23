@@ -2110,6 +2110,10 @@ pub fn launch(
         run_record::copy_stores_for_ephemeral(dir, state_dir, &offering.storage)?;
     }
     let lock = run_record::lock_for_edit(state_dir, "starting it again")?;
+    if let Some(rtc_choice) = options.rtc.as_deref().or(file.machine.rtc.as_deref()) {
+        let rtc = origami_machine::parse_rtc(rtc_choice)?;
+        origami_machine::nvram::sync_ip27_rtc(state_dir, offering, &rtc)?;
+    }
     if options.foreground {
         let _ = fs::remove_file(&cancel_file);
         file_counts.set(true);

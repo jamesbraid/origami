@@ -50,6 +50,17 @@ const BASEIO_TOPOLOGIES: &[&str] = &[
     "tezro-one-processor",
 ];
 const OCTANE_TOPOLOGIES: &[&str] = &["octane", "octane2"];
+const IP27_TOPOLOGIES: &[&str] = &[
+    "origin200",
+    "origin200-dual",
+    "origin200-gigachannel",
+    "origin2000-deskside",
+    "origin2000-rack",
+    "onyx2-deskside",
+    "onyx2-rack",
+];
+const IP27_LEAP_CYCLE_OFFSET: usize = 0x3883;
+const IP27_CLOCK_CELLS: std::ops::RangeInclusive<usize> = 0x7ff9..=0x7fff;
 
 /// The store holding the console node's environment. A two-node Origin 200
 /// has a second Timekeeper, but its PROM reads the environment from the first.
@@ -536,16 +547,77 @@ pub fn apply_first_boot(
     Ok(applied)
 }
 
+/// Update an IP27 M48T35 image's leap-cycle record and BASEIO checksum to match `year`/`month`.
+pub fn sync_ip27_leap_cycle(bytes: &mut [u8], year: i32, month: u8) -> Result<()> {
+    if bytes.len() != Layout::BaseIo.size() {
+        return Err(format!(
+            "NVRAM store is {} bytes; expected {}",
+            bytes.len(),
+            Layout::BaseIo.size()
+        )
+        .into());
+    }
+    if year < 1970 || !(1..=12).contains(&month) {
+        return Err(format!("invalid IP27 RTC date {year:04}-{month:02}").into());
+    }
+    // Matches QEMU hw/rtc/m48t35-ip27.c (year_base = 1970, month 1..=12).
+    let rem = ((year - 1970) % 100) % 4;
+    bytes[IP27_LEAP_CYCLE_OFFSET] =
+        if (rem == 2 && month >= 3) || rem == 3 || (rem == 0 && month <= 2) {
+            2
+        } else {
+            1
+        };
+    bytes[Layout::BaseIo.checksum_offset()] = Layout::BaseIo.checksum(bytes);
+    Ok(())
+}
+
+/// Sync an IP27 M48T35 store's leap-cycle record and clear saved clock cells for an explicit RTC date.
+pub fn sync_ip27_rtc(dir: &Path, offering: &Offering, rtc: &crate::RtcSpec) -> Result<()> {
+    let crate::RtcSpec::DateTime(ts) = rtc else {
+        return Ok(());
+    };
+    if !IP27_TOPOLOGIES.contains(&offering.topology.as_str())
+        || !offering
+            .storage
+            .iter()
+            .any(|item| item.name == STORE && item.size == Layout::BaseIo.size() as u64)
+    {
+        return Ok(());
+    }
+    let year: i32 = ts[0..4].parse()?;
+    let month: u8 = ts[5..7].parse()?;
+    let path = store_path(dir);
+    let data = fs::read(&path)?;
+    if data.len() != Layout::BaseIo.size() {
+        return Ok(());
+    }
+    let mut updated = data.clone();
+    let checksum_ok = updated[Layout::BaseIo.checksum_offset()] == Layout::BaseIo.checksum(&updated);
+    if checksum_ok || updated[IP27_LEAP_CYCLE_OFFSET] != 0 {
+        sync_ip27_leap_cycle(&mut updated, year, month)?;
+    }
+    // Zero saved clock cells so m48t35_restore_clock follows -rtc base=... instead.
+    updated[IP27_CLOCK_CELLS].fill(0);
+    if updated != data {
+        write_store(&path, &updated)?;
+    }
+    Ok(())
+}
+
+fn write_store(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    fs::set_permissions(file.path(), fs::metadata(path)?.permissions())?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
 /// Replace `dir`'s store with `store`, so an interrupted write leaves the
 /// old one in place.
 pub fn save(dir: &Path, store: &Store) -> Result<()> {
-    let path = store_path(dir);
-    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-    fs::set_permissions(file.path(), fs::metadata(&path)?.permissions())?;
-    file.write_all(store.bytes())?;
-    file.as_file().sync_all()?;
-    file.persist(&path).map_err(|error| error.error)?;
-    Ok(())
+    write_store(&store_path(dir), store.bytes())
 }
 
 #[cfg(test)]
@@ -795,5 +867,48 @@ mod tests {
         let done = prefer_serial_console(dir.path(), &o2, &mut file).unwrap();
         assert_eq!(done, Console::Unsupported);
         assert!(file.firstboot.is_none());
+    }
+
+    #[test]
+    fn ip27_leap_cycle_syncs_and_leaves_fuel_untouched() {
+        let mut data = ORIGIN200.to_vec();
+        sync_ip27_leap_cycle(&mut data, 2005, 6).unwrap();
+        assert_eq!(data[IP27_LEAP_CYCLE_OFFSET], 2);
+        assert!(store(Layout::BaseIo, &data).checksum_valid());
+
+        sync_ip27_leap_cycle(&mut data, 2026, 12).unwrap();
+        assert_eq!(data[IP27_LEAP_CYCLE_OFFSET], 1);
+        assert!(store(Layout::BaseIo, &data).checksum_valid());
+
+        let machines = crate::test_machines();
+        let origin = crate::preset(&machines, "origin200-1").unwrap();
+        let fuel = crate::preset(&machines, "fuel-1").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("state")).unwrap();
+
+        let mut initial = vec![0u8; 0x8000];
+        initial[IP27_LEAP_CYCLE_OFFSET] = 1;
+        initial[Layout::BaseIo.checksum_offset()] = Layout::BaseIo.checksum(&initial);
+        initial[IP27_CLOCK_CELLS].copy_from_slice(&[0x12, 0x34, 0x12, 0x01, 0x22, 0x12, 0x26]);
+        fs::write(store_path(dir.path()), &initial).unwrap();
+
+        let rtc = crate::RtcSpec::DateTime("2005-06-15T12:00:00".into());
+        sync_ip27_rtc(dir.path(), fuel, &rtc).unwrap();
+        assert_eq!(fs::read(store_path(dir.path())).unwrap(), initial);
+
+        sync_ip27_rtc(dir.path(), origin, &rtc).unwrap();
+        let patched = fs::read(store_path(dir.path())).unwrap();
+        assert_eq!(patched[IP27_LEAP_CYCLE_OFFSET], 2);
+        assert_eq!(
+            patched[Layout::BaseIo.checksum_offset()],
+            Layout::BaseIo.checksum(&patched)
+        );
+        assert!(patched[IP27_CLOCK_CELLS].iter().all(|&b| b == 0));
+
+        // Blank invalid store stays untouched.
+        let blank = vec![0u8; 0x8000];
+        fs::write(store_path(dir.path()), &blank).unwrap();
+        sync_ip27_rtc(dir.path(), origin, &rtc).unwrap();
+        assert_eq!(fs::read(store_path(dir.path())).unwrap(), blank);
     }
 }
