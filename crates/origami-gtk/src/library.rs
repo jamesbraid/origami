@@ -2,7 +2,7 @@
 //! `machine.toml`. This is the app's own scan until the core facade owns the
 //! library; it reads the same files and the same format the CLI writes.
 
-use origami_core::facade::{MachineSummary, ShownState};
+use origami_core::facade::{MachineState, MachineSummary, ShownState};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
@@ -73,6 +73,22 @@ pub fn entries(core: &origami_core::facade::Core) -> Vec<Entry> {
         })
         .collect();
     out
+}
+
+/// Whether the listing says another program runs the machine.
+pub fn left_running(e: &Entry) -> bool {
+    e.summary
+        .as_ref()
+        .is_some_and(|m| m.state == MachineState::LeftRunning)
+}
+
+/// What another program can change about the library: which machines there are,
+/// their names, and whether one was left running.
+pub fn outline(entries: &[Entry]) -> Vec<(&Path, &str, bool)> {
+    entries
+        .iter()
+        .map(|e| (e.dir.as_path(), e.name.as_str(), left_running(e)))
+        .collect()
 }
 
 /// One machine as the core lists it now, for a refresh after an edit.
@@ -165,5 +181,12 @@ mod tests {
         std::fs::write(dir.join("machine.toml"), "format = 99\n").unwrap();
         assert!(read(&dir).error.is_some());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_machine_made_elsewhere_changes_the_outline() {
+        let one = [read(Path::new("/library/o200"))];
+        let two = [one[0].clone(), read(Path::new("/library/indy"))];
+        assert_ne!(outline(&one), outline(&two));
     }
 }

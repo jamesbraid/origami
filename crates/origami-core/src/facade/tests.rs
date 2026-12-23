@@ -1521,6 +1521,29 @@ fn a_machine_another_process_runs_is_listed_as_left_running() {
 }
 
 #[test]
+fn start_attaches_to_a_machine_left_running() {
+    let f = fixture();
+    let machine = f.core.open_machine(&f.create("l", "fake.1")).unwrap();
+    let dir = Path::new(machine.key());
+    let _lock = origami_machine::control::lock_for_edit(dir, "t").unwrap();
+    origami_machine::control::write(dir, &Default::default()).unwrap();
+    let ended = machine.start().unwrap().wait(Some(WAIT));
+    assert!(matches!(ended, OperationState::Succeeded), "{ended:?}");
+}
+
+#[test]
+fn stop_powers_off_a_machine_left_running() {
+    let f = fixture();
+    let machine = f.core.open_machine(&f.create("l", "fake.1")).unwrap();
+    let dir = Path::new(machine.key());
+    let _lock = origami_machine::control::lock_for_edit(dir, "t").unwrap();
+    origami_machine::control::write(dir, &Default::default()).unwrap();
+    let ended = machine.stop(StopKind::Clean).unwrap().wait(Some(WAIT));
+    assert!(matches!(ended, OperationState::Succeeded), "{ended:?}");
+    assert_eq!(machine.view().state, MachineState::Exited);
+}
+
+#[test]
 fn an_edit_of_a_machine_another_process_runs_is_busy() {
     let f = fixture();
     let machine = f.core.open_machine(&f.create("l", "fake.1")).unwrap();

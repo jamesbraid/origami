@@ -131,6 +131,8 @@ impl ImageForm {
         file.add_suffix(&badge);
         let place = adw::ComboRow::builder()
             .title(UiString::WhereShouldTheDiskLive.text())
+            // Under the title the choice has the row's width and is not cut off.
+            .use_subtitle(true)
             .model(&gtk::StringList::new(
                 &labels.place.iter().map(String::as_str).collect::<Vec<_>>(),
             ))
@@ -138,6 +140,7 @@ impl ImageForm {
         place.set_widget_name("disk.place");
         let keep = adw::ComboRow::builder()
             .title(UiString::HowShouldChangesBeKept.text())
+            .use_subtitle(true)
             .model(&gtk::StringList::new(
                 &labels.keep.iter().map(String::as_str).collect::<Vec<_>>(),
             ))

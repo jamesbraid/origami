@@ -1402,7 +1402,7 @@ impl Core {
 
 /// Another process's runner holds the lock and has a run record; an edit
 /// holds the lock with no record.
-fn left_running(dir: &Path) -> bool {
+pub(super) fn left_running(dir: &Path) -> bool {
     origami_machine::control::is_locked(dir).unwrap_or(false)
         && origami_machine::control::read(dir).is_ok()
 }

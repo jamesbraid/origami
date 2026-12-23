@@ -295,6 +295,28 @@ pub fn rescan(app: &Rc<App>) {
     window::rebuild_library(app);
 }
 
+/// The command line can change the library while the window is away, and
+/// nothing tells the app.
+pub fn rescan_if_changed(app: &Rc<App>) {
+    let listed = library::entries(&app.core);
+    if library::outline(&listed) != library::outline(&app.library.borrow()) {
+        rescan(app);
+    }
+    // An open page has its own state, which the list does not reach.
+    let open: Vec<_> = app.machines.borrow().clone();
+    for m in open {
+        let left = listed
+            .iter()
+            .any(|e| e.dir == m.dir && library::left_running(e));
+        let marked = m.left_running.get();
+        if let Some(left) = m.state.get().marked_elsewhere(marked, left) {
+            m.left_running.set(left);
+            m.apply_state();
+            window::rebuild_hero(&m);
+        }
+    }
+}
+
 pub fn find_entry(app: &App, name: &str) -> Option<Entry> {
     app.library
         .borrow()
@@ -467,7 +489,7 @@ pub fn ensure(app: &Rc<App>, entry: &Entry) -> Option<Rc<MachineUi>> {
 }
 
 pub fn start(app: &Rc<App>, m: &Rc<MachineUi>) {
-    if m.state.get().is_up() {
+    if !m.state.get().startable() {
         return;
     }
     m.left_running.set(false);
@@ -493,6 +515,7 @@ pub fn start(app: &Rc<App>, m: &Rc<MachineUi>) {
 pub fn stop(app: &Rc<App>, m: &Rc<MachineUi>, how: StopKind) {
     match m.machine.stop(how) {
         Ok(op) => {
+            m.left_running.set(false);
             m.stop_requested.set(true);
             *m.op.borrow_mut() = Some(op);
         }

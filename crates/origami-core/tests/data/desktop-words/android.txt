@@ -1019,7 +1019,7 @@ Saving card: Some(
 LeftRunning card: Some(
     Card {
         title: "Running without Origami",
-        body: "fuel kept running after Origami quit.",
+        body: "fuel is running outside this app.",
         actions: [
             CardAction {
                 kind: Reconnect,

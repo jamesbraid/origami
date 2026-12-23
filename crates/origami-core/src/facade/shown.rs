@@ -320,7 +320,7 @@ pub fn machine_card(
         ),
         ShownState::LeftRunning => card(
             "Running without Origami".into(),
-            &format!("{name} kept running after Origami quit."),
+            &format!("{name} is running outside this app."),
             if platform == Platform::Android { vec![act(Reconnect, "Reconnect")] } else {
                 vec![act(Reconnect, "Reconnect"), act(PowerOff, UiString::PowerOff.text())]
             },
@@ -580,7 +580,7 @@ mod tests {
         assert_eq!(card(ShownState::Saving).unwrap().title, "Saving the disk");
         assert_eq!(
             card(ShownState::LeftRunning).unwrap().body,
-            "fuel kept running after Origami quit."
+            "fuel is running outside this app."
         );
         let upgrade = card(ShownState::NeedsUpgrade).unwrap();
         assert_eq!(upgrade.actions[1].label, "Show in Explorer");

@@ -913,7 +913,7 @@
 "{name} can't be opened"
 "{name} couldn't start"
 "{name} is open in its own window"
-"{name} kept running after Origami quit."
+"{name} is running outside this app."
 
 == origami-core/src/facade/surface.rs
 "Alt+Cmd+C"

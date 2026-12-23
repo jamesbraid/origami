@@ -64,6 +64,25 @@ impl State {
                 | State::Stopping
         )
     }
+
+    /// Power off is like pulling the cord, so it asks while a guest may be up.
+    pub fn confirms_power_off(self) -> bool {
+        matches!(
+            self,
+            State::Running | State::NoPicture | State::Paused | State::LeftRunning
+        )
+    }
+
+    /// The left-running mark a page should take from the library's `listed`, when
+    /// it differs from `marked`. None while this app runs the machine.
+    pub fn marked_elsewhere(self, marked: bool, listed: bool) -> Option<bool> {
+        (self.startable() && marked != listed).then_some(listed)
+    }
+
+    /// Start boots a machine that is down, and attaches to one left running.
+    pub fn startable(self) -> bool {
+        !self.is_up() || self == State::LeftRunning
+    }
 }
 
 #[derive(Default)]
@@ -678,7 +697,10 @@ impl MachineUi {
         let v = self.machine.view();
         match v.state {
             MachineState::LeftRunning => State::LeftRunning,
-            MachineState::NotRunning if self.left_running.get() => State::LeftRunning,
+            // A run of ours that ended says nothing about one started elsewhere since.
+            MachineState::NotRunning | MachineState::Exited if self.left_running.get() => {
+                State::LeftRunning
+            }
             // A start that failed leaves the machine "Stopped unexpectedly", as on the other apps.
             MachineState::NotRunning if v.start_error.is_some() || self.start_failed.get() => {
                 State::Crashed
@@ -988,5 +1010,28 @@ mod tests {
         assert_eq!(word(State::Starting, true), "Installing");
         assert_eq!(word(State::Paused, true), "Paused");
         assert_eq!(word(State::NoPicture, false), "No picture");
+    }
+
+    #[test]
+    fn powering_off_a_machine_left_running_asks_first() {
+        assert!(State::LeftRunning.confirms_power_off());
+        assert!(State::Paused.confirms_power_off());
+        assert!(!State::Starting.confirms_power_off());
+    }
+
+    #[test]
+    fn a_page_follows_a_start_and_a_stop_made_elsewhere() {
+        assert_eq!(State::Stopped.marked_elsewhere(false, true), Some(true));
+        assert_eq!(
+            State::LeftRunning.marked_elsewhere(true, false),
+            Some(false)
+        );
+        assert_eq!(State::Running.marked_elsewhere(false, true), None);
+    }
+
+    #[test]
+    fn reconnect_starts_a_machine_left_running() {
+        assert!(State::LeftRunning.startable());
+        assert!(!State::Running.startable());
     }
 }

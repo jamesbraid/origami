@@ -825,6 +825,12 @@ impl Machine {
                             start.cancel();
                             Ok(start)
                         }
+                        None if run.phase == Phase::Idle
+                            && super::core::left_running(inner.dir.path()) =>
+                        {
+                            drop(run);
+                            self.stop_left_running(how)
+                        }
                         None => Err(error),
                     };
                 }
@@ -872,6 +878,21 @@ impl Machine {
                 Ok(None)
             },
         ))
+    }
+
+    /// Attach to a run another process started, then stop it.
+    fn stop_left_running(&self, how: StopKind) -> CoreResult<Operation> {
+        let attach = self.start()?;
+        let machine = self.clone();
+        Ok(self.spawn("Stop", false, move |_| {
+            if let super::operation::OperationState::Failed(error) = attach.wait(None) {
+                return Err(error);
+            }
+            match machine.stop(how)?.wait(None) {
+                super::operation::OperationState::Failed(error) => Err(error),
+                _ => Ok(None),
+            }
+        }))
     }
 
     pub fn control(&self, control: Control) -> CoreResult<()> {
@@ -2057,7 +2078,8 @@ impl MachineInner {
     fn launch(self: &Arc<Self>, control: &OpControl) -> CoreResult<()> {
         let engine_id = self.engine.info().id;
         let android_policy = self.shared.android_memory.enforces(&engine_id);
-        {
+        // A machine left running is only attached to, and its runner holds the lock.
+        if !super::core::left_running(self.dir.path()) {
             let _lock =
                 origami_machine::control::lock_for_edit(self.dir.path(), "recovering a CD change")
                     .map_err(CoreError::machine)?;

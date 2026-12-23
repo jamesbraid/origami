@@ -586,7 +586,12 @@ pub fn build(app: &Rc<App>, id: WindowId) -> Rc<Win> {
             close_machine_window(&app2, &w)
         });
         let app = app.clone();
-        win.connect_is_active_notify(move |_| refresh(&app));
+        win.connect_is_active_notify(move |win| {
+            if win.is_active() {
+                app::rescan_if_changed(&app);
+            }
+            refresh(&app);
+        });
     }
     app.windows.borrow_mut().push(w.clone());
     {
@@ -1422,7 +1427,7 @@ pub fn run(app: &Rc<App>, w: &Rc<Win>, id: &str) {
         }
         ("machine.stop", Some(m)) => {
             let (a, mm) = (app.clone(), m.clone());
-            if matches!(m.state.get(), State::Running | State::NoPicture) {
+            if m.state.get().confirms_power_off() {
                 let kind = AlertKind::PowerOff {
                     name: m.name.clone(),
                 };
@@ -1796,6 +1801,8 @@ pub fn enabled(app: &App, w: &Win, id: &str) -> bool {
                 };
                 runs && (m.is_none() || when.holds(core_state))
             }
+            // The core still reads a machine left running as stopped.
+            "machine.stop" => st == Some(State::LeftRunning) || when.holds(core_state),
             "machine.force-quit" => up,
             "machine.mute" => {
                 when.holds(core_state) && view.as_ref().is_some_and(|v| !v.host_audio_muted)

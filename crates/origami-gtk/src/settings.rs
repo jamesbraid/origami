@@ -1970,8 +1970,9 @@ fn new_machine_dialog(
         .xalign(0.0)
         .build();
     g.add(&err);
-    page.add(&identity.group);
+    // The chosen image stays beside the choice that shows it, above Advanced.
     page.add(&form.group);
+    page.add(&identity.group);
     let progress = adw::PreferencesGroup::new();
     let bar = gtk::ProgressBar::builder().visible(false).build();
     let line = gtk::Label::builder().visible(false).build();
