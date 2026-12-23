@@ -612,11 +612,23 @@ impl IrisDebugBackend {
                     events_sent += 1;
                 }
                 "click" => {
-                    let x = req_i("x")?;
-                    let y = req_i("y")?;
                     let btn = step.get("button").and_then(Value::as_str).unwrap_or("left");
-                    self.monitor_ok(&format!("ptr click {x} {y} {btn}"))?;
-                    events_sent += 1;
+                    match (
+                        step.get("x").and_then(Value::as_i64),
+                        step.get("y").and_then(Value::as_i64),
+                    ) {
+                        (Some(x), Some(y)) => {
+                            self.monitor_ok(&format!("ptr click {x} {y} {btn}"))?;
+                            events_sent += 1;
+                        }
+                        (None, None) => {
+                            self.monitor_ok(&format!("ptr down {btn}"))?;
+                            std::thread::sleep(crate::input::PS2_PRESS_HOLD);
+                            self.monitor_ok(&format!("ptr up {btn}"))?;
+                            events_sent += 2;
+                        }
+                        _ => return Err(format!("step {idx}: click needs both x and y, or neither")),
+                    }
                 }
                 "drag" => {
                     let (fx, fy) = (req_i("from_x")?, req_i("from_y")?);
@@ -667,7 +679,10 @@ impl IrisDebugBackend {
                         .get("timeout_ms")
                         .and_then(Value::as_u64)
                         .unwrap_or(10_000);
-                    self.monitor_ok(&format!("screen wait {quiet} {timeout}"))?;
+                    let out = self.monitor_ok(&format!("screen wait {quiet} {timeout}"))?;
+                    if out.contains("still changing") {
+                        return Err(format!("iris screen wait timed out: {}", out.trim()));
+                    }
                 }
                 other => return Err(format!("step {idx}: unknown input action '{other}'")),
             }
@@ -1255,8 +1270,16 @@ CP0 Status  0x000000a0 Cause   0x0000801c EPC    0xc00000001fc4045c
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = thread::spawn(move || {
-            let expected = ["ptr move 10 20", "key type hi", "key enter"];
-            for exp in expected {
+            let expected = [
+                ("ptr move 10 20", "ok\r\n> "),
+                ("ptr down left", "ok\r\n> "),
+                ("ptr up left", "ok\r\n> "),
+                ("key type hi", "ok\r\n> "),
+                ("key enter", "ok\r\n> "),
+                ("key bad", "Error: unknown key\r\n> "),
+                ("screen wait 50 100", "still changing after 100 ms\r\n> "),
+            ];
+            for (exp, reply) in expected {
                 let (mut s, _) = listener.accept().unwrap();
                 s.write_all(b"iris Monitor\r\n> ").unwrap();
                 s.flush().unwrap();
@@ -1265,35 +1288,31 @@ CP0 Status  0x000000a0 Cause   0x0000801c EPC    0xc00000001fc4045c
                     .read_line(&mut line)
                     .unwrap();
                 assert_eq!(line.trim(), exp);
-                s.write_all(b"ok\r\n> ").unwrap();
+                s.write_all(reply.as_bytes()).unwrap();
                 s.flush().unwrap();
             }
-            let (mut s, _) = listener.accept().unwrap();
-            s.write_all(b"iris Monitor\r\n> ").unwrap();
-            s.flush().unwrap();
-            let mut line = String::new();
-            BufReader::new(s.try_clone().unwrap())
-                .read_line(&mut line)
-                .unwrap();
-            assert_eq!(line.trim(), "key bad");
-            s.write_all(b"Error: unknown key\r\n> ").unwrap();
-            s.flush().unwrap();
         });
         let backend = IrisDebugBackend::new(port, None, "mips64");
         let ok = backend
             .send_input(&[
                 json!({ "action": "move", "x": 10, "y": 20 }),
+                json!({ "action": "click" }),
                 json!({ "action": "type", "text": "hi\n" }),
             ])
             .unwrap()
             .unwrap();
         assert_eq!(ok["source"], "iris:monitor");
-        assert_eq!(ok["events_sent"], 4);
+        assert_eq!(ok["events_sent"], 6);
         let err = backend
             .send_input(&[json!({ "action": "key", "key": "bad" })])
             .unwrap()
             .unwrap_err();
         assert!(err.contains("unknown key"), "{err}");
+        let wait_err = backend
+            .send_input(&[json!({ "action": "wait_quiet", "quiet_ms": 50, "timeout_ms": 100 })])
+            .unwrap()
+            .unwrap_err();
+        assert!(wait_err.contains("timed out"), "{wait_err}");
         server.join().unwrap();
     }
 }
