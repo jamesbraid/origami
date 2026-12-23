@@ -2675,7 +2675,7 @@ mod tests {
         let mut argv = vec!["origami", "serve", "/machines/octane"];
         argv.extend(extra);
         match cli::Cli::try_parse_from(argv).unwrap().command {
-            Some(cli::Action::Serve(args)) => args,
+            Some(cli::Action::Serve(args)) => *args,
             _ => panic!("expected the Serve action"),
         }
     }
