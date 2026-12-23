@@ -1,0 +1,334 @@
+## indy.1, 32 MiB
+prom = "(embedded)"
+nvram = "/m/state/nvram.raw"
+banks = [32, 0, 0, 0]
+no_audio = true
+monitor_port = 0
+serial_port_a = 1002
+serial_port_b = 1001
+
+[machine]
+profile = "indy_ip24"
+cpu = "r4400"
+
+[network]
+mode = "nat"
+mac = "08:00:69:e2:00:00"
+
+[scsi]
+
+## indy.1, 64 MiB
+prom = "(embedded)"
+nvram = "/m/state/nvram.raw"
+banks = [64, 0, 0, 0]
+no_audio = true
+monitor_port = 0
+serial_port_a = 1002
+serial_port_b = 1001
+
+[machine]
+profile = "indy_ip24"
+cpu = "r4400"
+
+[network]
+mode = "nat"
+mac = "08:00:69:e2:00:00"
+
+[scsi]
+
+## indy.1, 128 MiB
+prom = "(embedded)"
+nvram = "/m/state/nvram.raw"
+banks = [128, 0, 0, 0]
+no_audio = true
+monitor_port = 0
+serial_port_a = 1002
+serial_port_b = 1001
+
+[machine]
+profile = "indy_ip24"
+cpu = "r4400"
+
+[network]
+mode = "nat"
+mac = "08:00:69:e2:00:00"
+
+[scsi]
+
+## indy.1, 256 MiB
+prom = "(embedded)"
+nvram = "/m/state/nvram.raw"
+banks = [128, 128, 0, 0]
+no_audio = true
+monitor_port = 0
+serial_port_a = 1002
+serial_port_b = 1001
+
+[machine]
+profile = "indy_ip24"
+cpu = "r4400"
+
+[network]
+mode = "nat"
+mac = "08:00:69:e2:00:00"
+
+[scsi]
+
+## indy.1, private, two drives
+prom = "(embedded)"
+nvram = "/m/state/nvram.raw"
+banks = [128, 0, 0, 0]
+no_audio = false
+monitor_port = 0
+serial_socket_b = "/serial"
+
+[machine]
+profile = "indy_ip24"
+cpu = "r4400"
+
+[network]
+mode = "off"
+mac = "08:00:69:e2:00:00"
+
+[scsi]
+
+[scsi.1]
+path = "/disk1.chd"
+overlay = true
+chd_diff_path = "/diff.chd"
+
+[scsi.4]
+path = "/cd.chd"
+cdrom = true
+
+## indigo2.1, 32 MiB
+prom = "(embedded)"
+nvram = "/m/state/iris-nvram.raw"
+nveeprom = "/m/state/nveeprom.raw"
+banks = [32, 0, 0, 0]
+no_audio = true
+monitor_port = 0
+serial_port_a = 1002
+serial_port_b = 1001
+
+[machine]
+profile = "indigo2_ip22"
+cpu = "r4400"
+
+[network]
+mode = "nat"
+mac = "08:00:69:e2:00:00"
+
+[scsi]
+
+## indigo2.1, 64 MiB
+prom = "(embedded)"
+nvram = "/m/state/iris-nvram.raw"
+nveeprom = "/m/state/nveeprom.raw"
+banks = [64, 0, 0, 0]
+no_audio = true
+monitor_port = 0
+serial_port_a = 1002
+serial_port_b = 1001
+
+[machine]
+profile = "indigo2_ip22"
+cpu = "r4400"
+
+[network]
+mode = "nat"
+mac = "08:00:69:e2:00:00"
+
+[scsi]
+
+## indigo2.1, 128 MiB
+prom = "(embedded)"
+nvram = "/m/state/iris-nvram.raw"
+nveeprom = "/m/state/nveeprom.raw"
+banks = [128, 0, 0, 0]
+no_audio = true
+monitor_port = 0
+serial_port_a = 1002
+serial_port_b = 1001
+
+[machine]
+profile = "indigo2_ip22"
+cpu = "r4400"
+
+[network]
+mode = "nat"
+mac = "08:00:69:e2:00:00"
+
+[scsi]
+
+## indigo2.1, 256 MiB
+prom = "(embedded)"
+nvram = "/m/state/iris-nvram.raw"
+nveeprom = "/m/state/nveeprom.raw"
+banks = [128, 128, 0, 0]
+no_audio = true
+monitor_port = 0
+serial_port_a = 1002
+serial_port_b = 1001
+
+[machine]
+profile = "indigo2_ip22"
+cpu = "r4400"
+
+[network]
+mode = "nat"
+mac = "08:00:69:e2:00:00"
+
+[scsi]
+
+## indigo2.1, private, two drives
+prom = "(embedded)"
+nvram = "/m/state/iris-nvram.raw"
+nveeprom = "/m/state/nveeprom.raw"
+banks = [128, 0, 0, 0]
+no_audio = false
+monitor_port = 0
+serial_socket_b = "/serial"
+
+[machine]
+profile = "indigo2_ip22"
+cpu = "r4400"
+
+[network]
+mode = "off"
+mac = "08:00:69:e2:00:00"
+
+[scsi]
+
+[scsi.1]
+path = "/disk1.chd"
+overlay = true
+chd_diff_path = "/diff.chd"
+
+[scsi.4]
+path = "/cd.chd"
+cdrom = true
+
+## octane2.1, 128 MiB
+prom = "(embedded)"
+nvram = "/m/state/nvram0.raw"
+banks = [128, 0, 0, 0]
+no_audio = true
+monitor_port = 0
+serial_port_a = 1001
+serial_port_b = 1002
+
+[machine]
+profile = "octane_ip30"
+cpu = "r10000_195"
+
+[graphics]
+board = "v12"
+raster = "cpu"
+
+[network]
+mode = "nat"
+mac = "08:00:69:e2:00:00"
+
+[scsi]
+
+## octane2.1, 256 MiB
+prom = "(embedded)"
+nvram = "/m/state/nvram0.raw"
+banks = [256, 0, 0, 0]
+no_audio = true
+monitor_port = 0
+serial_port_a = 1001
+serial_port_b = 1002
+
+[machine]
+profile = "octane_ip30"
+cpu = "r10000_195"
+
+[graphics]
+board = "v12"
+raster = "cpu"
+
+[network]
+mode = "nat"
+mac = "08:00:69:e2:00:00"
+
+[scsi]
+
+## octane2.1, 512 MiB
+prom = "(embedded)"
+nvram = "/m/state/nvram0.raw"
+banks = [512, 0, 0, 0]
+no_audio = true
+monitor_port = 0
+serial_port_a = 1001
+serial_port_b = 1002
+
+[machine]
+profile = "octane_ip30"
+cpu = "r10000_195"
+
+[graphics]
+board = "v12"
+raster = "cpu"
+
+[network]
+mode = "nat"
+mac = "08:00:69:e2:00:00"
+
+[scsi]
+
+## octane2.1, 1024 MiB
+prom = "(embedded)"
+nvram = "/m/state/nvram0.raw"
+banks = [512, 512, 0, 0]
+no_audio = true
+monitor_port = 0
+serial_port_a = 1001
+serial_port_b = 1002
+
+[machine]
+profile = "octane_ip30"
+cpu = "r10000_195"
+
+[graphics]
+board = "v12"
+raster = "cpu"
+
+[network]
+mode = "nat"
+mac = "08:00:69:e2:00:00"
+
+[scsi]
+
+## octane2.1, private, two drives
+prom = "(embedded)"
+nvram = "/m/state/nvram0.raw"
+banks = [256, 0, 0, 0]
+no_audio = false
+monitor_port = 0
+serial_socket_a = "/serial"
+
+[machine]
+profile = "octane_ip30"
+cpu = "r10000_195"
+
+[graphics]
+board = "v12"
+raster = "cpu"
+
+[network]
+mode = "off"
+mac = "08:00:69:e2:00:00"
+
+[scsi]
+
+[scsi.1]
+path = "/disk1.chd"
+overlay = true
+chd_diff_path = "/diff.chd"
+
+[scsi.4]
+path = "/cd.chd"
+cdrom = true
+

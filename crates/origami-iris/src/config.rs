@@ -378,6 +378,75 @@ mod tests {
         text.parse::<toml::Table>().unwrap();
     }
 
+    /// Machines people already run keep the configuration they have.
+    #[test]
+    fn generated_configurations_are_unchanged() {
+        let ports = Ports {
+            console: 1001,
+            second: 1002,
+            monitor: 0,
+        };
+        let dir = MachineDir::new("/m");
+        let machines = describe::description();
+        let mut text = String::new();
+        for (id, sizes) in [
+            ("indy.1", [32, 64, 128, 256]),
+            ("indigo2.1", [32, 64, 128, 256]),
+            ("octane2.1", [128, 256, 512, 1024]),
+        ] {
+            let build = machines.configuration(&id.parse().unwrap()).unwrap();
+            let machine = |memory| {
+                Machine::from_build(&build, memory, None, vec![], Default::default()).to_file()
+            };
+            for memory in sizes {
+                let toml = iris_toml(&build, &machine(Some(memory)), &dir, ports, &[]).unwrap();
+                text += &format!("## {id}, {memory} MiB\n{toml}\n");
+            }
+            let mut file = machine(None);
+            for (name, kind, target, overlay) in
+                [("disk1", "disk", 1, true), ("cd", "cdrom", 4, false)]
+            {
+                file.drive.push(origami_machine::Drive {
+                    name: name.into(),
+                    kind: kind.into(),
+                    bus: 0,
+                    target,
+                    image: format!("/{name}.chd"),
+                    read_only: false,
+                    overlay,
+                    vendor: None,
+                    product: None,
+                    serial: None,
+                    vendor_specific: None,
+                });
+            }
+            file.network.mode = "none".into();
+            let diffs = [(1, "/diff.chd".into())];
+            let toml = iris_toml_private(
+                &build,
+                &file,
+                &dir,
+                ports,
+                Path::new("/serial"),
+                false,
+                &diffs,
+            );
+            text += &format!("## {id}, private, two drives\n{}\n", toml.unwrap());
+        }
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/iris-toml.txt"
+        );
+        if std::env::var_os("ORIGAMI_UPDATE_SNAPSHOT").is_some() {
+            std::fs::write(path, &text).unwrap();
+        }
+        let expected = std::fs::read_to_string(path).unwrap();
+        for (now, then) in text.lines().zip(expected.lines()) {
+            assert_eq!(now, then);
+        }
+        assert_eq!(text.len(), expected.len());
+    }
+
     #[test]
     fn a_staged_prom_is_used_by_the_runner() {
         let (build, file) = indy();
