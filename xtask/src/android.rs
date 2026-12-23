@@ -1210,9 +1210,16 @@ minSdkVersion:'30'\ntargetSdkVersion:'37'\napplication-label:'Origami'\n";
             .arg(&keystore)
             .output()
         {
-            Ok(out) => out,
             // A host without a JDK has nothing to read the key with; the build checks the APK too.
             Err(_) => return,
+            // macOS ships a keytool that only says there is no JDK.
+            Ok(out)
+                if String::from_utf8_lossy(&out.stderr)
+                    .contains("Unable to locate a Java Runtime") =>
+            {
+                return
+            }
+            Ok(out) => out,
         };
         let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
         assert!(text.contains("alias name: androiddebugkey"), "{text}");
