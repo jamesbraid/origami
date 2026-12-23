@@ -87,6 +87,20 @@ fn client(machine: &Path) -> Client {
     client
 }
 
+/// Every file under `machine/logs`, for a failure message.
+fn logs(machine: &Path) -> String {
+    let mut out = String::new();
+    for entry in fs::read_dir(machine.join("logs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let text = fs::read_to_string(entry.path()).unwrap_or_default();
+        out += &format!("--- {}\n{text}\n", entry.path().display());
+    }
+    out
+}
+
 fn lease() -> Request {
     Request::Lease {
         line: String::new(),
@@ -253,9 +267,14 @@ fn cancelling_an_install_releases_the_lease_and_leaves_the_machine_running() {
     });
     assert!(install.cancel());
     assert_eq!(install.wait(Some(TIMEOUT)), OperationState::Cancelled);
-    wait_until("the lease to be free", TIMEOUT, || {
-        client(&machine).call_data(&lease()).is_ok()
-    });
+    // The refusal and the logs show which side held on.
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    while let Err(refused) = client(&machine).call_data(&lease()) {
+        if std::time::Instant::now() >= deadline {
+            panic!("the lease was never freed: {refused}\n{}", logs(&machine));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     // The runner and QEMU are the ones it was.
     let status = client(&machine).call_data(&Request::Status {}).unwrap();
     assert_eq!(status["state"], "running");
