@@ -110,13 +110,15 @@ fn lease() -> Request {
 /// An installer that has typed its way to a command no guest answers.
 const STALLS: &str = "outln Inst 4.1 Main Menu\nin \\n\nout \\r\\nInst>\\x20\nin admin source\nin \\n\nout Reading product descriptions ..\\r\\n\nin never-sent\n";
 
-/// The recorded install, started late enough for a viewer to join before
-/// it speaks and paused long enough mid-way to type at it.
-fn slow_install() -> String {
+/// The recorded install, held before it speaks until `joined` exists and before its first prompt
+/// until `typed` does. Dots after a prompt would hide it from the installer.
+fn held_install(joined: &Path, typed: &Path) -> String {
     let script = include_str!("../fixtures/guests/install-6.5.30-minimal.txt");
+    let (menu, rest) = script.split_once("in \\n\n").unwrap();
     format!(
-        "wait 2500\n{}",
-        script.replace("in admin source", "wait 3000\nin admin source")
+        "until {}\n{menu}in \\n\nuntil {}\n{rest}",
+        joined.display(),
+        typed.display()
     )
 }
 
@@ -131,7 +133,8 @@ fn wait_for_lease_held(install: &Operation) {
 #[test]
 fn an_install_holds_the_lease_and_a_viewer_beside_it_is_read_only() {
     let machine = machine("lease");
-    let _running = run(&machine, &slow_install(), &[]);
+    let (joined, typed) = (machine.join("joined"), machine.join("typed"));
+    let _running = run(&machine, &held_install(&joined, &typed), &[]);
     let key = machine.to_str().unwrap();
     let core = core();
     let install = core.install_apply(key, InstallStart::Attached).unwrap();
@@ -152,9 +155,12 @@ fn an_install_holds_the_lease_and_a_viewer_beside_it_is_read_only() {
     std::thread::spawn(move || pump(&mut stdout, &out_tx));
     std::thread::spawn(move || pump(&mut stderr, &err_tx));
     // The viewer is not hung: it sees the installer's conversation.
+    wait_text(&out, ".");
+    fs::write(&joined, "").unwrap();
     wait_text(&out, "Inst 4.1 Main Menu");
     viewer.0.stdin.as_mut().unwrap().write_all(b"x\n").unwrap();
     wait_text(&err, "holds the console");
+    fs::write(&typed, "").unwrap();
 
     assert_eq!(install.wait(Some(TIMEOUT)), OperationState::Succeeded);
     assert!(

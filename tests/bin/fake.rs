@@ -60,6 +60,7 @@
 //! - `in TEXT`: the guest waits until the host has sent TEXT, and
 //!   consumes the input through it;
 //! - `wait MS`: pause;
+//! - `until PATH`: the guest writes dots until the test creates PATH;
 //! - `close`: the guest closes the console;
 //! - `poweroff`: the guest powers the machine off, which ends this program.
 //!
@@ -504,7 +505,7 @@ fn foreground(switches: &Switches) -> Result<(), String> {
                 let _ = sink.flush();
             }
             Step::Close | Step::Poweroff => break,
-            Step::In(_) | Step::Wait(_) => {}
+            Step::In(_) | Step::Wait(_) | Step::Until(_) => {}
         }
     }
     Ok(())
@@ -830,6 +831,7 @@ enum Step {
     Out(Vec<u8>),
     In(Vec<u8>),
     Wait(u64),
+    Until(PathBuf),
     Close,
     Poweroff,
 }
@@ -897,6 +899,7 @@ fn parse_script(script: &str) -> Result<Vec<Step>, String> {
                 text.parse()
                     .map_err(|_| at("wait needs milliseconds".into()))?,
             ),
+            "until" => Step::Until(text.into()),
             "close" => Step::Close,
             "poweroff" => Step::Poweroff,
             other => return Err(at(format!("unknown directive {other}"))),
@@ -943,6 +946,14 @@ fn play(mut stream: Sock, script: &str, log: &Log) {
                 }
             }
             Step::Wait(milliseconds) => thread::sleep(Duration::from_millis(milliseconds)),
+            Step::Until(path) => {
+                while !path.exists() {
+                    if stream.write_all(b".").is_err() {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+            }
             Step::Close => {
                 log.line("console closed by the guest");
                 return;
