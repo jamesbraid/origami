@@ -442,7 +442,10 @@ pub(super) fn reconcile(dir: &Path) -> CoreResult<()> {
     let new_config = read_config(&journal.join("new-config"))?;
     let old_base = bounded(&journal.join("old-base"), 4096)?;
     let new_base = bounded(&journal.join("new-base"), 4096)?;
-    let current_config = origami_machine::read_machine(dir).map_err(CoreError::machine)?;
+    // As each would be written: an earlier format's file reads differently.
+    let current_config = origami_machine::read_machine(dir)
+        .and_then(|file| Texts::of(&file))
+        .map_err(CoreError::machine)?;
     let want = if current_config == old_config {
         &old_base
     } else if current_config == new_config {
@@ -487,13 +490,14 @@ fn config_bytes(file: &MachineFile) -> origami_machine::Result<Vec<u8>> {
 
 /// The machine a journal recorded. An earlier release's journal holds the
 /// machine.toml of its time.
-fn read_config(path: &Path) -> CoreResult<MachineFile> {
+fn read_config(path: &Path) -> CoreResult<Texts> {
     let text = String::from_utf8(bounded(path, 262144)?)
         .map_err(|e| CoreError::new(ErrorKind::Invalid, e.to_string()))?;
     match toml::from_str::<Texts>(&text) {
         Ok(texts) => texts.parse(),
         Err(_) => MachineFile::parse(&text),
     }
+    .and_then(|file| Texts::of(&file))
     .map_err(CoreError::machine)
 }
 
@@ -760,7 +764,7 @@ mod tests {
         // An earlier release's journal holds each machine.toml as it was.
         let format5 = |image: &str| {
             format!(
-                "format = 5\n[machine]\nmodel = \"o\"\ntopology = \"o\"\npopulation = [1]\nnodes = 1\n\
+                "format = 5\n[machine]\nmodel = \"o\"\ntopology = \"o\"\nnodes = 1\n\
                  cpus_per_node = 1\nmemory_per_node = \"1MiB\"\n[[drive]]\nname = \"system\"\n\
                  type = \"disk\"\nbus = 0\ntarget = 1\nimage = \"{image}\"\n[engine]\nid = \"qemu\"\n"
             )
@@ -795,8 +799,12 @@ mod tests {
             std::fs::write(live.join("disk.qcow2"), b"guest writes").unwrap();
             std::fs::write(staged.join("base.json"), staged_base).unwrap();
             std::fs::write(staged.join("disk.qcow2"), b"guest writes").unwrap();
-            let current = MachineFile::parse(&settings[usize::from(committed)]).unwrap();
-            origami_machine::write_machine(dir, &current).unwrap();
+            // The machine is in the earlier format until the repair writes it.
+            std::fs::write(dir.join("machine.toml"), &settings[0]).unwrap();
+            if committed {
+                let current = MachineFile::parse(&settings[1]).unwrap();
+                origami_machine::write_machine(dir, &current).unwrap();
+            }
             for (name, data) in [
                 ("owner", OWNER),
                 ("old-config", old.as_slice()),
