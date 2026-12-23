@@ -18,8 +18,8 @@ New:
   Windows NT. You supply the PROM. The Magnum needs a QEMU that comes with
   `qemu-system-mips64el`, which sgi-origami 11.1.90-16 does not.
 - **An O2 moves between QEMU and iris too**, with its flash, NVRAM and clock. The
-  processor they both build is `r12000-400mhz-2mb`, and a new O2 has an R10000:
-  `origami config set --processor` changes it.
+  processor they both build is `r12000-400mhz-2mb`, and a new O2 has an R10000.
+  `origami config set --processor` now changes an O2's processor.
 
 Changed:
 - A new O2 starts with QEMU's own board inputs. Origami used to set

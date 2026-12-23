@@ -334,7 +334,7 @@ pub struct Machine {
     pub cpus_per_node: u32,
     /// The processor module, where the topology offers a choice; absent
     /// means its default. Each node's flash records the module when the
-    /// machine is created, so it never changes afterwards.
+    /// machine is created, so it never changes afterwards, but on an O2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub processor: Option<String>,
     pub memory_per_node: String,

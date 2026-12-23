@@ -241,10 +241,7 @@ fn a_switch_keeps_the_processor_the_machine_had() {
         processors.push(shared);
     });
     let message = f.problem().1;
-    assert!(
-        message.contains("both have shared-cpu") && message.contains("--processor"),
-        "{message}"
-    );
+    assert!(message.contains("both have shared-cpu"), "{message}");
 }
 
 /// Only the fake takes `password-clear-input`, which goes with it when the

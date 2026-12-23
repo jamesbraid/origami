@@ -46,6 +46,7 @@ board = "ip28"
 id = "o2"
 name = "O2"
 onboard-display = true
+replaceable-processor = true
 installer = "arcs"
 
 [[product.arrangement]]
@@ -56,6 +57,7 @@ name = "O2"
 id = "o2plus"
 name = "O2+"
 onboard-display = true
+replaceable-processor = true
 installer = "arcs"
 
 [[product.arrangement]]

@@ -172,8 +172,13 @@ impl<'a> View<'a> {
         let ids = ids.map(|p| vocabulary::get().processor_id(&p.id, name));
         let shared: Vec<_> = ids.filter(|id| ours.processor(id).is_some()).collect();
         if !shared.is_empty() {
+            let product = &self.file.machine.model;
+            let how = match vocabulary::get().replaceable_processor(product) {
+                true => ", which config set --processor fits",
+                false => "",
+            };
             problem.message.push_str(&format!(
-                "; {} and {} both have {}, which config set --processor fits",
+                "; {} and {} both have {}{how}",
                 self.file.engine.id,
                 option.engine,
                 shared.join(", ")

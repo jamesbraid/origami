@@ -39,6 +39,7 @@
 "port {} -> {} ({})"
 "processor unchanged"
 "processor: {cpus} CPUs per node"
+"processor: {label}"
 "reading or changing its NVRAM"
 "rm /var/adm/proclaim.lease_info* /etc/resolv.conf"
 "rtc: {label}"
@@ -91,7 +92,8 @@
 
 == origami-core/src/engines.rs
 "\n{} can run it"
-"; {} and {} both have {}, which config set --processor fits"
+", which config set --processor fits"
+"; {} and {} both have {}{how}"
 "changing its engine"
 "missing drive image {} of {name}"
 "missing machine state {}"

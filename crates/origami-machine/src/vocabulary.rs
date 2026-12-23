@@ -22,6 +22,9 @@ pub struct Product {
     /// The display is part of the machine, with no graphics board to choose.
     #[serde(default)]
     pub onboard_display: bool,
+    /// The flash holds no record of the processor, so another can go in.
+    #[serde(default)]
+    pub replaceable_processor: bool,
     /// Memory per node a new machine gets instead of the engine's default.
     /// IRIX 6.5 has little left for a user in an Origin 200's smallest fit.
     pub default_memory_mib: Option<u32>,
@@ -629,6 +632,11 @@ impl Vocabulary {
 
     pub fn onboard_display(&self, product: &str) -> bool {
         self.product(product).is_some_and(|p| p.onboard_display)
+    }
+
+    pub fn replaceable_processor(&self, product: &str) -> bool {
+        self.product(product)
+            .is_some_and(|p| p.replaceable_processor)
     }
 
     pub fn default_memory_mib(&self, product: &str) -> Option<u32> {

@@ -358,6 +358,26 @@ fn an_o2_moves_between_iris_and_qemu_with_its_flash_and_nvram() {
         assert_eq!(definition(), before);
         assert_eq!(bytes(), kept);
     }
+
+    // Each has processors of its own, and the machine takes another.
+    let fit = |module: &str| {
+        let change = Change::SetProcessor {
+            module: Some(module.into()),
+            cpus_per_node: None,
+        };
+        origami_core::apply_change(&qemu, &dir, &change)
+    };
+    switch(&dir, "qemu");
+    fit("r10000-195mhz-1mb").unwrap();
+    let refused = put_on_engine(&[&qemu, &iris], &dir, Some("iris"), &[]);
+    let refused = refused.err().unwrap().to_string();
+    assert!(
+        refused.contains("both have r12000-400mhz-2mb, which config set --processor fits"),
+        "{refused}"
+    );
+    fit("r12000-400mhz-2mb").unwrap();
+    assert_eq!(definition(), before);
+    put_on_engine(&[&qemu, &iris], &dir, Some("iris"), &[]).unwrap();
 }
 
 #[test]

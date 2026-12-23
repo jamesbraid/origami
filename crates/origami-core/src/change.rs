@@ -7,8 +7,8 @@ use crate::spec::{DriveRequest, GraphicsRequest, NetworkChange, NetworkMode};
 use crate::Report;
 use origami_engine::{Description, Engine};
 use origami_machine::{
-    addressing, control, graphics, nvram, read_machine, serial, shares, Build, Drive, MachineFile,
-    Network, PortForward, Result, Share,
+    addressing, control, graphics, nvram, read_machine, serial, shares, vocabulary, Build, Drive,
+    MachineFile, Network, PortForward, Result, Share,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -46,8 +46,8 @@ pub enum Change {
     CreateDisk {
         size_mib: u64,
     },
-    /// The CPUs per node, within the processor module the machine was made
-    /// with. The node flash records the module at creation, so naming
+    /// The CPUs per node, and on an O2 the processor module. The node flash
+    /// of other machines records the module at creation, so there naming
     /// another is refused.
     SetProcessor {
         module: Option<String>,
@@ -422,13 +422,23 @@ impl Staged<'_> {
 
     fn set_processor(&mut self, module: Option<&str>, cpus_per_node: Option<u32>) -> Result<()> {
         let machines = self.check()?;
-        let offer = self.build(&machines)?;
+        let mut offer = self.build(&machines)?;
         let same = |module: &&str| {
             let option =
                 origami_machine::profiles::processor_option(&machines, &offer.topology, module);
             option.is_ok_and(|option| option.id == offer.processor.id)
         };
-        if let Some(module) = module.filter(|module| !same(module)) {
+        let module = module.filter(|module| !same(module));
+        let replaceable = vocabulary::get().replaceable_processor(&offer.product);
+        if let (Some(module), true) = (module, replaceable) {
+            offer = origami_machine::profiles::with_processor(&machines, &offer, module)?;
+            self.file.machine.processor = None;
+            self.file.record_processor(&offer);
+            self.check()?;
+            let label = &offer.processor.id;
+            self.report.result(format!("processor: {label}"));
+            self.dirty = true;
+        } else if let Some(module) = module {
             return Err(format!(
                 "this machine was made with {}, and its node flash records the processor \
                  module, so {module} needs a new machine",
@@ -437,7 +447,9 @@ impl Staged<'_> {
             .into());
         }
         let Some(cpus) = cpus_per_node.filter(|cpus| [*cpus] != offer.cpus_per_node[..1]) else {
-            self.report.result("processor unchanged");
+            if module.is_none() {
+                self.report.result("processor unchanged");
+            }
             return Ok(());
         };
         let population = vec![cpus; offer.nodes as usize];

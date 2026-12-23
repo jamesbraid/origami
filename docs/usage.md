@@ -896,5 +896,5 @@ machine and attach the old disk.
 ### Silent console after editing `processor`
 
 The processor module is written into the boot flash at `create` and cannot
-change afterwards. Create a new machine with `--processor` and attach the
+change afterwards, except on an O2. Create a new machine with `--processor` and attach the
 disk.
