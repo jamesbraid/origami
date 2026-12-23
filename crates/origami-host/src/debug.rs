@@ -99,6 +99,7 @@ impl QemuDebugBackend {
     fn mem_via_file(
         &self,
         qmp: &mut RawQmp,
+        cpu: u32,
         space: &str,
         addr: u64,
         len: usize,
@@ -124,7 +125,7 @@ impl QemuDebugBackend {
             }
         }
         let _cleanup = Cleanup(path.clone());
-        let _ = qmp.hmp(&cmd).map_err(|e| e.to_string())?;
+        let _ = qmp.hmp_on_cpu(cpu, &cmd).map_err(|e| e.to_string())?;
         let bytes = std::fs::read(&path).map_err(|e| format!("read memory dump: {e}"))?;
         if bytes.len() != len {
             return Err(format!(
@@ -199,17 +200,17 @@ impl DebugBackend for QemuDebugBackend {
 
     fn regs(&self, cpu: u32) -> Result<Value, String> {
         self.with_qmp(|qmp| {
-            let _ = qmp.hmp(&format!("cpu {cpu}"));
-            let text = qmp.hmp("info registers").map_err(|e| e.to_string())?;
+            let text = qmp
+                .hmp_on_cpu(cpu, "info registers")
+                .map_err(|e| e.to_string())?;
             Ok(parse_registers_text(&self.arch, cpu, &text))
         })
     }
 
     fn mem(&self, cpu: u32, space: &str, addr: u64, len: usize) -> Result<Vec<u8>, String> {
         self.with_qmp(|qmp| {
-            let _ = qmp.hmp(&format!("cpu {cpu}"));
             if len > MEM_HMP_CHUNK && self.state_dir.is_some() {
-                return self.mem_via_file(qmp, space, addr, len);
+                return self.mem_via_file(qmp, cpu, space, addr, len);
             }
             let verb = if space == "physical" { "xp" } else { "x" };
             let mut out = Vec::with_capacity(len);
@@ -218,7 +219,7 @@ impl DebugBackend for QemuDebugBackend {
                 let chunk = (len - offset).min(MEM_HMP_CHUNK);
                 let cur = addr.wrapping_add(offset as u64);
                 let text = qmp
-                    .hmp(&format!("{verb} /{chunk}bx 0x{cur:x}"))
+                    .hmp_on_cpu(cpu, &format!("{verb} /{chunk}bx 0x{cur:x}"))
                     .map_err(|e| e.to_string())?;
                 let parsed = parse_hex_dump(&text);
                 if parsed.len() < chunk {
@@ -236,7 +237,6 @@ impl DebugBackend for QemuDebugBackend {
 
     fn translate(&self, cpu: u32, addr: u64) -> Result<Value, DebugError> {
         self.with_qmp(|qmp| {
-            let _ = qmp.hmp(&format!("cpu {cpu}"));
             if let Ok(val) = qmp.execute("x-query-mips-tlb", Some(json!({ "cpu-index": cpu }))) {
                 return Ok(Ok(json!({
                     "cpu": cpu,
@@ -246,8 +246,8 @@ impl DebugBackend for QemuDebugBackend {
                 })));
             }
             let text = qmp
-                .hmp("info tlb")
-                .or_else(|_| qmp.hmp("info mem"))
+                .hmp_on_cpu(cpu, "info tlb")
+                .or_else(|_| qmp.hmp_on_cpu(cpu, "info mem"))
                 .map_err(|e| e.to_string())?;
             Ok(parse_hmp_tlb(cpu, addr, &text))
         })
@@ -782,11 +782,13 @@ pub fn analyze_hang(
         }));
     }
 
-    let verdict = if storm {
+    let verdict = if !any_running {
+        "paused"
+    } else if storm {
         "livelock"
     } else if distinct_pcs.len() <= 1 && count >= 2 {
         "hung"
-    } else if distinct_pcs.len() == 2 && count >= 3 && any_running {
+    } else if distinct_pcs.len() == 2 && count >= 3 {
         "livelock"
     } else {
         "progressing"
@@ -1017,6 +1019,30 @@ pub fn parse_hmp_tlb(cpu: u32, addr: u64, text: &str) -> Result<Value, DebugErro
     }))
 }
 
+/// Keep only the entries of a `x-query-mips-tlb` reply that translate `addr`
+/// under the current ASID. Other replies are left as they are.
+pub fn retain_tlb_entries_mapping(reply: &mut Value, addr: u64) {
+    // A 32-bit kernel address stands for its sign extension.
+    let addr = match u32::try_from(addr) {
+        Ok(low) => i64::from(low as i32) as u64,
+        Err(_) => addr,
+    };
+    let asid = reply["entries"]["asid"].as_u64();
+    let Some(entries) = reply["entries"]["entries"].as_array_mut() else {
+        return;
+    };
+    // Bits 40-43 are zero in the entries of a CPU with 40 address bits.
+    const HIGH: u64 = 0x0000_0f00_0000_0000;
+    const COMPARED: u64 = 0xc000_00ff_ffff_ffff;
+    entries.retain(|entry| {
+        let vpn2 = entry["vpn2"].as_u64().unwrap_or(0);
+        let span = entry["page-mask"].as_u64().unwrap_or(0) | 0x1fff;
+        ((addr ^ vpn2) & COMPARED & !span) == 0
+            && (vpn2 & HIGH == addr & HIGH || (vpn2 & HIGH == 0 && addr & HIGH == HIGH))
+            && (entry["global"] == true || entry["asid"].as_u64() == asid)
+    });
+}
+
 /// Parse QMP `x-query-jit` JSON, delegating `human-readable-text` to [`parse_jit_stats`].
 pub fn parse_qmp_jit(val: &Value) -> Value {
     if let Some(text) = val.get("human-readable-text").and_then(Value::as_str) {
@@ -1186,6 +1212,42 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn registers_are_asked_of_the_cpu_named() {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let record = Record {
+            qmp_port: listener.local_addr().unwrap().port(),
+            ..Default::default()
+        };
+        let server = std::thread::spawn(move || {
+            let (mut out, _) = listener.accept().unwrap();
+            writeln!(out, r#"{{"QMP":{{"version":{{}},"capabilities":[]}}}}"#).unwrap();
+            let mut asked = Vec::new();
+            for line in BufReader::new(out.try_clone().unwrap()).lines() {
+                let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                let answer = match request["execute"].as_str() {
+                    Some("query-name") => json!({ "return": { "name": "" } }),
+                    _ => json!({ "return": "" }),
+                };
+                writeln!(out, "{answer}").unwrap();
+                if request["execute"] == "human-monitor-command" {
+                    asked.push(request["arguments"].clone());
+                    break;
+                }
+            }
+            asked
+        });
+        QemuDebugBackend::new(record, None, "mips64", None)
+            .regs(3)
+            .unwrap();
+        assert_eq!(
+            server.join().unwrap(),
+            [json!({ "command-line": "info registers", "cpu-index": 3 })]
+        );
+    }
+
+    #[test]
     fn register_and_hex_dump_parsers_handle_hmp_text() {
         let regs = parse_registers_text(
             "mips64",
@@ -1253,6 +1315,33 @@ CP0 Status  0x000000a0 Cause   0x0000801c EPC    0xc00000001fc4045c
         assert_eq!(on["source"], "qmp:x-query-jit");
         assert_eq!(on["storm"], true);
         assert_eq!(on["one_insn_per_tb"], true);
+    }
+
+    #[test]
+    fn only_tlb_entries_that_map_the_address_are_kept() {
+        let entry = |index: u32, vpn2: u64, page_mask: u64, asid: u32, global: bool| json!({ "index": index, "vpn2": vpn2, "page-mask": page_mask, "asid": asid, "global": global });
+        let dump = json!({ "entries": { "asid": 54, "entries": [
+            entry(0, 0xc000_0fff_ffff_a000, 0, 0, true),
+            entry(1, 0x0fb4_e000, 0, 54, false),
+            entry(2, 0x0fb4_e000, 0, 21, false),
+            entry(3, 0xc000_00ff_c000_0000, 0x007f_e000, 0, true),
+        ]}});
+        for (addr, found) in [
+            (0x0fb4_f004, vec![1]),
+            (0x0fb5_0000, vec![]),
+            (0xffff_ffff_ffff_b000, vec![0]),
+            (0xc03f_0000, vec![3]),
+        ] {
+            let mut reply = dump.clone();
+            retain_tlb_entries_mapping(&mut reply, addr);
+            let kept: Vec<_> = reply["entries"]["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["index"].as_u64().unwrap())
+                .collect();
+            assert_eq!(kept, found, "{addr:#x}");
+        }
     }
 
     #[test]

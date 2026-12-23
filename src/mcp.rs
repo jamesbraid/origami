@@ -575,12 +575,12 @@ impl McpServer {
             }
             "tlb" => {
                 let cpu = args.get("cpu").and_then(Value::as_u64).unwrap_or(0) as u32;
-                let addr = opt_str(args, "addr").and_then(parse_u64_radix).unwrap_or(0);
-                Ok(text_result(&client::debug_translate(
-                    &control_dir,
-                    cpu,
-                    addr,
-                )?))
+                let addr = opt_str(args, "addr").and_then(parse_u64_radix);
+                let mut data = client::debug_translate(&control_dir, cpu, addr.unwrap_or(0))?;
+                if let Some(addr) = addr {
+                    origami_host::retain_tlb_entries_mapping(&mut data, addr);
+                }
+                Ok(text_result(&data))
             }
             "jit" => Ok(text_result(&client::debug_jit(&control_dir)?)),
             "hang" => {

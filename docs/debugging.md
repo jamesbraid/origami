@@ -16,6 +16,10 @@ origami debug gdb -m my-o200 --print
 origami debug gdb -m my-o200 --elf ./unix
 ```
 
+`debug gdb` runs `gdb-multiarch`, or `gdb` if that one can debug MIPS. Many
+distributions' plain `gdb` cannot; install `gdb-multiarch`, or use `--print`
+and connect from another machine.
+
 Pass `--gdb PORT` to request a specific loopback TCP port instead of letting
 the kernel choose one. `GET /v1/status` and `GET /v1/debug/status` report the
 bound `gdb_port` discovered from QEMU's `query-chardev`.
@@ -54,7 +58,9 @@ The runner samples status, registers, and JIT metrics across the requested
 window and reports:
 
 - `hung`: the PC stayed at one address across samples
-- `livelock`: the guest hit a 1-instruction block storm or cycled between two PCs
+- `livelock`: the guest hit a 1-instruction block storm or cycled between two PCs.
+  An idle IRIX kernel loops the same way, so first check that the guest does not
+  answer
 - `progressing`: the PC moved normally
 
 When a run looks hung or livelocked, the report also includes a TLB query for

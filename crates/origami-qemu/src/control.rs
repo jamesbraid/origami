@@ -172,10 +172,17 @@ impl RawQmp {
     }
 
     pub fn hmp(&mut self, command_line: &str) -> Result<String> {
-        let reply = self.execute(
-            "human-monitor-command",
-            Some(serde_json::json!({ "command-line": command_line })),
-        )?;
+        self.human_monitor(serde_json::json!({ "command-line": command_line }))
+    }
+
+    /// Run a monitor command on one CPU. A `cpu N` command would not do: QEMU
+    /// forgets it before the next command.
+    pub fn hmp_on_cpu(&mut self, cpu: u32, command_line: &str) -> Result<String> {
+        self.human_monitor(serde_json::json!({ "command-line": command_line, "cpu-index": cpu }))
+    }
+
+    fn human_monitor(&mut self, arguments: serde_json::Value) -> Result<String> {
+        let reply = self.execute("human-monitor-command", Some(arguments))?;
         match reply {
             serde_json::Value::String(s) => Ok(s),
             other => Ok(other.to_string()),

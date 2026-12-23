@@ -2412,13 +2412,20 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     }
                 }
                 DebugAction::Tlb { addr, cpu } => {
-                    let parsed_addr = mcp::parse_u64_radix(&addr)
-                        .ok_or_else(|| format!("invalid address '{addr}'"))?;
-                    let data = origami_host::client::debug_translate(
+                    let wanted = addr
+                        .map(|addr| {
+                            mcp::parse_u64_radix(&addr)
+                                .ok_or_else(|| format!("invalid address '{addr}'"))
+                        })
+                        .transpose()?;
+                    let mut data = origami_host::client::debug_translate(
                         &target.control_dir,
                         cpu,
-                        parsed_addr,
+                        wanted.unwrap_or(0),
                     )?;
+                    if let Some(addr) = wanted {
+                        origami_host::retain_tlb_entries_mapping(&mut data, addr);
+                    }
                     if json_out {
                         emit_json(&data);
                     } else if let Some(raw) = data["raw"].as_str() {
@@ -2536,10 +2543,10 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         }
                         return Ok(());
                     }
-                    let gdb_bin = ["gdb-multiarch", "gdb"]
-                        .into_iter()
-                        .find(|b| which_in_path(b))
-                        .ok_or("neither gdb-multiarch nor gdb found on PATH; pass --print")?;
+                    let gdb_bin = mips_gdb(debugs_mips).ok_or(
+                        "no gdb on PATH can debug MIPS; install gdb-multiarch, or pass --print \
+                         and connect from another machine",
+                    )?;
                     let mut cmd = std::process::Command::new(gdb_bin);
                     if let Some(path) = &elf {
                         cmd.arg(path);
@@ -2663,11 +2670,17 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
     Ok(())
 }
 
-fn which_in_path(bin: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path).any(|dir| dir.join(bin).is_file())
+/// The first gdb that `usable` accepts, preferring the multi-target build.
+fn mips_gdb(usable: impl Fn(&str) -> bool) -> Option<&'static str> {
+    ["gdb-multiarch", "gdb"].into_iter().find(|b| usable(b))
+}
+
+/// A gdb built without MIPS fails to connect with an unreadable register error.
+fn debugs_mips(gdb: &str) -> bool {
+    std::process::Command::new(gdb)
+        .args(["-nx", "-batch", "-ex", "set architecture mips"])
+        .output()
+        .is_ok_and(|out| out.status.success())
 }
 
 fn find_ssh_host_port(status: &Value, guest_port: u16) -> Option<u16> {
@@ -2699,7 +2712,7 @@ fn find_ssh_host_port(status: &Value, guest_port: u16) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cli, find_ssh_host_port, serve_runtime};
+    use super::{cli, find_ssh_host_port, mips_gdb, serve_runtime};
     use clap::Parser;
     use serde_json::json;
 
@@ -2710,6 +2723,13 @@ mod tests {
             Some(cli::Action::Serve(args)) => *args,
             _ => panic!("expected the Serve action"),
         }
+    }
+
+    #[test]
+    fn a_gdb_that_cannot_debug_mips_is_passed_over() {
+        assert_eq!(mips_gdb(|b| b == "gdb"), Some("gdb"));
+        assert_eq!(mips_gdb(|_| true), Some("gdb-multiarch"));
+        assert_eq!(mips_gdb(|_| false), None);
     }
 
     #[test]

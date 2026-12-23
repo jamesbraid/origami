@@ -17,7 +17,10 @@ pub mod serial_xfer;
 mod tty;
 
 pub use client::SessionInfo;
-pub use debug::{analyze_hang, DebugBackend, DebugError, IrisDebugBackend, QemuDebugBackend};
+pub use debug::{
+    analyze_hang, retain_tlb_entries_mapping, DebugBackend, DebugError, IrisDebugBackend,
+    QemuDebugBackend,
+};
 pub use display_bridge::DisplayBridge;
 pub use host::{Host, SerialLineSpec};
 pub use input::{InputExecutor, PacingPolicy, RgbFrame, ScreenSource, SteerOpts};

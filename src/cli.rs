@@ -414,8 +414,9 @@ pub enum DebugAction {
     },
     /// Translate a virtual address or dump TLB entries
     Tlb {
-        #[arg(long, default_value = "0x0")]
-        addr: String,
+        /// Show only the entries that map this virtual address
+        #[arg(long)]
+        addr: Option<String>,
         #[arg(long, default_value_t = 0)]
         cpu: u32,
     },
