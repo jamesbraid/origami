@@ -1,10 +1,10 @@
-//! QEMU's spelling of a machine's inputs. The catalogue's setting
-//! definitions say where QEMU is given each one: a `-M` or `-cpu` property
-//! or a `-global`, in the engine data of the definition.
+//! QEMU's spelling of a machine's inputs. Each setting's definition says
+//! where QEMU is given it: a `-M` or `-cpu` property or a `-global`.
 
 use crate::qemu_path_option;
+use origami_machine::graphics::Family;
 use origami_machine::settings::{definition, integer, split, Definition, Kind, IDENTITY};
-use origami_machine::{Machines, Offering, Result};
+use origami_machine::{Build, Description, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -31,9 +31,9 @@ pub enum TargetKind {
     Machine,
     /// A `-global DEVICE.PROPERTY=` setting.
     Global,
-    /// A `-cpu` property of the offering's processor part.
+    /// A `-cpu` property of the configuration's processor part.
     Cpu,
-    /// A boolean that backs the offering's serial lines naming it. This
+    /// A boolean that backs the configuration's serial lines naming it. This
     /// Origami launches no peer for such a line, so it refuses the setting.
     SerialLines,
     /// A kind newer than this Origami: the setting is refused, not the list.
@@ -83,20 +83,39 @@ pub fn property_and_form<'a>(name: &str, target: &'a Target) -> Result<(&'a str,
 }
 
 /// The place and form QEMU takes `definition`'s setting in.
-pub fn target(definition: &Definition) -> Result<Target> {
+fn target(definition: &Definition) -> Result<Target> {
     let value = definition
-        .engine
-        .get(crate::ENGINE)
-        .and_then(|data| data.get("target"))
+        .target
+        .as_ref()
         .ok_or_else(|| format!("the setting {} has no QEMU target", definition.name))?;
     Ok(Target::deserialize(value)?)
+}
+
+/// Whether a pipe of `families` gives `definition`'s property on its `-device`.
+pub(crate) fn spelled_by_pipe(definition: &Definition, families: &[&Family]) -> bool {
+    let Ok(target) = target(definition) else {
+        return false;
+    };
+    let families = families
+        .iter()
+        .filter(|f| target.device.as_ref() == Some(&f.device));
+    let mut settings = families.flat_map(|f| &f.products).flat_map(|p| &p.settings);
+    settings.any(|setting| target.property.as_ref() == Some(&setting.name))
+}
+
+/// Why this Origami cannot give QEMU `definition`'s setting, if it cannot.
+pub(crate) fn refusal(definition: &Definition) -> Option<String> {
+    target(definition)
+        .and_then(|target| property_and_form(&definition.name, &target).map(|_| ()))
+        .err()
+        .map(|error| error.to_string())
 }
 
 /// QEMU's spelling of the inputs: `-M` and `-cpu` pieces and `-global`
 /// values. `inputs` must have passed [`validate`].
 pub fn render(
-    machines: &Machines,
-    offering: &Offering,
+    machines: &Description,
+    build: &Build,
     inputs: &BTreeMap<String, String>,
 ) -> Result<Rendered> {
     let mut out = Rendered::default();
@@ -111,14 +130,14 @@ pub fn render(
             out.machine.push_str(&format!(",{name}={}", entries[0].1));
             continue;
         }
-        let setting = offering
+        let setting = build
             .setting(name)
-            .ok_or_else(|| format!("{} does not take {name}", offering.topology))?;
+            .ok_or_else(|| format!("{} does not take {name}", build.topology))?;
         let definition = definition(machines, name)?;
         let target = &target(definition)?;
         let (base, form) = property_and_form(name, target)?;
         let property = match target.kind {
-            TargetKind::Cpu => format!("{}-{base}", offering.processor.part.to_ascii_lowercase()),
+            TargetKind::Cpu => format!("{}-{base}", build.processor.part.to_ascii_lowercase()),
             _ => base.to_string(),
         };
         let text = |value: &str| -> Result<String> {
@@ -208,7 +227,7 @@ mod tests {
     #[test]
     fn a_plain_machine_setting_is_checked_against_its_kind() {
         let machines = test_machines();
-        let fuel = preset(&machines, "fuel-1").unwrap();
+        let fuel = &preset(&machines, "fuel-1").unwrap();
         for (set, wrong) in [
             (("board-id-word", "0x4000"), ("board-id-word", "high")),
             (("l1-revision", "1.2.3"), ("l1-revision", "1.2.3,x=1")),
@@ -228,35 +247,27 @@ mod tests {
     #[test]
     fn a_serial_lines_setting_is_refused_rather_than_ignored() {
         let machines = test_machines();
-        let offering = machines
-            .offerings
-            .iter()
-            .find(|o| o.setting("l2-controller").is_some())
-            .expect("the fixture has an offering with an L2 link");
+        let build = &crate::test_build(&machines, "onyx3400-ir.4-4-4-4");
         let set = inputs(&[("l2-controller", "1")]);
         for error in [
-            validate(&machines, offering, &set).unwrap_err(),
-            render(&machines, offering, &set).unwrap_err(),
+            validate(&machines, build, &set).unwrap_err(),
+            render(&machines, build, &set).unwrap_err(),
         ] {
             assert!(error.to_string().contains("companion process"), "{error}");
         }
     }
 
     #[test]
-    fn a_cpu_setting_sets_the_property_of_the_offerings_part() {
+    fn a_cpu_setting_sets_the_property_of_the_processor() {
         let machines = test_machines();
         for (name, part) in [("origin200-2", "r10000"), ("onyx350", "r16000")] {
-            let offering = preset(&machines, name).unwrap();
-            let rendered = render(&machines, offering, &inputs(&[("prid", "0xe24")])).unwrap();
+            let build = &preset(&machines, name).unwrap();
+            let rendered = render(&machines, build, &inputs(&[("prid", "0xe24")])).unwrap();
             assert_eq!(rendered.cpu, format!(",{part}-prid=0xe24"), "{name}");
             assert!(rendered.machine.is_empty(), "{name}");
         }
-        // An offering that lists no prid refuses it.
-        let o2 = machines
-            .offerings
-            .iter()
-            .find(|o| o.product == "o2")
-            .unwrap();
+        // A configuration that lists no prid refuses it.
+        let o2 = &crate::test_build(&machines, "o2.1");
         let error = validate(&machines, o2, &inputs(&[("prid", "1")])).unwrap_err();
         assert!(error.to_string().contains("does not take prid"), "{error}");
     }
@@ -266,7 +277,7 @@ mod tests {
         let machines = test_machines();
         let dir = tempfile::tempdir().unwrap();
         let record = file(dir.path(), "chassis.bin", 512);
-        let origin300 = preset(&machines, "origin300-2").unwrap();
+        let origin300 = &preset(&machines, "origin300-2").unwrap();
         let slotted = inputs(&[("chassis-eeprom.1", &record)]);
         validate(&machines, origin300, &slotted).unwrap();
         let rendered = render(&machines, origin300, &slotted).unwrap();
@@ -296,11 +307,7 @@ mod tests {
         let machines = test_machines();
         let dir = tempfile::tempdir().unwrap();
         let record = file(dir.path(), "board.bin", 512);
-        let expansion = machines
-            .offerings
-            .iter()
-            .find(|o| o.id == "origin300-pci-expansion.2")
-            .unwrap();
+        let expansion = &crate::test_build(&machines, "origin300-pci-expansion.2");
         let given = inputs(&[
             ("controller-board-eeprom.1/2", &record),
             ("controller-board-eeprom.1/0", &record),
@@ -319,7 +326,7 @@ mod tests {
     #[test]
     fn a_global_setting_names_its_device() {
         let machines = test_machines();
-        let origin300 = preset(&machines, "origin300-2").unwrap();
+        let origin300 = &preset(&machines, "origin300-2").unwrap();
         let rendered = render(
             &machines,
             origin300,
@@ -336,7 +343,7 @@ mod tests {
     #[test]
     fn named_choices_are_or_ed_into_the_number() {
         let machines = test_machines();
-        let origin200 = preset(&machines, "origin200-2").unwrap();
+        let origin200 = &preset(&machines, "origin200-2").unwrap();
         let rendered = render(
             &machines,
             origin200,
@@ -348,7 +355,7 @@ mod tests {
         assert_eq!(rendered.machine, ",elsc-dip-switches=3");
         assert!(validate(&machines, origin200, &inputs(&[("dip-switches", "bogus")])).is_err());
         // The same name means another number on a machine with more nodes.
-        let dual = preset(&machines, "origin200-dual").unwrap();
+        let dual = &preset(&machines, "origin200-dual").unwrap();
         let rendered = render(&machines, dual, &inputs(&[("dip-switches", "pod")])).unwrap();
         assert_eq!(rendered.machine, ",elsc-dip-switches=8");
     }
@@ -357,7 +364,7 @@ mod tests {
     fn a_file_must_exist_and_have_its_size_and_is_stored_absolute() {
         let machines = test_machines();
         let dir = tempfile::tempdir().unwrap();
-        let fuel = preset(&machines, "fuel-1").unwrap();
+        let fuel = &preset(&machines, "fuel-1").unwrap();
         let good = file(dir.path(), "mac.bin", 512);
         let short = file(dir.path(), "short.bin", 16);
         validate(&machines, fuel, &inputs(&[("fuel-mac-eeprom", &good)])).unwrap();
@@ -380,7 +387,7 @@ mod tests {
     #[test]
     fn identity_properties_pass_through_and_the_mac_has_its_own_option() {
         let machines = test_machines();
-        let fuel = preset(&machines, "fuel-1").unwrap();
+        let fuel = &preset(&machines, "fuel-1").unwrap();
         let given = inputs(&[("serial", "M2100887"), ("hostid", "69100887")]);
         validate(&machines, fuel, &given).unwrap();
         assert_eq!(

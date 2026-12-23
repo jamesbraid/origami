@@ -6,8 +6,8 @@ use crate::ready;
 use crate::runtime::{self, Display, GpuUuid, Runtime};
 use crate::ENGINE;
 use origami_engine::{
-    Cancelled, Capabilities, Catalogue, ConsoleInfo, ConsoleIo, ConsoleTransport, Control,
-    CpuReading, DiskFormat, DisplayEndpoint, DisplayKind, DisplayRequest, DriveFormats, DriveKind,
+    Cancelled, Capabilities, ConsoleInfo, ConsoleIo, ConsoleTransport, Control, CpuReading,
+    Description, DiskFormat, DisplayEndpoint, DisplayKind, DisplayRequest, DriveFormats, DriveKind,
     Engine, EngineInfo, Facts, IdentityKind, LaunchPlan, MachineId, Polled, Report, Result,
     RunProblem, RunState, Session, Stop, Wake, Wiring,
 };
@@ -16,7 +16,7 @@ use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
 use origami_machine::stores::{FirmwareSet, StorePreparer};
 use origami_machine::supervisor::{ChildIo, Io, ManagedChild};
-use origami_machine::Offering;
+use origami_machine::Build;
 use origami_protocol::Stream;
 use qapi::qmp;
 use serde::{Deserialize, Serialize};
@@ -38,7 +38,7 @@ const POLL: Duration = Duration::from_millis(25);
 
 pub struct QemuEngine {
     rt: Runtime,
-    catalogue: Mutex<Option<Arc<Catalogue>>>,
+    machines: Mutex<Option<Arc<Description>>>,
     next_id: AtomicU32,
     /// What `qemu --version` said. A failed ask is made again.
     version: Mutex<Option<String>>,
@@ -50,16 +50,16 @@ impl QemuEngine {
     pub fn new(rt: Runtime) -> Self {
         Self {
             rt,
-            catalogue: Mutex::new(None),
+            machines: Mutex::new(None),
             next_id: AtomicU32::new(1),
             version: Mutex::new(None),
         }
     }
 
     /// An engine with a machine list the caller already has.
-    pub fn with_catalogue(rt: Runtime, catalogue: Arc<Catalogue>) -> Self {
+    pub fn with_catalogue(rt: Runtime, machines: Arc<Description>) -> Self {
         let engine = Self::new(rt);
-        *engine.catalogue.lock().unwrap() = Some(catalogue);
+        *engine.machines.lock().unwrap() = Some(machines);
         engine
     }
 
@@ -147,32 +147,32 @@ impl Engine for QemuEngine {
         }
     }
 
-    fn catalogue(&self) -> Result<Arc<Catalogue>> {
-        let mut cached = self.catalogue.lock().unwrap();
-        if let Some(catalogue) = &*cached {
-            return Ok(catalogue.clone());
+    fn describe(&self) -> Result<Arc<Description>> {
+        let mut cached = self.machines.lock().unwrap();
+        if let Some(machines) = &*cached {
+            return Ok(machines.clone());
         }
-        let catalogue = Arc::new(crate::machines(&self.rt)?);
-        *cached = Some(catalogue.clone());
-        Ok(catalogue)
+        let machines = Arc::new(crate::machines(&self.rt)?);
+        *cached = Some(machines.clone());
+        Ok(machines)
     }
 
     fn firmware(
         &self,
-        offering: &Offering,
+        build: &Build,
         boot_prom: Option<&Path>,
         io_prom: Option<&Path>,
     ) -> Result<FirmwareSet> {
-        let (boot_prom, io_prom) = self.rt.firmware(offering, boot_prom, io_prom)?;
+        let (boot_prom, io_prom) = self.rt.firmware(build, boot_prom, io_prom)?;
         Ok(FirmwareSet { boot_prom, io_prom })
     }
 
     fn validate(&self, m: &Machine, dir: &MachineDir) -> Report {
-        let catalogue = match self.catalogue() {
-            Ok(catalogue) => catalogue,
+        let machines = match self.describe() {
+            Ok(machines) => machines,
             Err(error) => return Report::error(error.to_string()),
         };
-        match crate::validate(&catalogue, dir.path(), &m.to_file()) {
+        match crate::validate(&machines, dir.path(), &m.to_file()) {
             Ok(_) => Report::default(),
             Err(error) => Report::error_of(&*error),
         }
@@ -190,7 +190,7 @@ impl Engine for QemuEngine {
         runtime::check_extra_args(&m.engine.extra_args())
     }
 
-    fn prepare_stores(&self, o: &Offering, proms: &FirmwareSet, state: &Path) -> Result<()> {
+    fn prepare_stores(&self, o: &Build, proms: &FirmwareSet, state: &Path) -> Result<()> {
         let staged = self.rt.stage_boot_prom(o, &proms.boot_prom)?;
         let boot_prom = staged.as_ref().map_or(proms.boot_prom.as_path(), |p| p);
         self.rt
@@ -230,15 +230,15 @@ impl Engine for QemuEngine {
     }
 
     fn plan(&self, m: &Machine, dir: &MachineDir, w: &Wiring) -> Result<LaunchPlan> {
-        let catalogue = self.catalogue()?;
+        let machines = self.describe()?;
         let file = m.to_file();
-        let offering = origami_machine::offering(&catalogue, &file.machine)?;
+        let build = &machines.build(&file.machine)?;
         let display = display_of(w.display);
         let mut args = runtime::arguments_with(
-            &catalogue,
+            &machines,
             dir.path(),
             &file,
-            offering,
+            build,
             display,
             w.shares.as_ref(),
             None,
@@ -248,7 +248,7 @@ impl Engine for QemuEngine {
         args.extend(["-audio".into(), "none".into()]);
         let sockets = runtime::RunSockets::of(dir.path())?;
         runtime::background_arguments(
-            &mut args, &file, offering, &w.once, &sockets, false, &w.name, w.paused,
+            &mut args, &file, build, &w.once, &sockets, false, &w.name, w.paused,
         )?;
         // QEMU scsi-tape is not a removable tray device (`blockdev-change-medium` returns ENOTSUP).
         let removable = file
@@ -259,7 +259,7 @@ impl Engine for QemuEngine {
             .map(|(index, drive)| (drive.name.clone(), format!("drive{index}")))
             .collect();
         let plan = QemuPlan {
-            program: self.rt.qemu_for_offering(offering),
+            program: self.rt.qemu_for_build(build),
             args,
             keymap: self.rt.data().map(|data| data.join("keymaps/en-us")),
             qmp: sockets.qmp,
@@ -268,7 +268,7 @@ impl Engine for QemuEngine {
             display: matches!(display, Display::Shm { .. })
                 .then(|| runtime::display_socket(dir.path())),
             removable,
-            heads: runtime::head_devices(&catalogue, offering, &file),
+            heads: runtime::head_devices(&machines, build, &file),
         };
         Ok(LaunchPlan::new(
             ENGINE,

@@ -1,8 +1,8 @@
 //! A machine as an iris configuration.
 
-use crate::catalogue::{self, Data};
+use crate::describe::{self, Data};
 use origami_machine::dir::MachineDir;
-use origami_machine::{MachineFile, Offering, Result};
+use origami_machine::{Build, MachineFile, Result};
 use std::fmt::Write;
 use std::path::Path;
 
@@ -96,7 +96,7 @@ fn check_mode(file: &MachineFile, private: bool) -> Result<()> {
 }
 
 /// The PROM console a new machine is seeded with: the graphics head, since every
-/// iris offering has one, unless its first-boot settings name the serial line.
+/// iris configuration has one, unless its first-boot settings name the serial line.
 pub fn prom_console(file: &MachineFile) -> u8 {
     match file.firstboot.as_ref().and_then(|f| f.nvram.get("console")) {
         Some(c) if c == "d" => b'd',
@@ -104,16 +104,16 @@ pub fn prom_console(file: &MachineFile) -> u8 {
     }
 }
 
-/// The iris configuration of `file`, which `offering` describes, in `dir`.
+/// The iris configuration of `file`, which `build` describes, in `dir`.
 pub fn iris_toml(
-    offering: &Offering,
+    build: &Build,
     file: &MachineFile,
     dir: &MachineDir,
     ports: Ports,
     diffs: &[(u32, std::path::PathBuf)],
 ) -> Result<String> {
     iris_toml_for(
-        offering,
+        build,
         file,
         dir,
         ports,
@@ -128,7 +128,7 @@ pub fn iris_toml(
 
 /// Build a configuration with one private primary console socket.
 pub fn iris_toml_private(
-    offering: &Offering,
+    build: &Build,
     file: &MachineFile,
     dir: &MachineDir,
     ports: Ports,
@@ -137,7 +137,7 @@ pub fn iris_toml_private(
     diffs: &[(u32, std::path::PathBuf)],
 ) -> Result<String> {
     iris_toml_for(
-        offering,
+        build,
         file,
         dir,
         ports,
@@ -166,7 +166,7 @@ struct Sockets<'a> {
 /// [`iris_toml`] with the NIC joined to the share switch's guest stream.
 #[cfg(any(test, feature = "runner"))]
 pub(crate) fn iris_toml_switched(
-    offering: &Offering,
+    build: &Build,
     file: &MachineFile,
     dir: &MachineDir,
     ports: Ports,
@@ -174,7 +174,7 @@ pub(crate) fn iris_toml_switched(
     diffs: &[(u32, std::path::PathBuf)],
 ) -> Result<String> {
     iris_toml_for(
-        offering,
+        build,
         file,
         dir,
         ports,
@@ -189,7 +189,7 @@ pub(crate) fn iris_toml_switched(
 
 #[cfg(any(test, feature = "runner"))]
 pub(crate) fn iris_toml_shared(
-    offering: &Offering,
+    build: &Build,
     file: &MachineFile,
     dir: &MachineDir,
     ports: Ports,
@@ -198,7 +198,7 @@ pub(crate) fn iris_toml_shared(
     diffs: &[(u32, std::path::PathBuf)],
 ) -> Result<String> {
     iris_toml_for(
-        offering,
+        build,
         file,
         dir,
         ports,
@@ -212,7 +212,7 @@ pub(crate) fn iris_toml_shared(
 }
 
 fn iris_toml_for(
-    offering: &Offering,
+    build: &Build,
     file: &MachineFile,
     dir: &MachineDir,
     ports: Ports,
@@ -236,14 +236,14 @@ fn iris_toml_for(
         banks,
         console,
         board,
-    } = catalogue::data(offering)?;
+    } = describe::data(build)?;
     let memory = file
         .machine
         .memory_per_node
         .strip_suffix("MiB")
         .ok_or("memory_per_node must use MiB")?
         .parse::<u32>()?;
-    let mut filled = catalogue::banks_for(memory, &bank_sizes, banks)
+    let mut filled = describe::banks_for(memory, &bank_sizes, banks)
         .ok_or_else(|| format!("{memory} MiB cannot be made from {bank_sizes:?} MiB banks"))?;
     filled.resize(4, 0);
     let mut t = String::new();
@@ -255,11 +255,11 @@ fn iris_toml_for(
     }
     // iris saves an NVRAM file even where the machine has none (the
     // Indigo2), by default into the working directory.
-    if !offering.storage.iter().any(|item| item.name != "nveeprom") {
+    if !build.stores.iter().any(|item| item.name != "nveeprom") {
         let spare = dir.path().join("state/iris-nvram.raw");
         writeln!(t, "nvram = {}", quote(&spare))?;
     }
-    for item in &offering.storage {
+    for item in &build.stores {
         // The Indigo2 keeps its settings in an EEPROM; the others in NVRAM.
         let key = if item.name == "nveeprom" {
             "nveeprom"
@@ -348,23 +348,23 @@ mod tests {
     use super::*;
     use origami_machine::model::Machine;
 
-    fn indy() -> (Offering, MachineFile) {
-        let catalogue = catalogue::catalogue();
-        let offering = catalogue.offerings[0].clone();
-        let mut machine = Machine::from_offering(&offering, None, None, vec![], Default::default());
+    fn indy() -> (Build, MachineFile) {
+        let machines = describe::description();
+        let build = machines.configurations()[0].clone();
+        let mut machine = Machine::from_build(&build, None, None, vec![], Default::default());
         machine.engine.id = crate::ENGINE.into();
-        (offering, machine.to_file())
+        (build, machine.to_file())
     }
 
     #[test]
     fn an_indy_becomes_a_profile_with_banks_and_ports() {
-        let (offering, file) = indy();
+        let (build, file) = indy();
         let ports = Ports {
             console: 1001,
             second: 1002,
             monitor: 1003,
         };
-        let text = iris_toml(&offering, &file, &MachineDir::new("/m"), ports, &[]).unwrap();
+        let text = iris_toml(&build, &file, &MachineDir::new("/m"), ports, &[]).unwrap();
         assert!(text.contains("banks = [128, 0, 0, 0]"), "{text}");
         assert!(text.contains("serial_port_b = 1001"));
         assert!(text.contains("profile = \"indy_ip24\""));
@@ -379,7 +379,7 @@ mod tests {
 
     #[test]
     fn a_staged_prom_is_used_by_the_runner() {
-        let (offering, file) = indy();
+        let (build, file) = indy();
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("state")).unwrap();
         let prom = dir.path().join("state/iris-prom.bin");
@@ -389,13 +389,13 @@ mod tests {
             second: 2,
             monitor: 3,
         };
-        let text = iris_toml(&offering, &file, &MachineDir::new(dir.path()), ports, &[]).unwrap();
+        let text = iris_toml(&build, &file, &MachineDir::new(dir.path()), ports, &[]).unwrap();
         assert!(text.contains(&format!("prom = {}", quote(&prom))), "{text}");
     }
 
     #[test]
     fn private_indy_console_uses_the_serial_b_socket() {
-        let (offering, mut file) = indy();
+        let (build, mut file) = indy();
         file.network.mode = "none".into();
         let ports = Ports {
             console: 0,
@@ -403,7 +403,7 @@ mod tests {
             monitor: 0,
         };
         let text = iris_toml_private(
-            &offering,
+            &build,
             &file,
             &MachineDir::new("/m"),
             ports,
@@ -422,7 +422,7 @@ mod tests {
 
     #[test]
     fn private_indy_configuration_names_the_machine_local_diff() {
-        let (offering, mut file) = indy();
+        let (build, mut file) = indy();
         file.network.mode = "none".into();
         file.drive.push(origami_machine::Drive {
             name: "disk1".into(),
@@ -444,7 +444,7 @@ mod tests {
         };
         let diffs = [(1, Path::new("/private/diff.chd").to_path_buf())];
         let text = iris_toml_private(
-            &offering,
+            &build,
             &file,
             &MachineDir::new("/m"),
             ports,
@@ -462,7 +462,7 @@ mod tests {
 
     #[test]
     fn private_indy_can_disable_host_audio() {
-        let (offering, mut file) = indy();
+        let (build, mut file) = indy();
         file.network.mode = "none".into();
         let ports = Ports {
             console: 0,
@@ -470,7 +470,7 @@ mod tests {
             monitor: 0,
         };
         let text = iris_toml_private(
-            &offering,
+            &build,
             &file,
             &MachineDir::new("/m"),
             ports,
@@ -494,7 +494,7 @@ mod tests {
         file.network.mode = "tap".into();
         assert!(check(&file).is_err());
         file.network.mode = "user".into();
-        let (offering, _) = indy();
+        let (build, _) = indy();
         let ports = Ports {
             console: 0,
             second: 0,
@@ -503,7 +503,7 @@ mod tests {
         for mode in ["user", "private"] {
             file.network.mode = mode.into();
             let text = iris_toml_shared(
-                &offering,
+                &build,
                 &file,
                 &MachineDir::new("/m"),
                 ports,
@@ -520,7 +520,7 @@ mod tests {
         }
         file.network.mode = "user".into();
         let text = iris_toml_switched(
-            &offering,
+            &build,
             &file,
             &MachineDir::new("/m"),
             Ports {
@@ -540,14 +540,14 @@ mod tests {
 
     #[test]
     fn private_indy_allows_only_saved_offline_or_user_network() {
-        let (offering, mut file) = indy();
+        let (build, mut file) = indy();
         let ports = Ports {
             console: 0,
             second: 0,
             monitor: 0,
         };
         let user = iris_toml_private(
-            &offering,
+            &build,
             &file,
             &MachineDir::new("/m"),
             ports,
@@ -566,7 +566,7 @@ mod tests {
         file.network.endpoint = None;
         file.network.mode = "none".into();
         let text = iris_toml_private(
-            &offering,
+            &build,
             &file,
             &MachineDir::new("/m"),
             ports,
@@ -590,14 +590,14 @@ mod tests {
 
     #[test]
     fn what_iris_cannot_run_is_refused() {
-        let (offering, mut file) = indy();
+        let (build, mut file) = indy();
         file.network.mode = "tap".into();
         let ports = Ports {
             console: 1,
             second: 2,
             monitor: 3,
         };
-        let error = iris_toml(&offering, &file, &MachineDir::new("/m"), ports, &[]).unwrap_err();
+        let error = iris_toml(&build, &file, &MachineDir::new("/m"), ports, &[]).unwrap_err();
         assert!(
             error.to_string().contains("user or private networking"),
             "{error}"
@@ -606,14 +606,13 @@ mod tests {
 
     #[test]
     fn a_private_network_is_a_stream_to_the_install_server() {
-        let (offering, mut file) = indy();
+        let (build, mut file) = indy();
         let ports = Ports {
             console: 1,
             second: 2,
             monitor: 3,
         };
-        let toml =
-            |file: &MachineFile| iris_toml(&offering, file, &MachineDir::new("/m"), ports, &[]);
+        let toml = |file: &MachineFile| iris_toml(&build, file, &MachineDir::new("/m"), ports, &[]);
         file.network.mode = "private".into();
         assert!(toml(&file)
             .unwrap_err()

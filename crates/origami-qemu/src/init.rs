@@ -1,10 +1,10 @@
 //! Creating a machine's stores with QEMU's machine-init tool.
 
-use crate::catalogue::offering_data;
+use crate::describe::launch_data;
 use crate::runtime::Runtime;
 use origami_machine::error::{Kind, Kinded};
 use origami_machine::stores::StorePreparer;
-use origami_machine::{assets, Offering, Result};
+use origami_machine::{assets, Build, Result};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,15 +13,14 @@ use std::path::{Path, PathBuf};
 /// `state`. The tool refuses an image the machine does not read and a
 /// missing one it needs, before it creates anything.
 pub fn init_arguments(
-    offering: &Offering,
+    build: &Build,
     boot_prom: &Path,
     io_prom: Option<&Path>,
     state: &Path,
 ) -> Result<Vec<OsString>> {
-    let data = offering_data(offering)?;
     let mut args: Vec<OsString> = vec![
         "--machine".into(),
-        data.machine_options.clone().into(),
+        launch_data(build)?.init_options.into(),
         "--boot-prom".into(),
         boot_prom.into(),
     ];
@@ -49,29 +48,28 @@ pub fn create_state(tool: &Path, arguments: &[OsString]) -> Result<()> {
     Ok(())
 }
 
-/// The boot and IO PROM images that create `offering`'s storage: the files
+/// The boot and IO PROM images that create `build`'s storage: the files
 /// given, else verified downloads of the kinds its machine list entry reads.
 pub fn firmware(
-    offering: &Offering,
+    build: &Build,
     boot_prom: Option<&Path>,
     io_prom: Option<&Path>,
 ) -> Result<(PathBuf, Option<PathBuf>)> {
-    firmware_in(offering, boot_prom, io_prom, None)
+    firmware_in(build, boot_prom, io_prom, None)
 }
 
 fn firmware_in(
-    offering: &Offering,
+    build: &Build,
     boot_prom: Option<&Path>,
     io_prom: Option<&Path>,
     cache: Option<&Path>,
 ) -> Result<(PathBuf, Option<PathBuf>)> {
-    let data = offering_data(offering)?;
     let image = |name: &str, given: Option<&Path>, option: &str| -> Result<Option<PathBuf>> {
         if let Some(path) = given {
             return Ok(Some(path.into()));
         }
-        let Some(input) = data
-            .init_inputs
+        let Some(input) = build
+            .firmware
             .iter()
             .find(|input| input.name == name && input.required)
         else {
@@ -85,7 +83,7 @@ fn firmware_in(
         .map_err(|error| with_supply_hint(error, option))
     };
     let boot_prom = image("boot-prom", boot_prom, "--prom")?
-        .ok_or_else(|| format!("{} reads no boot PROM", offering.topology))?;
+        .ok_or_else(|| format!("{} reads no boot PROM", build.topology))?;
     Ok((boot_prom, image("io-prom", io_prom, "--io-prom")?))
 }
 
@@ -109,16 +107,13 @@ const O2_UPDATE_HEADER: usize = 256;
 /// pad byte the machine's `rom-image` loading uses. So the tool gets a copy
 /// without the header, padded. Other machines' images are decoded by the
 /// tool and pass through.
-fn flash_image_boot_prom(
-    offering: &Offering,
-    boot_prom: &Path,
-) -> Result<Option<tempfile::TempPath>> {
-    let raw = offering_data(offering)?
-        .init_inputs
+fn flash_image_boot_prom(build: &Build, boot_prom: &Path) -> Result<Option<tempfile::TempPath>> {
+    let raw = build
+        .firmware
         .iter()
         .any(|input| input.name == "boot-prom" && input.kind == "ip32-prom");
-    let Some(flash) = offering
-        .storage
+    let Some(flash) = build
+        .stores
         .iter()
         .find(|item| raw && item.initial == "boot-prom")
     else {
@@ -150,61 +145,58 @@ pub struct InitTool<'a>(pub &'a Path);
 impl StorePreparer for InitTool<'_> {
     fn firmware(
         &self,
-        offering: &Offering,
+        build: &Build,
         boot_prom: Option<&Path>,
         io_prom: Option<&Path>,
     ) -> Result<(PathBuf, Option<PathBuf>)> {
-        firmware(offering, boot_prom, io_prom)
+        firmware(build, boot_prom, io_prom)
     }
 
     fn stage_boot_prom(
         &self,
-        offering: &Offering,
+        build: &Build,
         boot_prom: &Path,
     ) -> Result<Option<tempfile::TempPath>> {
-        flash_image_boot_prom(offering, boot_prom)
+        flash_image_boot_prom(build, boot_prom)
     }
 
     fn create_stores(
         &self,
-        offering: &Offering,
+        build: &Build,
         boot_prom: &Path,
         io_prom: Option<&Path>,
         state: &Path,
     ) -> Result<()> {
-        create_state(
-            self.0,
-            &init_arguments(offering, boot_prom, io_prom, state)?,
-        )
+        create_state(self.0, &init_arguments(build, boot_prom, io_prom, state)?)
     }
 }
 
 impl StorePreparer for Runtime {
     fn firmware(
         &self,
-        offering: &Offering,
+        build: &Build,
         boot_prom: Option<&Path>,
         io_prom: Option<&Path>,
     ) -> Result<(PathBuf, Option<PathBuf>)> {
-        firmware_in(offering, boot_prom, io_prom, self.cache_dir())
+        firmware_in(build, boot_prom, io_prom, self.cache_dir())
     }
 
     fn stage_boot_prom(
         &self,
-        offering: &Offering,
+        build: &Build,
         boot_prom: &Path,
     ) -> Result<Option<tempfile::TempPath>> {
-        flash_image_boot_prom(offering, boot_prom)
+        flash_image_boot_prom(build, boot_prom)
     }
 
     fn create_stores(
         &self,
-        offering: &Offering,
+        build: &Build,
         boot_prom: &Path,
         io_prom: Option<&Path>,
         state: &Path,
     ) -> Result<()> {
-        InitTool(&self.machine_init()).create_stores(offering, boot_prom, io_prom, state)
+        InitTool(&self.machine_init()).create_stores(build, boot_prom, io_prom, state)
     }
 }
 
@@ -232,7 +224,7 @@ mod tests {
     #[test]
     fn an_unreadable_prom_image_is_not_found_by_kind() {
         let machines = crate::test_machines();
-        let o2 = origami_machine::preset(&machines, "o2").unwrap();
+        let o2 = &origami_machine::preset(&machines, "o2").unwrap();
         let error = flash_image_boot_prom(o2, Path::new("/no/such/prom")).unwrap_err();
         assert_eq!(Kinded::kind_of(error.as_ref()), Some(Kind::NotFound));
     }
@@ -240,7 +232,7 @@ mod tests {
     #[test]
     fn the_o2_flash_image_drops_the_media_header_and_pads_with_ff() {
         let machines = crate::test_machines();
-        let o2 = origami_machine::preset(&machines, "o2").unwrap();
+        let o2 = &origami_machine::preset(&machines, "o2").unwrap();
         let dir = tempfile::tempdir().unwrap();
         let media = dir.path().join("media.image");
         let mut bytes = b"PROM".to_vec();
@@ -260,7 +252,7 @@ mod tests {
         fs::write(&media, vec![0u8; 512 * 1024 + 1]).unwrap();
         assert!(flash_image_boot_prom(o2, &media).unwrap().is_none());
         // Other machines' images pass through.
-        let fuel = origami_machine::preset(&machines, "fuel-1").unwrap();
+        let fuel = &origami_machine::preset(&machines, "fuel-1").unwrap();
         assert!(flash_image_boot_prom(fuel, &media).unwrap().is_none());
     }
 
@@ -268,7 +260,7 @@ mod tests {
     #[test]
     fn the_init_tool_is_given_the_machine_options_and_writes_every_store() {
         let machines = crate::test_machines();
-        let offer = origami_machine::preset(&machines, "origin200-1").unwrap();
+        let offer = &origami_machine::preset(&machines, "origin200-1").unwrap();
         let root = tempfile::tempdir().unwrap();
         let tool = crate::test_support::init_tool(root.path());
         let prom = root.path().join("prom.img");
@@ -276,7 +268,7 @@ mod tests {
         InitTool(&tool)
             .create_stores(offer, &prom, None, &state)
             .unwrap();
-        for item in &offer.storage {
+        for item in &offer.stores {
             let file = state.join(format!("{}.raw", item.name));
             assert_eq!(fs::metadata(file).unwrap().len(), item.size);
         }

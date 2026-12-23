@@ -42,7 +42,7 @@ fn runtime() -> PathBuf {
 }
 
 /// The real machine list.
-fn machines() -> origami_machine::Machines {
+fn machines() -> origami_machine::Description {
     runtime();
     let runtime = origami_qemu::Runtime::locate().expect("the origami test executable");
     origami_qemu::machines(&runtime).unwrap()
@@ -139,12 +139,12 @@ fn create(
     root: &Path,
     name: &str,
     preset: &str,
-    offering: &origami_machine::Offering,
+    build: &origami_machine::Build,
     extra: &[&str],
 ) -> Result<PathBuf, String> {
     let machine = root.join(name);
     let mut args: Vec<OsString> = vec!["--preset".into(), preset.into()];
-    for input in &origami_qemu::offering_data(offering).unwrap().init_inputs {
+    for input in &build.firmware {
         let image = root.join(format!("{name}-{}.bin", input.name));
         synthetic_image(&image, &input.kind);
         let option = if input.name == "boot-prom" {
@@ -160,9 +160,9 @@ fn create(
     Ok(machine)
 }
 
-/// Whether the runtime's QEMU was built with the offering's machine type. The
+/// Whether the runtime's QEMU was built with the configuration's machine type. The
 /// release leaves out the O2's, which only a test build has.
-fn builds_machine_type(offering: &origami_machine::Offering) -> bool {
+fn builds_machine_type(build: &origami_machine::Build) -> bool {
     static TYPES: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let listed = TYPES.get_or_init(|| {
         let qemu = runtime().join(if cfg!(windows) {
@@ -173,13 +173,9 @@ fn builds_machine_type(offering: &origami_machine::Offering) -> bool {
         let out = Command::new(qemu).args(["-machine", "help"]).output();
         String::from_utf8_lossy(&out.unwrap().stdout).into_owned()
     });
-    let options = origami_qemu::offering_data(offering)
-        .unwrap()
-        .machine_options;
-    let kind = options.split(',').next().unwrap();
     listed
         .lines()
-        .any(|line| line.split_whitespace().next() == Some(kind))
+        .any(|line| line.split_whitespace().next() == Some(&build.machine))
 }
 
 /// MiB of memory the host can give a new process, where it says (Linux).
@@ -191,21 +187,21 @@ fn available_mib() -> Option<u64> {
 
 /// Create `name` from its preset, check its storage and arguments, and start
 /// it paused; what went wrong, if anything.
-fn check_preset(root: &Path, name: &str, offering: &origami_machine::Offering) -> Vec<String> {
+fn check_preset(root: &Path, name: &str, build: &origami_machine::Build) -> Vec<String> {
     let mut failures = Vec::new();
-    // QEMU maps all guest RAM up front, so the smallest memory the offering
+    // QEMU maps all guest RAM up front, so the smallest memory the configuration
     // accepts is enough to start it; a preset still too big is not started.
-    let min_memory = *offering.memory.accepted.iter().min().unwrap();
+    let min_memory = *build.memory.accepted.iter().min().unwrap();
     let memory = min_memory.to_string();
     let extra = ["--memory-per-node", memory.as_str()];
-    let machine = match create(root, &format!("{name}, with comma"), name, offering, &extra) {
+    let machine = match create(root, &format!("{name}, with comma"), name, build, &extra) {
         Ok(machine) => machine,
         Err(error) => {
             failures.push(format!("{name}: {error}"));
             return failures;
         }
     };
-    for item in &offering.storage {
+    for item in &build.stores {
         let path = machine.join(format!("state/{}.raw", item.name));
         match fs::metadata(&path) {
             Ok(metadata) if metadata.len() == item.size => (),
@@ -233,7 +229,7 @@ fn check_preset(root: &Path, name: &str, offering: &origami_machine::Offering) -
             let shown = String::from_utf8_lossy(&shown.stdout).into_owned();
             let usb =
                 shown.contains(" -device usb-kbd,bus=usb-bus.0 -device usb-mouse,bus=usb-bus.0");
-            if usb == (offering.product == "origin3000") && !shown.contains("usb-tablet") {
+            if usb == (build.product == "origin3000") && !shown.contains("usb-tablet") {
                 Ok(())
             } else {
                 Err(format!("show-command USB input is {usb}: {shown}"))
@@ -242,12 +238,12 @@ fn check_preset(root: &Path, name: &str, offering: &origami_machine::Offering) -
         .and_then(|_| {
             // QEMU maps all guest RAM up front, every node's: a preset whose
             // smallest total exceeds what the host has cannot start.
-            let total = u64::from(min_memory) * u64::from(offering.nodes);
+            let total = u64::from(min_memory) * u64::from(build.nodes);
             let too_big = available_mib().filter(|have| total > *have);
             if let Some(have) = too_big {
                 eprintln!("{name}: not started, needs {total} MiB and the host has {have}");
                 Ok(())
-            } else if builds_machine_type(offering) {
+            } else if builds_machine_type(build) {
                 start_and_stop(root, &machine)
             } else {
                 Ok(())
@@ -266,10 +262,10 @@ fn every_preset_creates_reopens_and_starts_paused() {
     let root = root.path();
     let machines = machines();
     let mut failures = Vec::new();
-    // Each starter must name an offering of this QEMU, and the registry
-    // must have every image kind a preset's offering reads.
+    // Each starter must name a configuration of this QEMU, and the registry
+    // must have every image kind a preset's configuration reads.
     let iris = origami_iris::IrisEngine::new(PathBuf::from(support::ORIGAMI))
-        .catalogue()
+        .describe()
         .unwrap();
     for profile in origami_machine::profiles::STARTERS {
         // The Indy, Indigo2 and iris's Octane2 are iris's, not QEMU's.
@@ -283,19 +279,23 @@ fn every_preset_creates_reopens_and_starts_paused() {
     // Every topology the upgrade moves a machine to must exist, or the rename
     // would silently not apply.
     for topology in origami_machine::migrate::renamed_to() {
-        if !machines.offerings.iter().any(|o| o.topology == topology) {
+        if !machines
+            .configurations()
+            .iter()
+            .any(|o| o.topology == topology)
+        {
             failures.push(format!(
                 "the upgrade moves machines to {topology}, which QEMU lacks"
             ));
         }
     }
     let manifest = origami_machine::assets::manifest().unwrap();
-    // Only presets create machines, so an offering with no preset, such as
+    // Only presets create machines, so a configuration with no preset, such as
     // the O2 whose PROM has no download, needs none.
-    for (_, offering) in origami_machine::presets(&machines) {
-        for input in &origami_qemu::offering_data(offering).unwrap().init_inputs {
+    for (_, build) in origami_machine::presets(&machines) {
+        for input in &build.firmware {
             if manifest.get(&input.kind).is_err() {
-                failures.push(format!("{}: no {} download", offering.topology, input.kind));
+                failures.push(format!("{}: no {} download", build.topology, input.kind));
             }
         }
     }
@@ -309,10 +309,10 @@ fn every_preset_creates_reopens_and_starts_paused() {
         for _ in 0..workers {
             scope.spawn(|| loop {
                 let index = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let Some((name, offering)) = presets.get(index) else {
+                let Some((name, build)) = presets.get(index) else {
                     break;
                 };
-                let failed = check_preset(root, name, offering);
+                let failed = check_preset(root, name, build);
                 found.lock().unwrap().extend(failed);
             });
         }
@@ -351,7 +351,7 @@ fn each_network_mode_starts_paused() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let machines = machines();
-    let offering = origami_machine::preset(&machines, "origin200-1").unwrap();
+    let build = &origami_machine::preset(&machines, "origin200-1").unwrap();
     let code = root.join("code");
     fs::create_dir(&code).unwrap();
     let peer = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -370,7 +370,7 @@ fn each_network_mode_starts_paused() {
     ];
     let mut failures = Vec::new();
     for (name, network) in cases {
-        let machine = create(root, name, "origin200-1", offering, &[]).unwrap();
+        let machine = create(root, name, "origin200-1", build, &[]).unwrap();
         let mut set = vec!["--mode", "user"];
         if !network.is_empty() {
             set = network;
@@ -413,8 +413,8 @@ fn qemu_refusing_an_argument_fails_the_start() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let machines = machines();
-    let offering = origami_machine::preset(&machines, "origin200-1").unwrap();
-    let machine = create(root, "machine", "origin200-1", offering, &[]).unwrap();
+    let build = &origami_machine::preset(&machines, "origin200-1").unwrap();
+    let machine = create(root, "machine", "origin200-1", build, &[]).unwrap();
     let error = run(
         root,
         "run",
@@ -435,7 +435,7 @@ fn qemu_refusing_an_argument_fails_the_start() {
 /// The machine list the fake runtime serves is cut from a real QEMU's
 /// reply and says so in `tests/fixtures/generate-machines.py`. When QEMU's
 /// list changes under a field the tests copy, the fake would go on serving
-/// the old one and the component tests would pass against a catalogue that
+/// the old one and the component tests would pass against a description that
 /// no longer exists.
 #[test]
 #[ignore = "needs the QEMU runtime: set ORIGAMI_RUNTIME_DIR"]
@@ -549,7 +549,7 @@ fn the_runtime_carries_its_tools() {
 }
 
 /// Machines Origami 0.5.1 made name the Tezro and Onyx 350 topologies it
-/// listed then. They take the catalogue's node-board names, keep their state, and
+/// listed then. They take the description's node-board names, keep their state, and
 /// start on this QEMU.
 #[test]
 #[ignore = "needs the QEMU runtime: set ORIGAMI_RUNTIME_DIR"]
@@ -562,10 +562,10 @@ fn machines_with_the_051_topology_names_upgrade_and_start() {
         ("onyx350", "onyx350-compat"),
     ] {
         let new = &origami_machine::preset(&machines, preset).unwrap().topology;
-        let offering = origami_machine::preset(&machines, preset).unwrap();
+        let build = &origami_machine::preset(&machines, preset).unwrap();
         let machine = root.join(preset);
         let mut args: Vec<OsString> = vec!["--preset".into(), preset.into()];
-        for input in &origami_qemu::offering_data(offering).unwrap().init_inputs {
+        for input in &build.firmware {
             let image = root.join(format!("{preset}-{}.bin", input.name));
             synthetic_image(&image, &input.kind);
             args.extend(["--prom".into(), image.into()]);
@@ -580,8 +580,7 @@ fn machines_with_the_051_topology_names_upgrade_and_start() {
         );
         assert!(text.contains(old), "{text}");
         fs::write(machine.join("machine.toml"), text).unwrap();
-        let before =
-            fs::read(machine.join(format!("state/{}.raw", offering.storage[0].name))).unwrap();
+        let before = fs::read(machine.join(format!("state/{}.raw", build.stores[0].name))).unwrap();
 
         let error = run(root, "config validate", &machine, &[]).unwrap_err();
         assert!(
@@ -590,8 +589,7 @@ fn machines_with_the_051_topology_names_upgrade_and_start() {
         );
         run(root, "config upgrade", &machine, &[]).unwrap();
         run(root, "config validate", &machine, &[]).unwrap();
-        let after =
-            fs::read(machine.join(format!("state/{}.raw", offering.storage[0].name))).unwrap();
+        let after = fs::read(machine.join(format!("state/{}.raw", build.stores[0].name))).unwrap();
         assert!(
             before == after,
             "{preset}: the upgrade changed the machine's state"

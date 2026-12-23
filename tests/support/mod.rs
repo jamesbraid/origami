@@ -188,7 +188,7 @@ pub fn create(root: &Path, name: &str, preset: &str, extra: &[&str]) -> PathBuf 
 /// Whether `preset` needs an IO PROM, which a create without one downloads.
 /// A test must not depend on the network, so it supplies a synthetic one.
 fn takes_io_prom(preset: &str) -> bool {
-    let catalogue: serde_json::Value =
+    let machines: serde_json::Value =
         serde_json::from_str(include_str!("../fixtures/sgi-machines.json")).unwrap();
     let Some(profile) = origami_machine::profiles::STARTERS
         .iter()
@@ -196,11 +196,11 @@ fn takes_io_prom(preset: &str) -> bool {
     else {
         return false;
     };
-    catalogue["offerings"]
+    machines["offerings"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|offering| offering["id"] == profile.offering)
+        .filter(|offering| offering["id"] == profile.configuration)
         .flat_map(|offering| offering["init-inputs"].as_array().unwrap())
         .any(|input| input["name"] == "io-prom" && input["required"] == true)
 }

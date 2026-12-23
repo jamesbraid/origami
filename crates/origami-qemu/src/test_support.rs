@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 /// Write a QEMU that says its version and answers `query-sgi-machines` from
 /// the test machine list, and an init tool that creates zero-filled storage for each of its
-/// offerings and records its arguments in `qemu-sgi-machine-init.args`.
+/// configurations and records its arguments in `qemu-sgi-machine-init.args`.
 /// Returns the directory to select with `ORIGAMI_RUNTIME_DIR`.
 pub fn fake_runtime(root: &Path) -> PathBuf {
     let runtime = root.join("runtime");
@@ -19,32 +19,20 @@ pub fn fake_runtime(root: &Path) -> PathBuf {
     fs::create_dir_all(&runtime).unwrap();
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/sgi-machines.json");
-    script(
+    answering(
         &runtime.join("qemu-system-mips64"),
-        &format!(
-            r#"[ "$1" = --version ] && {{ echo 'QEMU emulator version 11.1.90 (sgi-origami 11.1.90-5)'; exit 0; }}
-case " $* " in *" -qmp stdio "*) ;; *) exit 9 ;; esac
-printf '{{"QMP": {{"version": {{"qemu": {{"major": 0, "minor": 0, "micro": 0}}, "package": ""}}, "capabilities": []}}}}\n'
-while IFS= read -r line; do
-    case "$line" in
-    *qmp_capabilities*) printf '{{"return": {{}}}}\n' ;;
-    *query-sgi-machines*) printf '{{"return": '; tr -d '\n' < '{}'; printf '}}\n' ;;
-    *quit*) printf '{{"return": {{}}}}\n'; exit 0 ;;
-    esac
-done"#,
-            fixture.display()
-        ),
+        &fs::read_to_string(&fixture).unwrap(),
     );
     let mut tool =
         String::from("printf '%s\\n' \"$@\" > \"$0.args\"\nfor dir; do :; done\ncase \"$2\" in\n");
     let offerings: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&fixture).unwrap()).unwrap();
-    for offering in offerings["offerings"].as_array().unwrap() {
+    for build in offerings["offerings"].as_array().unwrap() {
         tool.push_str(&format!(
             "'{}') items='",
-            offering["machine-options"].as_str().unwrap()
+            build["machine-options"].as_str().unwrap()
         ));
-        for item in offering["storage"].as_array().unwrap() {
+        for item in build["storage"].as_array().unwrap() {
             tool.push_str(&format!(
                 " {}:{}",
                 item["name"].as_str().unwrap(),
@@ -63,6 +51,29 @@ done"#,
     );
     script(&runtime.join("qemu-sgi-machine-init"), &tool);
     runtime
+}
+
+/// Write a QEMU that says its version and answers `query-sgi-machines` with
+/// `reply`.
+pub(crate) fn answering(path: &Path, reply: &str) {
+    let answer = path.with_extension("reply");
+    fs::write(&answer, reply.replace('\n', "")).unwrap();
+    script(
+        path,
+        &format!(
+            r#"[ "$1" = --version ] && {{ echo 'QEMU emulator version 11.1.90 (sgi-origami 11.1.90-5)'; exit 0; }}
+case " $* " in *" -qmp stdio "*) ;; *) exit 9 ;; esac
+printf '{{"QMP": {{"version": {{"qemu": {{"major": 0, "minor": 0, "micro": 0}}, "package": ""}}, "capabilities": []}}}}\n'
+while IFS= read -r line; do
+    case "$line" in
+    *qmp_capabilities*) printf '{{"return": {{}}}}\n' ;;
+    *query-sgi-machines*) printf '{{"return": '; cat '{}'; printf '}}\n' ;;
+    *quit*) printf '{{"return": {{}}}}\n'; exit 0 ;;
+    esac
+done"#,
+            answer.display()
+        ),
+    );
 }
 
 /// The fake init tool under `root`.

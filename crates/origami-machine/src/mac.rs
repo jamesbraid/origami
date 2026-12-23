@@ -2,12 +2,13 @@
 //! side by side share one.
 //!
 //! A machine's identity MAC is also the base of any further onboard NIC the
-//! machine list derives from it (the catalogue's `mac.offset`), so a machine
+//! machine list derives from it (the description's `mac.offset`), so a machine
 //! claims the whole run of addresses from its MAC to its MAC plus the
 //! largest offset. Machines are compared when they sit in the same parent
 //! directory, which is where `create` puts them, or in the working directory.
 
-use crate::{offering, MachineFile, Machines, Offering, Result, SGI_OUI};
+use crate::describe::SGI_OUI;
+use crate::{Build, Description, MachineFile, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -34,8 +35,8 @@ impl Claim {
 }
 
 /// The largest offset the machine list derives a NIC at from the machine MAC.
-pub fn span(offering: &Offering) -> u32 {
-    offering
+pub fn span(build: &Build) -> u32 {
+    build
         .networks
         .iter()
         .filter_map(|adapter| adapter.mac.as_ref())
@@ -69,7 +70,7 @@ fn text(number: u64) -> String {
 }
 
 /// What one sibling machine claims, or nothing when it has no readable MAC.
-fn claim_of(machines: &Machines, dir: &Path) -> Option<Claim> {
+fn claim_of(machines: &Description, dir: &Path) -> Option<Claim> {
     let text = fs::read_to_string(dir.join("machine.toml")).ok()?;
     let value: toml::Table = text.parse().ok()?;
     let mac = value.get("identity")?.get("mac")?.as_str()?;
@@ -77,7 +78,7 @@ fn claim_of(machines: &Machines, dir: &Path) -> Option<Claim> {
     // A file that does not fit this release still claims its own address.
     let reach = MachineFile::parse(&text)
         .ok()
-        .and_then(|file| offering(machines, &file.machine).ok().map(span))
+        .and_then(|file| machines.build(&file.machine).ok().map(|build| span(&build)))
         .unwrap_or(0);
     Some(Claim {
         dir: dir.to_path_buf(),
@@ -130,7 +131,7 @@ pub(crate) fn siblings(dir: &Path) -> Vec<PathBuf> {
 
 /// The claims of every machine in the directories beside `dir`: its parent
 /// and the working directory. Unreadable entries are skipped.
-pub fn claims(machines: &Machines, dir: &Path) -> Vec<Claim> {
+pub fn claims(machines: &Description, dir: &Path) -> Vec<Claim> {
     let mut found: Vec<Claim> = siblings(dir)
         .iter()
         .filter_map(|path| claim_of(machines, path))
@@ -144,14 +145,14 @@ fn conflict(claims: &[Claim], first: u64, last: u64) -> Option<&Claim> {
 }
 
 /// Refuse `mac` when a neighbouring machine already uses an address in the
-/// run that `offering` would derive from it.
+/// run that `build` would derive from it.
 pub fn check_free(
-    machines: &Machines,
+    machines: &Description,
     dir: &Path,
-    offering: Option<&Offering>,
+    build: Option<&Build>,
     mac: &str,
 ) -> Result<()> {
-    check_claims(&claims(machines, dir), offering.map_or(0, span), mac)
+    check_claims(&claims(machines, dir), build.map_or(0, span), mac)
 }
 
 /// [`check_free`] against claims already gathered.
@@ -173,9 +174,9 @@ pub fn check_claims(claims: &[Claim], reach: u32, mac: &str) -> Result<()> {
 }
 
 /// A fresh `08:00:69:XX:XX:XX` whose derived run overlaps no claim. The last
-/// byte leaves room for the offering's offsets, so the run never wraps it.
-pub fn generate(offering: &Offering, claims: &[Claim]) -> Result<String> {
-    generate_from(offering, claims, || {
+/// byte leaves room for the configuration's offsets, so the run never wraps it.
+pub fn generate(build: &Build, claims: &[Claim]) -> Result<String> {
+    generate_from(build, claims, || {
         let mut random = [0u8; 3];
         getrandom::fill(&mut random).map_err(|error| format!("no random bytes: {error}"))?;
         Ok(random)
@@ -183,16 +184,16 @@ pub fn generate(offering: &Offering, claims: &[Claim]) -> Result<String> {
 }
 
 fn generate_from(
-    offering: &Offering,
+    build: &Build,
     claims: &[Claim],
     mut random: impl FnMut() -> Result<[u8; 3]>,
 ) -> Result<String> {
-    let reach = span(offering);
+    let reach = span(build);
     let room = 256u32
         .checked_sub(reach)
         .filter(|room| *room > 0)
         .ok_or("the machine list derives NICs too far from the machine MAC")?;
-    let prefix = Some(offering.mac_prefix())
+    let prefix = Some(build.mac_prefix())
         .filter(|prefix| prefix.len() == SGI_OUI.len())
         .unwrap_or(SGI_OUI);
     for _ in 0..256 {
@@ -215,23 +216,23 @@ const EMU_ID_ADDRESSES: u32 = 16;
 /// that numbers the machine's own NICs. Emu-id 42 gives `08:00:69:e1:02:a0`,
 /// whose host id is `69e102a0`.
 ///
-/// The index leaves room for 16 addresses, so a machine whose catalogue
+/// The index leaves room for 16 addresses, so a machine whose description
 /// derives a NIC further from the machine MAC cannot take one: the offset
 /// would carry into the emu-id.
-pub fn from_emu_id(offering: &Offering, emu_id: u32) -> Result<String> {
+pub fn from_emu_id(build: &Build, emu_id: u32) -> Result<String> {
     if !(1..=crate::emu_id::MAX).contains(&emu_id) {
         return Err(format!("emu-id {emu_id} is outside 1 to {}", crate::emu_id::MAX).into());
     }
-    let reach = span(offering);
+    let reach = span(build);
     if reach >= EMU_ID_ADDRESSES {
         return Err(format!(
             "{} derives a NIC {reach} addresses past the machine MAC, but an address made from \
              an emu-id leaves room for {EMU_ID_ADDRESSES}. Choose the MAC with --mac",
-            offering.topology
+            build.topology
         )
         .into());
     }
-    let prefix = Some(offering.mac_prefix())
+    let prefix = Some(build.mac_prefix())
         .filter(|prefix| prefix.len() == SGI_OUI.len())
         .unwrap_or(SGI_OUI);
     Ok(format!(
@@ -244,34 +245,34 @@ pub fn from_emu_id(offering: &Offering, emu_id: u32) -> Result<String> {
 /// The MAC a new machine in `dir` gets: the one asked for, refused when a
 /// neighbour has it, else the one `emu_id` gives, else a generated one.
 pub fn assign(
-    machines: &Machines,
+    machines: &Description,
     dir: &Path,
-    offering: &Offering,
+    build: &Build,
     requested: Option<&str>,
     emu_id: Option<u32>,
 ) -> Result<Option<String>> {
     if let Some(mac) = requested {
-        check_free(machines, dir, Some(offering), mac)?;
+        check_free(machines, dir, Some(build), mac)?;
         return Ok(Some(mac.to_ascii_lowercase()));
     }
     if let Some(emu_id) = emu_id {
-        let mac = from_emu_id(offering, emu_id)?;
-        check_free(machines, dir, Some(offering), &mac)?;
+        let mac = from_emu_id(build, emu_id)?;
+        check_free(machines, dir, Some(build), &mac)?;
         return Ok(Some(mac));
     }
-    generate(offering, &claims(machines, dir)).map(Some)
+    generate(build, &claims(machines, dir)).map(Some)
 }
 
 /// Choose a fresh identity for a cloned machine that does not collide with
 /// siblings of `dst` or with `old`.
 pub fn fresh_identity(
-    machines: &Machines,
+    machines: &Description,
     dst: &Path,
-    offering: &Offering,
+    build: &Build,
     old: Option<&crate::Identity>,
 ) -> Result<crate::Identity> {
     let mut all_claims = claims(machines, dst);
-    let reach = u64::from(span(offering));
+    let reach = u64::from(span(build));
     if let Some(old_mac) = old.and_then(|id| number(&id.mac)) {
         all_claims.push(Claim {
             dir: dst.to_path_buf(),
@@ -287,10 +288,10 @@ pub fn fresh_identity(
     if let Some(id) = old_emu_id {
         held.insert(id);
     }
-    if from_emu_id(offering, 1).is_ok() {
+    if from_emu_id(build, 1).is_ok() {
         for emu_id in (1..=crate::emu_id::LAST_MINTED).filter(|id| !held.contains(id)) {
-            let mac = from_emu_id(offering, emu_id)?;
-            if check_claims(&all_claims, span(offering), &mac).is_ok() {
+            let mac = from_emu_id(build, emu_id)?;
+            if check_claims(&all_claims, span(build), &mac).is_ok() {
                 return Ok(crate::Identity {
                     mac,
                     emu_id: Some(emu_id),
@@ -298,18 +299,20 @@ pub fn fresh_identity(
             }
         }
     }
-    let mac = generate(offering, &all_claims)?;
+    let mac = generate(build, &all_claims)?;
     let emu_id =
         old_emu_id.and_then(|_| (1..=crate::emu_id::LAST_MINTED).find(|id| !held.contains(id)));
     Ok(crate::Identity { mac, emu_id })
 }
 
 /// One warning for each neighbouring machine whose addresses overlap `file`'s.
-pub fn duplicate_warnings(machines: &Machines, dir: &Path, file: &MachineFile) -> Vec<String> {
+pub fn duplicate_warnings(machines: &Description, dir: &Path, file: &MachineFile) -> Vec<String> {
     let Some(first) = file.identity.as_ref().and_then(|id| number(&id.mac)) else {
         return vec![];
     };
-    let reach = offering(machines, &file.machine).map_or(0, span);
+    let reach = machines
+        .build(&file.machine)
+        .map_or(0, |build| span(&build));
     let last = first + u64::from(reach);
     claims(machines, dir)
         .iter()
@@ -342,7 +345,7 @@ mod tests {
         dir
     }
 
-    fn with_offset(offset: u32) -> Offering {
+    fn with_offset(offset: u32) -> Build {
         let machines = test_machines();
         let mut offer = preset(&machines, "origin200-1").unwrap().clone();
         offer.networks[0].mac.as_mut().unwrap().offset = offset;
@@ -411,7 +414,7 @@ mod tests {
     fn assign_derives_from_the_emu_id_unless_a_mac_is_asked_for() {
         let root = tempfile::tempdir().unwrap();
         let machines = test_machines();
-        let offer = preset(&machines, "origin200-1").unwrap();
+        let offer = &preset(&machines, "origin200-1").unwrap();
         let new = root.path().join("new");
         assert_eq!(
             assign(&machines, &new, offer, None, Some(42)).unwrap(),
@@ -451,7 +454,7 @@ mod tests {
     fn an_explicit_duplicate_is_refused_naming_the_sibling() {
         let root = tempfile::tempdir().unwrap();
         let machines = test_machines();
-        let offer = preset(&machines, "origin200-1").unwrap();
+        let offer = &preset(&machines, "origin200-1").unwrap();
         let other = sibling(root.path(), "other", "08:00:69:01:02:10");
         let new = root.path().join("new");
         let error = assign(&machines, &new, offer, Some("08:00:69:01:02:10"), None)

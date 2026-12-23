@@ -5,10 +5,10 @@
 use crate::inspect::check;
 use crate::spec::{DriveRequest, GraphicsRequest, NetworkChange, NetworkMode};
 use crate::Report;
-use origami_engine::{Catalogue, Engine};
+use origami_engine::{Description, Engine};
 use origami_machine::{
-    addressing, control, graphics, nvram, read_machine, serial, shares, Drive, MachineFile,
-    Network, Offering, PortForward, Result, Share,
+    addressing, control, graphics, nvram, read_machine, serial, shares, Build, Drive, MachineFile,
+    Network, PortForward, Result, Share,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -53,7 +53,7 @@ pub enum Change {
         module: Option<String>,
         cpus_per_node: Option<u32>,
     },
-    /// Memory per node in MiB, from the list the machine's offering accepts.
+    /// Memory per node in MiB, from the list the machine's configuration accepts.
     SetMemory(u32),
     /// Machine settings, as `create --set` takes them. Each replaces the
     /// machine's value for that name; the others stay.
@@ -84,22 +84,18 @@ impl Change {
 }
 
 /// Whether `file`'s engine can draw on the host GPU and one of its boards does.
-pub(crate) fn host_gpu_offered(
-    catalogue: &Catalogue,
-    offer: &Offering,
-    file: &MachineFile,
-) -> bool {
+pub(crate) fn host_gpu_offered(machines: &Description, offer: &Build, file: &MachineFile) -> bool {
     file.engine.id == origami_machine::model::QEMU_ENGINE
-        && !graphics::host_gpu_properties(catalogue, &offer.topology, &file.pipe).is_empty()
+        && !graphics::host_gpu_properties(machines, &offer.topology, &file.pipe).is_empty()
 }
 
-/// The offerings with `offer`'s topology, nodes and processor module: the
+/// The configurations with `offer`'s topology, nodes and processor module: the
 /// ones a processor change may move between.
 fn same_module<'a>(
-    catalogue: &'a Catalogue,
-    offer: &'a Offering,
-) -> impl Iterator<Item = &'a Offering> {
-    catalogue.offerings.iter().filter(move |o| {
+    machines: &Description,
+    offer: &'a Build,
+) -> impl Iterator<Item = Build> + use<'a> {
+    machines.configurations().into_iter().filter(move |o| {
         o.topology == offer.topology
             && o.nodes == offer.nodes
             && o.processor.id == offer.processor.id
@@ -107,8 +103,8 @@ fn same_module<'a>(
 }
 
 /// The CPUs per node `SetProcessor` accepts for the machine of `offer`.
-pub(crate) fn cpu_counts(catalogue: &Catalogue, offer: &Offering) -> Vec<u32> {
-    let mut counts: Vec<u32> = same_module(catalogue, offer)
+pub(crate) fn cpu_counts(machines: &Description, offer: &Build) -> Vec<u32> {
+    let mut counts: Vec<u32> = same_module(machines, offer)
         .map(|o| o.cpus_per_node[0])
         .collect();
     counts.sort_unstable();
@@ -179,7 +175,7 @@ pub(crate) fn apply_changes_with(
 pub fn nvram_read(engine: &dyn Engine, dir: &Path, name: Option<&str>) -> Result<Report> {
     let _lock = control::lock_for_edit(dir, "reading or changing its NVRAM")?;
     let loaded = crate::inspect::open(engine, dir)?;
-    let store = nvram::open(dir, loaded.offering()?)?;
+    let store = nvram::open(dir, &loaded.build()?)?;
     let mut report = Report::default();
     match name {
         None => {
@@ -210,12 +206,12 @@ struct Staged<'a> {
 }
 
 impl Staged<'_> {
-    fn check(&self) -> Result<Arc<Catalogue>> {
+    fn check(&self) -> Result<Arc<Description>> {
         check(self.engine, self.dir, &self.file)
     }
 
-    fn offering<'c>(&self, catalogue: &'c Catalogue) -> Result<&'c Offering> {
-        origami_machine::offering(catalogue, &self.file.machine)
+    fn build(&self, machines: &Description) -> Result<Build> {
+        machines.build(&self.file.machine)
     }
 
     fn scratch(&self) -> PathBuf {
@@ -227,12 +223,12 @@ impl Staged<'_> {
             Change::SetGraphics(request) => self.set_graphics(request),
             Change::SetConsole(port) => {
                 self.file.machine.console = port.clone();
-                let catalogue = self.check()?;
-                let offer = self.offering(&catalogue)?;
+                let machines = self.check()?;
+                let offer = self.build(&machines)?;
                 let console = self.file.machine.console.as_deref();
                 let line = format!(
                     "console: {}",
-                    console.map_or_else(|| serial::default_console(offer), Ok)?
+                    console.map_or_else(|| serial::default_console(&offer), Ok)?
                 );
                 self.report.result(line);
                 self.dirty = true;
@@ -249,9 +245,9 @@ impl Staged<'_> {
                 Ok(())
             }
             Change::BindPort(binding) => {
-                let catalogue = self.check()?;
-                let offer = self.offering(&catalogue)?;
-                origami_machine::validate_ports(offer, std::slice::from_ref(binding))?;
+                let machines = self.check()?;
+                let offer = self.build(&machines)?;
+                origami_machine::validate_ports(&offer, std::slice::from_ref(binding))?;
                 if let Some(existing) = self.file.port.iter_mut().find(|p| p.name == binding.name) {
                     *existing = binding.clone();
                 } else {
@@ -279,9 +275,9 @@ impl Staged<'_> {
             Change::SetHostGpu(on) => self.set_host_gpu(*on),
             Change::SetNvram(settings) => {
                 if self.store.is_none() {
-                    let catalogue = self.check()?;
-                    let offer = self.offering(&catalogue)?;
-                    self.store = Some(nvram::open(self.dir, offer)?);
+                    let machines = self.check()?;
+                    let offer = self.build(&machines)?;
+                    self.store = Some(nvram::open(self.dir, &offer)?);
                 }
                 let store = self.store.as_mut().expect("store just opened");
                 let mut names = Vec::new();
@@ -408,8 +404,8 @@ impl Staged<'_> {
     }
 
     fn set_processor(&mut self, module: Option<&str>, cpus_per_node: Option<u32>) -> Result<()> {
-        let catalogue = self.check()?;
-        let offer = self.offering(&catalogue)?;
+        let machines = self.check()?;
+        let offer = self.build(&machines)?;
         if let Some(module) = module.filter(|module| *module != offer.processor.id) {
             return Err(format!(
                 "this machine was made with {}, and its node flash records the processor \
@@ -423,8 +419,8 @@ impl Staged<'_> {
             return Ok(());
         };
         let population = vec![cpus; offer.nodes as usize];
-        if !same_module(&catalogue, offer).any(|o| o.cpus_per_node == population) {
-            let offered = cpu_counts(&catalogue, offer);
+        if !same_module(&machines, &offer).any(|o| o.cpus_per_node == population) {
+            let offered = cpu_counts(&machines, &offer);
             return Err(format!(
                 "{} with {} takes {} CPUs per node, not {cpus}",
                 offer.topology,
@@ -463,11 +459,11 @@ impl Staged<'_> {
     }
 
     fn set_settings(&mut self, settings: &BTreeMap<String, String>) -> Result<()> {
-        let catalogue = self.check()?;
-        let offer = self.offering(&catalogue)?;
+        let machines = self.check()?;
+        let offer = self.build(&machines)?;
         let mut inputs = self.file.machine.inputs.clone();
         inputs.extend(settings.clone());
-        let inputs = origami_machine::settings::resolve(&catalogue, offer, inputs)?;
+        let inputs = origami_machine::settings::resolve(&machines, &offer, inputs)?;
         if inputs == self.file.machine.inputs {
             self.report.result("settings unchanged");
             return Ok(());
@@ -488,9 +484,9 @@ impl Staged<'_> {
             if self.file.engine.id != origami_machine::model::QEMU_ENGINE {
                 return Err("GPU-accelerated graphics needs the QEMU engine; this machine runs on another engine.".into());
             }
-            let catalogue = self.check()?;
-            let offer = self.offering(&catalogue)?;
-            if !host_gpu_offered(&catalogue, offer, &self.file) {
+            let machines = self.check()?;
+            let offer = self.build(&machines)?;
+            if !host_gpu_offered(&machines, &offer, &self.file) {
                 return Err(
                     "This machine has no graphics board that supports GPU-accelerated graphics."
                         .into(),
@@ -511,8 +507,8 @@ impl Staged<'_> {
     }
 
     fn set_graphics(&mut self, args: &GraphicsRequest) -> Result<()> {
-        let catalogue = self.check()?;
-        let offer = self.offering(&catalogue)?;
+        let machines = self.check()?;
+        let offer = self.build(&machines)?;
         if args.product.is_none() {
             return Err("name the graphics with --graphics PRODUCT or --graphics none".into());
         }
@@ -527,12 +523,12 @@ impl Staged<'_> {
             request.settings = settings;
             request.slot = Some(&current.slot);
         }
-        let pipes = graphics::select(&catalogue, &offer.topology, offer.nodes, &request)?;
+        let pipes = graphics::select(&machines, &offer.topology, offer.nodes, &request)?;
         if pipes == self.file.pipe {
             self.report.result("graphics unchanged");
             return Ok(());
         }
-        graphics::check_change(&catalogue, &offer.topology, &self.file.pipe, &pipes)?;
+        graphics::check_change(&machines, &offer.topology, &self.file.pipe, &pipes)?;
         self.file.pipe = pipes;
         self.check()?;
         self.report
@@ -557,21 +553,21 @@ impl Staged<'_> {
                 .clone()
                 .or_else(|| self.file.network.subnet.clone()),
         };
-        let catalogue = self.engine.catalogue()?;
+        let machines = self.engine.describe()?;
         // Held until machine.toml is written, so no other mint rescans
         // the siblings before this emu-id is on disk.
         self.locks.push(origami_machine::emu_id::lock(self.dir)?);
         // User and none networking run without one; the rest need it.
         let assigned = if matches!(mode, Private | Tap | Vmnet) {
             origami_machine::ensure_machine_mac(
-                &catalogue,
+                &machines,
                 self.dir,
                 &mut self.file,
                 change.mac.as_deref(),
             )?
         } else {
             origami_machine::set_machine_mac(
-                &catalogue,
+                &machines,
                 self.dir,
                 &mut self.file,
                 change.mac.as_deref(),
@@ -648,8 +644,8 @@ impl Staged<'_> {
     }
 
     fn create_disk(&mut self, size_mib: u64) -> Result<()> {
-        let catalogue = self.check()?;
-        let offer = self.offering(&catalogue)?;
+        let machines = self.check()?;
+        let offer = self.build(&machines)?;
         if self.file.drive.iter().any(|d| d.name == "system") {
             return Err("system disk already attached".into());
         }
@@ -712,18 +708,12 @@ mod tests {
 
     /// The fixture machine list and the file of a new `preset` with its
     /// default pipes, run by `engine`.
-    fn machine(preset: &str, engine: EngineChoice) -> (Catalogue, MachineFile) {
-        let catalogue: Catalogue =
-            serde_json::from_str(include_str!("../../../tests/fixtures/sgi-machines.json"))
-                .unwrap();
-        let offer = origami_machine::preset(&catalogue, preset).unwrap().clone();
-        let pipe = graphics::select(
-            &catalogue,
-            &offer.topology,
-            offer.nodes,
-            &Default::default(),
-        )
-        .unwrap();
+    fn machine(preset: &str, engine: EngineChoice) -> (Description, MachineFile) {
+        let reply = include_str!("../../../tests/fixtures/describe-mips64.json");
+        let machines = Description::read("qemu", serde_json::from_str(reply).unwrap()).unwrap();
+        let offer = origami_machine::preset(&machines, preset).unwrap().clone();
+        let pipe =
+            graphics::select(&machines, &offer.topology, offer.nodes, &Default::default()).unwrap();
         let file = MachineFile {
             format: origami_machine::MACHINE_FORMAT,
             machine: origami_machine::Machine {
@@ -748,7 +738,7 @@ mod tests {
             firstboot: None,
             engine,
         };
-        (catalogue, file)
+        (machines, file)
     }
 
     #[test]
@@ -766,10 +756,10 @@ mod tests {
                 false,
             ),
         ] {
-            let (catalogue, file) = machine(preset, engine);
-            let offer = origami_machine::offering(&catalogue, &file.machine).unwrap();
+            let (machines, file) = machine(preset, engine);
+            let offer = machines.build(&file.machine).unwrap();
             assert_eq!(
-                host_gpu_offered(&catalogue, offer, &file),
+                host_gpu_offered(&machines, &offer, &file),
                 offered,
                 "{preset}"
             );

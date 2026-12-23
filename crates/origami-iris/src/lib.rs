@@ -6,8 +6,8 @@
 //! iris code; the `runner` feature adds [`runner`], which builds the machine
 //! in the runner and hosts it.
 
-mod catalogue;
 pub mod config;
+mod describe;
 pub mod display;
 mod engine;
 pub mod external;
@@ -23,7 +23,7 @@ mod publish;
 #[cfg(feature = "runner")]
 pub mod runner;
 
-/// The engine id, and the key of this engine's data in the catalogue.
+/// The engine id, and the key of this engine's data in its description.
 pub const ENGINE: &str = "iris";
 
 pub use engine::IrisEngine;

@@ -1,33 +1,18 @@
-//! The machine list QEMU reports in `query-sgi-machines`, translated into
-//! the neutral catalogue. What only QEMU's launch reads stays in the
-//! offering's engine data, which [`offering_data`] decodes.
+//! What QEMU says it can build, from `query-sgi-machines`, and the `-M` value
+//! that has it build one of those machines.
 
-use crate::settings::Target;
 use crate::ENGINE;
 use origami_machine::supervisor::{ChildIo, Io, ManagedChild};
-use origami_machine::{Machines, Offering, Result};
+use origami_machine::{Build, Description, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{BufReader, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout};
 use std::time::Duration;
 
-/// The machine list version this Origami reads. Version 3 names every
-/// topology uniquely and gives every offering an id and its settings.
-pub const MACHINES_VERSION: u32 = 3;
-
-/// A firmware image that creating a machine's storage reads. Its name is
-/// also the init tool's option for that image.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct InitInput {
-    pub name: String,
-    pub kind: String,
-    pub required: bool,
-}
-
-/// Default QEMU target architecture when an offering omits `target-arch`.
+/// Default QEMU target architecture when a configuration omits `target-arch`.
 pub const DEFAULT_ARCH: &str = "mips64";
 
 /// Platform executable filename for `qemu-system-<arch>`.
@@ -40,103 +25,94 @@ pub fn qemu_binary_name(arch: &str) -> String {
     }
 }
 
-/// What QEMU's launch reads of an offering, beyond the neutral fields.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct OfferingData {
-    /// The `-M` value selecting this product, topology and node count.
-    #[serde(rename = "machine-options")]
+/// What a launch gives QEMU to have it build a machine.
+pub struct LaunchData {
+    /// The start of the `-M` value: the machine type and its arrangement.
     pub machine_options: String,
-    /// The default `-cpu` model.
-    #[serde(rename = "default-cpu-model")]
-    pub cpu: String,
-    /// Target QEMU architecture for `qemu-system-<arch>` (defaults to `mips64`).
-    #[serde(rename = "target-arch", default)]
-    pub target_arch: Option<String>,
-    #[serde(rename = "init-inputs")]
-    pub init_inputs: Vec<InitInput>,
-    #[serde(rename = "needs-debug-leds-off", default)]
-    pub needs_debug_leds_off: bool,
-    /// Launch preparation the machine needs beyond its options, such as
-    /// `ip32`; absent from a machine with none.
-    #[serde(rename = "launch-recipe", default)]
-    pub launch_recipe: Option<String>,
-    /// How QEMU binds each of the offering's onboard Ethernets, in the
-    /// order of its `networks`.
-    #[serde(default)]
-    pub nics: Vec<Nic>,
-    /// Whether a private runner starts the machine with user networking, IPv6
-    /// off. Absent from a machine list that does not say, which means no.
-    #[serde(rename = "private-user-network", default)]
-    pub private_user_network: bool,
+    /// The same for the init tool.
+    pub init_options: String,
+    /// Machine options that follow the machine's own settings.
+    pub fixed_options: String,
+    /// What follows an image given as a machine property.
+    pub image_geometry: String,
 }
 
-/// How QEMU binds one onboard Ethernet.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-pub struct Nic {
-    /// The `-net nic` model that binds it.
-    #[serde(rename = "nic-model", default)]
-    pub model: Option<String>,
-    /// The `-net nic` option naming its address.
-    #[serde(rename = "nic-mac-option", default)]
-    pub mac_option: Option<String>,
-    /// The `-M` property that sets the identity address.
-    #[serde(rename = "machine-property", default)]
-    pub machine_property: Option<String>,
+pub fn launch_data(build: &Build) -> Result<LaunchData> {
+    if let Some(data) = crate::describe_v3::launch_data(build)? {
+        return Ok(data);
+    }
+    let options = format!(
+        "{},topology={},nodes={},population={},processor={}",
+        build.machine,
+        build.topology,
+        build.nodes,
+        build.population(),
+        build.processor.id
+    );
+    Ok(LaunchData {
+        init_options: options.clone(),
+        machine_options: options,
+        fixed_options: String::new(),
+        image_geometry: String::new(),
+    })
 }
 
-impl OfferingData {
-    /// The NIC of the offering's default onboard Ethernet.
-    pub fn default_nic(&self, offering: &Offering) -> Option<&Nic> {
-        self.nics.get(offering.default_network_index()?)
-    }
-
-    /// The `-M` property that sets the machine's identity address.
-    pub fn mac_property(&self, offering: &Offering) -> &str {
-        self.default_nic(offering)
-            .and_then(|nic| nic.machine_property.as_deref())
-            .unwrap_or("mac")
-    }
-
-    /// Target architecture stem for `qemu-system-<arch>`.
-    pub fn arch(&self) -> &str {
-        self.target_arch
-            .as_deref()
-            .filter(|a| !a.is_empty())
-            .unwrap_or(DEFAULT_ARCH)
-    }
-}
-
-/// QEMU's data for `offering`.
-pub fn offering_data(offering: &Offering) -> Result<OfferingData> {
-    let value = offering
-        .engine
-        .get(ENGINE)
-        .ok_or_else(|| format!("{} has no QEMU data", offering.id))?;
-    Ok(OfferingData::deserialize(value)?)
+/// Whether a runner whose sockets are private gives the machine user
+/// networking, IPv6 off. Only the Octanes have been run so.
+pub fn private_user_network(build: &Build) -> bool {
+    matches!(build.machine.as_str(), "octane" | "octane2")
 }
 
 type Qmp = qapi::Qmp<qapi::Stream<BufReader<ChildStdout>, ChildStdin>>;
 
-/// Ask a short-lived QEMU with no machine for the machine list compiled into it.
-pub fn load(qemu: &Path) -> Result<Machines> {
+/// Everything the QEMU programs beside `qemu` can build. Each program
+/// describes the machines of one CPU architecture.
+pub fn load(qemu: &Path) -> Result<Description> {
     let limit = cfg!(target_os = "android").then_some(crate::runtime::PROBE_TIMEOUT);
-    load_with_limit(qemu, limit)
-}
-
-fn load_with_limit(qemu: &Path, limit: Option<Duration>) -> Result<Machines> {
-    let machines = ask_machineless(qemu, limit, |qmp| {
-        let wire = qmp
-            .execute(&QuerySgiMachines {})
-            .map_err(|e| e.to_string())?;
-        translate(wire).map_err(|e| e.to_string())
-    })
-    .map_err(|error| {
+    let cannot = |error: String| {
         format!(
             "cannot read the machine list from {}: {error}",
             qemu.display()
         )
-    })?;
-    check_version(machines, qemu)
+    };
+    let reply = ask(qemu, limit).map_err(cannot)?;
+    let mut machines = read(&reply).map_err(|error| cannot(error.to_string()))?;
+    if crate::describe_v3::is_v3(&reply) {
+        return Ok(machines);
+    }
+    for arch in ["ia64", "mips64el", "x86_64"] {
+        let other = program_for(qemu, arch);
+        if other == qemu || !other.is_file() {
+            continue;
+        }
+        // Another program may be absent, or built without these machines.
+        match ask(&other, limit) {
+            Ok(reply) if !crate::describe_v3::is_v3(&reply) => {
+                if let Ok(more) = read(&reply) {
+                    machines.merge(more);
+                }
+            }
+            _ => (),
+        }
+    }
+    Ok(machines)
+}
+
+/// `qemu-system-ARCH` beside `qemu`, or `qemu` itself where it is not named
+/// so, as in an Android package.
+pub fn program_for(qemu: &Path, arch: &str) -> PathBuf {
+    let name = qemu.file_name().and_then(|n| n.to_str());
+    if name.is_some_and(|name| name.starts_with("qemu-system-")) {
+        qemu.with_file_name(qemu_binary_name(arch))
+    } else {
+        qemu.into()
+    }
+}
+
+fn ask(qemu: &Path, limit: Option<Duration>) -> std::result::Result<Value, String> {
+    ask_machineless(qemu, limit, |qmp| {
+        qmp.execute(&QuerySgiMachines {}).map_err(|e| e.to_string())
+    })
 }
 
 const ANDROID_QEMU_PROGRAM: &str = "lib/arm64-v8a/libqemu-system-mips64.so";
@@ -426,21 +402,6 @@ fn without_sigpipe<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// Refuse a machine list of another version: this Origami reads only the
-/// version it was built with.
-pub fn check_version(machines: Machines, qemu: &Path) -> Result<Machines> {
-    if machines.version == MACHINES_VERSION {
-        return Ok(machines);
-    }
-    Err(format!(
-        "{} reports machine list version {}, but this Origami reads version {MACHINES_VERSION}; \
-         use the QEMU it was built with",
-        qemu.display(),
-        machines.version
-    )
-    .into())
-}
-
 #[derive(serde::Serialize)]
 struct QuerySgiMachines {}
 
@@ -450,109 +411,58 @@ impl qapi::Command for QuerySgiMachines {
     const ALLOW_OOB: bool = false;
 }
 
-/// The neutral catalogue for the machine list `wire` as QEMU reports it.
-/// The neutral types read what they share with QEMU's list directly; this
-/// adds the console names, the processor choice and QEMU's own data.
-pub fn translate(wire: Value) -> Result<Machines> {
-    let mut machines: Machines = serde_json::from_value(wire.clone())?;
-    let records = |key: &str| -> Vec<Value> {
-        wire.get(key)
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
+/// The description in QEMU's `reply`, of either version this Origami reads.
+pub fn read(reply: &Value) -> Result<Description> {
+    use crate::describe_v3;
+    let mut machines = if describe_v3::is_v3(reply) {
+        describe_v3::read(reply)?
+    } else if let Some(version) = reply.get("version") {
+        return Err(format!(
+            "it reports machine list version {version}, but this Origami reads version {} \
+             and schema 4; use the QEMU it was built with",
+            describe_v3::VERSION
+        )
+        .into());
+    } else {
+        Description::read(ENGINE, reply.clone())?
     };
-    for (offering, record) in machines.offerings.iter_mut().zip(records("offerings")) {
-        let mut data: OfferingData = serde_json::from_value(record.clone())?;
-        data.nics = record["networks"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|network| Nic {
-                model: network["nic-model"].as_str().map(str::to_string),
-                mac_option: network["nic-mac-option"].as_str().map(str::to_string),
-                machine_property: network["mac"]["machine-property"]
-                    .as_str()
-                    .map(str::to_string),
-            })
-            .collect();
-        offering.selects_processor = data
-            .machine_options
-            .split(',')
-            .any(|option| option.starts_with("processor="));
-        for (console, line) in offering
-            .consoles
-            .iter_mut()
-            .zip(record["consoles"].as_array().into_iter().flatten())
-        {
-            console.name = line["argument"]
-                .as_str()
-                .and_then(|argument| argument.strip_prefix("-serial chardev:"))
-                .map(str::to_string);
-        }
-        offering.engines = vec![ENGINE.into()];
-        offering
-            .engine
-            .insert(ENGINE.into(), serde_json::to_value(data)?);
+    for topology in &mut machines.topologies {
+        // QEMU says which machines have USB ports. Of those, only the Origin
+        // 3000 models no PS/2 port to take the keyboard and mouse.
+        topology.usb_input &= topology.machine == "origin3000";
     }
-    for (definition, record) in machines
-        .setting_definitions
-        .iter_mut()
-        .zip(records("setting-definitions"))
-    {
-        let target = record
-            .get("target")
-            .ok_or("missing field `target` in a setting definition")?;
-        let decoded = Target::deserialize(target)?;
-        definition.refused = crate::settings::property_and_form(&definition.name, &decoded)
-            .err()
-            .map(|error| error.to_string());
-        definition
-            .engine
-            .insert(ENGINE.into(), serde_json::json!({ "target": target }));
+    for property in &mut machines.properties {
+        property.refused = crate::settings::refusal(property);
     }
-    drop_pipe_settings(&mut machines)?;
+    drop_pipe_settings(&mut machines);
     Ok(machines)
 }
 
 /// A `-global` cannot change what a pipe's own `-device` spells out, so a
 /// setting for such a property would be taken and do nothing.
-fn drop_pipe_settings(machines: &mut Machines) -> Result<()> {
-    let mut globals = vec![];
-    for definition in &machines.setting_definitions {
-        let target = crate::settings::target(definition)?;
-        if let (Some(device), Some(property)) = (target.device, target.property) {
-            globals.push((definition.name.clone(), device, property));
+fn drop_pipe_settings(machines: &mut Description) {
+    let pipes = machines
+        .topologies
+        .iter()
+        .filter_map(|t| t.graphics.as_ref());
+    let slots = pipes.flat_map(|graphics| &graphics.slots);
+    let families: Vec<_> = slots.flat_map(|slot| &slot.families).collect();
+    let (dropped, kept) = std::mem::take(&mut machines.properties)
+        .into_iter()
+        .partition(|property| crate::settings::spelled_by_pipe(property, &families));
+    machines.properties = kept;
+    let dropped: Vec<origami_machine::settings::Definition> = dropped;
+    for topology in &mut machines.topologies {
+        let processors = topology.processors.iter_mut().map(|p| &mut p.properties);
+        for uses in processors.chain([&mut topology.properties]) {
+            uses.retain(|used| !dropped.iter().any(|d| d.name == used.name));
         }
     }
-    for offering in &mut machines.offerings {
-        let families: Vec<_> = machines
-            .topologies
-            .iter()
-            .filter(|t| t.name == offering.topology)
-            .filter_map(|t| t.graphics.as_ref())
-            .flat_map(|g| g.slots.iter().flat_map(|slot| &slot.families))
-            .collect();
-        offering.settings.retain(|setting| {
-            !globals.iter().any(|(name, device, property)| {
-                *name == setting.name
-                    && families.iter().any(|family| {
-                        family.device == *device
-                            && family
-                                .products
-                                .iter()
-                                .any(|product| product.settings.iter().any(|s| s.name == *property))
-                    })
-            })
-        });
-    }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_machines;
-    use origami_machine::preset;
 
     #[test]
     fn the_system_emulator_must_advertise_chd_as_a_blockdev_driver() {
@@ -662,85 +572,80 @@ mod tests {
     }
 
     #[test]
-    fn the_machine_list_gives_the_mac_property() {
-        let machines = test_machines();
-        let offer = preset(&machines, "onyx350").unwrap();
-        let mut data = offering_data(offer).unwrap();
-        assert_eq!(data.mac_property(offer), "mac");
-        data.nics[0].machine_property = Some("identity-mac".into());
-        assert_eq!(data.mac_property(offer), "identity-mac");
+    fn a_configuration_is_composed_from_schema_4_alone() {
+        let machines = crate::test_machines_v4();
+        let compose = |id| {
+            let data = launch_data(&crate::test_build(&machines, id)).unwrap();
+            assert_eq!(data.init_options, data.machine_options);
+            assert!(data.fixed_options.is_empty() && data.image_geometry.is_empty());
+            data.machine_options
+        };
+        assert_eq!(
+            compose("onyx2-rack.2-1"),
+            "onyx2,topology=onyx2-rack,nodes=2,population=2:1,processor=r10000-180mhz-1mb"
+        );
+        assert_eq!(
+            compose("o2.1"),
+            "o2,topology=o2,nodes=1,population=1,processor=r10000-195mhz-1mb"
+        );
     }
 
     #[test]
-    fn translation_keeps_qemus_launch_data_and_names_the_neutral_parts() {
-        let machines = test_machines();
-        let fuel = preset(&machines, "fuel-1").unwrap();
-        assert_eq!(fuel.engines, [ENGINE]);
-        let data = offering_data(fuel).unwrap();
-        assert_eq!(data.machine_options, "fuel,topology=fuel,nodes=1");
-        assert_eq!(data.nics[0].model.as_deref(), Some("sgi-ioc3-eth"));
-        assert_eq!(fuel.consoles[0].name.as_deref(), Some("l1"));
-        assert!(!fuel.selects_processor);
-        let selected = machines
-            .offerings
-            .iter()
-            .find(|o| o.id == "origin200.2.r12000-270mhz-4mb")
-            .unwrap();
-        assert!(selected.selects_processor);
-        // A setting no engine serves is refused in the neutral catalogue.
-        let wire = serde_json::json!({
-            "version": MACHINES_VERSION,
-            "offerings": [],
-            "setting-definitions": [{
-                "name": "lines",
-                "kind": "boolean",
-                "target": { "kind": "serial-lines" }
-            }]
-        });
-        let machines = translate(wire).unwrap();
-        let refused = machines.setting_definitions[0].refused.as_deref().unwrap();
-        assert!(refused.contains("backs serial lines"), "{refused}");
+    fn a_setting_this_origami_cannot_give_is_refused_alone() {
+        for (target, reason) in [
+            (
+                serde_json::json!({ "kind": "serial-lines" }),
+                "backs serial lines",
+            ),
+            (
+                serde_json::json!({ "kind": "board-property", "form": "plain" }),
+                "does not know",
+            ),
+        ] {
+            let properties =
+                serde_json::json!([{ "name": "x", "kind": "boolean", "target": target }]);
+            for reply in [
+                serde_json::json!({
+                    "version": 3, "offerings": [], "setting-definitions": properties
+                }),
+                serde_json::json!({
+                    "schema": { "major": 4, "minor": 1 }, "machines": [], "properties": properties
+                }),
+            ] {
+                let machines = read(&reply).unwrap();
+                let refused = machines.properties[0].refused.as_deref().unwrap();
+                assert!(refused.contains(reason), "{refused}");
+            }
+        }
     }
 
     #[test]
     fn a_setting_the_pipe_already_spells_out_is_left_out() {
-        let machines = test_machines();
-        let offering = machines
-            .offerings
-            .iter()
-            .find(|o| o.topology == "onyx2-rack")
-            .unwrap();
-        let names: Vec<_> = offering.settings.iter().map(|s| &s.name).collect();
-        assert!(names.iter().any(|n| *n == "pixel-depth"), "{names:?}");
-        assert!(!names.iter().any(|n| *n == "display"), "{names:?}");
+        let build = crate::test_build(&crate::test_machines(), "onyx2-rack.2-1");
+        let names: Vec<_> = build.settings.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"pixel-depth"), "{names:?}");
+        assert!(!names.contains(&"display"), "{names:?}");
     }
 
     #[test]
-    fn a_setting_of_a_target_kind_this_origami_does_not_know_is_refused_alone() {
-        let wire = serde_json::json!({
-            "version": MACHINES_VERSION,
-            "offerings": [],
-            "setting-definitions": [{
-                "name": "gpu",
-                "kind": "boolean",
-                "target": { "kind": "board-property", "field": "gpu-property", "form": "plain" }
-            }]
-        });
-        let machines = translate(wire).unwrap();
-        let refused = machines.setting_definitions[0].refused.as_deref().unwrap();
-        assert!(refused.contains("gpu"), "{refused}");
+    fn a_reply_of_another_version_is_refused_by_name() {
+        for reply in [
+            serde_json::json!({ "version": 2 }),
+            serde_json::json!({ "schema": { "major": 5, "minor": 0 } }),
+        ] {
+            let error = read(&reply).unwrap_err().to_string();
+            assert!(error.contains("schema 4"), "{error}");
+        }
     }
 
     #[cfg(unix)]
     #[test]
-    fn catalogue_probe_reports_a_qmp_timeout() {
+    fn a_silent_qemu_is_a_timeout() {
         let root = tempfile::tempdir().unwrap();
         let qemu = root.path().join("qemu");
         crate::test_support::script(&qemu, "exec sleep 10");
         let started = std::time::Instant::now();
-        let error = load_with_limit(&qemu, Some(Duration::from_millis(100)))
-            .unwrap_err()
-            .to_string();
+        let error = ask(&qemu, Some(Duration::from_millis(100))).unwrap_err();
         assert!(error.contains("QMP probe timed out"), "{error}");
         assert!(
             started.elapsed() < Duration::from_secs(5),
@@ -750,20 +655,46 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_catalogue_is_read_from_qemu_over_qmp() {
+    fn a_version_3_qemu_is_read_over_qmp_and_asked_alone() {
         let root = tempfile::tempdir().unwrap();
         let runtime = crate::test_support::fake_runtime(root.path());
+        crate::test_support::script(&runtime.join("qemu-system-ia64"), "touch \"$0.asked\"");
         let machines = load(&runtime.join("qemu-system-mips64")).unwrap();
-        assert_eq!(machines.version, MACHINES_VERSION);
-        assert_eq!(machines.offerings.len(), test_machines().offerings.len());
-        let other = Machines {
-            version: MACHINES_VERSION + 1,
-            ..machines
+        assert_eq!(machines.configurations().len(), 51);
+        assert!(!runtime.join("qemu-system-ia64.asked").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_programs_beside_a_schema_4_qemu_add_their_machines() {
+        use crate::test_support::{answering, script};
+        let root = tempfile::tempdir().unwrap();
+        let program = |arch| root.path().join(format!("qemu-system-{arch}"));
+        let reply = |machine: &str| {
+            serde_json::json!({
+                "schema": { "major": 4, "minor": 0 },
+                "target": machine,
+                "machines": [{ "name": machine, "topologies": [{
+                    "name": machine, "populations": [[1]], "processors": []
+                }] }],
+            })
+            .to_string()
         };
-        let error = check_version(other, Path::new("qemu"))
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("reads version 3"), "{error}");
+        answering(&program("mips64"), &reply("octane"));
+        answering(&program("ia64"), &reply("prism"));
+        // One without the query, and one of the old form, add nothing.
+        script(&program("mips64el"), "exit 1");
+        answering(
+            &program("x86_64"),
+            r#"{"version": 3, "offerings": [], "topologies": []}"#,
+        );
+        let machines = load(&program("mips64")).unwrap();
+        let found: Vec<_> = machines
+            .topologies
+            .iter()
+            .map(|t| (t.name.as_str(), t.target.as_str()))
+            .collect();
+        assert_eq!(found, [("octane", "octane"), ("prism", "prism")]);
     }
 }
 

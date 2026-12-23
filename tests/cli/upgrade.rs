@@ -1019,7 +1019,7 @@ fn catalogue_offering(id: &str) -> serde_json::Value {
         .clone()
 }
 
-/// The `state` files a current machine of offering `id` has, each holding a
+/// The `state` files a current machine of configuration `id` has, each holding a
 /// distinct byte so a later comparison shows what an upgrade touched.
 fn catalogue_state(dir: &Path, id: &str) {
     let offering = catalogue_offering(id);
@@ -1038,7 +1038,7 @@ fn catalogue_state(dir: &Path, id: &str) {
 /// The machine.toml of a machine made against an earlier machine list: the
 /// topology (and the node board a version 2 list named) it stored, the CPUs
 /// per node, the processor module and `extra` lines for `[machine]`. Its
-/// memory is the offering `id`'s default, so the upgraded machine validates.
+/// memory is the configuration `id`'s default, so the upgraded machine validates.
 fn stored_machine(
     id: &str,
     topology: &str,

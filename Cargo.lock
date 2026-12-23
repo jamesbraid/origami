@@ -4921,7 +4921,6 @@ version = "0.0.0"
 dependencies = [
  "disk-detect",
  "dunce",
- "flate2",
  "libc",
  "origami-engine",
  "origami-machine",
@@ -5190,6 +5189,7 @@ version = "0.0.0"
 dependencies = [
  "disk-detect",
  "dunce",
+ "flate2",
  "libc",
  "origami-display",
  "origami-engine",

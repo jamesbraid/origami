@@ -49,6 +49,9 @@
 //! - `serve-fails`: `instigator serve` writes to its output and its capture
 //!   directory, then exits with status 7 (with `--json`: a `stopped` error
 //!   line and status 1);
+//! - `schema-4`: QEMU describes its machines in schema 4, and it and the init
+//!   tool take only a machine spelled from that; without it they are of
+//!   version 3;
 //! - `json`: `instigator --version` says v0.6.0 and `serve --json` writes the
 //!   events of one machine's start, then exits 0 when it leaves;
 //! - `hold-loading`: with `json`, the installer load stops at 42% until the
@@ -88,8 +91,14 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 use uds_windows::{UnixListener, UnixStream};
 
-/// The machine list, as QEMU's `query-sgi-machines` returns it.
-const CATALOGUE: &str = include_str!("../fixtures/sgi-machines.json");
+/// What QEMU's `query-sgi-machines` returns, in version 3 and in schema 4.
+const MACHINE_LIST: &str = include_str!("../fixtures/sgi-machines.json");
+const DESCRIPTION: &str = include_str!("../fixtures/describe-mips64.json");
+
+fn described(schema_4: bool) -> Result<Value, String> {
+    let text = if schema_4 { DESCRIPTION } else { MACHINE_LIST };
+    serde_json::from_str(text).map_err(|error| error.to_string())
+}
 
 const GUEST_LOGIN: &str = include_str!("../fixtures/guests/login.txt");
 const GUEST_INSTALL: &str = include_str!("../fixtures/guests/install-6.5.30-minimal.txt");
@@ -359,7 +368,7 @@ fn qemu(args: &[String]) -> Result<(), String> {
         return audio_drivers(&switches);
     }
     match parsed.qmp.as_deref() {
-        Some("stdio") => return catalogue(&switches),
+        Some("stdio") => return describe(&switches),
         Some(value) if value.starts_with("tcp:") || value.starts_with("unix:") => {}
         _ => return foreground(&switches),
     }
@@ -473,14 +482,15 @@ fn audio_drivers(switches: &Switches) -> Result<(), String> {
     Ok(())
 }
 
-/// `-qmp stdio` with no machine: the machine list, and nothing else.
-fn catalogue(switches: &Switches) -> Result<(), String> {
-    let mut catalogue: Value =
-        serde_json::from_str(CATALOGUE).map_err(|error| error.to_string())?;
+/// `-qmp stdio` with no machine: what it can build, and nothing else.
+fn describe(switches: &Switches) -> Result<(), String> {
+    let mut machines = described(switches.has("schema-4"))?;
     if let Some(name) = switches.text("drop-setting") {
-        for offering in catalogue["offerings"].as_array_mut().into_iter().flatten() {
-            if let Some(settings) = offering["settings"].as_array_mut() {
-                settings.retain(|setting| setting["name"] != name);
+        for (list, key) in [("offerings", "settings"), ("topologies", "properties")] {
+            for entry in machines[list].as_array_mut().into_iter().flatten() {
+                if let Some(settings) = entry[key].as_array_mut() {
+                    settings.retain(|setting| setting["name"] != name);
+                }
             }
         }
     }
@@ -494,7 +504,7 @@ fn catalogue(switches: &Switches) -> Result<(), String> {
         let Ok(line) = line else { break };
         let command = command_name(&line);
         match command.as_str() {
-            "query-sgi-machines" => reply(&mut out, json!({"return": catalogue})),
+            "query-sgi-machines" => reply(&mut out, json!({"return": machines})),
             "quit" => {
                 reply(&mut out, json!({"return": {}}));
                 break;
@@ -1270,7 +1280,7 @@ fn qcow2_header(size: u64) -> Vec<u8> {
 
 // ------------------------------------------------- qemu-sgi-machine-init
 
-/// Create zero-filled storage for the offering named by `--machine`, as
+/// Create zero-filled storage for the configuration named by `--machine`, as
 /// the init tool does, and record the arguments beside the tool.
 fn machine_init(args: &[String]) -> Result<(), String> {
     // The tool is run by its path in the runtime directory; a link to the
@@ -1311,16 +1321,19 @@ fn machine_init(args: &[String]) -> Result<(), String> {
             return Err(format!("cannot read {prom}"));
         }
     }
-    let catalogue: Value = serde_json::from_str(CATALOGUE).map_err(|error| error.to_string())?;
-    let offering = catalogue["offerings"]
-        .as_array()
-        .and_then(|all| {
-            all.iter()
-                .find(|o| o["machine-options"].as_str() == Some(machine))
-        })
-        .ok_or_else(|| format!("unknown machine {machine}"))?;
+    let schema_4 = Switches::from_environment().has("schema-4");
+    let machines = described(schema_4)?;
+    let stores = if schema_4 {
+        stores_of(&machines, machine)
+    } else {
+        machines["offerings"]
+            .as_array()
+            .and_then(|all| all.iter().find(|o| o["machine-options"] == **machine))
+            .and_then(|offering| offering["storage"].as_array().cloned())
+    }
+    .ok_or_else(|| format!("unknown machine {machine}"))?;
     fs::create_dir(state).map_err(|error| format!("{state}: {error}"))?;
-    for item in offering["storage"].as_array().into_iter().flatten() {
+    for item in stores {
         let name = item["name"].as_str().ok_or("storage without a name")?;
         let size = item["size"].as_u64().ok_or("storage without a size")?;
         fs::File::create(Path::new(state).join(format!("{name}.raw")))
@@ -1328,6 +1341,41 @@ fn machine_init(args: &[String]) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+/// The stores of the machine `-M` option `machine` names in full.
+fn stores_of(machines: &Value, machine: &str) -> Option<Vec<Value>> {
+    let given = options(machine);
+    let nodes: u64 = given.get("nodes")?.parse().ok()?;
+    let population: Vec<u64> = given
+        .get("population")?
+        .split(':')
+        .map(|cpus| cpus.parse().ok())
+        .collect::<Option<_>>()?;
+    let topology = machines["machines"]
+        .as_array()?
+        .iter()
+        .find(|m| given.contains_key(m["name"].as_str().unwrap_or_default()))?["topologies"]
+        .as_array()?
+        .iter()
+        .find(|t| t["name"].as_str() == given.get("topology").map(String::as_str))?;
+    let has = |list: &str, wanted: &dyn Fn(&Value) -> bool| {
+        topology[list]
+            .as_array()
+            .is_some_and(|items| items.iter().any(wanted))
+    };
+    let known = population.len() as u64 == nodes
+        && has("populations", &|p| *p == json!(population))
+        && has("processors", &|p| {
+            p["id"].as_str() == given.get("processor").map(String::as_str)
+        });
+    let stores = topology["stores"].as_array()?.iter();
+    known.then(|| {
+        stores
+            .filter(|store| store["min-nodes"].as_u64().is_none_or(|min| nodes >= min))
+            .cloned()
+            .collect()
+    })
 }
 
 // ------------------------------------------------------------- Instigator

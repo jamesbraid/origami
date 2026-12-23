@@ -1,5 +1,5 @@
 //! The machine inputs `--set NAME[.SLOT]=VALUE` gives. The machine list says,
-//! for each offering, which settings it takes, what kind of value each is,
+//! for each configuration, which settings it takes, what kind of value each is,
 //! which slots a list setting has and what it defaults to. Nothing here knows
 //! a machine: a setting is checked from the list's own record of it. How the
 //! engine is given a setting is in the definition's engine data.
@@ -8,7 +8,7 @@
 //! and the properties the identity interface owns (`serial`, `hostid`) pass
 //! through with only their shape checked.
 
-use crate::{Machines, Offering, Result};
+use crate::{Build, Description, Result};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -38,9 +38,13 @@ pub struct Definition {
     /// Why no engine takes the setting, when none does.
     #[serde(default)]
     pub refused: Option<String>,
-    /// What each engine needs to apply the setting, keyed by engine id.
+    /// How the engine is given it, which only its adapter reads.
     #[serde(default)]
-    pub engine: BTreeMap<String, serde_json::Value>,
+    pub target: Option<serde_json::Value>,
+    /// What the setting carries for the guest, such as `serial`, where it is
+    /// a part's identity.
+    #[serde(default)]
+    pub role: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -54,9 +58,9 @@ pub enum Kind {
     File,
 }
 
-/// One setting an offering takes.
+/// One setting a configuration takes.
 #[derive(Clone, Debug, Deserialize)]
-pub struct OfferingSetting {
+pub struct PropertyUse {
     pub name: String,
     #[serde(default)]
     pub slots: Option<Slots>,
@@ -101,7 +105,7 @@ pub enum Rule {
     AllOrNone,
 }
 
-/// The identity interface's own properties, which every offering accepts
+/// The identity interface's own properties, which every configuration accepts
 /// without listing them. The others, `emu-id` and `mac`, have options.
 pub const IDENTITY: &[&str] = &["serial", "hostid"];
 
@@ -113,24 +117,24 @@ pub fn split(key: &str) -> (&str, Option<&str>) {
     }
 }
 
-impl Offering {
-    /// The setting named `name`, if the offering takes it.
-    pub fn setting(&self, name: &str) -> Option<&OfferingSetting> {
+impl Build {
+    /// The setting named `name`, if the configuration takes it.
+    pub fn setting(&self, name: &str) -> Option<&PropertyUse> {
         self.settings.iter().find(|setting| setting.name == name)
     }
 }
 
-pub fn definition<'a>(machines: &'a Machines, name: &str) -> Result<&'a Definition> {
+pub fn definition<'a>(machines: &'a Description, name: &str) -> Result<&'a Definition> {
     machines
-        .setting_definitions
+        .properties
         .iter()
         .find(|definition| definition.name == name)
         .ok_or_else(|| format!("the machine list does not define the setting {name}").into())
 }
 
-/// The names `--set` accepts on `offering`, sorted.
-pub fn names(offering: &Offering) -> Vec<String> {
-    let mut names: Vec<String> = offering
+/// The names `--set` accepts on `build`, sorted.
+pub fn names(build: &Build) -> Vec<String> {
+    let mut names: Vec<String> = build
         .settings
         .iter()
         .map(|setting| setting.name.clone())
@@ -165,7 +169,7 @@ fn number(key: &str, text: &str) -> Result<u64> {
 
 /// The number an integer setting's `value` stands for: a number, or the
 /// choices named, or-ed.
-pub fn integer(key: &str, setting: &OfferingSetting, value: &str) -> Result<u64> {
+pub fn integer(key: &str, setting: &PropertyUse, value: &str) -> Result<u64> {
     if setting.choices.is_empty() {
         return number(key, value);
     }
@@ -190,7 +194,7 @@ pub fn integer(key: &str, setting: &OfferingSetting, value: &str) -> Result<u64>
 fn check_value(
     key: &str,
     definition: &Definition,
-    setting: &OfferingSetting,
+    setting: &PropertyUse,
     value: &str,
 ) -> Result<()> {
     if value.is_empty() {
@@ -282,11 +286,11 @@ fn check_value(
 /// Settings QEMU has removed, which `config upgrade` takes out of a machine.
 pub const RETIRED: &[&str] = &["timer-cpu-time"];
 
-/// Refuse inputs `offering` does not take, a value of the wrong kind, a slot
+/// Refuse inputs `build` does not take, a value of the wrong kind, a slot
 /// the setting lacks, and a required setting or group left incomplete.
 pub fn validate(
-    machines: &Machines,
-    offering: &Offering,
+    machines: &Description,
+    build: &Build,
     inputs: &BTreeMap<String, String>,
 ) -> Result<()> {
     for (key, value) in inputs {
@@ -304,18 +308,18 @@ pub fn validate(
             plain(key, value)?;
             continue;
         }
-        let Some(setting) = offering.setting(name) else {
+        let Some(setting) = build.setting(name) else {
             if RETIRED.contains(&name) {
                 return Err(format!(
                     "{} no longer takes {name}; `origami config upgrade` removes a saved one",
-                    offering.topology
+                    build.topology
                 )
                 .into());
             }
             return Err(format!(
                 "{} does not take {name}; it takes {}",
-                offering.topology,
-                names(offering).join(", ")
+                build.topology,
+                names(build).join(", ")
             )
             .into());
         };
@@ -324,7 +328,7 @@ pub fn validate(
             (Some(slots), Some(slot)) => {
                 return Err(format!(
                     "{name} has no slot {slot} on {}; it has {}",
-                    offering.topology,
+                    build.topology,
                     slots.keys.join(", ")
                 )
                 .into())
@@ -347,16 +351,12 @@ pub fn validate(
         check_value(key, definition, setting, value)?;
     }
     let given = |name: &str| inputs.keys().any(|key| split(key).0 == name);
-    for setting in &offering.settings {
+    for setting in &build.settings {
         if setting.required && setting.default.is_none() && !given(&setting.name) {
-            return Err(format!(
-                "{} requires --set {}=VALUE",
-                offering.topology, setting.name
-            )
-            .into());
+            return Err(format!("{} requires --set {}=VALUE", build.topology, setting.name).into());
         }
     }
-    for group in &offering.setting_groups {
+    for group in &build.setting_groups {
         let count = group.members.iter().filter(|name| given(name)).count();
         let complete = count == group.members.len();
         let bad = match group.rule {
@@ -366,7 +366,7 @@ pub fn validate(
         if bad {
             return Err(format!(
                 "{} takes {} together{}",
-                offering.topology,
+                build.topology,
                 group.members.join(", "),
                 match group.rule {
                     Rule::All => ": give every one",
@@ -382,11 +382,11 @@ pub fn validate(
 /// `inputs` with each file named by an absolute path, so a machine does not
 /// depend on the directory it was created from.
 pub fn resolve(
-    machines: &Machines,
-    offering: &Offering,
+    machines: &Description,
+    build: &Build,
     inputs: BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>> {
-    validate(machines, offering, &inputs)?;
+    validate(machines, build, &inputs)?;
     inputs
         .into_iter()
         .map(|(key, value)| {
@@ -425,7 +425,7 @@ mod tests {
         let machines = test_machines();
         let dir = tempfile::tempdir().unwrap();
         let record = file(dir.path(), "record.bin", 512);
-        let fuel = preset(&machines, "fuel-1").unwrap();
+        let fuel = &preset(&machines, "fuel-1").unwrap();
         let error = validate(&machines, fuel, &inputs(&[("chassis-eeprom.0", &record)]))
             .unwrap_err()
             .to_string();
@@ -440,12 +440,7 @@ mod tests {
         )
         .unwrap();
         // The machine list no longer requires a setting without a default.
-        let mut o2 = machines
-            .offerings
-            .iter()
-            .find(|o| o.id == "o2.1")
-            .unwrap()
-            .clone();
+        let mut o2 = preset(&machines, "o2").unwrap();
         let password = o2
             .settings
             .iter_mut()

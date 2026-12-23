@@ -1488,6 +1488,15 @@
 "the previous private endpoint is still in use or invalid"
 "{} already has a listener; Origami listens there and the peripheral connects"
 
+== origami-machine/src/describe.rs
+"the population lists {} nodes, not {}"
+"{engine} describes its machines in schema {major}, and this Origami reads schema {SCHEMA}"
+"{name} does not offer {} with {population:?} CPUs per node"
+"{name} is no {}"
+"{text:?} is not a machine configuration"
+"{} MHz {}, {} MB secondary cache"
+"{} names no default processor"
+
 == origami-machine/src/emu_id.rs
 "adding an emu-id"
 "emu-id 0 means no emu-id is configured, so on {} networking this machine's address and host id may collide with other emulated machines on the LAN"
@@ -1632,7 +1641,6 @@
 
 == origami-machine/src/lib.rs
 "--mac must contain six hexadecimal bytes"
-"-serial chardev:"
 "CD-ROM must be read-only"
 "Fuel"
 "Indigo2"
@@ -1690,15 +1698,12 @@
 "unknown or unimplemented preset: {name}"
 "unsupported SCSI target {} on {bus}, which takes {targets:?}"
 "unsupported drive type {}"
-"unsupported machine and processor population"
 "unsupported machine format {}"
 "vmnet network needs the socket_vmnet socket path"
 "vmnet networking needs macOS"
 "{error}. Change [identity] mac in {}"
 "{memory} MiB per node is not offered for {} with {} MHz {}; choose {}"
 "{mode} networking needs the machine's MAC; supply --mac"
-"{topology} does not offer {id} with {:?} CPUs per node"
-"{} MHz {}, {} MB secondary cache"
 "{} has no port '{}'; choose {}"
 "{} has the emu-id as [identity] serial, as an unreleased build wrote it; upgrade it once with origami upgrade {}"
 "{} has {unit}-byte units, not 512-byte sectors; only hard disk CHDs are supported"
@@ -1727,6 +1732,7 @@
 ", default {value} ({how})"
 ", preset sets {}"
 ", required"
+", smaller node first"
 ", {} {} MHz, {} MB cache"
 "CPU"
 "CPUS"
@@ -1874,7 +1880,8 @@
 "{}: {error}"
 
 == origami-machine/src/profiles.rs
-"{id} does not fit {population:?} CPUs per node"
+"a preset names one"
+"no such topology"
 "{topology} has no processor module {id}; choose {}"
 "{topology} offers no processor choice"
 "{} does not offer {id} with {population:?} CPUs per node"

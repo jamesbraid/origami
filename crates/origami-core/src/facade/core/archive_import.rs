@@ -96,16 +96,15 @@ impl Core {
                     ));
                 }
                 rebind_overlays(&file, &stage, &destination, engine.as_ref(), control)?;
-                let catalogue = inner.catalogue(index)?;
+                let machines = inner.describe(index)?;
                 let missing_external = file.drive.iter().any(|drive| {
                     let path = Path::new(&drive.image);
                     path.is_absolute() && !path.is_file()
                 });
                 let offering = if missing_external {
-                    origami_machine::offering(&catalogue, &file.machine)
-                        .map_err(CoreError::machine)?
+                    machines.build(&file.machine).map_err(CoreError::machine)?
                 } else {
-                    let offering = origami_machine::validate(&catalogue, &stage, &file)
+                    let offering = origami_machine::validate(&machines, &stage, &file)
                         .map_err(CoreError::machine)?;
                     let check = engine.validate(&model, &MachineDir::new(&stage));
                     if let Some(problem) = check.errors().next() {
@@ -122,9 +121,9 @@ impl Core {
                             .map_err(CoreError::machine)?;
                     }
                     origami_machine::mac::check_free(
-                        &catalogue,
+                        &machines,
                         &stage,
-                        Some(offering),
+                        Some(&offering),
                         &identity.mac,
                     )
                     .map_err(CoreError::machine)?;

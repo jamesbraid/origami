@@ -533,8 +533,8 @@ impl Machine {
                     "The machine's engine changed. Open the machine again before starting it.",
                 ));
             }
-            let catalogue = self.inner.engine.catalogue().map_err(CoreError::engine)?;
-            model::Machine::from_file(&catalogue, &file).map_err(CoreError::machine)
+            let machines = self.inner.engine.describe().map_err(CoreError::engine)?;
+            model::Machine::from_file(&machines, &file).map_err(CoreError::machine)
         })();
         let model = match current {
             Ok(model) => model,
@@ -1728,9 +1728,9 @@ impl MachineInner {
     pub(crate) fn boot_console(&self) -> CoreResult<BootConsole> {
         let dir = self.dir.path();
         let loaded = crate::open(self.engine.as_ref(), dir).map_err(CoreError::machine)?;
-        let offering = loaded.offering().map_err(CoreError::machine)?;
+        let offering = loaded.build().map_err(CoreError::machine)?;
         Ok(
-            match origami_machine::nvram::console_choice(dir, offering, &loaded.file).as_deref() {
+            match origami_machine::nvram::console_choice(dir, &offering, &loaded.file).as_deref() {
                 Some("g") => BootConsole::Screen,
                 Some(_) => BootConsole::Serial,
                 None if loaded.file.pipe.iter().any(|p| p.product != "rad4") => BootConsole::Screen,
@@ -1777,8 +1777,7 @@ impl MachineInner {
             )
         };
         let loaded = crate::open(engine, dir).map_err(stale)?;
-        let mut model =
-            model::Machine::from_file(&loaded.catalogue, &loaded.file).map_err(stale)?;
+        let mut model = model::Machine::from_file(&loaded.machines, &loaded.file).map_err(stale)?;
         model.engine.id = engine.info().id;
         *self.model.lock().unwrap() = model;
         Ok(())
@@ -2111,9 +2110,9 @@ impl MachineInner {
                         "The machine's engine changed. Open the machine again before starting it.",
                     ));
                 }
-                let catalogue = self.engine.catalogue().map_err(CoreError::engine)?;
+                let machines = self.engine.describe().map_err(CoreError::engine)?;
                 let model =
-                    model::Machine::from_file(&catalogue, &file).map_err(CoreError::machine)?;
+                    model::Machine::from_file(&machines, &file).map_err(CoreError::machine)?;
                 if !android_machines::is_supported_machine(
                     &engine_id,
                     &model.product,

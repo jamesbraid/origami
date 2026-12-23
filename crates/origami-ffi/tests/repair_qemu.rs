@@ -2,8 +2,8 @@
 
 use origami_core::facade::{Config, Core, CreateRequest, OperationState};
 use origami_engine::fake::FakeEngine;
-use origami_engine::{Catalogue, Engine, EngineInfo, LaunchPlan, Report, Session, Wake, Wiring};
-use origami_machine::{dir::MachineDir, model::Machine, stores::FirmwareSet, Offering};
+use origami_engine::{Description, Engine, EngineInfo, LaunchPlan, Report, Session, Wake, Wiring};
+use origami_machine::{dir::MachineDir, model::Machine, stores::FirmwareSet, Build};
 use origami_qemu::{QemuEngine, Runtime};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,12 +25,12 @@ impl Engine for TestEngine {
             .push(origami_engine::DiskFormat::Chd);
         info
     }
-    fn catalogue(&self) -> origami_engine::Result<Arc<Catalogue>> {
-        self.fake.catalogue()
+    fn describe(&self) -> origami_engine::Result<Arc<Description>> {
+        self.fake.describe()
     }
     fn firmware(
         &self,
-        offering: &Offering,
+        offering: &Build,
         boot: Option<&Path>,
         io: Option<&Path>,
     ) -> origami_engine::Result<FirmwareSet> {
@@ -41,7 +41,7 @@ impl Engine for TestEngine {
     }
     fn prepare_stores(
         &self,
-        offering: &Offering,
+        offering: &Build,
         proms: &FirmwareSet,
         state: &Path,
     ) -> origami_engine::Result<()> {

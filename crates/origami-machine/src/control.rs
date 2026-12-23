@@ -749,7 +749,7 @@ pub fn reap_orphaned_ephemerals_in(root: &Path) -> usize {
 pub fn copy_stores_for_ephemeral(
     base_dir: &Path,
     ephemeral_dir: &Path,
-    storage: &[crate::StorageItem],
+    storage: &[crate::describe::Store],
 ) -> Result<()> {
     let state = ephemeral_dir.join("state");
     fs::create_dir_all(&state)?;
@@ -1210,11 +1210,12 @@ mod tests {
         let store_path = base.join("state/nvram.raw");
         fs::write(&store_path, b"nvram-bytes").unwrap();
         fs::set_permissions(&store_path, fs::Permissions::from_mode(0o444)).unwrap();
-        let storage = [crate::StorageItem {
+        let storage = [crate::describe::Store {
             name: "nvram".into(),
             size: 11,
             initial: "nvram".into(),
             read_only: false,
+            min_nodes: None,
         }];
         copy_stores_for_ephemeral(&base, &eph, &storage).unwrap();
         let copied = eph.join("state/nvram.raw");

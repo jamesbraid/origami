@@ -45,5 +45,4 @@ pub use types::{
     GpuMemory, HeadInfo, ImportedUpdate, MachineId, Power, Result, Wake,
 };
 
-/// The offerings an engine runs, with its data for each.
-pub type Catalogue = origami_machine::Machines;
+pub use origami_machine::Description;

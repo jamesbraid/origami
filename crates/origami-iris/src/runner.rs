@@ -3,7 +3,7 @@
 
 use crate::config::{self, Ports};
 use crate::session::CONSOLE;
-use crate::{catalogue, ENGINE};
+use crate::{describe, ENGINE};
 use iris::gdb_stub::CpuDebug;
 use iris::gfx_display::GfxDisplay;
 use iris::workstation::Workstation;
@@ -100,16 +100,16 @@ pub fn serve_with_options(
         Some(path) => MachineFile::parse(&std::fs::read_to_string(path)?)?,
         None => read_machine(dir)?,
     };
-    let catalogue = catalogue::catalogue();
-    let offering = origami_machine::validate(&catalogue, dir, &file)?;
+    let machines = describe::description();
+    let build = &origami_machine::validate(&machines, dir, &file)?;
     if socket_root.is_some() {
         config::check_private(&file)?;
     } else {
         config::check(&file)?;
     }
     if disposable.is_some() {
-        origami_machine::stores::check_state(dir, offering)?;
-        copy_stores_for_ephemeral(dir, state_dir, &offering.storage)?;
+        origami_machine::stores::check_state(dir, build)?;
+        copy_stores_for_ephemeral(dir, state_dir, &build.stores)?;
         let prom = dir.join("state/iris-prom.bin");
         if prom.is_file() {
             std::fs::copy(prom, state_dir.join("state/iris-prom.bin"))?;
@@ -185,7 +185,7 @@ pub fn serve_with_options(
         .as_ref()
         .map_or(crate::nvram::DEFAULT_MAC, |i| &i.mac);
     let mac = crate::nvram::parse_mac(mac).ok_or("the identity MAC is malformed")?;
-    for item in &offering.storage {
+    for item in &build.stores {
         if let Some(kind) = crate::nvram::Kind::of(&item.initial) {
             crate::nvram::seed(
                 &origami_machine::stores::state_path(state_dir, item),
@@ -232,7 +232,7 @@ pub fn serve_with_options(
     #[cfg(unix)]
     let text = match (&private, guest.as_deref()) {
         (Some(paths), Some(guest)) => config::iris_toml_shared(
-            offering,
+            build,
             &file,
             &MachineDir::new(state_dir),
             ports,
@@ -244,7 +244,7 @@ pub fn serve_with_options(
             &diffs,
         )?,
         (Some(paths), None) => config::iris_toml_private(
-            offering,
+            build,
             &file,
             &MachineDir::new(state_dir),
             ports,
@@ -253,7 +253,7 @@ pub fn serve_with_options(
             &diffs,
         )?,
         (None, Some(guest)) => config::iris_toml_switched(
-            offering,
+            build,
             &file,
             &MachineDir::new(state_dir),
             ports,
@@ -261,20 +261,20 @@ pub fn serve_with_options(
             &diffs,
         )?,
         (None, None) => {
-            config::iris_toml(offering, &file, &MachineDir::new(state_dir), ports, &diffs)?
+            config::iris_toml(build, &file, &MachineDir::new(state_dir), ports, &diffs)?
         }
     };
     #[cfg(not(unix))]
     let text = match guest.as_deref() {
         Some(guest) => config::iris_toml_switched(
-            offering,
+            build,
             &file,
             &MachineDir::new(state_dir),
             ports,
             guest,
             &diffs,
         )?,
-        None => config::iris_toml(offering, &file, &MachineDir::new(state_dir), ports, &diffs)?,
+        None => config::iris_toml(build, &file, &MachineDir::new(state_dir), ports, &diffs)?,
     };
     let removable = file
         .drive
@@ -325,7 +325,7 @@ pub fn serve_with_options(
         if start_muted {
             iris::host_audio::set_muted(true);
         }
-        let machine = build(cfg)?;
+        let machine = workstation(cfg)?;
         #[cfg(unix)]
         disks.attached()?;
         let session = Arc::new(LocalSession::start(
@@ -459,7 +459,7 @@ impl iris::net::DnsResolver for AndroidDns {
 }
 
 /// Build the machine on a thread with the stack iris needs.
-fn build(cfg: iris::config::MachineConfig) -> Result<Box<dyn Workstation>> {
+fn workstation(cfg: iris::config::MachineConfig) -> Result<Box<dyn Workstation>> {
     let built = std::thread::Builder::new()
         .name("iris-build".into())
         .stack_size(256 << 20)
@@ -976,10 +976,9 @@ mod tests {
     #[cfg(unix)]
     fn a_runner_that_finds_a_cancel_gives_up_before_building_the_machine() {
         use origami_machine::dir::MachineDir;
-        let catalogue = catalogue::catalogue();
-        let offering = &catalogue.offerings[0];
-        let mut machine =
-            Machine::from_offering(offering, Some(256), None, vec![], Default::default());
+        let machines = describe::description();
+        let build = &machines.configurations()[0];
+        let mut machine = Machine::from_build(build, Some(256), None, vec![], Default::default());
         machine.engine.id = ENGINE.into();
         let root = tempfile::tempdir().unwrap();
         let dir = MachineDir::new(root.path().join("indy"));
@@ -994,7 +993,7 @@ mod tests {
         };
         origami_engine::Engine::prepare_stores(
             &crate::IrisEngine::new("origami"),
-            offering,
+            build,
             &firmware,
             &dir.state(),
         )
@@ -1019,13 +1018,12 @@ mod tests {
 
     #[test]
     fn the_generated_configuration_is_one_iris_accepts() {
-        let catalogue = catalogue::catalogue();
-        let offering = &catalogue.offerings[0];
-        let mut machine =
-            Machine::from_offering(offering, Some(256), None, vec![], Default::default());
+        let machines = describe::description();
+        let build = &machines.configurations()[0];
+        let mut machine = Machine::from_build(build, Some(256), None, vec![], Default::default());
         machine.engine.id = ENGINE.into();
         let text = config::iris_toml(
-            offering,
+            build,
             &machine.to_file(),
             &MachineDir::new("/m"),
             Ports::free().unwrap(),

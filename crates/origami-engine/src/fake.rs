@@ -1,7 +1,7 @@
 //! [`FakeEngine`]: an engine that runs no emulator, for tests of everything
 //! above the engine boundary (the facade, the bindings, the front ends).
 //!
-//! It is deterministic and in-process. Its catalogue has a few offerings;
+//! It is deterministic and in-process. Its description has a few configurations;
 //! a launched machine has synthetic frames that change when the test says
 //! so, a console that prints a banner and then echoes what is written to it,
 //! controls and media changes that are recorded, and an exit that the test
@@ -9,16 +9,16 @@
 //! [`crate::contract`] passes on it.
 
 use crate::{
-    Capabilities, Catalogue, ConsoleInfo, ConsoleIo, ConsoleTransport, Control, CpuReading,
-    CpuTimes, CursorInfo, DiskFormat, DisplayEndpoint, DisplayKind, DisplayRequest, DriveFormats,
-    DriveKind, Engine, EngineInfo, Facts, Frame, FrameSource, FrameUpdate, HeadInfo, IdentityKind,
-    InputEvent, LaunchPlan, MachineId, Report, Result, RunProblem, RunState, Session, Stop, Wake,
-    Wiring,
+    Capabilities, ConsoleInfo, ConsoleIo, ConsoleTransport, Control, CpuReading, CpuTimes,
+    CursorInfo, Description, DiskFormat, DisplayEndpoint, DisplayKind, DisplayRequest,
+    DriveFormats, DriveKind, Engine, EngineInfo, Facts, Frame, FrameSource, FrameUpdate, HeadInfo,
+    IdentityKind, InputEvent, LaunchPlan, MachineId, Report, Result, RunProblem, RunState, Session,
+    Stop, Wake, Wiring,
 };
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
 use origami_machine::stores::FirmwareSet;
-use origami_machine::Offering;
+use origami_machine::Build;
 use serde_json::json;
 use std::collections::VecDeque;
 use std::fs;
@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-/// The engine id, and the key of the engine's data in the catalogue.
+/// The engine id, and the key of the engine's data in the description.
 pub const ID: &str = "fake";
 
 /// The one console of a fake session.
@@ -40,7 +40,7 @@ const HEIGHT: u32 = 48;
 const BANNER: &[u8] = b"fake console\r\nlogin: ";
 
 pub struct FakeEngine {
-    catalogue: Arc<Catalogue>,
+    machines: Arc<Description>,
     next_id: AtomicU32,
     sessions: Mutex<Vec<Arc<FakeSession>>>,
     validations: AtomicU32,
@@ -66,7 +66,7 @@ impl Default for FakeEngine {
 impl FakeEngine {
     pub fn new() -> Self {
         Self {
-            catalogue: Arc::new(catalogue()),
+            machines: Arc::new(machines()),
             next_id: AtomicU32::new(1),
             sessions: Mutex::new(Vec::new()),
             validations: AtomicU32::new(0),
@@ -119,86 +119,75 @@ impl FakeEngine {
 
 /// One head on one or two nodes, two heads, none, and one 1280x1024 head
 /// so a front end can lay out a workstation-sized picture.
-fn catalogue() -> Catalogue {
-    let offering = |id: &str, topology: &str, nodes: u32, heads: u32| {
+fn machines() -> Description {
+    let topology = |name: &str, heads: u32| {
         json!({
-            "id": id,
-            "product": "fake",
-            "topology": topology,
-            "nodes": nodes,
-            "cpus": nodes,
-            "cpus-per-node": vec![1; nodes as usize],
+            "name": name,
+            "populations": [[1]],
             "hostid-source": "text",
-            "processor": {"id": "fake-cpu", "part": "FAKE1", "clock-hz": 100_000_000, "cache-mib": 1},
-            "memory-per-node-mib": {"accepted": [64, 128, 256], "default": 128},
-            "storage": [
-                {"name": "nvram0", "size": 256, "read-only": false, "initial": "zero"},
-                {"name": "flash0", "size": 4096, "read-only": false, "initial": "boot-prom"},
+            "processors": [{
+                "id": "fake-cpu", "default": true, "cpu-type": "FAKE1", "clock-hz": 100_000_000,
+                "cache-mib": 1,
+                "memory": {"accepted-mib": [64, 128, 256], "default-mib": 128},
+            }],
+            "stores": [
+                {"name": "nvram0", "size": 256, "initial": "zero"},
+                {"name": "flash0", "size": 4096, "initial": "boot-prom"},
             ],
-            "scsi-adapters": [{"bus": "scsi.0", "targets": [1, 2, 3, 4]}],
-            "consoles": [
-                {"kind": "console", "node": 0, "name": "ttyS0"},
-                {"kind": "second-port", "node": 0, "name": "ttyS1"},
+            "scsi-buses": [{"bus": "scsi.0", "targets": [1, 2, 3, 4]}],
+            "serial-lines": [
+                {"kind": "console", "node": 0, "chardev": "ttyS0", "serial": 0},
+                {"kind": "second-port", "node": 0, "chardev": "ttyS1", "serial": 1},
             ],
-            "engines": [ID],
             "engine": {ID: {"heads": heads, "display": heads > 0}},
         })
     };
-    let mut blank = offering("fakeblank.1", "fakeblank", 1, 1);
+    let mut fake = topology("fake", 1);
+    fake["populations"] = json!([[1], [1, 1]]);
+    let mut blank = topology("fakeblank", 1);
     blank["engine"][ID]["start-blank"] = json!(true);
-    let mut big = offering("fakebig.1", "fakebig", 1, 1);
-    big["engine"][ID]["size"] = json!([1280, 1024]);
-    // The product of the format 4 machine fixtures, so they can be upgraded here.
-    let mut origin = offering("origin200.1", "origin200", 1, 0);
-    origin["product"] = json!("origin200");
-    // An Indy, whose last IRIX is 6.5.22.
-    let mut indy = offering("indy.1", "indy", 1, 0);
-    indy["product"] = json!("indy");
-    indy["irix-releases"] = json!(["6.5.22", "6.2", "5.3"]);
-    serde_json::from_value(json!({
-        "version": 1,
-        "topologies": [{
-            "name": "fakeblank",
-            "graphics": {
-                "max-pipes": 1,
-                "headless": false,
-                "slots": [{
-                    "name": "display",
-                    "description": "Synthetic display",
-                    "placement": [],
-                    "default": {"family": "fake", "product": "fake-graphics", "settings": []},
-                    "changeable": false,
-                    "families": [{
-                        "family": "fake", "device": "fake", "name": "Synthetic graphics",
-                        "products": [{
-                            "product": "fake-graphics", "name": "Synthetic graphics",
-                            "description": "Starts before its first frame",
-                            "fidelity": "synthetic", "settings": [],
-                        }],
-                    }],
+    blank["graphics"] = json!({
+        "max-pipes": 1,
+        "headless": false,
+        "slots": [{
+            "name": "display",
+            "description": "Synthetic display",
+            "placement": [],
+            "default": {"family": "fake", "product": "fake-graphics", "settings": []},
+            "changeable": false,
+            "families": [{
+                "family": "fake", "device": "fake", "name": "Synthetic graphics",
+                "products": [{
+                    "product": "fake-graphics", "name": "Synthetic graphics",
+                    "description": "Starts before its first frame",
+                    "fidelity": "synthetic", "settings": [],
                 }],
-            },
+            }],
         }],
-        "offerings": [
-            offering("fake.1", "fake", 1, 1),
-            offering("fake.2", "fake", 2, 1),
-            offering("fakeview.1", "fakeview", 1, 2),
-            offering("fakeblind.1", "fakeblind", 1, 0),
-            blank,
-            big,
-            origin,
-            indy,
+    });
+    let mut big = topology("fakebig", 1);
+    big["engine"][ID]["size"] = json!([1280, 1024]);
+    let reply = json!({
+        "schema": {"major": 4, "minor": 0},
+        "machines": [
+            {"name": "fake", "topologies": [
+                fake, topology("fakeview", 2), topology("fakeblind", 0), blank, big,
+            ]},
+            // The product of the format 4 machine fixtures, so they can be upgraded here.
+            {"name": "origin200", "topologies": [topology("origin200", 0)]},
+            // An Indy, whose last IRIX is 6.5.22.
+            {"name": "indy", "topologies": [topology("indy", 0)]},
         ],
-    }))
-    .expect("the fake catalogue is well formed")
+    });
+    Description::read(ID, reply).expect("the fake description is well formed")
 }
 
-fn heads_of(offering: &Offering) -> u32 {
-    offering.engine[ID]["heads"].as_u64().unwrap_or(1) as u32
+fn heads_of(build: &Build) -> u32 {
+    build.engine[ID]["heads"].as_u64().unwrap_or(1) as u32
 }
 
-fn size_of(offering: &Offering) -> serde_json::Value {
-    offering.engine[ID]
+fn size_of(build: &Build) -> serde_json::Value {
+    build.engine[ID]
         .get("size")
         .cloned()
         .unwrap_or(json!([WIDTH, HEIGHT]))
@@ -247,13 +236,13 @@ impl Engine for FakeEngine {
         }
     }
 
-    fn catalogue(&self) -> Result<Arc<Catalogue>> {
-        Ok(self.catalogue.clone())
+    fn describe(&self) -> Result<Arc<Description>> {
+        Ok(self.machines.clone())
     }
 
     fn firmware(
         &self,
-        _offering: &Offering,
+        _offering: &Build,
         boot_prom: Option<&Path>,
         io_prom: Option<&Path>,
     ) -> Result<FirmwareSet> {
@@ -278,19 +267,20 @@ impl Engine for FakeEngine {
                 format!("the machine is for {}, not {ID}", m.engine.id),
             );
         }
-        let Some(offering) = self.catalogue.offerings.iter().find(|o| {
-            Some(&o.topology) == m.topology.as_ref() && o.product == m.product && o.nodes == m.nodes
-        }) else {
-            report.push(crate::Severity::Error, "no such offering");
-            return report;
+        let build = match self.machines.build(&m.to_file().machine) {
+            Ok(build) => build,
+            Err(error) => {
+                report.push(crate::Severity::Error, error.to_string());
+                return report;
+            }
         };
-        if !offering.memory.accepted.contains(&m.memory.per_node_mib) {
+        if !build.memory.accepted.contains(&m.memory.per_node_mib) {
             report.push(
                 crate::Severity::Error,
                 format!("{} MiB per node is not offered", m.memory.per_node_mib),
             );
         }
-        for item in &offering.storage {
+        for item in &build.stores {
             if !dir.state().join(format!("{}.raw", item.name)).is_file() {
                 report.push(
                     crate::Severity::Error,
@@ -301,7 +291,7 @@ impl Engine for FakeEngine {
         let mut taken = Vec::new();
         for drive in &m.drives {
             let spot = (drive.bus, drive.target);
-            let known = offering
+            let known = build
                 .scsi_bus(drive.bus)
                 .is_some_and(|bus| bus.targets.contains(&drive.target));
             if !known {
@@ -332,14 +322,14 @@ impl Engine for FakeEngine {
         report
     }
 
-    fn prepare_stores(&self, o: &Offering, proms: &FirmwareSet, state: &Path) -> Result<()> {
+    fn prepare_stores(&self, o: &Build, proms: &FirmwareSet, state: &Path) -> Result<()> {
         for prom in std::iter::once(&proms.boot_prom).chain(&proms.io_prom) {
             if !prom.is_file() {
                 return Err(format!("cannot read {}", prom.display()).into());
             }
         }
         fs::create_dir(state)?;
-        let result = o.storage.iter().try_for_each(|item| {
+        let result = o.stores.iter().try_for_each(|item| {
             fs::File::create(state.join(format!("{}.raw", item.name)))?.set_len(item.size)
         });
         if let Err(error) = result {
@@ -362,12 +352,7 @@ impl Engine for FakeEngine {
     }
 
     fn plan(&self, m: &Machine, dir: &MachineDir, w: &Wiring) -> Result<LaunchPlan> {
-        let offering = self
-            .catalogue
-            .offerings
-            .iter()
-            .find(|o| Some(&o.topology) == m.topology.as_ref() && o.nodes == m.nodes)
-            .ok_or("no such offering")?;
+        let build = &self.machines.build(&m.to_file().machine)?;
         let removable: Vec<&str> = m
             .drives
             .iter()
@@ -378,9 +363,9 @@ impl Engine for FakeEngine {
             ID,
             dir.path().to_path_buf(),
             json!({
-                "heads": heads_of(offering),
-                "size": size_of(offering),
-                "start-blank": offering.engine[ID]["start-blank"].as_bool().unwrap_or(false),
+                "heads": heads_of(build),
+                "size": size_of(build),
+                "start-blank": build.engine[ID]["start-blank"].as_bool().unwrap_or(false),
                 "memory_mib": m.memory.per_node_mib,
                 "name": w.name,
                 "paused": w.paused,

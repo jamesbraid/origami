@@ -45,7 +45,7 @@ impl Harness for FakeHarness {
         }
     }
 
-    fn offering(&self) -> String {
+    fn build(&self) -> String {
         "fake.1".into()
     }
 
@@ -98,14 +98,9 @@ fn the_fake_pictures_change_when_told_to() {
     let dir = h.root().join("m");
     std::fs::create_dir_all(&dir).unwrap();
     let wiring = h.wiring("frames");
-    let offering = &h.engine.catalogue().unwrap().offerings[2];
-    let machine = origami_machine::model::Machine::from_offering(
-        offering,
-        None,
-        None,
-        vec![],
-        Default::default(),
-    );
+    let build = &h.engine.describe().unwrap().configurations()[2];
+    let machine =
+        origami_machine::model::Machine::from_build(build, None, None, vec![], Default::default());
     let mut machine = machine;
     machine.engine.id = "fake".into();
     let plan = h
@@ -146,14 +141,9 @@ fn the_fake_console_prints_a_banner_then_echoes() {
     let h = FakeHarness::new();
     let dir = h.root().join("m");
     std::fs::create_dir_all(&dir).unwrap();
-    let offering = &h.engine.catalogue().unwrap().offerings[0];
-    let mut machine = origami_machine::model::Machine::from_offering(
-        offering,
-        None,
-        None,
-        vec![],
-        Default::default(),
-    );
+    let build = &h.engine.describe().unwrap().configurations()[0];
+    let mut machine =
+        origami_machine::model::Machine::from_build(build, None, None, vec![], Default::default());
     machine.engine.id = "fake".into();
     let plan = h
         .engine

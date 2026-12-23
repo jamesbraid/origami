@@ -2,13 +2,14 @@
 //! PROM and let the launcher build flash and NVRAM files under its own
 //! names. Format 2 machines predate the module controller NVRAM store.
 //! Formats 1 to 3 name their graphics with one word, which becomes the
-//! pipes the catalogue describes. Format 4 keeps QEMU's options in `[qemu]`,
+//! pipes the description describes. Format 4 keeps QEMU's options in `[qemu]`,
 //! which format 5 moves to `[engine]`; each step before it ends at format 4
 //! and the last one writes format 5. A current machine gains the flash store
 //! each InfiniteReality pipe slot has had since QEMU gave it one.
 
+use crate::describe::Store;
 use crate::stores::StorePreparer;
-use crate::{resolve, MachineFile, MachineInit, Machines, Offering, Result, StorageItem};
+use crate::{resolve, Build, Description, MachineFile, MachineInit, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -28,7 +29,7 @@ pub fn format(text: &str) -> Option<i64> {
 pub fn upgrade(
     stores: &dyn StorePreparer,
     dir: &Path,
-    machines: &Machines,
+    machines: &Description,
     prom: Option<&Path>,
     io_prom: Option<&Path>,
 ) -> Result<Option<Vec<String>>> {
@@ -82,21 +83,21 @@ pub fn upgrade(
 fn from_format1(
     stores: &dyn StorePreparer,
     dir: &Path,
-    machines: &Machines,
+    machines: &Description,
     text: &str,
     prom: Option<&Path>,
     io_prom: Option<&Path>,
 ) -> Result<Vec<String>> {
     let (file, own_prom, notes) = convert(dir, machines, text)?;
-    let offering = crate::offering(machines, &file.machine)?;
+    let build = &machines.build(&file.machine)?;
     // Format 1 kept no IO PROM.
-    let (prom, io_prom) = stores.firmware(offering, Some(prom.unwrap_or(&own_prom)), io_prom)?;
+    let (prom, io_prom) = stores.firmware(build, Some(prom.unwrap_or(&own_prom)), io_prom)?;
     let init = MachineInit {
         stores,
         boot_prom: &prom,
         io_prom: io_prom.as_deref(),
     };
-    install(dir, machines, &file, offering, &init)?;
+    install(dir, machines, &file, build, &init)?;
     Ok(notes)
 }
 
@@ -107,7 +108,7 @@ fn from_format1(
 fn from_format2(
     stores: &dyn StorePreparer,
     dir: &Path,
-    machines: &Machines,
+    machines: &Description,
     text: &str,
     prom: Option<&Path>,
     io_prom: Option<&Path>,
@@ -115,11 +116,11 @@ fn from_format2(
     let mut table: toml::Table = toml::from_str(text)?;
     let notes = upgrade_graphics(machines, &mut table)?;
     let file = file_from_table(table)?;
-    let offering = crate::offering(machines, &file.machine)?;
+    let build = &machines.build(&file.machine)?;
     let state = dir.join("state");
-    let raw = |root: &Path, item: &StorageItem| root.join(format!("{}.raw", item.name));
-    let missing: Vec<&StorageItem> = offering
-        .storage
+    let raw = |root: &Path, item: &Store| root.join(format!("{}.raw", item.name));
+    let missing: Vec<&Store> = build
+        .stores
         .iter()
         .filter(|item| !raw(&state, item).is_file())
         .collect();
@@ -140,9 +141,9 @@ fn from_format2(
     if !missing.is_empty() {
         // The init tool reads the machine's PROMs before it writes anything,
         // although these files do not depend on them.
-        let (prom, io_prom) = stores.firmware(offering, prom, io_prom)?;
+        let (prom, io_prom) = stores.firmware(build, prom, io_prom)?;
         let result = (|| -> Result<()> {
-            stores.create_stores(offering, &prom, io_prom.as_deref(), &staging)?;
+            stores.create_stores(build, &prom, io_prom.as_deref(), &staging)?;
             for item in &missing {
                 fs::rename(raw(&staging, item), raw(&state, item))?;
             }
@@ -163,14 +164,14 @@ pub fn is_bookkeeping(note: &str) -> bool {
         .any(|start| note.starts_with(start))
 }
 
-/// Bring a current machine up to date with the catalogue: a topology or
-/// setting the catalogue renamed takes its new name, and each InfiniteReality
+/// Bring a current machine up to date with the description: a topology or
+/// setting the description renamed takes its new name, and each InfiniteReality
 /// pipe gets the flash store it lacks. Returns None when the machine needs
 /// neither.
 fn from_current(
     stores: &dyn StorePreparer,
     dir: &Path,
-    machines: &Machines,
+    machines: &Description,
     text: &str,
     prom: Option<&Path>,
     io_prom: Option<&Path>,
@@ -192,11 +193,11 @@ fn from_current(
         notes.push(note.clone());
     }
     if !renamed.is_empty() || !removed.is_empty() {
-        // The renamed machine must be one the catalogue offers, and keep its
+        // The renamed machine must be one the description offers, and keep its
         // storage: QEMU refuses a state directory that lacks an item.
-        let offering = crate::offering(machines, &file.machine)?;
+        let build = &machines.build(&file.machine)?;
         let state = dir.join("state");
-        if let Some(item) = offering.storage.iter().find(|item| {
+        if let Some(item) = build.stores.iter().find(|item| {
             item.initial != PIPE_FLASH && !state.join(format!("{}.raw", item.name)).is_file()
         }) {
             return Err(format!(
@@ -206,8 +207,8 @@ fn from_current(
             )
             .into());
         }
-        crate::graphics::validate(machines, &offering.topology, offering.nodes, &file.pipe)?;
-        crate::settings::validate(machines, offering, &file.machine.inputs)?;
+        crate::graphics::validate(machines, &build.topology, build.nodes, &file.pipe)?;
+        crate::settings::validate(machines, build, &file.machine.inputs)?;
         notes.extend(renamed.iter().cloned());
     }
     notes.extend(add_pipe_flash(stores, dir, machines, &file, prom, io_prom)?.unwrap_or_default());
@@ -227,12 +228,12 @@ fn from_current(
     Ok(Some(notes))
 }
 
-/// Drop the retired settings the machine's offering no longer takes.
-fn remove_retired(machines: &Machines, file: &mut MachineFile) -> Result<Vec<String>> {
-    let offering = crate::offering(machines, &file.machine)?;
+/// Drop the retired settings the machine's engine no longer takes.
+fn remove_retired(machines: &Description, file: &mut MachineFile) -> Result<Vec<String>> {
+    let build = machines.build(&file.machine)?;
     let mut notes = vec![];
     for name in crate::settings::RETIRED {
-        if offering.setting(name).is_none() {
+        if build.setting(name).is_none() {
             if let Some(value) = file.machine.inputs.remove(*name) {
                 notes.push(format!(
                     "removed setting {name}={value}, which QEMU retired"
@@ -255,11 +256,11 @@ fn rename_identity_serial(table: &mut toml::Table) -> Option<String> {
 }
 
 /// Give the machine in `table` the topology, processor and settings the
-/// catalogue now names, and say what changed.
+/// description now names, and say what changed.
 ///
 /// A version 2 machine list named a node board with `board=`; a version 3
 /// topology is one board, so the stored board folds into the topology name.
-fn renew(machines: &Machines, machine: &mut toml::Table) -> Result<Vec<String>> {
+fn renew(machines: &Description, machine: &mut toml::Table) -> Result<Vec<String>> {
     let mut notes = vec![];
     let board = machine.remove("board");
     let board = board.as_ref().and_then(toml::Value::as_str);
@@ -337,23 +338,23 @@ fn stored_population(machine: &toml::Table) -> Vec<u32> {
 const PIPE_FLASH: &str = "kona-flash";
 
 /// Create the `<slot>-kona-flash` stores a current machine lacks. QEMU
-/// refuses to reopen state without a store its catalogue lists, and a pipe's
+/// refuses to reopen state without a store its description lists, and a pipe's
 /// flash holds only what the guest's ircombine stored there, which a machine
 /// made before the store existed never could. Returns None when the machine
 /// has every one.
 fn add_pipe_flash(
     stores: &dyn StorePreparer,
     dir: &Path,
-    machines: &Machines,
+    machines: &Description,
     file: &MachineFile,
     prom: Option<&Path>,
     io_prom: Option<&Path>,
 ) -> Result<Option<Vec<String>>> {
-    let offering = crate::offering(machines, &file.machine)?;
+    let build = &machines.build(&file.machine)?;
     let state = dir.join("state");
-    let raw = |root: &Path, item: &StorageItem| root.join(format!("{}.raw", item.name));
-    let missing: Vec<&StorageItem> = offering
-        .storage
+    let raw = |root: &Path, item: &Store| root.join(format!("{}.raw", item.name));
+    let missing: Vec<&Store> = build
+        .stores
         .iter()
         .filter(|item| item.initial == PIPE_FLASH && !raw(&state, item).is_file())
         .collect();
@@ -365,9 +366,9 @@ fn add_pipe_flash(
     let _ = fs::remove_dir_all(&staging);
     // The init tool reads the machine's PROMs before it writes anything,
     // although these files do not depend on them.
-    let (prom, io_prom) = stores.firmware(offering, prom, io_prom)?;
+    let (prom, io_prom) = stores.firmware(build, prom, io_prom)?;
     let result = (|| -> Result<()> {
-        stores.create_stores(offering, &prom, io_prom.as_deref(), &staging)?;
+        stores.create_stores(build, &prom, io_prom.as_deref(), &staging)?;
         for item in &missing {
             fs::rename(raw(&staging, item), raw(&state, item))?;
         }
@@ -392,7 +393,7 @@ fn add_pipe_flash(
 fn from_format3(
     stores: &dyn StorePreparer,
     dir: &Path,
-    machines: &Machines,
+    machines: &Description,
     text: &str,
     prom: Option<&Path>,
     io_prom: Option<&Path>,
@@ -400,8 +401,8 @@ fn from_format3(
     let mut table: toml::Table = toml::from_str(text)?;
     let mut notes = upgrade_graphics(machines, &mut table)?;
     let file = file_from_table(table)?;
-    let offering = crate::offering(machines, &file.machine)?;
-    crate::graphics::validate(machines, &offering.topology, offering.nodes, &file.pipe)?;
+    let build = &machines.build(&file.machine)?;
+    crate::graphics::validate(machines, &build.topology, build.nodes, &file.pipe)?;
     notes.extend(add_pipe_flash(stores, dir, machines, &file, prom, io_prom)?.unwrap_or_default());
     replace_file(dir, &file)?;
     Ok(notes)
@@ -425,7 +426,7 @@ fn replace_file(dir: &Path, file: &MachineFile) -> Result<()> {
     crate::write_machine(dir, file)
 }
 
-/// A topology the catalogue renamed. `board` is the node board a version 2
+/// A topology the description renamed. `board` is the node board a version 2
 /// machine stored beside the old name: None matches a machine that stored
 /// none or the topology's IP53 default, which is how 0.5.1 and every version 2
 /// machine on the default board look. `processor` is the module a clock
@@ -455,7 +456,7 @@ const fn clock(old: &'static str, new: &'static str, processor: &'static str) ->
     }
 }
 
-/// Topologies the catalogue renamed, each applied once the catalogue no
+/// Topologies the description renamed, each applied once the description no
 /// longer lists the old name. Version 3 gives each node board its own
 /// topology, so a name that several boards fit is matched by the board the
 /// machine stored, the IP53 one where it stored none.
@@ -565,9 +566,9 @@ const REMOVED: &[(&str, &str)] = &[
     ),
 ];
 
-/// The settings the catalogue renamed. A version 2 machine list named a CPU
+/// The settings the description renamed. A version 2 machine list named a CPU
 /// property by its part, `r14000-prid`; version 3 has one `prid` for the
-/// offering's part.
+/// configuration's part.
 fn current_input(name: &str) -> Result<String> {
     let removed = [
         (
@@ -639,11 +640,11 @@ pub(crate) fn unlisted_topology(name: &str) -> String {
 }
 
 /// The topology, and the processor module for a clock topology, the
-/// catalogue now names for a machine's stored `name`, the `board` a version 2
+/// description now names for a machine's stored `name`, the `board` a version 2
 /// machine stored and its `population`. A topology it still lists is
 /// unchanged; a removed one is refused with the reason.
 pub(crate) fn current_topology<'a>(
-    machines: &Machines,
+    machines: &Description,
     name: &'a str,
     board: Option<&str>,
     population: &[u32],
@@ -651,7 +652,7 @@ pub(crate) fn current_topology<'a>(
     if let Some((_, reason)) = REMOVED.iter().find(|(old, _)| *old == name) {
         return Err(format!("topology '{name}' was removed: {reason}").into());
     }
-    let listed = |name: &str| machines.offerings.iter().any(|o| o.topology == name);
+    let listed = |name: &str| machines.topology(name).is_some();
     if listed(name) {
         return Ok((name, None));
     }
@@ -676,9 +677,9 @@ pub(crate) fn current_topology<'a>(
 }
 
 /// Replace the machine's `graphics` value in `table` with its pipes and
-/// rename its topology where the catalogue did, then mark `table` current.
+/// rename its topology where the description did, then mark `table` current.
 /// Returns what changes for the guest.
-fn upgrade_graphics(machines: &Machines, table: &mut toml::Table) -> Result<Vec<String>> {
+fn upgrade_graphics(machines: &Description, table: &mut toml::Table) -> Result<Vec<String>> {
     let machine = table
         .get_mut("machine")
         .and_then(toml::Value::as_table_mut)
@@ -718,7 +719,7 @@ fn upgrade_graphics(machines: &Machines, table: &mut toml::Table) -> Result<Vec<
 /// changes for the guest.
 fn convert(
     dir: &Path,
-    machines: &Machines,
+    machines: &Description,
     text: &str,
 ) -> Result<(MachineFile, PathBuf, Vec<String>)> {
     let mut table: toml::Table = toml::from_str(text)?;
@@ -794,17 +795,17 @@ fn old_state(dir: &Path, name: &str) -> Vec<PathBuf> {
 
 fn install(
     dir: &Path,
-    machines: &Machines,
+    machines: &Description,
     file: &MachineFile,
-    offering: &Offering,
+    build: &Build,
     init: &MachineInit<'_>,
 ) -> Result<()> {
-    crate::settings::validate(machines, offering, &file.machine.inputs)?;
+    crate::settings::validate(machines, build, &file.machine.inputs)?;
     let state = dir.join("state");
     let raw = |root: &Path, name: &str| root.join(format!("{name}.raw"));
     // Format 1 kept NVRAM under the name QEMU now uses. Only a file of the
     // item's size can stay; replacing another would lose what it holds.
-    for item in &offering.storage {
+    for item in &build.stores {
         let target = raw(&state, &item.name);
         if fs::metadata(&target).is_ok_and(|m| m.len() != item.size) {
             return Err(format!(
@@ -820,9 +821,9 @@ fn install(
     let _ = fs::remove_dir_all(&staging);
     let result = (|| -> Result<()> {
         init.stores
-            .create_stores(offering, init.boot_prom, init.io_prom, &staging)?;
+            .create_stores(build, init.boot_prom, init.io_prom, &staging)?;
         let mut moves = vec![];
-        for item in &offering.storage {
+        for item in &build.stores {
             let (fresh, target) = (raw(&staging, &item.name), raw(&state, &item.name));
             // A file of another size is not this item's contents.
             match old_state(dir, &item.name)

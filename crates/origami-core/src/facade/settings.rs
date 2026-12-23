@@ -147,10 +147,7 @@ fn port_label(name: &str) -> String {
     .into()
 }
 
-fn free_targets(
-    file: &origami_machine::MachineFile,
-    offer: &origami_machine::Offering,
-) -> Vec<u32> {
+fn free_targets(file: &origami_machine::MachineFile, offer: &origami_machine::Build) -> Vec<u32> {
     let used = |t: &u32| file.drive.iter().any(|d| d.bus == 0 && d.target == *t);
     offer.scsi_bus(0).map_or_else(Vec::new, |b| {
         b.targets.iter().copied().filter(|t| !used(t)).collect()
@@ -219,13 +216,13 @@ pub fn suggest_share_name(dir: &str) -> String {
 }
 
 pub(crate) fn read(loaded: &Loaded) -> Result<MachineSettings> {
-    let (file, offer) = (&loaded.file, loaded.offering()?);
+    let (file, offer) = (&loaded.file, loaded.build()?);
     Ok(MachineSettings {
         nodes: file.machine.nodes,
         processor: offer.processor.id.clone(),
         processor_part: offer.processor.part.clone(),
         cpus_per_node: file.machine.cpus_per_node,
-        cpus_per_node_allowed: crate::change::cpu_counts(&loaded.catalogue, offer),
+        cpus_per_node_allowed: crate::change::cpu_counts(&loaded.machines, &offer),
         memory_per_node_mib: file
             .machine
             .memory_per_node
@@ -255,16 +252,16 @@ pub(crate) fn read(loaded: &Loaded) -> Result<MachineSettings> {
                 read_only: d.read_only,
             })
             .collect(),
-        disk_target: free_targets(file, offer).first().copied(),
-        cd_target: free_targets(file, offer).last().copied(),
-        network: NetworkSetting::read(file, offer)?,
+        disk_target: free_targets(file, &offer).first().copied(),
+        cd_target: free_targets(file, &offer).last().copied(),
+        network: NetworkSetting::read(file, &offer)?,
         forwards: file.network.forward.clone(),
         shares: file.share.iter().map(|s| share_setting(file, s)).collect(),
         console_port: match &file.machine.console {
             Some(port) => port.clone(),
-            None => serial::default_console(offer)?.into(),
+            None => serial::default_console(&offer)?.into(),
         },
-        console_ports: serial::console_choices(offer)
+        console_ports: serial::console_choices(&offer)
             .into_iter()
             .map(|p| ConsolePortSetting {
                 label: match p.primary {
@@ -275,7 +272,7 @@ pub(crate) fn read(loaded: &Loaded) -> Result<MachineSettings> {
                 is_default: p.primary,
             })
             .collect(),
-        host_gpu: crate::change::host_gpu_offered(&loaded.catalogue, offer, file)
+        host_gpu: crate::change::host_gpu_offered(&loaded.machines, &offer, file)
             .then(|| file.engine.host_gpu()),
     })
 }

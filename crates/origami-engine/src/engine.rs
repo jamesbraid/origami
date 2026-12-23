@@ -5,21 +5,21 @@
 //! Engines own their threads; every method may be called from any thread.
 
 use crate::{
-    Cancelled, Capabilities, Catalogue, ConsoleInfo, ConsoleIo, Control, CpuReading,
+    Cancelled, Capabilities, ConsoleInfo, ConsoleIo, Control, CpuReading, Description,
     DisplayEndpoint, Facts, InputEvent, LaunchPlan, MachineId, Report, Result, RunInfo, RunProblem,
     Stop, Wake, Wiring,
 };
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
 use origami_machine::stores::FirmwareSet;
-use origami_machine::Offering;
+use origami_machine::Build;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// What an engine says about itself, without starting anything.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EngineInfo {
-    /// `qemu`, `iris`, `fake`: the key of the engine's data in the catalogue.
+    /// `qemu`, `iris`, `fake`: the key of the engine's data in the description.
     pub id: String,
     /// The engine program's version as a person reads it, where it is known
     /// without running the program (see [`Engine::program_version`]).
@@ -50,15 +50,15 @@ pub trait Engine: Send + Sync {
         self.info().version
     }
 
-    /// The offerings this engine runs, with its data for each. The first
-    /// call may start a program, so a caller keeps the result.
-    fn catalogue(&self) -> Result<Arc<Catalogue>>;
+    /// What this engine can build. The first call may start a program, so a
+    /// caller keeps the result.
+    fn describe(&self) -> Result<Arc<Description>>;
 
-    /// The firmware images that create `offering`'s stores: the files given,
+    /// The firmware images that create `build`'s stores: the files given,
     /// else the engine's verified downloads of the kinds it reads.
     fn firmware(
         &self,
-        offering: &Offering,
+        build: &Build,
         boot_prom: Option<&Path>,
         io_prom: Option<&Path>,
     ) -> Result<FirmwareSet>;
@@ -81,7 +81,7 @@ pub trait Engine: Send + Sync {
 
     /// Write every store of `o` into the directory `state`, which this call
     /// creates, or none of them.
-    fn prepare_stores(&self, o: &Offering, proms: &FirmwareSet, state: &Path) -> Result<()>;
+    fn prepare_stores(&self, o: &Build, proms: &FirmwareSet, state: &Path) -> Result<()>;
 
     /// Create an empty disk of `size_mib` MiB in the engine's preferred
     /// format, at `stem` plus that format's extension, and return its path.

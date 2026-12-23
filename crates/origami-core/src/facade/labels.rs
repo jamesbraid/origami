@@ -575,10 +575,11 @@ mod tests {
     #[test]
     fn no_card_or_name_shows_an_id() {
         use origami_machine::listing::{looks_like_id, machine_name};
-        let machines: origami_machine::Machines =
-            serde_json::from_str(include_str!("../../../../tests/fixtures/sgi-machines.json"))
+        let reply = include_str!("../../../../tests/fixtures/describe-mips64.json");
+        let machines =
+            origami_machine::Description::read("qemu", serde_json::from_str(reply).unwrap())
                 .unwrap();
-        for o in &machines.offerings {
+        for o in &machines.configurations() {
             let model = machine_name(&o.topology);
             let cards = summary_cards(model, o.nodes, 256, None);
             for card in cards
@@ -588,7 +589,7 @@ mod tests {
             {
                 assert!(!looks_like_id(card), "{card}");
                 assert!(
-                    ![&o.id, &o.product, &o.topology].contains(&&card.to_string()),
+                    ![&o.id.to_string(), &o.product, &o.topology].contains(&&card.to_string()),
                     "{card}"
                 );
             }

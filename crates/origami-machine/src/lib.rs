@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
@@ -9,6 +8,7 @@ pub mod addressing;
 pub mod assets;
 pub mod console;
 pub mod control;
+pub mod describe;
 pub mod dir;
 pub mod emu_id;
 pub mod error;
@@ -37,6 +37,7 @@ pub mod supervisor;
 /// source.
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
+pub use describe::{Build, ConfigurationId, Description};
 use error::{Kind, Kinded};
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -74,227 +75,10 @@ impl std::fmt::Display for TooNew {
 
 impl std::error::Error for TooNew {}
 
-#[derive(Clone, Debug, Deserialize)]
-pub struct Machines {
-    /// The catalogue's schema version, as the engine that supplied it
-    /// numbers it.
-    #[serde(default)]
-    pub version: u32,
-    pub offerings: Vec<Offering>,
-    #[serde(default)]
-    pub topologies: Vec<Topology>,
-    /// What each setting an offering lists is, written once.
-    #[serde(rename = "setting-definitions", default)]
-    pub setting_definitions: Vec<settings::Definition>,
-}
-
-/// A topology in the machine list, read for the processor modules and
-/// graphics pipes it offers.
-#[derive(Clone, Debug, Deserialize)]
-pub struct Topology {
-    pub name: String,
-    /// The modules `processor=` selects, the default first; empty where the
-    /// topology offers no choice.
-    #[serde(rename = "processor-options", default)]
-    pub processor_options: Vec<ProcessorOption>,
-    /// The graphics pipes it takes; absent where it has no graphics slot.
-    #[serde(default)]
-    pub graphics: Option<graphics::Graphics>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct ProcessorOption {
-    pub assembly: ProcessorAssembly,
-    #[serde(rename = "accepted-memory-mib")]
-    pub accepted_memory: Vec<u32>,
-    #[serde(rename = "cpus-per-node")]
-    pub cpus_per_node: Vec<u32>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct ProcessorAssembly {
-    pub id: String,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct Offering {
-    /// Unique in the machine list: `TOPOLOGY.POPULATION[.PROCESSOR]`.
-    pub id: String,
-    pub product: String,
-    pub topology: String,
-    pub nodes: u32,
-    /// The CPUs the offering starts with, in all.
-    #[serde(alias = "smp")]
-    pub cpus: u32,
-    #[serde(rename = "cpus-per-node")]
-    pub cpus_per_node: Vec<u32>,
-    /// What the guest's host id derives from: `text`, `module`, `address`
-    /// or `o2`. Every offering accepts the identity properties.
-    #[serde(rename = "hostid-source")]
-    pub hostid_source: String,
-    pub processor: Processor,
-    /// Whether the offering fits a processor module other than its
-    /// topology's default, which a machine then stores.
-    #[serde(rename = "selects-processor", default)]
-    pub selects_processor: bool,
-    #[serde(rename = "memory-per-node-mib")]
-    pub memory: Memory,
-    pub storage: Vec<StorageItem>,
-    #[serde(rename = "scsi-adapters")]
-    pub scsi_adapters: Vec<ScsiAdapter>,
-    /// The machine inputs a launch may give with `--set`, each defined in
-    /// the machine list's `setting-definitions`.
-    #[serde(default)]
-    pub settings: Vec<settings::OfferingSetting>,
-    /// Settings that go together.
-    #[serde(rename = "setting-groups", default)]
-    pub setting_groups: Vec<settings::Group>,
-    /// Serial lines in launch order; the line of kind `console` is the
-    /// primary console.
-    pub consoles: Vec<Console>,
-    /// Every serial line, with the `-serial` index it takes; empty from an
-    /// engine that lists only `consoles`.
-    #[serde(rename = "serial-lines", default)]
-    pub serial_lines: Vec<SerialLine>,
-    /// The onboard Ethernets.
-    #[serde(default)]
-    pub networks: Vec<NetworkAdapter>,
-    /// The size of the boot PROM's flash array, for a machine that takes the
-    /// PROM as a machine option.
-    #[serde(default)]
-    pub firmware: Option<Firmware>,
-    /// How the guest's time runs; absent from an engine whose machine list
-    /// does not say.
-    #[serde(default)]
-    pub clock: Option<Clock>,
-    /// The IRIX releases that install on this offering, as the assistant
-    /// offers them. Absent, the machine takes 6.5.30 and 6.5.22.
-    #[serde(rename = "irix-releases", default)]
-    pub irix_releases: Vec<String>,
-    /// The engines that run this offering.
-    #[serde(default)]
-    pub engines: Vec<String>,
-    /// What each engine needs to run the offering, keyed by engine id. Only
-    /// that engine's adapter reads its value.
-    #[serde(default)]
-    pub engine: BTreeMap<String, serde_json::Value>,
-}
-
-/// The boot PROM's place in the machine's flash.
-#[derive(Clone, Debug, Deserialize)]
-pub struct Firmware {
-    /// The flash array's size in bytes.
-    pub size: u64,
-}
-
-/// The guest-time choices of a machine. Only the defaults matter to a
-/// launch.
-#[derive(Clone, Debug, Deserialize)]
-pub struct Clock {
-    /// The `-icount` shift the machine starts with; absent for a machine
-    /// that runs without instruction counting.
-    #[serde(rename = "default-icount-shift", default)]
-    pub default_icount_shift: Option<u32>,
-    /// The `-rtc clock=` that goes with instruction counting.
-    #[serde(rename = "default-rtc", default)]
-    pub default_rtc: Option<String>,
-    /// The shifts a launch may ask for.
-    #[serde(rename = "icount-shifts", default)]
-    pub icount_shifts: Option<Vec<u32>>,
-    /// Whether a launch may run without counting.
-    #[serde(rename = "icount-off", default)]
-    pub icount_off: Option<bool>,
-    /// The boolean setting a launch without counting turns on.
-    #[serde(rename = "icount-off-setting", default)]
-    pub icount_off_setting: Option<String>,
-    /// Whether the counted clock is paced to the host (`align=on,sleep=on`).
-    #[serde(rename = "default-icount-sleep", default)]
-    pub default_icount_sleep: bool,
-}
-
-impl Offering {
-    /// The onboard Ethernet a launch binds and the PROM netboots from.
-    pub fn default_network(&self) -> Option<&NetworkAdapter> {
-        self.default_network_index()
-            .map(|index| &self.networks[index])
-    }
-
-    /// The position of [`Offering::default_network`] in `networks`.
-    pub fn default_network_index(&self) -> Option<usize> {
-        self.networks
-            .iter()
-            .position(|adapter| adapter.default)
-            .or((!self.networks.is_empty()).then_some(0))
-    }
-}
-
-/// An onboard Ethernet.
-#[derive(Clone, Debug, Deserialize)]
-pub struct NetworkAdapter {
-    /// The chip, such as `bcm5701-ethernet`.
-    pub kind: String,
-    /// The guest's name for it, such as `tg0`.
-    #[serde(default)]
-    pub interface: Option<String>,
-    #[serde(default)]
-    pub default: bool,
-    #[serde(default)]
-    pub mac: Option<AdapterMac>,
-}
-
-impl NetworkAdapter {
-    /// The chip's name for people: `bcm5701-ethernet` is BCM5701.
-    pub fn chip(&self) -> String {
-        self.kind
-            .strip_suffix("-ethernet")
-            .unwrap_or(&self.kind)
-            .to_ascii_uppercase()
-    }
-}
-
-/// Where an onboard Ethernet's address comes from.
-#[derive(Clone, Debug, Deserialize)]
-pub struct AdapterMac {
-    /// True when it follows the machine's identity address; false when the
-    /// adapter takes an address of its own.
-    #[serde(default)]
-    pub derived: bool,
-    /// What this NIC's address adds to the identity address, when `derived`.
-    #[serde(default)]
-    pub offset: u32,
-    /// This NIC's address when the identity address is not set.
-    #[serde(rename = "default-address", default)]
-    pub default_address: Option<String>,
-    /// The prefix the PROM needs on this NIC's address.
-    #[serde(rename = "required-prefix", default)]
-    pub required_prefix: Option<String>,
-}
-
-/// The first three bytes of an address QEMU generates for a NIC, SGI's own.
-pub(crate) const SGI_OUI: &str = "08:00:69";
-
-impl Offering {
-    /// The prefix the machine's addresses must start with: the one the
-    /// machine list says its PROM needs, else the one its default address
-    /// has, else SGI's own.
-    pub fn mac_prefix(&self) -> &str {
-        self.default_network()
-            .and_then(|adapter| adapter.mac.as_ref())
-            .and_then(|mac| {
-                mac.required_prefix.as_deref().or_else(|| {
-                    mac.default_address
-                        .as_deref()
-                        .and_then(|address| address.get(..SGI_OUI.len()))
-                })
-            })
-            .unwrap_or(SGI_OUI)
-    }
-}
-
 /// Refuse a machine MAC the machine's PROM does not accept: one outside the
 /// prefix the machine list names.
-pub fn check_mac(offering: &Offering, mac: &str) -> Result<()> {
-    let prefix = offering.mac_prefix();
+pub fn check_mac(build: &Build, mac: &str) -> Result<()> {
+    let prefix = build.mac_prefix();
     if mac
         .get(..prefix.len())
         .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
@@ -303,95 +87,9 @@ pub fn check_mac(offering: &Offering, mac: &str) -> Result<()> {
     }
     Err(format!(
         "{} needs an Ethernet address starting {prefix}, not {mac}; its PROM refuses other addresses",
-        listing::machine_name(&offering.topology)
+        listing::machine_name(&build.topology)
     )
     .into())
-}
-
-/// The processor every CPU of an offering is.
-#[derive(Clone, Debug, Deserialize)]
-pub struct Processor {
-    pub id: String,
-    pub part: String,
-    #[serde(rename = "clock-hz")]
-    pub clock_hz: u64,
-    #[serde(rename = "cache-mib")]
-    pub cache_mib: u32,
-}
-
-impl std::fmt::Display for Processor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} MHz {}, {} MB secondary cache",
-            self.clock_hz / 1_000_000,
-            self.part,
-            self.cache_mib
-        )
-    }
-}
-
-/// A serial line the machine offers.
-#[derive(Clone, Debug, Deserialize)]
-pub struct Console {
-    pub kind: String,
-    pub node: u32,
-    /// The name a console choice uses, such as `ioc3_a`; absent for a line
-    /// the machine list does not name.
-    #[serde(default)]
-    pub name: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct SerialLine {
-    pub kind: String,
-    pub node: u32,
-    /// The console choice's name, such as `ioc3_a`.
-    #[serde(default)]
-    pub chardev: String,
-    /// Absent for a line that `-serial` cannot wire.
-    #[serde(default)]
-    pub serial: Option<usize>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct Memory {
-    pub accepted: Vec<u32>,
-    pub default: u32,
-}
-
-/// One writable store of a machine, named as its file under `state/`.
-#[derive(Clone, Debug, Deserialize)]
-pub struct StorageItem {
-    pub name: String,
-    pub size: u64,
-    #[serde(rename = "read-only")]
-    pub read_only: bool,
-    pub initial: String,
-}
-
-impl Offering {
-    /// The SCSI bus a drive's `bus` number names: the machine list's
-    /// adapters in order, whatever QEMU calls each (`scsi.0`, `aic0.0`).
-    pub fn scsi_bus(&self, index: u32) -> Option<&ScsiAdapter> {
-        self.scsi_adapters.get(index as usize)
-    }
-
-    /// That bus's QEMU name; `scsi.N` for a number the machine lacks.
-    pub fn scsi_bus_name(&self, index: u32) -> String {
-        self.scsi_bus(index)
-            .map_or_else(|| format!("scsi.{index}"), |adapter| adapter.bus.clone())
-    }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct ScsiAdapter {
-    pub bus: String,
-    pub targets: Vec<u32>,
-    /// The bus's kind, such as `fc-loop` for a Fibre Channel private loop;
-    /// absent from a QEMU whose machine list does not name it.
-    #[serde(rename = "type", default)]
-    pub kind: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -874,15 +572,15 @@ pub fn product_label(product: &str, topology: Option<&str>) -> String {
     label.to_string()
 }
 
-pub fn presets(machines: &Machines) -> Vec<(String, &Offering)> {
+pub fn presets(machines: &Description) -> Vec<(String, Build)> {
     profiles::presets(machines)
 }
 
-pub fn preset<'a>(machines: &'a Machines, name: &str) -> Result<&'a Offering> {
+pub fn preset(machines: &Description, name: &str) -> Result<Build> {
     presets(machines)
         .into_iter()
         .find(|(n, _)| n == name)
-        .map(|(_, offering)| offering)
+        .map(|(_, build)| build)
         .ok_or_else(|| format!("unknown or unimplemented preset: {name}").into())
 }
 
@@ -1013,7 +711,7 @@ pub fn tcp_endpoint(endpoint: &str) -> Result<Option<SocketAddrV4>> {
 /// identity records and onboard adapter. A machine keeps the address it has:
 /// changing it would change the identity an installed guest knows.
 pub fn set_machine_mac(
-    machines: &Machines,
+    machines: &Description,
     dir: &Path,
     file: &mut MachineFile,
     mac: Option<&str>,
@@ -1022,8 +720,8 @@ pub fn set_machine_mac(
     if !valid_mac(mac) {
         return Err("--mac must contain six hexadecimal bytes".into());
     }
-    if let Ok(offer) = offering(machines, &file.machine) {
-        check_mac(offer, mac)?;
+    if let Ok(build) = machines.build(&file.machine) {
+        check_mac(&build, mac)?;
     }
     let mac = mac.to_ascii_lowercase();
     match &file.identity {
@@ -1034,7 +732,12 @@ pub fn set_machine_mac(
         .into()),
         Some(_) => Ok(()),
         None => {
-            mac::check_free(machines, dir, offering(machines, &file.machine).ok(), &mac)?;
+            mac::check_free(
+                machines,
+                dir,
+                machines.build(&file.machine).ok().as_ref(),
+                &mac,
+            )?;
             file.identity = Some(Identity { mac, emu_id: None });
             Ok(())
         }
@@ -1046,12 +749,12 @@ pub fn set_machine_mac(
 /// the MAC that emu-id derives, unless one is asked for. Returns the address
 /// it generated.
 pub fn ensure_machine_mac(
-    machines: &Machines,
+    machines: &Description,
     dir: &Path,
     file: &mut MachineFile,
     mac: Option<&str>,
 ) -> Result<Option<String>> {
-    let offer = offering(machines, &file.machine)?;
+    let offer = &machines.build(&file.machine)?;
     if file.identity.is_some() {
         set_machine_mac(machines, dir, file, mac)?;
         return Ok(None);
@@ -1079,55 +782,26 @@ pub fn valid_mac(mac: &str) -> bool {
             .all(|part| part.len() == 2 && u8::from_str_radix(part, 16).is_ok())
 }
 
-/// The offering in the machine list a machine was created from.
-pub fn offering<'a>(machines: &'a Machines, machine: &Machine) -> Result<&'a Offering> {
-    let topology = machine.topology.as_deref().unwrap_or_default();
-    if let Some(id) = &machine.processor {
-        profiles::processor_option(machines, topology, id)?;
-    }
-    let found = machines.offerings.iter().find(|o| {
-        o.product == machine.model
-            && o.nodes == machine.nodes
-            && machine.topology.as_ref() == Some(&o.topology)
-            && o.cpus_per_node == profiles::population(machine)
-            && match &machine.processor {
-                Some(id) => &o.processor.id == id,
-                None => profiles::fits_default_processor(machines, o),
-            }
-    });
-    if let Some(offering) = found {
-        return Ok(offering);
-    }
-    // A topology this QEMU no longer lists was renamed or removed.
-    if !machines.offerings.iter().any(|o| o.topology == topology) {
-        return Err(migrate::unlisted_topology(topology).into());
-    }
-    Err(match &machine.processor {
-        Some(id) => format!(
-            "{topology} does not offer {id} with {:?} CPUs per node",
-            profiles::population(machine)
-        ),
-        None => "unsupported machine and processor population".into(),
-    }
-    .into())
+/// The memory each node of `machine` has, in MiB.
+pub(crate) fn memory_mib(machine: &Machine) -> Result<u32> {
+    Ok(machine
+        .memory_per_node
+        .strip_suffix("MiB")
+        .ok_or("memory_per_node must use MiB")?
+        .parse()?)
 }
 
-/// Refuse `memory` MiB per node unless `offering` accepts it.
-fn check_memory(offering: &Offering, memory: u32) -> Result<()> {
-    if offering.memory.accepted.contains(&memory) {
+/// Refuse `memory` MiB per node unless `build` accepts it.
+fn check_memory(build: &Build, memory: u32) -> Result<()> {
+    if build.memory.accepted.contains(&memory) {
         return Ok(());
     }
-    let accepted: Vec<_> = offering
-        .memory
-        .accepted
-        .iter()
-        .map(u32::to_string)
-        .collect();
+    let accepted: Vec<_> = build.memory.accepted.iter().map(u32::to_string).collect();
     Err(format!(
         "{memory} MiB per node is not offered for {} with {} MHz {}; choose {}",
-        offering.topology,
-        offering.processor.clock_hz / 1_000_000,
-        offering.processor.part,
+        build.topology,
+        build.processor.clock_hz / 1_000_000,
+        build.processor.part,
         accepted.join(", ")
     )
     .into())
@@ -1182,7 +856,7 @@ pub fn validate_network(file: &MachineFile) -> Result<()> {
 }
 
 /// Validate configured peripheral port bindings (`[[port]]`).
-pub fn validate_ports(offering: &Offering, ports: &[PortBinding]) -> Result<()> {
+pub fn validate_ports(build: &Build, ports: &[PortBinding]) -> Result<()> {
     let mut names = std::collections::HashSet::new();
     for port in ports {
         if port.name.is_empty() {
@@ -1202,18 +876,18 @@ pub fn validate_ports(offering: &Offering, ports: &[PortBinding]) -> Result<()> 
             .into());
         }
         let is_parallel = port.name == "plp0";
-        let is_uart = serial::console_choices(offering)
+        let is_uart = serial::console_choices(build)
             .iter()
             .any(|c| c.name == port.name);
         if !is_parallel && !is_uart {
-            let mut choices: Vec<String> = serial::console_choices(offering)
+            let mut choices: Vec<String> = serial::console_choices(build)
                 .into_iter()
                 .map(|c| c.name)
                 .collect();
             choices.push("plp0".into());
             return Err(format!(
                 "{} has no port '{}'; choose {}",
-                offering.topology,
+                build.topology,
                 port.name,
                 choices.join(", ")
             )
@@ -1225,30 +899,22 @@ pub fn validate_ports(offering: &Offering, ports: &[PortBinding]) -> Result<()> 
 
 /// Check `file` against the rules every engine shares. The engine's own
 /// checks, such as its extra arguments, are its adapter's to run.
-pub fn validate<'a>(
-    machines: &'a Machines,
-    dir: &Path,
-    file: &MachineFile,
-) -> Result<&'a Offering> {
+pub fn validate(machines: &Description, dir: &Path, file: &MachineFile) -> Result<Build> {
     if file.format != MACHINE_FORMAT {
         return Err(format!("unsupported machine format {}", file.format).into());
     }
-    let memory = file
-        .machine
-        .memory_per_node
-        .strip_suffix("MiB")
-        .ok_or("memory_per_node must use MiB")?
-        .parse::<u32>()?;
-    let offering = offering(machines, &file.machine)?;
-    check_memory(offering, memory)?;
-    graphics::validate(machines, &offering.topology, offering.nodes, &file.pipe)
-        .map_err(|e| error::Kinded::new(error::Kind::Graphics, e.to_string()))?;
-    settings::validate(machines, offering, &file.machine.inputs)?;
-    serial::console_line(offering, file.machine.console.as_deref())?;
+    memory_mib(&file.machine)?;
+    let build = machines.build(&file.machine)?;
+    if let Some(problem) = machines.part_problems(&build, file).into_iter().next() {
+        return Err(match problem.code.as_str() {
+            "graphics" => error::Kinded::new(error::Kind::Graphics, problem.message).into(),
+            _ => problem.message.into(),
+        });
+    }
     if let Some(rtc) = file.machine.rtc.as_deref() {
         parse_rtc(rtc)?;
     }
-    validate_ports(offering, &file.port)?;
+    validate_ports(&build, &file.port)?;
     validate_network(file)?;
     shares::validate(file)?;
     let mut names = std::collections::HashSet::new();
@@ -1279,7 +945,7 @@ pub fn validate<'a>(
             .into());
         }
     }
-    stores::check_state(dir, offering)?;
+    stores::check_state(dir, &build)?;
     if let Some(identity) = &file.identity {
         if !valid_mac(&identity.mac) {
             return Err("identity MAC must contain six hexadecimal bytes".into());
@@ -1296,7 +962,7 @@ pub fn validate<'a>(
         }
         // An older machine may hold an address its PROM refuses. Say so,
         // rather than change the identity an installed guest knows.
-        check_mac(offering, &identity.mac).map_err(|error| {
+        check_mac(&build, &identity.mac).map_err(|error| {
             format!(
                 "{error}. Change [identity] mac in {}",
                 dir.join("machine.toml").display()
@@ -1305,15 +971,8 @@ pub fn validate<'a>(
     }
     let mut occupied = std::collections::HashSet::new();
     for drive in &file.drive {
-        let bus = offering.scsi_bus_name(drive.bus);
-        let targets = offering.scsi_bus(drive.bus).map_or(&[][..], |s| &s.targets);
-        if !targets.contains(&drive.target) {
-            return Err(format!(
-                "unsupported SCSI target {} on {bus}, which takes {targets:?}",
-                drive.target
-            )
-            .into());
-        }
+        let bus = build.scsi_bus_name(drive.bus);
+        check_target(&build, drive)?;
         if !occupied.insert((drive.bus, drive.target)) {
             return Err(format!("duplicate SCSI target {} on {}", drive.target, bus).into());
         }
@@ -1340,7 +999,21 @@ pub fn validate<'a>(
             return Err(format!("overlay applies to disk images, not {}", drive.kind).into());
         }
     }
-    Ok(offering)
+    Ok(build)
+}
+
+/// Refuse a drive at a SCSI address `build` lacks.
+pub(crate) fn check_target(build: &Build, drive: &Drive) -> Result<()> {
+    let targets = build.scsi_bus(drive.bus).map_or(&[][..], |s| &s.targets);
+    if targets.contains(&drive.target) {
+        return Ok(());
+    }
+    let bus = build.scsi_bus_name(drive.bus);
+    Err(format!(
+        "unsupported SCSI target {} on {bus}, which takes {targets:?}",
+        drive.target
+    )
+    .into())
 }
 
 pub fn resolve(dir: &Path, value: &str) -> PathBuf {
@@ -1354,11 +1027,11 @@ pub fn resolve(dir: &Path, value: &str) -> PathBuf {
 
 pub fn validate_create_inputs(
     dir: &Path,
-    offering: &Offering,
+    build: &Build,
     memory_per_node: Option<u32>,
     mac: Option<&str>,
 ) -> Result<()> {
-    validate_create_settings(offering, memory_per_node, mac)?;
+    validate_create_settings(build, memory_per_node, mac)?;
     match fs::symlink_metadata(dir) {
         Ok(_) => Err(format!("destination already exists: {}", dir.display()).into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1367,19 +1040,19 @@ pub fn validate_create_inputs(
 }
 
 pub fn validate_create_settings(
-    offering: &Offering,
+    build: &Build,
     memory_per_node: Option<u32>,
     mac: Option<&str>,
 ) -> Result<()> {
     check_memory(
-        offering,
-        memory_per_node.unwrap_or(profiles::default_memory(offering)),
+        build,
+        memory_per_node.unwrap_or(profiles::default_memory(build)),
     )?;
     if mac.is_some_and(|mac| !valid_mac(mac)) {
         return Err("--mac must contain six hexadecimal bytes".into());
     }
     if let Some(mac) = mac {
-        check_mac(offering, mac)?;
+        check_mac(build, mac)?;
     }
     Ok(())
 }
@@ -1403,7 +1076,7 @@ pub struct MachineCreateOptions {
 
 pub fn create_configured(
     dir: &Path,
-    offering: &Offering,
+    build: &Build,
     init: &MachineInit<'_>,
     memory_per_node: Option<u32>,
     identity: Option<Identity>,
@@ -1412,7 +1085,7 @@ pub fn create_configured(
 ) -> Result<()> {
     create_configured_with_network(
         dir,
-        offering,
+        build,
         init,
         MachineCreateOptions {
             memory_per_node,
@@ -1427,26 +1100,26 @@ pub fn create_configured(
 /// Create a machine with an explicit initial network configuration.
 pub fn create_configured_with_network(
     dir: &Path,
-    offering: &Offering,
+    build: &Build,
     init: &MachineInit<'_>,
     options: MachineCreateOptions,
 ) -> Result<()> {
-    create_configured_inner(dir, offering, init, options, false)
+    create_configured_inner(dir, build, init, options, false)
 }
 
 /// Populate a directory exclusively reserved by the caller.
 pub fn create_configured_in_reserved_dir(
     dir: &Path,
-    offering: &Offering,
+    build: &Build,
     init: &MachineInit<'_>,
     options: MachineCreateOptions,
 ) -> Result<()> {
-    create_configured_inner(dir, offering, init, options, true)
+    create_configured_inner(dir, build, init, options, true)
 }
 
 fn create_configured_inner(
     dir: &Path,
-    offering: &Offering,
+    build: &Build,
     init: &MachineInit<'_>,
     options: MachineCreateOptions,
     reserved: bool,
@@ -1458,8 +1131,8 @@ fn create_configured_inner(
         inputs,
         network,
     } = options;
-    let memory_per_node = memory_per_node.unwrap_or(profiles::default_memory(offering));
-    let padded = init.stores.stage_boot_prom(offering, init.boot_prom)?;
+    let memory_per_node = memory_per_node.unwrap_or(profiles::default_memory(build));
+    let padded = init.stores.stage_boot_prom(build, init.boot_prom)?;
     let boot_prom = padded.as_ref().map_or(init.boot_prom, |file| file.as_ref());
     if let Some(parent) = dir.parent().filter(|parent| !parent.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
@@ -1472,9 +1145,9 @@ fn create_configured_inner(
             fs::create_dir(dir.join(name))?;
         }
         init.stores
-            .create_stores(offering, boot_prom, init.io_prom, &dir.join("state"))?;
+            .create_stores(build, boot_prom, init.io_prom, &dir.join("state"))?;
         let mut machine =
-            model::Machine::from_offering(offering, Some(memory_per_node), identity, pipes, inputs);
+            model::Machine::from_build(build, Some(memory_per_node), identity, pipes, inputs);
         if let Some(network) = network {
             machine.network = network;
         }
@@ -1490,35 +1163,19 @@ fn create_configured_inner(
     result
 }
 
-/// A hand-trimmed excerpt of a `query-sgi-machines` reply: one offering of
-/// each kind the unit tests exercise. The neutral types read what they share
-/// with the reply directly; the QEMU adapter's translation also fills in the
-/// console names and the processor choice, which this does the short way.
-/// The product build's product-state test reads the real machine list.
+/// What a QEMU can build, cut from its reply, with the boards' names from the
+/// older machine list.
 #[cfg(test)]
-pub(crate) fn test_machines() -> Machines {
-    let wire: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tests/fixtures/sgi-machines.json")).unwrap();
-    let mut machines: Machines = serde_json::from_value(wire.clone()).unwrap();
-    for (offering, record) in machines
-        .offerings
-        .iter_mut()
-        .zip(wire["offerings"].as_array().unwrap())
-    {
-        offering.selects_processor = record["machine-options"]
-            .as_str()
-            .unwrap()
-            .split(',')
-            .any(|option| option.starts_with("processor="));
-        for (console, line) in offering
-            .consoles
-            .iter_mut()
-            .zip(record["consoles"].as_array().unwrap())
-        {
-            console.name = line["argument"]
-                .as_str()
-                .and_then(|argument| argument.strip_prefix("-serial chardev:"))
-                .map(str::to_string);
+pub(crate) fn test_machines() -> Description {
+    let json = |text| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    let reply = json(include_str!("../../../tests/fixtures/describe-mips64.json"));
+    let named = json(include_str!("../../../tests/fixtures/sgi-machines.json"));
+    let mut machines = Description::read(model::QEMU_ENGINE, reply).unwrap();
+    for topology in &mut machines.topologies {
+        let old = named["topologies"].as_array().unwrap();
+        let old = old.iter().find(|t| t["name"] == *topology.name).unwrap();
+        if old["graphics"].is_object() {
+            topology.graphics = serde_json::from_value(old["graphics"].clone()).unwrap();
         }
     }
     machines
@@ -1533,7 +1190,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_catalogue_offering_has_its_sgi_product_name() {
+    fn every_configuration_has_its_sgi_product_name() {
         let labels = [
             ("fuel.1", "Fuel"),
             ("o2.1", "O2"),
@@ -1585,18 +1242,15 @@ mod tests {
             ("tezro-one-processor.1", "Tezro"),
             ("tezro-rack-ip53.4.r16000-700mhz-4mb", "Tezro"),
             ("tezro-rack-ip59.4", "Tezro"),
-            ("magnum.1", "MIPS Magnum"),
         ];
         let machines = test_machines();
-        assert_eq!(machines.offerings.len(), labels.len());
-        for offering in &machines.offerings {
-            let (_, want) = labels
-                .iter()
-                .find(|(id, _)| *id == offering.id)
-                .unwrap_or_else(|| panic!("no label pinned for {}", offering.id));
-            let got = product_label(&offering.product, Some(&offering.topology));
-            assert_eq!(got, *want, "{}", offering.id);
+        for (id, want) in labels {
+            let build = machines.configuration(&id.parse().unwrap()).unwrap();
+            assert_eq!(build.id, id);
+            let got = product_label(&build.product, Some(&build.topology));
+            assert_eq!(got, want, "{id}");
         }
+        assert_eq!(product_label("magnum", Some("magnum")), "MIPS Magnum");
     }
 
     #[test]
@@ -1681,7 +1335,7 @@ mod tests {
     #[test]
     fn drives_name_their_bus_as_the_machine_list_does() {
         let machines = test_machines();
-        let by_id = |id: &str| machines.offerings.iter().find(|o| o.id == id).unwrap();
+        let by_id = |id: &str| machines.configuration(&id.parse().unwrap()).unwrap();
         // The O2's onboard controllers are aic0.0 and aic1.0, not scsi.N.
         let o2 = by_id("o2.1");
         assert_eq!(o2.scsi_bus_name(0), "aic0.0");
@@ -1709,7 +1363,7 @@ mod tests {
         let prom = root.join("prom.bin");
         fs::write(&prom, [0u8; 1]).unwrap();
         let machines = test_machines();
-        let offer = preset(&machines, "origin200-1").unwrap();
+        let offer = &preset(&machines, "origin200-1").unwrap();
         let stores = test_support::ZeroStores { fail: false };
         let init = MachineInit {
             stores: &stores,
@@ -1767,11 +1421,11 @@ mod tests {
     #[test]
     fn create_preflight_rejects_inputs_before_firmware_fetch() {
         let machines = test_machines();
-        let offer = preset(&machines, "origin200-1").unwrap();
+        let offer = &preset(&machines, "origin200-1").unwrap();
         let absent = std::env::temp_dir().join(format!("origami-absent-{}", std::process::id()));
         assert!(validate_create_inputs(&absent, offer, Some(96), None).is_err());
         assert!(validate_create_inputs(Path::new("."), offer, None, None).is_err());
-        let sn1 = preset(&machines, "fuel-1").unwrap();
+        let sn1 = &preset(&machines, "fuel-1").unwrap();
         assert!(validate_create_inputs(&absent, sn1, None, None).is_ok());
         assert!(!absent.exists());
     }
@@ -1790,11 +1444,12 @@ mod tests {
         // NICs that take their own addresses, as on the Origin 300 NUMAlink
         // topologies, still need SGI's prefix.
         let mac = offer.networks[0].mac.as_mut().unwrap();
-        *mac = AdapterMac {
+        *mac = describe::AdapterMac {
             derived: false,
             offset: 0,
             default_address: None,
             required_prefix: None,
+            machine_property: None,
         };
         assert_eq!(offer.mac_prefix(), "08:00:69");
         assert!(check_mac(&offer, "52:54:00:12:34:56").is_err());
@@ -1805,8 +1460,8 @@ mod tests {
     fn every_machine_refuses_a_non_sgi_address() {
         let machines = test_machines();
         let absent = Path::new("/nonexistent/origami-mac-prefix");
-        let onyx = preset(&machines, "onyx350").unwrap();
-        let origin = preset(&machines, "origin200-1").unwrap();
+        let onyx = &preset(&machines, "onyx350").unwrap();
+        let origin = &preset(&machines, "origin200-1").unwrap();
         for (offer, name) in [(onyx, "Onyx 350"), (origin, "Origin 200")] {
             let error = validate_create_inputs(absent, offer, None, Some("52:54:00:12:34:56"))
                 .unwrap_err()
@@ -1875,7 +1530,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir(&root).unwrap();
         let machines = test_machines();
-        let offer = preset(&machines, "origin200-1").unwrap();
+        let offer = &preset(&machines, "origin200-1").unwrap();
         let stores = test_support::ZeroStores { fail: false };
         let prom = root.join("prom.img");
         let init = MachineInit {
@@ -1943,7 +1598,7 @@ mod tests {
     fn a_machine_without_a_mac_is_assigned_one_where_networking_needs_it() {
         let root = tempfile::tempdir().unwrap();
         let machines = test_machines();
-        let offer = preset(&machines, "origin200-1").unwrap();
+        let offer = &preset(&machines, "origin200-1").unwrap();
         let stores = test_support::ZeroStores { fail: false };
         let prom = root.path().join("prom.img");
         let init = MachineInit {
@@ -2007,7 +1662,7 @@ mod tests {
         let prom = root.path().join("prom.bin");
         fs::write(&prom, [0u8; 1]).unwrap();
         let machines = test_machines();
-        let offer = preset(&machines, "origin200-1").unwrap();
+        let offer = &preset(&machines, "origin200-1").unwrap();
         let stores = test_support::ZeroStores { fail: false };
         let init = MachineInit {
             stores: &stores,
@@ -2080,7 +1735,7 @@ mod tests {
     #[test]
     fn validate_ports_allows_node0_uarts_and_plp0_only() {
         let machines = test_machines();
-        let fuel = preset(&machines, "fuel-1").unwrap();
+        let fuel = &preset(&machines, "fuel-1").unwrap();
         validate_ports(
             fuel,
             &[
@@ -2135,7 +1790,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let prom = dir.path().join("prom.bin");
         std::fs::write(&prom, [0u8; 4096]).unwrap();
-        let offering = preset(&machines, "origin200-1").unwrap();
+        let build = &preset(&machines, "origin200-1").unwrap();
         let stores = test_support::ZeroStores { fail: false };
         let init = MachineInit {
             stores: &stores,
@@ -2145,7 +1800,7 @@ mod tests {
         let machine = dir.path().join("machine");
         create_configured(
             &machine,
-            offering,
+            build,
             &init,
             None,
             None,

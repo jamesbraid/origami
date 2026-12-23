@@ -160,11 +160,11 @@ impl Engines {
         }
     }
 
-    /// The engine that offers `preset`.
-    fn offering(&self, preset: &str) -> &dyn Engine {
+    /// The engine that has `preset`.
+    fn for_preset(&self, preset: &str) -> &dyn Engine {
         let offered = |engine: &dyn Engine| {
             engine
-                .catalogue()
+                .describe()
                 .is_ok_and(|machines| origami_machine::preset(&machines, preset).is_ok())
         };
         if offered(&self.iris) {
@@ -874,34 +874,34 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
         Action::Presets { preset, all } => {
             let engine = preset
                 .as_deref()
-                .map_or(&engines.qemu as &dyn Engine, |p| engines.offering(p));
+                .map_or(&engines.qemu as &dyn Engine, |p| engines.for_preset(p));
             let iris =
                 (preset.is_none() && iris_available()).then_some(&engines.iris as &dyn Engine);
             let text = origami_core::listing(engine, iris, preset.as_deref(), all)?;
             if json_out {
-                let catalogue = engine.catalogue()?;
-                let extra = iris.map(|iris| iris.catalogue()).transpose()?;
-                let mut listed = origami_machine::profiles::presets(&catalogue);
-                for (name, offering) in extra
+                let machines = engine.describe()?;
+                let extra = iris.map(|iris| iris.describe()).transpose()?;
+                let mut listed = origami_machine::profiles::presets(&machines);
+                for (name, build) in extra
                     .iter()
                     .flat_map(|c| origami_machine::profiles::presets(c))
                 {
                     if !listed.iter().any(|(known, _)| *known == name) {
-                        listed.push((name, offering));
+                        listed.push((name, build));
                     }
                 }
                 let presets: Vec<Value> = listed
                     .into_iter()
                     .filter(|(name, _)| preset.as_deref().is_none_or(|p| p == *name))
-                    .map(|(name, offering)| {
+                    .map(|(name, build)| {
                         json!({
                             "preset": name,
-                            "id": offering.id,
-                            "topology": offering.topology,
-                            "cpus": offering.cpus,
-                            "nodes": offering.nodes,
-                            "processor": offering.processor.id,
-                            "memory_per_node_mib": origami_machine::profiles::default_memory(offering),
+                            "id": build.id.to_string(),
+                            "topology": build.topology,
+                            "cpus": build.cpus,
+                            "nodes": build.nodes,
+                            "processor": build.processor.id,
+                            "memory_per_node_mib": origami_machine::profiles::default_memory(&build),
                         })
                     })
                     .collect();
@@ -915,7 +915,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
             let engine: &dyn Engine = match args.engine {
                 Some(choice) => {
                     let chosen = engines.by_choice(choice);
-                    let cat = chosen.catalogue()?;
+                    let cat = chosen.describe()?;
                     origami_machine::preset(&cat, &args.preset).map_err(|_| {
                         format!(
                             "engine {} does not offer preset '{}'",
@@ -925,7 +925,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     })?;
                     chosen
                 }
-                None => engines.offering(&args.preset),
+                None => engines.for_preset(&args.preset),
             };
             if engine.info().id == origami_iris::ENGINE && !iris_available() {
                 return Err(format!("cannot create an iris machine: {NO_IRIS}").into());
@@ -943,20 +943,20 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
             let target = resolve_target(machine_arg, json_out)?;
             if args.command {
                 let loaded = origami_core::open(engines.of(&target.dir), &target.dir)?;
-                let (machines, file) = (&loaded.catalogue, &loaded.file);
+                let (machines, file) = (&loaded.machines, &loaded.file);
                 if file.engine.id != origami_machine::model::QEMU_ENGINE {
                     return Err(format!("{} machines have no QEMU command", file.engine.id).into());
                 }
-                let offer = loaded.offering()?;
+                let offer = loaded.build()?;
                 let display = args.display.resolve(!file.pipe.is_empty())?;
-                let exe = rt.qemu_for_offering(offer);
+                let exe = rt.qemu_for_build(&offer);
                 let ports = (!file.share.is_empty() && file.network.mode != "private")
                     .then(shares::Ports::placeholder);
                 let mut arguments = runtime::arguments_with(
                     machines,
                     &target.dir,
                     file,
-                    offer,
+                    &offer,
                     display,
                     ports.as_ref(),
                     args.icount,
@@ -1030,7 +1030,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 Some(EngineChoice::Qemu) => origami_core::open(&engines.qemu, dir)?,
                 _ => origami_core::open(engines.of(dir), dir)?,
             };
-            let (machines, file) = (&loaded.catalogue, &loaded.file);
+            let (machines, file) = (&loaded.machines, &loaded.file);
             let effective_engine = match args.engine {
                 Some(choice) => choice.as_str(),
                 None => file.engine.id.as_str(),
@@ -1048,7 +1048,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     origami_iris::external::resolve_profile(file)?;
                 }
             }
-            let offer = loaded.offering()?;
+            let offer = loaded.build()?;
             let display = args.display.resolve_for(
                 graphics::has_graphics(
                     &file.pipe,
@@ -1071,7 +1071,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
             if !json_out {
                 match display {
                     runtime::Display::Vnc { port } => {
-                        let servers = runtime::vnc_ports(machines, offer, file, port)?;
+                        let servers = runtime::vnc_ports(machines, &offer, file, port)?;
                         if servers.len() > 1 {
                             for (head, port) in servers {
                                 println!("vnc 127.0.0.1:{port}: {} head {}", head.slot, head.head);
@@ -1188,7 +1188,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     machines,
                     dir,
                     file,
-                    offering: offer,
+                    build: &offer,
                     display,
                     once: &args.engine_args,
                     started_by: "cli",
@@ -1247,13 +1247,13 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 Some(EngineChoice::Qemu) => origami_core::open(&engines.qemu, &dir)?,
                 _ => origami_core::open(engines.of(&dir), &dir)?,
             };
-            let (machines, file) = (&loaded.catalogue, &loaded.file);
+            let (machines, file) = (&loaded.machines, &loaded.file);
             let effective_engine = match args.engine {
                 Some(choice) => choice.as_str(),
                 None => file.engine.id.as_str(),
             };
             let iris_bin = resolve_iris_bin(effective_engine, args.iris.as_deref())?;
-            let offer = loaded.offering()?;
+            let offer = loaded.build()?;
             #[cfg(target_os = "android")]
             if args.private_sockets.is_none()
                 || (effective_engine == origami_qemu::ENGINE && args.admission.is_none())
@@ -1313,7 +1313,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 machines,
                 dir: &dir,
                 file,
-                offering: offer,
+                build: &offer,
                 display,
                 once: &args.engine_args,
                 started_by: &args.started_by,
@@ -1542,7 +1542,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
             match action {
                 DriveAction::Ls => {
                     let loaded = origami_core::open(engines.of(dir), dir)?;
-                    let offer = loaded.offering()?;
+                    let offer = loaded.build()?;
                     if json_out {
                         let drives: Vec<Value> = loaded
                             .file
@@ -1836,15 +1836,15 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         return Ok(());
                     }
                     let loaded = origami_core::open(engines.of(&target.dir), &target.dir)?;
-                    let offer = loaded.offering()?;
-                    let default_line = origami_machine::serial::default_console(offer)?;
+                    let offer = loaded.build()?;
+                    let default_line = origami_machine::serial::default_console(&offer)?;
                     let active = loaded
                         .file
                         .machine
                         .console
                         .as_deref()
                         .unwrap_or(default_line);
-                    let choices = origami_machine::serial::console_choices(offer);
+                    let choices = origami_machine::serial::console_choices(&offer);
                     if json_out {
                         let lines: Vec<Value> = choices
                             .iter()

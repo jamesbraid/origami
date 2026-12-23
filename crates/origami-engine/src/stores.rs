@@ -1,6 +1,6 @@
 use crate::Engine;
 use origami_machine::stores::{FirmwareSet, StorePreparer};
-use origami_machine::{Offering, Result};
+use origami_machine::{Build, Result};
 use std::path::{Path, PathBuf};
 
 /// An engine as the machine library's [`StorePreparer`], so creating a
@@ -14,18 +14,18 @@ impl StorePreparer for EngineStores<'_> {
 
     fn firmware(
         &self,
-        offering: &Offering,
+        build: &Build,
         boot_prom: Option<&Path>,
         io_prom: Option<&Path>,
     ) -> Result<(PathBuf, Option<PathBuf>)> {
-        let set = self.0.firmware(offering, boot_prom, io_prom)?;
+        let set = self.0.firmware(build, boot_prom, io_prom)?;
         Ok((set.boot_prom, set.io_prom))
     }
 
     /// The engine stages the image itself, inside `prepare_stores`.
     fn stage_boot_prom(
         &self,
-        _offering: &Offering,
+        _offering: &Build,
         _boot_prom: &Path,
     ) -> Result<Option<tempfile::TempPath>> {
         Ok(None)
@@ -33,7 +33,7 @@ impl StorePreparer for EngineStores<'_> {
 
     fn create_stores(
         &self,
-        offering: &Offering,
+        build: &Build,
         boot_prom: &Path,
         io_prom: Option<&Path>,
         state: &Path,
@@ -42,6 +42,6 @@ impl StorePreparer for EngineStores<'_> {
             boot_prom: boot_prom.into(),
             io_prom: io_prom.map(Into::into),
         };
-        self.0.prepare_stores(offering, &proms, state)
+        self.0.prepare_stores(build, &proms, state)
     }
 }

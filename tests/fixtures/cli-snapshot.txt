@@ -982,8 +982,7 @@ Not offered:
 Settings (create --set NAME[.SLOT]=VALUE):
   prid (integer), default 0x926 (inferred)
   dip-switches (integer) names no-diag heavy-diag mfg-diag verbose global-pod
-    local-pod no-mem-pod default-env bypass-io6 no-global-master pod
-    skip-prom-diags
+    local-pod no-mem-pod default-env bypass-io6 no-global-master skip-prom-diags
   pixel-depth (small|medium)
   idle-detect (boolean), default off (approximated)
 
@@ -1015,8 +1014,7 @@ Not offered:
 Settings (create --set NAME[.SLOT]=VALUE):
   prid (integer), default 0x926 (inferred)
   dip-switches (integer) names no-diag heavy-diag mfg-diag verbose global-pod
-    local-pod no-mem-pod default-env bypass-io6 no-global-master pod
-    skip-prom-diags
+    local-pod no-mem-pod default-env bypass-io6 no-global-master skip-prom-diags
   pixel-depth (small|medium)
   idle-detect (boolean), default off (approximated)
 

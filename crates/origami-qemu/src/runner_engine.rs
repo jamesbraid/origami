@@ -21,7 +21,7 @@ use origami_display::v4::viewer::{Viewer, ViewerInput};
 use origami_display::{Display, Taken};
 use origami_engine::status::Facts as DisplayFacts;
 use origami_engine::{
-    Cancelled, Catalogue, ConsoleInfo, ConsoleIo, ConsoleKind, Control, CpuReading, CursorInfo,
+    Cancelled, ConsoleInfo, ConsoleIo, ConsoleKind, Control, CpuReading, CursorInfo, Description,
     DisplayEndpoint, Engine, EngineInfo, Facts, Frame, FrameSource, HeadInfo, InputEvent,
     InputSink, LaunchPlan, MachineId, Report, Result, RunState, RunnerOptions, Session, Stop, Wake,
     Wiring,
@@ -30,7 +30,7 @@ use origami_machine::control as machine_control;
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
 use origami_machine::stores::FirmwareSet;
-use origami_machine::Offering;
+use origami_machine::Build;
 use qapi::qmp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -64,10 +64,10 @@ impl AndroidLaunchContract {
 
 pub fn verify_android_launch_contract(
     expected: &AndroidLaunchContract,
-    catalogue: &Catalogue,
+    machines: &Description,
     file: &origami_machine::MachineFile,
 ) -> std::result::Result<(), String> {
-    let actual = Machine::from_file(catalogue, file).map_err(|error| error.to_string())?;
+    let actual = Machine::from_file(machines, file).map_err(|error| error.to_string())?;
     let actual = AndroidLaunchContract::from_model(&actual);
     if &actual == expected {
         Ok(())
@@ -459,24 +459,24 @@ impl Engine for RunnerEngine {
         self.inner.program_version()
     }
 
-    fn catalogue(&self) -> Result<Arc<Catalogue>> {
-        self.inner.catalogue()
+    fn describe(&self) -> Result<Arc<Description>> {
+        self.inner.describe()
     }
 
     fn firmware(
         &self,
-        offering: &Offering,
+        build: &Build,
         boot_prom: Option<&Path>,
         io_prom: Option<&Path>,
     ) -> Result<FirmwareSet> {
-        self.inner.firmware(offering, boot_prom, io_prom)
+        self.inner.firmware(build, boot_prom, io_prom)
     }
 
     fn validate(&self, m: &Machine, dir: &MachineDir) -> Report {
         self.inner.validate(m, dir)
     }
 
-    fn prepare_stores(&self, o: &Offering, proms: &FirmwareSet, state: &Path) -> Result<()> {
+    fn prepare_stores(&self, o: &Build, proms: &FirmwareSet, state: &Path) -> Result<()> {
         self.inner.prepare_stores(o, proms, state)
     }
 
@@ -491,10 +491,10 @@ impl Engine for RunnerEngine {
     /// The runner plans its own launch, so the plan names the directory and
     /// the display device of each head, which screendump needs.
     fn plan(&self, m: &Machine, dir: &MachineDir, _w: &Wiring) -> Result<LaunchPlan> {
-        let catalogue = self.inner.catalogue()?;
+        let machines = self.inner.describe()?;
         let file = m.to_file();
-        let offering = origami_machine::offering(&catalogue, &file.machine)?;
-        let heads = runtime::head_devices(&catalogue, offering, &file);
+        let build = &machines.build(&file.machine)?;
+        let heads = runtime::head_devices(&machines, build, &file);
         let mut payload = serde_json::json!({ "heads": heads });
         if self.check_admission {
             payload["android_admission"] =
@@ -1845,25 +1845,25 @@ mod tests {
 
     #[test]
     fn android_admission_contract_rejects_machine_file_changes_after_planning() {
-        let catalogue = crate::test_machines();
+        let machines = crate::test_machines();
         let text = include_str!("../../../tests/fixtures/machines/format5-octane2-everything.toml");
         let file = origami_machine::MachineFile::parse(text).unwrap();
-        let model = origami_machine::model::Machine::from_file(&catalogue, &file).unwrap();
+        let model = origami_machine::model::Machine::from_file(&machines, &file).unwrap();
         let contract = AndroidLaunchContract::from_model(&model);
 
-        assert!(verify_android_launch_contract(&contract, &catalogue, &file).is_ok());
+        assert!(verify_android_launch_contract(&contract, &machines, &file).is_ok());
         let mut changed_memory = file.clone();
         changed_memory.machine.memory_per_node = "1024MiB".into();
-        assert!(verify_android_launch_contract(&contract, &catalogue, &changed_memory).is_err());
+        assert!(verify_android_launch_contract(&contract, &machines, &changed_memory).is_err());
         let mut changed_product = file.clone();
         changed_product.machine.model = "o2".into();
-        assert!(verify_android_launch_contract(&contract, &catalogue, &changed_product).is_err());
+        assert!(verify_android_launch_contract(&contract, &machines, &changed_product).is_err());
         let mut changed_engine = file.clone();
         changed_engine.engine.id = "iris".into();
-        assert!(verify_android_launch_contract(&contract, &catalogue, &changed_engine).is_err());
+        assert!(verify_android_launch_contract(&contract, &machines, &changed_engine).is_err());
         let mut changed_nodes = file.clone();
         changed_nodes.machine.nodes = 2;
-        assert!(verify_android_launch_contract(&contract, &catalogue, &changed_nodes).is_err());
+        assert!(verify_android_launch_contract(&contract, &machines, &changed_nodes).is_err());
     }
 
     #[test]

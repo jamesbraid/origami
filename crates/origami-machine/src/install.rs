@@ -1,6 +1,6 @@
 use crate::console::Console;
 use crate::{
-    addressing::Addresses, resolve, tcp_endpoint, MachineFile, Machines, Offering, Result,
+    addressing::Addresses, resolve, tcp_endpoint, Build, Description, MachineFile, Result,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -111,7 +111,7 @@ pub const DEFAULT_RELEASE: &str = "6.5.30";
 pub struct Release {
     pub name: &'static str,
     pub profiles: &'static [&'static str],
-    /// Offered on a machine whose catalogue entry lists no `irix-releases`.
+    /// Offered on a machine whose description entry lists no `irix-releases`.
     pub by_default: bool,
     /// Whether Instigator serves an `admin source` command file. 5.3 and 6.2
     /// have none, so their commands are typed at `Inst>`.
@@ -150,15 +150,14 @@ pub fn release(name: &str) -> Option<&'static Release> {
     RELEASES.iter().find(|release| release.name == name)
 }
 
-/// The releases a machine of `offering` installs: the ones its catalogue
-/// entry lists, or the defaults where it lists none.
-pub fn releases_for(offering: &Offering) -> Vec<&'static Release> {
+/// The releases a machine of `build` installs.
+pub fn releases_for(build: &Build) -> Vec<&'static Release> {
+    // 6.5.23 and later do not install on the Indy and Indigo2.
+    let listed =
+        matches!(build.product.as_str(), "indy" | "indigo2").then_some(&["6.5.22", "6.2", "5.3"]);
     RELEASES
         .iter()
-        .filter(|r| match offering.irix_releases.as_slice() {
-            [] => r.by_default,
-            listed => listed.iter().any(|name| name == r.name),
-        })
+        .filter(|r| listed.map_or(r.by_default, |names| names.contains(&r.name)))
         .collect()
 }
 
@@ -205,7 +204,7 @@ fn addon_file(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Whether an offering runs IRIX. Only the Linux machines are left out.
+/// Whether a configuration runs IRIX. Only the Linux machines are left out.
 pub fn runs_irix(product: &str, topology: &str) -> bool {
     !(product.starts_with("altix") || topology.starts_with("altix"))
 }
@@ -361,7 +360,7 @@ pub struct Initialised {
 }
 
 pub fn init_profile(
-    machines: &Machines,
+    machines: &Description,
     dir: &Path,
     media_root: &Path,
     mac: Option<&str>,
@@ -374,7 +373,7 @@ pub fn init_profile(
 }
 
 pub fn init_remote_profile(
-    machines: &Machines,
+    machines: &Description,
     dir: &Path,
     mac: Option<&str>,
     file: &mut MachineFile,
@@ -385,7 +384,7 @@ pub fn init_remote_profile(
 }
 
 fn init_sources(
-    machines: &Machines,
+    machines: &Description,
     dir: &Path,
     mac: Option<&str>,
     file: &mut MachineFile,
@@ -394,7 +393,7 @@ fn init_sources(
     profile: &str,
 ) -> Result<Initialised> {
     let recipe = recipe(release, profile)?;
-    if !releases_for(crate::offering(machines, &file.machine)?)
+    if !releases_for(&machines.build(&file.machine)?)
         .iter()
         .any(|r| r.name == release)
     {
@@ -1950,7 +1949,7 @@ mod tests {
         fs::write(&prom, vec![0; 1048576]).unwrap();
         let machine = root.join("machine");
         let machines = crate::test_machines();
-        let offer = crate::preset(&machines, "origin200-1").unwrap();
+        let offer = &crate::preset(&machines, "origin200-1").unwrap();
         let stores = crate::test_support::ZeroStores { fail: false };
         let init = crate::MachineInit {
             stores: &stores,
@@ -2011,7 +2010,7 @@ mod tests {
         let prom = root.path().join("prom.bin");
         fs::write(&prom, vec![0; 1048576]).unwrap();
         let machines = crate::test_machines();
-        let offer = crate::preset(&machines, "origin200-1").unwrap();
+        let offer = &crate::preset(&machines, "origin200-1").unwrap();
         let stores = crate::test_support::ZeroStores { fail: false };
         let init = crate::MachineInit {
             stores: &stores,
@@ -2056,7 +2055,7 @@ mod tests {
         let prom = root.join("synthetic-prom.bin");
         fs::write(&prom, [0u8; 1]).unwrap();
         let machines = crate::test_machines();
-        let offer = crate::preset(&machines, "origin200-1").unwrap();
+        let offer = &crate::preset(&machines, "origin200-1").unwrap();
         let dir = root.join("machine");
         let stores = crate::test_support::ZeroStores { fail: false };
         let init = crate::MachineInit {
@@ -2145,7 +2144,7 @@ mod tests {
         let prom = root.join("synthetic-prom.bin");
         fs::write(&prom, [0u8; 1]).unwrap();
         let machines = crate::test_machines();
-        let offer = crate::preset(&machines, "origin200-1").unwrap();
+        let offer = &crate::preset(&machines, "origin200-1").unwrap();
         let stores = crate::test_support::ZeroStores { fail: false };
         let init = crate::MachineInit {
             stores: &stores,

@@ -16,7 +16,7 @@ pub fn upgrade(
     io_prom: Option<&Path>,
 ) -> Result<Report, Incomplete> {
     collect(|report| {
-        let machines = engine.catalogue()?;
+        let machines = engine.describe()?;
         let upgraded = origami_machine::migrate::upgrade(
             &EngineStores(engine),
             dir,

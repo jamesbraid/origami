@@ -2,11 +2,11 @@
 //! `-device` for each pipe.
 
 use origami_machine::graphics::{self, record, Pipe, Property};
-use origami_machine::{Machines, Result};
+use origami_machine::{Description, Result};
 
 /// The `-M` properties `topology` needs once it has a pipe.
 pub fn machine_properties<'a>(
-    machines: &'a Machines,
+    machines: &'a Description,
     topology: &str,
     pipes: &[Pipe],
 ) -> &'a [Property] {
@@ -24,7 +24,7 @@ pub fn machine_properties<'a>(
 
 /// The graphics arguments for `pipes`: one `-device` each, or `-vga none`
 /// for a machine with no pipe whose topology would fit a default one.
-pub fn arguments(machines: &Machines, topology: &str, pipes: &[Pipe]) -> Result<Vec<String>> {
+pub fn arguments(machines: &Description, topology: &str, pipes: &[Pipe]) -> Result<Vec<String>> {
     let Some(graphics) = record(machines, topology) else {
         return Ok(vec![]);
     };
@@ -70,7 +70,7 @@ pub fn arguments(machines: &Machines, topology: &str, pipes: &[Pipe]) -> Result<
 /// on the host GPU, when the machine asks for it. A failed GPU stops the
 /// machine and never falls back, so this changes where the pixels are made.
 pub fn host_gpu_arguments(
-    machines: &Machines,
+    machines: &Description,
     topology: &str,
     pipes: &[Pipe],
     on: bool,

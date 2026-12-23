@@ -37,7 +37,7 @@ impl Drop for FakeEnv {
 struct QemuHarness {
     engine: QemuEngine,
     root: tempfile::TempDir,
-    offering: String,
+    build: String,
 }
 
 impl QemuHarness {
@@ -53,15 +53,15 @@ impl QemuHarness {
         });
         std::env::set_var("ORIGAMI_RUNTIME_DIR", runtime);
         let engine = QemuEngine::new(Runtime::locate().unwrap());
-        let catalogue = engine.catalogue().unwrap();
-        let offering = origami_machine::preset(&catalogue, "origin200-1")
+        let machines = engine.describe().unwrap();
+        let build = origami_machine::preset(&machines, "origin200-1")
             .unwrap()
             .id
-            .clone();
+            .to_string();
         Self {
             engine,
             root,
-            offering,
+            build,
         }
     }
 
@@ -92,8 +92,8 @@ impl Harness for QemuHarness {
         }
     }
 
-    fn offering(&self) -> String {
-        self.offering.clone()
+    fn build(&self) -> String {
+        self.build.clone()
     }
 
     fn wiring(&self, name: &str) -> Wiring {

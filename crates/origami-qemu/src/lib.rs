@@ -1,18 +1,19 @@
-//! The QEMU adapter: the product's machine catalogue as QEMU reports it,
+//! The QEMU adapter: the machines QEMU says it can build,
 //! QEMU's command line, its control channel and the tools that create a
 //! machine's stores. The neutral model is in `origami-machine`, which does
 //! not depend on this crate.
 
 use origami_machine::addressing::Addresses;
-use origami_machine::{MachineFile, Machines, Offering, Result};
+use origami_machine::{Build, Description, MachineFile, Result};
 use std::path::Path;
 
 #[cfg(test)]
 mod argv_tests;
 pub mod audio;
-pub mod catalogue;
 pub mod control;
 mod cpus;
+pub mod describe;
+mod describe_v3;
 pub mod engine;
 pub mod graphics;
 pub mod init;
@@ -28,27 +29,27 @@ pub mod runtime;
 pub mod settings;
 pub mod shares;
 
-/// The engine id this adapter's data is keyed by in the catalogue.
+/// This engine's id.
 pub const ENGINE: &str = "qemu";
 
-pub use catalogue::{offering_data, OfferingData};
 pub use control::connect_console;
+pub use describe::{launch_data, LaunchData};
 pub use engine::QemuEngine;
 pub use init::InitTool;
 pub use runner_engine::{verify_android_launch_contract, AndroidLaunchContract, RunnerEngine};
 pub use runtime::Runtime;
 
 /// The machine list of the QEMU that launches guests.
-pub fn machines(runtime: &Runtime) -> Result<Machines> {
+pub fn machines(runtime: &Runtime) -> Result<Description> {
     let qemu = runtime.qemu();
     if runtime.release_digest().is_some() {
         let data = runtime.data().ok_or("Android requires a packaged QEMU")?;
-        if let Some(release) = catalogue::load_android_archive(data, runtime.release_digest())? {
+        if let Some(release) = describe::load_android_archive(data, runtime.release_digest())? {
             release.check_executable(&qemu)?;
             release.check_helpers(runtime)?;
         }
     }
-    catalogue::load(&qemu)
+    describe::load(&qemu)
 }
 
 /// `path` as QEMU reads it in an option value, where a comma is doubled.
@@ -68,23 +69,33 @@ pub fn user_netdev(addresses: &Addresses) -> String {
 
 /// Check `file` against the neutral rules, then QEMU's: the extra arguments
 /// it carries must not take over the options Origami drives the guest with.
-pub fn validate<'a>(
-    machines: &'a Machines,
-    dir: &Path,
-    file: &MachineFile,
-) -> Result<&'a Offering> {
-    let offering = origami_machine::validate(machines, dir, file)?;
+pub fn validate(machines: &Description, dir: &Path, file: &MachineFile) -> Result<Build> {
+    let build = origami_machine::validate(machines, dir, file)?;
     runtime::check_extra_args(&file.engine.extra_args())?;
-    Ok(offering)
+    Ok(build)
 }
 
-/// A hand-trimmed excerpt of a `query-sgi-machines` reply: one offering of
-/// each kind the unit tests exercise, translated as a launch would.
+/// A hand-trimmed version-3 reply: one configuration of each kind the unit
+/// tests exercise.
 #[cfg(test)]
-pub(crate) fn test_machines() -> Machines {
-    let wire =
-        serde_json::from_str(include_str!("../../../tests/fixtures/sgi-machines.json")).unwrap();
-    catalogue::translate(wire).unwrap()
+pub(crate) fn test_machines() -> Description {
+    test_reply(include_str!("../../../tests/fixtures/sgi-machines.json"))
+}
+
+/// The same machines as QEMU describes them in schema 4.
+#[cfg(test)]
+pub(crate) fn test_machines_v4() -> Description {
+    test_reply(include_str!("../../../tests/fixtures/describe-mips64.json"))
+}
+
+#[cfg(test)]
+fn test_reply(text: &str) -> Description {
+    describe::read(&serde_json::from_str(text).unwrap()).unwrap()
+}
+
+#[cfg(test)]
+pub(crate) fn test_build(machines: &Description, id: &str) -> Build {
+    machines.configuration(&id.parse().unwrap()).unwrap()
 }
 
 /// Shell-script stand-ins for QEMU and its init tool.

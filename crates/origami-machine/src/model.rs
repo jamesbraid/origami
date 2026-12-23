@@ -7,7 +7,7 @@
 
 use crate::graphics::Pipe;
 use crate::{
-    profiles, Drive, Identity, MachineFile, Machines, Network, Offering, Result, Share,
+    profiles, Build, Description, Drive, Identity, MachineFile, Network, Result, Share,
     MACHINE_FORMAT,
 };
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,7 @@ pub const QEMU_ENGINE: &str = "qemu";
 /// A machine as the product describes it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Machine {
-    /// `origin200`, `octane2`, `o2` and so on: the offering's product.
+    /// `origin200`, `octane2`, `o2` and so on: the configuration's product.
     pub product: String,
     /// The hardware arrangement; absent from a machine made before
     /// topologies were named.
@@ -38,7 +38,7 @@ pub struct Machine {
     pub shares: Vec<Share>,
     /// Peripheral port bindings (`raw` or `rfc2217`).
     pub ports: Vec<crate::PortBinding>,
-    /// The serial line that is the console, where it is not the offering's
+    /// The serial line that is the console, where it is not the configuration's
     /// primary one.
     pub console: Option<String>,
     /// Guest RTC mode (`host`, `vm`, or ISO-8601 timestamp).
@@ -46,7 +46,7 @@ pub struct Machine {
     pub identity: Option<Identity>,
     /// Neutral setting names to values.
     pub settings: BTreeMap<String, String>,
-    /// The catalogue's firmware images that seeded the stores, where known.
+    /// The firmware images that seeded the stores, where known.
     pub firmware: Option<FirmwareRecord>,
     /// Settings still to apply once the PROM has initialised the machine.
     pub firstboot: Option<FirstBoot>,
@@ -63,7 +63,7 @@ pub struct FirstBoot {
     pub nvram: BTreeMap<String, String>,
 }
 
-/// The firmware images that seeded a machine's stores, by the catalogue's
+/// The firmware images that seeded a machine's stores, by the image's
 /// kind name and digest. Never derived from a store's bytes: a used flash
 /// holds the guest's own PROM updates.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -78,13 +78,13 @@ pub struct FirmwareRecord {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FirmwareImage {
-    /// The catalogue's name for the kind of image, such as `ip30-prom`.
+    /// The kind of image, such as `ip30-prom`.
     pub kind: String,
     pub sha256: String,
 }
 
 impl FirmwareRecord {
-    /// The catalogue rows the images match, by digest; None when neither
+    /// The manifest's rows the images match, by digest; None when neither
     /// does, as when the user supplied their own PROM.
     pub fn of(boot_prom: &std::path::Path, io_prom: Option<&std::path::Path>) -> Option<Self> {
         let manifest = crate::assets::manifest().ok()?;
@@ -125,17 +125,17 @@ pub struct MemoryChoice {
     pub per_node_mib: u32,
 }
 
-/// A machine's stores: catalogue store name to its file, relative to the
+/// A machine's stores: description store name to its file, relative to the
 /// machine directory.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StoreSet(pub BTreeMap<String, PathBuf>);
 
 impl StoreSet {
-    /// The stores `offering` lists, each in its place under `state/`.
-    pub fn of(offering: &Offering) -> Self {
+    /// The stores `build` lists, each in its place under `state/`.
+    pub fn of(build: &Build) -> Self {
         Self(
-            offering
-                .storage
+            build
+                .stores
                 .iter()
                 .map(|item| {
                     let file = format!("{}.raw", item.name);
@@ -223,7 +223,7 @@ impl EngineChoice {
 impl Machine {
     /// The machine `file` describes. The checks run first are the ones
     /// `validate` runs first, with the same messages.
-    pub fn from_file(machines: &Machines, file: &MachineFile) -> Result<Self> {
+    pub fn from_file(machines: &Description, file: &MachineFile) -> Result<Self> {
         if file.format != MACHINE_FORMAT {
             return Err(format!("unsupported machine format {}", file.format).into());
         }
@@ -233,7 +233,7 @@ impl Machine {
             .strip_suffix("MiB")
             .ok_or("memory_per_node must use MiB")?
             .parse::<u32>()?;
-        let offering = crate::offering(machines, &file.machine)?;
+        let build = &machines.build(&file.machine)?;
         Ok(Self {
             product: file.machine.model.clone(),
             topology: file.machine.topology.clone(),
@@ -245,7 +245,7 @@ impl Machine {
             },
             memory: MemoryChoice { per_node_mib },
             graphics: file.pipe.clone(),
-            stores: StoreSet::of(offering),
+            stores: StoreSet::of(build),
             drives: file.drive.clone(),
             network: file.network.clone(),
             shares: file.share.clone(),
@@ -260,29 +260,28 @@ impl Machine {
         })
     }
 
-    /// A new machine of `offering`, with no drives and the default network.
-    pub fn from_offering(
-        offering: &Offering,
+    /// A new machine of `build`, with no drives and the default network.
+    pub fn from_build(
+        build: &Build,
         memory_per_node: Option<u32>,
         identity: Option<Identity>,
         graphics: Vec<Pipe>,
         settings: BTreeMap<String, String>,
     ) -> Self {
         Self {
-            product: offering.product.clone(),
-            topology: Some(offering.topology.clone()),
-            population: offering.cpus_per_node.clone(),
-            nodes: offering.nodes,
+            product: build.product.clone(),
+            topology: Some(build.topology.clone()),
+            population: build.cpus_per_node.clone(),
+            nodes: build.nodes,
             processor: ProcessorChoice {
-                cpus_per_node: offering.cpus_per_node[0],
-                module: profiles::selects_processor(offering)
-                    .then(|| offering.processor.id.clone()),
+                cpus_per_node: build.cpus_per_node[0],
+                module: build.selects_processor.then(|| build.processor.id.clone()),
             },
             memory: MemoryChoice {
-                per_node_mib: memory_per_node.unwrap_or(profiles::default_memory(offering)),
+                per_node_mib: memory_per_node.unwrap_or(profiles::default_memory(build)),
             },
             graphics,
-            stores: StoreSet::of(offering),
+            stores: StoreSet::of(build),
             drives: vec![],
             network: Network::default(),
             shares: vec![],
@@ -339,16 +338,16 @@ mod tests {
     #[test]
     fn a_machine_file_round_trips_through_the_neutral_machine() {
         let machines = crate::test_machines();
-        let offering = crate::preset(&machines, "origin200-1").unwrap();
+        let build = &crate::preset(&machines, "origin200-1").unwrap();
         let mut file = MachineFile {
             format: MACHINE_FORMAT,
             machine: crate::Machine {
-                topology: Some(offering.topology.clone()),
-                population: offering.cpus_per_node.clone(),
+                topology: Some(build.topology.clone()),
+                population: build.cpus_per_node.clone(),
                 inputs: [("a".to_string(), "b".to_string())].into(),
-                model: offering.product.clone(),
-                nodes: offering.nodes,
-                cpus_per_node: offering.cpus_per_node[0],
+                model: build.product.clone(),
+                nodes: build.nodes,
+                cpus_per_node: build.cpus_per_node[0],
                 processor: None,
                 memory_per_node: "256MiB".into(),
                 console: None,
@@ -367,7 +366,7 @@ mod tests {
         let machine = Machine::from_file(&machines, &file).unwrap();
         assert_eq!(machine.engine.id, QEMU_ENGINE);
         assert_eq!(machine.memory.per_node_mib, 256);
-        assert_eq!(machine.stores.0.len(), offering.storage.len());
+        assert_eq!(machine.stores.0.len(), build.stores.len());
         assert_eq!(
             toml::to_string(&machine.to_file()).unwrap(),
             toml::to_string(&file).unwrap()
@@ -384,9 +383,9 @@ mod tests {
     #[test]
     fn a_new_machine_has_the_offerings_stores_under_state() {
         let machines = crate::test_machines();
-        let offering = crate::preset(&machines, "origin200-1").unwrap();
-        let machine = Machine::from_offering(offering, None, None, vec![], BTreeMap::new());
-        for item in &offering.storage {
+        let build = &crate::preset(&machines, "origin200-1").unwrap();
+        let machine = Machine::from_build(build, None, None, vec![], BTreeMap::new());
+        for item in &build.stores {
             let dir = crate::dir::MachineDir::new("/m");
             let path = machine.store_path(&dir, &item.name).unwrap();
             assert_eq!(path, stores::state_path(dir.path(), item));

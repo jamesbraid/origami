@@ -29,7 +29,7 @@ crates/origami-net/src/android_dns.rs 1
 crates/origami-net/src/lib.rs 2
 crates/origami-nfs/src/sharefs/host_unix.rs 1
 crates/origami-qemu/src/audio.rs 1
-crates/origami-qemu/src/catalogue.rs 2
+crates/origami-qemu/src/describe.rs 2
 crates/origami-qemu/src/overlay.rs 2
 crates/origami-qemu/src/runtime.rs 5
 src/main.rs 1

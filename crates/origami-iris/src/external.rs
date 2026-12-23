@@ -3,7 +3,7 @@
 //! Avoids linking the pinned `iris` crate so newer local forks work without
 //! updating `runtime.lock` or breaking default/Android builds.
 
-use crate::catalogue;
+use crate::describe;
 use crate::SOCKET_PATH_MAX;
 use origami_engine::{
     ConsoleInfo, ConsoleIo, Control, DisplayEndpoint, Facts, MachineId, Result, RunState, Session,
@@ -612,8 +612,8 @@ pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
         .strip_suffix("MiB")
         .ok_or("memory_per_node must use MiB")?
         .parse::<u32>()?;
-    let mut filled = catalogue::banks_for(memory, &inp.spec.bank_sizes, inp.spec.banks)
-        .ok_or_else(|| {
+    let mut filled =
+        describe::banks_for(memory, &inp.spec.bank_sizes, inp.spec.banks).ok_or_else(|| {
             format!(
                 "{memory} MiB cannot be made from {:?} MiB banks for {}",
                 inp.spec.bank_sizes, inp.spec.profile
@@ -1396,8 +1396,8 @@ mod tests {
         let state = tempfile::tempdir().unwrap();
         let raw = dir.path().join("disk.raw");
         fs::write(&raw, vec![0u8; 512]).unwrap();
-        let mut m = Machine::from_offering(
-            &catalogue::catalogue().offerings[0],
+        let mut m = Machine::from_build(
+            &describe::description().configurations()[0],
             None,
             None,
             vec![],
@@ -1541,8 +1541,9 @@ mod tests {
     }
 
     fn origin200_with_disk(image: &str, overlay: bool) -> MachineFile {
-        let mut m = Machine::from_offering(
-            &catalogue::catalogue().offerings[0],
+        let machines = crate::describe::description();
+        let mut m = Machine::from_build(
+            &machines.configurations()[0],
             None,
             None,
             vec![],
@@ -1788,8 +1789,8 @@ mod tests {
             ("onyx3000", "onyx3000_ip35", 8usize, vec![256, 512]),
         ];
         for (topo, profile, banks, sizes) in cases {
-            let mut m = Machine::from_offering(
-                &catalogue::catalogue().offerings[0],
+            let mut m = Machine::from_build(
+                &describe::description().configurations()[0],
                 None,
                 None,
                 vec![],

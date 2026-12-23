@@ -12,7 +12,7 @@ use crate::{
 use origami_machine::dir::MachineDir;
 use origami_machine::model::{EngineChoice, Machine};
 use origami_machine::stores::FirmwareSet;
-use origami_machine::{Drive, Offering};
+use origami_machine::{Build, Drive};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
@@ -31,9 +31,9 @@ pub trait Harness {
     /// Firmware images `prepare_stores` reads.
     fn firmware(&self) -> FirmwareSet;
 
-    /// The id of the offering the suite builds machines from. It must have
+    /// The id of the configuration the suite builds machines from. It must have
     /// a SCSI bus 0 with at least two targets.
-    fn offering(&self) -> String;
+    fn build(&self) -> String;
 
     /// A wiring for a launch called `name`, with ports nothing else uses.
     fn wiring(&self, name: &str) -> Wiring;
@@ -140,18 +140,15 @@ fn exited(session: &dyn Session) -> Option<(Option<i32>, Option<String>)> {
     }
 }
 
-fn offering(h: &dyn Harness) -> Offering {
-    let id = h.offering();
-    let catalogue = h.engine().catalogue().expect("the catalogue loads");
-    catalogue
-        .offerings
-        .iter()
-        .find(|offering| offering.id == id)
-        .unwrap_or_else(|| panic!("the catalogue has no offering {id}"))
-        .clone()
+fn build(h: &dyn Harness) -> Build {
+    let id = h.build();
+    let machines = h.engine().describe().expect("the description loads");
+    machines
+        .configuration(&id.parse().unwrap())
+        .unwrap_or_else(|| panic!("the engine does not build {id}"))
 }
 
-/// A machine directory with a machine of the harness's offering in it:
+/// A machine directory with a machine of the harness's configuration in it:
 /// stores prepared when `stores` is set, a disk on the first target and a
 /// CD-ROM on the second.
 struct Fixture {
@@ -160,22 +157,22 @@ struct Fixture {
 }
 
 fn fixture(h: &dyn Harness, name: &str, stores: bool) -> Fixture {
-    let offering = offering(h);
+    let build = build(h);
     let dir = MachineDir::new(h.root().join(name));
     for part in [dir.path().to_path_buf(), dir.drives(), dir.logs()] {
         fs::create_dir_all(part).unwrap();
     }
     if stores {
         h.engine()
-            .prepare_stores(&offering, &h.firmware(), &dir.state())
+            .prepare_stores(&build, &h.firmware(), &dir.state())
             .expect("prepare_stores");
     }
-    let mut machine = Machine::from_offering(&offering, None, None, vec![], BTreeMap::new());
+    let mut machine = Machine::from_build(&build, None, None, vec![], BTreeMap::new());
     machine.engine = EngineChoice {
         id: h.engine().info().id,
         private: Default::default(),
     };
-    let targets = &offering.scsi_adapters[0].targets;
+    let targets = &build.scsi_buses[0].targets;
     let disk = h
         .engine()
         .create_disk(&dir.drives().join("disk"), 1)
@@ -229,33 +226,21 @@ pub fn catalogue_shape(h: &dyn Harness) {
             kind.kind
         );
     }
-    let catalogue = engine.catalogue().expect("catalogue");
-    assert!(!catalogue.offerings.is_empty());
+    let machines = engine.describe().expect("the description loads");
+    assert_eq!(machines.engine, info.id);
+    let builds = machines.configurations();
+    assert!(!builds.is_empty());
     let mut ids = std::collections::HashSet::new();
-    for offering in &catalogue.offerings {
-        assert!(
-            ids.insert(&offering.id),
-            "duplicate offering {}",
-            offering.id
-        );
-        assert!(
-            offering.engine.contains_key(&info.id),
-            "{} has no data for {}",
-            offering.id,
-            info.id
-        );
-        assert!(
-            !offering.storage.is_empty(),
-            "{} has no stores",
-            offering.id
-        );
+    for build in &builds {
+        assert!(ids.insert(&build.id), "duplicate build {}", build.id);
+        assert!(!build.stores.is_empty(), "{} has no stores", build.id);
     }
     // Asking again gives the same list.
-    let again = engine.catalogue().expect("catalogue again");
-    let again: Vec<_> = again.offerings.iter().map(|o| &o.id).collect();
-    let first: Vec<_> = catalogue.offerings.iter().map(|o| &o.id).collect();
+    let again = engine.describe().expect("the description loads again");
+    let again: Vec<_> = again.configurations().into_iter().map(|b| b.id).collect();
+    let first: Vec<_> = builds.into_iter().map(|b| b.id).collect();
     assert_eq!(first, again);
-    offering(h);
+    build(h);
 }
 
 pub fn validate_reports(h: &dyn Harness) {
@@ -288,22 +273,22 @@ pub fn validate_reports(h: &dyn Harness) {
 
 pub fn stores_and_disks(h: &dyn Harness) {
     let engine = h.engine();
-    let offering = offering(h);
+    let build = build(h);
     let dir = MachineDir::new(h.root().join("stores"));
     fs::create_dir_all(dir.path()).unwrap();
     let state = dir.state();
     engine
-        .prepare_stores(&offering, &h.firmware(), &state)
+        .prepare_stores(&build, &h.firmware(), &state)
         .expect("prepare_stores");
-    for item in &offering.storage {
+    for item in &build.stores {
         let file = state.join(format!("{}.raw", item.name));
         assert_eq!(fs::metadata(&file).unwrap().len(), item.size, "{file:?}");
     }
     // A second call finds the state and fails without touching it.
     assert!(engine
-        .prepare_stores(&offering, &h.firmware(), &state)
+        .prepare_stores(&build, &h.firmware(), &state)
         .is_err());
-    for item in &offering.storage {
+    for item in &build.stores {
         let file = state.join(format!("{}.raw", item.name));
         assert_eq!(fs::metadata(&file).unwrap().len(), item.size);
     }
@@ -313,7 +298,7 @@ pub fn stores_and_disks(h: &dyn Harness) {
         io_prom: None,
     };
     let other = dir.path().join("other-state");
-    assert!(engine.prepare_stores(&offering, &missing, &other).is_err());
+    assert!(engine.prepare_stores(&build, &missing, &other).is_err());
     assert!(!other.exists(), "a failed prepare_stores left its state");
 
     let preferred = engine

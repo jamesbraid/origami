@@ -1,11 +1,11 @@
-use crate::catalogue::{offering_data, OfferingData};
+use crate::describe::launch_data;
 use crate::{control, qemu_path_option, ready};
 use origami_engine::{DriveCache, Lifetime, RunnerOptions};
 use origami_machine::addressing::{dhcp_hostname, Addresses};
 use origami_machine::stores::state_path;
 use origami_machine::supervisor::{ChildIo, Io, ManagedChild};
 use origami_machine::{
-    control as run_record, resolve, tcp_endpoint, Drive, MachineFile, Machines, Offering, Result,
+    control as run_record, resolve, tcp_endpoint, Build, Description, Drive, MachineFile, Result,
 };
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
@@ -122,7 +122,7 @@ pub fn vendor_specific_prop(qemu: &Path) -> VendorSpecificProp {
     {
         return *found;
     }
-    let found = crate::catalogue::ask_machineless(qemu, Some(PROBE_TIMEOUT), |qmp| {
+    let found = crate::describe::ask_machineless(qemu, Some(PROBE_TIMEOUT), |qmp| {
         let types = qmp
             .execute(&QomListTypes {
                 implements: "device",
@@ -217,7 +217,7 @@ fn probe_display_within(
     android_ahb: bool,
     limit: Duration,
 ) -> Option<(ShmProtocol, bool)> {
-    crate::catalogue::ask_machineless(qemu, Some(limit), |qmp| {
+    crate::describe::ask_machineless(qemu, Some(limit), |qmp| {
         let types = qmp
             .execute(&QomListTypes {
                 implements: "device",
@@ -433,11 +433,11 @@ impl From<&run_record::PrivatePaths> for RunSockets {
 
 /// The display device id and head number of each graphic head, in head order.
 pub fn head_devices(
-    machines: &Machines,
-    offering: &Offering,
+    machines: &Description,
+    build: &Build,
     file: &MachineFile,
 ) -> Vec<(String, u32)> {
-    origami_machine::graphics::heads(machines, &offering.topology, &file.pipe)
+    origami_machine::graphics::heads(machines, &build.topology, &file.pipe)
         .into_iter()
         .map(|h| (h.slot, h.head))
         .collect()
@@ -447,12 +447,12 @@ pub fn head_devices(
 /// `port`: the head and its TCP port, in port order. A machine with one
 /// head has the single server a VNC display always had.
 pub fn vnc_ports(
-    machines: &Machines,
-    offering: &Offering,
+    machines: &Description,
+    build: &Build,
     file: &MachineFile,
     port: u16,
 ) -> Result<Vec<(origami_machine::graphics::Head, u16)>> {
-    let heads = origami_machine::graphics::heads(machines, &offering.topology, &file.pipe);
+    let heads = origami_machine::graphics::heads(machines, &build.topology, &file.pipe);
     let last = u32::from(port) + heads.len().saturating_sub(1) as u32;
     if last > u32::from(u16::MAX) {
         return Err(format!(
@@ -693,34 +693,12 @@ impl Runtime {
     /// Resolve `qemu-system-<arch>` beside [`Self::qemu`], falling back to the
     /// configured executable when it is not a `qemu-system-*` binary (e.g. Android).
     pub fn qemu_for_arch(&self, arch: &str) -> PathBuf {
-        let is_qemu_system = self
-            .qemu
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("qemu-system-"));
-        if !is_qemu_system {
-            return self.qemu.clone();
-        }
-        let want = crate::catalogue::qemu_binary_name(arch);
-        if self
-            .qemu
-            .file_name()
-            .is_some_and(|name| name == want.as_str())
-        {
-            return self.qemu.clone();
-        }
-        match self.qemu.parent() {
-            Some(parent) => parent.join(want),
-            None => self.qemu.clone(),
-        }
+        crate::describe::program_for(&self.qemu, arch)
     }
 
-    /// Resolve `qemu-system-<arch>` for `offering`'s target architecture.
-    pub fn qemu_for_offering(&self, offering: &Offering) -> PathBuf {
-        let arch = offering_data(offering)
-            .map(|data| data.arch().to_owned())
-            .unwrap_or_else(|_| crate::catalogue::DEFAULT_ARCH.to_owned());
-        self.qemu_for_arch(&arch)
+    /// The program that has `build`'s machine type.
+    pub fn qemu_for_build(&self, build: &Build) -> PathBuf {
+        self.qemu_for_arch(&build.target)
     }
 
     pub fn qemu_img(&self) -> PathBuf {
@@ -788,10 +766,10 @@ fn has_qemu_system(dir: &Path) -> bool {
 
 fn find_qemu_system(dir: &Path, arch: Option<&str>) -> PathBuf {
     if let Some(arch) = arch {
-        return dir.join(crate::catalogue::qemu_binary_name(arch));
+        return dir.join(crate::describe::qemu_binary_name(arch));
     }
-    let default = dir.join(crate::catalogue::qemu_binary_name(
-        crate::catalogue::DEFAULT_ARCH,
+    let default = dir.join(crate::describe::qemu_binary_name(
+        crate::describe::DEFAULT_ARCH,
     ));
     if default.is_file() {
         return default;
@@ -948,17 +926,10 @@ const IDLE_PARK_PRODUCTS: &[&str] = &[
     "tezro",
 ];
 
-/// Whether a private runner gives `offering` user networking: the machine
-/// list names the offerings that take it.
-fn private_user_network(offering: &Offering, private: bool) -> Result<bool> {
-    Ok(private && offering_data(offering)?.private_user_network)
-}
-
 /// Whether a launch turns the park on unasked: a listed product whose QEMU
 /// offers the setting, since an older QEMU would refuse the property.
-fn idle_park_by_default(offering: &Offering) -> bool {
-    IDLE_PARK_PRODUCTS.contains(&offering.product.as_str())
-        && offering.setting("idle-detect").is_some()
+fn idle_park_by_default(build: &Build) -> bool {
+    IDLE_PARK_PRODUCTS.contains(&build.product.as_str()) && build.setting("idle-detect").is_some()
 }
 
 /// Append the unsupported QEMU options last, so they override what the CLI
@@ -1017,22 +988,22 @@ pub fn check_extra_args(extra: &[String]) -> Result<()> {
 pub use origami_machine::shell_quote;
 
 pub fn arguments(
-    machines: &Machines,
+    machines: &Description,
     dir: &Path,
     file: &MachineFile,
-    offering: &Offering,
+    build: &Build,
     display: Display,
 ) -> Result<Vec<String>> {
-    arguments_with(machines, dir, file, offering, display, None, None)
+    arguments_with(machines, dir, file, build, display, None, None)
 }
 
 /// [`arguments`], with the machine's network behind the share switch when
 /// `shares` names the ports it listens on.
 pub fn arguments_with(
-    machines: &Machines,
+    machines: &Description,
     dir: &Path,
     file: &MachineFile,
-    offering: &Offering,
+    build: &Build,
     display: Display,
     shares: Option<&origami_machine::shares::Ports>,
     icount: Option<Icount>,
@@ -1042,7 +1013,7 @@ pub fn arguments_with(
         dir,
         dir,
         file,
-        offering,
+        build,
         display,
         shares,
         DriveCache::default(),
@@ -1057,11 +1028,11 @@ pub fn arguments_with(
 
 #[allow(clippy::too_many_arguments)]
 fn launch_arguments(
-    machines: &Machines,
+    machines: &Description,
     dir: &Path,
     state_dir: &Path,
     file: &MachineFile,
-    offering: &Offering,
+    build: &Build,
     display: Display,
     shares: Option<&origami_machine::shares::Ports>,
     drive_cache: DriveCache,
@@ -1072,25 +1043,12 @@ fn launch_arguments(
     icount_override: Option<Icount>,
     vendor_specific_prop: VendorSpecificProp,
 ) -> Result<Vec<String>> {
-    let data = offering_data(offering)?;
-    let mut machine = data.machine_options.clone();
-    // The Octane, O2 and Magnum machines have one CPU board and no population property.
-    if !matches!(
-        offering.product.as_str(),
-        "octane" | "octane2" | "o2" | "o2plus" | "magnum"
-    ) {
-        let population = offering
-            .cpus_per_node
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(":");
-        machine.push_str(&format!(",population={population}"));
-    }
+    let data = launch_data(build)?;
+    let mut machine = data.machine_options;
     let count_off = icount_override == Some(Icount::Off);
-    let clock = offering.clock.as_ref();
+    let clock = build.clock.as_ref();
     if count_off && clock.is_some_and(|c| c.icount_off == Some(false)) {
-        return Err(format!("{} cannot run without instruction counting", offering.id).into());
+        return Err(format!("{} cannot run without instruction counting", build.id).into());
     }
     if let (Some(Icount::Shift(shift)), Some(shifts)) = (
         icount_override,
@@ -1106,33 +1064,27 @@ fn launch_arguments(
                     allowed.join(", ")
                 )
             };
-            return Err(format!("{} {takes}", offering.id).into());
+            return Err(format!("{} {takes}", build.id).into());
         }
     }
-    // A run without counting turns on what the catalogue pairs with it,
+    // A run without counting turns on what the engine pairs with it,
     // unless the machine says otherwise.
     let off_setting = clock.and_then(|c| c.icount_off_setting.as_deref());
     let mut set = file.machine.inputs.clone();
     if let Some(name) = off_setting.filter(|_| count_off) {
         set.entry(name.into()).or_insert_with(|| "on".into());
     }
-    origami_machine::settings::validate(machines, offering, &set)?;
-    let inputs = crate::settings::render(machines, offering, &set)?;
+    origami_machine::settings::validate(machines, build, &set)?;
+    let inputs = crate::settings::render(machines, build, &set)?;
     machine.push_str(&inputs.machine);
-    let cpu = format!("{}{}", data.cpu, inputs.cpu);
+    let cpu = format!("{}{}", build.processor.part, inputs.cpu);
     if let Some(identity) = &file.identity {
-        machine.push_str(&format!(
-            ",{}={}",
-            data.mac_property(offering),
-            identity.mac
-        ));
+        machine.push_str(&format!(",{}={}", mac_property(build), identity.mac));
         if let Some(emu_id) = identity.emu_id {
             machine.push_str(&format!(",emu-id={emu_id}"));
         }
     }
-    if data.needs_debug_leds_off {
-        machine.push_str(",debug-leds=off");
-    }
+    machine.push_str(&data.fixed_options);
     if let Display::Shm { gpu } = display {
         machine.push_str(&format!(
             ",display-shm={},display-shm-socket={}",
@@ -1143,13 +1095,13 @@ fn launch_arguments(
             machine.push_str(&format!(",display-shm-gpu={}", gpu.hex()));
         }
     }
-    for property in crate::graphics::machine_properties(machines, &offering.topology, &file.pipe) {
+    for property in crate::graphics::machine_properties(machines, &build.topology, &file.pipe) {
         machine.push_str(&format!(",{}={}", property.name, property.value));
     }
     // Each store is a block node bound through the machine property of the
     // same name.
     let mut storage = Vec::new();
-    for item in &offering.storage {
+    for item in &build.stores {
         machine.push_str(&format!(",{0}={0}", item.name));
         storage.extend([
             "-blockdev".into(),
@@ -1161,21 +1113,17 @@ fn launch_arguments(
             ),
         ]);
     }
-    // The O2 starts its PROM from the flash store but still wants the image
-    // named, with its geometry. The store is the whole array and is a regular
-    // file of the right size, so it stands for the image.
-    if data.launch_recipe.as_deref() == Some("ip32") {
-        let flash = offering
-            .storage
-            .iter()
-            .find(|item| item.initial == "boot-prom")
-            .zip(offering.firmware.as_ref())
-            .ok_or("the O2 launch recipe needs a boot PROM store and firmware size")?;
-        machine.push_str(&format!(
-            ",rom-image={},rom-size={},rom-offset=0,rom-pad-byte=255",
-            qemu_path_option(&state_path(state_dir, flash.0)),
-            flash.1.size
-        ));
+    // An image given as a machine property is what the store made from it
+    // holds, and the store is a regular file of the right size.
+    for item in &build.firmware {
+        let store = build.stores.iter().find(|store| store.initial == item.name);
+        if let (Some(property), Some(store)) = (&item.property, store) {
+            machine.push_str(&format!(
+                ",{property}={}{}",
+                qemu_path_option(&state_path(state_dir, store)),
+                data.image_geometry
+            ));
+        }
     }
     let memory: u32 = file
         .machine
@@ -1205,7 +1153,7 @@ fn launch_arguments(
         }
     }
     if counted_clock.is_none()
-        && idle_park_by_default(offering)
+        && idle_park_by_default(build)
         && file.engine.idle_detect_default()
         && !file.machine.inputs.contains_key("idle-detect")
     {
@@ -1217,7 +1165,7 @@ fn launch_arguments(
         "-accel".into(),
         if counted_clock.is_some() {
             "tcg,thread=single"
-        } else if offering.cpus > 1 {
+        } else if build.cpus > 1 {
             "tcg,thread=multi"
         } else {
             "tcg"
@@ -1228,9 +1176,9 @@ fn launch_arguments(
         "-cpu".into(),
         cpu,
         "-smp".into(),
-        offering.cpus.to_string(),
+        build.cpus.to_string(),
         "-m".into(),
-        (memory * offering.nodes).to_string(),
+        (memory * build.nodes).to_string(),
     ];
     let rtc_choice = rtc_override.or(file.machine.rtc.as_deref());
     let rtc_arg = rtc_choice
@@ -1257,7 +1205,7 @@ fn launch_arguments(
     match display {
         Display::Local => args.extend(["-display".into(), "sdl,window-close=off".into()]),
         Display::Vnc { port } => {
-            let ports = vnc_ports(machines, offering, file, port)?;
+            let ports = vnc_ports(machines, build, file, port)?;
             if ports.len() > 1 {
                 // One server per head, each showing its own console.
                 for (head, port) in ports {
@@ -1298,12 +1246,12 @@ fn launch_arguments(
     }
     args.extend(crate::graphics::arguments(
         machines,
-        &offering.topology,
+        &build.topology,
         &file.pipe,
     )?);
     args.extend(crate::graphics::host_gpu_arguments(
         machines,
-        &offering.topology,
+        &build.topology,
         &file.pipe,
         file.engine.host_gpu(),
     ));
@@ -1311,7 +1259,7 @@ fn launch_arguments(
     // one plugged in later keeps ID -1, which X never opens. So they are
     // present from power-on on every run. A relative mouse: IRIX reads a
     // tablet's absolute coordinates as signed relative motion.
-    if origami_machine::profiles::usb_input_only(offering) {
+    if build.usb_input {
         args.extend([
             "-device".into(),
             "usb-kbd,bus=usb-bus.0".into(),
@@ -1323,7 +1271,7 @@ fn launch_arguments(
         add_drive(
             &mut args,
             dir,
-            offering,
+            build,
             drive,
             index,
             drive_cache,
@@ -1332,7 +1280,7 @@ fn launch_arguments(
     }
     // Lines before the console get no backend, so each device can tell it
     // has none. Later lines are left off.
-    for _ in 0..origami_machine::serial::console_line(offering, file.machine.console.as_deref())? {
+    for _ in 0..origami_machine::serial::console_line(build, file.machine.console.as_deref())? {
         args.extend(["-serial".into(), "none".into()]);
     }
     args.extend(["-serial".into(), "stdio".into()]);
@@ -1399,41 +1347,40 @@ fn launch_arguments(
             // connection; the NIC talks to the switch alone.
             args.extend(["-netdev".into(), backend]);
             args.extend(crate::shares::netdev_arguments(ports));
-            args.extend([
-                "-net".into(),
-                nic_option(offering, &data, file, "share-guest"),
-            ]);
+            args.extend(["-net".into(), nic_option(build, file, "share-guest")]);
         }
         (Some(backend), None) => args.extend([
             "-netdev".into(),
             backend,
             "-net".into(),
-            nic_option(offering, &data, file, "net0"),
+            nic_option(build, file, "net0"),
         ]),
         (None, _) => args.extend(["-nic".into(), "none".into()]),
     }
     Ok(args)
 }
 
+/// The `-M` property that sets the machine's identity address.
+fn mac_property(build: &Build) -> &str {
+    build
+        .default_network()
+        .and_then(|adapter| adapter.mac.as_ref()?.machine_property.as_deref())
+        .unwrap_or("mac")
+}
+
 /// The `-net nic` binding net0 to the machine's default onboard Ethernet.
 /// Its address is the machine's mac= unless the machine list says the
 /// adapter takes its own. A model-less NIC binds the first onboard one, for
 /// a QEMU whose machine list does not name the model.
-fn nic_option(
-    offering: &Offering,
-    data: &OfferingData,
-    file: &MachineFile,
-    netdev: &str,
-) -> String {
-    let adapter = offering.default_network();
-    let nic = data.default_nic(offering);
+fn nic_option(build: &Build, file: &MachineFile, netdev: &str) -> String {
+    let adapter = build.default_network();
     let mut option = "nic".to_string();
-    if let Some(model) = nic.and_then(|nic| nic.model.as_deref()) {
+    if let Some(model) = adapter.and_then(|adapter| adapter.nic_model.as_deref()) {
         option.push_str(&format!(",model={model}"));
     }
     option.push_str(&format!(",netdev={netdev}"));
-    if let (Some(adapter), Some(nic), Some(identity)) = (adapter, nic, &file.identity) {
-        if let (Some(mac), Some(name)) = (&adapter.mac, &nic.mac_option) {
+    if let (Some(adapter), Some(identity)) = (adapter, &file.identity) {
+        if let (Some(mac), Some(name)) = (&adapter.mac, &adapter.nic_mac_option) {
             if !mac.derived {
                 option.push_str(&format!(",{name}={}", identity.mac));
             }
@@ -1458,7 +1405,7 @@ fn drive_cache(format: &str, read_only: bool, cache: DriveCache) -> String {
 fn add_drive(
     args: &mut Vec<String>,
     dir: &Path,
-    offering: &Offering,
+    build: &Build,
     drive: &Drive,
     index: usize,
     cache: DriveCache,
@@ -1492,8 +1439,8 @@ fn add_drive(
     // A port on a Fibre Channel private loop needs names of its own. These
     // are synthetic, NAA type 2 with no vendor part, and the loop ID keeps
     // every port's apart.
-    let bus = offering.scsi_bus_name(drive.bus);
-    let loop_names = if offering
+    let bus = build.scsi_bus_name(drive.bus);
+    let loop_names = if build
         .scsi_bus(drive.bus)
         .is_some_and(|adapter| adapter.kind == "fc-loop")
     {
@@ -2125,10 +2072,10 @@ impl Launched {
 #[allow(clippy::too_many_arguments)]
 pub fn launch(
     rt: &Runtime,
-    machines: &Machines,
+    machines: &Description,
     dir: &Path,
     file: &MachineFile,
-    offering: &Offering,
+    build: &Build,
     display: Display,
     once: &[String],
     options: &LaunchOptions,
@@ -2150,7 +2097,7 @@ pub fn launch(
         }
         Ok(())
     };
-    let qemu = rt.qemu_for_offering(offering);
+    let qemu = rt.qemu_for_build(build);
     if !qemu.is_file() {
         return Err(format!("packaged QEMU missing: {}", qemu.display()).into());
     }
@@ -2163,7 +2110,7 @@ pub fn launch(
     // A runtime given the signed release digest is checked against it.
     let android_release = if rt.release_digest().is_some() {
         let data = rt.data().ok_or("Android requires a packaged QEMU")?;
-        crate::catalogue::load_android_archive(data, rt.release_digest())?
+        crate::describe::load_android_archive(data, rt.release_digest())?
     } else {
         None
     };
@@ -2197,15 +2144,15 @@ pub fn launch(
         };
     check()?;
     // A machine without its storage is not started, and gains nothing.
-    origami_machine::stores::check_state(dir, offering)?;
+    origami_machine::stores::check_state(dir, build)?;
     if ephemeral {
-        run_record::copy_stores_for_ephemeral(dir, state_dir, &offering.storage)?;
+        run_record::copy_stores_for_ephemeral(dir, state_dir, &build.stores)?;
     }
     let lock = run_record::lock_for_edit(state_dir, "starting it again")?;
     control::refuse_orphan(state_dir)?;
     if let Some(rtc_choice) = options.rtc.as_deref().or(file.machine.rtc.as_deref()) {
         let rtc = origami_machine::parse_rtc(rtc_choice)?;
-        origami_machine::nvram::sync_ip27_rtc(state_dir, offering, &rtc)?;
+        origami_machine::nvram::sync_ip27_rtc(state_dir, build, &rtc)?;
     }
     if options.foreground {
         let _ = fs::remove_file(&cancel_file);
@@ -2219,8 +2166,8 @@ pub fn launch(
         .private_dir()
         .map(|root| run_record::PrivatePaths::new(root, state_dir))
         .transpose()?;
-    let user_network =
-        private_user_network(offering, options.runner.sockets.private_dir().is_some())?;
+    let user_network = options.runner.sockets.private_dir().is_some()
+        && crate::describe::private_user_network(build);
     #[cfg(unix)]
     if let Some(paths) = &private {
         check_private_launch(file, once, user_network)?;
@@ -2383,7 +2330,7 @@ pub fn launch(
         dir,
         state_dir,
         file,
-        offering,
+        build,
         display,
         ports.as_ref(),
         options.runner.drive_cache,
@@ -2447,7 +2394,7 @@ pub fn launch(
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     );
-    let primary_console = origami_machine::serial::default_console(offering)?;
+    let primary_console = origami_machine::serial::default_console(build)?;
     let primary_name = file
         .machine
         .console
@@ -2460,9 +2407,8 @@ pub fn launch(
         .map_or_else(|| RunSockets::of(state_dir), |p| Ok(RunSockets::from(p)))?;
     #[cfg(not(unix))]
     let sockets = RunSockets::of(state_dir)?;
-    let extra_consoles = background_arguments(
-        &mut args, file, offering, once, &sockets, true, &name, paused,
-    )?;
+    let extra_consoles =
+        background_arguments(&mut args, file, build, once, &sockets, true, &name, paused)?;
     if let Some(port) = options.gdb_port {
         args.extend([
             "-chardev".into(),
@@ -2479,7 +2425,7 @@ pub fn launch(
         .filter(|(_, drive)| drive.kind.as_str() == "cdrom")
         .map(|(index, drive)| (drive.name.clone(), format!("drive{index}")))
         .collect();
-    let heads = head_devices(machines, offering, file);
+    let heads = head_devices(machines, build, file);
     check()?;
     #[cfg(unix)]
     for port in &file.port {
@@ -2612,7 +2558,7 @@ pub fn launch(
 pub(crate) fn background_arguments(
     args: &mut Vec<String>,
     file: &MachineFile,
-    offering: &Offering,
+    build: &Build,
     once: &[String],
     sockets: &RunSockets,
     events: bool,
@@ -2620,12 +2566,12 @@ pub(crate) fn background_arguments(
     paused: bool,
 ) -> Result<Vec<(String, u16, Option<PathBuf>)>> {
     strip_serial_args(args);
-    let primary_default = origami_machine::serial::default_console(offering)?;
+    let primary_default = origami_machine::serial::default_console(build)?;
     let primary = file.machine.console.as_deref().unwrap_or(primary_default);
     let mut extras = Vec::new();
     let mut idx = 0usize;
     let mut next = 0;
-    for line in origami_machine::serial::console_choices(offering) {
+    for line in origami_machine::serial::console_choices(build) {
         // `-serial` is positional, so skipped indexes are filled.
         for _ in next..line.index {
             args.extend(["-serial".into(), "none".into()]);
@@ -3006,17 +2952,17 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(1));
     }
 
-    fn machine(offering: &Offering) -> MachineFile {
+    fn machine(build: &Build) -> MachineFile {
         MachineFile {
             format: origami_machine::MACHINE_FORMAT,
             machine: Machine {
                 topology: None,
                 population: vec![],
                 inputs: Default::default(),
-                model: offering.product.clone(),
-                nodes: offering.nodes,
-                cpus_per_node: offering.cpus_per_node[0],
-                memory_per_node: format!("{}MiB", offering.memory.default),
+                model: build.product.clone(),
+                nodes: build.nodes,
+                cpus_per_node: build.cpus_per_node[0],
+                memory_per_node: format!("{}MiB", build.memory.default),
                 console: None,
                 rtc: None,
                 processor: None,
@@ -3132,21 +3078,11 @@ mod tests {
         let paths =
             run_record::PrivatePaths::new(Path::new("/private"), machine_dir.path()).unwrap();
         let machines = test_machines();
-        let offering = preset(&machines, "origin200-1").unwrap();
-        let file = machine(offering);
+        let build = &preset(&machines, "origin200-1").unwrap();
+        let file = machine(build);
         let mut args = vec!["-serial".into(), "stdio".into()];
         let sockets = RunSockets::from(&paths);
-        background_arguments(
-            &mut args,
-            &file,
-            offering,
-            &[],
-            &sockets,
-            true,
-            "test",
-            false,
-        )
-        .unwrap();
+        background_arguments(&mut args, &file, build, &[], &sockets, true, "test", false).unwrap();
         let joined = args.join(" ");
         assert!(joined.contains("path=/private/"), "{joined}");
         assert!(joined.contains("unix:/private/"), "{joined}");
@@ -3161,22 +3097,13 @@ mod tests {
         let paths =
             run_record::PrivatePaths::new(Path::new("/private"), machine_dir.path()).unwrap();
         let machines = test_machines();
-        let offering = preset(&machines, "origin200-1").unwrap();
-        let file = machine(offering);
+        let build = &preset(&machines, "origin200-1").unwrap();
+        let file = machine(build);
         for paused in [false, true] {
             let mut args = vec!["-serial".into(), "stdio".into()];
             let sockets = RunSockets::from(&paths);
-            background_arguments(
-                &mut args,
-                &file,
-                offering,
-                &[],
-                &sockets,
-                true,
-                "test",
-                paused,
-            )
-            .unwrap();
+            background_arguments(&mut args, &file, build, &[], &sockets, true, "test", paused)
+                .unwrap();
             assert_eq!(args.iter().any(|arg| arg == "-S"), paused);
         }
     }
@@ -3185,8 +3112,8 @@ mod tests {
     #[test]
     fn private_runner_rejects_network_and_host_listener_options() {
         let machines = test_machines();
-        let offering = preset(&machines, "origin200-1").unwrap();
-        let mut file = machine(offering);
+        let build = &preset(&machines, "origin200-1").unwrap();
+        let mut file = machine(build);
         assert!(check_private_launch(&file, &[], false).is_err());
         file.network.mode = "none".into();
         assert!(check_private_launch(&file, &[], false).is_ok());
@@ -3201,32 +3128,12 @@ mod tests {
         assert!(check_private_launch(&file, &["-vnc".into(), ":0".into()], false).is_err());
     }
 
-    fn with_private_user_network(offering: &Offering, on: bool) -> Offering {
-        let mut offering = offering.clone();
-        let data = offering.engine.get_mut(crate::ENGINE).unwrap();
-        data["private-user-network"] = on.into();
-        offering
-    }
-
-    #[test]
-    fn user_networking_in_a_private_runner_follows_the_offering_data_not_the_product() {
-        let machines = test_machines();
-        let octane2 = preset(&machines, "octane2-vpro").unwrap();
-        let origin200 = preset(&machines, "origin200-1").unwrap();
-        let no = with_private_user_network(octane2, false);
-        let yes = with_private_user_network(origin200, true);
-        assert!(!private_user_network(&no, true).unwrap());
-        assert!(private_user_network(&yes, true).unwrap());
-        // Without a private runner the flag changes nothing.
-        assert!(!private_user_network(&yes, false).unwrap());
-    }
-
     #[cfg(unix)]
     #[test]
     fn private_runner_user_network_is_opt_in_and_ipv4_only() {
         let machines = test_machines();
-        let offering = preset(&machines, "octane2-vpro").unwrap();
-        let mut file = machine(offering);
+        let build = &preset(&machines, "octane2-vpro").unwrap();
+        let mut file = machine(build);
         file.network.mode = "user".into();
         assert!(check_private_launch(&file, &[], false).is_err());
         assert!(check_private_launch(&file, &[], true).is_ok());
@@ -3235,7 +3142,7 @@ mod tests {
             Path::new("octane"),
             Path::new("octane"),
             &file,
-            offering,
+            build,
             Display::None,
             None,
             DriveCache::default(),
@@ -3266,7 +3173,7 @@ mod tests {
             Path::new("octane"),
             Path::new("octane"),
             &file,
-            offering,
+            build,
             Display::None,
             Some(&ports),
             DriveCache::default(),
@@ -3305,8 +3212,8 @@ mod tests {
     #[test]
     fn private_runner_hosts_private_network_without_external_endpoints() {
         let machines = test_machines();
-        let offering = preset(&machines, "octane2-vpro").unwrap();
-        let mut file = machine(offering);
+        let build = &preset(&machines, "octane2-vpro").unwrap();
+        let mut file = machine(build);
         file.network.mode = "private".into();
         file.network.endpoint = None;
         file.share.push(origami_machine::Share {
@@ -3323,7 +3230,7 @@ mod tests {
             Path::new("octane"),
             Path::new("octane"),
             &file,
-            offering,
+            build,
             Display::None,
             None,
             DriveCache::default(),
@@ -3503,17 +3410,17 @@ mod tests {
 
         let machines = test_machines();
         let mut offer = preset(&machines, "origin200-1").unwrap().clone();
-        assert_eq!(rt.qemu_for_offering(&offer), android_lib);
+        assert_eq!(rt.qemu_for_build(&offer), android_lib);
         let rt = Runtime::with_paths(root.path(), root.path(), None);
-        assert_eq!(rt.qemu_for_offering(&offer), mips);
-        offer.engine.get_mut(crate::ENGINE).unwrap()["target-arch"] = "x86_64".into();
-        assert_eq!(rt.qemu_for_offering(&offer), x86);
+        assert_eq!(rt.qemu_for_build(&offer), mips);
+        offer.target = "x86_64".into();
+        assert_eq!(rt.qemu_for_build(&offer), x86);
     }
 
     #[test]
     fn local_graphics_uses_sdl_and_rad4() {
         let machines = test_machines();
-        let offer = preset(&machines, "origin200-1").unwrap();
+        let offer = &preset(&machines, "origin200-1").unwrap();
         let mut file = machine(offer);
         file.pipe = origami_machine::graphics::select(
             &machines,
@@ -3547,7 +3454,7 @@ mod tests {
     #[test]
     fn a_machine_draws_on_the_host_gpu_only_when_its_file_says_so() {
         let machines = test_machines();
-        let offer = preset(&machines, "fuel-1").unwrap();
+        let offer = &preset(&machines, "fuel-1").unwrap();
         let mut file = machine(offer);
         file.pipe = origami_machine::graphics::select(
             &machines,
@@ -3576,7 +3483,7 @@ mod tests {
     fn the_o2_launch_counts_instructions_and_names_its_flash_image() {
         let machines = test_machines();
         let launch = |name: &str| {
-            let offer = preset(&machines, name).unwrap();
+            let offer = &preset(&machines, name).unwrap();
             let mut file = machine(offer);
             file.machine.inputs =
                 origami_machine::profiles::preset_inputs(name, Default::default());
@@ -3632,7 +3539,7 @@ mod tests {
     }
 
     #[test]
-    fn a_catalogue_that_paces_the_count_launches_with_align_and_sleep_on() {
+    fn a_description_that_paces_the_count_launches_with_align_and_sleep_on() {
         let machines = test_machines();
         let mut offer = preset(&machines, "o2").unwrap().clone();
         offer.clock.as_mut().unwrap().default_icount_sleep = true;
@@ -3650,10 +3557,10 @@ mod tests {
     }
 
     #[test]
-    fn counting_off_turns_on_the_catalogues_setting_and_counting_on_refuses_it() {
+    fn counting_off_turns_on_the_engines_setting_and_counting_on_refuses_it() {
         let machines = test_machines();
         let offer = preset(&machines, "o2").unwrap().clone();
-        let launch = |offer: &Offering, file: &MachineFile, icount| {
+        let launch = |offer: &Build, file: &MachineFile, icount| {
             launch_arguments(
                 &machines,
                 Path::new("/machine"),
@@ -3698,7 +3605,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shift_the_catalogue_does_not_list_is_refused() {
+    fn a_shift_the_engine_does_not_list_is_refused() {
         let machines = test_machines();
         let launch = |preset_name: &str, shifts: Option<Vec<u32>>, icount| {
             let mut offer = preset(&machines, preset_name).unwrap().clone();
@@ -3737,7 +3644,7 @@ mod tests {
     #[test]
     fn a_pipe_adds_the_machine_properties_it_needs() {
         let machines = test_machines();
-        let offer = preset(&machines, "origin2000-8").unwrap();
+        let offer = &preset(&machines, "origin2000-8").unwrap();
         let machine_option = |file: &MachineFile| {
             let args =
                 arguments(&machines, Path::new("/machine"), file, offer, Display::None).unwrap();
@@ -3762,7 +3669,7 @@ mod tests {
     fn only_usb_input_machines_get_a_usb_keyboard_and_mouse() {
         let machines = test_machines();
         let devices = |name: &str| {
-            let offer = preset(&machines, name).unwrap();
+            let offer = &preset(&machines, name).unwrap();
             let args = arguments(
                 &machines,
                 Path::new("/machine"),
@@ -3787,37 +3694,30 @@ mod tests {
     }
 
     /// The test machine list as an older QEMU, which has no `idle-detect`, reports it.
-    fn machines_without_idle_detect() -> Machines {
+    fn machines_without_idle_detect() -> Description {
         let mut wire: serde_json::Value =
             serde_json::from_str(include_str!("../../../tests/fixtures/sgi-machines.json"))
                 .unwrap();
-        for offering in wire["offerings"].as_array_mut().unwrap() {
-            let settings = offering["settings"].as_array_mut().unwrap();
+        for build in wire["offerings"].as_array_mut().unwrap() {
+            let settings = build["settings"].as_array_mut().unwrap();
             settings.retain(|setting| setting["name"] != "idle-detect");
         }
-        crate::catalogue::translate(wire).unwrap()
+        crate::describe::read(&wire).unwrap()
     }
 
     fn machine_option(
-        machines: &Machines,
+        machines: &Description,
         id: &str,
         edit: impl FnOnce(&mut MachineFile),
     ) -> String {
-        let offering = machines.offerings.iter().find(|o| o.id == id).unwrap();
-        let mut file = machine(offering);
-        if offering.product == "o2" {
+        let build = &crate::test_build(machines, id);
+        let mut file = machine(build);
+        if build.product == "o2" {
             file.machine.inputs =
                 origami_machine::profiles::preset_inputs("o2", Default::default());
         }
         edit(&mut file);
-        let args = arguments(
-            machines,
-            Path::new("/machine"),
-            &file,
-            offering,
-            Display::None,
-        )
-        .unwrap();
+        let args = arguments(machines, Path::new("/machine"), &file, build, Display::None).unwrap();
         args[args.iter().position(|a| a == "-M").unwrap() + 1].clone()
     }
 
@@ -3881,21 +3781,11 @@ mod tests {
     #[test]
     fn instruction_counting_drops_the_idle_park() {
         let machines = test_machines();
-        let offering = machines
-            .offerings
-            .iter()
-            .find(|o| o.id == "octane.1")
-            .unwrap();
-        let file = machine(offering);
+        let build = &crate::test_build(&machines, "octane.1");
+        let file = machine(build);
         let launch = |file: &MachineFile, once: &[String]| {
-            let mut args = arguments(
-                &machines,
-                Path::new("/machine"),
-                file,
-                offering,
-                Display::None,
-            )
-            .unwrap();
+            let mut args =
+                arguments(&machines, Path::new("/machine"), file, build, Display::None).unwrap();
             append_extra_args(&mut args, file, once).unwrap();
             args
         };
@@ -3907,18 +3797,22 @@ mod tests {
         file.engine = origami_machine::model::EngineChoice::qemu(&counted);
         assert!(!has_park(&launch(&file, &[])));
         // A machine that starts with counting never gets the park.
-        let o2 = machines.offerings.iter().find(|o| o.id == "o2.1").unwrap();
-        let mut file = machine(o2);
+        let o2 = machines
+            .configurations()
+            .into_iter()
+            .find(|o| o.id == "o2.1")
+            .unwrap();
+        let mut file = machine(&o2);
         file.machine.inputs = origami_machine::profiles::preset_inputs("o2", Default::default());
-        let args = arguments(&machines, Path::new("/machine"), &file, o2, Display::None).unwrap();
+        let args = arguments(&machines, Path::new("/machine"), &file, &o2, Display::None).unwrap();
         assert!(args.iter().any(|a| a == "-icount") && !has_park(&args));
     }
 
     #[test]
     fn extra_args_come_last_machine_toml_before_command_line() {
         let machines = test_machines();
-        let offering = preset(&machines, "fuel-1").unwrap();
-        let mut file = machine(offering);
+        let build = &preset(&machines, "fuel-1").unwrap();
+        let mut file = machine(build);
         file.engine = origami_machine::model::EngineChoice::qemu(&[
             "-global".into(),
             "bcm570x.mac=08:00:69:12:34:56".into(),
@@ -3927,7 +3821,7 @@ mod tests {
             &machines,
             Path::new("/machine"),
             &file,
-            offering,
+            build,
             Display::None,
         )
         .unwrap();
@@ -3948,8 +3842,8 @@ mod tests {
     fn a_fibre_channel_loop_disk_gets_port_names() {
         let machines = test_machines();
         let device_for = |name: &str, target: u32| {
-            let offering = preset(&machines, name).unwrap();
-            let mut file = machine(offering);
+            let build = &preset(&machines, name).unwrap();
+            let mut file = machine(build);
             file.drive.push(origami_machine::Drive {
                 name: "system".into(),
                 kind: "disk".into(),
@@ -3967,7 +3861,7 @@ mod tests {
                 &machines,
                 Path::new("/machine"),
                 &file,
-                offering,
+                build,
                 Display::None,
             )
             .unwrap();
@@ -3991,9 +3885,9 @@ mod tests {
     #[test]
     fn a_chd_disk_is_opened_with_the_chd_driver() {
         let machines = test_machines();
-        let offering = preset(&machines, "fuel-1").unwrap();
+        let build = &preset(&machines, "fuel-1").unwrap();
         let drive_option = |overlay: bool| {
-            let mut file = machine(offering);
+            let mut file = machine(build);
             file.drive.push(origami_machine::Drive {
                 name: "disk1".into(),
                 kind: "disk".into(),
@@ -4011,7 +3905,7 @@ mod tests {
                 &machines,
                 Path::new("/machine"),
                 &file,
-                offering,
+                build,
                 Display::None,
             )
             .unwrap();
@@ -4046,7 +3940,7 @@ mod tests {
             .with_release_digest(digest);
         fs::write(rt.qemu(), "").unwrap();
         let machines = test_machines();
-        let offer = preset(&machines, "origin200-1").unwrap();
+        let offer = &preset(&machines, "origin200-1").unwrap();
         let error = launch(
             &rt,
             &machines,
@@ -4118,7 +4012,7 @@ mod tests {
     #[test]
     fn the_drive_cache_choice_reaches_the_drive_options() {
         let machines = test_machines();
-        let offer = preset(&machines, "origin200-1").unwrap();
+        let offer = &preset(&machines, "origin200-1").unwrap();
         let mut file = machine(offer);
         let drive = |name: &str, image: &str, read_only| origami_machine::Drive {
             name: name.into(),
@@ -4254,7 +4148,7 @@ mod tests {
                 .collect()
         };
         // Fuel's machine list entry gives l1 (its console), then IOC3 ports A and B.
-        let fuel = preset(&machines, "fuel-1").unwrap();
+        let fuel = &preset(&machines, "fuel-1").unwrap();
         let mut file = machine(fuel);
         let args = arguments(&machines, Path::new("/machine"), &file, fuel, Display::None).unwrap();
         assert_eq!(serial(&args), ["stdio"]);
@@ -4274,11 +4168,15 @@ mod tests {
 
         // Only node 0 lines of console kinds are offered.
         let mut origin2000 = preset(&machines, "origin2000-8").unwrap().clone();
-        origin2000.consoles.push(origami_machine::Console {
-            kind: "second-port".into(),
-            node: 1,
-            name: Some("node1_ioc3_a".into()),
-        });
+        origin2000
+            .consoles
+            .push(origami_machine::describe::SerialLine {
+                kind: "second-port".into(),
+                node: 1,
+                chardev: Some("node1_ioc3_a".into()),
+                serial: Some(4),
+                min_nodes: None,
+            });
         let origin2000 = &origin2000;
         let mut file = machine(origin2000);
         let args = arguments(
@@ -4306,23 +4204,14 @@ mod tests {
     #[test]
     fn a_background_run_wires_each_line_at_its_serial_index() {
         let machines = test_machines();
-        let mut offering = preset(&machines, "origin300-2").unwrap().clone();
-        let serial = |offering: &Offering| -> Vec<String> {
-            let mut file = machine(offering);
+        let mut build = preset(&machines, "origin300-2").unwrap().clone();
+        let serial = |build: &Build| -> Vec<String> {
+            let mut file = machine(build);
             file.machine.console = Some("ioc3_a".into());
             let mut args = Vec::new();
             let sockets = RunSockets::of(Path::new("/state")).unwrap();
-            background_arguments(
-                &mut args,
-                &file,
-                offering,
-                &[],
-                &sockets,
-                false,
-                "vm",
-                false,
-            )
-            .unwrap();
+            background_arguments(&mut args, &file, build, &[], &sockets, false, "vm", false)
+                .unwrap();
             args.windows(2)
                 .filter(|p| p[0] == "-serial")
                 .map(|p| p[1].clone())
@@ -4333,15 +4222,15 @@ mod tests {
             "chardev:origami-console",
             "chardev:origami-serial-ioc3_b",
         ];
-        assert_eq!(serial(&offering), [l1, a, b]);
-        offering.serial_lines[2].serial = Some(3);
-        assert_eq!(serial(&offering), [l1, a, "none", b]);
+        assert_eq!(serial(&build), [l1, a, b]);
+        build.consoles[2].serial = Some(3);
+        assert_eq!(serial(&build), [l1, a, "none", b]);
     }
 
     #[test]
     fn foreground_serial_keeps_console_and_logs_output() {
         let machines = test_machines();
-        let offer = preset(&machines, "origin200-1").unwrap();
+        let offer = &preset(&machines, "origin200-1").unwrap();
         let mut args = arguments(
             &machines,
             Path::new("/machine"),
@@ -4368,7 +4257,7 @@ mod tests {
     #[test]
     fn background_arguments_broker_every_node0_uart_without_serial_none() {
         let machines = test_machines();
-        let fuel = preset(&machines, "fuel-1").unwrap();
+        let fuel = &preset(&machines, "fuel-1").unwrap();
         let file = machine(fuel);
         let mut args =
             arguments(&machines, Path::new("/machine"), &file, fuel, Display::None).unwrap();
@@ -4434,7 +4323,7 @@ mod tests {
     #[test]
     fn drive_inquiry_properties_and_rtc_and_parallel_port_emit_qemu_flags() {
         let machines = test_machines();
-        let fuel = preset(&machines, "fuel-1").unwrap();
+        let fuel = &preset(&machines, "fuel-1").unwrap();
         let mut file = machine(fuel);
         file.machine.rtc = Some("2001-09-09T01:46:40Z".into());
         file.drive.push(origami_machine::Drive {
@@ -4533,7 +4422,7 @@ mod tests {
     #[test]
     fn vnc_port_maps_to_qemu_display_offset() {
         let machines = test_machines();
-        let offer = preset(&machines, "origin200-1").unwrap();
+        let offer = &preset(&machines, "origin200-1").unwrap();
         let display = Display::Vnc { port: 5991 };
         let args = arguments(
             &machines,
@@ -4581,7 +4470,7 @@ mod tests {
     #[test]
     fn the_shm_display_names_the_segment_after_the_machine_directory() {
         let machines = test_machines();
-        let offer = preset(&machines, "octane2-vpro").unwrap();
+        let offer = &preset(&machines, "octane2-vpro").unwrap();
         let dir = Path::new("/machines/one");
         let shm = Display::Shm { gpu: None };
         let args = arguments(&machines, dir, &machine(offer), offer, shm).unwrap();
@@ -4608,7 +4497,7 @@ mod tests {
     #[test]
     fn a_version_4_display_is_a_device_on_the_runners_socket() {
         let machines = test_machines();
-        let offer = preset(&machines, "octane2-vpro").unwrap();
+        let offer = &preset(&machines, "octane2-vpro").unwrap();
         let dir = Path::new("/machines/one");
         let build = |display| arguments(&machines, dir, &machine(offer), offer, display).unwrap();
         let args = build(Display::ShmV4 { fd: Some(7) });
@@ -4646,7 +4535,7 @@ mod tests {
     #[test]
     fn a_display_qemu_binds_itself_goes_where_the_viewer_looks() {
         let machines = test_machines();
-        let offer = preset(&machines, "octane2-vpro").unwrap();
+        let offer = &preset(&machines, "octane2-vpro").unwrap();
         let private = Path::new("/data/s/abc/d");
         let args = launch_arguments(
             &machines,
@@ -4726,7 +4615,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let qemu = fake_qemu(dir.path(), r#"[{"name": "display-shm"}]"#);
         let machines = test_machines();
-        let offer = preset(&machines, "octane2-vpro").unwrap();
+        let offer = &preset(&machines, "octane2-vpro").unwrap();
         for (qemu, qualified) in [(&dir.path().join("not-needed"), true), (&qemu, false)] {
             assert_eq!(
                 released_android_display(qemu, qualified).unwrap(),
@@ -4815,7 +4704,7 @@ mod tests {
     #[test]
     fn the_shm_display_names_the_viewers_gpu_when_it_has_one() {
         let machines = test_machines();
-        let offer = preset(&machines, "octane2-vpro").unwrap();
+        let offer = &preset(&machines, "octane2-vpro").unwrap();
         let uuid: GpuUuid = "00112233445566778899aabbccddeeff".parse().unwrap();
         assert_eq!(uuid.0[0], 0x00);
         assert_eq!(uuid.0[15], 0xff);
@@ -4880,20 +4769,10 @@ mod tests {
         assert_eq!(sockets.console, dir.join("state/console.sock"));
         assert_eq!(sockets.events, dir.join("state/events.sock"));
         let machines = test_machines();
-        let offering = preset(&machines, "origin200-1").unwrap();
-        let file = machine(offering);
+        let build = &preset(&machines, "origin200-1").unwrap();
+        let file = machine(build);
         let mut args = vec!["-serial".into(), "stdio".into()];
-        background_arguments(
-            &mut args,
-            &file,
-            offering,
-            &[],
-            &sockets,
-            true,
-            "test",
-            false,
-        )
-        .unwrap();
+        background_arguments(&mut args, &file, build, &[], &sockets, true, "test", false).unwrap();
         let joined = args.join(" ");
         let qmp = format!("unix:{},server=on", sockets.qmp.display());
         assert!(joined.contains(&qmp), "{joined}");
@@ -4921,7 +4800,7 @@ mod tests {
     #[test]
     fn vnc_serves_each_head_of_each_pipe_on_its_own_port() {
         let machines = test_machines();
-        let offer = preset(&machines, "onyx3400-infinite-reality").unwrap();
+        let offer = &preset(&machines, "onyx3400-infinite-reality").unwrap();
         let mut file = machine(offer);
         file.pipe = origami_machine::graphics::select(
             &machines,
@@ -4981,7 +4860,7 @@ mod tests {
         assert!(error.to_string().contains("past the last port"), "{error}");
 
         // One pipe of one head keeps the single server and its plain device.
-        let octane = preset(&machines, "octane-impact").unwrap();
+        let octane = &preset(&machines, "octane-impact").unwrap();
         let mut file = machine(octane);
         file.pipe = origami_machine::graphics::select(
             &machines,
@@ -5025,7 +4904,7 @@ mod tests {
             },
         ];
         let expected = "user,id=net0,net=10.98.0.0/24,host=10.98.0.2,dhcpstart=10.98.0.65,hostname=machine,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=udp:127.0.0.1:5353-:53";
-        let origin200 = preset(&machines, "origin200-1").unwrap();
+        let origin200 = &preset(&machines, "origin200-1").unwrap();
         let mut file = machine(origin200);
         file.network.forward = rules.clone();
         let args = arguments(
@@ -5038,7 +4917,7 @@ mod tests {
         .unwrap();
         assert!(args.windows(2).any(|pair| pair == ["-netdev", expected]));
 
-        let origin2000 = preset(&machines, "origin2000-8").unwrap();
+        let origin2000 = &preset(&machines, "origin2000-8").unwrap();
         let mut file = machine(origin2000);
         file.network.forward = rules;
         file.identity = Some(origami_machine::Identity {
@@ -5095,11 +4974,7 @@ mod tests {
             let mut offer = preset(&machines, name).unwrap().clone();
             // A machine list naming no model: bind the first onboard NIC.
             if name == "origin2000-8" {
-                let mut data = offering_data(&offer).unwrap();
-                data.nics.iter_mut().for_each(|n| n.model = None);
-                offer
-                    .engine
-                    .insert(crate::ENGINE.into(), serde_json::to_value(data).unwrap());
+                offer.networks.iter_mut().for_each(|n| n.nic_model = None);
             }
             let offer = &offer;
             let mut file = machine(offer);
@@ -5144,7 +5019,7 @@ mod tests {
     #[test]
     fn identity_mac_is_a_machine_property() {
         let machines = test_machines();
-        let offer = preset(&machines, "origin2000-8").unwrap();
+        let offer = &preset(&machines, "origin2000-8").unwrap();
         let mut file = machine(offer);
         file.identity = Some(origami_machine::Identity {
             mac: "02:00:5d:aa:bb:cc".into(),
@@ -5168,7 +5043,7 @@ mod tests {
     #[test]
     fn private_network_uses_qemu_stream_client() {
         let machines = test_machines();
-        let offer = preset(&machines, "origin200-1").unwrap();
+        let offer = &preset(&machines, "origin200-1").unwrap();
         let mut file = machine(offer);
         file.network = Network {
             mode: "private".into(),
@@ -5206,7 +5081,7 @@ mod tests {
     #[test]
     fn private_tcp_network_uses_loopback_stream_client() {
         let machines = test_machines();
-        let offer = preset(&machines, "origin200-1").unwrap();
+        let offer = &preset(&machines, "origin200-1").unwrap();
         let mut file = machine(offer);
         file.network = Network {
             mode: "private".into(),
@@ -5238,7 +5113,7 @@ mod tests {
     #[test]
     fn shares_put_the_machines_network_and_the_nic_on_either_side_of_the_switch() {
         let machines = test_machines();
-        let offer = preset(&machines, "origin200-1").unwrap();
+        let offer = &preset(&machines, "origin200-1").unwrap();
         let file = machine(offer);
         let dir = Path::new("/machine");
         let args = |ports: Option<&origami_machine::shares::Ports>| {
@@ -5278,7 +5153,7 @@ mod tests {
     #[test]
     fn host_networks_attach_the_ioc3_to_a_tap_or_socket_vmnet() {
         let machines = test_machines();
-        let offer = preset(&machines, "origin200-1").unwrap();
+        let offer = &preset(&machines, "origin200-1").unwrap();
         let mut file = machine(offer);
         file.identity = Some(origami_machine::Identity {
             mac: "08:00:69:12:34:56".into(),

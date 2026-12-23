@@ -148,7 +148,7 @@ pub struct NetworkChange {
 pub struct MachineSpec {
     /// Where it goes; must not exist.
     pub dir: PathBuf,
-    /// The preset (offering) id from the catalogue.
+    /// The preset (configuration) id from the description.
     pub preset: String,
     pub processor: Option<String>,
     /// At least this many nodes; graphics pipes may need more.

@@ -491,8 +491,8 @@ fn install_words(w: &mut Words) {
 
 fn install_releases_for_all() -> Vec<InstallRelease> {
     let engine = FakeEngine::new();
-    let catalogue = engine.catalogue().unwrap();
-    let mut releases = install_releases(&catalogue.offerings[0]);
+    let machines = engine.describe().unwrap();
+    let mut releases = install_releases(&machines.configurations()[0]);
     for r in default_install_releases() {
         if !releases.contains(&r) {
             releases.push(r);

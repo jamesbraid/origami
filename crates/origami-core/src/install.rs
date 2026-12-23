@@ -35,11 +35,11 @@ pub struct InstallAddon {
 pub fn install_init(engine: &dyn Engine, dir: &Path, init: &InstallInit) -> Result<Report> {
     let _lock = control::lock_for_edit(dir, "changing its network")?;
     let mut file = read_machine(dir)?;
-    let catalogue = engine.catalogue()?;
-    engine.check_options(&Machine::from_file(&catalogue, &file)?)?;
+    let machines = engine.describe()?;
+    engine.check_options(&Machine::from_file(&machines, &file)?)?;
     let initialised = if let Some(root) = &init.media_root {
         install::init_profile(
-            &catalogue,
+            &machines,
             dir,
             root,
             init.mac.as_deref(),
@@ -49,7 +49,7 @@ pub fn install_init(engine: &dyn Engine, dir: &Path, init: &InstallInit) -> Resu
         )?
     } else {
         install::init_remote_profile(
-            &catalogue,
+            &machines,
             dir,
             init.mac.as_deref(),
             &mut file,

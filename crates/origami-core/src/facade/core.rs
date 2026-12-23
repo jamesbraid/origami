@@ -13,7 +13,7 @@ use super::machine::{ExitReason, Machine, MachineState, Shared};
 use super::operation::{self, Operation};
 use super::AndroidError;
 use crate::Report;
-use origami_engine::{Capabilities, Catalogue, Engine};
+use origami_engine::{Capabilities, Description, Engine};
 use origami_machine::dir::MachineDir;
 use origami_machine::model;
 use std::collections::HashMap;
@@ -180,7 +180,7 @@ pub enum FirmwareSource {
     UserSupplied,
 }
 
-/// One memory size an offering accepts, with the host's answer for it.
+/// One memory size a configuration accepts, with the host's answer for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryChoice {
     pub mib: u32,
@@ -227,7 +227,7 @@ fn firmware_source(profile: &super::HostProfile, engine: &str) -> FirmwareSource
 }
 
 /// The index, among `(id, product)` pairs, of the model New Machine selects:
-/// the Octane2 by its catalogue id, else any Octane2, else the first.
+/// the Octane2 by its description id, else any Octane2, else the first.
 pub fn default_offering<'a>(offers: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<usize> {
     let offers: Vec<_> = offers.into_iter().collect();
     let at = |f: &dyn Fn(&(&str, &str)) -> bool| offers.iter().position(f);
@@ -247,7 +247,7 @@ pub struct MachineSummary {
     pub product_label: String,
     pub topology: Option<String>,
     /// What a person calls the topology; the topology itself where the
-    /// catalogue has no name for it.
+    /// description has no name for it.
     pub topology_name: Option<String>,
     /// The tiles under the machine's name: memory, nodes where several, model.
     pub cards: Vec<super::SummaryCard>,
@@ -288,7 +288,7 @@ pub struct CreateRequest {
     pub name: String,
     /// An [`OfferingSummary::id`].
     pub offering: String,
-    /// An [`EngineSummary::id`] that lists the offering; without it the
+    /// An [`EngineSummary::id`] that lists the configuration; without it the
     /// first engine that does. The machine keeps this engine for life.
     pub engine: Option<String>,
     pub memory_per_node_mib: Option<u32>,
@@ -335,9 +335,9 @@ pub(crate) fn attach_request(file: &Path, target: u32, overlay: bool) -> crate::
     }
 }
 
-/// The preset `offering` is the only one of, or none: with several presets
-/// on one offering (Octane2 IMPACT and VPro) the catalogue's defaults apply.
-fn preset_of(machines: &origami_machine::Machines, offering: &origami_machine::Offering) -> String {
+/// The preset `build` is the only one of, or none: with several presets
+/// on one configuration (Octane2 IMPACT and VPro) the description's defaults apply.
+fn preset_of(machines: &origami_machine::Description, offering: &origami_machine::Build) -> String {
     let mut found = origami_machine::profiles::presets(machines)
         .into_iter()
         .filter(|(_, o)| o.id == offering.id);
@@ -358,7 +358,7 @@ pub(crate) struct CoreInner {
     pub(super) engines: Vec<Arc<dyn Engine>>,
     /// What Instigator said its version is; a failed ask is made again.
     pub(super) instigator_version: Mutex<Option<String>>,
-    catalogues: Mutex<Vec<Option<Arc<Catalogue>>>>,
+    descriptions: Mutex<Vec<Option<Arc<Description>>>>,
     dispatcher: Dispatcher,
     pub(super) slot: Arc<Slot>,
     machines: Mutex<HashMap<PathBuf, Machine>>,
@@ -414,7 +414,7 @@ impl Core {
                     config.profile.memory_admission,
                 ),
                 config,
-                catalogues: Mutex::new(vec![None; engines.len()]),
+                descriptions: Mutex::new(vec![None; engines.len()]),
                 engines,
                 instigator_version: Mutex::new(None),
                 dispatcher,
@@ -477,7 +477,7 @@ impl Core {
             .collect()
     }
 
-    /// The machine ID and Ethernet address a new machine of `offering` would
+    /// The machine ID and Ethernet address a new machine of `build` would
     /// get with the choices so far (`emu_id` as typed), and why they cannot be
     /// used. Reads the library folder; off the UI thread.
     pub fn preview_new_identity(
@@ -488,7 +488,7 @@ impl Core {
         mac: Option<&str>,
     ) -> CoreResult<super::IdentityPreview> {
         let (index, offer) = self.inner.find_offering(offering, engine)?;
-        let machines = self.inner.catalogue(index)?;
+        let machines = self.inner.describe(index)?;
         // Machines are compared by the folder they sit in, so any new name will do.
         let dir = self.inner.root().join(".new-machine");
         Ok(super::network::preview(
@@ -496,22 +496,22 @@ impl Core {
         ))
     }
 
-    /// What can be created: the engines' offerings, neutral fields only.
+    /// What can be created: the engines' configurations, neutral fields only.
     /// The first call may start an engine's program.
     pub fn catalogue(&self) -> CoreResult<Vec<OfferingSummary>> {
         let mut out = Vec::new();
         for index in 0..self.inner.engines.len() {
             let id = self.inner.engines[index].info().id;
-            let catalogue = self.inner.catalogue(index)?;
-            for o in &catalogue.offerings {
+            let machines = self.inner.describe(index)?;
+            for o in &machines.configurations() {
                 // An engine with no graphics records says so in its own data.
                 let declared = o.engine.get(&id).and_then(|data| data["display"].as_bool());
-                // One offering the catalogue cannot describe must not hide the rest.
+                // One configuration the description cannot describe must not hide the rest.
                 let has_display = match declared.map_or_else(
                     || {
                         origami_machine::profiles::has_default_display(
-                            &catalogue,
-                            &preset_of(&catalogue, o),
+                            &machines,
+                            &preset_of(&machines, o),
                             o,
                         )
                     },
@@ -524,8 +524,8 @@ impl Core {
                     }
                 };
                 out.push(OfferingSummary {
-                    id: o.id.clone(),
-                    label: origami_machine::listing::offering_label(o),
+                    id: o.id.to_string(),
+                    label: origami_machine::listing::build_label(o),
                     engine: id.clone(),
                     product: o.product.clone(),
                     topology: o.topology.clone(),
@@ -816,7 +816,7 @@ impl Core {
                     inner.find_offering(&request.offering, request.engine.as_deref())?;
                 let engine_id = inner.engines[index].info().id;
                 if inner.android_memory.enforces(&engine_id) {
-                    if !android_machines::is_supported(&engine_id, &offering.id) {
+                    if !android_machines::is_supported(&engine_id, &offering.id.to_string()) {
                         return Err(CoreError::new(
                             ErrorKind::Unsupported,
                             android_machines::unsupported_problem(),
@@ -827,7 +827,7 @@ impl Core {
                         .unwrap_or_else(|| origami_machine::profiles::default_memory(&offering));
                     android_machines::validate_create(
                         &engine_id,
-                        &offering.id,
+                        &offering.id.to_string(),
                         host_memory,
                         &name,
                         offering.nodes,
@@ -925,7 +925,7 @@ impl Core {
                 }
                 // The same create the CLI runs, so graphics, the serial
                 // console of a headless machine, identity and settings agree.
-                let machines = inner.catalogue(index)?;
+                let machines = inner.describe(index)?;
                 let mut spec = crate::MachineSpec::new(&dir, preset_of(&machines, &offering));
                 if inner.config.profile.offline_by_default {
                     spec.network = Some(crate::NetworkChange {
@@ -1434,15 +1434,15 @@ impl CoreInner {
         self.root.read().unwrap().clone()
     }
 
-    fn catalogue(&self, index: usize) -> CoreResult<Arc<Catalogue>> {
-        let mut cache = self.catalogues.lock().unwrap();
+    fn describe(&self, index: usize) -> CoreResult<Arc<Description>> {
+        let mut cache = self.descriptions.lock().unwrap();
         if let Some(found) = &cache[index] {
             return Ok(found.clone());
         }
         // The first call may start a program, so do not hold the lock for it.
         drop(cache);
-        let loaded = self.engines[index].catalogue().map_err(CoreError::engine)?;
-        cache = self.catalogues.lock().unwrap();
+        let loaded = self.engines[index].describe().map_err(CoreError::engine)?;
+        cache = self.descriptions.lock().unwrap();
         Ok(cache[index].get_or_insert(loaded).clone())
     }
 
@@ -1450,7 +1450,9 @@ impl CoreInner {
         &self,
         id: &str,
         engine: Option<&str>,
-    ) -> CoreResult<(usize, origami_machine::Offering)> {
+    ) -> CoreResult<(usize, origami_machine::Build)> {
+        // A saved id may name iris's Octane2 in the way it was once spelled.
+        let engine = engine.or(id.ends_with(".iris").then_some("iris"));
         let indexes: Vec<usize> = match engine {
             None => (0..self.engines.len()).collect(),
             Some(wanted) => match self.engines.iter().position(|e| e.info().id == wanted) {
@@ -1464,9 +1466,11 @@ impl CoreInner {
                 }
             },
         };
-        for index in indexes {
-            if let Some(o) = self.catalogue(index)?.offerings.iter().find(|o| o.id == id) {
-                return Ok((index, o.clone()));
+        if let Ok(id) = id.parse() {
+            for index in indexes {
+                if let Some(build) = self.describe(index)?.configuration(&id) {
+                    return Ok((index, build));
+                }
             }
         }
         let message = match engine {
@@ -1484,8 +1488,8 @@ impl CoreInner {
         let mut order: Vec<usize> = (0..self.engines.len()).collect();
         order.sort_by_key(|&index| self.engines[index].info().id != file.engine.id);
         for index in order {
-            let catalogue = self.catalogue(index)?;
-            match model::Machine::from_file(&catalogue, file) {
+            let machines = self.describe(index)?;
+            match model::Machine::from_file(&machines, file) {
                 Ok(machine) => return Ok((index, machine)),
                 Err(error) => last = Some(CoreError::machine(error)),
             }
@@ -1833,7 +1837,7 @@ fn machine_name_problem_at(root: &Path, name: &str, windows: bool) -> Option<Str
 mod default_offering_tests {
     use super::default_offering;
 
-    // The shells pass the catalogue's offering ids and products, as the fixture spells them.
+    // The shells pass the description's configuration ids and products, as the fixture spells them.
     #[test]
     fn prefers_the_octane2_by_its_catalogue_id_then_product_then_the_first() {
         let fuel = ("fuel.1", "fuel");

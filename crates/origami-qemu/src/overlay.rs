@@ -811,9 +811,9 @@ mod tests {
         std::fs::write(dir.path().join("base.chd"), b"base").unwrap();
         std::fs::create_dir(dir.path().join("state")).unwrap();
         let catalog = crate::test_machines();
-        let offering = origami_machine::preset(&catalog, "origin200-1").unwrap();
-        let mut file = origami_machine::model::Machine::from_offering(
-            offering,
+        let build = origami_machine::preset(&catalog, "origin200-1").unwrap();
+        let mut file = origami_machine::model::Machine::from_build(
+            &build,
             None,
             None,
             vec![],
@@ -859,9 +859,9 @@ mod tests {
         let tool = FakeTool(Default::default());
         let saved = ensure(&tool, dir.path(), "0:1", &base, "raw").unwrap();
         let catalog = crate::test_machines();
-        let offering = origami_machine::preset(&catalog, "origin200-1").unwrap();
-        let mut file = origami_machine::model::Machine::from_offering(
-            offering,
+        let build = origami_machine::preset(&catalog, "origin200-1").unwrap();
+        let mut file = origami_machine::model::Machine::from_build(
+            &build,
             None,
             None,
             vec![],
@@ -1042,9 +1042,9 @@ mod tests {
     fn writable_chd_without_overlay_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let catalog = crate::test_machines();
-        let offering = origami_machine::preset(&catalog, "origin200-1").unwrap();
-        let mut file = origami_machine::model::Machine::from_offering(
-            offering,
+        let build = &origami_machine::preset(&catalog, "origin200-1").unwrap();
+        let mut file = origami_machine::model::Machine::from_build(
+            build,
             None,
             None,
             vec![],
@@ -1101,9 +1101,9 @@ mod tests {
         std::fs::write(base_dir.path().join("b.raw"), b"r").unwrap();
         std::fs::write(base_dir.path().join("c.iso"), b"iso").unwrap();
         let catalog = crate::test_machines();
-        let offering = origami_machine::preset(&catalog, "origin200-1").unwrap();
-        let mut file = origami_machine::model::Machine::from_offering(
-            offering,
+        let build = &origami_machine::preset(&catalog, "origin200-1").unwrap();
+        let mut file = origami_machine::model::Machine::from_build(
+            build,
             None,
             None,
             vec![],

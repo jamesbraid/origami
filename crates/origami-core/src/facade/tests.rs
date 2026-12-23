@@ -155,7 +155,7 @@ fn the_library_lists_created_machines_and_the_catalogue_lists_offerings() {
         offerings.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
         [
             "fake.1",
-            "fake.2",
+            "fake.1-1",
             "fakeview.1",
             "fakeblind.1",
             "fakeblank.1",
@@ -166,7 +166,7 @@ fn the_library_lists_created_machines_and_the_catalogue_lists_offerings() {
     );
     assert_eq!(offerings[0].engine, "fake");
     assert_eq!(offerings[0].memory_accepted_mib, [64, 128, 256]);
-    let a = f.create("b-machine", "fake.2");
+    let a = f.create("b-machine", "fake.1-1");
     f.create("a-machine", "fake.1");
     let list = f.core.list_machines().unwrap();
     assert_eq!(
@@ -928,7 +928,7 @@ fn a_start_applies_the_pending_first_boot_settings_first() {
 #[test]
 fn settings_read_what_the_machine_file_holds() {
     let f = fixture();
-    let machine = f.core.open_machine(&f.create("s", "fake.2")).unwrap();
+    let machine = f.core.open_machine(&f.create("s", "fake.1-1")).unwrap();
     let s = machine.settings().unwrap();
     assert_eq!(
         (s.processor.as_str(), s.processor_part.as_str()),
@@ -1693,8 +1693,8 @@ fn diagnostics_asks_how_a_run_started_once_not_every_second() {
 fn offerings_and_machines_say_what_they_are_called_and_whether_they_have_a_display() {
     let f = fixture();
     let offerings = f.core.catalogue().unwrap();
-    // The fake catalogue names no topology; an engine says for itself whether
-    // an offering has a display, so one with heads does and a blind one not.
+    // The fake description names no topology; an engine says for itself whether
+    // a configuration has a display, so one with heads does and a blind one not.
     assert_eq!(
         (
             offerings[0].topology_name.as_str(),
@@ -4683,12 +4683,12 @@ impl origami_engine::Engine for Refusing {
     fn info(&self) -> origami_engine::EngineInfo {
         self.inner.info()
     }
-    fn catalogue(&self) -> origami_engine::Result<Arc<origami_engine::Catalogue>> {
-        self.inner.catalogue()
+    fn describe(&self) -> origami_engine::Result<Arc<origami_engine::Description>> {
+        self.inner.describe()
     }
     fn firmware(
         &self,
-        o: &origami_machine::Offering,
+        o: &origami_machine::Build,
         boot: Option<&Path>,
         io: Option<&Path>,
     ) -> origami_engine::Result<origami_machine::stores::FirmwareSet> {
@@ -4706,7 +4706,7 @@ impl origami_engine::Engine for Refusing {
     }
     fn prepare_stores(
         &self,
-        o: &origami_machine::Offering,
+        o: &origami_machine::Build,
         proms: &origami_machine::stores::FirmwareSet,
         state: &Path,
     ) -> origami_engine::Result<()> {

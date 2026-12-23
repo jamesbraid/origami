@@ -1,4 +1,5 @@
-use crate::{Machine, Machines, Offering, ProcessorOption, Result};
+use crate::describe::ProcessorOption;
+use crate::{Build, ConfigurationId, Description, Machine, Result};
 use std::collections::BTreeMap;
 
 pub fn population(machine: &Machine) -> Vec<u32> {
@@ -11,13 +12,17 @@ pub fn population(machine: &Machine) -> Vec<u32> {
 
 pub struct Profile {
     pub id: &'static str,
-    /// The machine list's id of the offering the preset creates.
-    pub offering: &'static str,
+    /// The configuration the preset creates, as a [`ConfigurationId`] spells
+    /// it.
+    pub configuration: &'static str,
+    /// The engine a machine made from the preset starts on; None for any that
+    /// can build it.
+    pub engine: Option<&'static str>,
     /// The graphics product a machine gets unless `create --graphics` names
-    /// another; None for the topology's catalogue default, which is no
+    /// another; None for the topology's description default, which is no
     /// graphics where it has no default pipe.
     pub graphics: Option<&'static str>,
-    /// The slot for that product; None for the catalogue's choice.
+    /// The slot for that product; None for the description's choice.
     pub slot: Option<&'static str>,
     /// Machine inputs the preset sets unless `create --set` gives them. They
     /// fill inputs the machine list marks required and gives no default.
@@ -26,13 +31,14 @@ pub struct Profile {
 
 const fn profile(
     id: &'static str,
-    offering: &'static str,
+    configuration: &'static str,
     graphics: Option<&'static str>,
     slot: Option<&'static str>,
 ) -> Profile {
     Profile {
         id,
-        offering,
+        configuration,
+        engine: None,
         graphics,
         slot,
         settings: &[],
@@ -50,6 +56,14 @@ const fn with_settings(
     }
 }
 
+/// `profile` for one engine.
+const fn on(engine: &'static str, profile: Profile) -> Profile {
+    Profile {
+        engine: Some(engine),
+        ..profile
+    }
+}
+
 /// The O2 board inputs the machine list requires and leaves open, because
 /// the hardware's values are unknown. These are the values an O2 was booted
 /// to IRIX with, not measurements: the password clear input at 1, and the ROM
@@ -62,10 +76,10 @@ const O2_BOARD: &[(&str, &str)] = &[
 ];
 
 pub const STARTERS: &[Profile] = &[
-    // Only iris runs the Indy and the Indigo2; its Octane2 has its own id.
     profile("indy", "indy.1", None, None),
     profile("indigo2", "indigo2.1", None, None),
-    profile("octane2-iris", "octane2.1.iris", None, None),
+    // Both engines build the Octane2, so its presets say which they start on.
+    on("iris", profile("octane2-iris", "octane2.1", None, None)),
     profile("origin200-1", "origin200.1.r10000-180mhz-1mb", None, None),
     profile("origin200-2", "origin200.2.r10000-180mhz-1mb", None, None),
     profile(
@@ -106,13 +120,16 @@ pub const STARTERS: &[Profile] = &[
         None,
     ),
     profile("octane-impact", "octane.1", Some("si"), None),
-    profile("octane2-impact", "octane2.1", Some("si"), None),
-    profile("octane2-vpro", "octane2.1", None, None),
+    on(
+        "qemu",
+        profile("octane2-impact", "octane2.1", Some("si"), None),
+    ),
+    on("qemu", profile("octane2-vpro", "octane2.1", None, None)),
     profile("onyx2-infinite-reality", "onyx2-deskside.2-2", None, None),
     // One node with its rack graphics module: the default InfiniteReality3.
     profile("onyx2-rack-infinite-reality", "onyx2-rack.1", None, None),
     profile("fuel-1", "fuel.1", None, None),
-    // The R10000 O2. The catalogue's R12000 O2+ is a separate offering.
+    // The R10000 O2. The description's R12000 O2+ is a separate configuration.
     with_settings(profile("o2", "o2.1", None, None), O2_BOARD),
     // The captured Onyx 350 module: four CPUs and its VPro at widget 12.
     profile("onyx350", "onyx350-ip53.4", Some("v12"), None),
@@ -141,175 +158,167 @@ pub const STARTERS: &[Profile] = &[
     ),
 ];
 
-/// An engine's offering that the Android app runs, with the product and
+/// An engine's configuration that the Android app runs, with the product and
 /// topology a machine made from it stores.
 #[derive(Debug)]
-pub struct AndroidOffering {
+pub struct AndroidConfiguration {
     pub engine: &'static str,
-    pub offering: &'static str,
+    pub configuration: &'static str,
     pub product: &'static str,
     pub topology: &'static str,
 }
 
-/// The offerings the Android app creates and starts. Each is one a starter
+/// The configurations the Android app creates and starts. Each is one a starter
 /// profile names.
-pub const ANDROID_OFFERINGS: &[AndroidOffering] = &[
-    AndroidOffering {
+pub const ANDROID_CONFIGURATIONS: &[AndroidConfiguration] = &[
+    AndroidConfiguration {
         engine: "iris",
-        offering: "indy.1",
+        configuration: "indy.1",
         product: "indy",
         topology: "indy",
     },
-    AndroidOffering {
+    AndroidConfiguration {
         engine: "qemu",
-        offering: "octane2.1",
+        configuration: "octane2.1",
         product: "octane2",
         topology: "octane2",
     },
 ];
 
-pub fn presets(machines: &Machines) -> Vec<(String, &Offering)> {
+impl Profile {
+    fn configuration(&self) -> ConfigurationId {
+        self.configuration.parse().expect("a preset names one")
+    }
+
+    /// The machine the preset creates, where the engine `machines` describes
+    /// builds it.
+    fn build(&self, machines: &Description) -> Option<Build> {
+        self.engine
+            .is_none_or(|engine| engine == machines.engine)
+            .then(|| machines.configuration(&self.configuration()))?
+    }
+}
+
+pub fn presets(machines: &Description) -> Vec<(String, Build)> {
     STARTERS
         .iter()
-        .filter_map(|profile| {
-            machines
-                .offerings
-                .iter()
-                .find(|o| o.id == profile.offering)
-                .map(|o| (profile.id.to_string(), o))
-        })
+        .filter_map(|profile| Some((profile.id.to_string(), profile.build(machines)?)))
         .collect()
 }
 
-/// The preset a machine of `offering_id` with `pipes` was made from: the one
-/// whose graphics product is fitted, else the one that takes the default.
-pub fn preset_name(offering_id: &str, pipes: &[crate::graphics::Pipe]) -> Option<&'static str> {
-    let of = || STARTERS.iter().filter(|p| p.offering == offering_id);
-    of().find(|p| {
-        p.graphics
-            .is_some_and(|g| pipes.iter().any(|f| f.product == g))
-    })
-    .or_else(|| of().find(|p| p.graphics.is_none()))
-    .map(|p| p.id)
+/// The preset a machine of `build` with `pipes` was made from: the one whose
+/// graphics product is fitted, else the one that takes the default.
+pub fn preset_name(
+    machines: &Description,
+    build: &Build,
+    pipes: &[crate::graphics::Pipe],
+) -> Option<&'static str> {
+    let of: Vec<_> = STARTERS
+        .iter()
+        .filter(|p| p.build(machines).is_some_and(|b| b.id == build.id))
+        .collect();
+    of.iter()
+        .find(|p| {
+            p.graphics
+                .is_some_and(|g| pipes.iter().any(|f| f.product == g))
+        })
+        .or_else(|| of.iter().find(|p| p.graphics.is_none()))
+        .map(|p| p.id)
 }
 
 /// An Origin 200 starts with this much memory per node, not the 64 MiB the
 /// catalogue lists first: IRIX 6.5 on 64 MiB has little left for a user.
 const ORIGIN200_MEMORY_MIB: u32 = 256;
 
-/// MiB per node a new machine from a preset with `offering` gets unless
+/// MiB per node a new machine from a preset with `build` gets unless
 /// `create --memory-per-node` says otherwise.
-pub fn default_memory(offering: &Offering) -> u32 {
-    if offering.product == "origin200" {
+pub fn default_memory(build: &Build) -> u32 {
+    if build.product == "origin200" {
         ORIGIN200_MEMORY_MIB
     } else {
-        offering.memory.default
+        build.memory.default
     }
 }
 
-/// The processor modules `topology` offers, its default first; empty where
-/// it offers no choice.
-pub fn processor_options<'a>(machines: &'a Machines, topology: &str) -> &'a [ProcessorOption] {
+/// The processor modules `topology` takes, where there is a choice.
+pub fn processor_options<'a>(machines: &'a Description, topology: &str) -> &'a [ProcessorOption] {
     machines
-        .topologies
-        .iter()
-        .find(|t| t.name == topology)
-        .map_or(&[], |t| &t.processor_options)
+        .topology(topology)
+        .map(|t| t.processors.as_slice())
+        .filter(|options| options.len() > 1)
+        .unwrap_or_default()
 }
 
 pub fn processor_option<'a>(
-    machines: &'a Machines,
+    machines: &'a Description,
     topology: &str,
     id: &str,
 ) -> Result<&'a ProcessorOption> {
-    let options = processor_options(machines, topology);
-    if options.is_empty() {
+    let options = machines
+        .topology(topology)
+        .map_or(&[][..], |t| &t.processors);
+    if let Some(found) = options.iter().find(|option| option.id == id) {
+        return Ok(found);
+    }
+    if options.len() < 2 {
         return Err(format!("{topology} offers no processor choice").into());
     }
-    options
-        .iter()
-        .find(|option| option.assembly.id == id)
-        .ok_or_else(|| {
-            let ids: Vec<_> = options.iter().map(|o| o.assembly.id.as_str()).collect();
-            format!(
-                "{topology} has no processor module {id}; choose {}",
-                ids.join(", ")
-            )
-            .into()
-        })
+    let ids: Vec<_> = options.iter().map(|o| o.id.as_str()).collect();
+    Err(format!(
+        "{topology} has no processor module {id}; choose {}",
+        ids.join(", ")
+    )
+    .into())
 }
 
-/// Whether `offering` fits its topology's default module, as every
-/// offering of a topology without a choice does.
-pub fn fits_default_processor(machines: &Machines, offering: &Offering) -> bool {
-    processor_options(machines, &offering.topology)
-        .first()
-        .is_none_or(|default| default.assembly.id == offering.processor.id)
-}
-
-/// Whether `offering` selects a module other than its topology's default.
-pub fn selects_processor(offering: &Offering) -> bool {
-    offering.selects_processor
-}
-
-/// The offering like `offering` but fitting module `id`. A module that
-/// holds a fixed number of CPUs sets each node's count.
-pub fn with_processor<'a>(
-    machines: &'a Machines,
-    offering: &Offering,
-    id: &str,
-) -> Result<&'a Offering> {
-    let option = processor_option(machines, &offering.topology, id)?;
-    let mut population = offering.cpus_per_node.clone();
-    if !population
-        .iter()
-        .all(|count| option.cpus_per_node.contains(count))
-    {
-        match option.cpus_per_node[..] {
-            [count] => population.fill(count),
-            _ => {
-                return Err(format!("{id} does not fit {population:?} CPUs per node").into());
-            }
+/// The machine like `build` but fitting module `id`. A module that comes with
+/// one CPU count only sets each node's.
+pub fn with_processor(machines: &Description, build: &Build, id: &str) -> Result<Build> {
+    let option = processor_option(machines, &build.topology, id)?;
+    let topology = machines
+        .topology(&build.topology)
+        .ok_or("no such topology")?;
+    let populations = topology.populations_of(option);
+    let mut population = build.cpus_per_node.clone();
+    let counts: std::collections::BTreeSet<u32> = populations.iter().flatten().copied().collect();
+    if !population.iter().all(|count| counts.contains(count)) {
+        if let (1, Some(count)) = (counts.len(), counts.first()) {
+            population.fill(*count);
         }
     }
-    machines
-        .offerings
-        .iter()
-        .find(|o| {
-            o.topology == offering.topology && o.cpus_per_node == population && o.processor.id == id
-        })
-        .ok_or_else(|| {
-            format!(
-                "{} does not offer {id} with {population:?} CPUs per node",
-                offering.topology
-            )
-            .into()
-        })
+    configuration(machines, build, &population, id).ok_or_else(|| {
+        format!(
+            "{} does not offer {id} with {population:?} CPUs per node",
+            build.topology
+        )
+        .into()
+    })
 }
 
-/// The offering like `offering` but with `nodes` nodes, each holding the
-/// CPUs the first node of `offering` holds.
-pub fn with_nodes<'a>(
-    machines: &'a Machines,
-    offering: &Offering,
-    nodes: u32,
-) -> Result<&'a Offering> {
-    let population = vec![offering.cpus_per_node[0]; nodes as usize];
-    machines
-        .offerings
-        .iter()
-        .find(|o| {
-            o.topology == offering.topology
-                && o.cpus_per_node == population
-                && o.processor.id == offering.processor.id
-        })
-        .ok_or_else(|| {
-            format!(
-                "{} does not offer {nodes} nodes of {} CPUs",
-                offering.topology, offering.cpus_per_node[0]
-            )
-            .into()
-        })
+/// The machine like `build` but with `nodes` nodes, each holding the CPUs the
+/// first node of `build` holds.
+pub fn with_nodes(machines: &Description, build: &Build, nodes: u32) -> Result<Build> {
+    let population = vec![build.cpus_per_node[0]; nodes as usize];
+    configuration(machines, build, &population, &build.processor.id).ok_or_else(|| {
+        format!(
+            "{} does not offer {nodes} nodes of {} CPUs",
+            build.topology, build.cpus_per_node[0]
+        )
+        .into()
+    })
+}
+
+fn configuration(
+    machines: &Description,
+    build: &Build,
+    population: &[u32],
+    processor: &str,
+) -> Option<Build> {
+    machines.configuration(&ConfigurationId {
+        arrangement: build.topology.clone(),
+        population: population.to_vec(),
+        processor: Some(processor.into()),
+    })
 }
 
 /// The preset named `name`.
@@ -317,17 +326,17 @@ pub fn starter(name: &str) -> Option<&'static Profile> {
     STARTERS.iter().find(|profile| profile.id == name)
 }
 
-/// Whether a machine made from `offering` (preset `name`, if it has one) has a
+/// Whether a machine made from `build` (preset `name`, if it has one) has a
 /// graphics pipe by default; false for one that is serial only by design. A
-/// catalogue that cannot say is an error, not a headless machine.
+/// description that cannot say is an error, not a headless machine.
 pub fn has_default_display(
-    machines: &crate::Machines,
+    machines: &crate::Description,
     name: &str,
-    offering: &crate::Offering,
+    build: &crate::Build,
 ) -> crate::Result<bool> {
     let request = graphics_request(name, None, None, Default::default(), None);
-    crate::graphics::select(machines, &offering.topology, offering.nodes, &request)
-        .map(|pipes| !pipes.is_empty() || crate::graphics::built_in(&offering.topology))
+    crate::graphics::select(machines, &build.topology, build.nodes, &request)
+        .map(|pipes| !pipes.is_empty() || crate::graphics::built_in(&build.topology))
 }
 
 /// The graphics request a preset makes, with `product`, `slot` and
@@ -366,20 +375,12 @@ pub fn preset_inputs(name: &str, mut given: BTreeMap<String, String>) -> BTreeMa
     given
 }
 
-/// Whether the machine takes its keyboard and mouse over USB alone, so a
-/// launch has to attach them. The machine list names no input devices, so
-/// this keys on the product: an Origin 3000's I-brick has USB ports and no
-/// PS/2 controller, while the other products model their PS/2 ports.
-pub fn usb_input_only(offering: &Offering) -> bool {
-    offering.product == "origin3000"
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{preset, MachineFile, Network};
 
-    fn file(o: &Offering) -> MachineFile {
+    fn file(o: &Build) -> MachineFile {
         MachineFile {
             format: crate::MACHINE_FORMAT,
             machine: Machine {
@@ -408,11 +409,13 @@ mod tests {
 
     #[test]
     fn every_android_offering_is_one_a_starter_names() {
-        for android in ANDROID_OFFERINGS {
+        for android in ANDROID_CONFIGURATIONS {
             assert!(
-                STARTERS.iter().any(|p| p.offering == android.offering),
+                STARTERS
+                    .iter()
+                    .any(|p| p.configuration == android.configuration),
                 "{}",
-                android.offering
+                android.configuration
             );
         }
     }
@@ -427,35 +430,34 @@ mod tests {
         ] {
             assert_eq!(preset(&machines, name).unwrap().id, id, "{name}");
         }
-        // Every preset names an offering the machine list has, except the
+        // Every preset names a configuration the machine list has, except the
         // ones only iris offers, and no preset fits an IP59 board or the
         // Onyx 4.
         let iris_only = STARTERS
             .iter()
-            .filter(|p| matches!(p.offering, "indy.1" | "indigo2.1" | "octane2.1.iris"))
+            .filter(|p| matches!(p.id, "indy" | "indigo2" | "octane2-iris"))
             .count();
         assert_eq!(presets(&machines).len(), STARTERS.len() - iris_only);
         for profile in STARTERS {
             assert!(
-                !profile.offering.contains("ip59") && !profile.offering.starts_with("onyx4"),
+                !profile.configuration.contains("ip59")
+                    && !profile.configuration.starts_with("onyx4"),
                 "{}",
                 profile.id
             );
         }
-        // A machine finds its offering by what it stores, and the IP59 Tezro
+        // A machine finds its configuration by what it stores, and the IP59 Tezro
         // is a topology of its own.
-        let tezro = preset(&machines, "tezro").unwrap();
+        let tezro = &preset(&machines, "tezro").unwrap();
         let mut f = file(tezro);
-        assert_eq!(crate::offering(&machines, &f.machine).unwrap().id, tezro.id);
+        assert_eq!(machines.build(&f.machine).unwrap().id, tezro.id);
         f.machine.topology = Some("tezro-ip59".into());
-        let on59 = crate::offering(&machines, &f.machine).unwrap();
+        let on59 = machines.build(&f.machine).unwrap();
         assert_eq!(on59.id, "tezro-ip59.4");
         assert_eq!(on59.processor.id, "r16000-1000mhz-16mb");
         // The renamed topology is told where it went.
         f.machine.topology = Some("tezro".into());
-        let error = crate::offering(&machines, &f.machine)
-            .unwrap_err()
-            .to_string();
+        let error = machines.build(&f.machine).unwrap_err().to_string();
         assert!(error.contains("tezro-ip53"), "{error}");
     }
 
@@ -468,21 +470,21 @@ mod tests {
             ("fuel-1", true),
             ("o2", true),
         ] {
-            let offering = preset(&machines, name).unwrap();
+            let build = &preset(&machines, name).unwrap();
             assert_eq!(
-                has_default_display(&machines, name, offering).unwrap(),
+                has_default_display(&machines, name, build).unwrap(),
                 display,
                 "{name}"
             );
         }
-        // Every offering the catalogue lists can say, with or without a preset.
-        for offering in &machines.offerings {
+        // Every configuration the description lists can say, with or without a preset.
+        for build in &machines.configurations() {
             let preset = presets(&machines)
                 .into_iter()
-                .find(|(_, o)| o.id == offering.id)
+                .find(|(_, o)| o.id == build.id)
                 .map_or(String::new(), |(name, _)| name);
-            has_default_display(&machines, &preset, offering)
-                .unwrap_or_else(|e| panic!("{}: {e}", offering.id));
+            has_default_display(&machines, &preset, build)
+                .unwrap_or_else(|e| panic!("{}: {e}", build.id));
         }
         assert_eq!(crate::listing::machine_name("origin200"), "Origin 200");
         assert_eq!(crate::listing::machine_name("unheard-of"), "unheard-of");
@@ -508,8 +510,8 @@ mod tests {
         assert!(preset_inputs("fuel-1", BTreeMap::new()).is_empty());
         // The inputs satisfy what the machine list requires of the O2.
         let machines = crate::test_machines();
-        let offering = preset(&machines, "o2").unwrap();
-        crate::settings::validate(&machines, offering, &plain).unwrap();
+        let build = &preset(&machines, "o2").unwrap();
+        crate::settings::validate(&machines, build, &plain).unwrap();
     }
 
     #[test]
@@ -518,7 +520,7 @@ mod tests {
             starter("origin200-rad4").unwrap(),
             starter("origin200-2").unwrap(),
         );
-        assert_eq!(rad4.offering, headless.offering);
+        assert_eq!(rad4.configuration, headless.configuration);
         assert_eq!(rad4.graphics, Some("rad4"));
         for name in ["origin200-1", "origin200-2", "origin200-dual"] {
             assert_eq!(starter(name).unwrap().graphics, None, "{name}");
@@ -535,14 +537,14 @@ mod tests {
             "origin200-rad4",
             "origin200-impact",
         ] {
-            let offering = preset(&machines, name).unwrap();
-            assert_eq!(default_memory(offering), 256, "{name}");
-            assert!(offering.memory.accepted.contains(&256), "{name}");
+            let build = &preset(&machines, name).unwrap();
+            assert_eq!(default_memory(build), 256, "{name}");
+            assert!(build.memory.accepted.contains(&256), "{name}");
         }
-        // Other machines keep the catalogue's default.
+        // Other machines keep the description's default.
         for name in ["origin2000-8", "octane2-vpro", "fuel-1"] {
-            let offering = preset(&machines, name).unwrap();
-            assert_eq!(default_memory(offering), offering.memory.default, "{name}");
+            let build = &preset(&machines, name).unwrap();
+            assert_eq!(default_memory(build), build.memory.default, "{name}");
         }
     }
 }

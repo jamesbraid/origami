@@ -6,12 +6,12 @@ use super::super::{
 use crate::Change;
 use origami_engine::fake::FakeEngine;
 use origami_engine::{
-    Catalogue, Engine, EngineInfo, LaunchPlan, Report, Result, Session, Wake, Wiring,
+    Description, Engine, EngineInfo, LaunchPlan, Report, Result, Session, Wake, Wiring,
 };
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine as MachineModel;
 use origami_machine::stores::FirmwareSet;
-use origami_machine::Offering;
+use origami_machine::Build;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,7 +21,7 @@ const WAIT: Duration = Duration::from_secs(60);
 
 struct QemuTestEngine {
     fake: FakeEngine,
-    catalogue: Arc<Catalogue>,
+    machines: Arc<Description>,
     embedded_prom: tempfile::TempDir,
     engine_id: &'static str,
     plan_gate:
@@ -30,49 +30,42 @@ struct QemuTestEngine {
 
 impl QemuTestEngine {
     fn new() -> Self {
-        Self::with_engine("qemu", "octane2.1", "octane2")
+        Self::with_engine("qemu", "octane2")
     }
 
     fn iris() -> Self {
-        Self::with_engine("iris", "indy.1", "indy")
+        Self::with_engine("iris", "indy")
     }
 
-    fn with_engine(engine_id: &'static str, offering_id: &str, product: &str) -> Self {
+    fn with_engine(engine_id: &'static str, product: &str) -> Self {
         let fake = FakeEngine::new();
         let embedded_prom = tempfile::tempdir().unwrap();
         let embedded_prom_file = embedded_prom.path().join("prom.bin");
         std::fs::write(&embedded_prom_file, [0u8; 16]).unwrap();
-        let mut catalogue = (*fake.catalogue().unwrap()).clone();
-        let base = catalogue
-            .offerings
-            .iter()
-            .find(|offering| offering.id == "fake.1")
-            .unwrap()
-            .clone();
-        let offerings = if engine_id == "qemu" {
-            vec![(offering_id, product), ("o2.1", "o2")]
-        } else {
-            vec![(offering_id, product)]
-        };
-        catalogue.offerings = offerings
+        let mut machines = (*fake.describe().unwrap()).clone();
+        let base = machines.topology("fake").unwrap().clone();
+        let mut products = vec![product];
+        if engine_id == "qemu" {
+            products.push("o2");
+        }
+        machines.engine = engine_id.into();
+        machines.topologies = products
             .into_iter()
-            .map(|(id, product)| {
-                let mut offering = base.clone();
-                offering.id = id.into();
-                offering.product = product.into();
-                offering.topology = product.into();
-                offering.engines = vec![engine_id.into()];
-                offering.memory.default = 64;
-                offering.memory.accepted = vec![64, 128];
-                let fake_data = offering.engine.remove("fake").unwrap();
-                offering.engine.clear();
-                offering.engine.insert(engine_id.into(), fake_data);
-                offering
+            .map(|product| {
+                let mut topology = base.clone();
+                topology.name = product.into();
+                topology.machine = product.into();
+                topology.populations = vec![vec![1]];
+                topology.processors[0].memory.default = 64;
+                topology.processors[0].memory.accepted = vec![64, 128];
+                let fake_data = topology.engine.remove("fake").unwrap();
+                topology.engine = [(engine_id.into(), fake_data)].into();
+                topology
             })
             .collect();
         Self {
             fake,
-            catalogue: Arc::new(catalogue),
+            machines: Arc::new(machines),
             embedded_prom,
             engine_id,
             plan_gate: std::sync::Mutex::new(None),
@@ -96,13 +89,13 @@ impl Engine for QemuTestEngine {
         info
     }
 
-    fn catalogue(&self) -> Result<Arc<Catalogue>> {
-        Ok(self.catalogue.clone())
+    fn describe(&self) -> Result<Arc<Description>> {
+        Ok(self.machines.clone())
     }
 
     fn firmware(
         &self,
-        offering: &Offering,
+        offering: &Build,
         boot_prom: Option<&Path>,
         io_prom: Option<&Path>,
     ) -> Result<FirmwareSet> {
@@ -119,7 +112,7 @@ impl Engine for QemuTestEngine {
         self.fake.validate(&Self::as_fake_model(model), dir)
     }
 
-    fn prepare_stores(&self, offering: &Offering, proms: &FirmwareSet, state: &Path) -> Result<()> {
+    fn prepare_stores(&self, offering: &Build, proms: &FirmwareSet, state: &Path) -> Result<()> {
         self.fake.prepare_stores(offering, proms, state)
     }
 
@@ -699,7 +692,7 @@ fn a_size_the_device_cannot_hold_is_blocked_in_the_core_words() {
     assert!(sixty_four.allowed && sixty_four.problem.is_none());
 }
 
-/// Whether the catalogue says the 64 MiB Octane2 fits beside what runs.
+/// Whether the description says the 64 MiB Octane2 fits beside what runs.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn fits(core: &Core) -> bool {
     let all = core.catalogue().unwrap();

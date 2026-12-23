@@ -49,7 +49,7 @@ fn monitor(dir: &MachineDir, command: &str) {
 
 struct IrisHarness {
     engine: IrisEngine,
-    offering: &'static str,
+    build: &'static str,
     root: tempfile::TempDir,
 }
 
@@ -71,8 +71,8 @@ impl Harness for IrisHarness {
         }
     }
 
-    fn offering(&self) -> String {
-        self.offering.into()
+    fn build(&self) -> String {
+        self.build.into()
     }
 
     fn wiring(&self, name: &str) -> Wiring {
@@ -102,8 +102,8 @@ impl Harness for IrisHarness {
     // The store the guest's CPU makes to restart: SIN into the MC's CPUCTRL0,
     // or the soft-reset bit of the Octane's HEART mode register.
     fn reset_guest(&self, dir: &MachineDir) -> bool {
-        let store = match self.offering {
-            "octane2.1.iris" => "mw 0x900000000ff00000 0x400000 d",
+        let store = match self.build {
+            "octane2.1" => "mw 0x900000000ff00000 0x400000 d",
             _ => "mw 0xffffffffbfa00000 0x200 w",
         };
         monitor(dir, store);
@@ -122,7 +122,7 @@ impl Harness for IrisHarness {
     // Clearing the power bit of the IOC's front panel register is how an
     // Indy's or Indigo2's IRIX switches the machine off.
     fn power_off_guest(&self, dir: &MachineDir) -> bool {
-        if self.offering == "octane2.1.iris" {
+        if self.build == "octane2.1" {
             return false;
         }
         monitor(dir, "mw 0xffffffffbfbd9850 0 w");
@@ -150,10 +150,10 @@ impl Harness for IrisHarness {
     }
 }
 
-fn contract_for(offering: &'static str) {
+fn contract_for(build: &'static str) {
     contract::run(&IrisHarness {
         engine: IrisEngine::new(env!("CARGO_BIN_EXE_origami")),
-        offering,
+        build,
         root: tempfile::tempdir().unwrap(),
     });
 }
@@ -170,7 +170,7 @@ fn the_indigo2_meets_the_contract() {
 
 #[test]
 fn the_octane2_meets_the_contract() {
-    contract_for("octane2.1.iris");
+    contract_for("octane2.1");
 }
 
 /// What a front end does: create a machine through the core, start it, watch

@@ -8,10 +8,10 @@ use super::{Core, CoreResult};
 /// What the person has chosen so far.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewMachineForm {
-    /// The chosen offering and its engine.
+    /// The chosen configuration and its engine.
     pub offering: Option<(String, String)>,
     pub name: String,
-    /// The memory per node, or the offering's default.
+    /// The memory per node, or the configuration's default.
     pub memory_mib: Option<u32>,
     pub disk: DiskChoice,
     /// Whether a ready-made disk is chosen and loaded.

@@ -9,7 +9,7 @@
 //! records it in the machine's `[identity]`. A copied machine directory keeps
 //! its emu-id.
 
-use crate::{mac, offering, MachineFile, Machines, Offering, Result};
+use crate::{mac, Build, Description, MachineFile, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -139,9 +139,9 @@ pub fn check_free(dir: &Path, emu_id: u32) -> Result<()> {
 /// uses, so a neighbour with an old random address in the same block does
 /// not stop a create.
 pub fn assign(
-    machines: &Machines,
+    machines: &Description,
     dir: &Path,
-    offering: &Offering,
+    build: &Build,
     requested: Option<u32>,
     derive_mac: bool,
 ) -> Result<u32> {
@@ -156,8 +156,8 @@ pub fn assign(
         if derive_mac {
             // A machine that cannot take a derived MAC fails the same way
             // for every emu-id, so say why now.
-            let mac = mac::from_emu_id(offering, emu_id)?;
-            if mac::check_claims(&claims, mac::span(offering), &mac).is_err() {
+            let mac = mac::from_emu_id(build, emu_id)?;
+            if mac::check_claims(&claims, mac::span(build), &mac).is_err() {
                 continue;
             }
         }
@@ -189,18 +189,18 @@ pub fn duplicate_warnings(dir: &Path, file: &MachineFile) -> Vec<String> {
         .collect()
 }
 
-/// Whether the host id of `offering` comes from its station address rather
+/// Whether the host id of `build` comes from its station address rather
 /// than a serial text: the Octane, Octane2, Fuel, Origin 200 and O2. Their
 /// guests read the last four bytes of the address, so a kept MAC keeps an
 /// unmarked host id.
-pub fn host_id_follows_mac(offering: &Offering) -> bool {
-    matches!(offering.hostid_source.as_str(), "address" | "o2")
+pub fn host_id_follows_mac(build: &Build) -> bool {
+    matches!(build.hostid_source.as_str(), "address" | "o2")
 }
 
 /// Record an emu-id for the stopped machine in `dir` when it has none, keeping
 /// its MAC. Returns what the upgrade tells the user, or None when the
 /// machine has an emu-id already or takes no identity.
-pub fn add_to_machine(dir: &Path, machines: &Machines) -> Result<Option<Vec<String>>> {
+pub fn add_to_machine(dir: &Path, machines: &Description) -> Result<Option<Vec<String>>> {
     let _lock = crate::control::lock_for_edit(dir, "adding an emu-id")?;
     let _emu_ids = lock(dir)?;
     let path = dir.join("machine.toml");
@@ -208,7 +208,7 @@ pub fn add_to_machine(dir: &Path, machines: &Machines) -> Result<Option<Vec<Stri
     let Some(identity) = file.identity.as_mut().filter(|id| id.emu_id.is_none()) else {
         return Ok(None);
     };
-    let offer = offering(machines, &file.machine)?;
+    let offer = &machines.build(&file.machine)?;
     let emu_id = assign(machines, dir, offer, None, false)?;
     identity.emu_id = Some(emu_id);
     let mut notes = vec![format!("emu-id {emu_id} added")];
@@ -265,7 +265,7 @@ mod tests {
     fn the_lowest_free_emu_id_is_minted_past_what_siblings_hold() {
         let root = tempfile::tempdir().unwrap();
         let machines = test_machines();
-        let offer = preset(&machines, "origin200-1").unwrap();
+        let offer = &preset(&machines, "origin200-1").unwrap();
         let new = root.path().join("new");
         assert_eq!(assign(&machines, &new, offer, None, true).unwrap(), 1);
         sibling(root.path(), "a", 1);
@@ -278,7 +278,7 @@ mod tests {
     fn a_sibling_with_the_derived_mac_makes_minting_skip_that_emu_id() {
         let root = tempfile::tempdir().unwrap();
         let machines = test_machines();
-        let offer = preset(&machines, "origin200-1").unwrap();
+        let offer = &preset(&machines, "origin200-1").unwrap();
         let dir = root.path().join("x");
         fs::create_dir(&dir).unwrap();
         // An old machine whose random MAC is emu-id 1's derived one.
@@ -296,7 +296,7 @@ mod tests {
     fn explicit_emu_ids_are_range_checked_and_refused_when_held() {
         let root = tempfile::tempdir().unwrap();
         let machines = test_machines();
-        let offer = preset(&machines, "origin200-1").unwrap();
+        let offer = &preset(&machines, "origin200-1").unwrap();
         let new = root.path().join("new");
         sibling(root.path(), "a", 7);
         assert_eq!(
@@ -333,7 +333,7 @@ mod tests {
             ("tezro", false),
         ] {
             assert_eq!(
-                host_id_follows_mac(preset(&machines, name).unwrap()),
+                host_id_follows_mac(&preset(&machines, name).unwrap()),
                 follows,
                 "{name}"
             );

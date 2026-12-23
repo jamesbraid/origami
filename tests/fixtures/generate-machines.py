@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Write sgi-machines.json, the machine list the unit tests read, from a real
-QEMU's own `query-sgi-machines` reply.
+"""Write the machine lists the unit tests read from a real QEMU's own
+`query-sgi-machines` reply: sgi-machines.json from a QEMU that answers in
+version 3, describe-mips64.json from one that answers in schema 4. In place of
+the QEMU, a file holding its reply does too.
 
     tests/fixtures/generate-machines.py QEMU-SYSTEM-MIPS64 > tests/fixtures/sgi-machines.json
 
@@ -50,6 +52,9 @@ TOPOLOGY_KEYS = ["name", "processor-options", "graphics"]
 
 
 def catalogue(qemu):
+    if qemu.endswith(".json"):
+        with open(qemu) as reply:
+            return json.load(reply)
     child = subprocess.Popen(
         [qemu, "-M", "none", "-qmp", "stdio", "-nodefaults", "-display", "none"],
         stdin=subprocess.PIPE,
@@ -66,8 +71,32 @@ def catalogue(qemu):
     return reply
 
 
+# One record to a line, so a regenerated fixture diffs by record.
+def lines(records):
+    return ",\n".join(" " + json.dumps(r, sort_keys=True) for r in records)
+
+
+def write_description(full):
+    """The schema-4 records of the topologies the offerings name."""
+    names = {offering.split(".")[0] for offering in OFFERINGS}
+    machines = []
+    for machine in full["machines"]:
+        kept = [t for t in machine["topologies"] if t["name"] in names]
+        if kept:
+            head = {k: v for k, v in machine.items() if k != "topologies"}
+            machines.append(f'{json.dumps(head)[:-1]}, "topologies": [\n{lines(kept)}\n]}}')
+    print("{")
+    print(f' "schema": {json.dumps(full["schema"])},')
+    print(f' "target": {json.dumps(full["target"])},')
+    print(' "machines": [\n' + ",\n".join(machines) + "\n ],")
+    print(f' "properties": [\n{lines(full["properties"])}\n ]')
+    print("}")
+
+
 def main():
     full = catalogue(sys.argv[1])
+    if "machines" in full:
+        return write_description(full)
     by_id = {o["id"]: o for o in full["offerings"]}
     missing = [i for i in OFFERINGS if i not in by_id]
     if missing:
@@ -81,10 +110,6 @@ def main():
         for t in full["topologies"]
         if t["name"] in names
     ]
-    # One record to a line, so a regenerated fixture diffs by record.
-    def lines(records):
-        return ",\n".join(" " + json.dumps(r, sort_keys=True) for r in records)
-
     print("{")
     print(f' "schema": {json.dumps(full["schema"])},')
     print(f' "version": {full["version"]},')

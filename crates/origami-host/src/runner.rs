@@ -12,7 +12,7 @@ use crate::host::{state_text, Host};
 use crate::link::{Link, LinkSink};
 use origami_engine::{RunState, Session, Stop, Wake};
 use origami_machine::control as record;
-use origami_machine::{MachineFile, Machines, Offering, Result};
+use origami_machine::{Build, Description, MachineFile, Result};
 use origami_protocol::Server;
 use origami_qemu::runtime::{self, Display, LaunchOptions, Runtime};
 use origami_qemu::QemuEngine;
@@ -26,10 +26,10 @@ const POLL: Duration = Duration::from_secs(1);
 
 pub struct ServeArgs<'a> {
     pub rt: &'a Runtime,
-    pub machines: &'a Machines,
+    pub machines: &'a Description,
     pub dir: &'a Path,
     pub file: &'a MachineFile,
-    pub offering: &'a Offering,
+    pub build: &'a Build,
     pub display: Display,
     pub once: &'a [String],
     /// `cli` or `app`, for the run record.
@@ -208,7 +208,7 @@ pub fn serve(a: ServeArgs) -> Result<Exit> {
             a.machines,
             a.dir,
             a.file,
-            a.offering,
+            a.build,
             a.display,
             a.once,
             &options,

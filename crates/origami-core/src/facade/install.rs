@@ -14,7 +14,7 @@ use super::operation::{Control as OpControl, InstallFailure, Operation};
 use super::serve_events::{self, LogTail, Status};
 use crate::Report;
 use origami_machine::addressing::Addresses;
-use origami_machine::{install, MachineFile, Offering};
+use origami_machine::{install, Build, MachineFile};
 use std::cell::Cell;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -329,7 +329,7 @@ fn describe(r: &install::Release) -> InstallRelease {
 }
 
 /// The releases the assistant offers for a machine, newest first.
-pub fn install_releases(offering: &Offering) -> Vec<InstallRelease> {
+pub fn install_releases(offering: &Build) -> Vec<InstallRelease> {
     install::releases_for(offering)
         .into_iter()
         .map(describe)
@@ -479,7 +479,7 @@ impl Core {
         let loaded = crate::open(machine.engine().as_ref(), Path::new(machine.key()))
             .map_err(CoreError::machine)?;
         Ok(install_releases(
-            loaded.offering().map_err(CoreError::machine)?,
+            &loaded.build().map_err(CoreError::machine)?,
         ))
     }
 
@@ -711,7 +711,7 @@ impl Core {
             )
         })?;
         let loaded = crate::open(machine.engine().as_ref(), dir).map_err(CoreError::machine)?;
-        let offering = loaded.offering().map_err(CoreError::machine)?;
+        let offering = loaded.build().map_err(CoreError::machine)?;
         let (fx_name, source_choice) =
             install::installer_for(&offering.product, &offering.topology);
         let (host, guest, release) = (addresses.host(), addresses.guest(), media.release);

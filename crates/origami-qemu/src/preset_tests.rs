@@ -1,12 +1,12 @@
-//! Launch arguments for the presets, which need the catalogue's engine data.
+//! Launch arguments for the presets, which need the description's engine data.
 
 use crate::runtime;
 use crate::test_machines;
-use origami_machine::{preset, Machine, MachineFile, Network, Offering};
+use origami_machine::{preset, Build, Machine, MachineFile, Network};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-fn file(o: &Offering) -> MachineFile {
+fn file(o: &Build) -> MachineFile {
     MachineFile {
         format: origami_machine::MACHINE_FORMAT,
         machine: Machine {
@@ -36,7 +36,7 @@ fn file(o: &Offering) -> MachineFile {
 #[test]
 fn octane_uses_embedded_network_and_no_population() {
     let machines = test_machines();
-    let o = preset(&machines, "octane-impact").unwrap();
+    let o = &preset(&machines, "octane-impact").unwrap();
     let args = runtime::arguments(
         &machines,
         Path::new("/machine"),
@@ -57,7 +57,7 @@ fn octane_uses_embedded_network_and_no_population() {
 #[test]
 fn heterogeneous_cpu_populations_are_explicit() {
     let machines = test_machines();
-    for o in machines.offerings.iter() {
+    for o in machines.configurations().iter() {
         let f = file(o);
         let args = runtime::arguments(
             &machines,
@@ -100,7 +100,7 @@ fn settings_go_to_their_target() {
     let record = dir.path().join("mac.bin");
     std::fs::write(&record, [0u8; 512]).unwrap();
     let record = record.display().to_string();
-    let o = preset(&machines, "fuel-1").unwrap();
+    let o = &preset(&machines, "fuel-1").unwrap();
     let mut f = file(o);
     let option = |args: &[String], name: &str| {
         args.windows(2)
@@ -117,7 +117,7 @@ fn settings_go_to_their_target() {
     )
     .unwrap();
     assert!(!option(&args, "-M").contains("board-id-word"));
-    assert_eq!(option(&args, "-cpu"), crate::offering_data(o).unwrap().cpu);
+    assert_eq!(option(&args, "-cpu"), o.processor.part);
     f.machine.inputs = [
         ("board-id-word", "0x4000"),
         ("l1-revision", "1.2.3"),
@@ -145,11 +145,11 @@ fn settings_go_to_their_target() {
     assert!(!machine.contains("prid"), "{machine}");
     assert_eq!(
         option(&args, "-cpu"),
-        format!("{},r14000-prid=0xf14", crate::offering_data(o).unwrap().cpu)
+        format!("{},r14000-prid=0xf14", o.processor.part)
     );
 
     // Octane takes its flash straps and processor words the same way.
-    let octane = preset(&machines, "octane-impact").unwrap();
+    let octane = &preset(&machines, "octane-impact").unwrap();
     let mut f = file(octane);
     f.machine.inputs = [("flash-select", "on"), ("prid", "0xe24")]
         .into_iter()

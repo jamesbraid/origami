@@ -3,7 +3,7 @@
 
 use super::{Platform, UiString};
 use crate::{NetworkChange, NetworkMode};
-use origami_machine::{addressing, emu_id, mac, MachineFile, Offering};
+use origami_machine::{addressing, emu_id, mac, Build, MachineFile};
 use std::path::PathBuf;
 
 /// A machine's network as its file has it.
@@ -27,7 +27,7 @@ pub struct NetworkSetting {
 }
 
 impl NetworkSetting {
-    pub(crate) fn read(file: &MachineFile, offer: &Offering) -> origami_machine::Result<Self> {
+    pub(crate) fn read(file: &MachineFile, offer: &Build) -> origami_machine::Result<Self> {
         let network = &file.network;
         let mode = NetworkMode::parse(&network.mode).ok_or_else(|| {
             format!(
@@ -300,9 +300,9 @@ fn id_problem(dir: &std::path::Path, id: u32) -> Option<String> {
 }
 
 pub(crate) fn preview(
-    machines: &origami_machine::Machines,
+    machines: &origami_machine::Description,
     dir: &std::path::Path,
-    offer: &Offering,
+    offer: &Build,
     typed_id: &str,
     typed_mac: Option<&str>,
 ) -> IdentityPreview {
@@ -393,8 +393,8 @@ mod tests {
     #[test]
     fn explicit_blank_mac_is_rejected_but_omitted_mac_is_derived() {
         let engine = FakeEngine::new();
-        let machines = engine.catalogue().unwrap();
-        let offer = &machines.offerings[0];
+        let machines = engine.describe().unwrap();
+        let offer = &machines.configurations()[0];
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("machine");
         let mut spec = crate::MachineSpec::new(&dir, "");

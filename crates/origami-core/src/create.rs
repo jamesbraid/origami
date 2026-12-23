@@ -5,8 +5,8 @@ use crate::spec::MachineSpec;
 use crate::{Change, Report};
 use origami_engine::{Engine, EngineStores};
 use origami_machine::{
-    graphics, nvram, preset, profiles, read_machine, validate_create_inputs, write_machine,
-    Identity, MachineCreateOptions, MachineInit, Offering, Result,
+    graphics, nvram, preset, profiles, read_machine, validate_create_inputs, write_machine, Build,
+    Identity, MachineCreateOptions, MachineInit, Result,
 };
 use std::fs;
 
@@ -14,41 +14,41 @@ use std::fs;
 /// it downloads firmware or writes anything, and leaves no directory behind
 /// when it fails.
 pub fn create(engine: &dyn Engine, spec: &MachineSpec) -> Result<Report> {
-    let machines = engine.catalogue()?;
+    let machines = engine.describe()?;
     let preset_offer = preset(&machines, &spec.preset)?;
-    create_from(engine, &machines, spec, preset_offer)
+    create_from(engine, &machines, spec, &preset_offer)
 }
 
 /// [`create`] for a machine that starts from `preset_offer`; `spec.preset`
 /// only names the graphics and settings a preset adds, and may name none.
 pub(crate) fn create_from(
     engine: &dyn Engine,
-    machines: &origami_machine::Machines,
+    machines: &origami_machine::Description,
     spec: &MachineSpec,
-    preset_offer: &Offering,
+    preset_offer: &Build,
 ) -> Result<Report> {
     create_from_inner(engine, machines, spec, preset_offer, false)
 }
 
 pub(crate) fn create_from_reserved(
     engine: &dyn Engine,
-    machines: &origami_machine::Machines,
+    machines: &origami_machine::Description,
     spec: &MachineSpec,
-    preset_offer: &Offering,
+    preset_offer: &Build,
 ) -> Result<Report> {
     create_from_inner(engine, machines, spec, preset_offer, true)
 }
 
 fn create_from_inner(
     engine: &dyn Engine,
-    machines: &origami_machine::Machines,
+    machines: &origami_machine::Description,
     spec: &MachineSpec,
-    preset_offer: &Offering,
+    preset_offer: &Build,
     reserved: bool,
 ) -> Result<Report> {
     let offer = match &spec.processor {
         Some(processor) => profiles::with_processor(machines, preset_offer, processor)?,
-        None => preset_offer,
+        None => preset_offer.clone(),
     };
     let request = profiles::graphics_request(
         &spec.preset,
@@ -67,7 +67,7 @@ fn create_from_inner(
     let wanted = for_pipes.into_iter().chain(spec.nodes).max();
     let (offer, nodes_added) = match wanted {
         Some(nodes) if nodes > offer.nodes => (
-            profiles::with_nodes(machines, offer, nodes)?,
+            profiles::with_nodes(machines, &offer, nodes)?,
             for_pipes.is_some(),
         ),
         _ => (offer, false),
@@ -76,19 +76,19 @@ fn create_from_inner(
     let pipe_count = pipes.len();
     let inputs = origami_machine::settings::resolve(
         machines,
-        offer,
+        &offer,
         profiles::preset_inputs(&spec.preset, spec.settings.clone()),
     )?;
     if reserved {
         origami_machine::validate_create_settings(
-            offer,
+            &offer,
             spec.memory_per_node_mib,
             spec.identity.mac.as_deref(),
         )?;
     } else {
         validate_create_inputs(
             &spec.dir,
-            offer,
+            &offer,
             spec.memory_per_node_mib,
             spec.identity.mac.as_deref(),
         )?;
@@ -99,7 +99,7 @@ fn create_from_inner(
     // Check the engine's tools before any download that would consume them.
     engine.preflight_create()?;
     let firmware = engine.firmware(
-        offer,
+        &offer,
         spec.firmware.boot_prom.as_deref(),
         spec.firmware.io_prom.as_deref(),
     )?;
@@ -109,14 +109,14 @@ fn create_from_inner(
     let emu_id = origami_machine::emu_id::assign(
         machines,
         &spec.dir,
-        offer,
+        &offer,
         spec.identity.emu_id,
         spec.identity.mac.is_none(),
     )?;
     let mac = origami_machine::mac::assign(
         machines,
         &spec.dir,
-        offer,
+        &offer,
         spec.identity.mac.as_deref(),
         Some(emu_id),
     )?;
@@ -135,7 +135,7 @@ fn create_from_inner(
     };
     create_configured(
         &spec.dir,
-        offer,
+        &offer,
         &MachineInit {
             stores: &EngineStores(engine),
             boot_prom: &firmware.boot_prom,
@@ -154,7 +154,7 @@ fn create_from_inner(
     // PROM's default console.
     let headless = pipe_count == 0 && graphics::record(machines, &offer.topology).is_some();
     let console = if headless {
-        match prefer_serial_console(&spec.dir, offer) {
+        match prefer_serial_console(&spec.dir, &offer) {
             Ok(console) => Some(console),
             Err(error) => {
                 if !reserved {
@@ -207,9 +207,9 @@ fn create_from_inner(
 
 /// Make the serial line the PROM console of the new machine in `dir`,
 /// recording it for the first boot where the NVRAM is still blank.
-fn prefer_serial_console(dir: &std::path::Path, offering: &Offering) -> Result<nvram::Console> {
+fn prefer_serial_console(dir: &std::path::Path, build: &Build) -> Result<nvram::Console> {
     let mut file = read_machine(dir)?;
-    let console = nvram::prefer_serial_console(dir, offering, &mut file)?;
+    let console = nvram::prefer_serial_console(dir, build, &mut file)?;
     if console == nvram::Console::Deferred {
         write_machine(dir, &file)?;
     }

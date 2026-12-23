@@ -1,7 +1,7 @@
 use super::error::{CoreError, CoreResult, ErrorFix, ErrorKind};
 use super::not_enough_memory;
 use super::{AndroidError, HostProfile, OfferingSummary};
-use origami_machine::profiles::{AndroidOffering, ANDROID_OFFERINGS};
+use origami_machine::profiles::{AndroidConfiguration, ANDROID_CONFIGURATIONS};
 
 #[cfg(test)]
 pub const GIB: u64 = 1 << 30;
@@ -25,9 +25,9 @@ pub struct AndroidMemoryAdmission {
 }
 
 pub fn is_supported(engine: &str, offering: &str) -> bool {
-    ANDROID_OFFERINGS
+    ANDROID_CONFIGURATIONS
         .iter()
-        .any(|approved| approved.engine == engine && approved.offering == offering)
+        .any(|approved| approved.engine == engine && approved.configuration == offering)
 }
 
 /// Whether a machine of `engine` needs a PROM image the person supplies on Android.
@@ -42,7 +42,7 @@ pub fn unsupported_problem() -> &'static str {
 }
 
 pub fn is_supported_machine(engine: &str, product: &str, topology: Option<&str>) -> bool {
-    ANDROID_OFFERINGS.iter().any(|approved| {
+    ANDROID_CONFIGURATIONS.iter().any(|approved| {
         approved.engine == engine
             && approved.product == product
             && topology.is_none_or(|topology| approved.topology == topology)
@@ -51,14 +51,14 @@ pub fn is_supported_machine(engine: &str, product: &str, topology: Option<&str>)
 
 pub fn filter_supported(
     offerings: &[OfferingSummary],
-    allowed: &[AndroidOffering],
+    allowed: &[AndroidConfiguration],
 ) -> Vec<OfferingSummary> {
     offerings
         .iter()
         .filter(|offering| {
             allowed
                 .iter()
-                .any(|a| a.engine == offering.engine && a.offering == offering.id)
+                .any(|a| a.engine == offering.engine && a.configuration == offering.id)
         })
         .cloned()
         .collect()
@@ -208,7 +208,7 @@ mod tests {
             offering("indy.1", "qemu", "indy", &[128]),
         ];
 
-        let picked = filter_supported(&offerings, ANDROID_OFFERINGS);
+        let picked = filter_supported(&offerings, ANDROID_CONFIGURATIONS);
 
         assert_eq!(
             picked
@@ -300,41 +300,18 @@ mod tests {
     }
 
     #[test]
-    fn full_qemu_release_6_keeps_only_supported_offerings_and_memory_values() {
-        use std::io::Read;
-
-        let compressed = include_bytes!("../../tests/fixtures/qemu-sgi-machines-release-6.json.gz");
-        let mut decoded = Vec::new();
-        flate2::read::GzDecoder::new(compressed.as_slice())
-            .take(12 * 1024 * 1024 + 1)
-            .read_to_end(&mut decoded)
-            .unwrap();
-        assert!(
-            decoded.len() <= 12 * 1024 * 1024,
-            "catalogue exceeds its 12 MiB test bound"
-        );
-        let catalogue: origami_engine::Catalogue = serde_json::from_slice(&decoded).unwrap();
-        assert_eq!(catalogue.version, 3);
-        assert_eq!(catalogue.offerings.len(), 178);
-        assert_eq!(
-            catalogue
-                .offerings
-                .iter()
-                .filter(|o| o.id == "octane2.1")
-                .count(),
-            1
-        );
-        let octane = catalogue
-            .offerings
-            .iter()
-            .find(|offering| offering.id == "octane2.1")
-            .unwrap();
-        let accepted = octane.memory.accepted.clone();
-        let mut summaries: Vec<_> = catalogue
-            .offerings
+    fn a_full_qemu_list_keeps_only_supported_machines_and_memory_values() {
+        let reply = include_str!("../../../../tests/fixtures/describe-mips64.json");
+        let machines =
+            origami_engine::Description::read("qemu", serde_json::from_str(reply).unwrap())
+                .unwrap();
+        let octane = machines.configuration(&"octane2.1".parse().unwrap());
+        let accepted = octane.unwrap().memory.accepted;
+        let mut summaries: Vec<_> = machines
+            .configurations()
             .iter()
             .map(|offering| OfferingSummary {
-                id: offering.id.clone(),
+                id: offering.id.to_string(),
                 label: offering.product.clone(),
                 engine: "qemu".into(),
                 product: offering.product.clone(),
@@ -351,7 +328,7 @@ mod tests {
             })
             .collect();
         summaries.push(offering("indy.1", "iris", "indy", &[32, 64, 128, 256]));
-        let allowed = filter_supported(&summaries, ANDROID_OFFERINGS);
+        let allowed = filter_supported(&summaries, ANDROID_CONFIGURATIONS);
 
         assert_eq!(
             allowed

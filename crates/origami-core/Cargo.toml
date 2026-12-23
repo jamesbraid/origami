@@ -37,6 +37,5 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 vergen-gitcl = "10"
 
 [dev-dependencies]
-flate2 = "1"
 origami-engine = { path = "../origami-engine", features = ["fake"] }
 regex = "1"

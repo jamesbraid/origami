@@ -971,3 +971,36 @@ fn clone_produces_standalone_bootable_copy_after_source_removed() {
     );
     assert!(ok(root, &["info", "-m", dst.to_str().unwrap()]).contains("running"));
 }
+
+#[test]
+fn a_qemu_that_describes_itself_in_schema_4_makes_and_starts_a_machine() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let origami = |args: &[&str]| {
+        let mut command = support::origami(root);
+        let output = command.env("ORIGAMI_FAKE", "schema-4").args(args).output();
+        let output = output.unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let machine = root.join("machine");
+    let path = machine.to_str().unwrap();
+    let prom = support::synthetic_prom(root);
+    origami(&[
+        "create",
+        path,
+        "--preset",
+        "origin200-1",
+        "--prom",
+        prom.to_str().unwrap(),
+    ]);
+    let arrangement =
+        "origin200,topology=origin200,nodes=1,population=1,processor=r10000-180mhz-1mb";
+    assert!(support::init_args(root).contains(arrangement));
+    let _guard = Running::new(root, &machine);
+    origami(&[&["run", "-m", path], START].concat());
+    assert!(fake_log(&machine)
+        .concat()
+        .contains(&format!("{arrangement},")));
+    assert_eq!(origami(&["stop", "-m", path]).trim(), "stopped");
+}

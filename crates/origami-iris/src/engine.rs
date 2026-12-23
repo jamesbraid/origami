@@ -1,17 +1,17 @@
 //! [`IrisEngine`]: iris machines, run by a runner process this engine starts.
 
-use crate::catalogue::{self, catalogue};
+use crate::describe;
 use crate::session::{self, IrisSession};
 use crate::ENGINE;
 use origami_engine::{
-    Capabilities, Catalogue, ConsoleTransport, Control, DiskFormat, DisplayKind, DisplayRequest,
+    Capabilities, ConsoleTransport, Control, Description, DiskFormat, DisplayKind, DisplayRequest,
     DriveFormats, DriveKind, Engine, EngineInfo, IdentityKind, LaunchPlan, MachineId, Report,
     Result, RunnerOptions, Session, Wake, Wiring,
 };
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
 use origami_machine::stores::FirmwareSet;
-use origami_machine::Offering;
+use origami_machine::Build;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ pub struct IrisEngine {
     /// `_serve DIR`, and has iris linked in.
     runner: PathBuf,
     options: RunnerOptions,
-    catalogue: OnceLock<Arc<Catalogue>>,
+    description: OnceLock<Arc<Description>>,
     next_id: AtomicU32,
     /// Holds the stand-in for the PROM image a create is handed: iris runs
     /// its own. Made when a create asks.
@@ -38,7 +38,7 @@ impl IrisEngine {
         Self {
             runner: runner.into(),
             options: RunnerOptions::default(),
-            catalogue: OnceLock::new(),
+            description: OnceLock::new(),
             next_id: AtomicU32::new(1),
             embedded: Mutex::new(None),
             attach: Mutex::new(None),
@@ -118,13 +118,14 @@ impl Engine for IrisEngine {
         }
     }
 
-    fn catalogue(&self) -> Result<Arc<Catalogue>> {
-        Ok(self.catalogue.get_or_init(|| Arc::new(catalogue())).clone())
+    fn describe(&self) -> Result<Arc<Description>> {
+        let described = || Arc::new(describe::description());
+        Ok(self.description.get_or_init(described).clone())
     }
 
     fn firmware(
         &self,
-        _offering: &Offering,
+        _build: &Build,
         boot_prom: Option<&Path>,
         io_prom: Option<&Path>,
     ) -> Result<FirmwareSet> {
@@ -147,41 +148,40 @@ impl Engine for IrisEngine {
     }
 
     fn validate(&self, m: &Machine, dir: &MachineDir) -> Report {
-        let catalogue = match self.catalogue() {
-            Ok(catalogue) => catalogue,
+        let machines = match self.describe() {
+            Ok(machines) => machines,
             Err(error) => return Report::error(error.to_string()),
         };
         if m.engine.id != ENGINE {
             return Report::error(format!("the machine is for {}, not iris", m.engine.id));
         }
         let file = m.to_file();
-        let checked =
-            origami_machine::validate(&catalogue, dir.path(), &file).and_then(|offering| {
-                if self.options.sockets.private_dir().is_some() {
-                    crate::config::check_private(&file)?;
-                } else {
-                    crate::config::check(&file)?;
-                }
-                let data = catalogue::data(offering)?;
-                let mib = m.memory.per_node_mib;
-                catalogue::banks_for(mib, &data.bank_sizes, data.banks)
-                    .map(|_| ())
-                    .ok_or_else(|| format!("{mib} MiB cannot be made from iris's banks").into())
-            });
+        let checked = origami_machine::validate(&machines, dir.path(), &file).and_then(|build| {
+            if self.options.sockets.private_dir().is_some() {
+                crate::config::check_private(&file)?;
+            } else {
+                crate::config::check(&file)?;
+            }
+            let data = describe::data(&build)?;
+            let mib = m.memory.per_node_mib;
+            describe::banks_for(mib, &data.bank_sizes, data.banks)
+                .map(|_| ())
+                .ok_or_else(|| format!("{mib} MiB cannot be made from iris's banks").into())
+        });
         match checked {
             Ok(()) => Report::default(),
             Err(error) => Report::error_of(&*error),
         }
     }
 
-    fn prepare_stores(&self, o: &Offering, proms: &FirmwareSet, state: &Path) -> Result<()> {
+    fn prepare_stores(&self, o: &Build, proms: &FirmwareSet, state: &Path) -> Result<()> {
         for prom in std::iter::once(&proms.boot_prom).chain(&proms.io_prom) {
             if !prom.is_file() {
                 return Err(format!("cannot read {}", prom.display()).into());
             }
         }
         fs::create_dir(state)?;
-        let result = o.storage.iter().try_for_each(|item| -> Result<()> {
+        let result = o.stores.iter().try_for_each(|item| -> Result<()> {
             let bytes = match (item.initial.as_str(), crate::nvram::Kind::of(&item.initial)) {
                 ("zero", _) => vec![0u8; item.size as usize],
                 (_, Some(kind)) => kind.blank(),
@@ -270,12 +270,10 @@ mod tests {
     #[test]
     fn an_indy_needs_no_prom_file_on_any_host() {
         let engine = IrisEngine::new("origami");
-        let offering = &engine.catalogue().unwrap().offerings[0];
-        let set = engine.firmware(offering, None, None).unwrap();
+        let build = &engine.describe().unwrap().configurations()[0];
+        let set = engine.firmware(build, None, None).unwrap();
         assert!(set.boot_prom.is_file() && set.io_prom.is_none());
-        assert!(engine
-            .firmware(offering, Some(Path::new("p")), None)
-            .is_err());
+        assert!(engine.firmware(build, Some(Path::new("p")), None).is_err());
     }
 
     #[test]
@@ -302,18 +300,18 @@ mod tests {
             boot_prom,
             io_prom: None,
         };
-        let mut offering = catalogue()
-            .offerings
+        let mut build = describe::description()
+            .configurations()
             .into_iter()
-            .find(|offering| offering.id == "indy.1")
+            .find(|build| build.id == "indy.1")
             .unwrap();
-        let mut broken = offering.storage[0].clone();
+        let mut broken = build.stores[0].clone();
         broken.name = "missing/store".into();
-        offering.storage.push(broken);
+        build.stores.push(broken);
         let state = root.path().join("state");
 
         let error = IrisEngine::new("unused")
-            .prepare_stores(&offering, &proms, &state)
+            .prepare_stores(&build, &proms, &state)
             .unwrap_err();
         assert_eq!(
             error.downcast_ref::<std::io::Error>().unwrap().kind(),

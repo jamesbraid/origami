@@ -3,7 +3,7 @@
 
 use super::Platform;
 use crate::NetworkMode;
-use origami_machine::profiles::{AndroidOffering, ANDROID_OFFERINGS};
+use origami_machine::profiles::{AndroidConfiguration, ANDROID_CONFIGURATIONS};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -11,8 +11,8 @@ use std::time::Duration;
 pub struct HostProfile {
     /// The platform whose words this host shows, such as how Bridged is set up.
     pub platform: Platform,
-    /// The offerings this host runs, or every one the engines list.
-    pub offerings: Option<&'static [AndroidOffering]>,
+    /// The configurations this host runs, or every one the engines list.
+    pub offerings: Option<&'static [AndroidConfiguration]>,
     /// Start newly created machines with networking disabled.
     pub offline_by_default: bool,
     /// Hold machines to the host's memory and launch rules.
@@ -60,7 +60,7 @@ impl HostProfile {
     pub const fn android() -> Self {
         Self {
             platform: Platform::Android,
-            offerings: Some(ANDROID_OFFERINGS),
+            offerings: Some(ANDROID_CONFIGURATIONS),
             offline_by_default: true,
             memory_admission: true,
             user_firmware_engines: &[],

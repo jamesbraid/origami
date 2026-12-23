@@ -581,10 +581,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("state")).unwrap();
         std::fs::write(dir.path().join("base.chd"), b"base").unwrap();
-        let catalog = crate::catalogue::catalogue();
-        let offering = &catalog.offerings[0];
-        let mut file = origami_machine::model::Machine::from_offering(
-            offering,
+        let machines = crate::describe::description();
+        let build = &machines.configurations()[0];
+        let mut file = origami_machine::model::Machine::from_build(
+            build,
             None,
             None,
             vec![],
@@ -618,9 +618,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("state")).unwrap();
         std::fs::write(dir.path().join("base.chd"), b"base").unwrap();
-        let catalog = crate::catalogue::catalogue();
-        let mut file = origami_machine::model::Machine::from_offering(
-            &catalog.offerings[0],
+        let machines = crate::describe::description();
+        let mut file = origami_machine::model::Machine::from_build(
+            &machines.configurations()[0],
             None,
             None,
             vec![],
@@ -662,9 +662,9 @@ mod tests {
         let old = prepare_one(dir.path(), "0:1:disk1", &base).unwrap();
         std::fs::write(&old.diff, b"guest writes").unwrap();
         old.mark_attached().unwrap();
-        let catalog = crate::catalogue::catalogue();
-        let mut file = origami_machine::model::Machine::from_offering(
-            &catalog.offerings[0],
+        let machines = crate::describe::description();
+        let mut file = origami_machine::model::Machine::from_build(
+            &machines.configurations()[0],
             None,
             None,
             vec![],
@@ -790,8 +790,9 @@ mod tests {
     /// A machine directory with an `--overlay` drive for each image, from target 1.
     fn overlaid(dir: &Path, images: &[&str]) -> MachineFile {
         std::fs::create_dir(dir.join("state")).unwrap();
-        let mut file = origami_machine::model::Machine::from_offering(
-            &crate::catalogue::catalogue().offerings[0],
+        let machines = crate::describe::description();
+        let mut file = origami_machine::model::Machine::from_build(
+            &machines.configurations()[0],
             None,
             None,
             vec![],

@@ -4,7 +4,7 @@ use crate::report::Report;
 use origami_engine::Engine;
 #[cfg(unix)]
 use origami_machine::protected_media::BaseIdentity;
-use origami_machine::{control, mac, offering, read_machine, write_machine, Result};
+use origami_machine::{control, mac, read_machine, write_machine, Result};
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -113,12 +113,12 @@ pub fn clone_machine(
 
     rebind_overlays_and_receipts(engine, &src, &stage, &final_dst, &drive_paths)?;
 
-    let catalogue = engine.catalogue()?;
-    let offer = offering(&catalogue, &file.machine)?;
+    let machines = engine.describe()?;
+    let offer = &machines.build(&file.machine)?;
     if !keep_mac {
         let _emu_lock = origami_machine::emu_id::lock(&final_dst)?;
         file.identity = Some(mac::fresh_identity(
-            &catalogue,
+            &machines,
             &final_dst,
             offer,
             file.identity.as_ref(),
@@ -129,7 +129,7 @@ pub fn clone_machine(
         write_machine(&stage, &file)?;
     }
 
-    origami_machine::validate(&catalogue, &stage, &file)?;
+    origami_machine::validate(&machines, &stage, &file)?;
     sync_dir(&stage);
     fs::rename(&stage, &final_dst)?;
     guard.published = true;
@@ -383,16 +383,16 @@ mod tests {
         fn info(&self) -> origami_engine::EngineInfo {
             self.inner.info()
         }
-        fn catalogue(&self) -> Result<std::sync::Arc<origami_engine::Catalogue>> {
-            self.inner.catalogue()
+        fn describe(&self) -> Result<std::sync::Arc<origami_engine::Description>> {
+            self.inner.describe()
         }
         fn firmware(
             &self,
-            offering: &origami_machine::Offering,
+            build: &origami_machine::Build,
             boot_prom: Option<&Path>,
             io_prom: Option<&Path>,
         ) -> Result<origami_machine::stores::FirmwareSet> {
-            self.inner.firmware(offering, boot_prom, io_prom)
+            self.inner.firmware(build, boot_prom, io_prom)
         }
         fn validate(
             &self,
@@ -403,11 +403,11 @@ mod tests {
         }
         fn prepare_stores(
             &self,
-            offering: &origami_machine::Offering,
+            build: &origami_machine::Build,
             proms: &origami_machine::stores::FirmwareSet,
             state: &Path,
         ) -> Result<()> {
-            self.inner.prepare_stores(offering, proms, state)
+            self.inner.prepare_stores(build, proms, state)
         }
         fn create_disk(&self, stem: &Path, size_mib: u64) -> Result<PathBuf> {
             self.inner.create_disk(stem, size_mib)
@@ -465,7 +465,7 @@ mod tests {
         fs::write(&prom, [0u8; 16]).unwrap();
 
         let engine = FakeEngine::new();
-        let cat = engine.catalogue().unwrap();
+        let cat = engine.describe().unwrap();
         let (preset, _) = origami_machine::profiles::presets(&cat)
             .into_iter()
             .next()
@@ -512,7 +512,7 @@ mod tests {
             inner: FakeEngine::new(),
             rebound: Default::default(),
         };
-        let cat = engine.catalogue().unwrap();
+        let cat = engine.describe().unwrap();
         let preset_name = origami_machine::profiles::presets(&cat)
             .into_iter()
             .next()
@@ -575,7 +575,7 @@ mod tests {
 
         // Remove source and validate standalone clone.
         fs::remove_dir_all(&src).unwrap();
-        let cat = engine.catalogue().unwrap();
+        let cat = engine.describe().unwrap();
         let dst_file = read_machine(&dst).unwrap();
         origami_machine::validate(&cat, &dst, &dst_file).unwrap();
         let dst_base = dst.join("drives/disk.raw");

@@ -1,13 +1,13 @@
 //! Reading a machine: opening it through an engine, validating it, showing
-//! it and listing the catalogue.
+//! it and listing the description.
 
 use crate::report::{collect, Incomplete};
 use crate::Report;
-use origami_engine::{Catalogue, Engine};
+use origami_engine::{Description, Engine};
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
 use origami_machine::{
-    addressing, graphics, listing, read_machine, serial, shares, MachineFile, Offering, Result,
+    addressing, graphics, listing, read_machine, serial, shares, Build, MachineFile, Result,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,40 +19,40 @@ pub fn directory(path: &Path) -> Result<PathBuf> {
     })
 }
 
-/// A machine file that passed the engine's checks, with the catalogue it
+/// A machine file that passed the engine's checks, with the description it
 /// was checked against.
 pub struct Loaded {
     pub dir: PathBuf,
     pub file: MachineFile,
-    pub catalogue: Arc<Catalogue>,
+    pub machines: Arc<Description>,
 }
 
 impl Loaded {
-    pub fn offering(&self) -> Result<&Offering> {
-        origami_machine::offering(&self.catalogue, &self.file.machine)
+    pub fn build(&self) -> Result<Build> {
+        self.machines.build(&self.file.machine)
     }
 }
 
-/// Check `file` through `engine` and return the catalogue it was checked
+/// Check `file` through `engine` and return the description it was checked
 /// against.
-pub fn check(engine: &dyn Engine, dir: &Path, file: &MachineFile) -> Result<Arc<Catalogue>> {
-    let catalogue = engine.catalogue()?;
-    let machine = Machine::from_file(&catalogue, file)?;
+pub fn check(engine: &dyn Engine, dir: &Path, file: &MachineFile) -> Result<Arc<Description>> {
+    let machines = engine.describe()?;
+    let machine = Machine::from_file(&machines, file)?;
     engine
         .validate(&machine, &MachineDir::new(dir))
         .into_result()?;
-    origami_machine::offering(&catalogue, &file.machine)?;
-    Ok(catalogue)
+    machines.build(&file.machine)?;
+    Ok(machines)
 }
 
 /// Read the machine in `dir` and check it.
 pub fn open(engine: &dyn Engine, dir: &Path) -> Result<Loaded> {
     let file = read_machine(dir)?;
-    let catalogue = check(engine, dir, &file)?;
+    let machines = check(engine, dir, &file)?;
     Ok(Loaded {
         dir: dir.to_path_buf(),
         file,
-        catalogue,
+        machines,
     })
 }
 
@@ -64,8 +64,8 @@ pub fn listing(
     preset: Option<&str>,
     all: bool,
 ) -> Result<String> {
-    let machines = engine.catalogue()?;
-    let iris = iris.map(|iris| iris.catalogue()).transpose()?;
+    let machines = engine.describe()?;
+    let iris = iris.map(|iris| iris.describe()).transpose()?;
     let iris = iris.as_deref();
     match (preset, all) {
         (Some(preset), _) => listing::detail(&machines, preset),
@@ -77,8 +77,8 @@ pub fn listing(
 /// Check the machine in `dir`: the warnings, then the verdict.
 pub fn validate(engine: &dyn Engine, dir: &Path) -> Result<Report> {
     let loaded = open(engine, dir)?;
-    let (machines, file) = (&loaded.catalogue, &loaded.file);
-    let offer = loaded.offering()?;
+    let (machines, file) = (&loaded.machines, &loaded.file);
+    let offer = loaded.build()?;
     let mut report = Report::default();
     let warnings = origami_machine::mac::duplicate_warnings(machines, dir, file)
         .into_iter()
@@ -87,8 +87,8 @@ pub fn validate(engine: &dyn Engine, dir: &Path) -> Result<Report> {
     for warning in warnings {
         report.warning(warning);
     }
-    let name =
-        origami_machine::profiles::preset_name(&offer.id, &file.pipe).unwrap_or(&offer.topology);
+    let name = origami_machine::profiles::preset_name(machines, &offer, &file.pipe)
+        .unwrap_or(&offer.topology);
     let cpus = listing::plural(offer.cpus, "CPU");
     report.result(match &file.machine.processor {
         Some(processor) => format!("valid: {name} ({cpus}, {processor})"),
@@ -100,11 +100,8 @@ pub fn validate(engine: &dyn Engine, dir: &Path) -> Result<Report> {
 /// What `origami show` says about the machine in `dir`.
 pub fn show(engine: &dyn Engine, dir: &Path) -> std::result::Result<Report, Incomplete> {
     collect(|report| {
-        let Loaded {
-            file, catalogue, ..
-        } = open(engine, dir)?;
-        let machines = &catalogue;
-        let offer = origami_machine::offering(machines, &file.machine)?;
+        let Loaded { file, machines, .. } = open(engine, dir)?;
+        let offer = &machines.build(&file.machine)?;
         report.detail(format!(
             "{}: {}, {}, {} per node",
             file.machine.model,
@@ -116,7 +113,7 @@ pub fn show(engine: &dyn Engine, dir: &Path) -> std::result::Result<Report, Inco
         if file.pipe.is_empty() && graphics::has_graphics(&file.pipe, &file.engine.id, topology) {
             report.detail("graphics: built into the machine");
         } else {
-            for line in graphics::show_lines(machines, &offer.topology, &file.pipe) {
+            for line in graphics::show_lines(&machines, &offer.topology, &file.pipe) {
                 report.detail(line);
             }
         }

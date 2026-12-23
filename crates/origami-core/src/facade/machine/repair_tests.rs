@@ -210,12 +210,12 @@ impl Engine for ChdFake {
             .push(origami_engine::DiskFormat::Chd);
         info
     }
-    fn catalogue(&self) -> origami_engine::Result<Arc<origami_engine::Catalogue>> {
-        self.0.catalogue()
+    fn describe(&self) -> origami_engine::Result<Arc<origami_engine::Description>> {
+        self.0.describe()
     }
     fn firmware(
         &self,
-        offering: &origami_machine::Offering,
+        offering: &origami_machine::Build,
         boot: Option<&Path>,
         io: Option<&Path>,
     ) -> origami_engine::Result<origami_machine::stores::FirmwareSet> {
@@ -230,7 +230,7 @@ impl Engine for ChdFake {
     }
     fn prepare_stores(
         &self,
-        offering: &origami_machine::Offering,
+        offering: &origami_machine::Build,
         proms: &origami_machine::stores::FirmwareSet,
         state: &Path,
     ) -> origami_engine::Result<()> {

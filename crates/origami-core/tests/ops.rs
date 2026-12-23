@@ -6,13 +6,13 @@ use origami_core::{
 };
 use origami_engine::fake::{FakeEngine, ID};
 use origami_engine::{
-    Catalogue, Engine, EngineInfo, EngineStores, LaunchPlan, Report as Findings, Session, Wake,
+    Description, Engine, EngineInfo, EngineStores, LaunchPlan, Report as Findings, Session, Wake,
     Wiring,
 };
 use origami_machine::dir::MachineDir;
 use origami_machine::model::{EngineChoice, Machine};
 use origami_machine::stores::FirmwareSet;
-use origami_machine::{control, MachineInit, Offering, PortForward, Result};
+use origami_machine::{control, Build, MachineInit, PortForward, Result};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -33,15 +33,10 @@ impl Engine for Probe {
     fn info(&self) -> EngineInfo {
         self.fake.info()
     }
-    fn catalogue(&self) -> Result<Arc<Catalogue>> {
-        self.fake.catalogue()
+    fn describe(&self) -> Result<Arc<Description>> {
+        self.fake.describe()
     }
-    fn firmware(
-        &self,
-        o: &Offering,
-        boot: Option<&Path>,
-        io: Option<&Path>,
-    ) -> Result<FirmwareSet> {
+    fn firmware(&self, o: &Build, boot: Option<&Path>, io: Option<&Path>) -> Result<FirmwareSet> {
         self.fake.firmware(o, boot, io)
     }
     fn validate(&self, m: &Machine, dir: &MachineDir) -> Findings {
@@ -58,7 +53,7 @@ impl Engine for Probe {
         };
         self.fake.validate(&m, dir)
     }
-    fn prepare_stores(&self, o: &Offering, proms: &FirmwareSet, state: &Path) -> Result<()> {
+    fn prepare_stores(&self, o: &Build, proms: &FirmwareSet, state: &Path) -> Result<()> {
         self.fake.prepare_stores(o, proms, state)
     }
     fn create_disk(&self, stem: &Path, size_mib: u64) -> Result<PathBuf> {
@@ -84,8 +79,8 @@ fn fixture() -> Fixture {
     let engine = Probe::default();
     let prom = root.path().join("prom.bin");
     fs::write(&prom, vec![0; 1024]).unwrap();
-    let catalogue = engine.catalogue().unwrap();
-    let offering = &catalogue.offerings[0];
+    let machines = engine.describe().unwrap();
+    let offering = &machines.configurations()[0];
     let dir = root.path().join("machine");
     origami_machine::create_configured(
         &dir,
@@ -275,7 +270,7 @@ fn a_report_and_a_change_survive_json() {
 /// machine, with a fake engine that runs whatever it is asked to.
 struct Listed {
     fake: FakeEngine,
-    catalogue: Arc<Catalogue>,
+    machines: Arc<Description>,
 }
 
 impl Engine for Listed {
@@ -286,21 +281,16 @@ impl Engine for Listed {
             ..self.fake.info()
         }
     }
-    fn catalogue(&self) -> Result<Arc<Catalogue>> {
-        Ok(self.catalogue.clone())
+    fn describe(&self) -> Result<Arc<Description>> {
+        Ok(self.machines.clone())
     }
-    fn firmware(
-        &self,
-        o: &Offering,
-        boot: Option<&Path>,
-        io: Option<&Path>,
-    ) -> Result<FirmwareSet> {
+    fn firmware(&self, o: &Build, boot: Option<&Path>, io: Option<&Path>) -> Result<FirmwareSet> {
         self.fake.firmware(o, boot, io)
     }
     fn validate(&self, _: &Machine, _: &MachineDir) -> Findings {
         Findings::default()
     }
-    fn prepare_stores(&self, o: &Offering, proms: &FirmwareSet, state: &Path) -> Result<()> {
+    fn prepare_stores(&self, o: &Build, proms: &FirmwareSet, state: &Path) -> Result<()> {
         self.fake.prepare_stores(o, proms, state)
     }
     fn create_disk(&self, stem: &Path, size_mib: u64) -> Result<PathBuf> {
@@ -316,9 +306,9 @@ impl Engine for Listed {
 
 /// A machine of `preset` from the fixture list, made with its default pipes.
 fn listed_machine(root: &Path, engine: &Listed, preset: &str) -> PathBuf {
-    let offering = origami_machine::preset(&engine.catalogue, preset).unwrap();
+    let offering = origami_machine::preset(&engine.machines, preset).unwrap();
     let pipes = origami_machine::graphics::select(
-        &engine.catalogue,
+        &engine.machines,
         &offering.topology,
         offering.nodes,
         &Default::default(),
@@ -329,7 +319,7 @@ fn listed_machine(root: &Path, engine: &Listed, preset: &str) -> PathBuf {
     let dir = root.join(preset);
     origami_machine::create_configured(
         &dir,
-        offering,
+        &offering,
         &MachineInit {
             stores: &EngineStores(engine),
             boot_prom: &prom,
@@ -349,10 +339,12 @@ fn the_host_gpu_is_kept_for_a_board_that_can_draw_there_and_refused_for_one_that
     let root = tempfile::tempdir().unwrap();
     let engine = Listed {
         fake: FakeEngine::default(),
-        catalogue: Arc::new(
-            serde_json::from_str::<Catalogue>(include_str!(
-                "../../../tests/fixtures/sgi-machines.json"
-            ))
+        machines: Arc::new(
+            Description::read(
+                "qemu",
+                serde_json::from_str(include_str!("../../../tests/fixtures/describe-mips64.json"))
+                    .unwrap(),
+            )
             .unwrap(),
         ),
     };

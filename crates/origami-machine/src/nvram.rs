@@ -10,7 +10,7 @@
 //! Variables a PROM keeps elsewhere, such as an Octane's boot settings in
 //! its flash, are refused rather than guessed.
 
-use crate::{Offering, Result};
+use crate::{Build, Result};
 use std::fs;
 use std::io::Write;
 use std::net::Ipv4Addr;
@@ -67,8 +67,8 @@ const IP27_CLOCK_CELLS: std::ops::RangeInclusive<usize> = 0x7ff9..=0x7fff;
 const STORE: &str = "nvram0";
 
 impl Layout {
-    pub fn for_offering(offering: &Offering) -> Result<Self> {
-        let topology = offering.topology.as_str();
+    pub fn for_offering(build: &Build) -> Result<Self> {
+        let topology = build.topology.as_str();
         let layout = if BASEIO_TOPOLOGIES.contains(&topology) {
             Layout::BaseIo
         } else if OCTANE_TOPOLOGIES.contains(&topology) {
@@ -81,8 +81,8 @@ impl Layout {
         };
         // A topology variant with a different clock part has no nvram0 of
         // the measured size.
-        if !offering
-            .storage
+        if !build
+            .stores
             .iter()
             .any(|item| item.name == STORE && item.size == layout.size() as u64)
         {
@@ -427,8 +427,8 @@ fn store_path(dir: &Path) -> PathBuf {
 }
 
 /// Read `dir`'s PROM environment store. The caller holds the edit lock.
-pub fn open(dir: &Path, offering: &Offering) -> Result<Store> {
-    let layout = Layout::for_offering(offering)?;
+pub fn open(dir: &Path, build: &Build) -> Result<Store> {
+    let layout = Layout::for_offering(build)?;
     let path = store_path(dir);
     let data = fs::read(&path).map_err(|error| {
         crate::error::Kinded::new(
@@ -444,15 +444,11 @@ pub fn open(dir: &Path, offering: &Offering) -> Result<Store> {
 /// The PROM's console variable for `dir`: `d` for the serial line, `g` for
 /// graphics. A first-boot setting still waiting for the PROM counts; None
 /// when the PROM has not set one or keeps its environment out of reach.
-pub fn console_choice(
-    dir: &Path,
-    offering: &Offering,
-    file: &crate::MachineFile,
-) -> Option<String> {
+pub fn console_choice(dir: &Path, build: &Build, file: &crate::MachineFile) -> Option<String> {
     if let Some(pending) = file.firstboot.as_ref().and_then(|f| f.nvram.get("console")) {
         return Some(pending.clone());
     }
-    let layout = Layout::for_offering(offering).ok()?;
+    let layout = Layout::for_offering(build).ok()?;
     let data = fs::read(store_path(dir)).ok()?;
     let store = Store::new(layout, data).ok()?;
     layout
@@ -482,10 +478,10 @@ const SERIAL_CONSOLE: (&str, &str) = ("console", "d");
 /// edit lock and writes `file`.
 pub fn prefer_serial_console(
     dir: &Path,
-    offering: &Offering,
+    build: &Build,
     file: &mut crate::MachineFile,
 ) -> Result<Console> {
-    let Ok(layout) = Layout::for_offering(offering) else {
+    let Ok(layout) = Layout::for_offering(build) else {
         return Ok(Console::Unsupported);
     };
     let path = store_path(dir);
@@ -517,13 +513,13 @@ pub fn prefer_serial_console(
 /// `file`.
 pub fn apply_first_boot(
     dir: &Path,
-    offering: &Offering,
+    build: &Build,
     file: &mut crate::MachineFile,
 ) -> Result<Vec<(String, String)>> {
     let Some(firstboot) = file.firstboot.as_ref().filter(|f| !f.nvram.is_empty()) else {
         return Ok(vec![]);
     };
-    let layout = Layout::for_offering(offering)?;
+    let layout = Layout::for_offering(build)?;
     let path = store_path(dir);
     let data = fs::read(&path).map_err(|error| {
         crate::error::Kinded::new(
@@ -573,13 +569,13 @@ pub fn sync_ip27_leap_cycle(bytes: &mut [u8], year: i32, month: u8) -> Result<()
 }
 
 /// Sync an IP27 M48T35 store's leap-cycle record and clear saved clock cells for an explicit RTC date.
-pub fn sync_ip27_rtc(dir: &Path, offering: &Offering, rtc: &crate::RtcSpec) -> Result<()> {
+pub fn sync_ip27_rtc(dir: &Path, build: &Build, rtc: &crate::RtcSpec) -> Result<()> {
     let crate::RtcSpec::DateTime(ts) = rtc else {
         return Ok(());
     };
-    if !IP27_TOPOLOGIES.contains(&offering.topology.as_str())
-        || !offering
-            .storage
+    if !IP27_TOPOLOGIES.contains(&build.topology.as_str())
+        || !build
+            .stores
             .iter()
             .any(|item| item.name == STORE && item.size == Layout::BaseIo.size() as u64)
     {
@@ -678,8 +674,8 @@ mod tests {
     #[test]
     fn the_origin_3000_family_keeps_the_baseio_layout() {
         let machines = crate::test_machines();
-        let offering = crate::preset(&machines, "origin3200").unwrap();
-        assert_eq!(Layout::for_offering(offering).unwrap(), Layout::BaseIo);
+        let build = &crate::preset(&machines, "origin3200").unwrap();
+        assert_eq!(Layout::for_offering(build).unwrap(), Layout::BaseIo);
         let nvram = store(Layout::BaseIo, ORIGIN3200);
         nvram.check().unwrap();
         assert_eq!(nvram.get("console").unwrap().1, "d");
@@ -798,18 +794,19 @@ mod tests {
         assert!(error.to_string().contains("checksum"), "{error}");
     }
 
-    fn octane() -> Offering {
-        let mut offering = crate::preset(&crate::test_machines(), "octane-impact")
+    fn octane() -> Build {
+        let mut build = crate::preset(&crate::test_machines(), "octane-impact")
             .unwrap()
             .clone();
-        offering.topology = "octane2".into();
-        offering.storage = vec![crate::StorageItem {
+        build.topology = "octane2".into();
+        build.stores = vec![crate::describe::Store {
             name: STORE.into(),
             size: 0x200,
             initial: "zero".into(),
             read_only: false,
+            min_nodes: None,
         }];
-        offering
+        build
     }
 
     fn blank_machine(nvram: &[u8]) -> (tempfile::TempDir, crate::MachineFile) {
@@ -882,8 +879,8 @@ mod tests {
         assert!(store(Layout::BaseIo, &data).checksum_valid());
 
         let machines = crate::test_machines();
-        let origin = crate::preset(&machines, "origin200-1").unwrap();
-        let fuel = crate::preset(&machines, "fuel-1").unwrap();
+        let origin = &crate::preset(&machines, "origin200-1").unwrap();
+        let fuel = &crate::preset(&machines, "fuel-1").unwrap();
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("state")).unwrap();
 
