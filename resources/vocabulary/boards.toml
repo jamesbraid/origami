@@ -1,0 +1,418 @@
+# I/O and video option boards. `products` lists where a source shows the board fits.
+
+[[board]]
+id = "10gbe-rdma-cx4"
+name = "10 Gigabit Ethernet adapter, copper CX4"
+products = ["altix350"]
+part-numbers = ["030-2313-001"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "10gbe-rdma-optical"
+name = "10 Gigabit Ethernet adapter, optical"
+products = ["altix350"]
+part-numbers = ["030-2314-001"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "1600sw-adapter"
+name = "1600SW flat-panel adapter board"
+source = "QEMU's SGI machine descriptions"
+
+[[board]]
+id = "altix350-io10"
+name = "IO10 PCI card for Altix 350"
+products = ["altix350"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "atm-oc3c-xio"
+name = "ATM OC-3c XIO board"
+products = ["origin2000", "onyx2"]
+part-numbers = ["030-0948-003"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "divo-dvc-xio"
+name = "DIVO-DVC digital video XIO board"
+products = ["origin2000", "onyx2"]
+part-numbers = ["013-2308-001", "013-2308-002", "013-2308-003", "013-2308-004", "030-1305-003", "030-1305-004", "030-1305-005", "030-1387-004", "030-1388-001"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "divo-xio"
+name = "DIVO digital video XIO board"
+products = ["origin2000", "onyx2"]
+part-numbers = ["030-1046-002"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "dm3-video"
+name = "DM3 digital video board"
+products = ["tezro"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "dm6-video"
+name = "DM6 standard-definition PCI video board"
+products = ["octane2", "fuel", "tezro"]
+part-numbers = ["013-3745-001", "013-3745-002"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "dmediapro-dm2"
+name = "DMediaPro DM2 video board"
+products = ["octane2"]
+part-numbers = ["030-1653-002"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "gsn-xio"
+name = "GSN (HIPPI-6400) XIO board, copper"
+products = ["origin2000", "onyx2"]
+part-numbers = ["030-1361-004"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "hd-io-xio"
+name = "HD I/O high-definition video XIO board"
+products = ["origin2000", "onyx2"]
+part-numbers = ["030-1282-002"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "hippi-serial-xio"
+name = "HIPPI-Serial XIO board"
+products = ["origin2000", "onyx2"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "imagesync-2"
+name = "ImageSync 2 board"
+products = ["prism"]
+part-numbers = ["030-1986-001"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "imagesync-pci"
+name = "ImageSync PCI card"
+products = ["prism"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "indigo2-cosmo-compress"
+name = "Cosmo Compress board for Indigo2"
+products = ["indigo2"]
+part-numbers = ["030-8233-003"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "indigo2-galileo-video"
+name = "Galileo Video board for Indigo2"
+products = ["indigo2"]
+part-numbers = ["030-8111-005"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "indigo2-impact-channel"
+name = "IMPACT Channel Option board"
+products = ["indigo2"]
+part-numbers = ["030-0831-002"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "indigo2-impact-compression"
+name = "IMPACT Compression board"
+products = ["indigo2"]
+part-numbers = ["030-0757-003"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "indigo2-impact-digital-video"
+name = "IMPACT Digital Video board"
+products = ["indigo2"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "indigo2-impact-video"
+name = "IMPACT Video board"
+products = ["indigo2"]
+part-numbers = ["030-0662-004", "030-0662-005"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "indigo2-video"
+name = "Video board for non-IMPACT Indigo2 graphics"
+products = ["indigo2"]
+part-numbers = ["030-8213-002"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "indy-cosmo-compress"
+name = "Cosmo Compress board for Indy"
+products = ["indy"]
+part-numbers = ["030-8139-006"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "indy-video"
+name = "Indy Video board"
+products = ["indy"]
+part-numbers = ["030-8138-003"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "io6"
+name = "IO6 BaseIO board"
+products = ["origin2000"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "io6g"
+name = "BaseIO-G board with a second MediaIO"
+source = "QEMU's SGI machine descriptions"
+
+[[board]]
+id = "io9"
+name = "IO9 base I/O board"
+products = ["tezro"]
+part-numbers = ["030-1771-005"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "menet"
+name = "MENET XIO board, four Ethernet and serial ports"
+products = ["octane", "origin2000", "onyx2"]
+part-numbers = ["030-0873-003", "030-0873-004"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "mio-baseio"
+name = "MIO base I/O assembly"
+products = ["origin2000"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "mscsi"
+name = "MSCSI multi-channel SCSI XIO board"
+products = ["origin2000", "onyx2"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "null-router"
+name = "Null router board"
+products = ["origin2000", "onyx2"]
+part-numbers = ["013-1901-001", "013-1900-001"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "octane-compression"
+name = "Octane Compression board"
+products = ["octane"]
+part-numbers = ["030-0933-003"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "octane-digital-video"
+name = "Octane Digital Video board"
+products = ["octane"]
+part-numbers = ["030-0931-003", "030-0931-004", "030-0932-002"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "octane-fc-xio"
+name = "Octane Fibre Channel XIO board"
+products = ["octane"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "octane-personal-video"
+name = "Octane Personal Video board"
+products = ["octane"]
+part-numbers = ["030-1156-003"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "octane-presenter-xio"
+name = "Presenter flat-panel adapter XIO board"
+products = ["octane"]
+part-numbers = ["030-1164-003"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "octane-ultra-scsi-xio"
+name = "Ultra SCSI XIO board for Octane"
+products = ["octane"]
+part-numbers = ["013-2114-001"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "pci-cage"
+name = "Octane PCI module, three PCI slots"
+source = "QEMU's SGI machine descriptions"
+
+[[board]]
+id = "pci-carrier"
+name = "XIO carrier for PCI cards"
+products = ["origin2000", "onyx2"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "pci-dual-copper-gbe"
+name = "Dual-port copper Gigabit Ethernet board"
+products = ["octane2", "origin300", "tezro", "altix350"]
+part-numbers = ["030-2126-001"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "pci-expansion"
+name = "PCI expansion board"
+source = "QEMU's SGI machine descriptions"
+
+[[board]]
+id = "pci-fc-1pcop-a"
+name = "PCI Fibre Channel board, one copper port"
+products = ["octane", "octane2"]
+part-numbers = ["9210190"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "pci-fc-1popt-a"
+name = "PCI Fibre Channel board, one SC optical port"
+products = ["octane", "octane2"]
+part-numbers = ["9210191"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "pci-fc-1popt-b"
+name = "PCI Fibre Channel board, one LC optical port"
+products = ["octane2"]
+part-numbers = ["097-0102-001"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "pci-gigabit-ethernet"
+name = "PCI Gigabit Ethernet board, one port"
+products = ["octane", "octane2"]
+part-numbers = ["9210129", "9210283", "9210284"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "pci-rad-audio"
+name = "PCI digital audio board (RAD)"
+products = ["octane", "octane2"]
+part-numbers = ["030-0950-001", "030-0950-002"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "pci-scsi-53c810"
+name = "PCI SCSI card with an LSI 53C810"
+source = "QEMU's SGI machine descriptions"
+
+[[board]]
+id = "pci-scsi-qla1040"
+name = "PCI SCSI board with a QLogic 1040"
+products = ["octane", "origin200"]
+part-numbers = ["9980983", "9980984", "9981028"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "pci-shoehorn"
+name = "XIO adapter holding one PCI card"
+products = ["octane"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "pcix-dual-u320-scsi"
+name = "PCI-X dual Ultra320 SCSI board"
+products = ["tezro", "altix350", "prism"]
+part-numbers = ["030-1994-001"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "pcix-fc-2popt-b"
+name = "PCI-X Fibre Channel board, two LC optical ports"
+products = ["origin300"]
+part-numbers = ["013-3726-001"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "rack-router"
+name = "Router board for the Origin 2000 rack"
+products = ["origin2000"]
+part-numbers = ["030-0841-002", "030-0841-003"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "star-router"
+name = "Star router board"
+products = ["origin2000"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "x9-fc-1popt-b"
+name = "Fibre Channel XIO board for Octane2, one LC optical port"
+products = ["octane2"]
+part-numbers = ["013-3690-001"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "x9-fc-2p"
+name = "Fibre Channel XIO board for Octane, two copper ports"
+products = ["octane"]
+part-numbers = ["013-2119-001"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "xio-blank"
+name = "Blanking board for an empty XIO slot"
+products = ["origin2000"]
+part-numbers = ["013-1637-002"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "xio-fc-1p-copper"
+name = "Fibre Channel XIO adapter, one copper channel"
+products = ["origin2000", "onyx2"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "xio-fc-1p-optical"
+name = "Fibre Channel XIO adapter, one optical channel"
+products = ["origin2000", "onyx2"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "xio-tpu"
+name = "Tensor processing unit XIO board"
+products = ["origin200", "origin2000", "onyx2"]
+part-numbers = ["013-2590-003", "030-1452-003"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "xt-fc-1pcop-a"
+name = "Fibre Channel XIO board, one copper port"
+products = ["origin2000", "onyx2"]
+part-numbers = ["013-3008-001"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "xt-fc-1popt-a"
+name = "Fibre Channel XIO board, one SC optical port"
+products = ["origin2000", "onyx2"]
+part-numbers = ["013-3007-001"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "xt-fc-1popt-b"
+name = "Fibre Channel XIO board, one LC optical port"
+products = ["origin2000", "onyx2"]
+part-numbers = ["013-3859-001"]
+source = "SGI manuals and price lists, published part-number lists"
+
+[[board]]
+id = "xt-fc-2p"
+name = "Fibre Channel XIO board, two copper ports"
+products = ["origin2000", "onyx2"]
+part-numbers = ["030-0927-002"]
+source = "SGI manuals and price lists, published part-number lists"

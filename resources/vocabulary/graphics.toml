@@ -1,0 +1,260 @@
+# Graphics boards by family and board id, both stored in machine.toml. Names are what
+# listings show. A part number is given only where a source better than a parts list has it.
+
+[[graphics]]
+family = "newport"
+board = "xl24"
+name = "XL 24-bit"
+products = ["indy", "indigo2"]
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "newport"
+board = "xl8"
+name = "XL 8-bit"
+products = ["indy", "indigo2"]
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "newport"
+board = "xl8-dual"
+name = "XL 8-bit dual head"
+products = ["indy"]
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "lg1"
+board = "entry"
+name = "Entry"
+products = ["indigo-r3000", "indigo"]
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "gr2"
+board = "elan"
+name = "Express Elan"
+products = ["indigo-r3000", "indigo", "indigo2"]
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "gr2"
+board = "extreme"
+name = "Extreme"
+products = ["indigo2"]
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "gr2"
+board = "xs"
+name = "Express XS"
+products = ["indigo-r3000", "indigo"]
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "gr2"
+board = "xs24"
+name = "Express XS24"
+products = ["indigo-r3000", "indigo"]
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "gr2"
+board = "xz"
+name = "Express XZ"
+products = ["indy", "indigo", "indigo2"]
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "mgras"
+board = "emxi"
+name = "EMXI"
+products = ["octane"]
+part-numbers = ["030-1240-003"]
+slots = "Octane: XIO A, and also D for the MXI class"
+source = "SGI designation sheet 007-3852-001 and published part-number lists"
+
+[[graphics]]
+family = "mgras"
+board = "esi"
+name = "ESI"
+products = ["octane"]
+slots = "Octane: XIO A, and also D for the MXI class"
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "mgras"
+board = "esi-t"
+name = "ESI with texture"
+products = ["octane"]
+slots = "Octane: XIO A, and also D for the MXI class"
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "mgras"
+board = "essi"
+name = "ESSI"
+products = ["octane"]
+part-numbers = ["030-1240-003"]
+slots = "Octane: XIO A, and also D for the MXI class"
+source = "SGI designation sheet 007-3852-001 and published part-number lists"
+
+[[graphics]]
+family = "mgras"
+board = "high-impact"
+name = "High IMPACT"
+products = ["indigo2"]
+slots = "Octane: XIO A, and also D for the MXI class"
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "mgras"
+board = "high-impact-aa"
+name = "High IMPACT-AA"
+products = ["indigo2"]
+slots = "Octane: XIO A, and also D for the MXI class"
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "mgras"
+board = "max-impact"
+name = "Maximum IMPACT"
+products = ["indigo2"]
+slots = "Octane: XIO A, and also D for the MXI class"
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "mgras"
+board = "mxi"
+name = "MXI"
+products = ["octane"]
+part-numbers = ["030-0957-003"]
+slots = "Octane: XIO A, and also D for the MXI class"
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "mgras"
+board = "si"
+name = "Solid IMPACT (SI)"
+products = ["indigo2", "octane"]
+slots = "Octane: XIO A, and also D for the MXI class"
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "mgras"
+board = "si-t"
+name = "SI with texture"
+products = ["octane"]
+slots = "Octane: XIO A, and also D for the MXI class"
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "mgras"
+board = "ssi"
+name = "SSI"
+products = ["octane"]
+part-numbers = ["030-0957-003"]
+slots = "Octane: XIO A, and also D for the MXI class"
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "odyssey"
+board = "v10"
+name = "VPro V10"
+products = ["octane", "octane2", "fuel"]
+slots = "Octane2: XIO A and B; a second board takes D. Onyx 3000: one or two in a V-brick"
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "odyssey"
+board = "v12"
+name = "VPro V12"
+products = ["octane", "octane2", "onyx3000", "onyx350", "fuel", "tezro"]
+slots = "Octane2: XIO A and B; a second board takes D. Onyx 3000: one or two in a V-brick"
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "odyssey"
+board = "v6"
+name = "VPro V6"
+products = ["octane", "octane2"]
+slots = "Octane2: XIO A and B; a second board takes D. Onyx 3000: one or two in a V-brick"
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "odyssey"
+board = "v8"
+name = "VPro V8"
+products = ["octane", "octane2"]
+slots = "Octane2: XIO A and B; a second board takes D. Onyx 3000: one or two in a V-brick"
+source = "SGI price lists and guides, published part-number lists"
+
+[[graphics]]
+family = "kona"
+board = "ir2"
+name = "InfiniteReality2"
+products = ["onyx2"]
+slots = "Onyx 3000: pipes in a G-brick, never alongside a V-brick"
+source = "SGI InfiniteReality4 addendum 007-4525-001 and system inventories"
+
+[[graphics]]
+family = "kona"
+board = "ir2e"
+name = "InfiniteReality2E"
+products = ["onyx2"]
+slots = "Onyx 3000: pipes in a G-brick, never alongside a V-brick"
+source = "SGI InfiniteReality4 addendum 007-4525-001 and system inventories"
+
+[[graphics]]
+family = "kona"
+board = "ir3"
+name = "InfiniteReality3"
+products = ["onyx2", "onyx3000"]
+slots = "Onyx 3000: pipes in a G-brick, never alongside a V-brick"
+source = "SGI InfiniteReality4 addendum 007-4525-001 and system inventories"
+
+[[graphics]]
+family = "kona"
+board = "ir4"
+name = "InfiniteReality4"
+products = ["onyx3000", "onyx350"]
+slots = "Onyx 3000: pipes in a G-brick, never alongside a V-brick"
+source = "SGI InfiniteReality4 addendum 007-4525-001 and system inventories"
+
+[[graphics]]
+family = "crm"
+board = "o2"
+name = "O2 on-board graphics"
+products = ["o2", "o2plus"]
+source = "SGI O2 guides"
+
+[[graphics]]
+family = "psitech"
+board = "rad4"
+name = "RAD4"
+source = "QEMU's SGI machine descriptions"
+
+[[graphics]]
+family = "psitech"
+board = "rad4-km"
+name = "RAD4-KM"
+source = "QEMU's SGI machine descriptions"
+
+[[graphics]]
+family = "voyager"
+board = "x1"
+name = "FireGL X1"
+source = "QEMU's SGI machine descriptions"
+
+[[graphics]]
+family = "voyager"
+board = "x2"
+name = "FireGL X2"
+products = ["prism"]
+source = "SGI Prism user's guide 007-4701-003"
+
+[[graphics]]
+family = "voyager"
+board = "x3"
+name = "FireGL X3-256"
+products = ["prism"]
+source = "SGI Prism user's guide 007-4701-003"

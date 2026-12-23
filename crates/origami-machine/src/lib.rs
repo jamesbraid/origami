@@ -31,6 +31,7 @@ pub mod shares;
 pub mod spawn_backend;
 pub mod stores;
 pub mod supervisor;
+pub mod vocabulary;
 
 /// The error every fallible call here returns. It is `Send + Sync`, so it
 /// crosses threads and the facade's event queue; strings, I/O, TOML and JSON

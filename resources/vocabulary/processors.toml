@@ -1,0 +1,468 @@
+# Processor modules. An id is stored in machine.toml, so it never changes.
+# `products` lists where a source shows the processor; an empty list means no source.
+
+[[processor]]
+id = "itanium2-1000mhz"
+family = "Itanium 2"
+mhz = 1000
+products = ["altix350"]
+source = "SGI Altix 350 and Prism guides and price lists"
+
+[[processor]]
+id = "itanium2-1300mhz"
+family = "Itanium 2"
+mhz = 1300
+products = ["altix350"]
+source = "SGI Altix 350 and Prism guides and price lists"
+
+[[processor]]
+id = "itanium2-1400mhz"
+family = "Itanium 2"
+mhz = 1400
+products = ["altix350"]
+source = "SGI Altix 350 and Prism guides and price lists"
+
+[[processor]]
+id = "itanium2-1500mhz"
+family = "Itanium 2"
+mhz = 1500
+products = ["altix350", "prism"]
+source = "SGI Altix 350 and Prism guides and price lists"
+
+[[processor]]
+id = "madison-1600-3m"
+family = "Itanium 2"
+mhz = 1600
+cache-kib = 3072
+products = ["altix350", "prism"]
+source = "SGI Altix 350 and Prism guides and price lists; cache size from QEMU's machine descriptions"
+
+[[processor]]
+id = "r10000-150mhz-1mb"
+family = "R10000"
+mhz = 150
+cache-kib = 1024
+products = ["o2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r10000-175mhz-1mb"
+family = "R10000"
+mhz = 175
+cache-kib = 1024
+products = ["indigo2", "o2", "octane"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r10000-180mhz-1mb"
+family = "R10000"
+mhz = 180
+cache-kib = 1024
+products = ["origin200", "origin2000", "onyx2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r10000-180mhz-2mb"
+family = "R10000"
+mhz = 180
+cache-kib = 2048
+source = "QEMU's SGI machine descriptions"
+
+[[processor]]
+id = "r10000-195mhz-1mb"
+family = "R10000"
+mhz = 195
+cache-kib = 1024
+products = ["indigo2", "o2", "octane"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r10000-195mhz-4mb"
+family = "R10000"
+mhz = 195
+cache-kib = 4096
+products = ["origin2000", "onyx2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r10000-225mhz-1mb"
+family = "R10000"
+mhz = 225
+cache-kib = 1024
+products = ["o2", "octane"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r10000-225mhz-2mb"
+family = "R10000"
+mhz = 225
+cache-kib = 2048
+products = ["origin200"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r10000-250mhz-1mb"
+family = "R10000"
+mhz = 250
+cache-kib = 1024
+products = ["o2", "octane"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r10000-250mhz-2mb"
+family = "R10000"
+mhz = 250
+cache-kib = 2048
+products = ["octane"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r10000-250mhz-4mb"
+family = "R10000"
+mhz = 250
+cache-kib = 4096
+products = ["origin2000", "onyx2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r12000-270mhz-1mb"
+family = "R12000"
+mhz = 270
+cache-kib = 1024
+products = ["o2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r12000-270mhz-2mb"
+family = "R12000"
+mhz = 270
+cache-kib = 2048
+products = ["octane"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r12000-270mhz-4mb"
+family = "R12000"
+mhz = 270
+cache-kib = 4096
+products = ["origin200"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r12000-300mhz-1mb"
+family = "R12000"
+mhz = 300
+cache-kib = 1024
+products = ["o2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r12000-300mhz-2mb"
+family = "R12000"
+mhz = 300
+cache-kib = 2048
+products = ["octane"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r12000-300mhz-8mb"
+family = "R12000"
+mhz = 300
+cache-kib = 8192
+products = ["origin2000", "onyx2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r12000-350mhz-4mb"
+family = "R12000"
+mhz = 350
+cache-kib = 4096
+products = ["origin2000", "onyx2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r12000-360mhz-2mb"
+family = "R12000"
+mhz = 360
+cache-kib = 2048
+products = ["octane", "octane2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r12000-360mhz-4mb"
+family = "R12000"
+mhz = 360
+cache-kib = 4096
+products = ["origin200"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r12000-400mhz-2mb"
+family = "R12000"
+mhz = 400
+cache-kib = 2048
+products = ["o2", "o2plus", "octane", "octane2", "origin2000", "onyx2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r12000-400mhz-8mb"
+family = "R12000"
+mhz = 400
+cache-kib = 8192
+products = ["origin2000", "onyx2", "origin3200", "origin3400", "origin3800", "onyx3000"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r14000-500mhz-2mb"
+family = "R14000"
+mhz = 500
+cache-kib = 2048
+products = ["origin300", "fuel"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r14000-500mhz-8mb"
+family = "R14000"
+mhz = 500
+cache-kib = 8192
+products = ["origin2000", "onyx2", "origin300", "origin3200", "origin3400", "origin3800", "onyx3000"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r14000-550mhz-2mb"
+family = "R14000"
+mhz = 550
+cache-kib = 2048
+products = ["octane2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r14000-600mhz-2mb"
+family = "R14000"
+mhz = 600
+cache-kib = 2048
+products = ["octane2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r14000-600mhz-4mb"
+family = "R14000"
+mhz = 600
+cache-kib = 4096
+products = ["origin300", "onyx350", "fuel", "tezro"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r14000-600mhz-8mb"
+family = "R14000"
+mhz = 600
+cache-kib = 8192
+products = ["origin3200", "origin3400", "origin3800", "onyx3000"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r16000-600mhz-4mb"
+family = "R16000"
+mhz = 600
+cache-kib = 4096
+products = ["onyx350"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r16000-700mhz-4mb"
+family = "R16000"
+mhz = 700
+cache-kib = 4096
+products = ["onyx350", "origin350", "fuel", "tezro"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r16000-700mhz-8mb"
+family = "R16000"
+mhz = 700
+cache-kib = 8192
+products = ["onyx350", "tezro"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r16000-800mhz-4mb-rev22"
+family = "R16000"
+mhz = 800
+cache-kib = 4096
+products = ["onyx350", "origin350", "fuel", "tezro"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r16000-800mhz-8mb"
+family = "R16000"
+mhz = 800
+cache-kib = 8192
+products = ["onyx350", "origin350", "tezro"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r16000-800mhz-8mb-rev22"
+family = "R16000"
+mhz = 800
+cache-kib = 8192
+products = ["onyx350", "origin350", "tezro"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r16000-900mhz-8mb"
+family = "R16000"
+mhz = 900
+cache-kib = 8192
+products = ["fuel"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r16000-1000mhz-16mb"
+family = "R16000"
+mhz = 1000
+cache-kib = 16384
+products = ["onyx350", "origin350", "tezro"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r3000a-33-0m"
+family = "R3000A"
+mhz = 33
+cache-kib = 0
+products = ["indigo-r3000"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r4000-100mhz"
+family = "R4000"
+mhz = 100
+cache-kib = 0
+source = "QEMU's SGI machine descriptions"
+
+[[processor]]
+id = "r4000-100-1m"
+family = "R4000"
+mhz = 100
+cache-kib = 1024
+products = ["indy", "indigo", "indigo2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r4400-150mhz"
+family = "R4400"
+mhz = 150
+cache-kib = 1024
+products = ["indy", "indigo", "indigo2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r4400-175mhz-1mb"
+family = "R4400"
+mhz = 175
+cache-kib = 1024
+products = ["indy", "indigo2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r4400-200mhz-1mb"
+family = "R4400"
+mhz = 200
+cache-kib = 1024
+products = ["indy", "indigo2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r4400-200mhz-2mb"
+family = "R4400"
+mhz = 200
+cache-kib = 2048
+products = ["indigo2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r4400-250mhz-2mb"
+family = "R4400"
+mhz = 250
+cache-kib = 2048
+products = ["indigo2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r4600-100mhz-0mb"
+family = "R4600"
+mhz = 100
+cache-kib = 0
+products = ["indy"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r4600-133mhz-0mb"
+family = "R4600"
+mhz = 133
+cache-kib = 0
+products = ["indy"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r4600-133mhz-512kb"
+family = "R4600"
+mhz = 133
+cache-kib = 512
+products = ["indy", "indigo2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r5000-150mhz-0mb"
+family = "R5000"
+mhz = 150
+cache-kib = 0
+products = ["indy"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r5000-150mhz-512kb"
+family = "R5000"
+mhz = 150
+cache-kib = 512
+products = ["indy"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r5000-180mhz-0mb"
+family = "R5000"
+mhz = 180
+cache-kib = 0
+products = ["o2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r5000-180mhz-512kb"
+family = "R5000"
+mhz = 180
+cache-kib = 512
+products = ["indy", "o2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "r5000-200mhz-1mb"
+family = "R5000"
+mhz = 200
+cache-kib = 1024
+products = ["o2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "rm5200-300mhz-1mb"
+family = "RM5200"
+mhz = 300
+cache-kib = 1024
+products = ["o2"]
+source = "SGI price lists, published part-number lists and system inventories"
+
+[[processor]]
+id = "rm7000-350mhz-256kb"
+family = "RM7000"
+mhz = 350
+cache-kib = 256
+products = ["o2plus"]
+source = "SGI price lists, published part-number lists and system inventories"

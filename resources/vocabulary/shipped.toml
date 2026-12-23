@@ -1,0 +1,380 @@
+# What SGI sold, as far as sources show it, by product or model. A missing key is unknown.
+# Price rows are a sample: a missing combination does not show SGI never sold it.
+
+[[rule]]
+product = "indy"
+listed = false
+max-processors = 1
+cpu = [
+  { family = "R4400", mhz = 175, processors = 1 },
+  { family = "R4400", mhz = 200, processors = 1 },
+  { family = "R4600", mhz = 133, processors = 1 },
+  { family = "R4600", mhz = 100, processors = 1 },
+  { family = "R5000", mhz = 150, processors = 1 },
+  { family = "R5000", mhz = 180, processors = 1 },
+]
+graphics = [{ family = "newport", board = "xl24" }, { family = "newport", board = "xl8" }, { family = "gr2", board = "xz" }]
+source = "SGI price lists and product tables, 1995 to 2001"
+
+[[rule]]
+product = "indigo-r3000"
+listed = false
+max-processors = 1
+cpu = [
+  { family = "R3000A", mhz = 33, processors = 1 },
+]
+graphics = [{ family = "lg1", board = "entry" }, { family = "gr2", board = "xs" }, { family = "gr2", board = "xs24" }]
+source = "SGI price lists and product tables, 1993"
+
+[[rule]]
+product = "indigo"
+listed = true
+max-processors = 1
+memory-per = "system"
+min-memory-mib = 4
+max-memory-mib = 384
+cpu = [
+  { family = "R4000", mhz = 100, processors = 1 },
+]
+graphics = [{ family = "gr2", board = "elan" }, { family = "lg1", board = "entry" }, { family = "gr2", board = "xs" }, { family = "gr2", board = "xs24" }, { family = "gr2", board = "xz" }]
+source = "SGI IRIS Indigo Owner's Guide 007-9065-050; SGI price lists and product tables, 1993"
+
+[[rule]]
+product = "indigo2"
+listed = false
+max-processors = 1
+cpu = [
+  { family = "R10000", mhz = 175, processors = 1 },
+  { family = "R10000", mhz = 195, processors = 1 },
+  { family = "R4000", mhz = 100, processors = 1 },
+  { family = "R4400", mhz = 175, processors = 1 },
+  { family = "R4400", mhz = 200, processors = 1 },
+  { family = "R4400", mhz = 250, processors = 1 },
+]
+graphics = [{ family = "gr2", board = "extreme" }, { family = "mgras", board = "high-impact" }, { family = "mgras", board = "max-impact" }, { family = "mgras", board = "si" }, { family = "newport", board = "xl8" }, { family = "newport", board = "xl24" }, { family = "gr2", board = "xz" }]
+source = "SGI price lists and product tables, 1993 to 2001"
+
+[[rule]]
+product = "o2"
+listed = true
+max-processors = 1
+memory-per = "system"
+min-memory-mib = 64
+max-memory-mib = 1024
+cpu = [
+  { family = "R10000", mhz = 150, processors = 1 },
+  { family = "R10000", mhz = 175, processors = 1 },
+  { family = "R10000", mhz = 195, processors = 1 },
+  { family = "R10000", mhz = 250, processors = 1 },
+  { family = "R12000", mhz = 300, processors = 1 },
+  { family = "R12000", mhz = 400, processors = 1 },
+  { family = "R5000", mhz = 180, processors = 1 },
+  { family = "R5000", mhz = 200, processors = 1 },
+  { family = "RM5200", mhz = 300, processors = 1 },
+]
+graphics = [{ family = "crm", board = "o2" }]
+source = "SGI Remanufactured O2 Visual Workstation Product Guide (1999); O2 Hardware Reference Guide 007-3275-003 (DIMMs in equal pairs); SGI price lists and product tables, 1996 to 2002"
+
+[[rule]]
+product = "o2plus"
+listed = true
+max-processors = 1
+memory-per = "system"
+min-memory-mib = 256
+max-memory-mib = 1024
+cpu = [
+  { family = "R12000", mhz = 400, processors = 1 },
+  { family = "RM7000", mhz = 350, processors = 1 },
+]
+graphics = [{ family = "crm", board = "o2" }]
+source = "SGI O2+ announcement, August 2001; SGI price lists and product tables, 2001"
+
+[[rule]]
+product = "octane"
+listed = true
+max-processors = 2
+memory-per = "system"
+min-memory-mib = 64
+max-memory-mib = 2048
+memory-step-mib = 64
+cpu = [
+  { family = "R10000", mhz = 175, processors = 1 },
+  { family = "R10000", mhz = 175, processors = 2 },
+  { family = "R10000", mhz = 195, processors = 1 },
+  { family = "R10000", mhz = 195, processors = 2 },
+  { family = "R10000", mhz = 225, processors = 1 },
+  { family = "R10000", mhz = 250, processors = 1 },
+  { family = "R12000", mhz = 300, processors = 1 },
+  { family = "R12000", mhz = 300, processors = 2 },
+  { family = "R12000", mhz = 400, processors = 1 },
+  { family = "R12000", mhz = 400, processors = 2 },
+]
+graphics = [{ family = "mgras", board = "esi" }, { family = "mgras", board = "esi-t" }, { family = "mgras", board = "si" }, { family = "mgras", board = "si-t" }, { family = "mgras", board = "essi" }, { family = "mgras", board = "emxi" }, { family = "mgras", board = "ssi" }, { family = "mgras", board = "mxi" }]
+source = "SGI Octane Workstation Owner's Guide 007-3435-004, pages 54-55; SGI price lists and product tables, 1997 to 2003"
+
+[[rule]]
+product = "octane2"
+listed = true
+max-processors = 2
+memory-per = "system"
+min-memory-mib = 128
+max-memory-mib = 8192
+cpu = [
+  { family = "R12000", mhz = 360, processors = 1 },
+  { family = "R12000", mhz = 360, processors = 2 },
+  { family = "R12000", mhz = 400, processors = 1 },
+  { family = "R12000", mhz = 400, processors = 2 },
+]
+graphics = [{ family = "odyssey", board = "v10" }, { family = "odyssey", board = "v12" }, { family = "odyssey", board = "v6" }, { family = "odyssey", board = "v8" }]
+source = "SGI Octane2 Workstation Owner's Guide 007-4207-002, page 47; SGI price lists and product tables, 2001 to 2004"
+
+[[rule]]
+product = "origin200"
+listed = false
+max-processors = 4
+cpu = [
+  { family = "R10000", mhz = 180, processors = 1 },
+  { family = "R10000", mhz = 180, processors = 2 },
+  { family = "R10000", mhz = 180, processors = 4 },
+  { family = "R12000", mhz = 270, processors = 1 },
+  { family = "R12000", mhz = 270, processors = 2 },
+  { family = "R12000", mhz = 270, processors = 4 },
+  { family = "R12000", mhz = 360, processors = 2 },
+  { family = "R12000", mhz = 360, processors = 4 },
+]
+source = "SGI price lists and product tables, 1997 to 2002"
+
+[[rule]]
+product = "origin2000"
+listed = true
+memory-per = "node"
+max-memory-mib = 4096
+cpu = [
+  { family = "R10000", mhz = 180 },
+  { family = "R10000", mhz = 195 },
+  { family = "R12000", mhz = 300, processors = 2 },
+  { family = "R12000", mhz = 300, processors = 4 },
+  { family = "R12000", mhz = 300, processors = 8 },
+  { family = "R12000", mhz = 300, processors = 16 },
+  { family = "R12000", mhz = 300, processors = 32 },
+  { family = "R12000", mhz = 300, processors = 64 },
+  { family = "R12000", mhz = 300, processors = 128 },
+  { family = "R12000", mhz = 350, processors = 2 },
+  { family = "R12000", mhz = 350, processors = 4 },
+  { family = "R12000", mhz = 350, processors = 8 },
+  { family = "R12000", mhz = 400, processors = 2 },
+  { family = "R12000", mhz = 400, processors = 4 },
+  { family = "R12000", mhz = 400, processors = 8 },
+  { family = "R12000", mhz = 400, processors = 16 },
+  { family = "R12000", mhz = 400, processors = 32 },
+  { family = "R12000", mhz = 400, processors = 64 },
+  { family = "R12000", mhz = 400, processors = 128 },
+]
+source = "SGI Origin 2000 Theory of Operations 007-3439-002, pages 35-36; SGI price lists and product tables, 2001"
+
+[[rule]]
+product = "onyx2"
+listed = true
+memory-per = "node"
+max-memory-mib = 4096
+cpu = [
+  { family = "R10000", mhz = 180, processors = 1 },
+  { family = "R10000", mhz = 195, processors = 2 },
+  { family = "R10000", mhz = 250, processors = 2 },
+  { family = "R12000", mhz = 300, processors = 2 },
+  { family = "R12000", mhz = 300, processors = 4 },
+  { family = "R12000", mhz = 300, processors = 8 },
+  { family = "R12000", mhz = 300, processors = 16 },
+  { family = "R12000", mhz = 400, processors = 2 },
+  { family = "R12000", mhz = 400, processors = 4 },
+  { family = "R12000", mhz = 400, processors = 8 },
+  { family = "R12000", mhz = 400, processors = 16 },
+]
+graphics = [{ family = "kona", board = "ir2" }, { family = "kona", board = "ir2e" }, { family = "kona", board = "ir3" }]
+source = "SGI Origin 2000 Theory of Operations 007-3439-002, pages 35-36; SGI price lists and product tables, 1996 to 2001"
+
+[[rule]]
+product = "origin300"
+listed = true
+max-processors = 32
+memory-per = "module"
+min-memory-mib = 512
+max-memory-mib = 4096
+cpu = [
+  { family = "R14000", mhz = 500, processors = 2 },
+  { family = "R14000", mhz = 600, processors = 4 },
+]
+source = "SGI Origin 300 guides 007-4498-002; SGI Origin 300 User's Guide 007-4365-002; SGI price lists and product tables, 2001 to 2004"
+
+[[rule]]
+product = "origin3200"
+listed = true
+max-processors = 8
+memory-per = "node"
+min-memory-mib = 512
+max-memory-mib = 8192
+cpu = [
+  { family = "R12000", mhz = 400, processors = 2 },
+  { family = "R12000", mhz = 400, processors = 4 },
+  { family = "R12000", mhz = 400, processors = 8 },
+  { family = "R14000", mhz = 500, processors = 2 },
+  { family = "R14000", mhz = 500, processors = 4 },
+  { family = "R14000", mhz = 500, processors = 8 },
+]
+source = "SGI Origin 3000 configuration guide 007-4311-002; SGI Origin 3000 System Architecture 108-0240-002, pages 2-5 to 2-6; SGI price lists and product tables, 2001"
+
+[[rule]]
+product = "origin3400"
+listed = true
+max-processors = 32
+memory-per = "node"
+min-memory-mib = 512
+max-memory-mib = 8192
+cpu = [
+  { family = "R12000", mhz = 400, processors = 4 },
+  { family = "R12000", mhz = 400, processors = 8 },
+  { family = "R12000", mhz = 400, processors = 16 },
+  { family = "R12000", mhz = 400, processors = 32 },
+  { family = "R14000", mhz = 500, processors = 8 },
+  { family = "R14000", mhz = 500, processors = 16 },
+  { family = "R14000", mhz = 500, processors = 32 },
+]
+source = "SGI Origin 3000 configuration guide 007-4311-002; SGI Origin 3000 System Architecture 108-0240-002, pages 2-5 to 2-6; SGI price lists and product tables, 2001"
+
+[[rule]]
+product = "origin3800"
+listed = true
+max-processors = 512
+memory-per = "node"
+min-memory-mib = 512
+max-memory-mib = 8192
+cpu = [
+  { family = "R12000", mhz = 400, processors = 16 },
+  { family = "R12000", mhz = 400, processors = 32 },
+  { family = "R12000", mhz = 400, processors = 64 },
+  { family = "R12000", mhz = 400, processors = 128 },
+  { family = "R12000", mhz = 400, processors = 512 },
+  { family = "R14000", mhz = 500, processors = 16 },
+  { family = "R14000", mhz = 500, processors = 32 },
+  { family = "R14000", mhz = 500, processors = 64 },
+  { family = "R14000", mhz = 500, processors = 128 },
+  { family = "R14000", mhz = 500, processors = 512 },
+]
+source = "SGI Origin 3000 configuration guide 007-4311-002; SGI Origin 3000 System Architecture 108-0240-002, pages 2-5 to 2-6; SGI price lists and product tables, 2001"
+
+[[rule]]
+product = "origin3900"
+listed = false
+max-processors = 512
+memory-per = "node"
+max-memory-mib = 8192
+source = "SGI Origin 3900 Server User's Guide 007-4653-001; SGI Origin 3900 CX-brick documentation 007-4572-001, pages 3-4"
+
+[[rule]]
+product = "onyx3000"
+listed = true
+memory-per = "node"
+min-memory-mib = 512
+max-memory-mib = 8192
+cpu = [
+  { family = "R12000", mhz = 400, processors = 2 },
+  { family = "R12000", mhz = 400, processors = 4 },
+  { family = "R12000", mhz = 400, processors = 8 },
+  { family = "R12000", mhz = 400, processors = 16 },
+  { family = "R12000", mhz = 400, processors = 32 },
+  { family = "R12000", mhz = 400, processors = 64 },
+  { family = "R12000", mhz = 400, processors = 128 },
+  { family = "R12000", mhz = 400, processors = 512 },
+  { family = "R14000", mhz = 500, processors = 2 },
+  { family = "R14000", mhz = 500, processors = 4 },
+  { family = "R14000", mhz = 500, processors = 8 },
+  { family = "R14000", mhz = 500, processors = 16 },
+  { family = "R14000", mhz = 500, processors = 32 },
+  { family = "R14000", mhz = 500, processors = 64 },
+  { family = "R14000", mhz = 500, processors = 128 },
+  { family = "R14000", mhz = 500, processors = 512 },
+]
+graphics = [{ family = "kona", board = "ir3" }, { family = "kona", board = "ir4" }]
+source = "SGI Origin 3000 System Architecture 108-0240-002, pages 2-5 to 2-6; SGI price lists and product tables, 2001"
+
+[[rule]]
+product = "onyx350"
+listed = false
+memory-per = "module"
+min-memory-mib = 1024
+max-memory-mib = 8192
+source = "SGI Onyx 350 User's Guide 007-4632-001, pages 48 and 55-56"
+
+[[rule]]
+product = "origin350"
+listed = true
+memory-per = "module"
+min-memory-mib = 1024
+max-memory-mib = 8192
+cpu = [
+  { family = "R16000", mhz = 600, processors = 2 },
+  { family = "R16000", mhz = 600, processors = 4 },
+  { family = "R16000", mhz = 700, processors = 2 },
+  { family = "R16000", mhz = 700, processors = 4 },
+  { family = "R16000", mhz = 800, processors = 2 },
+  { family = "R16000", mhz = 800, processors = 4 },
+  { family = "R16000", mhz = 800, processors = 8 },
+  { family = "R16000", mhz = 1000, processors = 2 },
+  { family = "R16000", mhz = 1000, processors = 4 },
+  { family = "R16000", mhz = 1000, processors = 8 },
+]
+source = "SGI Origin 350 User's Guide 007-4566-001, pages 75-76; SGI price lists and product tables, 2006"
+
+[[rule]]
+product = "fuel"
+listed = true
+max-processors = 1
+memory-per = "system"
+min-memory-mib = 512
+max-memory-mib = 4096
+cpu = [
+  { family = "R14000", mhz = 500, processors = 1 },
+  { family = "R14000", mhz = 600, processors = 1 },
+  { family = "R16000", mhz = 800, processors = 1 },
+  { family = "R16000", mhz = 900, processors = 1 },
+]
+graphics = [{ family = "odyssey", board = "v10" }, { family = "odyssey", board = "v12" }]
+source = "SGI Fuel Visual Workstation Hardware User's Guide 007-4480-001, page 31; SGI price lists and product tables, 2003 to 2006"
+
+[[rule]]
+product = "tezro"
+listed = true
+max-processors = 4
+memory-per = "system"
+min-memory-mib = 512
+max-memory-mib = 16384
+cpu = [
+  { family = "R16000", mhz = 800, processors = 1 },
+  { family = "R16000", mhz = 800, processors = 2 },
+  { family = "R16000", mhz = 800, processors = 4 },
+  { family = "R16000", mhz = 1000, processors = 2 },
+  { family = "R16000", mhz = 1000, processors = 4 },
+]
+graphics = [{ family = "odyssey", board = "v12" }]
+source = "SGI Tezro guides 007-4564-001 and 007-4643-003; SGI Tezro rackmount guide 007-4643-003, pages 21 and 28 (8 GiB per enclosure, 16 GiB with two); SGI price lists and product tables, 2006"
+
+[[rule]]
+product = "altix350"
+listed = false
+memory-per = "module"
+min-memory-mib = 2048
+max-memory-mib = 24576
+source = "SGI Altix 350 System User's Guide 007-4660, first edition, pages 71 and 96 (system maximum is printed inconsistently)"
+
+[[rule]]
+product = "prism"
+listed = true
+memory-per = "module"
+min-memory-mib = 2048
+max-memory-mib = 24576
+cpu = [
+  { family = "Itanium 2", mhz = 1500 },
+  { family = "Itanium 2", mhz = 1600 },
+]
+graphics = [{ family = "voyager", board = "x2" }, { family = "voyager", board = "x3" }]
+source = "SGI Prism user's guides 007-4701-003 and 007-4772-001; SGI price lists and product tables, 2006"

@@ -1,0 +1,41 @@
+# Only where QEMU's names differ from the vocabulary's.
+
+[[processor]]
+id = "r10000-195mhz-1mb"
+name = "cpu0"
+arrangements = ["octane"]
+
+[[processor]]
+id = "r12000-360mhz-2mb"
+name = "cpu0"
+arrangements = ["octane2"]
+
+[[board]]
+id = "pci-scsi-53c810"
+name = "lsi53c810"
+
+[[board]]
+id = "1600sw-adapter"
+name = "1600sw-flat-panel-adapter"
+
+# Inputs the O2 requires and QEMU gives no default. An O2 was booted to IRIX
+# with these values; they are not measurements of the hardware.
+[[input]]
+starter = "o2"
+name = "password-clear-input"
+value = "1"
+
+[[input]]
+starter = "o2"
+name = "rom-at29c040a-protection"
+value = "disabled"
+
+[[input]]
+starter = "o2"
+name = "rom-at29c040a-lower-lock"
+value = "unlocked"
+
+[[input]]
+starter = "o2"
+name = "rom-at29c040a-upper-lock"
+value = "unlocked"

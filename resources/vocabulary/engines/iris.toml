@@ -1,0 +1,69 @@
+# Only where iris's names differ from the vocabulary's.
+
+[[machine]]
+arrangement = "indy"
+profile = "indy_ip24"
+
+[[machine]]
+arrangement = "indigo2"
+profile = "indigo2_ip22"
+
+[[machine]]
+arrangement = "o2"
+profile = "o2_ip32"
+
+[[machine]]
+arrangement = "octane"
+profile = "octane_ip30"
+
+[[machine]]
+arrangement = "octane2"
+profile = "octane_ip30"
+
+[[machine]]
+arrangement = "origin200"
+profile = "origin200_ip29"
+
+[[machine]]
+arrangement = "origin2000-deskside"
+profile = "origin2000_ip27"
+
+[[machine]]
+arrangement = "origin2000-rack"
+profile = "origin2000_ip27"
+
+[[machine]]
+arrangement = "onyx2-deskside"
+profile = "onyx2_ip27"
+
+[[machine]]
+arrangement = "fuel"
+profile = "fuel_ip34"
+
+[[machine]]
+arrangement = "tezro-ip53"
+profile = "tezro_ip53"
+
+[[machine]]
+arrangement = "origin3200"
+profile = "origin3200_ip35"
+
+[[machine]]
+arrangement = "onyx3000"
+profile = "onyx3000_ip35"
+
+# The iris Octane2 has stored this processor id.
+[[processor]]
+id = "r10000-195mhz-1mb"
+name = "r10000-195mhz"
+arrangements = ["octane2"]
+
+[[graphics]]
+family = "mgras"
+board = "si"
+name = "solidimpact"
+
+[[graphics]]
+family = "newport"
+board = "xl24"
+name = "newport"
