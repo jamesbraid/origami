@@ -161,6 +161,10 @@ impl Client {
 
     pub fn connect_addr(addr: SocketAddr, timeout: Duration) -> Result<Client, ClientError> {
         let s = TcpStream::connect_timeout(&addr, timeout).map_err(io_err)?;
+        // Cloned right after connect_timeout, a Windows socket can refuse shutdown as
+        // "not connected" for good. Asking for the peer first prevents it.
+        #[cfg(windows)]
+        s.peer_addr().map_err(io_err)?;
         let _ = s.set_nodelay(true);
         Self::from_stream(Stream::Tcp(s), timeout)
     }
@@ -380,5 +384,35 @@ fn into_data(r: Reply) -> Result<Value, ClientError> {
             kind: r.kind.unwrap_or(ErrorKind::Other),
             message: r.error.unwrap_or_else(|| "request failed".into()),
         })
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::net::{Shutdown, TcpListener};
+
+    /// About 1 connection in 300 went wrong, so this makes thousands.
+    #[test]
+    fn a_new_connection_can_always_be_shut_down_through_a_clone() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.read(&mut [0]);
+            }
+        });
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..250 {
+                        let client = Client::connect(port, Duration::from_secs(10)).unwrap();
+                        let clone = client.reader.get_ref().try_clone().unwrap();
+                        clone.shutdown(Shutdown::Both).unwrap();
+                    }
+                });
+            }
+        });
     }
 }
