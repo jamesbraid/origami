@@ -8,6 +8,9 @@
 //! [`Client`] and [`Server`] are plain `std::net` and threads; nothing here
 //! needs an async runtime.
 
+// The OpenAPI document is one json! literal, deeper than the default allows.
+#![recursion_limit = "256"]
+
 mod client;
 mod frame;
 mod http;

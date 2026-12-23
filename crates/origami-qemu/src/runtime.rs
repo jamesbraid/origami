@@ -2390,6 +2390,13 @@ pub fn launch(
         .collect();
     let heads = head_devices(machines, offering, file);
     check()?;
+    #[cfg(unix)]
+    for port in &file.port {
+        if let PortAddress::Unix(path) = port_address(&port.socket)? {
+            origami_machine::control::clear_listen_path(path)
+                .map_err(|error| format!("port {}: {error}", port.name))?;
+        }
+    }
     // Whatever is at these paths is a dead run's leftover, which the probe must not dial.
     #[cfg(unix)]
     let ours = private.is_none();
@@ -2609,26 +2616,38 @@ fn strip_serial_args(args: &mut Vec<String>) {
     }
 }
 
-fn bound_port_chardev(id: &str, socket: &str) -> Result<String> {
+enum PortAddress<'a> {
+    Tcp(std::net::SocketAddr),
+    Unix(&'a Path),
+}
+
+fn port_address(socket: &str) -> Result<PortAddress<'_>> {
     if let Some(addr) = socket.strip_prefix("tcp:").or_else(|| {
         (!socket.starts_with('/') && !socket.starts_with("unix:") && socket.contains(':'))
             .then_some(socket)
     }) {
-        let parsed: std::net::SocketAddr = addr
-            .parse()
-            .map_err(|_| format!("invalid TCP port binding address '{socket}'"))?;
-        Ok(format!(
-            "socket,id={id},host={},port={},server=on,wait=off",
-            parsed.ip(),
-            parsed.port()
-        ))
+        Ok(PortAddress::Tcp(addr.parse().map_err(|_| {
+            format!("invalid TCP port binding address '{socket}'")
+        })?))
     } else {
-        let path = socket.strip_prefix("unix:").unwrap_or(socket);
-        Ok(format!(
-            "socket,id={id},path={},server=on,wait=off",
-            qemu_path_option(Path::new(path))
-        ))
+        Ok(PortAddress::Unix(Path::new(
+            socket.strip_prefix("unix:").unwrap_or(socket),
+        )))
     }
+}
+
+fn bound_port_chardev(id: &str, socket: &str) -> Result<String> {
+    Ok(match port_address(socket)? {
+        PortAddress::Tcp(addr) => format!(
+            "socket,id={id},host={},port={},server=on,wait=off",
+            addr.ip(),
+            addr.port()
+        ),
+        PortAddress::Unix(path) => format!(
+            "socket,id={id},path={},server=on,wait=off",
+            qemu_path_option(path)
+        ),
+    })
 }
 
 #[cfg(unix)]

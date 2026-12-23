@@ -684,7 +684,8 @@ fn a_port_binding_can_be_removed_stopped_or_running() {
     ok(root, &unbind);
     assert!(!socket.exists());
     assert_eq!(ok(root, &["port", "ls", "-m", path]), "");
-    assert!(fail(root, &unbind).contains("port ioc3_b is not bound"));
+    let refused = fail(root, &unbind);
+    assert!(refused.contains("port ioc3_b is not bound; see origami port ls"));
 }
 
 #[cfg(not(feature = "iris"))]

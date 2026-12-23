@@ -419,9 +419,7 @@ impl PortBridge {
             Endpoint::Unix(path) => {
                 #[cfg(unix)]
                 {
-                    if path.exists() {
-                        let _ = std::fs::remove_file(&path);
-                    }
+                    origami_machine::control::clear_listen_path(&path)?;
                     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                         let _ = std::fs::create_dir_all(parent);
                     }

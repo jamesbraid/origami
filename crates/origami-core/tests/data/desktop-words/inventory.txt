@@ -34,6 +34,7 @@
 "memory: {mib}MiB per node; the guest sees it at its next boot"
 "name the graphics with --graphics PRODUCT or --graphics none"
 "network: {}"
+"port {name} is not bound; see origami port ls"
 "port {} -> {} ({})"
 "processor unchanged"
 "processor: {cpus} CPUs per node"
@@ -52,6 +53,7 @@
 "system disk target 1 is occupied"
 "this machine has no system disk target"
 "this machine was made with {}, and its node flash records the processor module, so {module} needs a new machine"
+"unbound {name}"
 "unknown forward: {name}"
 "unknown share: {name}"
 "{} is not a directory"
@@ -1478,6 +1480,7 @@
 "socket root path is too long"
 "stop the machine before {action}"
 "the previous private endpoint is still in use or invalid"
+"{} already has a listener; Origami listens there and the peripheral connects"
 
 == origami-machine/src/emu_id.rs
 "adding an emu-id"

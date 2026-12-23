@@ -321,6 +321,41 @@ impl Host {
         Ok(info)
     }
 
+    /// Close the socket of a port this runner brokers.
+    pub fn unbind_port(&self, name: &str) -> Result<serde_json::Value, Reply> {
+        let line = self.resolve_line(name).map(|line| line.name.clone());
+        let name = line.as_deref().unwrap_or(name);
+        let removed = self
+            .bridges
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(name);
+        if removed.is_some() {
+            return Ok(json!({ "name": name }));
+        }
+        let direct = self
+            .static_ports
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|p| p.name == name);
+        Err(if direct {
+            Reply::err(
+                ErrorKind::Unsupported,
+                format!("port {name} is bound directly to QEMU; stop the machine to unbind it"),
+            )
+        } else {
+            Reply::err(
+                ErrorKind::BadRequest,
+                format!("port {name} is not bound; see origami port ls"),
+            )
+        })
+    }
+
+    pub(crate) fn has_line(&self, name: &str) -> bool {
+        self.resolve_line(name).is_ok()
+    }
+
     fn resolve_line(&self, name: &str) -> Result<Arc<SerialLine>, Reply> {
         if name.is_empty() || name == LINE || name == self.primary_line {
             return self
@@ -709,6 +744,7 @@ impl Host {
                 socket,
                 protocol,
             } => ok(Reply::data(self.bind_port(&name, &socket, &protocol)?)),
+            Request::PortUnbind { name } => ok(Reply::data(self.unbind_port(&name)?)),
             Request::Logs {
                 stream,
                 since,

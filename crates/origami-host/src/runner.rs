@@ -501,7 +501,8 @@ fn host_impl(
     );
     let mut static_ports = Vec::new();
     for binding in &hosted.port_bindings {
-        if binding.name == "plp0" {
+        // A UART the host does not broker is already on its socket, inside the engine.
+        if binding.name == "plp0" || !host.has_line(&binding.name) {
             static_ports.push(binding.clone());
         } else if let Err(err) = host.bind_port(&binding.name, &binding.socket, &binding.protocol) {
             eprintln!(

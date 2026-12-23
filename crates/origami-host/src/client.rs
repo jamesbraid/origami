@@ -652,6 +652,17 @@ pub fn port_bind(
     )
 }
 
+/// Remove a peripheral port binding from a running machine.
+pub fn port_unbind(dir: &Path, name: &str) -> Result<serde_json::Value> {
+    call_json(
+        dir,
+        "port unbind",
+        &Request::PortUnbind {
+            name: name.to_owned(),
+        },
+    )
+}
+
 /// Read logs via `GET /v1/logs` if a runner answers, or `Ok(None)` when stopped.
 pub fn logs_read(
     dir: &Path,

@@ -72,6 +72,15 @@ pub fn schema() -> Value {
                     "responses": { "200": { "description": "Reply envelope with binding metadata" } }
                 }
             },
+            "/v1/port/{name}/unbind": {
+                "post": {
+                    "summary": "Remove a port binding made on the running machine",
+                    "parameters": [
+                        { "name": "name", "in": "path", "required": true, "schema": { "type": "string" } }
+                    ],
+                    "responses": { "200": { "description": "Reply envelope naming the unbound port" } }
+                }
+            },
             "/v1/serial": {
                 "get": {
                     "summary": "List active UARTs with ring offsets, lease holders, and bound sockets",

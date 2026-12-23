@@ -1238,6 +1238,11 @@ fn encode_request(req: &Request) -> (&'static str, String, Vec<u8>) {
             format!("/v1/port/{}/bind", encode_component(name)),
             serde_json::to_vec(&json!({ "socket": socket, "protocol": protocol })).unwrap(),
         ),
+        Request::PortUnbind { name } => (
+            "POST",
+            format!("/v1/port/{}/unbind", encode_component(name)),
+            Vec::new(),
+        ),
         Request::Logs {
             stream,
             since,

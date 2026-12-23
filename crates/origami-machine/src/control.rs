@@ -319,6 +319,23 @@ pub fn is_locked(dir: &Path) -> Result<bool> {
     Ok(false)
 }
 
+/// Clear a dead socket from `path` before listening there. A live one belongs
+/// to a peripheral that is itself listening, and binding would cut it off.
+#[cfg(unix)]
+pub fn clear_listen_path(path: &Path) -> io::Result<()> {
+    remove_if_stale_socket(path)?;
+    if fs::symlink_metadata(path).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            format!(
+                "{} already has a listener; Origami listens there and the peripheral connects",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 pub fn remove_if_stale_socket(path: &Path) -> io::Result<bool> {
     use std::os::unix::fs::FileTypeExt;
@@ -968,8 +985,11 @@ mod tests {
         assert_eq!(sock.extension().and_then(|e| e.to_str()), Some("sock"));
         let live = std::os::unix::net::UnixListener::bind(&sock).unwrap();
         assert!(!remove_if_stale_socket(&sock).unwrap());
+        assert!(clear_listen_path(&sock).is_err());
         assert!(sock.exists());
         drop(live);
+        clear_listen_path(&sock).unwrap();
+        assert!(!sock.exists());
         let plain = rt.join("keep.sock");
         fs::write(&plain, b"not a socket").unwrap();
         assert!(remove_if_stale_socket(&plain).is_err());

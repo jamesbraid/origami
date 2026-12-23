@@ -26,6 +26,7 @@ pub enum Change {
     SetRtc(Option<String>),
     /// Bind a secondary UART or parallel port (`plp0`) to a socket.
     BindPort(origami_machine::PortBinding),
+    UnbindPort(String),
     /// Draw on the host GPU. Refused to turn on for a machine whose boards
     /// cannot, or that another engine runs.
     SetHostGpu(bool),
@@ -66,7 +67,7 @@ impl Change {
             Self::SetGraphics(_) => "changing its graphics",
             Self::SetConsole(_) => "changing its console",
             Self::SetRtc(_) => "changing its clock",
-            Self::BindPort(_) => "changing its port bindings",
+            Self::BindPort(_) | Self::UnbindPort(_) => "changing its port bindings",
             Self::SetHostGpu(_) => "changing its GPU-accelerated graphics",
             Self::SetNvram(_) => "reading or changing its NVRAM",
             Self::SetNetwork(_) | Self::AddForward(_) | Self::RemoveForward(_) => {
@@ -261,6 +262,17 @@ impl Staged<'_> {
                     "port {} -> {} ({})",
                     binding.name, binding.socket, binding.protocol
                 ));
+                self.dirty = true;
+                Ok(())
+            }
+            Change::UnbindPort(name) => {
+                let before = self.file.port.len();
+                self.file.port.retain(|p| &p.name != name);
+                if self.file.port.len() == before {
+                    return Err(format!("port {name} is not bound; see origami port ls").into());
+                }
+                self.check()?;
+                self.report.result(format!("unbound {name}"));
                 self.dirty = true;
                 Ok(())
             }

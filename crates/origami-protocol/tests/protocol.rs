@@ -56,6 +56,9 @@ fn samples() -> Vec<Request> {
         Request::BreakLease { line: "a".into() },
         Request::Cont {},
         Request::PortList {},
+        Request::PortUnbind {
+            name: "ioc3_b".into(),
+        },
         Request::PortBind {
             name: "ioc3_b".into(),
             socket: "/tmp/dongle.sock".into(),

@@ -847,6 +847,9 @@ fn route(req: &HttpRequest) -> Result<Route, Reply> {
                 protocol: body.protocol,
             }))
         }
+        ("POST", ["v1", "port", name, "unbind"]) => Ok(Route::Rpc(Request::PortUnbind {
+            name: decode_component(name),
+        })),
         ("GET", ["v1", "serial"]) => Ok(Route::Rpc(Request::SerialList {})),
         ("POST", ["v1", "lifecycle", action]) => match *action {
             "stop" => {

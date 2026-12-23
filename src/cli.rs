@@ -119,7 +119,7 @@ pub enum Action {
         #[command(subcommand)]
         action: SerialAction,
     },
-    /// List or bind secondary UART and parallel peripheral ports
+    /// List, bind, or unbind secondary UART and parallel peripheral ports
     Port {
         #[command(subcommand)]
         action: PortAction,
@@ -580,7 +580,8 @@ pub enum SerialEncodingArg {
 pub enum PortAction {
     /// List configured and live peripheral port bindings
     Ls,
-    /// Bind a secondary UART or parallel port (plp0) to a Unix or TCP socket
+    /// Bind a secondary UART or parallel port (plp0) to a Unix or TCP socket.
+    /// Origami listens on it; the peripheral connects
     Bind {
         #[arg(value_name = "PORT")]
         port: String,
@@ -589,6 +590,13 @@ pub enum PortAction {
         /// Wire protocol (`raw` or `rfc2217`)
         #[arg(long, value_enum, default_value = "raw")]
         protocol: PortProtocol,
+    },
+    /// Remove a port binding. On a running machine this lasts until it stops.
+    /// Stop the machine to remove a saved binding
+    #[command(after_help = "Example: origami port unbind -m o200 ioc3_b")]
+    Unbind {
+        #[arg(value_name = "PORT")]
+        port: String,
     },
 }
 

@@ -31,11 +31,12 @@ pub enum Verb {
     Cont,
     PortList,
     PortBind,
+    PortUnbind,
     Logs,
 }
 
 impl Verb {
-    pub const ALL: [Verb; 25] = [
+    pub const ALL: [Verb; 26] = [
         Verb::Ping,
         Verb::Status,
         Verb::Quit,
@@ -60,6 +61,7 @@ impl Verb {
         Verb::Cont,
         Verb::PortList,
         Verb::PortBind,
+        Verb::PortUnbind,
         Verb::Logs,
     ];
 
@@ -89,6 +91,7 @@ impl Verb {
             Verb::Cont => "cont",
             Verb::PortList => "port-list",
             Verb::PortBind => "port-bind",
+            Verb::PortUnbind => "port-unbind",
             Verb::Logs => "logs",
         }
     }
@@ -197,6 +200,9 @@ pub enum Request {
         #[serde(default = "default_port_protocol")]
         protocol: String,
     },
+    PortUnbind {
+        name: String,
+    },
     Logs {
         #[serde(default = "default_log_stream")]
         stream: String,
@@ -242,6 +248,7 @@ impl Request {
             Request::Cont {} => Verb::Cont,
             Request::PortList {} => Verb::PortList,
             Request::PortBind { .. } => Verb::PortBind,
+            Request::PortUnbind { .. } => Verb::PortUnbind,
             Request::Logs { .. } => Verb::Logs,
         }
     }

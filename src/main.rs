@@ -1953,6 +1953,18 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         )?;
                     }
                 }
+                PortAction::Unbind { port } => {
+                    if origami_host::client::running(&target.control_dir)?.is_some() {
+                        let res = origami_host::client::port_unbind(&target.control_dir, &port)?;
+                        if json_out {
+                            emit_json(&res);
+                        } else {
+                            println!("unbound {port}");
+                        }
+                    } else {
+                        change(&engines, &target.dir, Change::UnbindPort(port), json_out)?;
+                    }
+                }
             }
         }
         Action::Guest { action } => {

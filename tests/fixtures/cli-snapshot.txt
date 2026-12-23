@@ -28,7 +28,7 @@ Commands:
   net      Configure networking and port forwards
   share    List, add, or remove NFS shares
   serial   Inspect, read, send, or wait on serial console lines
-  port     List or bind secondary UART and parallel peripheral ports
+  port     List, bind, or unbind secondary UART and parallel peripheral ports
   guest    Inspect, boot, execute commands, copy files, and script guest consoles
   screen   Capture screenshots, sample pixels, and wait for screen stability
   input    Send keyboard and pointer input to a running shm VM
@@ -73,7 +73,7 @@ Commands:
   net      Configure networking and port forwards
   share    List, add, or remove NFS shares
   serial   Inspect, read, send, or wait on serial console lines
-  port     List or bind secondary UART and parallel peripheral ports
+  port     List, bind, or unbind secondary UART and parallel peripheral ports
   guest    Inspect, boot, execute commands, copy files, and script guest consoles
   screen   Capture screenshots, sample pixels, and wait for screen stability
   input    Send keyboard and pointer input to a running shm VM
@@ -610,14 +610,15 @@ Options:
 === origami port --help
 exit 0
 --- stdout
-List or bind secondary UART and parallel peripheral ports
+List, bind, or unbind secondary UART and parallel peripheral ports
 
 Usage: origami port [OPTIONS] <COMMAND>
 
 Commands:
-  ls    List configured and live peripheral port bindings
-  bind  Bind a secondary UART or parallel port (plp0) to a Unix or TCP socket
-  help  Print this message or the help of the given subcommand(s)
+  ls      List configured and live peripheral port bindings
+  bind    Bind a secondary UART or parallel port (plp0) to a Unix or TCP socket. Origami listens on it; the peripheral connects
+  unbind  Remove a port binding. On a running machine this lasts until it stops. Stop the machine to remove a saved binding
+  help    Print this message or the help of the given subcommand(s)
 
 Options:
       --json                 Emit structured JSON on stdout
