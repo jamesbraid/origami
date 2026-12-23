@@ -74,7 +74,7 @@ pub enum Action {
         #[arg(short = 'l', long, value_name = "UART")]
         line: Option<String>,
     },
-    /// Open the desktop viewer window onto a running shm VM
+    /// Open the running machine in the desktop app (needs --display shm)
     Attach,
     /// Serve an RFB 3.8 (VNC) bridge over a running VM's display.sock
     Vnc {

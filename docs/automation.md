@@ -92,7 +92,8 @@ origami vnc -m my-o200 --listen 127.0.0.1:5900
 origami attach -m my-o200
 ```
 
-Closing `origami attach` or disconnecting a VNC client leaves the guest running.
+`origami attach` opens the machine in the desktop app. Choose Keep running
+when you close it. Disconnecting a VNC client also leaves the guest running.
 
 ## Offline disk inspection
 

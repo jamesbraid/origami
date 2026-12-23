@@ -18,7 +18,7 @@ Commands:
   pause    Pause a running guest
   resume   Resume a paused guest
   console  Connect to a background guest's serial console
-  attach   Open the desktop viewer window onto a running shm VM
+  attach   Open the running machine in the desktop app (needs --display shm)
   vnc      Serve an RFB 3.8 (VNC) bridge over a running VM's display.sock
   ssh      Open an SSH session to a running guest via its loopback port forward
   logs     Show runner, serial, or share logs
@@ -63,7 +63,7 @@ Commands:
   pause    Pause a running guest
   resume   Resume a paused guest
   console  Connect to a background guest's serial console
-  attach   Open the desktop viewer window onto a running shm VM
+  attach   Open the running machine in the desktop app (needs --display shm)
   vnc      Serve an RFB 3.8 (VNC) bridge over a running VM's display.sock
   ssh      Open an SSH session to a running guest via its loopback port forward
   logs     Show runner, serial, or share logs
@@ -435,7 +435,7 @@ Options:
 === origami attach --help
 exit 0
 --- stdout
-Open the desktop viewer window onto a running shm VM
+Open the running machine in the desktop app (needs --display shm)
 
 Usage: origami attach [OPTIONS]
 

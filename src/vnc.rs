@@ -68,6 +68,25 @@ fn existing_display_socket(control_dir: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Whether `candidate` is a viewer to launch. Windows and macOS ignore case, so
+/// "Origami" can name this command itself.
+fn is_viewer(candidate: &Path, own: Option<&Path>) -> bool {
+    candidate.is_file() && !own.is_some_and(|own| same_file(candidate, own))
+}
+
+/// By file identity, which does not depend on how the name was spelled.
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |path: &Path| path.metadata().ok().map(|m| (m.dev(), m.ino()));
+    id(a).is_some() && id(a) == id(b)
+}
+
+#[cfg(not(unix))]
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((dunce::canonicalize(a), dunce::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
 fn find_viewer_binary() -> Result<PathBuf> {
     if let Ok(explicit) = std::env::var("ORIGAMI_GUI") {
         if !explicit.is_empty() {
@@ -81,13 +100,15 @@ fn find_viewer_binary() -> Result<PathBuf> {
     let candidates: &[&str] = if cfg!(windows) {
         &["origami-gui.exe", "Origami.exe"]
     } else {
-        &["origami-gui", "Origami"]
+        // origami-gtk is the app the Linux packages ship.
+        &["origami-gui", "Origami", "origami-gtk"]
     };
-    if let Ok(exe) = std::env::current_exe() {
+    let own = std::env::current_exe().ok();
+    if let Some(exe) = &own {
         if let Some(dir) = exe.parent() {
             for name in candidates {
                 let p = dir.join(name);
-                if p.is_file() {
+                if is_viewer(&p, own.as_deref()) {
                     return Ok(p);
                 }
             }
@@ -97,16 +118,35 @@ fn find_viewer_binary() -> Result<PathBuf> {
         for dir in std::env::split_paths(&paths) {
             for name in candidates {
                 let p = dir.join(name);
-                if p.is_file() {
+                if is_viewer(&p, own.as_deref()) {
                     return Ok(p);
                 }
             }
         }
     }
     Err(
-        "desktop viewer binary (origami-gui) not found; build/install it next to origami or set ORIGAMI_GUI"
+        "no desktop viewer found: open the machine in the Origami app, use `origami vnc`, or set ORIGAMI_GUI"
             .into(),
     )
+}
+
+/// The command that shows the running machine in `machine_dir` with `viewer`.
+fn viewer_command(viewer: &Path, machine_dir: &Path, control_dir: &Path) -> Result<Command> {
+    let mut command = Command::new(viewer);
+    if viewer.file_stem().is_none_or(|stem| stem != "origami-gtk") {
+        command.arg(machine_dir);
+        return Ok(command);
+    }
+    // The app opens a machine by its folder, which for a disposable run is the base machine.
+    if control_dir != machine_dir {
+        return Err("the app cannot show a disposable run; use `origami vnc`".into());
+    }
+    let dir = dunce::canonicalize(machine_dir)?;
+    if let Some(library) = dir.parent() {
+        command.arg("--library").arg(library);
+    }
+    command.arg("--start").arg(&dir);
+    Ok(command)
 }
 
 /// Launch the desktop viewer onto a running `shm` VM; closing it leaves the VM running.
@@ -114,8 +154,7 @@ pub fn attach(machine_dir: &Path, control_dir: &Path) -> Result<(PathBuf, PathBu
     let sock = display_socket_for(control_dir)?;
     let viewer = find_viewer_binary()?;
     // Deliberately omit --stop-on-exit so closing the viewer detaches (State::LeftRunning).
-    let status = Command::new(&viewer)
-        .arg(machine_dir)
+    let status = viewer_command(&viewer, machine_dir, control_dir)?
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
@@ -161,6 +200,42 @@ pub fn serve_vnc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_command_is_not_taken_for_the_viewer() {
+        let dir = tempfile::tempdir().unwrap();
+        let (own, other) = (dir.path().join("origami"), dir.path().join("viewer"));
+        std::fs::write(&own, b"").unwrap();
+        std::fs::write(&other, b"").unwrap();
+        // A second name for the command, as a case-insensitive disk gives.
+        let alias = dir.path().join("Origami");
+        if !alias.exists() {
+            std::fs::hard_link(&own, &alias).unwrap();
+        }
+        assert!(!is_viewer(&alias, Some(&own)));
+        assert!(is_viewer(&other, Some(&own)));
+    }
+
+    #[test]
+    fn the_app_is_told_which_machine_to_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let machine = dunce::canonicalize(dir.path()).unwrap();
+        let app = Path::new("/usr/bin/origami-gtk");
+        let command = viewer_command(app, &machine, &machine).unwrap();
+        let args: Vec<_> = command.get_args().collect();
+        let library = machine.parent().unwrap().as_os_str();
+        assert_eq!(
+            args,
+            [
+                "--library".as_ref(),
+                library,
+                "--start".as_ref(),
+                machine.as_os_str()
+            ]
+        );
+        assert!(viewer_command(app, &machine, Path::new("/elsewhere")).is_err());
+    }
 
     #[test]
     fn an_iris_display_socket_is_found() {

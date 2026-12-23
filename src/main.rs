@@ -392,6 +392,22 @@ fn serve_iris(
     origami_iris::runner::exit_now(if exit.success() { 0 } else { 1 })
 }
 
+/// SDL runs on with nothing to draw on, so say so. It is not an error: SDL can
+/// also draw on a Linux console.
+fn no_desktop_warning(
+    display: runtime::Display,
+    is_set: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    let desktop = ["DISPLAY", "WAYLAND_DISPLAY", "SDL_VIDEODRIVER"];
+    (cfg!(target_os = "linux")
+        && matches!(display, runtime::Display::Local)
+        && !desktop.into_iter().any(is_set))
+    .then_some(
+        "no desktop session (DISPLAY and WAYLAND_DISPLAY are unset), so no window may appear; \
+         use --display vnc or --display none",
+    )
+}
+
 /// An iris machine has its board built in, so its file lists no pipe.
 fn has_graphics(file: &origami_machine::MachineFile) -> bool {
     !file.pipe.is_empty() || file.engine.id == origami_iris::ENGINE
@@ -1004,6 +1020,11 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
             }
             let offer = loaded.offering()?;
             let display = args.display.resolve_for(has_graphics(file), args.detach)?;
+            if let Some(warning) = no_desktop_warning(display, |name| {
+                std::env::var_os(name).is_some_and(|value| !value.is_empty())
+            }) {
+                eprintln!("origami: {warning}");
+            }
             if iris && iris_bin.is_none() && !args.engine_args.is_empty() {
                 return Err("--engine-arg does not apply to the linked-in iris engine".into());
             }
@@ -2872,6 +2893,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(persistent.control_dir, dir);
+    }
+
+    #[test]
+    fn a_window_with_no_desktop_is_warned_about() {
+        use super::{no_desktop_warning, runtime};
+        let warns = |set: &str| no_desktop_warning(runtime::Display::Local, |name| name == set);
+        assert_eq!(warns("").is_some(), cfg!(target_os = "linux"));
+        assert_eq!(warns("WAYLAND_DISPLAY"), None);
+        assert_eq!(warns("DISPLAY"), None);
+        assert_eq!(no_desktop_warning(runtime::Display::None, |_| false), None);
     }
 
     #[test]
