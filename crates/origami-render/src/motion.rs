@@ -91,7 +91,7 @@ impl Motion {
     }
 
     fn at_home(&self) -> bool {
-        self.q[3].abs() > 1.0 - 1e-6
+        self.q[..3] == [0.0; 3]
     }
 
     /// A settling cube that is off the still pose has somewhere to go.
@@ -351,6 +351,20 @@ mod tests {
             m.step(0.016);
         }
         assert!(!m.moving() && at_mark_pose(&m));
+    }
+
+    #[test]
+    fn a_settling_cube_returns_from_the_smallest_turn() {
+        let mut m = Motion::new(true, false, false);
+        m.step(0.03);
+        let turned = m.matrix();
+        m.configure(false, false, true);
+        for _ in 0..200 {
+            m.step(0.016);
+        }
+        assert!(!m.moving());
+        assert_ne!(m.matrix(), turned);
+        assert_eq!(m.matrix(), Motion::new(false, false, true).matrix());
     }
 
     #[test]

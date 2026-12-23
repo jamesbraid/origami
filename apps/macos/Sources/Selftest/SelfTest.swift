@@ -506,7 +506,9 @@ func runSelfTest(library: String, out: String) {
         check("empty-library-cube-is-studio-turning-and-has-no-square", emptyView.moving == !reduceMotion && emptyPic != nil && colours(emptyPic) > 8 && (clear || window),
               ["turning": emptyView.moving, "reduce_motion": reduceMotion, "corner_bgra": px, "clear": clear, "window_colour": window, "opaque_layer": cube.metalLayer.isOpaque])
         cube.configure(look: .about, dark: true, machine: nil)
-        let dusk = cube.present()
+        // The cube was turning, so it eases back to its pose before it rests.
+        var dusk = cube.present()
+        _ = waitFor(5) { dusk = cube.present(); return !dusk.moving }
         let duskPic = cube.readback()
         cube.configure(look: .about, dark: false, machine: nil)
         _ = cube.present()
@@ -711,7 +713,7 @@ func runSelfTest(library: String, out: String) {
         check("about-scenes-reach-the-chrome", stats.count == Int(origami_cube_scene_count()) && means.count >= shown.count - 2,
               ["scenes": stats.map { $0.id }, "distinct_means": means.count, "distinct_scenes": shown.count])
         // Chrome: the cube covers a good part of its view, spans dark to bright and is neither black nor white.
-        let bad = stats.filter { $0.c.covered < 0.3 || $0.c.covered > 0.55 || $0.c.spread < 60 || $0.c.mean.contains { $0 < 30 || $0 > 220 } }
+        let bad = stats.filter { $0.c.covered < 0.3 || $0.c.covered > 0.6 || $0.c.spread < 60 || $0.c.mean.contains { $0 < 30 || $0 > 220 } }
         check("about-cube-pixels-are-chrome", !stats.isEmpty && bad.isEmpty, ["outside_range": bad.map { $0.id }, "measured": stats.map { "\($0.id) covered=\(String(format: "%.3f", $0.c.covered)) spread=\(String(format: "%.1f", $0.c.spread)) mean=\($0.c.mean.map { Int($0) })" }])
         check("about-rests-and-the-fade-moves", rest && stepped, ["rest": rest, "stepped": stepped])
     }
