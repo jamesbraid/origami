@@ -6,7 +6,7 @@ use origami_machine::describe::{Difference, Problem};
 use origami_machine::dir::MachineDir;
 use origami_machine::model::Machine;
 use origami_machine::{control, disk_format, missing_image, read_machine, stores};
-use origami_machine::{write_machine, Build, Description, MachineFile, Result};
+use origami_machine::{write_machine, Build, Description, Drive, MachineFile, Result};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -51,12 +51,15 @@ struct View<'a> {
     engines: &'a [&'a dyn Engine],
     dir: MachineDir,
     file: MachineFile,
+    /// What the engine it is on builds, or why that is not known. None for a
+    /// machine that is on no engine yet.
+    current: std::result::Result<Option<Arc<Description>>, String>,
     stand_ins: &'a [String],
 }
 
 impl<'a> View<'a> {
     fn read(engines: &'a [&'a dyn Engine], dir: &Path, stand_ins: &'a [String]) -> Result<Self> {
-        let file = read_machine(dir)?;
+        let mut file = read_machine(dir)?;
         for name in stand_ins {
             let recorded = |part: &&origami_machine::Part| part.at == *name;
             let part = file.part.iter().find(recorded);
@@ -68,18 +71,29 @@ impl<'a> View<'a> {
                 .into());
             }
         }
+        let id = &file.engine.id;
+        let engine = engines.iter().find(|e| e.info().id == *id);
+        let current = match engine {
+            _ if id.is_empty() => Ok(None),
+            Some(engine) => engine
+                .describe()
+                .map(Some)
+                .map_err(|error| error.to_string()),
+            None => Err("this Origami does not have it".into()),
+        };
+        // What an earlier file leaves to its engine is the same on another.
+        if let Ok(Some(machines)) = &current {
+            if let Ok(build) = machines.build(&file.machine) {
+                file.record_processor(&build);
+            }
+        }
         Ok(Self {
             engines,
             dir: MachineDir::new(dir),
             file,
+            current,
             stand_ins,
         })
-    }
-
-    /// The engine the machine is on, if this Origami has it.
-    fn current(&self) -> Option<&'a dyn Engine> {
-        let id = &self.file.engine.id;
-        self.engines.iter().copied().find(|e| e.info().id == *id)
     }
 
     fn option(&self, engine: &dyn Engine) -> EngineOption {
@@ -98,6 +112,9 @@ impl<'a> View<'a> {
             }
         };
         option.problems = machines.check(&self.file);
+        if !option.remembered {
+            option.problems.extend(self.unknown_engine());
+        }
         let Ok(build) = machines.build(&self.file.machine) else {
             return option;
         };
@@ -105,9 +122,29 @@ impl<'a> View<'a> {
         option.problems.extend(problems);
         option.differences = differences;
         self.check_drives(engine, &mut option);
+        if option.remembered {
+            option.differences.extend(self.unseen_writes(engine));
+        }
         self.check_stores(&machines, &build, &mut option);
         self.check_rules(engine, &machines, &build, &mut option);
         option
+    }
+
+    /// Why no other engine may take the machine: what its own one keeps for it
+    /// cannot be told.
+    fn unknown_engine(&self) -> Option<Problem> {
+        let from = &self.file.engine.id;
+        let message = match &self.current {
+            Err(error) => format!(
+                "the machine last ran on {from}, which may hold disk changes or NVRAM no other \
+                 engine reads: {error}"
+            ),
+            Ok(Some(_)) if self.file.machine.processor.is_none() => {
+                format!("the machine names no processor, and {from} cannot say which it has")
+            }
+            Ok(_) => return None,
+        };
+        Some(Problem::new("engine", "system", message))
     }
 
     fn check_drives(&self, engine: &dyn Engine, option: &mut EngineOption) {
@@ -117,11 +154,7 @@ impl<'a> View<'a> {
             let formats = known.iter().find(|f| kind_name(f.kind) == drive.kind);
             let image = self.dir.resolve(&drive.image);
             let format = disk_format(&image);
-            // Only a move to another engine can leave writes behind.
-            let others = self.engines.iter().filter(|_| !option.remembered);
-            let held_by = others
-                .map(|other| (other.info().id, other))
-                .find(|(other, engine)| other != id && engine.holds_writes(&self.dir, drive));
+            let held_by = self.held_by_another(engine, drive);
             let name = &drive.name;
             let message = match (formats, held_by) {
                 (None, _) => format!("{id} has no {} drive for {name}", drive.kind),
@@ -133,15 +166,38 @@ impl<'a> View<'a> {
                     "{id} cannot read the {format} image of {name} as a {}",
                     drive.kind
                 ),
-                (_, Some((other, _))) => format!(
-                    "{other} holds what the guest wrote to {name} outside its image, where {id} \
-                     would not see it"
-                ),
+                // Refused only on a move, which would leave the writes behind.
+                (_, Some(message)) if !option.remembered => message,
                 _ => continue,
             };
             let part = format!("drive/{name}");
             option.problems.push(Problem::new("drive", &part, message));
         }
+    }
+
+    /// Which engine other than `engine` holds guest writes to `drive`, in words.
+    fn held_by_another(&self, engine: &dyn Engine, drive: &Drive) -> Option<String> {
+        let id = engine.info().id;
+        let mut others = self.engines.iter().filter(|other| other.info().id != id);
+        let other = others.find(|other| other.holds_writes(&self.dir, drive))?;
+        Some(format!(
+            "{} holds what the guest wrote to {} outside its image, where {id} would not see it",
+            other.info().id,
+            drive.name
+        ))
+    }
+
+    /// What the engine the machine is on does not see of its disks, left by a
+    /// start on another. One that has writes of its own is where the guest is.
+    fn unseen_writes(&self, engine: &dyn Engine) -> Vec<Difference> {
+        let mine = |drive: &&Drive| !engine.holds_writes(&self.dir, drive);
+        let drives = self.file.drive.iter().filter(mine);
+        drives
+            .filter_map(|drive| {
+                let message = self.held_by_another(engine, drive)?;
+                Some(Difference::new(&format!("drive/{}", drive.name), message))
+            })
+            .collect()
     }
 
     fn check_stores(&self, machines: &Description, build: &Build, option: &mut EngineOption) {
@@ -163,15 +219,14 @@ impl<'a> View<'a> {
         if option.remembered {
             return;
         }
-        let current = self.current().and_then(|engine| {
-            let theirs = engine.describe().ok()?;
-            let build = theirs.build(&self.file.machine).ok()?;
-            Some((theirs, build))
+        let current = self.current.as_ref().ok().and_then(|theirs| {
+            let theirs = theirs.as_ref()?;
+            Some((theirs, theirs.build(&self.file.machine).ok()?))
         });
         let missing = stores::missing(self.dir.path(), build);
         for store in &missing {
             let part = format!("store/{}", store.name);
-            let had = |(_, theirs): &(Arc<Description>, Build)| {
+            let had = |(_, theirs): &(&Arc<Description>, Build)| {
                 theirs.stores.iter().any(|s| s.name == store.name)
             };
             if current.as_ref().is_some_and(had) {
@@ -191,7 +246,7 @@ impl<'a> View<'a> {
             let topology = machines.topology(&build.topology);
             topology.is_some_and(|topology| topology.own_state)
         };
-        if own(machines, build) || own(&theirs, &their_build) {
+        if own(machines, build) || own(theirs, &their_build) {
             let message = format!(
                 "{from} and {} keep this machine's NVRAM and flash in ways the other does not read",
                 option.engine
@@ -199,15 +254,6 @@ impl<'a> View<'a> {
             option
                 .problems
                 .push(Problem::new("state", "system", message));
-        }
-        if self.file.machine.processor.is_none() && build.processor != their_build.processor {
-            let message = format!(
-                "{} fits a {}, not the {} the machine has under {from}",
-                option.engine, build.processor, their_build.processor
-            );
-            option
-                .differences
-                .push(Difference::new("processor", message));
         }
     }
 
@@ -265,8 +311,9 @@ impl<'a> View<'a> {
             (None, Some(chosen)) => {
                 let machines = self.engines[chosen].describe()?;
                 let build = machines.build(&self.file.machine)?;
-                let (problems, differences) =
+                let (problems, mut differences) =
                     machines.check_parts(&build, &self.file, self.stand_ins);
+                differences.extend(self.unseen_writes(self.engines[chosen]));
                 let option = EngineOption {
                     engine: ids[chosen].clone(),
                     problems,
@@ -276,6 +323,9 @@ impl<'a> View<'a> {
                 (chosen, option)
             }
             (None, None) => {
+                if let Some(problem) = self.unknown_engine() {
+                    return Err(problem.message.into());
+                }
                 let options = self.engines.iter().map(|engine| self.option(*engine));
                 let options: Vec<_> = options.collect();
                 let able = options.iter().position(|o| o.problems.is_empty());
@@ -335,35 +385,49 @@ pub fn engine_report(options: &[EngineOption]) -> Report {
     report
 }
 
-/// A machine put on an engine. Dropping it puts the machine back on the
-/// engine it was on, as a failed start wants, unless [`keep`](Self::keep) says
-/// it runs. Stores made for the new engine stay.
-#[derive(Debug)]
-pub struct Chosen {
+/// A machine put on an engine. Dropping it puts the machine back on the one
+/// it was on, unless [`keep`](Self::keep) says it runs or the guest wrote to it.
+pub struct Chosen<'a> {
     /// The engine's place in the list given.
     pub engine: usize,
     pub differences: Vec<Difference>,
-    /// The machine and the engine it was on, where this changed it.
-    before: Option<(PathBuf, String)>,
+    moved: Option<Moved<'a>>,
 }
 
-impl Chosen {
+/// A machine this put on `to`, and the engine it was on.
+struct Moved<'a> {
+    dir: PathBuf,
+    before: String,
+    to: &'a dyn Engine,
+}
+
+impl Chosen<'_> {
     pub fn keep(&mut self) {
-        self.before = None;
+        self.moved = None;
     }
 }
 
-impl Drop for Chosen {
+impl Moved<'_> {
+    fn undo(&self) -> Result<()> {
+        let _lock = control::lock_for_edit(&self.dir, "changing its engine")?;
+        let mut file = read_machine(&self.dir)?;
+        let dir = MachineDir::new(&self.dir);
+        // Only the engine that holds the guest's writes sees them.
+        if file.drive.iter().any(|d| self.to.holds_writes(&dir, d)) {
+            return Ok(());
+        }
+        file.engine.switch(&self.before);
+        write_machine(&self.dir, &file)
+    }
+}
+
+impl Drop for Chosen<'_> {
     fn drop(&mut self) {
-        let Some((dir, before)) = self.before.take() else {
+        let Some(moved) = self.moved.take() else {
             return;
         };
-        let undone = control::lock_for_edit(&dir, "changing its engine").and_then(|_lock| {
-            let mut file = read_machine(&dir)?;
-            file.engine.switch(&before);
-            write_machine(&dir, &file)
-        });
-        if let Err(error) = undone {
+        if let Err(error) = moved.undo() {
+            let before = &moved.before;
             eprintln!("warning: could not put the machine back on {before}: {error}");
         }
     }
@@ -371,40 +435,49 @@ impl Drop for Chosen {
 
 /// Which of `engines` to run the machine in `dir` on, without changing it:
 /// see [`put_on_engine`].
-pub fn choose_engine(
-    engines: &[&dyn Engine],
+pub fn choose_engine<'a>(
+    engines: &[&'a dyn Engine],
     dir: &Path,
     wanted: Option<&str>,
     stand_ins: &[String],
-) -> Result<Chosen> {
+) -> Result<Chosen<'a>> {
     let (engine, differences) = View::read(engines, dir, stand_ins)?.choose(wanted)?;
     Ok(Chosen {
         engine,
         differences,
-        before: None,
+        moved: None,
     })
 }
 
-/// Put the stopped machine in `dir` on the engine `wanted` names, or on the
-/// one it is on already, or on the first that can run it. Creates the stores
-/// that engine needs and the machine has never had. An engine that cannot run
-/// it is an error that says why and names one that can.
-pub fn put_on_engine(
-    engines: &[&dyn Engine],
+/// Put the stopped machine in `dir` on the engine `wanted` names, else its own,
+/// else the first that can run it, and create the stores it has never had.
+pub fn put_on_engine<'a>(
+    engines: &[&'a dyn Engine],
     dir: &Path,
     wanted: Option<&str>,
     stand_ins: &[String],
-) -> Result<Chosen> {
-    let mut chosen = choose_engine(engines, dir, wanted, stand_ins)?;
-    let engine = engines[chosen.engine];
-    let id = engine.info().id;
-    if read_machine(dir)?.engine.id == id {
+) -> Result<Chosen<'a>> {
+    let id = |chosen: &Chosen| engines[chosen.engine].info().id;
+    let chosen = choose_engine(engines, dir, wanted, stand_ins)?;
+    if read_machine(dir)?.engine.id == id(&chosen) {
         return Ok(chosen);
     }
+    // Asked again under the lock: another client may have changed the machine.
     let _lock = control::lock_for_edit(dir, "changing its engine")?;
-    let mut file = read_machine(dir)?;
-    let machines = engine.describe()?;
-    let build = machines.build(&file.machine)?;
+    let view = View::read(engines, dir, stand_ins)?;
+    let (index, differences) = view.choose(wanted)?;
+    let mut chosen = Chosen {
+        engine: index,
+        differences,
+        moved: None,
+    };
+    let (engine, id) = (engines[index], id(&chosen));
+    let mut file = view.file;
+    if file.engine.id == id {
+        return Ok(chosen);
+    }
+    let build = engine.describe()?.build(&file.machine)?;
+    file.record_processor(&build);
     let missing = stores::missing(dir, &build);
     let engine_stores = EngineStores(engine);
     stores::add(
@@ -424,6 +497,10 @@ pub fn put_on_engine(
         }
         return Err(error);
     }
-    chosen.before = Some((dir.to_path_buf(), before));
+    chosen.moved = Some(Moved {
+        dir: dir.to_path_buf(),
+        before,
+        to: engine,
+    });
     Ok(chosen)
 }

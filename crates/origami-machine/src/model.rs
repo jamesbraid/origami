@@ -294,7 +294,7 @@ impl Machine {
             nodes: build.nodes,
             processor: ProcessorChoice {
                 cpus_per_node: build.cpus_per_node[0],
-                module: build.selects_processor.then(|| build.processor.id.clone()),
+                module: Some(build.processor.id.clone()),
             },
             memory: MemoryChoice {
                 per_node_mib: memory_per_node.unwrap_or(profiles::default_memory(build)),

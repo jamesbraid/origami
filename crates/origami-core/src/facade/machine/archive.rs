@@ -843,43 +843,48 @@ mod tests {
     }
 
     #[test]
-    fn an_import_forgets_an_engine_this_app_does_not_have() {
+    fn an_import_leaves_out_nothing_another_engine_holds() {
         let (root, _core, machine) = fixture();
+        let source = std::path::Path::new(machine.key());
+        fs::create_dir_all(source.join("drives")).unwrap();
+        fs::write(source.join("drives/disk.raw"), [7; 512]).unwrap();
+        let mut file = origami_machine::read_machine(source).unwrap();
+        let drive = serde_json::json!({
+            "name": "system", "type": "disk", "image": "drives/disk.raw", "bus": 0, "target": 1,
+        });
+        file.drive.push(serde_json::from_value(drive).unwrap());
+        origami_machine::write_machine(source, &file).unwrap();
         let exported = root.path().join("staged/Indy");
         assert_eq!(
             machine.export_snapshot(&exported).unwrap().wait(None),
             OperationState::Succeeded
         );
-        let library = root.path().join("imported");
         let second = Core::new(
-            Config::new(&library),
+            Config::new(root.path().join("imported")),
             vec![Arc::new(FakeEngine::new())],
             None,
         )
         .unwrap();
-        let host = "format = 1\nengine = \"gone\"\n[engines.gone]\nspeed = 2\n";
+        let import = |name: &str| second.import_snapshot(&exported, name).unwrap().wait(None);
+        let refused = |name: &str| match import(name) {
+            OperationState::Failed(error) => assert_eq!(error.kind, ErrorKind::Unsupported),
+            state => panic!("{name}: {state:?}"),
+        };
+        // Its NVRAM may be in a form only that engine reads.
+        fs::write(
+            exported.join("host.toml"),
+            "format = 1\nengine = \"gone\"\n",
+        )
+        .unwrap();
+        refused("Gone");
+
+        let host = "format = 1\n[[drive]]\nname = \"system\"\nimage = \"drives/disk.raw\"\n";
         fs::write(exported.join("host.toml"), host).unwrap();
-        // Disk changes in the other engine's form cannot be carried over.
-        fs::create_dir(exported.join("state/overlays")).unwrap();
-        let run = second.import_snapshot(&exported, "Kept").unwrap();
-        assert!(
-            matches!(run.wait(None), OperationState::Failed(error) if error.kind == ErrorKind::Unsupported)
-        );
-        fs::remove_dir(exported.join("state/overlays")).unwrap();
-
-        let run = second.import_snapshot(&exported, "Other").unwrap();
-        assert_eq!(run.wait(None), OperationState::Succeeded);
-        let engine = origami_machine::read_machine(&library.join("Other"))
-            .unwrap()
-            .engine;
-        assert_eq!(engine.id, "fake");
-        assert!(engine.others["gone"].contains_key("speed"));
-        // One library cannot hold the same machine ID twice.
-        fs::remove_dir_all(library.join("Other")).unwrap();
-
-        fs::remove_file(exported.join("host.toml")).unwrap();
-        let run = second.import_snapshot(&exported, "Bare").unwrap();
-        assert_eq!(run.wait(None), OperationState::Succeeded);
+        let writes = exported.join("drives/disk.raw.diff.chd");
+        fs::write(&writes, b"writes").unwrap();
+        refused("Writes");
+        fs::remove_file(writes).unwrap();
+        assert_eq!(import("Bare"), OperationState::Succeeded);
     }
 
     #[test]

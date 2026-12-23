@@ -6,7 +6,7 @@
 use crate::error::{Kind, Kinded};
 use crate::model::{EngineChoice, FirmwareRecord, FirstBoot};
 use crate::{
-    graphics, migrate, profiles, vocabulary, Drive, Identity, Machine, MachineFile, Network,
+    graphics, migrate, profiles, vocabulary, Build, Drive, Identity, Machine, MachineFile, Network,
     OptionBoard, Part, PortBinding, Result, Share,
 };
 use serde::{Deserialize, Serialize};
@@ -227,6 +227,14 @@ impl Texts {
 }
 
 impl MachineFile {
+    /// Name the processor `build` fits where the file leaves it to an
+    /// engine's default, which another engine need not share.
+    pub fn record_processor(&mut self, build: &Build) {
+        let id = || vocabulary::get().processor_id(&build.processor.id, &build.topology);
+        let processor = &mut self.machine.processor;
+        processor.get_or_insert_with(|| id().to_owned());
+    }
+
     /// The system serial number, where the machine records one of its own.
     pub fn serial(&self) -> Option<&str> {
         let part = || self.part.iter().find(|part| part.at == "system");

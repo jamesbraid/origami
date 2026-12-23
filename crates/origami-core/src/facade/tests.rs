@@ -4844,6 +4844,27 @@ fn a_start_on_another_engine_is_remembered_only_when_it_succeeds() {
 
     assert!(machine.set_engine("third").is_err());
     assert_eq!(current(), ("other".into(), "other".into()));
-    machine.set_engine("fake").unwrap();
+
+    // One that wrote to a disk keeps the machine, as only it sees the writes.
+    let image = Path::new(&key).join("disk.img");
+    std::fs::write(&image, [0; 512]).unwrap();
+    let mut file = origami_machine::read_machine(Path::new(&key)).unwrap();
+    let drive = serde_json::json!({
+        "name": "system", "type": "disk", "image": "disk.img", "bus": 0, "target": 1,
+    });
+    file.drive.push(serde_json::from_value(drive).unwrap());
+    origami_machine::write_machine(Path::new(&key), &file).unwrap();
+    let waiting = f.engine.wait_for_cancel_in_launch();
+    let start = machine.start_on(Some("fake"), &[]).unwrap();
+    waiting.recv_timeout(WAIT).unwrap();
+    let overlay = origami_machine::sha256_hex(b"0:1");
+    let overlay = Path::new(&key).join("state/fake-overlays").join(overlay);
+    std::fs::create_dir_all(&overlay).unwrap();
+    machine.stop(StopKind::Clean).unwrap();
+    assert_eq!(start.wait(Some(WAIT)), OperationState::Cancelled);
     assert_eq!(current(), ("fake".into(), "fake".into()));
+
+    std::fs::remove_dir_all(overlay).unwrap();
+    machine.set_engine("other").unwrap();
+    assert_eq!(current(), ("other".into(), "other".into()));
 }

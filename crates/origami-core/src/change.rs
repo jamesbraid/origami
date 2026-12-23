@@ -423,7 +423,12 @@ impl Staged<'_> {
     fn set_processor(&mut self, module: Option<&str>, cpus_per_node: Option<u32>) -> Result<()> {
         let machines = self.check()?;
         let offer = self.build(&machines)?;
-        if let Some(module) = module.filter(|module| *module != offer.processor.id) {
+        let same = |module: &&str| {
+            let option =
+                origami_machine::profiles::processor_option(&machines, &offer.topology, module);
+            option.is_ok_and(|option| option.id == offer.processor.id)
+        };
+        if let Some(module) = module.filter(|module| !same(module)) {
             return Err(format!(
                 "this machine was made with {}, and its node flash records the processor \
                  module, so {module} needs a new machine",

@@ -1360,7 +1360,7 @@ exit 0
 --- stdout
 origin200: 1 CPU, 1 node, 256MiB per node
 graphics: none
-processor: 180 MHz R10000, 1 MB secondary cache
+processor: 180 MHz R10000, 1 MB secondary cache (r10000-180mhz-1mb)
 shipped: not known whether SGI sold it this way
 state: <ROOT>/origin200_1/state
 console: ioc3_a
@@ -1379,14 +1379,14 @@ exit 0
 === origami config validate -m <ROOT>/origin200_1
 exit 0
 --- stdout
-valid: origin200-1 (1 CPU)
+valid: origin200-1 (1 CPU, r10000-180mhz-1mb)
 --- stderr
 === origami info -m <ROOT>/origin2000_8
 exit 0
 --- stdout
 origin2000: 8 CPUs, 4 nodes, 256MiB per node
 graphics: none
-processor: 180 MHz R10000, 1 MB secondary cache
+processor: 180 MHz R10000, 1 MB secondary cache (r10000-180mhz-1mb)
 shipped: as SGI sold it
 state: <ROOT>/origin2000_8/state
 console: ioc3_a
@@ -1405,14 +1405,14 @@ exit 0
 === origami config validate -m <ROOT>/origin2000_8
 exit 0
 --- stdout
-valid: origin2000-8 (8 CPUs)
+valid: origin2000-8 (8 CPUs, r10000-180mhz-1mb)
 --- stderr
 === origami info -m <ROOT>/origin300_2
 exit 0
 --- stdout
 origin300: 2 CPUs, 1 node, 512MiB per node
 graphics: none
-processor: 500 MHz R14000, 2 MB secondary cache
+processor: 500 MHz R14000, 2 MB secondary cache (r14000-500mhz-2mb)
 shipped: as SGI sold it
 state: <ROOT>/origin300_2/state
 console: l1
@@ -1431,7 +1431,7 @@ exit 0
 === origami config validate -m <ROOT>/origin300_2
 exit 0
 --- stdout
-valid: origin300-2 (2 CPUs)
+valid: origin300-2 (2 CPUs, r14000-500mhz-2mb)
 --- stderr
 === origami info -m <ROOT>/octane_impact
 exit 0
@@ -1439,7 +1439,7 @@ exit 0
 octane: 1 CPU, 1 node, 128MiB per node
 graphics: Solid IMPACT (SI) (si) in widget-11, Crossbow port 11, the default graphics port
   fidelity: implemented
-processor: 195 MHz R10000, 1 MB secondary cache
+processor: 195 MHz R10000, 1 MB secondary cache (r10000-195mhz-1mb)
 shipped: as SGI sold it
 state: <ROOT>/octane_impact/state
 console: ioc3_a
@@ -1458,7 +1458,7 @@ exit 0
 === origami config validate -m <ROOT>/octane_impact
 exit 0
 --- stdout
-valid: octane-impact (1 CPU)
+valid: octane-impact (1 CPU, r10000-195mhz-1mb)
 --- stderr
 === origami info -m <ROOT>/octane2_vpro
 exit 0
@@ -1466,7 +1466,7 @@ exit 0
 octane2: 1 CPU, 1 node, 256MiB per node
 graphics: VPro V12 (v12) in widget-11, Crossbow port 11, the default graphics port
   fidelity: implemented
-processor: 360 MHz R12000, 2 MB secondary cache
+processor: 360 MHz R12000, 2 MB secondary cache (r12000-360mhz-2mb)
 shipped: as SGI sold it
 state: <ROOT>/octane2_vpro/state
 console: ioc3_a
@@ -1485,7 +1485,7 @@ exit 0
 === origami config validate -m <ROOT>/octane2_vpro
 exit 0
 --- stdout
-valid: octane2-vpro (1 CPU)
+valid: octane2-vpro (1 CPU, r12000-360mhz-2mb)
 --- stderr
 === origami info -m <ROOT>/onyx2_infinite_reality
 exit 0
@@ -1499,7 +1499,7 @@ graphics: InfiniteReality2 (ir2) in io4, XIO slot 4, Crossbow widget 8: the desk
   display: dg5-8
   fidelity: approximated
   limitation: a GE14-2 presents the GE14-4's board words
-processor: 180 MHz R10000, 1 MB secondary cache
+processor: 180 MHz R10000, 1 MB secondary cache (r10000-180mhz-1mb)
 shipped: not known whether SGI sold it this way
 state: <ROOT>/onyx2_infinite_reality/state
 console: ioc3_a
@@ -1518,7 +1518,7 @@ exit 0
 === origami config validate -m <ROOT>/onyx2_infinite_reality
 exit 0
 --- stdout
-valid: onyx2-infinite-reality (4 CPUs)
+valid: onyx2-infinite-reality (4 CPUs, r10000-180mhz-1mb)
 --- stderr
 === origami info -m <ROOT>/fuel_1
 exit 0
@@ -1526,7 +1526,7 @@ exit 0
 fuel: 1 CPU, 1 node, 512MiB per node
 graphics: VPro V12 (v12) in widget-13, the graphics connector at XBridge widget 13
   fidelity: implemented
-processor: 500 MHz R14000, 2 MB secondary cache
+processor: 500 MHz R14000, 2 MB secondary cache (r14000-500mhz-2mb)
 shipped: as SGI sold it
 state: <ROOT>/fuel_1/state
 console: l1
@@ -1545,7 +1545,7 @@ exit 0
 === origami config validate -m <ROOT>/fuel_1
 exit 0
 --- stdout
-valid: fuel-1 (1 CPU)
+valid: fuel-1 (1 CPU, r14000-500mhz-2mb)
 --- stderr
 === origami config show -m no-such-machine
 exit 1
@@ -1652,7 +1652,7 @@ exit 0
 --- stdout
 origin200: 1 CPU, 1 node, 256MiB per node
 graphics: none
-processor: 180 MHz R10000, 1 MB secondary cache
+processor: 180 MHz R10000, 1 MB secondary cache (r10000-180mhz-1mb)
 shipped: not known whether SGI sold it this way
 state: <ROOT>/origin200_1/state
 console: ioc3_a
@@ -1702,7 +1702,7 @@ exit 0
 --- stdout
 origin200: 1 CPU, 1 node, 256MiB per node
 graphics: none
-processor: 180 MHz R10000, 1 MB secondary cache
+processor: 180 MHz R10000, 1 MB secondary cache (r10000-180mhz-1mb)
 shipped: not known whether SGI sold it this way
 state: <ROOT>/console/state
 console: ioc3_a

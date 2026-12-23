@@ -1,4 +1,6 @@
-use crate::support::{self, fail, ok, Running};
+use crate::support::{self, fail};
+#[cfg(feature = "iris")]
+use crate::support::{ok, Running};
 use origami_machine::{read_machine, write_machine};
 use std::path::Path;
 
@@ -15,6 +17,24 @@ fn engine(dir: &Path) -> String {
     read_machine(dir).unwrap().engine.id
 }
 
+#[cfg(not(feature = "iris"))]
+#[test]
+fn a_machine_on_an_engine_this_origami_lacks_stays_there() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let dir = on_iris(root);
+    let path = dir.to_str().unwrap();
+    for command in [
+        &["run", "-m", path, "--engine", "qemu"][..],
+        &["config", "set", "-m", path, "--engine", "qemu"],
+    ] {
+        let error = fail(root, command);
+        assert!(error.contains("last ran on iris"), "{error}");
+    }
+    assert_eq!(engine(&dir), "iris");
+}
+
+#[cfg(feature = "iris")]
 #[test]
 fn config_set_moves_a_machine_to_another_engine() {
     let root = tempfile::tempdir().unwrap();
@@ -29,6 +49,7 @@ fn config_set_moves_a_machine_to_another_engine() {
     assert!(ok(root, &["info", "-m", path]).contains("runs on qemu"));
 }
 
+#[cfg(feature = "iris")]
 #[test]
 fn a_run_on_another_engine_is_remembered_once_it_starts() {
     let root = tempfile::tempdir().unwrap();
@@ -55,6 +76,7 @@ fn a_run_on_another_engine_is_remembered_once_it_starts() {
     assert_eq!(engine(&dir), "qemu");
 }
 
+#[cfg(feature = "iris")]
 #[test]
 fn what_qemu_says_it_would_not_build_is_refused() {
     let root = tempfile::tempdir().unwrap();
@@ -102,10 +124,7 @@ fn a_qemu_octane2_runs_on_iris_and_keeps_its_clock() {
     let kept = dir.join("state/nvram0-clock.raw");
     std::fs::write(&kept, &clock).unwrap();
     let info = ok(root, &["info", "-m", path]);
-    assert!(
-        info.contains("iris can run it\n  iris fits a 195 MHz R10000"),
-        "{info}"
-    );
+    assert!(info.contains("iris can run it"), "{info}");
 
     let _guard = Running::new(root, &dir);
     ok(

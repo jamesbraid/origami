@@ -102,12 +102,19 @@ impl Core {
                 let engine = &inner.engines[index];
                 let id = engine.info().id;
                 if id != file.engine.id {
-                    // Saved disk changes are in the other engine's own form.
-                    if has_overlays(&stage) {
+                    // Another engine may not read its NVRAM or its disk changes.
+                    let from = &file.engine.id;
+                    if !from.is_empty() {
                         return Err(CoreError::new(
                             ErrorKind::Unsupported,
-                            "The archive's engine is unavailable, and it holds disk changes only \
-                             that engine reads.",
+                            format!("The archive's machine last ran on {from}, which cannot run it here."),
+                        ));
+                    }
+                    if has_overlays(&stage)? {
+                        return Err(CoreError::new(
+                            ErrorKind::Unsupported,
+                            "The archive holds disk changes, and does not say which engine reads \
+                             them.",
                         ));
                     }
                     file.engine.switch(&id);
@@ -183,10 +190,25 @@ fn reject_overlay_state(root: &Path) -> CoreResult<()> {
     Ok(())
 }
 
-fn has_overlays(root: &Path) -> bool {
-    ["state/overlays", "state/iris-overlays"]
-        .iter()
-        .any(|name| root.join(name).exists())
+/// Whether any engine holds guest writes outside the images: in its own
+/// folder, or in a file beside one.
+fn has_overlays(root: &Path) -> std::io::Result<bool> {
+    let folders = ["state/overlays", "state/iris-overlays"];
+    if folders.iter().any(|name| root.join(name).exists()) {
+        return Ok(true);
+    }
+    let drives = match fs::read_dir(root.join("drives")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        drives => drives?,
+    };
+    for entry in drives {
+        let name = entry?.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".diff.chd") || name.ends_with(".overlay") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn rebind_overlays(

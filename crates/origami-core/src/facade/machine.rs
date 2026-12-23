@@ -2147,7 +2147,7 @@ impl MachineInner {
     }
 
     /// Put the machine on its engine and do `then`. If that fails the machine
-    /// goes back.
+    /// goes back, unless the guest wrote to it there.
     fn on_engine(
         &self,
         engine: Option<&str>,
@@ -2157,6 +2157,9 @@ impl MachineInner {
         let engines: Vec<_> = self.shared.engines.iter().map(|e| &**e).collect();
         let mut chosen = crate::put_on_engine(&engines, self.dir.path(), engine, stand_ins)
             .map_err(CoreError::machine)?;
+        for difference in &chosen.differences {
+            eprintln!("note: {}", difference.message);
+        }
         let before = self.engine();
         let now = self.shared.engines[chosen.engine].clone();
         let changed = now.info().id != before.info().id;
@@ -2168,8 +2171,12 @@ impl MachineInner {
         if result.is_ok() {
             chosen.keep();
         } else if changed {
+            let moved = engines[chosen.engine].info().id;
             drop(chosen);
-            *self.engine.lock().unwrap() = before;
+            let left = origami_machine::read_machine(self.dir.path());
+            if left.map_or(true, |file| file.engine.id != moved) {
+                *self.engine.lock().unwrap() = before;
+            }
             let _ = self.reload();
         }
         result

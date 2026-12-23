@@ -64,6 +64,11 @@ impl Fixture {
         options.into_iter().nth(1).unwrap()
     }
 
+    fn refused(&self, wanted: Option<&str>, stand_ins: &[String]) -> String {
+        let chosen = put_on_engine(&self.engines(), &self.dir, wanted, stand_ins);
+        chosen.err().unwrap().to_string()
+    }
+
     /// The one problem the other engine has with the machine.
     fn problem(&self) -> (String, String) {
         let problems = self.other_option().problems;
@@ -170,24 +175,84 @@ fn a_drive_the_other_engine_cannot_see_whole_stops_a_switch() {
 #[test]
 fn a_refusal_names_an_engine_that_can_run_the_machine() {
     let f = fixture(|machines| machines.topologies.retain(|t| t.name != "fake"));
-    let error = put_on_engine(&f.engines(), &f.dir, Some("other"), &[]).unwrap_err();
-    let error = error.to_string();
+    let error = f.refused(Some("other"), &[]);
     assert!(
         error.starts_with("other cannot run it: other has no topology 'fake'"),
         "{error}"
     );
     assert!(error.ends_with("\nfake can run it"), "{error}");
-    let error = put_on_engine(&f.engines(), &f.dir, Some("third"), &[]).unwrap_err();
-    assert!(error.to_string().contains("it has fake, other"), "{error}");
+    let error = f.refused(Some("third"), &[]);
+    assert!(error.contains("it has fake, other"), "{error}");
     assert_eq!(f.current(), "fake");
 }
 
 #[test]
-fn a_machine_on_no_engine_here_goes_to_the_first_that_can_run_it() {
+fn a_machine_whose_engine_is_missing_stays_where_it_is() {
     let f = fixture(|_| ());
     f.edit(|file| file.engine.switch("gone"));
+    let options = engine_options(&f.engines(), &f.dir, &[]).unwrap();
+    assert!(options.iter().all(|option| !option.problems.is_empty()));
+    for wanted in [None, Some("fake")] {
+        let error = f.refused(wanted, &[]);
+        assert!(error.contains("last ran on gone"), "{error}");
+    }
+    assert_eq!(f.current(), "gone");
+
+    // One that has run nowhere goes to the first that can run it.
+    f.edit(|file| file.engine.switch(""));
     let chosen = put_on_engine(&f.engines(), &f.dir, None, &[]).unwrap();
     assert_eq!((chosen.engine, f.current().as_str()), (0, "fake"));
+}
+
+/// Fit another processor by default, and still take the fake's.
+fn another_default_processor(machines: &mut Description) {
+    let processors = &mut machines.topologies[0].processors;
+    let mut own = processors[0].clone();
+    own.id = "other-cpu".into();
+    processors[0].default = false;
+    processors.insert(0, own);
+}
+
+#[test]
+fn a_switch_keeps_the_processor_the_machine_had() {
+    let f = fixture(another_default_processor);
+    let named = read_machine(&f.dir).unwrap().machine.processor;
+    assert_eq!(named.as_deref(), Some("fake-cpu"));
+
+    // An earlier Origami left the default out.
+    f.edit(|file| file.machine.processor = None);
+    assert_eq!(f.other_option().differences, []);
+    let mut chosen = put_on_engine(&f.engines(), &f.dir, Some("other"), &[]).unwrap();
+    chosen.keep();
+    assert_eq!(read_machine(&f.dir).unwrap().machine.processor, named);
+
+    let f = fixture(|machines| {
+        another_default_processor(machines);
+        machines.topologies[0].processors.truncate(1);
+    });
+    f.edit(|file| file.machine.processor = None);
+    let (part, message) = f.problem();
+    assert_eq!(part, "processor");
+    assert!(message.contains("fake-cpu"), "{message}");
+}
+
+#[test]
+fn a_failed_start_leaves_the_machine_with_what_the_guest_wrote() {
+    let f = fixture(|_| ());
+    let image = f.root.path().join("disk.img");
+    fs::write(&image, [0; 512]).unwrap();
+    f.edit(|file| file.drive.push(f.disk(image.to_str().unwrap())));
+    let chosen = put_on_engine(&f.engines(), &f.dir, Some("other"), &[]).unwrap();
+    let overlay = origami_machine::sha256_hex(b"0:1");
+    fs::create_dir_all(f.dir.join("state/other-overlays").join(overlay)).unwrap();
+    drop(chosen);
+    assert_eq!(f.current(), "other");
+
+    // Put on the first by hand, it says what it does not see.
+    f.edit(|file| file.engine.switch("fake"));
+    let chosen = put_on_engine(&f.engines(), &f.dir, None, &[]).unwrap();
+    let said = &chosen.differences[0].message;
+    assert!(said.contains("other holds what the guest wrote"), "{said}");
 }
 
 #[test]
@@ -201,19 +266,16 @@ fn a_recorded_part_needs_a_stand_in_and_a_serial_does_not() {
             ..Default::default()
         });
     });
-    let error = put_on_engine(&f.engines(), &f.dir, None, &[]).unwrap_err();
-    assert!(
-        error.to_string().contains("processor/0 with revision 2.6"),
-        "{error}"
-    );
+    let error = f.refused(None, &[]);
+    assert!(error.contains("processor/0 with revision 2.6"), "{error}");
     let options = |f: &Fixture| engine_options(&f.engines(), &f.dir, &[]).unwrap();
     assert_eq!(options(&f)[0].stand_ins_needed(), ["processor/0"]);
     let stand_ins = ["processor/0".to_string()];
     let chosen = put_on_engine(&f.engines(), &f.dir, None, &stand_ins).unwrap();
     let parts: Vec<_> = chosen.differences.iter().map(|d| d.part.as_str()).collect();
     assert_eq!(parts, ["processor/0", "processor/0"]);
-    let error = put_on_engine(&f.engines(), &f.dir, None, &["memory/0".into()]).unwrap_err();
-    assert!(error.to_string().contains("needs no stand-in"), "{error}");
+    let error = f.refused(None, &["memory/0".into()]);
+    assert!(error.contains("needs no stand-in"), "{error}");
 
     // A stand-in would not make up for a store of the wrong size.
     fs::write(f.dir.join("state/flash0.raw"), [0; 8]).unwrap();

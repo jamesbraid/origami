@@ -326,17 +326,10 @@ fn an_octane2_moves_between_qemu_and_iris_as_the_same_machine() {
     let before = definition();
     fs::write(dir.join("state/nvram0.raw"), OCTANE_NVRAM).unwrap();
 
-    for (id, processor) in [
-        ("iris", "iris fits a 195 MHz R10000"),
-        ("qemu", "qemu fits a 360 MHz R12000"),
-    ] {
+    for id in ["iris", "qemu"] {
         let mut chosen = put_on_engine(&engines, &dir, Some(id), &[]).unwrap();
         chosen.keep();
-        let said: Vec<_> = chosen.differences.iter().map(|d| &d.message).collect();
-        assert!(
-            said.len() == 1 && said[0].starts_with(processor),
-            "{said:?}"
-        );
+        assert_eq!(chosen.differences, []);
         assert_eq!(read_machine(&dir).unwrap().engine.id, id);
         assert_eq!(definition(), before);
     }
@@ -361,7 +354,7 @@ fn an_o2_stays_on_the_engine_that_keeps_its_state() {
         problems,
         ["qemu and iris keep this machine's NVRAM and flash in ways the other does not read"]
     );
-    put_on_engine(&[&qemu, &iris], &dir, Some("iris"), &[]).unwrap_err();
+    assert!(put_on_engine(&[&qemu, &iris], &dir, Some("iris"), &[]).is_err());
     assert_eq!(read_machine(&dir).unwrap().engine.id, "qemu");
 }
 

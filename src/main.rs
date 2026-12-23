@@ -467,18 +467,6 @@ fn iris_available() -> bool {
     cfg!(feature = "iris") || matches!(resolve_iris_bin(origami_iris::ENGINE, None), Ok(Some(_)))
 }
 
-/// `file` with the processor of `build` named, which an engine that has
-/// another default would otherwise replace.
-fn with_processor(
-    file: &origami_machine::MachineFile,
-    build: &origami_machine::Build,
-) -> origami_machine::MachineFile {
-    let mut file = file.clone();
-    let processor = &mut file.machine.processor;
-    processor.get_or_insert_with(|| build.processor.id.clone());
-    file
-}
-
 fn resolve_iris_bin(engine: &str, flag: Option<&Path>) -> Result<Option<PathBuf>> {
     if engine != origami_iris::ENGINE {
         return match flag {
@@ -1108,11 +1096,13 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 );
             }
             let offer = loaded.build()?;
-            let named = iris_bin.as_ref().map(|_| with_processor(file, &offer));
-            let file = named.as_ref().unwrap_or(file);
-            if named.is_some() {
-                origami_iris::external::resolve(file)?;
+            // An external iris has defaults of its own.
+            let mut file = file.clone();
+            if iris_bin.is_some() {
+                file.record_processor(&offer);
+                origami_iris::external::resolve(&file)?;
             }
+            let file = &file;
             let display = args.display.resolve_for(
                 graphics::has_graphics(
                     &file.pipe,
@@ -1339,8 +1329,9 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
             }
             if effective_engine == origami_iris::ENGINE {
                 refuse_qemu_clock(args.icount.is_some(), args.rtc.as_deref())?;
-                let named = with_processor(file, &offer);
-                let file = &named;
+                let mut file = file.clone();
+                file.record_processor(&offer);
+                let file = &file;
                 let display = args.display.resolve(!file.pipe.is_empty())?;
                 if let Some(bin) = &iris_bin {
                     return serve_external_iris(

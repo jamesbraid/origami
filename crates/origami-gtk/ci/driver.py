@@ -1312,7 +1312,7 @@ def engines():
         a.wait("the engines", lambda: radio("iris").get("found"), 30, 0.5)
         rows = {r["name"]: r["subtitle"] for r in a.req("rows settings.engine-row").get("rows", [])}
         check("an engine that cannot run the machine is greyed out and says why",
-              radio("iris").get("sensitive") is False and "NVRAM" in rows.get("settings.engine-row.iris", ""), rows)
+              radio("iris").get("sensitive") is False and "no processor module" in rows.get("settings.engine-row.iris", ""), rows)
         check("the machine's own engine is chosen", radio("qemu").get("active") and radio("qemu").get("sensitive"), radio("qemu"))
         shot("engines-o2")
         close()
