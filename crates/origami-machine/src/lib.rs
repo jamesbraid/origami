@@ -194,6 +194,9 @@ pub struct Clock {
     /// The `-rtc clock=` that goes with instruction counting.
     #[serde(rename = "default-rtc", default)]
     pub default_rtc: Option<String>,
+    /// Whether the counted clock is paced to the host (`align=on,sleep=on`).
+    #[serde(rename = "default-icount-sleep", default)]
+    pub default_icount_sleep: bool,
 }
 
 impl Offering {

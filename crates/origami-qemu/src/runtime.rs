@@ -1204,9 +1204,19 @@ fn launch_arguments(
         .transpose()?
         .map(|spec| spec.qemu_rtc_arg());
     if let Some((shift, default_rtc)) = counted_clock {
+        // Unpaced, guest time runs away from the host's.
+        let pace = if offering
+            .clock
+            .as_ref()
+            .is_some_and(|c| c.default_icount_sleep)
+        {
+            "on"
+        } else {
+            "off"
+        };
         args.extend([
             "-icount".into(),
-            format!("shift={shift},align=off,sleep=off"),
+            format!("shift={shift},align={pace},sleep={pace}"),
             "-rtc".into(),
             rtc_arg.unwrap_or_else(|| format!("clock={default_rtc}")),
         ]);
@@ -3555,6 +3565,24 @@ mod tests {
         let (args, option) = launch("origin200-1");
         assert!(!args.iter().any(|a| a == "-icount" || a == "-rtc"));
         assert!(!option.contains("rom-image"), "{option}");
+    }
+
+    #[test]
+    fn a_catalogue_that_paces_the_count_launches_with_align_and_sleep_on() {
+        let machines = test_machines();
+        let mut offer = preset(&machines, "o2").unwrap().clone();
+        offer.clock.as_mut().unwrap().default_icount_sleep = true;
+        let args = arguments(
+            &machines,
+            Path::new("/machine"),
+            &machine(&offer),
+            &offer,
+            Display::None,
+        )
+        .unwrap();
+        assert!(args
+            .windows(2)
+            .any(|p| p == ["-icount", "shift=3,align=on,sleep=on"]));
     }
 
     #[test]

@@ -285,7 +285,10 @@ and a ROM part with its protection `disabled` and both boot blocks `unlocked`.
 The drives sit on the first onboard SCSI controller, which QEMU calls
 `aic0.0`, so `drive attach --type disk --target 1` works as on the other
 machines. A run counts instructions (`-icount shift=3`, with the virtual-time
-clock): the O2 takes about five minutes to reach the IRIX login.
+clock). With a QEMU whose catalogue asks for it, the count is paced to the host
+clock (`align=on,sleep=on`), so IRIX keeps the right time; an older QEMU runs it
+unpaced and the guest clock runs fast. The O2 takes one to two minutes to reach
+the IRIX login.
 
 A new O2's PROM talks on the graphics head, not the serial line, and
 `origami config nvram` does not know the O2's NVRAM yet. Run with `--display vnc` or
