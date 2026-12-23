@@ -103,21 +103,17 @@ pub fn graphical_desktop_input_and_vnc(cfg: &WorkflowConfig) -> Result<(), Strin
     if connected.is_err() {
         failures.push(format!("origami vnc did not listen on {listen}"));
     } else if let Ok(mut tcp) = TcpStream::connect(&listen) {
-        let _ = tcp.set_read_timeout(Some(Duration::from_secs(2)));
-        let mut banner = [0u8; 12];
-        match tcp.read_exact(&mut banner) {
-            Ok(()) if banner.starts_with(b"RFB 003.") => {
-                let _ = tcp.write_all(b"RFB 003.008\n");
-            }
-            Ok(()) => failures.push(format!("unexpected VNC banner: {banner:?}")),
-            Err(e) => failures.push(format!("VNC banner read failed: {e}")),
+        if let Err(e) = check_vnc_non_black(&mut tcp) {
+            failures.push(format!("VNC frame check failed: {e}"));
         }
     }
     let _ = vnc.kill();
     let _ = vnc.wait();
 
     // Closed-loop pointer move + cropped screenshot.
-    let _ = sb.json(["input", "move", "-m", &id, "100", "100"]);
+    if let Err(e) = sb.json(["input", "move", "-m", &id, "100", "100"]) {
+        failures.push(format!("input move: {e}"));
+    }
     let shot_path = sb.root.join("shot.png");
     match sb.ok([
         OsStr::new("screen"),
@@ -209,6 +205,74 @@ pub fn dual_engine_qemu_vs_iris(cfg: &WorkflowConfig) -> Result<(), String> {
     }
 
     finish_checks(failures)
+}
+
+fn check_vnc_non_black(tcp: &mut TcpStream) -> Result<(), String> {
+    tcp.set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| e.to_string())?;
+    let mut banner = [0u8; 12];
+    tcp.read_exact(&mut banner).map_err(|e| e.to_string())?;
+    if !banner.starts_with(b"RFB 003.") {
+        return Err(format!("unexpected VNC banner: {banner:?}"));
+    }
+    tcp.write_all(b"RFB 003.008\n").map_err(|e| e.to_string())?;
+    let mut ntypes = [0u8; 1];
+    tcp.read_exact(&mut ntypes).map_err(|e| e.to_string())?;
+    let mut types = vec![0u8; ntypes[0] as usize];
+    tcp.read_exact(&mut types).map_err(|e| e.to_string())?;
+    if !types.contains(&1) {
+        return Err(format!("VNC server did not offer None auth: {types:?}"));
+    }
+    tcp.write_all(&[1]).map_err(|e| e.to_string())?;
+    let mut sec_result = [0u8; 4];
+    tcp.read_exact(&mut sec_result).map_err(|e| e.to_string())?;
+    if u32::from_be_bytes(sec_result) != 0 {
+        return Err(format!("VNC security handshake failed: {sec_result:?}"));
+    }
+    tcp.write_all(&[1]).map_err(|e| e.to_string())?;
+    let mut init = [0u8; 24];
+    tcp.read_exact(&mut init).map_err(|e| e.to_string())?;
+    let w = u16::from_be_bytes([init[0], init[1]]);
+    let h = u16::from_be_bytes([init[2], init[3]]);
+    let name_len = u32::from_be_bytes([init[20], init[21], init[22], init[23]]) as usize;
+    let mut name = vec![0u8; name_len];
+    tcp.read_exact(&mut name).map_err(|e| e.to_string())?;
+    // Request a 32bpp raw update covering the full desktop to confirm non-black pixels.
+    let req_w = w.min(1280);
+    let req_h = h.min(1024);
+    let mut req = Vec::with_capacity(18);
+    req.extend_from_slice(&[2, 0, 0, 1]);
+    req.extend_from_slice(&0i32.to_be_bytes());
+    req.extend_from_slice(&[3, 0]);
+    req.extend_from_slice(&0u16.to_be_bytes());
+    req.extend_from_slice(&0u16.to_be_bytes());
+    req.extend_from_slice(&req_w.to_be_bytes());
+    req.extend_from_slice(&req_h.to_be_bytes());
+    tcp.write_all(&req).map_err(|e| e.to_string())?;
+    let mut hdr = [0u8; 4];
+    tcp.read_exact(&mut hdr).map_err(|e| e.to_string())?;
+    if hdr[0] != 0 {
+        return Err(format!("unexpected RFB message type {}", hdr[0]));
+    }
+    let rects = u16::from_be_bytes([hdr[2], hdr[3]]);
+    let mut any_non_black = false;
+    let bpp = (init[4] / 8).max(1) as usize;
+    for _ in 0..rects {
+        let mut rh = [0u8; 12];
+        tcp.read_exact(&mut rh).map_err(|e| e.to_string())?;
+        let rw = u16::from_be_bytes([rh[4], rh[5]]) as usize;
+        let rht = u16::from_be_bytes([rh[6], rh[7]]) as usize;
+        let mut px = vec![0u8; rw * rht * bpp];
+        tcp.read_exact(&mut px).map_err(|e| e.to_string())?;
+        if px.iter().any(|&b| b != 0) {
+            any_non_black = true;
+            break;
+        }
+    }
+    if !any_non_black {
+        return Err(format!("VNC {w}x{h} update was entirely black"));
+    }
+    Ok(())
 }
 
 fn pick_free_port() -> Result<u16, String> {

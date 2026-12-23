@@ -616,15 +616,24 @@ pub fn peripheral_dongle_and_identity(
             let stop_flag = stop_flag.clone();
             thread::spawn(move || run_mock_dongle(sock, stats, stop_flag))
         };
-        let _ = wait_until("mock dongle connected", Duration::from_secs(2), || {
+        if let Err(e) = wait_until("mock dongle connected", Duration::from_secs(2), || {
             stats.lock().unwrap().connected
-        });
+        }) {
+            failures.push(format!("mock dongle wait failed: {e}"));
+        }
         thread::sleep(Duration::from_millis(200));
-        let tty_cmd = "stty -F /dev/ttyd2 19200 cs8 -parenb -cstopb raw 2>/dev/null || stty 19200 cs8 -parenb -cstopb raw < /dev/ttyd2; printf '%.80s' 'DONGLE_REQ_0123456789012345678901234567890123456789012345678901234567890123456789' > /dev/ttyd2";
-        let _ = sb.json(["guest", "exec", "-m", &id, tty_cmd]);
+        let tty_cmd = "stty 19200 cs8 -parenb -cstopb clocal -ixon -ixoff raw < /dev/ttyd2; printf '%.80s' 'DONGLE_REQ_0123456789012345678901234567890123456789012345678901234567890123456789' > /dev/ttyd2";
+        if let Err(e) = sb.json(["guest", "exec", "-m", &id, "--timeout-ms", "15000", tty_cmd]) {
+            let tail = sb
+                .ok(["logs", "-m", &id, "-s", "serial", "-n", "40"])
+                .unwrap_or_default();
+            failures.push(format!("rfc2217 guest tty_cmd exec failed: {e}\nserial tail:\n{tail}"));
+        }
         thread::sleep(Duration::from_millis(800));
         stop_flag.store(true, std::sync::atomic::Ordering::Release);
-        let _ = mock.join();
+        if mock.join().is_err() {
+            failures.push("mock dongle thread panicked".into());
+        }
         let st = stats.lock().unwrap().clone();
         if !st.connected {
             failures.push(format!("mock dongle could not connect to {}", dongle_sock.display()));
@@ -662,10 +671,18 @@ pub fn live_triage_and_nonlocking_gdb(
         failures.push(format!("debug status missing live gdb_port: {status}"));
     }
 
-    if let Err(e) = s.sandbox.json(["debug", "regs", "-m", id]) {
-        failures.push(format!("debug regs: {e}"));
+    match s.sandbox.json(["debug", "regs", "-m", id]) {
+        Ok(v) => {
+            let has_gpr = v["groups"]["gpr"]
+                .as_array()
+                .is_some_and(|a| a.len() >= 32);
+            if !has_gpr {
+                failures.push(format!("debug regs missing gpr entries: {v}"));
+            }
+        }
+        Err(e) => failures.push(format!("debug regs: {e}")),
     }
-    if let Err(e) = s.sandbox.json([
+    match s.sandbox.json([
         "debug",
         "mem",
         "-m",
@@ -675,13 +692,29 @@ pub fn live_triage_and_nonlocking_gdb(
         "64",
         "--physical",
     ]) {
-        failures.push(format!("debug mem: {e}"));
+        Ok(v) => {
+            let len = v["hex"].as_str().map(str::len).unwrap_or(0);
+            if len < 128 && v["bytes"].as_array().is_none_or(|a| a.len() < 64) {
+                failures.push(format!("debug mem returned short payload: {v}"));
+            }
+        }
+        Err(e) => failures.push(format!("debug mem: {e}")),
     }
-    if let Err(e) = s.sandbox.json(["debug", "tlb", "-m", id, "--cpu", "0"]) {
-        failures.push(format!("debug tlb: {e}"));
+    match s.sandbox.json(["debug", "tlb", "-m", id, "--cpu", "0"]) {
+        Ok(v) => {
+            if v.get("entries").is_none() {
+                failures.push(format!("debug tlb missing entries: {v}"));
+            }
+        }
+        Err(e) => failures.push(format!("debug tlb: {e}")),
     }
-    if let Err(e) = s.sandbox.json(["debug", "jit", "-m", id]) {
-        failures.push(format!("debug jit: {e}"));
+    match s.sandbox.json(["debug", "jit", "-m", id]) {
+        Ok(v) => {
+            if v.get("raw").is_none() && v.get("storm").is_none() {
+                failures.push(format!("debug jit missing stats: {v}"));
+            }
+        }
+        Err(e) => failures.push(format!("debug jit: {e}")),
     }
 
     // Extract `/unix` offline from the read-only base disk and run `debug crash`.
@@ -719,13 +752,24 @@ pub fn live_triage_and_nonlocking_gdb(
         ) {
             Ok(mut gdb) => {
                 let _ = gdb.set_read_timeout(Some(Duration::from_millis(500)));
-                let _ = gdb.write_all(b"$qSupported#37");
-                let _ = gdb.flush();
+                gdb.write_all(b"$qSupported#37")
+                    .and_then(|_| gdb.flush())
+                    .map_err(|e| format!("gdb qSupported write: {e}"))?;
                 let mut buf = [0u8; 256];
-                let _ = gdb.read(&mut buf);
+                match gdb.read(&mut buf) {
+                    Ok(n) if n > 0 => {
+                        let reply = String::from_utf8_lossy(&buf[..n]);
+                        if !reply.contains('+') && !reply.contains('$') {
+                            failures.push(format!("unexpected gdb qSupported reply: {reply:?}"));
+                        }
+                    }
+                    Ok(_) => failures.push("gdb qSupported returned EOF".into()),
+                    Err(e) => failures.push(format!("gdb qSupported read: {e}")),
+                }
                 // QEMU's all-stop gdbstub halts on RSP attach; resume while keeping TCP open.
-                let _ = gdb.write_all(b"$c#63");
-                let _ = gdb.flush();
+                gdb.write_all(b"$c#63")
+                    .and_then(|_| gdb.flush())
+                    .map_err(|e| format!("gdb resume write: {e}"))?;
                 let _ = gdb.read(&mut buf);
 
                 if let Err(e) = s.sandbox.json(["debug", "regs", "-m", id]) {
@@ -754,19 +798,41 @@ pub fn live_triage_and_nonlocking_gdb(
         }
     }
 
-    // Start a spinloop in the guest and check `debug hang`.
-    let spin_pid = s
-        .sandbox
-        .json([
-            "guest",
-            "exec",
-            "-m",
-            id,
-            "sh -c 'while :; do :; done' >/dev/null 2>&1 & echo $!",
-        ])
-        .ok()
-        .and_then(|v| v["stdout"].as_str().map(|t| t.trim().to_owned()))
-        .unwrap_or_default();
+    // Push a tiny static MIPS32 BE ELF (`b self; nop`) so PC stays pinned during `debug hang`.
+    let spin_path = s.sandbox.root.join("wf_spin");
+    fs::write(&spin_path, spinloop_elf()).map_err(|e| e.to_string())?;
+    let mut spin_pid = String::new();
+    if let Err(e) = s.sandbox.json([
+        OsStr::new("guest"),
+        OsStr::new("cp"),
+        OsStr::new("-m"),
+        OsStr::new(id),
+        spin_path.as_os_str(),
+        OsStr::new("guest:/var/tmp/wf_spin"),
+    ]) {
+        failures.push(format!("push spinloop ELF: {e}"));
+    } else {
+        spin_pid = s
+            .sandbox
+            .json([
+                "guest",
+                "exec",
+                "-m",
+                id,
+                "chmod 755 /var/tmp/wf_spin; /var/tmp/wf_spin </dev/null >/dev/null 2>&1 & echo $!",
+            ])
+            .ok()
+            .and_then(|v| {
+                v["stdout"]
+                    .as_str()
+                    .and_then(|t| t.lines().rev().find(|l| !l.trim().is_empty()))
+                    .map(|l| l.trim().to_owned())
+            })
+            .unwrap_or_default();
+        if spin_pid.is_empty() || !spin_pid.chars().all(|c| c.is_ascii_digit()) {
+            failures.push(format!("failed to start spinloop ELF, pid={spin_pid:?}"));
+        }
+    }
     match s.sandbox.json([
         "debug",
         "hang",
@@ -779,14 +845,14 @@ pub fn live_triage_and_nonlocking_gdb(
     ]) {
         Ok(v) => {
             let verdict = v["verdict"].as_str().unwrap_or("");
-            if verdict == "progressing" {
-                failures.push(format!("debug hang reported progressing during spinloop: {v}"));
+            if !matches!(verdict, "hung" | "livelock") {
+                failures.push(format!("debug hang expected hung/livelock during spinloop: {v}"));
             }
         }
         Err(e) => failures.push(format!("debug hang: {e}")),
     }
     if !spin_pid.is_empty() && spin_pid.chars().all(|c| c.is_ascii_digit()) {
-        let kill_cmd = format!("kill {spin_pid}");
+        let kill_cmd = format!("kill {spin_pid} 2>/dev/null; rm -f /var/tmp/wf_spin");
         let _ = s.sandbox.json(["guest", "exec", "-m", id, &kill_cmd]);
     }
 
@@ -883,8 +949,8 @@ pub fn agent_mcp_end_to_end(
             Ok(res) => {
                 if name == "origami_guest" && arguments["action"] == "exec" {
                     let text = res["content"][0]["text"].as_str().unwrap_or("");
-                    if !text.contains("mcp_exec_ok") {
-                        failures.push(format!("mcp exec missing marker: {text}"));
+                    if !text.contains("mcp_exec_ok") || !text.contains("256") || !text.contains("/var/tmp/mcp_in.bin") {
+                        failures.push(format!("mcp exec missing marker/size: {text}"));
                     }
                 }
             }
@@ -972,6 +1038,35 @@ Sec-WebSocket-Version: 13\r\n\r\n";
     Ok(WsLeaseGuard::Tcp(stream))
 }
 
+/// Static 136-byte big-endian MIPS32 O32 ELF that loops at `0x10000080` (`b .; nop`).
+fn spinloop_elf() -> [u8; 0x88] {
+    let mut elf = [0u8; 0x88];
+    elf[0..4].copy_from_slice(b"\x7fELF");
+    elf[4] = 1; // ELFCLASS32
+    elf[5] = 2; // ELFDATA2MSB
+    elf[6] = 1; // EV_CURRENT
+    elf[0x10..0x12].copy_from_slice(&2u16.to_be_bytes()); // ET_EXEC
+    elf[0x12..0x14].copy_from_slice(&8u16.to_be_bytes()); // EM_MIPS
+    elf[0x14..0x18].copy_from_slice(&1u32.to_be_bytes()); // EV_CURRENT
+    elf[0x18..0x1c].copy_from_slice(&0x1000_0080u32.to_be_bytes()); // e_entry
+    elf[0x1c..0x20].copy_from_slice(&0x34u32.to_be_bytes()); // e_phoff
+    elf[0x24..0x28].copy_from_slice(&0x1000_0000u32.to_be_bytes()); // EF_MIPS_ARCH_2
+    elf[0x28..0x2a].copy_from_slice(&0x34u16.to_be_bytes()); // e_ehsize
+    elf[0x2a..0x2c].copy_from_slice(&0x20u16.to_be_bytes()); // e_phentsize
+    elf[0x2c..0x2e].copy_from_slice(&1u16.to_be_bytes()); // e_phnum
+    // PT_LOAD covering the full 0x88-byte image at 0x10000000 (PF_R | PF_X).
+    elf[0x34..0x38].copy_from_slice(&1u32.to_be_bytes());
+    elf[0x3c..0x40].copy_from_slice(&0x1000_0000u32.to_be_bytes());
+    elf[0x40..0x44].copy_from_slice(&0x1000_0000u32.to_be_bytes());
+    elf[0x44..0x48].copy_from_slice(&0x88u32.to_be_bytes());
+    elf[0x48..0x4c].copy_from_slice(&0x88u32.to_be_bytes());
+    elf[0x4c..0x50].copy_from_slice(&5u32.to_be_bytes());
+    elf[0x50..0x54].copy_from_slice(&0x10000u32.to_be_bytes());
+    // Entry: `beq $zero, $zero, -1 ; nop`.
+    elf[0x80..0x84].copy_from_slice(&0x1000_ffffu32.to_be_bytes());
+    elf
+}
+
 #[cfg(unix)]
 #[derive(Clone, Default)]
 struct Rfc2217Stats {
@@ -1014,6 +1109,7 @@ fn run_mock_dongle(
     let _ = stream.write_all(&[255, 253, 44, 255, 253, 0, 255, 251, 0]);
     let mut buf = [0u8; 1024];
     let mut raw = Vec::new();
+    let mut replied = false;
     while !stop.load(std::sync::atomic::Ordering::Acquire) {
         match stream.read(&mut buf) {
             Ok(0) => break,
@@ -1051,7 +1147,8 @@ fn run_mock_dongle(
                 if data > 0 {
                     let mut st = stats.lock().unwrap();
                     st.data_bytes += data;
-                    if st.data_bytes >= 80 {
+                    if !replied && st.data_bytes >= 80 {
+                        replied = true;
                         let _ = stream.write_all(&[0x5au8; 84]);
                     }
                 }
