@@ -796,6 +796,13 @@ impl Topology {
         })
     }
 
+    /// Whether a store holds its PROM, for a machine that reads one. Without
+    /// it the engine must be given the image at each start.
+    pub fn keeps_its_prom(&self) -> bool {
+        let reads = |f: &Firmware| f.name == "boot-prom" && f.required && f.property.is_none();
+        !self.firmware.iter().any(reads) || self.stores.iter().any(|s| s.initial == "boot-prom")
+    }
+
     /// The populations it takes with `processor`.
     pub fn populations_of<'a>(&'a self, processor: &'a ProcessorOption) -> &'a [Vec<u32>] {
         processor.populations.as_ref().unwrap_or(&self.populations)

@@ -942,7 +942,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
             if let Some(product) = args.product() {
                 let able: Vec<&dyn Engine> = match args.engine {
                     Some(choice) => vec![engines.by_choice(choice)],
-                    None => vec![&engines.qemu, &engines.iris],
+                    None => engines.all(),
                 };
                 let report = origami_core::create_product(&able, &spec, &product)?;
                 emit(&report, json_out);

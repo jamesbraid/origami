@@ -1,7 +1,5 @@
-//! Reads the version-3 `query-sgi-machines` reply of QEMU builds before
-//! schema 4. Such a reply lists every machine whole, so the topologies are
-//! put back together from the machines that share one. Delete this module
-//! once no supported QEMU answers so.
+//! Reads the version-3 `query-sgi-machines` reply, which lists every machine
+//! whole. Delete this module once no supported QEMU answers so.
 
 use crate::describe::LaunchData;
 use crate::ENGINE;
@@ -82,7 +80,7 @@ fn topology(name: &str, listed: &Value, records: &[&Value]) -> Result<Value> {
     }
     let image_size = &first["firmware"]["size"];
     let as_property = first["launch-recipe"] == "ip32";
-    let firmware: Vec<Value> = list(first, "init-inputs")
+    let mut firmware: Vec<Value> = list(first, "init-inputs")
         .iter()
         .map(|input| {
             let mut input = input.clone();
@@ -92,6 +90,11 @@ fn topology(name: &str, listed: &Value, records: &[&Value]) -> Result<Value> {
             input
         })
         .collect();
+    // A PROM no store is made from is listed only as the image to start with.
+    if firmware.is_empty() && !first["firmware"].is_null() {
+        let kind = &first["firmware"]["kind"];
+        firmware.push(json!({"name": "boot-prom", "kind": kind, "required": true}));
+    }
     let quirks = Quirks {
         machine_options,
         debug_leds_off: first["needs-debug-leds-off"] == true,

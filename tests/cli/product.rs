@@ -61,8 +61,10 @@ fn a_wrong_part_of_a_product_lists_the_right_ones() {
     for (options, message) in [
         (
             &["--product", "cray"][..],
-            "no engine here builds the product cray; choose fuel, indigo2, indy,",
+            "magnum (not supported yet), o2, o2plus,",
         ),
+        #[cfg(not(feature = "iris"))]
+        (&["--product", "indy"], "no engine here builds the product indy"),
         (
             &["--product", "origin200", "--arrangement", "rack"],
             "no engine here builds the origin200 arrangement rack; choose origin200, origin200-dual",

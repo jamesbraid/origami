@@ -2,6 +2,7 @@
 
 use crate::describe::launch_data;
 use crate::runtime::Runtime;
+use origami_machine::describe::Store;
 use origami_machine::error::{Kind, Kinded};
 use origami_machine::stores::StorePreparer;
 use origami_machine::{assets, Build, Result};
@@ -64,6 +65,14 @@ fn firmware_in(
     io_prom: Option<&Path>,
     cache: Option<&Path>,
 ) -> Result<(PathBuf, Option<PathBuf>)> {
+    let from_prom = |store: &Store| store.initial == "boot-prom";
+    if !build.stores.iter().any(from_prom) {
+        return Err(format!(
+            "{} reads its PROM from a file at every start, which Origami does not support yet",
+            build.topology
+        )
+        .into());
+    }
     let image = |name: &str, given: Option<&Path>, option: &str| -> Result<Option<PathBuf>> {
         if let Some(path) = given {
             return Ok(Some(path.into()));

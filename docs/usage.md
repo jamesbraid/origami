@@ -107,7 +107,7 @@ origami create my-fuel --product fuel --graphics v10
 one way, and `--processors` gives the processors on each node board. What you
 leave out is the usual one for the product. A choice that does not exist is
 refused with the list of those that do, so `--product list` or any other wrong
-name shows the products. QEMU makes the machine if it can, and iris if not.
+name shows the products and what each needs. QEMU makes the machine if it can, and iris if not.
 `--engine` picks one.
 
 Common options:

@@ -4,6 +4,7 @@ use crate::change::apply_changes;
 use crate::spec::{MachineSpec, ProductRequest};
 use crate::{Change, Report};
 use origami_engine::{Engine, EngineStores};
+use origami_machine::describe::Topology;
 use origami_machine::{
     graphics, listing, nvram, preset, profiles, read_machine, validate_create_inputs, vocabulary,
     write_machine, Build, ConfigurationId, Description, Identity, MachineCreateOptions,
@@ -85,6 +86,28 @@ fn arrangement<'a>(known: &[&'a Arc<Description>], request: &ProductRequest) -> 
         let mut products: Vec<_> = topologies().map(|t| t.product()).collect();
         products.sort_unstable();
         products.dedup();
+        let product_needs = |product: &str| {
+            let usual = vocabulary::get().arrangement(product, None);
+            let usual = usual.map(|usual| usual.id.as_str());
+            let mut ways = known.iter().filter_map(|machines| {
+                let mut own = machines
+                    .topologies
+                    .iter()
+                    .filter(|t| t.product() == product);
+                let topology = match usual {
+                    Some(usual) => own.find(|t| t.name == usual),
+                    None => own.next(),
+                };
+                Some(needs(machines, topology?))
+            });
+            let first = ways.next().unwrap_or_default();
+            // Another engine may build it with nothing given.
+            match first.is_empty() || ways.any(|needs| needs.is_empty()) {
+                true => product.to_owned(),
+                false => format!("{product} ({first})"),
+            }
+        };
+        let products: Vec<_> = products.into_iter().map(product_needs).collect();
         let products = products.join(", ");
         return Err(
             format!("no engine here builds the product {product}; choose {products}").into(),
@@ -99,6 +122,39 @@ fn arrangement<'a>(known: &[&'a Arc<Description>], request: &ProductRequest) -> 
         let offered = offered.join(", ");
         format!("no engine here builds the {product} arrangement {wanted}; choose {offered}").into()
     })
+}
+
+/// What `create` must be given to make a plain `topology`; empty for nothing.
+fn needs(machines: &Description, topology: &Topology) -> String {
+    if !topology.keeps_its_prom() {
+        return "not supported yet".into();
+    }
+    let proms = origami_machine::assets::manifest();
+    let supplied = |kind: &str| proms.as_ref().is_ok_and(|proms| proms.get(kind).is_ok());
+    let missing = topology
+        .firmware
+        .iter()
+        .filter(|f| f.required && !supplied(&f.kind));
+    let mut needs: Vec<_> = missing
+        .map(|image| match &*image.name {
+            "io-prom" => "--io-prom".to_owned(),
+            _ => "--prom".to_owned(),
+        })
+        .collect();
+    let given = starter_inputs(&machines.engine, &topology.name, BTreeMap::new());
+    let usual = MachineSpec::new("", "");
+    let usual = configuration(machines, &topology.name, &usual, &Default::default());
+    let settings = usual.map(|build| build.settings).unwrap_or_default();
+    needs.extend(
+        settings
+            .iter()
+            .filter(|s| s.required && s.default.is_none() && !given.contains_key(&s.name))
+            .map(|setting| format!("--set {}", setting.name)),
+    );
+    match needs.is_empty() {
+        true => String::new(),
+        false => format!("needs {}", needs.join(" and ")),
+    }
 }
 
 /// The inputs a starter with this arrangement sets on the engine, under

@@ -4,6 +4,8 @@ use origami_core::{create_product, engine_options, put_on_engine};
 use origami_core::{EngineOption, MachineSpec, ProductRequest};
 use origami_engine::fake::FakeEngine;
 use origami_engine::{Description, Engine, EngineStores};
+use origami_machine::describe::{Firmware, Topology};
+use origami_machine::settings::PropertyUse;
 use origami_machine::{read_machine, write_machine, Drive, MachineFile, MachineInit, Part};
 use std::fs;
 use std::path::PathBuf;
@@ -313,4 +315,53 @@ fn a_new_machine_goes_to_the_first_engine_that_can_build_it() {
         error.contains("fake cannot build it") && error.contains("\nother cannot build it"),
         "{error}"
     );
+}
+
+fn rare_prom() -> Firmware {
+    let prom = serde_json::json!({"name": "boot-prom", "kind": "rare-prom", "required": true});
+    serde_json::from_value(prom).unwrap()
+}
+
+fn required(name: &str) -> PropertyUse {
+    serde_json::from_value(serde_json::json!({"name": name, "required": true})).unwrap()
+}
+
+#[test]
+fn an_unknown_product_lists_what_each_known_one_needs() {
+    let f = fixture(|machines| {
+        let mut change = |name: &str, change: fn(&mut Topology)| {
+            let topology = machines.topologies.iter_mut().find(|t| t.name == name);
+            change(topology.unwrap());
+        };
+        change("fake", |t| {
+            t.firmware.push(rare_prom());
+            t.properties.push(required("rom-code"));
+        });
+        change("indy", |t| {
+            t.firmware.push(rare_prom());
+            t.stores.retain(|store| store.initial != "boot-prom");
+        });
+        change("origin200", |t| {
+            let properties = &mut t.processors[0].properties;
+            properties.push(required("l1-type-code"));
+        });
+    });
+    let request = ProductRequest {
+        product: "cray".into(),
+        ..Default::default()
+    };
+    let spec = MachineSpec::new(f.root.path().join("cray"), "");
+    let ask = |engines: &[&dyn Engine]| {
+        let error = create_product(engines, &spec, &request).unwrap_err();
+        error.to_string()
+    };
+    let error = ask(&[&f.other]);
+    for product in [
+        "fake (needs --prom and --set rom-code)",
+        "indy (not supported yet)",
+        "origin200 (needs --set l1-type-code)",
+    ] {
+        assert!(error.contains(product), "{error}");
+    }
+    assert!(!ask(&f.engines()).contains('('));
 }

@@ -72,16 +72,21 @@
 "stop the machine before cloning it"
 
 == origami-core/src/create.rs
+" and "
 " or "
+"--set {}"
 "created {}"
 "it has no {arrangement}"
+"needs {}"
 "no engine here builds the product {product}; choose {products}"
 "no engine here builds the {product} arrangement {wanted}; choose {offered}"
+"not supported yet"
 "the PROM console becomes the serial line when the PROM first initialises the NVRAM"
 "the PROM console is the serial line"
 "{arrangement} with {} does not take the processors {}; choose {}"
 "{id} cannot build it: {error}"
 "{pipe_count} graphics pipes need {} nodes, so the machine has {} nodes"
+"{product} ({first})"
 "{} holds {} CPUs, so each node has {}"
 "{}, on {id}"
 
