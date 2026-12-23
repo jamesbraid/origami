@@ -45,6 +45,7 @@ id = "o2"
 name = "O2"
 installer = "arcs"
 
+onboard-display = true
 [[product.arrangement]]
 id = "o2"
 name = "O2"
@@ -54,6 +55,7 @@ id = "o2plus"
 name = "O2+"
 installer = "arcs"
 
+onboard-display = true
 [[product.arrangement]]
 id = "o2plus"
 name = "O2+"
@@ -541,6 +543,7 @@ id = "magnum"
 name = "MIPS Magnum"
 irix = false
 
+onboard-display = true
 [[product.arrangement]]
 id = "magnum"
 name = "MIPS Magnum"

@@ -222,6 +222,11 @@ impl Texts {
 }
 
 impl MachineFile {
+    /// Whether the machine has a screen: a graphics board, or one of its own.
+    pub fn has_display(&self) -> bool {
+        !self.pipe.is_empty() || crate::vocabulary::get().onboard_display(&self.machine.model)
+    }
+
     /// Name the processor `build` fits where the file leaves it to an
     /// engine's default, which another engine need not share.
     pub fn record_processor(&mut self, build: &Build) {

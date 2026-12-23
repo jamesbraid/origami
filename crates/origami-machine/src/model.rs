@@ -279,6 +279,11 @@ impl Machine {
         })
     }
 
+    /// As [`MachineFile::has_display`].
+    pub fn has_display(&self) -> bool {
+        !self.graphics.is_empty() || crate::vocabulary::get().onboard_display(&self.product)
+    }
+
     /// A new machine of `build`, with no drives and the default network.
     pub fn from_build(
         build: &Build,

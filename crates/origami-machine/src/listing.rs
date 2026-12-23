@@ -289,7 +289,7 @@ pub fn detail(machines: &Description, name: &str) -> Result<String> {
 /// Whether the configuration has graphics with no choice of board. An engine with no
 /// graphics records (iris) says so in its own data instead.
 fn built_in_graphics(build: &Build) -> bool {
-    graphics::built_in(&build.topology)
+    vocabulary::get().onboard_display(&build.product)
         || build
             .engine
             .values()

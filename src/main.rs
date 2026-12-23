@@ -984,7 +984,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     return Err(format!("{} machines have no QEMU command", file.engine.id).into());
                 }
                 let offer = loaded.build()?;
-                let display = args.display.resolve(!file.pipe.is_empty())?;
+                let display = args.display.resolve(file.has_display())?;
                 let exe = rt.qemu_for_build(&offer);
                 let ports = (!file.share.is_empty() && file.network.mode != "private")
                     .then(shares::Ports::placeholder);
@@ -1103,14 +1103,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 origami_iris::external::resolve(&file)?;
             }
             let file = &file;
-            let display = args.display.resolve_for(
-                graphics::has_graphics(
-                    &file.pipe,
-                    &file.engine.id,
-                    file.machine.topology.as_deref(),
-                ),
-                args.detach,
-            )?;
+            let display = args.display.resolve_for(file.has_display(), args.detach)?;
             if let Some(warning) = no_desktop_warning(display, |name| {
                 std::env::var_os(name).is_some_and(|value| !value.is_empty())
             }) {
@@ -1332,7 +1325,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 let mut file = file.clone();
                 file.record_processor(&offer);
                 let file = &file;
-                let display = args.display.resolve(!file.pipe.is_empty())?;
+                let display = args.display.resolve(file.has_display())?;
                 if let Some(bin) = &iris_bin {
                     return serve_external_iris(
                         &dir,
@@ -1366,7 +1359,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     },
                 );
             }
-            let display = args.display.resolve(!file.pipe.is_empty())?;
+            let display = args.display.resolve(file.has_display())?;
             let exit = origami_host::serve(origami_host::ServeArgs {
                 rt: &rt,
                 machines,

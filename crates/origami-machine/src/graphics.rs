@@ -735,18 +735,6 @@ pub fn show_lines(machines: &Description, topology: &str, pipes: &[Pipe]) -> Vec
     lines
 }
 
-/// Whether `topology` has its graphics on the system board. QEMU's machine
-/// list has no record for these, as there is nothing to choose.
-pub fn built_in(topology: &str) -> bool {
-    matches!(topology, "o2" | "o2plus" | "magnum")
-}
-
-/// Whether a machine file with `pipes` for `engine` has a screen. An iris
-/// machine has its board built in, so its file lists none.
-pub fn has_graphics(pipes: &[Pipe], engine: &str, topology: Option<&str>) -> bool {
-    !pipes.is_empty() || engine == "iris" || topology.is_some_and(built_in)
-}
-
 /// The pipes for a format 3 machine's `graphics` value, and what changes
 /// for its guest, following the upgrade table of the graphics pipes
 /// design. Settings not named take the slot's description defaults.
@@ -1211,13 +1199,5 @@ mod tests {
             host_gpu_properties(&machines, "onyx3400-ir", &pipes),
             ["sgi-kona.x-gpu"]
         );
-    }
-
-    #[test]
-    fn a_machine_with_built_in_graphics_needs_no_pipe() {
-        assert!(has_graphics(&[], "iris", Some("origin200")));
-        assert!(has_graphics(&[], "qemu", Some("o2")));
-        assert!(!has_graphics(&[], "qemu", Some("origin200")));
-        assert!(!has_graphics(&[], "qemu", None));
     }
 }

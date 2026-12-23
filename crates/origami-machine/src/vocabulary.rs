@@ -19,6 +19,9 @@ pub struct Product {
     /// The machine has no PS/2 ports, so keyboard and mouse are USB.
     #[serde(default)]
     pub usb_input_only: bool,
+    /// The display is part of the machine, with no graphics board to choose.
+    #[serde(default)]
+    pub onboard_display: bool,
     /// Memory per node a new machine gets instead of the engine's default.
     /// IRIX 6.5 has little left for a user in an Origin 200's smallest fit.
     pub default_memory_mib: Option<u32>,
@@ -638,6 +641,10 @@ impl Vocabulary {
 
     pub fn usb_input_only(&self, product: &str) -> bool {
         self.product(product).is_some_and(|p| p.usb_input_only)
+    }
+
+    pub fn onboard_display(&self, product: &str) -> bool {
+        self.product(product).is_some_and(|p| p.onboard_display)
     }
 
     pub fn default_memory_mib(&self, product: &str) -> Option<u32> {
@@ -1322,6 +1329,16 @@ mod tests {
             }
         }
         found
+    }
+
+    #[test]
+    fn a_product_with_a_display_on_its_main_board_needs_no_graphics() {
+        for product in ["o2", "o2plus", "magnum"] {
+            assert!(get().onboard_display(product), "{product}");
+        }
+        for product in ["origin200", "octane2", ""] {
+            assert!(!get().onboard_display(product), "{product}");
+        }
     }
 
     #[test]

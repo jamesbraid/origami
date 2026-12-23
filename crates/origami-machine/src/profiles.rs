@@ -183,7 +183,7 @@ fn configuration(
 }
 
 /// Whether a machine made from `build` (preset `name`, if it has one) has a
-/// graphics pipe by default; false for one that is serial only by design. A
+/// display by default; false for one that is serial only by design. A
 /// description that cannot say is an error, not a headless machine.
 pub fn has_default_display(
     machines: &crate::Description,
@@ -192,7 +192,7 @@ pub fn has_default_display(
 ) -> crate::Result<bool> {
     let request = graphics_request(name, None, None, Default::default(), None);
     crate::graphics::select(machines, &build.topology, build.nodes, &request)
-        .map(|pipes| !pipes.is_empty() || crate::graphics::built_in(&build.topology))
+        .map(|pipes| !pipes.is_empty() || vocabulary::get().onboard_display(&build.product))
 }
 
 /// The graphics request a preset makes, with `product`, `slot` and

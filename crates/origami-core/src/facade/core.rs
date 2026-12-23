@@ -616,6 +616,7 @@ impl Core {
                         .unwrap_or(0);
                     let system_disk = self.system_disk_label(&path, &file, state);
                     let start_problem = self.listed_start_problem(&key, state);
+                    let has_display = file.has_display();
                     MachineSummary {
                         runs_irix: vocabulary::get().runs_irix(&file.machine.model),
                         key,
@@ -630,11 +631,7 @@ impl Core {
                         product_label,
                         product: file.machine.model,
                         topology_name,
-                        has_display: origami_machine::graphics::has_graphics(
-                            &file.pipe,
-                            &file.engine.id,
-                            file.machine.topology.as_deref(),
-                        ),
+                        has_display,
                         topology: file.machine.topology,
                         nodes: file.machine.nodes,
                         memory_per_node_mib,
