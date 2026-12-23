@@ -745,7 +745,9 @@ computer and no engine, so you can give it to someone else. `host.toml` says how
 the machine runs here: where its disk images are, its network, shared folders and
 ports, the engine it runs on and each engine's own options. A `machine.toml` that
 arrives without a `host.toml` opens with the default network. Attach its disks
-with `origami drive attach`.
+with `origami drive attach`. A copied `machine.toml` keeps the MAC address,
+emu-id and serial number of the original, so give the copy its own before you
+run the two side by side.
 
 `[[board]]` entries in `machine.toml` put an option board in a slot. They need a
 QEMU that describes its slots. sgi-origami 11.1.90-16 does not, so Origami

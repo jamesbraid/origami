@@ -113,7 +113,10 @@ pub(in crate::facade) fn copy_machine_files(
             .strip_prefix("machine.toml.format")
             .and_then(|n| n.parse::<u32>().ok())
             .is_some_and(|n| (1..origami_machine::MACHINE_FORMAT).contains(&n));
-        if (["machine.toml", "host.toml"].contains(&text) || backup) && kind.is_file() {
+        let mut configs = vec!["machine.toml", "host.toml"];
+        // Of a change that stopped halfway, to finish or drop in the copy.
+        configs.extend(["machine.toml.new", "host.toml.new"]);
+        if (configs.contains(&text) || backup) && kind.is_file() {
             if text == "machine.toml" {
                 machine_file = true;
             }
@@ -128,7 +131,7 @@ pub(in crate::facade) fn copy_machine_files(
                 control,
                 &mut budget,
             )?;
-        } else {
+        } else if !is_leftover(text) {
             return Err(CoreError::new(
                 ErrorKind::Invalid,
                 "The machine contains an unrecognised top-level file.",
@@ -136,6 +139,7 @@ pub(in crate::facade) fn copy_machine_files(
             .with_detail(from.display().to_string()));
         }
     }
+    origami_machine::files::settle(destination).map_err(CoreError::machine)?;
     if !machine_file {
         return Err(CoreError::new(
             ErrorKind::Invalid,
@@ -143,6 +147,14 @@ pub(in crate::facade) fn copy_machine_files(
         ));
     }
     Ok(())
+}
+
+/// What Origami makes beside the machine's files for one step of a change, and
+/// leaves only when interrupted.
+fn is_leftover(name: &str) -> bool {
+    let copy = name.strip_prefix("machine.toml.format");
+    copy.is_some_and(|rest| rest.ends_with(".new"))
+        || ["state.engine", "state.format3", "state.pipe-flash"].contains(&name)
 }
 
 fn export_destination(source: &Path, destination: &Path) -> CoreResult<PathBuf> {
@@ -840,6 +852,34 @@ mod tests {
             fs::read(root.path().join("imported/Restored/drives/disk.qcow2")).unwrap(),
             disk
         );
+    }
+
+    #[test]
+    fn a_transfer_drops_what_an_interrupted_change_left() {
+        let (root, core, machine) = fixture();
+        let source = std::path::Path::new(machine.key());
+        for name in [
+            "machine.toml.new",
+            "host.toml.new",
+            "machine.toml.format5.new",
+        ] {
+            fs::write(source.join(name), b"half").unwrap();
+        }
+        fs::create_dir(source.join("state.engine")).unwrap();
+        let exported = root.path().join("staged/Indy");
+        let export = machine.export_snapshot(&exported).unwrap();
+        assert_eq!(export.wait(None), OperationState::Succeeded);
+        for entry in fs::read_dir(&exported).unwrap() {
+            let name = entry.unwrap().file_name();
+            let known = ["host.toml", "machine.toml", "state", "drives", "logs"];
+            assert!(known.iter().any(|known| name == *known), "{name:?}");
+        }
+
+        fs::create_dir(exported.join("state.engine")).unwrap();
+        fs::write(exported.join("host.toml.new"), b"half").unwrap();
+        fs::remove_dir_all(source).unwrap();
+        let import = core.import_snapshot(&exported, "Back").unwrap();
+        assert_eq!(import.wait(None), OperationState::Succeeded);
     }
 
     #[test]

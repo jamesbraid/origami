@@ -254,6 +254,15 @@ impl MachineFile {
     }
 }
 
+/// The file name in `value`, a path or file URL of any system; all of it
+/// where it is neither.
+fn base_name(value: &str) -> &str {
+    let path = value.strip_prefix("file:").unwrap_or(value);
+    path.rsplit(['/', '\\'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(value)
+}
+
 fn split(file: &MachineFile) -> (Definition, Host) {
     let machine = &file.machine;
     let topology = machine.topology.as_ref();
@@ -261,9 +270,8 @@ fn split(file: &MachineFile) -> (Definition, Host) {
     let mut files = BTreeMap::new();
     for (name, value) in &mut settings {
         // Where a captured record lies is this host's affair.
-        let path = Path::new(value.as_str());
-        if let Some(base) = path.file_name().filter(|_| path.is_absolute()) {
-            let base = base.to_string_lossy().into_owned();
+        let base = base_name(value).to_owned();
+        if base != *value {
             files.insert(name.clone(), std::mem::replace(value, base));
         }
     }
@@ -345,7 +353,9 @@ fn join(definition: Definition, mut host: Host) -> Result<MachineFile> {
         .ok_or("processors lists no node board")?;
     let mut inputs = definition.settings;
     for (name, value) in &mut inputs {
-        if let Some(path) = host.files.remove(name) {
+        // One edited by hand since names another file.
+        let path = host.files.remove(name);
+        if let Some(path) = path.filter(|path| base_name(path) == *value) {
             *value = path;
         }
     }
@@ -420,7 +430,9 @@ fn join(definition: Definition, mut host: Host) -> Result<MachineFile> {
 /// Read the machine in `dir`.
 pub fn read_machine(dir: &Path) -> Result<MachineFile> {
     let path = dir.join(MACHINE);
-    let text = fs::read_to_string(&path).map_err(|error| {
+    let newer = half_published(dir).and_then(|path| fs::read_to_string(path).ok());
+    let text = newer.map_or_else(|| fs::read_to_string(&path), Ok);
+    let text = text.map_err(|error| {
         Kinded::new(
             Kind::NotFound,
             format!(
@@ -461,9 +473,33 @@ fn staged(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.new"))
 }
 
+/// The machine.toml of a write that stopped after its host.toml went in place.
+fn half_published(dir: &Path) -> Option<PathBuf> {
+    let machine = staged(dir, MACHINE);
+    (machine.is_file() && !staged(dir, HOST).exists()).then_some(machine)
+}
+
+/// Finish a write that stopped between its two files, and clear one that
+/// stopped earlier.
+pub fn settle(dir: &Path) -> Result<()> {
+    if let Some(machine) = half_published(dir) {
+        fs::rename(machine, dir.join(MACHINE))?;
+    }
+    clear_staged(dir);
+    Ok(())
+}
+
+/// Remove the staged files, machine.toml first: alone it would be read.
+fn clear_staged(dir: &Path) {
+    for name in [MACHINE, HOST] {
+        let _ = fs::remove_file(staged(dir, name));
+    }
+}
+
 impl Staged {
     pub fn new(dir: &Path, file: &MachineFile) -> Result<Self> {
         let texts = Texts::of(file)?;
+        settle(dir)?;
         let new = Self { dir: dir.into() };
         for (name, text) in [(HOST, &texts.host), (MACHINE, &texts.machine)] {
             let mut file = fs::File::create(staged(dir, name))?;
@@ -473,15 +509,18 @@ impl Staged {
         Ok(new)
     }
 
-    /// Put the files in place, host.toml first: an earlier format's
-    /// machine.toml does not read it, and a current one left as it was still
-    /// describes the same guest. An earlier format's file is kept beside them.
+    /// Put the files in place, host.toml first: from then on the staged
+    /// machine.toml is the one read. An earlier format's file is kept.
     pub fn publish(self) -> Result<()> {
+        let old_host = fs::read(self.dir.join(HOST)).ok();
         let kept = keep_older_format(&self.dir)?;
         for name in [HOST, MACHINE] {
             if let Err(error) = fs::rename(staged(&self.dir, name), self.dir.join(name)) {
                 if let Some(copy) = &kept {
                     let _ = fs::remove_file(copy);
+                }
+                if name == MACHINE {
+                    self.put_back(old_host)?;
                 }
                 return Err(error.into());
             }
@@ -490,13 +529,23 @@ impl Staged {
         fs::File::open(&self.dir)?.sync_all()?;
         Ok(())
     }
+
+    /// Give up on the new machine.toml, with the host.toml it had before.
+    fn put_back(&self, old_host: Option<Vec<u8>>) -> Result<()> {
+        let host = self.dir.join(HOST);
+        let Some(old) = old_host else {
+            clear_staged(&self.dir);
+            return Ok(fs::remove_file(host)?);
+        };
+        fs::write(staged(&self.dir, HOST), old)?;
+        let _ = fs::remove_file(staged(&self.dir, MACHINE));
+        Ok(fs::rename(staged(&self.dir, HOST), host)?)
+    }
 }
 
 impl Drop for Staged {
     fn drop(&mut self) {
-        for name in [HOST, MACHINE] {
-            let _ = fs::remove_file(staged(&self.dir, name));
-        }
+        clear_staged(&self.dir);
     }
 }
 
@@ -516,8 +565,12 @@ fn keep_older_format(dir: &Path) -> Result<Option<PathBuf>> {
     else {
         return Ok(None);
     };
-    let copy = dir.join(format!("{MACHINE}.format{old}"));
-    fs::write(&copy, text)?;
+    let name = format!("{MACHINE}.format{old}");
+    let mut new = fs::File::create(staged(dir, &name))?;
+    new.write_all(text.as_bytes())?;
+    new.sync_all()?;
+    let copy = dir.join(&name);
+    fs::rename(staged(dir, &name), &copy)?;
     Ok(Some(copy))
 }
 
@@ -529,6 +582,7 @@ pub struct Saved {
 
 impl Saved {
     pub fn of(dir: &Path) -> Self {
+        let _ = settle(dir);
         let read = |name| fs::read_to_string(dir.join(name)).ok();
         Self {
             machine: read(MACHINE),
@@ -629,6 +683,56 @@ mod tests {
         }
         assert!(texts.machine.contains("led-log = \"leds.bin\""));
         assert_eq!(texts.parse().unwrap(), file);
+    }
+
+    #[test]
+    fn a_setting_keeps_only_the_name_of_its_file() {
+        for path in [
+            "/home/me/leds.bin",
+            "../me/leds.bin",
+            "~/leds.bin",
+            "file:/home/me/leds.bin",
+            "file:leds.bin",
+            "C:\\Users\\me\\leds.bin",
+        ] {
+            let mut file = parse(DEFINITION, "").unwrap();
+            let inputs = &mut file.machine.inputs;
+            inputs.insert("led-log".into(), path.into());
+            let mut texts = Texts::of(&file).unwrap();
+            assert!(texts.machine.contains("led-log = \"leds.bin\""), "{path}");
+            assert_eq!(texts.parse().unwrap(), file, "{path}");
+            // Edited by hand, it is another file than the one host.toml has.
+            texts.machine = texts.machine.replace("leds.bin", "new.bin");
+            let edited = texts.parse().unwrap().machine.inputs;
+            assert_eq!(edited["led-log"], "new.bin");
+        }
+    }
+
+    /// A detach that stops between the two files, or fails there.
+    #[test]
+    fn a_write_of_both_files_finishes_or_never_was() {
+        let temporary = tempfile::tempdir().unwrap();
+        let dir = temporary.path();
+        let drive = "[[drive]]\nname = \"system\"\ntype = \"disk\"\nbus = 0\ntarget = 1\n";
+        let host = "format = 1\n[[drive]]\nname = \"system\"\nimage = \"/a.raw\"\n";
+        let attached = parse(&format!("{DEFINITION}{drive}"), host).unwrap();
+        write_machine(dir, &attached).unwrap();
+        let mut detached = attached.clone();
+        detached.drive.clear();
+
+        let staged = Staged::new(dir, &detached).unwrap();
+        fs::remove_file(dir.join("machine.toml.new")).unwrap();
+        assert!(staged.publish().is_err());
+        assert_eq!(read_machine(dir).unwrap(), attached);
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+
+        let stopped = Staged::new(dir, &detached).unwrap();
+        fs::rename(dir.join("host.toml.new"), dir.join(HOST)).unwrap();
+        std::mem::forget(stopped);
+        assert_eq!(read_machine(dir).unwrap(), detached);
+        drop(Staged::new(dir, &attached).unwrap());
+        assert_eq!(read_machine(dir).unwrap(), detached);
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
     }
 
     #[test]
