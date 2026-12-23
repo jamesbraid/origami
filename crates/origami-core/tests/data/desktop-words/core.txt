@@ -243,7 +243,7 @@ add share: Ok(
 add share twice: Some(
     CoreError {
         kind: Invalid,
-        message: "share irix exists; remove it first: origami share <library>/indy irix --remove",
+        message: "share irix exists; remove it first: origami share rm -m <library>/indy irix",
         detail: None,
         fix: None,
     },

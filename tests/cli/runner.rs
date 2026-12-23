@@ -809,6 +809,15 @@ fn two_concurrent_ephemeral_runs_share_read_only_base_and_reap_orphans() {
     assert_ne!(sessions[0].id, sessions[1].id);
     assert!(sessions.iter().all(|s| s.ephemeral));
 
+    // The directory `run` printed names that run, not its machine.
+    let info = support::origami(root)
+        .env(support::runtime_dir_in(&xdg).0, &xdg)
+        .args(["info", "-m", eph1.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&info.stdout);
+    assert!(text.contains("status: running"), "{info:?}");
+
     // Clean stop removes eph1 immediately.
     origami_host::client::stop(&eph1).unwrap();
     wait_until("eph1 removed after clean stop", TIMEOUT, || !eph1.exists());

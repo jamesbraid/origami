@@ -245,7 +245,12 @@ fn resolve_value(value: &str) -> Result<Target> {
         return resolve_machine_dir(origami_core::directory(candidate)?);
     }
     let sessions = origami_host::client::list_sessions().unwrap_or_default();
-    if let Some(s) = sessions.iter().find(|s| s.id == value) {
+    // An ephemeral run also answers to the directory `run` printed for it.
+    let is_state_dir = |dir: &String| Path::new(dir) == candidate;
+    if let Some(s) = sessions
+        .iter()
+        .find(|s| s.id == value || s.state_dir.as_ref().is_some_and(is_state_dir))
+    {
         let dir = PathBuf::from(&s.dir);
         let control_dir = s
             .state_dir

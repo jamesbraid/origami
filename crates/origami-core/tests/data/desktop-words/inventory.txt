@@ -47,7 +47,7 @@
 "share added: {name}"
 "share just added"
 "share removed: {name}"
-"share {name} exists; remove it first: origami share {} {name} --remove"
+"share {name} exists; remove it first: origami share rm -m {} {name}"
 "store just opened"
 "subnet: {}"
 "system disk already attached"

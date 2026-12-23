@@ -160,14 +160,16 @@ Clone a stopped machine into a standalone copy
 Usage: origami clone [OPTIONS] <SRC_DIR> <DST_DIR>
 
 Arguments:
-  <SRC_DIR>  
-  <DST_DIR>  
+  <SRC_DIR>  Stopped machine to copy
+  <DST_DIR>  Directory to create for the copy
 
 Options:
       --keep-mac             Preserve the source machine's MAC address and machine ID
       --json                 Emit structured JSON on stdout
   -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
   -h, --help                 Print help
+
+Example: origami clone o200 o200-copy
 --- stderr
 === origami info --help
 exit 0
@@ -336,10 +338,10 @@ Options:
           Extra engine argument, appended after `[engine.private]` extra-args (repeatable)
 
       --hold
-          
+          Start the guest paused until resumed
 
       --no-audio
-          
+          Give the guest no sound
 
       --ephemeral
           Boot against disposable overlays outside the machine directory
@@ -1592,7 +1594,7 @@ Forward a host loopback port to a guest port
 Usage: origami net forward add [OPTIONS] <NAME> <[HOST:]GUEST[/PROTO]>
 
 Arguments:
-  <NAME>                  
+  <NAME>                  Name for the forward: letters, digits, hyphens or underscores
   <[HOST:]GUEST[/PROTO]>  Port mapping as [HOST:]GUEST[/tcp|/udp]
 
 Options:

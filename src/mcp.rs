@@ -286,11 +286,11 @@ impl McpServer {
                 }
             }
             "share" => {
-                let control_dir = resolve_control_dir(args)?;
+                let dir = resolve_machine(args)?.dir;
                 let sub = opt_str(args, "op").unwrap_or("ls");
                 match sub {
                     "ls" => {
-                        let file = origami_machine::read_machine(&control_dir)?;
+                        let file = origami_machine::read_machine(&dir)?;
                         let shares: Vec<Value> = file
                             .share
                             .iter()
@@ -307,7 +307,7 @@ impl McpServer {
                         let host_dir = PathBuf::from(req_str(args, "path")?);
                         let report = origami_core::apply_change(
                             &engine,
-                            &control_dir,
+                            &dir,
                             &origami_core::Change::AddShare { name, host_dir },
                         )?;
                         Ok(text_result(&serde_json::to_value(report)?))
@@ -318,7 +318,7 @@ impl McpServer {
                         let name = req_str(args, "name")?.to_owned();
                         let report = origami_core::apply_change(
                             &engine,
-                            &control_dir,
+                            &dir,
                             &origami_core::Change::RemoveShare(name),
                         )?;
                         Ok(text_result(&serde_json::to_value(report)?))
@@ -674,38 +674,19 @@ impl McpServer {
     }
 }
 
+fn resolve_machine(args: &Value) -> Result<crate::Target> {
+    let named = opt_str(args, "machine").map(str::to_owned);
+    match named.or_else(|| std::env::var("ORIGAMI_MACHINE").ok()) {
+        Some(value) if !value.is_empty() => crate::resolve_value(&value),
+        _ => Err(
+            "missing 'machine' parameter (directory, session id, or unique running name)".into(),
+        ),
+    }
+}
+
+/// Where the machine's runner keeps its state: outside `dir` for an ephemeral run.
 fn resolve_control_dir(args: &Value) -> Result<PathBuf> {
-    if let Some(value) = opt_str(args, "machine") {
-        let candidate = Path::new(value);
-        if candidate.join("machine.toml").is_file() {
-            return origami_core::directory(candidate);
-        }
-        let sessions = client::list_sessions().unwrap_or_default();
-        if let Some(s) = sessions.iter().find(|s| s.id == value) {
-            return Ok(s
-                .state_dir
-                .as_deref()
-                .map_or_else(|| PathBuf::from(&s.dir), PathBuf::from));
-        }
-        let by_name: Vec<_> = sessions.iter().filter(|s| s.name == value).collect();
-        if by_name.len() == 1 {
-            let s = by_name[0];
-            return Ok(s
-                .state_dir
-                .as_deref()
-                .map_or_else(|| PathBuf::from(&s.dir), PathBuf::from));
-        }
-        if by_name.len() > 1 {
-            return Err(format!("machine name '{value}' matches multiple running sessions").into());
-        }
-        return origami_core::directory(candidate);
-    }
-    if let Ok(value) = std::env::var("ORIGAMI_MACHINE") {
-        if !value.is_empty() {
-            return resolve_control_dir(&json!({ "machine": value }));
-        }
-    }
-    Err("missing 'machine' parameter (directory, session id, or unique running name)".into())
+    Ok(resolve_machine(args)?.control_dir)
 }
 
 fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {

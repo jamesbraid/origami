@@ -268,6 +268,12 @@ fn copy_tree(
             } else {
                 *copied += 1;
             }
+        } else if ft.is_symlink() && !is_state {
+            // A disk kept elsewhere is shared, as one named by its full path is.
+            #[cfg(unix)]
+            if let Ok(target) = fs::canonicalize(&from) {
+                std::os::unix::fs::symlink(target, &to)?;
+            }
         }
     }
     Ok(())
@@ -430,6 +436,18 @@ mod tests {
             ));
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_linked_disk_is_still_there_in_the_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let (src, dst) = (root.path().join("src"), root.path().join("dst"));
+        fs::create_dir_all(src.join("drives")).unwrap();
+        fs::create_dir(&dst).unwrap();
+        fs::write(root.path().join("big.raw"), b"irix").unwrap();
+        std::os::unix::fs::symlink("../../big.raw", src.join("drives/disk.raw")).unwrap();
+        copy_tree(&src, &dst, false, &mut 0, &mut 0).unwrap();
+        assert_eq!(fs::read(dst.join("drives/disk.raw")).unwrap(), b"irix");
     }
 
     #[test]

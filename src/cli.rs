@@ -42,9 +42,12 @@ pub enum Action {
     #[command(after_help = "Example: origami create o200 --preset origin200-1")]
     Create(Box<CreateArgs>),
     /// Clone a stopped machine into a standalone copy
+    #[command(after_help = "Example: origami clone o200 o200-copy")]
     Clone {
+        /// Stopped machine to copy
         #[arg(value_name = "SRC_DIR")]
         src: PathBuf,
+        /// Directory to create for the copy
         #[arg(value_name = "DST_DIR")]
         dst: PathBuf,
         /// Preserve the source machine's MAC address and machine ID
@@ -209,9 +212,13 @@ pub enum ConfigAction {
 #[derive(Debug, Subcommand)]
 pub enum NvramAction {
     /// Show one variable
-    Get { name: String },
+    Get {
+        /// PROM variable name, such as console
+        name: String,
+    },
     /// Set variables and recompute the checksum
     Set {
+        /// Variables to set, such as console=d
         #[arg(value_name = "NAME=VALUE", required = true, value_parser = parse_setting)]
         settings: Vec<(String, String)>,
     },
@@ -223,13 +230,19 @@ pub enum DriveAction {
     Ls,
     /// Create and attach a new system disk
     Create {
+        /// Disk size in MiB, 1 to 131072
         #[arg(value_name = "SIZE-MiB", value_parser = clap::value_parser!(u64).range(1..=131072))]
         size: u64,
     },
     /// Attach an existing disk, CD, or tape image
+    #[command(
+        after_help = "Example: origami drive attach -m o200 --type disk --target 1 irix.qcow2"
+    )]
     Attach {
+        /// Disk image (raw, qcow2 or CHD), ISO for a CD, or SIMH .tap for a tape
         #[arg(value_name = "FILE")]
         file: PathBuf,
+        /// Kind of drive to attach the image as
         #[arg(long = "type", value_enum)]
         kind: DriveKind,
         /// SCSI target, or BUS:TARGET for a bus other than the first (as `drive ls` prints it)
@@ -252,7 +265,10 @@ pub enum DriveAction {
         vendor_specific: Option<String>,
     },
     /// Detach a drive without deleting its image
-    Detach { name: String },
+    Detach {
+        /// Drive name, as `drive ls` prints it
+        name: String,
+    },
     /// Hot-load media into a removable drive on a running guest
     Load {
         /// Removable drive name (or media file when only one positional argument is given)
@@ -307,6 +323,7 @@ impl MediaFormat {
 pub enum NetAction {
     /// Change networking on a stopped guest
     Set {
+        /// How the guest is networked
         #[arg(long, value_enum)]
         mode: NetworkMode,
         /// Instigator's private network endpoint, or the socket_vmnet socket
@@ -355,11 +372,13 @@ pub struct SshArgs {
 pub enum DiskAction {
     /// Show image format, backing chain, partition table, and detected OS
     Info {
+        /// Disk image, or a machine directory to read its first disk
         #[arg(value_name = "IMAGE_OR_MACHINE")]
         target: PathBuf,
     },
     /// List directory entries inside a disk image
     Ls {
+        /// Disk image, or a machine directory to read its first disk
         #[arg(value_name = "IMAGE_OR_MACHINE")]
         target: PathBuf,
         /// Path inside the guest filesystem
@@ -368,6 +387,7 @@ pub enum DiskAction {
     },
     /// Write a file from inside a disk image to stdout
     Cat {
+        /// Disk image, or a machine directory to read its first disk
         #[arg(value_name = "IMAGE_OR_MACHINE")]
         target: PathBuf,
         /// Path inside the guest filesystem
@@ -376,6 +396,7 @@ pub enum DiskAction {
     },
     /// Extract a file from inside a disk image to a host path
     Get {
+        /// Disk image, or a machine directory to read its first disk
         #[arg(value_name = "IMAGE_OR_MACHINE")]
         target: PathBuf,
         /// Path inside the guest filesystem
@@ -397,19 +418,26 @@ pub enum DebugAction {
     Resume,
     /// Dump structured register banks for a vCPU
     Regs {
+        /// vCPU to dump, counting from 0
         #[arg(long, default_value_t = 0)]
         cpu: u32,
     },
     /// Read virtual or physical guest memory
+    #[command(after_help = "Example: origami debug mem -m o200 --physical 0x1000 --len 128")]
     Mem {
+        /// Address to read from, decimal or 0x hex; virtual unless --physical
         #[arg(value_name = "ADDR")]
         addr: String,
+        /// Number of bytes to read
         #[arg(long, default_value_t = 64)]
         len: usize,
+        /// Read ADDR as a physical address (QEMU machines only)
         #[arg(long)]
         physical: bool,
+        /// vCPU whose address space to read
         #[arg(long, default_value_t = 0)]
         cpu: u32,
+        /// Write the raw bytes to FILE instead of printing them in hex
         #[arg(short = 'o', long = "output", value_name = "FILE")]
         output: Option<PathBuf>,
     },
@@ -418,6 +446,7 @@ pub enum DebugAction {
         /// Show only the entries that map this virtual address
         #[arg(long)]
         addr: Option<String>,
+        /// vCPU whose TLB to read
         #[arg(long, default_value_t = 0)]
         cpu: u32,
     },
@@ -425,29 +454,37 @@ pub enum DebugAction {
     Jit,
     /// Run a spaced multi-sample hang and livelock probe
     Hang {
+        /// Number of samples to take, 1 to 20
         #[arg(long, default_value_t = 3)]
         samples: u32,
+        /// Milliseconds between samples, at most 5000
         #[arg(long, default_value_t = 250)]
         interval_ms: u64,
     },
     /// Resolve an address or symbol name in a local ELF32/ELF64 binary
     Sym {
+        /// ELF file on the host to look in
         #[arg(value_name = "ELF")]
         elf: PathBuf,
+        /// Address (decimal or 0x hex) or symbol name
         #[arg(value_name = "ADDR_OR_NAME")]
         target: String,
     },
     /// Decode IRIX putbuf/eframe_s or Linux __log_buf crash state from live memory
     Crash {
+        /// The running guest kernel's ELF file, such as a copy of /unix
         #[arg(value_name = "ELF")]
         elf: PathBuf,
+        /// Address of an IRIX eframe_s to decode too, decimal or 0x hex
         #[arg(long, value_name = "ADDR")]
         eframe: Option<String>,
+        /// vCPU whose address space to read
         #[arg(long, default_value_t = 0)]
         cpu: u32,
     },
     /// Print or launch gdb attached to the runner's uncontended GDB stub port
     Gdb {
+        /// ELF file for gdb to read symbols from
         #[arg(long, value_name = "ELF")]
         elf: Option<PathBuf>,
         /// Print the target remote command instead of launching gdb
@@ -456,6 +493,7 @@ pub enum DebugAction {
     },
     /// Send a multiplexed raw QMP/HMP or monitor command
     Raw {
+        /// QMP command name or JSON object, an HMP line with --hmp; on iris, a monitor command
         #[arg(value_name = "COMMAND")]
         command: String,
         /// Interpret COMMAND as an HMP command line instead of QMP JSON
@@ -471,13 +509,17 @@ pub enum ForwardAction {
     /// Forward a host loopback port to a guest port
     #[command(after_help = "Example: origami net forward add -m o200 ssh 2222:22/tcp")]
     Add {
+        /// Name for the forward: letters, digits, hyphens or underscores
         name: String,
         /// Port mapping as [HOST:]GUEST[/tcp|/udp]
         #[arg(value_name = "[HOST:]GUEST[/PROTO]", value_parser = parse_forward_spec)]
         spec: ForwardSpec,
     },
     /// Remove a port forward
-    Rm { name: String },
+    Rm {
+        /// Forward name, as `net forward ls` prints it
+        name: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -485,6 +527,7 @@ pub enum ShareAction {
     /// List configured NFS shares
     Ls,
     /// Share a host folder with the guest over NFS
+    #[command(after_help = "Example: origami share add -m o200 work /home/me/work")]
     Add {
         /// The name the guest mounts, as ADDRESS:/NAME
         name: String,
@@ -493,7 +536,10 @@ pub enum ShareAction {
         host_dir: PathBuf,
     },
     /// Remove a share
-    Rm { name: String },
+    Rm {
+        /// Share name, as `share ls` prints it
+        name: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -526,6 +572,7 @@ pub enum SerialAction {
     },
     /// Wait until a pattern appears on a running guest's serial console
     Wait {
+        /// Text to wait for, matched literally
         pattern: String,
         /// Serial line (default: primary console)
         #[arg(short = 'l', long, value_name = "UART")]
@@ -539,8 +586,10 @@ pub enum SerialAction {
     },
     /// Copy a local file to a running guest over serial with POSIX cksum verification
     Put {
+        /// File on the host to send
         #[arg(value_name = "LOCAL_PATH")]
         local: PathBuf,
+        /// Path to write it to on the guest
         #[arg(value_name = "REMOTE_PATH")]
         remote: String,
         /// Serial line (default: primary console)
@@ -555,8 +604,10 @@ pub enum SerialAction {
     },
     /// Copy a file from a running guest over serial with POSIX cksum verification
     Get {
+        /// Path of the file on the guest
         #[arg(value_name = "REMOTE_PATH")]
         remote: String,
+        /// Path to write it to on the host
         #[arg(value_name = "LOCAL_PATH")]
         local: PathBuf,
         /// Serial line (default: primary console)
@@ -585,8 +636,10 @@ pub enum PortAction {
     /// Bind a secondary UART or parallel port (plp0) to a Unix or TCP socket.
     /// Origami listens on it; the peripheral connects
     Bind {
+        /// Serial line, as `serial ls` prints it, or plp0
         #[arg(value_name = "PORT")]
         port: String,
+        /// Unix socket path, or IP:PORT for TCP
         #[arg(value_name = "SOCKET")]
         socket: String,
         /// Wire protocol (`raw` or `rfc2217`)
@@ -597,6 +650,7 @@ pub enum PortAction {
     /// Stop the machine to remove a saved binding
     #[command(after_help = "Example: origami port unbind -m o200 ioc3_b")]
     Unbind {
+        /// Bound port, as `port ls` prints it
         #[arg(value_name = "PORT")]
         port: String,
     },
@@ -627,10 +681,13 @@ pub enum GuestAction {
     },
     /// Drive guest boot transitions to firmware, login, shell, or desktop
     Boot {
+        /// State to bring the guest to
         #[arg(long, value_enum)]
         to: GuestBootTarget,
+        /// Account to log in as
         #[arg(long, default_value = "root")]
         user: String,
+        /// Password to give if the guest asks for one
         #[arg(long)]
         password: Option<String>,
         /// Serial line (default: primary console)
@@ -644,7 +701,9 @@ pub enum GuestAction {
         take_lease: bool,
     },
     /// Execute a command or script inside a normalized guest /bin/sh
+    #[command(after_help = "Example: origami guest exec -m o200 'uname -a'")]
     Exec {
+        /// Command line to run in the guest's /bin/sh
         #[arg(
             value_name = "COMMAND",
             required_unless_present = "script",
@@ -654,8 +713,10 @@ pub enum GuestAction {
         /// Host script file to stage and execute on the guest
         #[arg(long, value_name = "FILE", conflicts_with = "command")]
         script: Option<PathBuf>,
+        /// Account to log in as, if the console is at a login prompt
         #[arg(long, default_value = "root")]
         user: String,
+        /// Password to give if the guest asks for one
         #[arg(long)]
         password: Option<String>,
         /// Serial line (default: primary console)
@@ -669,9 +730,12 @@ pub enum GuestAction {
         take_lease: bool,
     },
     /// Copy a file between host and guest (use guest:<PATH> prefix)
+    #[command(after_help = "Example: origami guest cp -m o200 notes.txt guest:/tmp/notes.txt")]
     Cp {
+        /// File on the host, or guest:PATH for one on the guest
         #[arg(value_name = "SRC")]
         src: String,
+        /// Destination; exactly one of SRC and DST takes guest:
         #[arg(value_name = "DST")]
         dst: String,
         /// Transport selection (auto prefers nfs -> ssh -> tape -> cdrom -> serial)
@@ -686,6 +750,7 @@ pub enum GuestAction {
     },
     /// Run a TOML console interaction scenario
     Interact {
+        /// File of [[step]] tables: expect, send, exec, cp or sleep_ms
         #[arg(value_name = "SCENARIO.toml")]
         scenario: PathBuf,
         /// Serial line (default: primary console)
@@ -742,6 +807,7 @@ impl GuestCpVia {
 #[derive(Debug, Subcommand)]
 pub enum ScreenAction {
     /// Capture a PNG screenshot from a display head
+    #[command(after_help = "Example: origami screen shot -m octane -o screen.png")]
     Shot {
         /// Write PNG bytes to FILE instead of stdout
         #[arg(short = 'o', long = "output", value_name = "FILE")]
@@ -758,8 +824,10 @@ pub enum ScreenAction {
     },
     /// Read one RGB pixel and the current frame hash
     Pixel {
+        /// Pixels from the left edge of the screen
         #[arg(value_name = "X")]
         x: u32,
+        /// Pixels from the top edge of the screen
         #[arg(value_name = "Y")]
         y: u32,
         /// Display head index
@@ -790,6 +858,7 @@ pub enum ScreenAction {
 pub enum InputAction {
     /// Press and release a key by name or single character, or a combination such as ctrl+c
     Key {
+        /// Key name such as enter or f1, one character, or ctrl+c
         #[arg(value_name = "KEY")]
         key: String,
         /// How long to hold it down, in milliseconds
@@ -801,6 +870,7 @@ pub enum InputAction {
     },
     /// Type text using PS/2-paced keystrokes
     Type {
+        /// Text to type
         #[arg(value_name = "TEXT")]
         text: String,
         /// Display head index
@@ -809,8 +879,10 @@ pub enum InputAction {
     },
     /// Move the pointer to (X, Y)
     Move {
+        /// Pixels from the left edge of the screen
         #[arg(value_name = "X")]
         x: i32,
+        /// Pixels from the top edge of the screen
         #[arg(value_name = "Y")]
         y: i32,
         /// Display head index
@@ -819,8 +891,10 @@ pub enum InputAction {
     },
     /// Click a pointer button (optionally moving to X Y first)
     Click {
+        /// Where to click, from the left in pixels; omit to click in place
         #[arg(value_name = "X")]
         x: Option<i32>,
+        /// Where to click, from the top in pixels
         #[arg(value_name = "Y", requires = "x")]
         y: Option<i32>,
         /// Pointer button (left, middle, right)
@@ -835,12 +909,16 @@ pub enum InputAction {
     },
     /// Drag from (X1, Y1) to (X2, Y2)
     Drag {
+        /// Start, in pixels from the left
         #[arg(value_name = "X1")]
         x1: i32,
+        /// Start, in pixels from the top
         #[arg(value_name = "Y1")]
         y1: i32,
+        /// End, in pixels from the left
         #[arg(value_name = "X2")]
         x2: i32,
+        /// End, in pixels from the top
         #[arg(value_name = "Y2")]
         y2: i32,
         /// Pointer button (left, middle, right)
@@ -856,11 +934,13 @@ pub enum InputAction {
 pub enum InstallAction {
     /// Configure install media and private networking without starting the guest
     Init {
+        /// Local mirror of the install media; omit to read them over HTTPS
         #[arg(long, value_name = "DIR")]
         media_root: Option<PathBuf>,
         /// Machine MAC, when it has none yet
         #[arg(long)]
         mac: Option<String>,
+        /// Software set to install
         #[arg(long, value_enum, default_value = "standard")]
         profile: Profile,
         /// IRIX release to install
@@ -872,12 +952,16 @@ pub enum InstallAction {
         /// Add-on name; mipspro and rad4 need no --source
         #[arg(long)]
         name: String,
+        /// Package file or directory on the host, or an https URL
         #[arg(long, value_name = "PATH-OR-URL", requires = "install")]
         source: Option<String>,
+        /// Package to install from --source; repeatable
         #[arg(long, action = clap::ArgAction::Append, requires = "source")]
         install: Vec<String>,
+        /// Directory within --source to use as its top
         #[arg(long, requires = "source")]
         base: Option<String>,
+        /// Directory under that top holding the distribution (default dist)
         #[arg(long, requires = "source")]
         dist: Option<String>,
         /// Local media for a named add-on, the directory containing mipspro/
@@ -1197,8 +1281,10 @@ pub struct ServeArgs {
     /// Extra engine argument, appended after `[engine.private]` extra-args (repeatable)
     #[arg(long = "engine-arg", value_name = "ARG", allow_hyphen_values = true)]
     pub engine_args: Vec<String>,
+    /// Start the guest paused until resumed
     #[arg(long)]
     pub hold: bool,
+    /// Give the guest no sound
     #[arg(long)]
     pub no_audio: bool,
     /// Boot against disposable overlays outside the machine directory
@@ -1503,6 +1589,29 @@ mod tests {
     use super::{parse_forward_spec, Action, Cli, DisplayArgs, ForwardSpec, Protocol};
     use clap::Parser;
     use origami_qemu::runtime::Display;
+
+    #[test]
+    fn every_visible_command_and_argument_has_help() {
+        fn walk(command: &clap::Command, path: &str, missing: &mut Vec<String>) {
+            for arg in command.get_arguments().filter(|a| !a.is_hide_set()) {
+                if arg.get_help().is_none() {
+                    missing.push(format!("{path}: {}", arg.get_id()));
+                }
+            }
+            for sub in command.get_subcommands().filter(|c| !c.is_hide_set()) {
+                let path = format!("{path} {}", sub.get_name());
+                if sub.get_about().is_none() {
+                    missing.push(path.clone());
+                }
+                walk(sub, &path, missing);
+            }
+        }
+        let mut command = <Cli as clap::CommandFactory>::command();
+        command.build();
+        let mut missing = Vec::new();
+        walk(&command, "origami", &mut missing);
+        assert!(missing.is_empty(), "no help:\n{}", missing.join("\n"));
+    }
 
     #[test]
     fn a_scsi_address_may_name_the_bus() {

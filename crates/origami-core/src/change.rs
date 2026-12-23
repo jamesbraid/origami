@@ -628,7 +628,7 @@ impl Staged<'_> {
         shares::check_name(name)?;
         if self.file.share.iter().any(|share| share.name == name) {
             return Err(format!(
-                "share {name} exists; remove it first: origami share {} {name} --remove",
+                "share {name} exists; remove it first: origami share rm -m {} {name}",
                 self.dir.display()
             )
             .into());
