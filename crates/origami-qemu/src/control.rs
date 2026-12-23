@@ -289,6 +289,51 @@ pub fn running(dir: &Path) -> Result<Option<Record>> {
     }
 }
 
+/// For a caller holding the machine lock: no runner does not mean no QEMU (macOS
+/// and Windows have no parent-death signal), and a start would remove its sockets.
+pub(crate) fn refuse_orphan(dir: &Path) -> Result<()> {
+    if let Ok(Some(record)) = running(dir) {
+        return Err(origami_machine::error::Kinded::new(
+            origami_machine::error::Kind::Busy,
+            format!(
+                "QEMU (pid {}) is still running without its runner; stop the machine first",
+                record.qemu_pid
+            ),
+        )
+        .into());
+    }
+    if let Some(record) = saving(dir) {
+        return Err(origami_machine::error::Kinded::new(
+            origami_machine::error::Kind::Busy,
+            format!(
+                "QEMU (pid {}) is still saving the machine's disks; wait for it to exit",
+                record.qemu_pid
+            ),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// The record's QEMU when it has not exited. Once it has stopped answering QMP
+/// it is writing its disks out, which takes minutes for a CHD.
+pub fn saving(dir: &Path) -> Option<Record> {
+    read(dir).ok().filter(is_recorded_qemu)
+}
+
+/// A reused pid does not carry the run's unique `-name`. Only Linux can ask.
+fn is_recorded_qemu(record: &Record) -> bool {
+    cfg!(any(target_os = "linux", target_os = "android"))
+        && record.qemu_pid != 0
+        && fs::read(format!("/proc/{}/cmdline", record.qemu_pid)).is_ok_and(|line| {
+            line.split(|&byte| byte == 0).any(|argument| {
+                argument
+                    .strip_prefix(record.name.as_bytes())
+                    .is_some_and(|rest| rest.starts_with(b","))
+            })
+        })
+}
+
 /// Send `quit` and wait for QEMU's reply: it drops a command still queued
 /// when its client hangs up, so a quit written and abandoned can be lost.
 pub(crate) fn send_quit(qmp: &mut Qmp) -> Result<()> {
@@ -376,9 +421,11 @@ fn stop_within(dir: &Path, reply: Duration) -> Result<()> {
     // it is still alive, so keep waiting instead of reporting a dead machine.
     // The lock is read before the attempt: a refused connection takes 2 s to
     // fail on Windows, long enough for the runner to finish and let go.
+    // So is the process: one that exits meanwhile resets the connection.
+    let gone = !locked && !is_recorded_qemu(&record);
     let asked = verified_qmp(&record).and_then(|mut qmp| send_quit(&mut qmp));
     if let Err(error) = asked {
-        if !locked || error.downcast_ref::<OtherRun>().is_some() {
+        if gone || error.downcast_ref::<OtherRun>().is_some() {
             return Err(error);
         }
         eprintln!("could not ask QEMU to quit ({error}); waiting for it to exit");
@@ -406,7 +453,9 @@ fn wait_until_stopped(dir: &Path, runner_pid: u32, is_ephemeral: bool) -> Result
 }
 
 fn qemu_alive(record: &Record) -> bool {
-    if record.qemu_pid != 0 {
+    if cfg!(any(target_os = "linux", target_os = "android")) && record.qemu_pid != 0 {
+        is_recorded_qemu(record)
+    } else if record.qemu_pid != 0 {
         process_alive(record.qemu_pid)
     } else {
         verified_qmp(record).is_ok()
@@ -1084,6 +1133,20 @@ pub(crate) mod private_qmp_tests {
             .expect("stop never returned")
             .expect("stop failed though the machine stopped");
         assert_eq!((connections, quits), (1, 1));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_start_is_refused_while_the_recorded_qemu_still_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let _lock = origami_machine::control::lock_for_edit(dir.path(), "test").unwrap();
+        private_record(dir.path());
+        let qemu = OneClientQemu::start(dir.path(), None);
+        let error = refuse_orphan(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("without its runner"), "{error}");
+        qemu.finish();
+        std::fs::remove_file(dir.path().join("qmp")).unwrap();
+        refuse_orphan(dir.path()).unwrap();
     }
 
     /// QEMU that took the quit may close on it with a reset, not a clean end of stream.

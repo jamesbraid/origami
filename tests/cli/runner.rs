@@ -29,6 +29,21 @@ fn started(root: &Path, extra: &[&str]) -> (PathBuf, Running) {
     (machine, guard)
 }
 
+/// A machine whose QEMU outlives a killed runner, as a hung one does on Linux
+/// and any does elsewhere.
+fn started_without_term(root: &Path) -> (PathBuf, Running) {
+    let machine = create(root, "machine", "origin200-1", &[]);
+    let guard = Running::new(root, &machine);
+    let output = support::origami(root)
+        .env("ORIGAMI_FAKE", "ignore-term")
+        .args(["run", "-m", machine.to_str().unwrap()])
+        .args(START)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    (machine, guard)
+}
+
 fn record(machine: &Path) -> control::Record {
     control::read(machine).unwrap()
 }
@@ -239,7 +254,7 @@ fn kill_runner(pid: u32) {
 #[test]
 fn stop_falls_back_to_qmp_when_the_runner_is_killed() {
     let root = tempfile::tempdir().unwrap();
-    let (machine, _guard) = started(root.path(), &[]);
+    let (machine, _guard) = started_without_term(root.path());
     let r = record(&machine);
     kill_runner(r.pid);
     wait_until("the runner to die", TIMEOUT, || {
@@ -260,10 +275,28 @@ fn stop_falls_back_to_qmp_when_the_runner_is_killed() {
     assert!(!machine.join("state/run.json").exists());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn qemu_exits_with_a_killed_runner_and_the_console_says_so() {
+    let root = tempfile::tempdir().unwrap();
+    let (machine, _guard) = started(root.path(), &[]);
+    let path = machine.to_str().unwrap();
+    kill_runner(record(&machine).pid);
+    wait_until("QEMU to exit", TIMEOUT, || {
+        ok(root.path(), &["info", "-m", path]).contains("status: stopped")
+    });
+    let console = support::origami(root.path())
+        .args(["console", "-m", path])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&console.stderr);
+    assert!(error.contains("the machine is not running"), "{error}");
+}
+
 #[test]
 fn a_runnerless_console_reconnects_to_qemu_with_a_warning() {
     let root = tempfile::tempdir().unwrap();
-    let (machine, _guard) = started(root.path(), &[]);
+    let (machine, _guard) = started_without_term(root.path());
     let r = record(&machine);
     kill_runner(r.pid);
     wait_until("the runner to die", TIMEOUT, || {

@@ -116,7 +116,7 @@ fn stop_waits_for_qemu_to_finish_folding() {
     let path = machine.to_str().unwrap();
     let _guard = Running::new(root, &machine);
     let output = support::origami(root)
-        .env("ORIGAMI_FAKE", "fold=2500")
+        .env("ORIGAMI_FAKE", "fold=5000")
         .args(["run", "-m", path, "-d", "--display", "none"])
         .output()
         .unwrap();
@@ -127,13 +127,19 @@ fn stop_waits_for_qemu_to_finish_folding() {
     );
 
     let asked = Instant::now();
-    let output = support::origami(root)
+    let stop = support::origami(root)
         .args(["stop", "-m", path])
-        .output()
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    #[cfg(target_os = "linux")]
+    wait_until("info to say so", Duration::from_secs(5), || {
+        status_line(root, path).starts_with("saving disks")
+    });
+    let output = stop.wait_with_output().unwrap();
     assert!(output.status.success());
     assert!(
-        asked.elapsed() >= Duration::from_millis(2500),
+        asked.elapsed() >= Duration::from_millis(5000),
         "{:?}",
         asked.elapsed()
     );
@@ -145,6 +151,49 @@ fn stop_waits_for_qemu_to_finish_folding() {
     // It is stopped now, not stopping.
     assert!(status_line(root, path).starts_with("stopped"));
     assert!(fake_log(&machine).contains(&"exit".to_string()));
+}
+
+/// The runner is killed and QEMU, told to quit, is still writing: the machine
+/// is neither stopped nor free to start until the process has gone.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_qemu_that_outlives_its_runner_is_waited_for_while_it_folds() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let machine = create(root, "machine", "origin200-1", &[]);
+    let path = machine.to_str().unwrap();
+    let _guard = Running::new(root, &machine);
+    let output = support::origami(root)
+        .env("ORIGAMI_FAKE", "ignore-term,fold=9000")
+        .args(["run", "-m", path, "-d", "--display", "none"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let record = origami_machine::control::read(&machine).unwrap();
+    // SAFETY: SIGKILL to the runner this test started.
+    unsafe { libc::kill(record.pid as libc::pid_t, libc::SIGKILL) };
+    wait_until("the runner to die", Duration::from_secs(10), || {
+        !origami_machine::control::is_locked(&machine).unwrap()
+    });
+    let stop = || {
+        let mut command = support::origami(root);
+        command.args(["stop", "-m", path]);
+        command
+    };
+    let first = stop().spawn().unwrap();
+    wait_until("QEMU to take the quit", Duration::from_secs(10), || {
+        fake_log(&machine).iter().any(|line| line.contains("quit"))
+    });
+
+    // Its request is still unanswered when QEMU exits.
+    let second = stop().spawn().unwrap();
+    let status = status_line(root, path);
+    assert!(status.starts_with("saving disks"), "{status}");
+    let error = fail(root, &["run", "-m", path, "-d", "--display", "none"]);
+    assert!(error.contains("wait for it to exit"), "{error}");
+    assert!(second.wait_with_output().unwrap().status.success());
+    assert!(fake_log(&machine).contains(&"exit".to_string()));
+    assert!(first.wait_with_output().unwrap().status.success());
 }
 
 #[test]
@@ -195,7 +244,7 @@ fn starting(root: &Path, machine: &Path, fake: &str, mode: &[&str]) -> std::proc
         .args(["run", "-m", machine.to_str().unwrap(), "--display", "none"])
         .args(mode)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap()
 }

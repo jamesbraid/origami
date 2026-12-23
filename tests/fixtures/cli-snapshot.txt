@@ -1639,7 +1639,7 @@ exit 0
 exit 1
 --- stdout
 --- stderr
-origami: No such file or directory (os error 2)
+origami: the machine is not running
 === origami stop -m <ROOT>/origin200_1
 exit 0
 --- stdout

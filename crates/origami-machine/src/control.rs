@@ -125,7 +125,12 @@ pub fn console_attached_path(dir: &Path) -> std::path::PathBuf {
 }
 
 pub fn read(dir: &Path) -> Result<Record> {
-    Ok(serde_json::from_slice(&fs::read(path(dir))?)?)
+    let text = fs::read(path(dir)).map_err(|e| match e.kind() {
+        // Only a run writes it. `stop` still tells this case by its kind.
+        io::ErrorKind::NotFound => io::Error::new(e.kind(), "the machine is not running"),
+        _ => e,
+    })?;
+    Ok(serde_json::from_slice(&text)?)
 }
 
 pub fn write(dir: &Path, record: &Record) -> Result<()> {

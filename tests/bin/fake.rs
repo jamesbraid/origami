@@ -31,6 +31,7 @@
 //! - `exit-early`: QEMU exits with status 1 before opening anything;
 //! - `no-qmp`: QEMU stays alive and never opens QMP;
 //! - `hang`: QEMU opens QMP, accepts clients and never answers;
+//! - `ignore-term`: QEMU ignores SIGTERM, as a hung one does;
 //! - `starting=PATH`: QEMU stays busy and opens QMP only once PATH exists, or
 //!   exits with status 1 if PATH holds `exit`;
 //! - `crash-after=S`: QEMU says so on standard error and exits with status 70
@@ -367,6 +368,11 @@ fn qemu(args: &[String]) -> Result<(), String> {
         thread::sleep(lifetime);
         std::process::exit(71);
     });
+    #[cfg(unix)]
+    if switches.has("ignore-term") {
+        // SAFETY: ignoring a signal installs no handler.
+        unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
+    }
     if switches.has("no-qmp") {
         log.line("no-qmp");
         loop {

@@ -1481,6 +1481,7 @@
 "socket root and machine path must be absolute"
 "socket root path is too long"
 "stop the machine before {action}"
+"the machine is not running"
 "the previous private endpoint is still in use or invalid"
 "{} already has a listener; Origami listens there and the peripheral connects"
 
@@ -1885,6 +1886,7 @@
 "managed disk receipt is stale"
 "managed media directory is not private"
 "overlay base changed while being checked"
+"overlay base contents have changed"
 "overlay base is not a regular file"
 "overlay base metadata is invalid"
 "the same CHD base is attached more than once"
@@ -1972,6 +1974,9 @@
 "missing machine state {}. Restore it from a backup, or create a new machine with origami create and attach this machine's disks"
 
 == origami-machine/src/supervisor.rs
+"ORIGAMI_SUPERVISOR_TEST_DIR"
 "ORIGAMI_SUPERVISOR_TEST_PID_FILE"
+"child got no SIGTERM"
 "child remained alive"
 "child supervisor stopped"
+"trap 'echo > term; exit' TERM; echo $$ > pid; while :; do sleep 0.1; done"

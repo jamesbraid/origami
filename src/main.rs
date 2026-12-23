@@ -585,6 +585,13 @@ fn live_status(control_dir: &Path) -> Result<Value> {
         }
         return Ok(val);
     }
+    if let Some(record) = origami_host::client::saving(control_dir) {
+        return Ok(json!({
+            "state": "saving",
+            "summary": format!("saving disks, QEMU pid {} has not exited", record.qemu_pid),
+            "qemu_pid": record.qemu_pid,
+        }));
+    }
     if control::is_locked(control_dir)? {
         let report = Status::Starting.report();
         let summary = report.lines.first().map_or("starting", |l| l.text.as_str());

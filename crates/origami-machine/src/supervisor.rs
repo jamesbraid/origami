@@ -9,6 +9,7 @@ use std::process::{Child, Command, ExitStatus};
 pub struct SupervisedChild {
     child: Child,
     guard: Option<std::sync::mpsc::Sender<()>>,
+    kill_on_drop: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -36,7 +37,7 @@ impl SupervisedChild {
 #[cfg(target_os = "linux")]
 impl Drop for SupervisedChild {
     fn drop(&mut self) {
-        if self.guard.is_some() {
+        if self.kill_on_drop && self.guard.is_some() {
             let _ = self.child.kill();
             let _ = self.child.wait();
             self.guard.take();
@@ -46,7 +47,17 @@ impl Drop for SupervisedChild {
 
 /// Spawn on a thread that remains alive until the child is reaped.
 #[cfg(target_os = "linux")]
-pub fn spawn_private(mut command: Command) -> io::Result<SupervisedChild> {
+pub fn spawn_private(command: Command) -> io::Result<SupervisedChild> {
+    spawn_supervised(command, libc::SIGKILL, true)
+}
+
+/// The kernel sends `signal` when the spawning thread ends, so that thread is kept.
+#[cfg(target_os = "linux")]
+fn spawn_supervised(
+    mut command: Command,
+    signal: libc::c_int,
+    kill_on_drop: bool,
+) -> io::Result<SupervisedChild> {
     use std::os::unix::process::CommandExt;
     let parent = std::process::id() as libc::pid_t;
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
@@ -57,7 +68,7 @@ pub fn spawn_private(mut command: Command) -> io::Result<SupervisedChild> {
             // SAFETY: only async-signal-safe syscalls run before exec.
             unsafe {
                 command.pre_exec(move || {
-                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, signal) != 0 {
                         return Err(io::Error::last_os_error());
                     }
                     if libc::getppid() != parent {
@@ -88,6 +99,7 @@ pub fn spawn_private(mut command: Command) -> io::Result<SupervisedChild> {
     Ok(SupervisedChild {
         child,
         guard: Some(guard),
+        kill_on_drop,
     })
 }
 
@@ -151,6 +163,23 @@ impl ManagedChild {
         private: bool,
     ) -> std::io::Result<Self> {
         crate::spawn_backend::start(command, io, private)
+    }
+
+    /// Start an emulator, which on Linux gets SIGTERM, and so can flush its disks,
+    /// if this process dies. A `tied` one is still killed when dropped.
+    pub fn spawn_guest(
+        command: std::process::Command,
+        io: ChildIo,
+        tied: bool,
+    ) -> std::io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            let mut command = command;
+            command.stdin(io.stdin).stdout(io.stdout).stderr(io.stderr);
+            spawn_supervised(command, libc::SIGTERM, tied).map(Self::Private)
+        }
+        #[cfg(not(target_os = "linux"))]
+        Self::spawn(command, io, tied)
     }
 
     pub fn id(&self) -> u32 {
@@ -242,6 +271,39 @@ mod tests {
         let pid = child.id();
         assert!(child.wait().unwrap().success());
         assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
+    }
+
+    #[test]
+    fn a_detached_guest_is_told_to_terminate_when_its_parent_process_dies() {
+        const VAR: &str = "ORIGAMI_SUPERVISOR_TEST_DIR";
+        if let Some(dir) = std::env::var_os(VAR) {
+            let mut c = Command::new("sh");
+            c.current_dir(&dir).args([
+                "-c",
+                "trap 'echo > term; exit' TERM; echo $$ > pid; while :; do sleep 0.1; done",
+            ]);
+            let io = ChildIo::new(Io::Null, Io::Null, Io::Null);
+            let _child = ManagedChild::spawn_guest(c, io, false).unwrap();
+            while !std::path::Path::new(&dir).join("pid").exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::process::exit(0);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "supervisor::tests::a_detached_guest_is_told_to_terminate_when_its_parent_process_dies",
+            ])
+            .env(VAR, dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let end = Instant::now() + Duration::from_secs(5);
+        while !dir.path().join("term").exists() {
+            assert!(Instant::now() < end, "child got no SIGTERM");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

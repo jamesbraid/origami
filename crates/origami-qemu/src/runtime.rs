@@ -2134,6 +2134,7 @@ pub fn launch(
         run_record::copy_stores_for_ephemeral(dir, state_dir, &offering.storage)?;
     }
     let lock = run_record::lock_for_edit(state_dir, "starting it again")?;
+    control::refuse_orphan(state_dir)?;
     if let Some(rtc_choice) = options.rtc.as_deref().or(file.machine.rtc.as_deref()) {
         let rtc = origami_machine::parse_rtc(rtc_choice)?;
         origami_machine::nvram::sync_ip27_rtc(state_dir, offering, &rtc)?;
@@ -2453,7 +2454,7 @@ pub fn launch(
     }
     // Release ephemeral forward probes right before QEMU binds them.
     forward_probes.clear();
-    let mut child = ManagedChild::spawn(
+    let mut child = ManagedChild::spawn_guest(
         command,
         ChildIo::new(Io::Null, Io::Inherit, Io::Pipe),
         options.runner.lifetime == Lifetime::TiedToHost,

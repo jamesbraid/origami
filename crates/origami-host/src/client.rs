@@ -929,6 +929,11 @@ pub fn runner_gone(dir: &Path, record: &Record) -> Result<bool> {
     Ok(record.qemu_pid != 0 && !is_locked(dir)?)
 }
 
+/// A QEMU that no longer answers and is still writing its disks out.
+pub fn saving(dir: &Path) -> Option<Record> {
+    qemu::saving(dir)
+}
+
 /// Stop the machine and wait for it to exit: the runner is asked when there
 /// is one, else QEMU is quit over QMP.
 pub fn stop(dir: &Path) -> Result<()> {
@@ -946,7 +951,13 @@ pub fn console(dir: &Path) -> Result<()> {
 pub fn console_line(dir: &Path, line: &str) -> Result<()> {
     let record = read(dir)?;
     if record.qmp_port != 0 || record.qmp_socket.is_some() {
-        qemu::verified_qmp(&record)?;
+        if let Err(error) = qemu::verified_qmp(&record) {
+            // A killed runner leaves its record behind.
+            if !is_locked(dir)? && running(dir)?.is_none() {
+                return Err("the machine is not running".into());
+            }
+            return Err(error);
+        }
     }
     if record.control_port == 0 && record.control_socket.is_none() {
         // A record from an older origami: QEMU's own console is the one.
