@@ -441,19 +441,35 @@ fn qemu_refusing_an_argument_fails_the_start() {
 #[ignore = "needs the QEMU runtime: set ORIGAMI_RUNTIME_DIR"]
 fn the_fakes_machine_list_is_cut_from_the_real_one() {
     let real = real_machine_list();
-    let fixture: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sgi-machines.json"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    let described = real.get("machines").is_some();
+    let name = if described {
+        "describe-mips64.json"
+    } else {
+        "sgi-machines.json"
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(path.join(name)).unwrap()).unwrap();
     assert_eq!(
         fixture["version"], real["version"],
         "the machine list version moved"
     );
+    assert_eq!(fixture["schema"], real["schema"], "the schema moved");
+    let (fixture, real, keys): (_, _, &[&str]) = if described {
+        (
+            topologies_apart(fixture),
+            topologies_apart(real),
+            &["machines", "topologies", "properties"],
+        )
+    } else {
+        (
+            fixture,
+            real,
+            &["offerings", "topologies", "setting-definitions"],
+        )
+    };
     let mut stale = Vec::new();
-    for key in ["offerings", "topologies", "setting-definitions"] {
+    for &key in keys {
         for record in fixture[key].as_array().unwrap() {
             if !real[key]
                 .as_array()
@@ -467,9 +483,22 @@ fn the_fakes_machine_list_is_cut_from_the_real_one() {
     }
     assert!(
         stale.is_empty(),
-        "regenerate tests/fixtures/sgi-machines.json with generate-machines.py; the real list has no record for:\n{}",
+        "regenerate tests/fixtures/{name} with generate-machines.py; the real list has no record for:\n{}",
         stale.iter().map(|record| record.chars().take(300).collect::<String>()).collect::<Vec<_>>().join("\n")
     );
+}
+
+/// A schema-4 reply with every machine's topologies in one list of their own,
+/// since the fixture keeps only some of them.
+fn topologies_apart(mut reply: serde_json::Value) -> serde_json::Value {
+    let mut topologies = Vec::new();
+    for machine in reply["machines"].as_array_mut().unwrap() {
+        if let serde_json::Value::Array(own) = machine["topologies"].take() {
+            topologies.extend(own);
+        }
+    }
+    reply["topologies"] = topologies.into();
+    reply
 }
 
 /// Whether every field of `cut` is in `whole`, with the same value.
