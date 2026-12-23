@@ -252,16 +252,16 @@ fn host_impl(
         engine_version: hosted.engine_version.clone(),
         command_line: hosted.command_line.clone(),
     };
+    // Subscribed before the record says the machine is up, so no reset is missed.
+    let events = (hosted.events_port != 0 || hosted.events_socket.is_some())
+        .then(|| crate::resets::subscribe(hosted.events_port, hosted.events_socket.as_deref()))
+        .flatten();
     record::clear_exit(dir);
     if let Err(e) = record::write(dir, &rec) {
         let _ = session.stop(Stop::Force);
         return Err(e);
     }
-    let counting = (hosted.events_port != 0 || hosted.events_socket.is_some())
-        .then(|| {
-            crate::resets::Watch::start(dir, hosted.events_port, hosted.events_socket, rec.clone())
-        })
-        .flatten();
+    let counting = events.and_then(|events| crate::resets::Watch::start(dir, events, rec.clone()));
     if hosted.connect_console {
         let _ = link.ensure();
     }
