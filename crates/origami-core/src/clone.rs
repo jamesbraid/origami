@@ -2,6 +2,7 @@
 
 use crate::report::Report;
 use origami_engine::Engine;
+#[cfg(unix)]
 use origami_machine::protected_media::BaseIdentity;
 use origami_machine::{control, mac, offering, read_machine, write_machine, Result};
 use std::collections::HashSet;
@@ -91,13 +92,7 @@ pub fn clone_machine(
 
     let mut reflinked = 0usize;
     let mut copied = 0usize;
-    copy_tree(
-        &src,
-        &stage,
-        false,
-        &mut reflinked,
-        &mut copied,
-    )?;
+    copy_tree(&src, &stage, false, &mut reflinked, &mut copied)?;
 
     let mut file = read_machine(&stage)?;
     let mut dirty = false;
@@ -161,6 +156,7 @@ fn rel_slash(path: &Path) -> String {
         .join("/")
 }
 
+#[cfg(unix)]
 fn rebind_overlays_and_receipts(
     engine: &dyn Engine,
     src: &Path,
@@ -183,10 +179,7 @@ fn rebind_overlays_and_receipts(
     }
 
     let mut rebound_bases: HashSet<PathBuf> = HashSet::new();
-    for (root_rel, is_qemu_overlay) in [
-        ("state/overlays", true),
-        ("state/iris-overlays", false),
-    ] {
+    for (root_rel, is_qemu_overlay) in [("state/overlays", true), ("state/iris-overlays", false)] {
         let root = stage.join(root_rel);
         let Ok(entries) = fs::read_dir(&root) else {
             continue;
@@ -234,6 +227,17 @@ fn rebind_overlays_and_receipts(
     Ok(())
 }
 
+#[cfg(not(unix))]
+fn rebind_overlays_and_receipts(
+    _engine: &dyn Engine,
+    _src: &Path,
+    _stage: &Path,
+    _final_dst: &Path,
+    _drive_images: &[String],
+) -> Result<()> {
+    Ok(())
+}
+
 fn copy_tree(
     src: &Path,
     dst: &Path,
@@ -244,11 +248,7 @@ fn copy_tree(
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let name = entry.file_name();
-        if is_state
-            && name
-                .to_str()
-                .is_some_and(|n| TRANSIENT_STATE.contains(&n))
-        {
+        if is_state && name.to_str().is_some_and(|n| TRANSIENT_STATE.contains(&n)) {
             continue;
         }
         let from = entry.path();
@@ -355,7 +355,7 @@ fn sync_dir(path: &Path) {
     let _ = path;
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use origami_engine::fake::FakeEngine;
@@ -420,10 +420,11 @@ mod tests {
             old_base: &Path,
             base: &Path,
         ) -> Result<()> {
-            self.rebound
-                .lock()
-                .unwrap()
-                .push((overlay.to_path_buf(), old_base.to_path_buf(), base.to_path_buf()));
+            self.rebound.lock().unwrap().push((
+                overlay.to_path_buf(),
+                old_base.to_path_buf(),
+                base.to_path_buf(),
+            ));
             Ok(())
         }
     }
@@ -495,10 +496,7 @@ mod tests {
 
         // Clone with --keep-mac preserves MAC and emu-id.
         clone_machine(&engine, &src, &kept, true).unwrap();
-        assert_eq!(
-            read_machine(&kept).unwrap().identity,
-            file.identity
-        );
+        assert_eq!(read_machine(&kept).unwrap().identity, file.identity);
 
         // Remove source and validate standalone clone.
         fs::remove_dir_all(&src).unwrap();
@@ -512,6 +510,8 @@ mod tests {
         let rebound: BaseIdentity =
             serde_json::from_slice(&fs::read(dst_slot.join("base.json")).unwrap()).unwrap();
         assert!(rebound.matches(&dst_base).unwrap());
-        assert!(BaseIdentity::read_managed(&dst, &dst_base).unwrap().is_some());
+        assert!(BaseIdentity::read_managed(&dst, &dst_base)
+            .unwrap()
+            .is_some());
     }
 }
