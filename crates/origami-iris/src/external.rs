@@ -273,8 +273,8 @@ pub fn resolve_profile(file: &MachineFile) -> Result<ProfileSpec> {
         return Ok(ProfileSpec {
             profile: "fuel_ip34",
             cpu: "r14000",
-            bank_sizes: vec![64, 128, 256, 512],
-            banks: 4,
+            bank_sizes: vec![256],
+            banks: 2,
             console_channel: "a",
             primary_line: "ioc3_a",
             secondary_line: "ioc3_b",
@@ -287,8 +287,8 @@ pub fn resolve_profile(file: &MachineFile) -> Result<ProfileSpec> {
         return Ok(ProfileSpec {
             profile: "tezro_ip53",
             cpu: "r16000",
-            bank_sizes: vec![64, 128, 256, 512],
-            banks: 4,
+            bank_sizes: vec![512, 1024],
+            banks: 8,
             console_channel: "a",
             primary_line: "ioc3_a",
             secondary_line: "ioc3_b",
@@ -301,8 +301,8 @@ pub fn resolve_profile(file: &MachineFile) -> Result<ProfileSpec> {
         return Ok(ProfileSpec {
             profile: "origin3200_ip35",
             cpu: "r12000",
-            bank_sizes: vec![64, 128, 256, 512],
-            banks: 4,
+            bank_sizes: vec![256, 512],
+            banks: 8,
             console_channel: "a",
             primary_line: "ioc3_a",
             secondary_line: "ioc3_b",
@@ -315,8 +315,8 @@ pub fn resolve_profile(file: &MachineFile) -> Result<ProfileSpec> {
         return Ok(ProfileSpec {
             profile: "onyx3000_ip35",
             cpu: "r12000",
-            bank_sizes: vec![64, 128, 256, 512],
-            banks: 4,
+            bank_sizes: vec![256, 512],
+            banks: 8,
             console_channel: "a",
             primary_line: "ioc3_a",
             secondary_line: "ioc3_b",
@@ -507,7 +507,7 @@ pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
                 inp.spec.profile
             )
         })?;
-    filled.resize(4, 0);
+    filled.resize(inp.spec.banks, 0);
 
     let mut t = String::new();
     match inp.prom_path {
@@ -1231,5 +1231,30 @@ mod tests {
         assert_eq!(parse_monitor_port("other line"), None);
         assert_eq!(parse_iso8601_utc("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(parse_iso8601_utc("2000-01-01T00:00:00Z"), Some(946_684_800));
+    }
+
+    #[test]
+    fn ip35_profiles_match_iris_bank_rules() {
+        let cases = [
+            ("fuel", "fuel_ip34", 2usize, vec![256u32]),
+            ("tezro", "tezro_ip53", 8usize, vec![512, 1024]),
+            ("origin3200", "origin3200_ip35", 8usize, vec![256, 512]),
+            ("onyx3000", "onyx3000_ip35", 8usize, vec![256, 512]),
+        ];
+        for (topo, profile, banks, sizes) in cases {
+            let mut m = Machine::from_offering(
+                &catalogue::catalogue().offerings[0],
+                None,
+                None,
+                vec![],
+                Default::default(),
+            );
+            m.topology = Some(topo.into());
+            m.product = topo.into();
+            let spec = resolve_profile(&m.to_file()).unwrap();
+            assert_eq!(spec.profile, profile);
+            assert_eq!(spec.banks, banks);
+            assert_eq!(spec.bank_sizes, sizes);
+        }
     }
 }

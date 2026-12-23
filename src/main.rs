@@ -948,6 +948,12 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
             let iris_bin = iris.then(|| resolve_iris_bin(args.iris.as_deref())).flatten();
             if let Some(choice) = args.engine {
                 if choice == EngineChoice::Iris && choice.as_str() != file.engine.id {
+                    if iris_bin.is_none() {
+                        return Err(
+                            "--engine iris on a QEMU machine requires --iris <BIN> or ORIGAMI_IRIS"
+                                .into(),
+                        );
+                    }
                     origami_iris::external::resolve_profile(file)?;
                 }
             }
