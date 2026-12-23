@@ -78,8 +78,11 @@ waits, and paced HID input:
 origami screen shot -m my-o200 -o shot.png --max-width 1280
 origami screen pixel -m my-o200 100 100
 origami screen wait -m my-o200 --quiet-ms 500
-origami input type -m my-o200 "ls -la\n"
+origami input type -m my-o200 "ls -la"
+origami input key -m my-o200 enter
+origami input key -m my-o200 ctrl+c
 origami input click -m my-o200 320 240
+origami input click -m my-o200 320 240 --hold-ms 1500
 origami vnc -m my-o200 --listen 127.0.0.1:5900
 origami attach -m my-o200
 ```
@@ -97,6 +100,9 @@ origami disk ls my-o200 /etc
 origami disk cat my-o200 /etc/hosts
 origami disk get my-o200 /unix ./unix
 ```
+
+For an IRIX disk that starts X, `disk info` also gives the login screen it will
+show: `clogin`, or `plain xdm` when the desktop is not fully installed.
 
 ## Built-in MCP server
 

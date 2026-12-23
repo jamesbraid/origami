@@ -625,17 +625,25 @@ impl IrisDebugBackend {
                 }
                 "click" => {
                     let btn = step.get("button").and_then(Value::as_str).unwrap_or("left");
+                    let hold = crate::input::hold_time(step);
                     match (
                         step.get("x").and_then(Value::as_i64),
                         step.get("y").and_then(Value::as_i64),
                     ) {
+                        (Some(x), Some(y)) if hold.is_some() => {
+                            self.monitor_ok(&format!("ptr move {x} {y}"))?;
+                            self.monitor_ok(&format!("ptr down {btn}"))?;
+                            std::thread::sleep(hold.unwrap_or_default());
+                            self.monitor_ok(&format!("ptr up {btn}"))?;
+                            events_sent += 3;
+                        }
                         (Some(x), Some(y)) => {
                             self.monitor_ok(&format!("ptr click {x} {y} {btn}"))?;
                             events_sent += 1;
                         }
                         (None, None) => {
                             self.monitor_ok(&format!("ptr down {btn}"))?;
-                            std::thread::sleep(crate::input::PS2_PRESS_HOLD);
+                            std::thread::sleep(hold.unwrap_or(crate::input::PS2_PRESS_HOLD));
                             self.monitor_ok(&format!("ptr up {btn}"))?;
                             events_sent += 2;
                         }
@@ -656,6 +664,13 @@ impl IrisDebugBackend {
                         .get("key")
                         .and_then(Value::as_str)
                         .ok_or_else(|| format!("step {idx}: missing 'key'"))?;
+                    if let Some(hold) = crate::input::hold_time(step) {
+                        self.monitor_ok(&format!("key {name} down"))?;
+                        std::thread::sleep(hold);
+                        self.monitor_ok(&format!("key {name} up"))?;
+                        events_sent += 2;
+                        continue;
+                    }
                     let cmd = match step.get("down").and_then(Value::as_bool) {
                         Some(true) => format!("key {name} down"),
                         Some(false) => format!("key {name} up"),

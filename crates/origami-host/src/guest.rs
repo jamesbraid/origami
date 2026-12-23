@@ -26,6 +26,10 @@ pub const NORMALIZED_PROMPT: &str = "ORIGAMIsh> ";
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL_STEP: Duration = Duration::from_millis(150);
+/// `ps` keeps a one-CPU guest busy, so starting a desktop is not polled any faster.
+const DESKTOP_POLL: Duration = Duration::from_secs(1);
+const ECHO_TIMEOUT: Duration = Duration::from_secs(1);
+const LOGIN_RETRY: Duration = Duration::from_secs(10);
 const READ_CHUNK: usize = 64 * 1024;
 const SSH_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 
@@ -1125,6 +1129,63 @@ fn wait_desktop_screen(
     Ok(outcome)
 }
 
+/// IRIX's Xlogin script starts clogin only with both of these, and otherwise
+/// leaves the plain xdm login up without a word.
+const GREETER_CHECK: &str = "[ -x /etc/chkconfig ] && { [ -x /usr/Cadmin/bin/clogin ] || echo NO_CLOGIN; /etc/chkconfig visuallogin || echo NO_VISUALLOGIN; }";
+
+fn plain_greeter_setup(out: &str) -> Option<&'static str> {
+    let says = |word| out.lines().any(|l| l.trim() == word);
+    if says("NO_CLOGIN") {
+        Some("/usr/Cadmin/bin/clogin is missing, so the desktop is not fully installed")
+    } else if says("NO_VISUALLOGIN") {
+        Some("the visuallogin flag is off (chkconfig -f visuallogin on)")
+    } else {
+        None
+    }
+}
+
+/// Wait until the greeter echoes a key. X shows a bare background for several
+/// seconds first, and what is typed at that is lost. Returns the empty greeter's hash.
+fn wait_greeter(driver: &DesktopDriver<'_>, deadline: Instant) -> Result<String, GuestError> {
+    let press = |key: &str| {
+        driver
+            .executor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .execute(
+                driver.screen,
+                driver.head,
+                &[json!({ "action": "key", "key": key })],
+            )
+            .map_err(GuestError::Protocol)
+    };
+    let shows = |want: &dyn Fn(&str) -> bool| -> Result<bool, GuestError> {
+        let end = (Instant::now() + ECHO_TIMEOUT).min(deadline);
+        loop {
+            let frame = driver
+                .screen
+                .capture_frame(driver.head)
+                .map_err(GuestError::Protocol)?;
+            if want(&frame.hash_hex()) {
+                return Ok(true);
+            }
+            if Instant::now() >= end {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(driver.poll_ms));
+        }
+    };
+    loop {
+        let empty = wait_desktop_screen(driver, deadline, "xdm greeter")?.frame_hash;
+        press("x")?;
+        let echoed = shows(&|hash| hash != empty)?;
+        press("backspace")?;
+        if echoed && shows(&|hash| hash == empty)? {
+            return Ok(empty);
+        }
+    }
+}
+
 fn boot_desktop<S: InputSink>(
     session: &mut LeaseSession<S>,
     shell: &ShellInfo,
@@ -1134,7 +1195,9 @@ fn boot_desktop<S: InputSink>(
 ) -> Result<Value, GuestError> {
     let deadline = Instant::now() + timeout;
     let check_cmd = "ps -ef 2>/dev/null || ps aux 2>/dev/null";
-    let mut ps = exec_inline(session, check_cmd, &shell.os, remaining(deadline)?, false)?;
+    let first = format!("{check_cmd}; {GREETER_CHECK}");
+    let mut ps = exec_inline(session, &first, &shell.os, remaining(deadline)?, false)?;
+    let mut plain_greeter = plain_greeter_setup(&ps.stdout);
     let dm_procs = ["xdm", "gdm", "kdm", "Xsgi", "Xorg"];
     let x_procs = ["Xsgi", "Xorg"];
 
@@ -1161,39 +1224,49 @@ fn boot_desktop<S: InputSink>(
         wm
     } else {
         while !has_proc(&ps.stdout, &x_procs) || has_proc(&ps.stdout, &["gfxinit"]) {
-            std::thread::sleep(POLL_STEP.min(remaining(deadline)?));
+            std::thread::sleep(DESKTOP_POLL.min(remaining(deadline)?));
             ps = exec_inline(session, check_cmd, &shell.os, remaining(deadline)?, false)?;
         }
 
-        let _greeter = wait_desktop_screen(&driver, deadline, "xdm greeter")?;
-
-        let mut steps = vec![
+        // X's own greeter stops at the password field even for an account without one.
+        let steps = [
             json!({ "action": "type", "text": opts.user }),
             json!({ "action": "key", "key": "enter" }),
+            json!({ "action": "wait_ms", "ms": 200 }),
+            json!({ "action": "type", "text": opts.password.as_deref().unwrap_or_default() }),
+            json!({ "action": "key", "key": "enter" }),
         ];
-        if let Some(pw) = opts.password.as_deref().filter(|p| !p.is_empty()) {
-            steps.push(json!({ "action": "wait_ms", "ms": 200 }));
-            steps.push(json!({ "action": "type", "text": pw }));
-            steps.push(json!({ "action": "key", "key": "enter" }));
-        }
-        driver
-            .executor
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .execute(driver.screen, driver.head, &steps)
-            .map_err(GuestError::Protocol)?;
-
+        let mut empty = String::new();
+        let mut retry_at = Instant::now();
         loop {
+            // xdm can restart its greeter and forget what was typed.
+            if Instant::now() >= retry_at {
+                let frame = driver.screen.capture_frame(driver.head);
+                if empty.is_empty() || frame.is_ok_and(|f| f.hash_hex() == empty) {
+                    empty = wait_greeter(&driver, deadline)?;
+                    ps = exec_inline(session, check_cmd, &shell.os, remaining(deadline)?, false)?;
+                    if shell.os.starts_with("IRIX") && !has_proc(&ps.stdout, &["clogin"]) {
+                        plain_greeter.get_or_insert("clogin is set up but not running");
+                    }
+                    driver
+                        .executor
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .execute(driver.screen, driver.head, &steps)
+                        .map_err(GuestError::Protocol)?;
+                }
+                retry_at = Instant::now() + LOGIN_RETRY;
+            }
             ps = exec_inline(session, check_cmd, &shell.os, remaining(deadline)?, false)?;
             if let Some(wm) = find_wm_process(&ps.stdout) {
                 break wm;
             }
-            std::thread::sleep(POLL_STEP.min(remaining(deadline)?));
+            std::thread::sleep(DESKTOP_POLL.min(remaining(deadline)?));
         }
     };
 
     let settled = wait_desktop_screen(&driver, deadline, "desktop")?;
-    Ok(json!({
+    let mut reached = json!({
         "target": "desktop",
         "state": "desktop",
         "os": shell.os,
@@ -1204,7 +1277,11 @@ fn boot_desktop<S: InputSink>(
         "frame_hash": settled.frame_hash,
         "wm_process": wm_process,
         "logged_in_user": opts.user,
-    }))
+    });
+    if let Some(why) = plain_greeter {
+        reached["warning"] = json!(format!("this IRIX shows the plain xdm login: {why}"));
+    }
+    Ok(reached)
 }
 
 /// Default timeout helper when callers omit `timeout_ms`.
@@ -1502,28 +1579,45 @@ mod tests {
         state: Arc<Mutex<MockResponder>>,
         typed: Mutex<Vec<origami_engine::Key>>,
         saw_enter: Mutex<usize>,
-        require_password: bool,
+        /// Captures left before the greeter shows; keys before that are lost.
+        blank: Mutex<usize>,
+        field: Mutex<u8>,
     }
 
     impl ScreenSource for MockDesktopScreen {
         fn capture_frame(&self, _head: u32) -> Result<crate::input::RgbFrame, String> {
             let wm = self.state.lock().unwrap().wm_running;
-            let px = if wm { [30u8, 120, 200] } else { [10u8, 20, 30] };
+            let mut blank = self.blank.lock().unwrap();
+            let px = if wm {
+                [30u8, 120, 200]
+            } else if *blank > 0 {
+                *blank -= 1;
+                [0; 3]
+            } else {
+                [10u8, 20, 30 + *self.field.lock().unwrap()]
+            };
             crate::input::RgbFrame::new(2, 2, px.repeat(4))
         }
 
         fn send_input(&self, events: &[origami_engine::InputEvent]) -> Result<(), String> {
+            if *self.blank.lock().unwrap() > 0 {
+                return Ok(());
+            }
             let mut typed = self.typed.lock().unwrap();
+            let mut field = self.field.lock().unwrap();
             let mut enters = self.saw_enter.lock().unwrap();
             for ev in events {
                 if let origami_engine::InputEvent::Key { key, down: true } = *ev {
-                    if key != origami_engine::Key::ShiftLeft {
+                    if key == origami_engine::Key::Backspace {
+                        *field = field.saturating_sub(1);
+                        typed.pop();
+                    } else if key != origami_engine::Key::ShiftLeft {
+                        *field += 1;
                         typed.push(key);
                     }
                     if key == origami_engine::Key::Enter {
                         *enters += 1;
-                        let need = if self.require_password { 2 } else { 1 };
-                        if *enters >= need {
+                        if *enters >= 2 {
                             self.state.lock().unwrap().wm_running = true;
                         }
                     }
@@ -1612,7 +1706,8 @@ mod tests {
             state: state.clone(),
             typed: Mutex::new(Vec::new()),
             saw_enter: Mutex::new(0),
-            require_password: true,
+            blank: Mutex::new(0),
+            field: Mutex::new(0),
         };
         let executor = fast_executor();
         let login = LoginOpts {
@@ -1672,6 +1767,16 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_xdm_greeter_is_explained() {
+        assert_eq!(plain_greeter_setup("root 1 xdm\n"), None);
+        let missing = plain_greeter_setup("root 1 xdm\r\nNO_CLOGIN\r\nNO_VISUALLOGIN\r\n");
+        assert!(missing.unwrap().contains("clogin is missing"));
+        assert!(plain_greeter_setup("NO_VISUALLOGIN\n")
+            .unwrap()
+            .contains("chkconfig"));
+    }
+
+    #[test]
     fn desktop_boot_supports_passwordless_root_login() {
         let (broker, state) = setup_broker("shell", b"ORIGAMIsh> ");
         let mut sess = LeaseSession::acquire(&broker, None, true).unwrap();
@@ -1679,7 +1784,8 @@ mod tests {
             state,
             typed: Mutex::new(Vec::new()),
             saw_enter: Mutex::new(0),
-            require_password: false,
+            blank: Mutex::new(20),
+            field: Mutex::new(0),
         };
         let executor = fast_executor();
         let desk = boot_to_with_desktop(
@@ -1702,7 +1808,7 @@ mod tests {
         use origami_engine::Key;
         assert_eq!(
             *screen.typed.lock().unwrap(),
-            vec![Key::R, Key::O, Key::O, Key::T, Key::Enter]
+            vec![Key::R, Key::O, Key::O, Key::T, Key::Enter, Key::Enter]
         );
     }
 }

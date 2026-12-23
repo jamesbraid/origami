@@ -2817,7 +2817,7 @@ mod multi_uart_tests {
                 let px = if self.wm.load(Ordering::Acquire) {
                     [20u8, 80, 160]
                 } else {
-                    [10u8, 10, 20]
+                    [10u8, 10, self.keys.lock().unwrap().len() as u8]
                 };
                 RgbFrame::new(2, 2, px.repeat(4))
             }
@@ -2825,7 +2825,9 @@ mod multi_uart_tests {
                 let mut keys = self.keys.lock().unwrap();
                 for ev in events {
                     if let origami_engine::InputEvent::Key { key, down: true } = *ev {
-                        if key != origami_engine::Key::ShiftLeft {
+                        if key == origami_engine::Key::Backspace {
+                            keys.pop();
+                        } else if key != origami_engine::Key::ShiftLeft {
                             keys.push(key);
                         }
                         if key == origami_engine::Key::Enter {
@@ -2859,6 +2861,7 @@ mod multi_uart_tests {
                 origami_engine::Key::O,
                 origami_engine::Key::O,
                 origami_engine::Key::T,
+                origami_engine::Key::Enter,
                 origami_engine::Key::Enter,
             ]
         );
@@ -2967,8 +2970,8 @@ mod multi_uart_tests {
                 let mut log = self.events.lock().unwrap();
                 for &ev in events {
                     if let InputEvent::PointerMove { dx, dy } = ev {
-                        cur.0 += dx;
-                        cur.1 += dy;
+                        cur.0 = (cur.0 + dx).max(0);
+                        cur.1 = (cur.1 + dy).max(0);
                     }
                     log.push(ev);
                 }

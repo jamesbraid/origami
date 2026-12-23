@@ -773,10 +773,13 @@ pub enum ScreenAction {
 
 #[derive(Debug, Subcommand)]
 pub enum InputAction {
-    /// Press and release a key by name or single character
+    /// Press and release a key by name or single character, or a combination such as ctrl+c
     Key {
         #[arg(value_name = "KEY")]
         key: String,
+        /// How long to hold it down, in milliseconds
+        #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(..=origami_host::input::MAX_HOLD_MS))]
+        hold_ms: Option<u64>,
         /// Display head index
         #[arg(long, default_value_t = 0)]
         head: u32,
@@ -808,6 +811,9 @@ pub enum InputAction {
         /// Pointer button (left, middle, right)
         #[arg(long, default_value = "left")]
         button: String,
+        /// How long to hold it down, in milliseconds
+        #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(..=origami_host::input::MAX_HOLD_MS))]
+        hold_ms: Option<u64>,
         /// Display head index
         #[arg(long, default_value_t = 0)]
         head: u32,

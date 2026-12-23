@@ -670,7 +670,7 @@ Send keyboard and pointer input to a running shm VM
 Usage: origami input [OPTIONS] <COMMAND>
 
 Commands:
-  key    Press and release a key by name or single character
+  key    Press and release a key by name or single character, or a combination such as ctrl+c
   type   Type text using PS/2-paced keystrokes
   move   Move the pointer to (X, Y)
   click  Click a pointer button (optionally moving to X Y first)

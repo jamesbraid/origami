@@ -10,6 +10,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a producer with something newer to show takes to send it.
+const NEXT_FRAME_TIMEOUT: Duration = Duration::from_millis(150);
 
 #[derive(Default)]
 struct HeadBuf {
@@ -45,11 +47,25 @@ impl DisplayBridge {
     }
 
     pub fn refresh_head(&self, head: u32) -> Option<(u32, u32, Vec<u8>)> {
+        self.take_pending(head);
+        let heads = self.heads.lock().unwrap_or_else(|e| e.into_inner());
+        heads
+            .get(&head)
+            .filter(|b| {
+                b.width > 0 && b.height > 0 && b.bgra.len() == (b.width * b.height * 4) as usize
+            })
+            .map(|b| (b.width, b.height, b.bgra.clone()))
+    }
+
+    /// Copy the frame waiting for `head`, if any, and ask for the next one.
+    fn take_pending(&self, head: u32) -> bool {
+        let mut taken = false;
         let mut scratch = Vec::new();
         let mut heads = self.heads.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             match self.attached.viewer().take(head as usize, &mut scratch) {
                 Taken::Frame(update) => {
+                    taken = true;
                     let buf = heads.entry(head).or_default();
                     let w = update.width;
                     let h = update.height;
@@ -76,15 +92,21 @@ impl DisplayBridge {
                     }
                 }
                 Taken::Retry => continue,
-                Taken::Nothing | Taken::Imported(_) => break,
+                Taken::Nothing | Taken::Imported(_) => return taken,
             }
         }
-        heads
-            .get(&head)
-            .filter(|b| {
-                b.width > 0 && b.height > 0 && b.bgra.len() == (b.width * b.height * 4) as usize
-            })
-            .map(|b| (b.width, b.height, b.bgra.clone()))
+    }
+
+    /// The producer draws a frame when the last one is taken, so one that was
+    /// already waiting can be as old as the last capture. Wait for its successor.
+    fn catch_up(&self, head: u32) {
+        if !self.take_pending(head) {
+            return;
+        }
+        let deadline = Instant::now() + NEXT_FRAME_TIMEOUT;
+        while !self.take_pending(head) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// True when the v4 producer accepted cursor-follow steering (`STEERING_EXT`).
@@ -167,6 +189,7 @@ impl DisplayBridge {
 
 impl ScreenSource for DisplayBridge {
     fn capture_frame(&self, head: u32) -> Result<RgbFrame, String> {
+        self.catch_up(head);
         let (w, h, bgra) = self.wait_frame(head, FIRST_FRAME_TIMEOUT)?;
         RgbFrame::from_bgra(w, h, &bgra)
     }

@@ -90,7 +90,21 @@ pub fn info(target: &Path) -> Result<(Value, String)> {
         })
         .collect();
     let os = detected.to_string();
-    let val = json!({
+    let login = disk_detect::mount_any(&dev, img.size)
+        .ok()
+        .and_then(|(vols, _)| {
+            let flag = |name: &str| {
+                let mut text = Vec::new();
+                vols.copy_file(&format!("/etc/config/{name}"), &mut text)
+                    .is_ok_and(|_| text.trim_ascii() == b"on")
+            };
+            login_screen(
+                flag("windowsystem"),
+                vols.resolve("/usr/Cadmin/bin/clogin").is_ok(),
+                flag("visuallogin"),
+            )
+        });
+    let mut val = json!({
         "path": path.display().to_string(),
         "format": img.format.to_string(),
         "size": img.size,
@@ -107,6 +121,10 @@ pub fn info(target: &Path) -> Result<(Value, String)> {
         table.kind,
         os
     );
+    if let Some(login) = login {
+        val["login_screen"] = json!(login);
+        text.push_str(&format!("login screen: {login}\n"));
+    }
     if !backing_chain.is_empty() {
         text.push_str("backing chain:\n");
         for b in &backing_chain {
@@ -125,6 +143,17 @@ pub fn info(target: &Path) -> Result<(Value, String)> {
         }
     }
     Ok((val, text))
+}
+
+/// What an IRIX disk that starts X puts up to log in. Its Xlogin script needs
+/// both clogin and the visuallogin flag, or leaves the plain xdm login up.
+fn login_screen(x: bool, clogin: bool, visuallogin: bool) -> Option<&'static str> {
+    match (x, clogin, visuallogin) {
+        (false, ..) => None,
+        (_, false, _) => Some("plain xdm (no /usr/Cadmin/bin/clogin: desktop not fully installed)"),
+        (_, _, false) => Some("plain xdm (visuallogin is off)"),
+        _ => Some("clogin"),
+    }
 }
 
 pub fn ls(target: &Path, guest_path: &str) -> Result<(Value, String)> {
@@ -292,6 +321,18 @@ mod tests {
         let bytes = std::fs::read(&dest).unwrap();
         assert_eq!(got["bytes"].as_u64().unwrap() as usize, bytes.len());
         assert!(bytes.windows(12).any(|w| w == b"IRIX Release"));
+    }
+
+    #[test]
+    fn a_disk_without_clogin_is_reported_as_plain_xdm() {
+        assert_eq!(login_screen(true, true, true), Some("clogin"));
+        assert!(login_screen(true, false, true)
+            .unwrap()
+            .contains("no /usr/Cadmin"));
+        assert!(login_screen(true, true, false)
+            .unwrap()
+            .contains("visuallogin"));
+        assert_eq!(login_screen(false, false, false), None);
     }
 
     #[test]

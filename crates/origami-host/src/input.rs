@@ -7,11 +7,17 @@ use std::io::Cursor;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Keep each keystroke burst below the 16-byte PS/2 scan-code FIFO (make+break = 2 bytes).
-pub const PS2_FIFO_BYTES: usize = 16;
-pub const PS2_KEYS_PER_BURST: usize = 6;
-pub const PS2_BURST_PAUSE: Duration = Duration::from_millis(25);
+/// A press and release is 3 scan-code bytes and the PS/2 FIFO holds 16, so it
+/// drops the sixth key IRIX has not read. IRIX can stop reading for over 60 ms.
+pub const PS2_KEYS_PER_BURST: usize = 2;
+pub const PS2_BURST_PAUSE: Duration = Duration::from_millis(40);
 pub const PS2_PRESS_HOLD: Duration = Duration::from_millis(5);
+pub const MAX_HOLD_MS: u64 = 30_000;
+/// A move the guest has not shown in this long moved nothing.
+const MOVE_LOST: Duration = Duration::from_millis(500);
+/// Moves into the corner before giving up on finding a hot spot.
+const HOME_MAX: usize = 60;
+const HOT_MAX: i32 = 64;
 
 /// Tight RGB8 pixel buffer (`data.len() == width * height * 3`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -495,10 +501,7 @@ pub fn steer_cursor(
         source.send_input(&[InputEvent::PointerMove { dx, dy }])?;
         events_sent += 1;
         prev_err = (ex, ey);
-        if !opts.settle.is_zero() {
-            std::thread::sleep(opts.settle);
-        }
-        match source.cursor_pos(head) {
+        match moved_from(source, head, cur) {
             Some(next) => cur = next,
             None => break,
         }
@@ -506,11 +509,53 @@ pub fn steer_cursor(
     Ok((events_sent, Some(cur)))
 }
 
+/// The cursor's position once the guest has acted on a move from `from`. A busy
+/// guest takes hundreds of ms, and moves sent meanwhile would all land later.
+fn moved_from(source: &dyn ScreenSource, head: u32, from: (i32, i32)) -> Option<(i32, i32)> {
+    let deadline = Instant::now() + MOVE_LOST;
+    loop {
+        let at = source.cursor_pos(head)?;
+        if at != from || Instant::now() >= deadline {
+            return Some(at);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The hot spot of the cursor image showing: the guest gives only the image's
+/// corner, and in the screen's corner that sits exactly the hot spot outside.
+fn find_hot_spot(
+    source: &dyn ScreenSource,
+    head: u32,
+    mut at: (i32, i32),
+) -> Result<(usize, Option<(i32, i32)>), String> {
+    for sent in 1..=HOME_MAX {
+        source.send_input(&[InputEvent::PointerMove { dx: -127, dy: -127 }])?;
+        let Some(next) = moved_from(source, head, at) else {
+            return Ok((sent, None));
+        };
+        let (x, y) = next;
+        if next == at && (-HOT_MAX..=0).contains(&x) && (-HOT_MAX..=0).contains(&y) {
+            return Ok((sent, Some((-x, -y))));
+        }
+        at = next;
+    }
+    Ok((HOME_MAX, None))
+}
+
+/// Where the last move left the cursor image, and its hot spot then.
+#[derive(Clone, Copy)]
+struct Pointer {
+    at: (i32, i32),
+    hot: (i32, i32),
+}
+
 pub struct InputExecutor {
     pub pacing: PacingPolicy,
     pub steer: SteerOpts,
     pub wake_idle_after: Duration,
     last_input: Mutex<Option<Instant>>,
+    pointer: Mutex<Option<Pointer>>,
 }
 
 impl Default for InputExecutor {
@@ -520,6 +565,7 @@ impl Default for InputExecutor {
             steer: SteerOpts::default(),
             wake_idle_after: Duration::from_secs(60),
             last_input: Mutex::new(None),
+            pointer: Mutex::default(),
         }
     }
 }
@@ -556,6 +602,43 @@ impl InputExecutor {
         Ok(true)
     }
 
+    /// Point at `(x, y)`, allowing for the cursor's hot spot. `measure` may first
+    /// visit the screen's corner, which a drag must not.
+    fn point(
+        &self,
+        source: &dyn ScreenSource,
+        head: u32,
+        (x, y): (i32, i32),
+        measure: bool,
+    ) -> Result<(usize, Option<(i32, i32)>), String> {
+        let mut known = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
+        let at = source.cursor_pos(head);
+        let mut sent = 0;
+        let mut hot = known.map_or((0, 0), |p| p.hot);
+        // A cursor that moved by itself has changed shape, and hot spot with it.
+        if let Some(at) = at.filter(|at| measure && known.is_none_or(|p| p.at != *at)) {
+            let (n, spot) = find_hot_spot(source, head, at)?;
+            sent += n;
+            hot = spot.unwrap_or_default();
+        }
+        let target = (x - hot.0, y - hot.1);
+        let (n, _) = steer_cursor(source, head, target.0, target.1, self.steer)?;
+        // Let a packet the guest has yet to act on land before remembering where it is.
+        std::thread::sleep(self.steer.settle);
+        let at = source.cursor_pos(head);
+        *known = at.map(|at| Pointer { at, hot });
+        Ok((sent + n, at.map(|(x, y)| (x + hot.0, y + hot.1))))
+    }
+
+    /// Wait for the guest to empty the keyboard FIFO when `keys` more would not fit the burst.
+    fn pace(&self, burst: &mut usize, keys: usize) {
+        if *burst > 0 && *burst + keys > self.pacing.max_keys_per_burst {
+            std::thread::sleep(self.pacing.burst_pause);
+            *burst = 0;
+        }
+        *burst += keys;
+    }
+
     pub fn execute(
         &self,
         source: &dyn ScreenSource,
@@ -578,7 +661,7 @@ impl InputExecutor {
                 "move" => {
                     let x = req_i32(step, "x", idx)?;
                     let y = req_i32(step, "y", idx)?;
-                    let (n, c) = steer_cursor(source, head, x, y, self.steer)?;
+                    let (n, c) = self.point(source, head, (x, y), true)?;
                     events_sent += n;
                     cursor = c;
                     *self.last_input.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -593,7 +676,7 @@ impl InputExecutor {
                         step.get("x").and_then(|v| v.as_i64()),
                         step.get("y").and_then(|v| v.as_i64()),
                     ) {
-                        let (n, c) = steer_cursor(source, head, x as i32, y as i32, self.steer)?;
+                        let (n, c) = self.point(source, head, (x as i32, y as i32), true)?;
                         events_sent += n;
                         cursor = c;
                     }
@@ -604,9 +687,7 @@ impl InputExecutor {
                         .transpose()?
                         .unwrap_or(PointerButton::Left);
                     source.send_input(&[InputEvent::Button { button, down: true }])?;
-                    if !self.pacing.press_hold.is_zero() {
-                        std::thread::sleep(self.pacing.press_hold);
-                    }
+                    std::thread::sleep(hold_time(step).unwrap_or(self.pacing.press_hold));
                     source.send_input(&[InputEvent::Button {
                         button,
                         down: false,
@@ -633,7 +714,7 @@ impl InputExecutor {
                         .map(|b| parse_button(b).ok_or_else(|| format!("unknown button '{b}'")))
                         .transpose()?
                         .unwrap_or(PointerButton::Left);
-                    let (n, c) = steer_cursor(source, head, fx, fy, self.steer)?;
+                    let (n, c) = self.point(source, head, (fx, fy), true)?;
                     events_sent += n;
                     cursor = c;
                     source.send_input(&[InputEvent::Button { button, down: true }])?;
@@ -641,7 +722,7 @@ impl InputExecutor {
                     for s in 1..=segs {
                         let ix = fx + (tx - fx) * s / segs;
                         let iy = fy + (ty - fy) * s / segs;
-                        let (n, c) = steer_cursor(source, head, ix, iy, self.steer)?;
+                        let (n, c) = self.point(source, head, (ix, iy), false)?;
                         events_sent += n;
                         cursor = c;
                     }
@@ -656,28 +737,21 @@ impl InputExecutor {
                         .get("key")
                         .and_then(|v| v.as_str())
                         .ok_or_else(|| format!("step {idx}: missing 'key'"))?;
-                    let key = parse_key_name(key_name)
+                    let keys = parse_key_combination(key_name)
                         .ok_or_else(|| format!("step {idx}: unknown key '{key_name}'"))?;
                     let down = step.get("down").and_then(|v| v.as_bool());
                     match down {
                         Some(d) => {
-                            source.send_input(&[InputEvent::Key { key, down: d }])?;
-                            events_sent += 1;
+                            let events = key_events(&keys, d);
+                            source.send_input(&events)?;
+                            events_sent += events.len();
                         }
                         None => {
-                            if burst_count >= self.pacing.max_keys_per_burst
-                                && !self.pacing.burst_pause.is_zero()
-                            {
-                                std::thread::sleep(self.pacing.burst_pause);
-                                burst_count = 0;
-                            }
-                            source.send_input(&[InputEvent::Key { key, down: true }])?;
-                            if !self.pacing.press_hold.is_zero() {
-                                std::thread::sleep(self.pacing.press_hold);
-                            }
-                            source.send_input(&[InputEvent::Key { key, down: false }])?;
-                            events_sent += 2;
-                            burst_count += 1;
+                            self.pace(&mut burst_count, keys.len());
+                            source.send_input(&key_events(&keys, true))?;
+                            std::thread::sleep(hold_time(step).unwrap_or(self.pacing.press_hold));
+                            source.send_input(&key_events(&keys, false))?;
+                            events_sent += keys.len() * 2;
                         }
                     }
                     *self.last_input.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -695,32 +769,12 @@ impl InputExecutor {
                     for ch in text.chars() {
                         let (key, shift) = char_to_key_chord(ch)
                             .ok_or_else(|| format!("step {idx}: untypable char {ch:?}"))?;
-                        let needed = if shift { 2 } else { 1 };
-                        if burst_count > 0 && burst_count + needed > self.pacing.max_keys_per_burst
-                        {
-                            if !self.pacing.burst_pause.is_zero() {
-                                std::thread::sleep(self.pacing.burst_pause);
-                            }
-                            burst_count = 0;
-                        }
-                        let mut evs = Vec::with_capacity(4);
-                        if shift {
-                            evs.push(InputEvent::Key {
-                                key: Key::ShiftLeft,
-                                down: true,
-                            });
-                        }
-                        evs.push(InputEvent::Key { key, down: true });
-                        evs.push(InputEvent::Key { key, down: false });
-                        if shift {
-                            evs.push(InputEvent::Key {
-                                key: Key::ShiftLeft,
-                                down: false,
-                            });
-                        }
+                        self.pace(&mut burst_count, 1 + usize::from(shift));
+                        let keys = with_shift(key, shift);
+                        let mut evs = key_events(&keys, true);
+                        evs.extend(key_events(&keys, false));
                         events_sent += evs.len();
                         source.send_input(&evs)?;
-                        burst_count += needed;
                     }
                 }
                 "wait_ms" => {
@@ -749,6 +803,11 @@ impl InputExecutor {
             }
         }
 
+        // The next request starts a new count, so leave it an empty FIFO.
+        if burst_count > 0 {
+            std::thread::sleep(self.pacing.burst_pause);
+        }
+
         let mut resp = json!({
             "steps_executed": steps.len(),
             "events_sent": events_sent,
@@ -759,6 +818,41 @@ impl InputExecutor {
         }
         Ok(resp)
     }
+}
+
+fn with_shift(key: Key, shift: bool) -> Vec<Key> {
+    if shift {
+        vec![Key::ShiftLeft, key]
+    } else {
+        vec![key]
+    }
+}
+
+/// Press `keys` in order, or release them in the reverse order.
+fn key_events(keys: &[Key], down: bool) -> Vec<InputEvent> {
+    let mut events: Vec<_> = keys
+        .iter()
+        .map(|&key| InputEvent::Key { key, down })
+        .collect();
+    if !down {
+        events.reverse();
+    }
+    events
+}
+
+/// The keys of `a`, `F1` or `ctrl+alt+delete`, in the order they go down.
+fn parse_key_combination(name: &str) -> Option<Vec<Key>> {
+    let mut chars = name.chars();
+    if let (Some(ch), None) = (chars.next(), chars.next()) {
+        return char_to_key_chord(ch).map(|(key, shift)| with_shift(key, shift));
+    }
+    name.split('+').map(parse_key_name).collect()
+}
+
+/// How long a `key` or `click` step asks to stay pressed.
+pub fn hold_time(step: &Value) -> Option<Duration> {
+    let ms = step.get("hold_ms")?.as_u64()?;
+    Some(Duration::from_millis(ms.min(MAX_HOLD_MS)))
 }
 
 fn req_i32(step: &Value, field: &str, idx: usize) -> Result<i32, String> {
@@ -991,8 +1085,8 @@ mod tests {
             let mut cur = self.cursor.lock().unwrap();
             for &ev in events {
                 if let (InputEvent::PointerMove { dx, dy }, Some((cx, cy))) = (ev, cur.as_mut()) {
-                    *cx += dx;
-                    *cy += dy;
+                    *cx = (*cx + dx).max(0);
+                    *cy = (*cy + dy).max(0);
                 }
                 log.push((now, ev));
             }
@@ -1066,6 +1160,7 @@ mod tests {
             },
             wake_idle_after: Duration::from_secs(60),
             last_input: Mutex::new(None),
+            pointer: Mutex::default(),
         };
 
         let res = exec
@@ -1100,6 +1195,107 @@ mod tests {
             .collect();
         assert_eq!(key_downs.len(), 8);
         assert!(key_downs[4].0.duration_since(key_downs[3].0) >= Duration::from_millis(15));
+    }
+
+    #[test]
+    fn default_pacing_never_overfills_the_keyboard_fifo() {
+        let screen = MockScreen::new(vec![solid_frame(1, 1, (0, 0, 0))], None);
+        let exec = InputExecutor::default();
+        for text in ["abcdefgh", "ABCD"] {
+            exec.execute(&screen, 0, &[json!({"action": "type", "text": text})])
+                .unwrap();
+        }
+        let log = screen.events.lock().unwrap();
+        let bytes = |down| if down { 1 } else { 2 };
+        for (start, _) in log.iter() {
+            let unread: usize = log
+                .iter()
+                .filter(|(at, _)| at >= start && *at < *start + Duration::from_millis(60))
+                .map(|(_, ev)| match ev {
+                    InputEvent::Key { down, .. } => bytes(*down),
+                    _ => 0,
+                })
+                .sum();
+            assert!(unread <= 16, "{unread} bytes within 60 ms");
+        }
+    }
+
+    /// A guest whose cursor image sits up and left of where it points.
+    struct Crosshair(Mutex<(i32, i32)>);
+
+    impl ScreenSource for Crosshair {
+        fn capture_frame(&self, _head: u32) -> Result<RgbFrame, String> {
+            Err("no picture".into())
+        }
+        fn cursor_pos(&self, _head: u32) -> Option<(i32, i32)> {
+            let (x, y) = *self.0.lock().unwrap();
+            Some((x - 15, y - 16))
+        }
+        fn send_input(&self, events: &[InputEvent]) -> Result<(), String> {
+            let mut at = self.0.lock().unwrap();
+            for ev in events {
+                if let InputEvent::PointerMove { dx, dy } = ev {
+                    *at = ((at.0 + dx).clamp(0, 1279), (at.1 + dy).clamp(0, 1023));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_move_puts_the_hot_spot_on_the_target() {
+        let screen = Crosshair(Mutex::new((640, 512)));
+        let mut exec = InputExecutor::default();
+        exec.steer.settle = Duration::ZERO;
+        exec.steer.tolerance = 0;
+        let out = exec
+            .execute(&screen, 0, &[json!({"action": "move", "x": 462, "y": 931})])
+            .unwrap();
+        assert_eq!(*screen.0.lock().unwrap(), (462, 931));
+        assert_eq!(out["cursor"], json!({ "x": 462, "y": 931 }));
+    }
+
+    #[test]
+    fn a_key_step_shifts_and_holds() {
+        let screen = MockScreen::new(vec![solid_frame(1, 1, (0, 0, 0))], None);
+        InputExecutor::default()
+            .execute(
+                &screen,
+                0,
+                &[json!({"action": "key", "key": "Y", "hold_ms": 50})],
+            )
+            .unwrap();
+        let log = screen.events.lock().unwrap();
+        let events: Vec<_> = log.iter().map(|(_, ev)| *ev).collect();
+        let key = |key, down| InputEvent::Key { key, down };
+        assert_eq!(
+            events,
+            [
+                key(Key::ShiftLeft, true),
+                key(Key::Y, true),
+                key(Key::Y, false),
+                key(Key::ShiftLeft, false),
+            ]
+        );
+        assert!(log[2].0 - log[1].0 >= Duration::from_millis(50));
+    }
+
+    #[test]
+    fn a_key_combination_is_released_in_reverse() {
+        assert_eq!(
+            parse_key_combination("ctrl+Shift+c"),
+            Some(vec![Key::ControlLeft, Key::ShiftLeft, Key::C])
+        );
+        assert_eq!(
+            parse_key_combination("+"),
+            Some(vec![Key::ShiftLeft, Key::Equal])
+        );
+        assert_eq!(parse_key_combination("ctrl+nosuch"), None);
+        let key = |key, down| InputEvent::Key { key, down };
+        assert_eq!(
+            key_events(&[Key::ControlLeft, Key::C], false),
+            [key(Key::C, false), key(Key::ControlLeft, false)]
+        );
     }
 
     #[test]

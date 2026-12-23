@@ -1990,6 +1990,9 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     } else {
                         let st = data["state"].as_str().unwrap_or("unknown");
                         println!("guest reached {st}");
+                        if let Some(warning) = data["warning"].as_str() {
+                            eprintln!("origami: warning: {warning}");
+                        }
                     }
                 }
                 GuestAction::Exec {
@@ -2234,15 +2237,25 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
         Action::Input { action } => {
             let target = resolve_target(machine_arg, json_out)?;
             let (head, step) = match action {
-                InputAction::Key { key, head } => (head, json!({ "action": "key", "key": key })),
+                InputAction::Key { key, hold_ms, head } => (
+                    head,
+                    json!({ "action": "key", "key": key, "hold_ms": hold_ms }),
+                ),
                 InputAction::Type { text, head } => {
                     (head, json!({ "action": "type", "text": text }))
                 }
                 InputAction::Move { x, y, head } => {
                     (head, json!({ "action": "move", "x": x, "y": y }))
                 }
-                InputAction::Click { x, y, button, head } => {
-                    let mut step = json!({ "action": "click", "button": button });
+                InputAction::Click {
+                    x,
+                    y,
+                    button,
+                    hold_ms,
+                    head,
+                } => {
+                    let mut step =
+                        json!({ "action": "click", "button": button, "hold_ms": hold_ms });
                     if let (Some(x), Some(y)) = (x, y) {
                         step["x"] = json!(x);
                         step["y"] = json!(y);
