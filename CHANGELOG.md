@@ -51,6 +51,8 @@ Fixes:
   two of starting.
 - `guest boot --to desktop` and `input` on a machine started without a
   shared display say to restart it with `run --display shm`.
+- A `guest boot` timeout says which step it was waiting for and what the
+  console last showed.
 
 These come with QEMU sgi-origami 11.1.90-18.
 

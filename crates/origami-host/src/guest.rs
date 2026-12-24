@@ -658,7 +658,7 @@ impl<S: InputSink> SerialChannel for LeaseSession<S> {
 fn remaining(deadline: Instant) -> Result<Duration, GuestError> {
     let now = Instant::now();
     if now >= deadline {
-        Err(GuestError::Timeout("guest operation timed out".into()))
+        Err(GuestError::Timeout(TIMED_OUT.into()))
     } else {
         Ok(deadline - now)
     }
@@ -949,6 +949,7 @@ pub fn exec<S: InputSink>(
 }
 
 pub(crate) const NEEDS_DISPLAY: &str = "guest boot --to desktop needs a shared display: stop the machine, then start it with `origami run -d --display shm`";
+const TIMED_OUT: &str = "guest operation timed out";
 
 /// Display and HID input handles used by `boot_to_with_desktop`.
 pub struct DesktopDriver<'a> {
@@ -980,6 +981,39 @@ pub fn boot_to_with_desktop<S: InputSink>(
     if target == BootTarget::Desktop && desktop.is_none() {
         return Err(GuestError::Unsupported(NEEDS_DISPLAY.into()));
     }
+    let mut waiting = match target {
+        BootTarget::Prom => "a PROM prompt",
+        _ => "a login or shell prompt on the console",
+    };
+    drive_boot(session, target, opts, desktop, timeout, &mut waiting).map_err(|e| {
+        let GuestError::Timeout(why) = e else {
+            return e;
+        };
+        let why = match why.as_str() {
+            TIMED_OUT => String::new(),
+            _ => format!(" ({why})"),
+        };
+        let seen = session.classify();
+        let line = match seen.matched_line.trim() {
+            "" => String::new(),
+            line => format!(" at {line:?}"),
+        };
+        GuestError::Timeout(format!(
+            "guest boot --to {} timed out waiting for {waiting}{why}; console last seen: {}{line}",
+            target.as_str(),
+            seen.state.as_str()
+        ))
+    })
+}
+
+fn drive_boot<S: InputSink>(
+    session: &mut LeaseSession<S>,
+    target: BootTarget,
+    opts: &LoginOpts,
+    desktop: Option<DesktopDriver<'_>>,
+    timeout: Duration,
+    waiting: &mut &'static str,
+) -> Result<Value, GuestError> {
     let deadline = Instant::now() + timeout;
     let mut sent_esc = false;
     let mut sent_menu_choice = false;
@@ -1068,6 +1102,7 @@ pub fn boot_to_with_desktop<S: InputSink>(
                         | GuestState::Tset
                         | GuestState::UnixShell
                 ) {
+                    *waiting = "a shell on the console";
                     let shell = normalize_shell(session, opts, remaining(deadline)?)?;
                     if target == BootTarget::Shell {
                         return Ok(json!({
@@ -1084,7 +1119,8 @@ pub fn boot_to_with_desktop<S: InputSink>(
                     }
                     let driver =
                         desktop.ok_or_else(|| GuestError::Unsupported(NEEDS_DISPLAY.into()))?;
-                    return boot_desktop(session, &shell, opts, driver, remaining(deadline)?);
+                    let left = remaining(deadline)?;
+                    return boot_desktop(session, &shell, opts, driver, left, waiting);
                 }
                 let h = session.ring_head();
                 match prompt.state {
@@ -1172,7 +1208,11 @@ fn plain_greeter_setup(out: &str) -> Option<&'static str> {
 
 /// Wait until the greeter echoes a key. X shows a bare background for several
 /// seconds first, and what is typed at that is lost. Returns the empty greeter's hash.
-fn wait_greeter(driver: &DesktopDriver<'_>, deadline: Instant) -> Result<String, GuestError> {
+fn wait_greeter(
+    driver: &DesktopDriver<'_>,
+    deadline: Instant,
+    waiting: &mut &'static str,
+) -> Result<String, GuestError> {
     let press = |key: &str| {
         driver
             .executor
@@ -1202,7 +1242,9 @@ fn wait_greeter(driver: &DesktopDriver<'_>, deadline: Instant) -> Result<String,
         }
     };
     loop {
+        *waiting = "the greeter screen to stop changing";
         let empty = wait_desktop_screen(driver, deadline, "xdm greeter")?.frame_hash;
+        *waiting = "the greeter to show a typed key and take it back";
         press("x")?;
         let echoed = shows(&|hash| hash != empty)?;
         press("backspace")?;
@@ -1218,8 +1260,10 @@ fn boot_desktop<S: InputSink>(
     opts: &LoginOpts,
     driver: DesktopDriver<'_>,
     timeout: Duration,
+    waiting: &mut &'static str,
 ) -> Result<Value, GuestError> {
     let deadline = Instant::now() + timeout;
+    *waiting = "the display manager to start";
     let check_cmd = "ps -ef 2>/dev/null || ps aux 2>/dev/null";
     let first = format!("{check_cmd}; {GREETER_CHECK}");
     let mut ps = exec_inline(session, &first, &shell.os, remaining(deadline)?, false)?;
@@ -1249,6 +1293,7 @@ fn boot_desktop<S: InputSink>(
     let wm_process = if let Some(wm) = find_wm_process(&ps.stdout) {
         wm
     } else {
+        *waiting = "the X server to start";
         while !has_proc(&ps.stdout, &x_procs) || has_proc(&ps.stdout, &["gfxinit"]) {
             std::thread::sleep(DESKTOP_POLL.min(remaining(deadline)?));
             ps = exec_inline(session, check_cmd, &shell.os, remaining(deadline)?, false)?;
@@ -1269,7 +1314,7 @@ fn boot_desktop<S: InputSink>(
             if Instant::now() >= retry_at {
                 let frame = driver.screen.capture_frame(driver.head);
                 if empty.is_empty() || frame.is_ok_and(|f| f.hash_hex() == empty) {
-                    empty = wait_greeter(&driver, deadline)?;
+                    empty = wait_greeter(&driver, deadline, waiting)?;
                     ps = exec_inline(session, check_cmd, &shell.os, remaining(deadline)?, false)?;
                     if shell.os.starts_with("IRIX") && !has_proc(&ps.stdout, &["clogin"]) {
                         plain_greeter.get_or_insert("clogin is set up but not running");
@@ -1282,6 +1327,7 @@ fn boot_desktop<S: InputSink>(
                         .map_err(GuestError::Protocol)?;
                 }
                 retry_at = Instant::now() + LOGIN_RETRY;
+                *waiting = "a window manager after typing the login";
             }
             ps = exec_inline(session, check_cmd, &shell.os, remaining(deadline)?, false)?;
             if let Some(wm) = find_wm_process(&ps.stdout) {
@@ -1291,6 +1337,7 @@ fn boot_desktop<S: InputSink>(
         }
     };
 
+    *waiting = "the desktop screen to stop changing";
     let settled = wait_desktop_screen(&driver, deadline, "desktop")?;
     let mut reached = json!({
         "target": "desktop",
@@ -1877,5 +1924,37 @@ mod tests {
             *screen.typed.lock().unwrap(),
             vec![Key::R, Key::O, Key::O, Key::T, Key::Enter, Key::Enter]
         );
+    }
+
+    #[test]
+    fn a_desktop_timeout_names_the_wait_and_the_console_state() {
+        let (broker, state) = setup_broker("shell", b"ORIGAMIsh> ");
+        let mut sess = LeaseSession::acquire(&broker, None, true).unwrap();
+        // A greeter that takes no keys.
+        let screen = MockDesktopScreen {
+            state,
+            typed: Mutex::new(Vec::new()),
+            saw_enter: Mutex::new(0),
+            blank: Mutex::new(usize::MAX),
+            field: Mutex::new(0),
+        };
+        let executor = fast_executor();
+        let error = boot_to_with_desktop(
+            &mut sess,
+            BootTarget::Desktop,
+            &LoginOpts::default(),
+            Some(DesktopDriver {
+                screen: &screen,
+                executor: &executor,
+                head: 0,
+                quiet_ms: 10,
+                poll_ms: 5,
+            }),
+            Duration::from_secs(3),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("waiting for the greeter"), "{error}");
+        assert!(error.contains("console last seen: unix-shell"), "{error}");
     }
 }
