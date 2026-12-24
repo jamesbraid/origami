@@ -69,6 +69,10 @@ pub enum AlertKind {
         engine: String,
         parts: Vec<String>,
     },
+    FoldDrives {
+        engine: String,
+        drives: Vec<String>,
+    },
 }
 
 /// Where a removed machine goes, as the platform names it.
@@ -177,6 +181,14 @@ pub fn alert(kind: &AlertKind, platform: Platform) -> Alert {
                 parts.join(", ")
             ),
             vec![cancel(), button(UiString::Start.text(), Destructive)],
+        ),
+        AlertKind::FoldDrives { engine, drives } => (
+            format!("Copy the disks and move to {engine}?"),
+            format!(
+                "What IRIX wrote is kept apart from the disk image, where {engine} cannot read it. Origami copies both to a new image in the machine's folder, for: {}. This takes a while and as much space as the disk. The old image is not changed.",
+                drives.join(", ")
+            ),
+            vec![cancel(), button("Copy and move", Destructive)],
         ),
     };
     if let AlertKind::Remove { disk_left, .. } = kind {

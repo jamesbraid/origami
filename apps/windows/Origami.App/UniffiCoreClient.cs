@@ -296,9 +296,11 @@ public sealed class UniffiCoreClient : ICoreClient
 
     public Task<IReadOnlyList<EngineChoice>> EngineChoicesAsync(string key) => Task.Run<IReadOnlyList<EngineChoice>>(() =>
         M(key).EngineOptions(Array.Empty<string>()).Select(o => new EngineChoice(o.Engine, o.Name, o.Current,
-            o.Problems.Select(n => n.Message).ToList(), o.Differences.Select(n => n.Message).ToList(), o.StandInsNeeded)).ToList());
+            o.Problems.Select(n => n.Message).ToList(), o.Differences.Select(n => n.Message).ToList(), o.StandInsNeeded, o.DrivesToFold)).ToList());
 
     public Task SetEngineAsync(string key, string engine) => Task.Run(() => M(key).SetEngine(engine));
+
+    public Task FoldAndMoveAsync(string key, EngineChoice to) => Task.Run(() => M(key).FoldAndMove(to.Id, to.DrivesToFold.ToArray()));
 
     public Task<ModulePane?> ModulePaneAsync(string key) => Task.Run(() => PaneOf(M(key).ModulePane()));
 

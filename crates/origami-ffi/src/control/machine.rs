@@ -1028,6 +1028,9 @@ pub struct OrigamiEngineOption {
     /// The parts to pass to `start_on` once the person accepts the engine's
     /// own in their place; empty where that is not needed or not enough.
     pub stand_ins_needed: Vec<String>,
+    /// The drives to pass to `fold_and_move` once the person agrees to have
+    /// them copied; empty where that is not needed or not enough.
+    pub drives_to_fold: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -1042,6 +1045,7 @@ impl From<origami_core::EngineOption> for OrigamiEngineOption {
         let note = |part, message| OrigamiEngineNote { part, message };
         Self {
             stand_ins_needed: o.stand_ins_needed(),
+            drives_to_fold: o.drives_to_fold(),
             name: f::engine_name(&o.engine),
             engine: o.engine,
             current: o.remembered,
@@ -1189,6 +1193,12 @@ impl OrigamiMachine {
     /// without stand-ins. Runs the engine's program: off the UI thread.
     pub fn set_engine(&self, engine: String) -> Res<()> {
         Ok(self.0.set_engine(&engine)?)
+    }
+
+    /// Copy `drives` with what the guest wrote apart from them to new images,
+    /// and move to `engine`. Takes minutes for a large disk: off the UI thread.
+    pub fn fold_and_move(&self, engine: String, drives: Vec<String>) -> Res<()> {
+        Ok(self.0.fold_and_move(&engine, &drives)?)
     }
 
     /// `start` on another engine, which the machine stays on if the start

@@ -196,6 +196,13 @@ final class SettingsModel: ObservableObject {
         run { m in try m.setEngine(engine: engine); return (try m.settings(), []) }
     }
 
+    /// Copy `drives` with what the guest wrote apart from them, and move to `engine`.
+    func foldAndMove(_ engine: String, drives: [String]) {
+        guard !working else { return }
+        if locked { error = ui(.powerOffToChangeHardwareSettings); return }
+        run { m in try m.foldAndMove(engine: engine, drives: drives); return (try m.settings(), []) }
+    }
+
     /// Change the modules. A refusal comes back on the page, against the row it is about.
     func changeModules(_ action: OrigamiModuleAction) {
         guard !working else { return }

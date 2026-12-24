@@ -68,7 +68,7 @@ public static class MachineSettingsDialog
         (string Dir, string Name)? sharing = null; // a folder picked and waiting for its name
         bool bridgedOpen = false; // Bridged chosen but not applied: the core needs its device with the mode
         ImagePanel? adding = null; // an image being added, shown inline: a ContentDialog cannot open another
-        (OrigamiAlertKind Kind, Action Yes)? asking = null; // a drive about to be detached or a start with stand-ins, asked inline for the same reason
+        (OrigamiAlertKind Kind, Action Yes)? asking = null; // a drive about to be detached or copied or a start with stand-ins, asked inline for the same reason
 
         ModulePane? refused = null; // the Modules page with why the last change was refused, shown once
         ModuleEntry? module = null; // a module being added or changed, and a cable being added, inline for the same reason
@@ -187,7 +187,9 @@ public static class MachineSettingsDialog
             if (!current()) return;
             async void Move(EngineChoice to)
             {
-                try { await core.SetEngineAsync(key, to.Id); } catch (Exception e) { ShowNote(core.ProblemOf(e).Message); }
+                nav.IsEnabled = false;
+                try { await (to.DrivesToFold.Count > 0 ? core.FoldAndMoveAsync(key, to) : core.SetEngineAsync(key, to.Id)); } catch (Exception e) { ShowNote(core.ProblemOf(e).Message); }
+                nav.IsEnabled = true;
                 await Rebuild();
                 await OfferModules();
             }
@@ -199,6 +201,12 @@ public static class MachineSettingsDialog
                     tools.Children.Add(Button(Ui.T(OrigamiUiString.StartWithStandIns), "settings.stand-ins." + engine.Id, true, async () =>
                     {
                         asking = (new OrigamiAlertKind.StandIns(engine.Name, engine.StandInsNeeded.ToArray()), () => { dlg.Hide(); _ = host.StartAsync(key, engine); });
+                        await Rebuild();
+                    }));
+                if (engine.DrivesToFold.Count > 0)
+                    tools.Children.Add(Button(Ui.T(OrigamiUiString.CopyTheDisksAndMove), "settings.fold." + engine.Id, true, async () =>
+                    {
+                        asking = (new OrigamiAlertKind.FoldDrives(engine.Name, engine.DrivesToFold.ToArray()), () => Move(engine));
                         await Rebuild();
                     }));
                 var pick = new RadioButton { GroupName = "settings.engine", IsChecked = engine.Current, IsEnabled = engine.Selectable, MinWidth = 0 };

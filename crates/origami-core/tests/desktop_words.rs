@@ -50,6 +50,7 @@ fn alert_slot(k: &AlertKind) -> usize {
         AlertKind::DetachDrive { .. } => 7,
         AlertKind::RemoveDownload { .. } => 8,
         AlertKind::StandIns { .. } => 9,
+        AlertKind::FoldDrives { .. } => 10,
     }
 }
 
@@ -548,6 +549,10 @@ fn platform(p: Platform) -> String {
             engine: "Iris".into(),
             parts: vec!["processor/0".into(), "graphics/io3".into()],
         },
+        AlertKind::FoldDrives {
+            engine: "Iris".into(),
+            drives: vec!["system".into(), "disk2".into()],
+        },
     ];
     for disk_left in [
         vec![],
@@ -559,7 +564,7 @@ fn platform(p: Platform) -> String {
             disk_left,
         });
     }
-    covers(&kinds, alert_slot, 10);
+    covers(&kinds, alert_slot, 11);
     for kind in &kinds {
         w.item(&format!("{kind:?}"), alert(kind, p));
     }

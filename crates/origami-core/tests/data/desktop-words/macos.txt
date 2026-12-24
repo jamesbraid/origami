@@ -525,6 +525,20 @@ StandIns { engine: "Iris", parts: ["processor/0", "graphics/io3"] }: Alert {
         },
     ],
 }
+FoldDrives { engine: "Iris", drives: ["system", "disk2"] }: Alert {
+    title: "Copy the disks and move to Iris?",
+    body: "What IRIX wrote is kept apart from the disk image, where Iris cannot read it. Origami copies both to a new image in the machine's folder, for: system, disk2. This takes a while and as much space as the disk. The old image is not changed.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Copy and move",
+            role: Destructive,
+        },
+    ],
+}
 Remove { name: "fuel", disk_left: [] }: Alert {
     title: "Move fuel to the Trash?",
     body: "Its disks, firmware settings and everything in its folder go with it. You can put it back from the Trash.",

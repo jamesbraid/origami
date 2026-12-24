@@ -121,7 +121,7 @@ Test("console line: picking the default clears the choice", () =>
 Test("engines: one that cannot run the machine says why and cannot be picked", () =>
 {
     string[] none = Array.Empty<string>(), why = { "Iris has no Impact board" }, how = { "Iris leaves out the L1" };
-    var no = new EngineChoice("iris", "Iris", false, why, how, none);
+    var no = new EngineChoice("iris", "Iris", false, why, how, none, none);
     Eq(false, no.Selectable); Eq(why[0], no.Caption, "the reason, not the differences");
     Eq(true, (no with { Current = true }).Selectable, "the one it is on");
     var yes = no with { Problems = none };

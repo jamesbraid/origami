@@ -187,6 +187,12 @@ struct MachineSettings: View {
                                 model.start(on: option.engine, standIns: option.standInsNeeded)
                             }.disabled(locked || edit.working)
                         }
+                        if !option.drivesToFold.isEmpty {
+                            Button(ui(.copyTheDisksAndMove)) {
+                                guard app.confirmed(.foldDrives(engine: option.name, drives: option.drivesToFold)) else { return }
+                                edit.foldAndMove(option.engine, drives: option.drivesToFold)
+                            }.disabled(locked || edit.working)
+                        }
                     }
                 }
             }

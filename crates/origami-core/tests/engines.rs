@@ -223,6 +223,7 @@ fn a_folded_disk_goes_to_the_other_engine_with_the_guests_writes() {
     let (f, image, overlay) = with_overlay();
     let (_, message) = f.problem();
     assert!(message.contains("`origami drive fold system`"), "{message}");
+    assert_eq!(f.other_option().drives_to_fold(), ["system"]);
 
     fold(&f).unwrap();
     let drive = read_machine(&f.dir).unwrap().drive.remove(0);

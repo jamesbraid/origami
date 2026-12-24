@@ -1327,8 +1327,9 @@ def modules():
         act("cable.add")
         act("cable.from 001c04/")
         act("module.done")
-        said = a.wait("the refusal", lambda: a.req("widget module.problem").get("found"), 60, 0.5)
-        check("a cable from a port to itself is refused, and the page says so", said and "[[cable]]" not in read(), read())
+        texts = lambda: [r["subtitle"] for r in a.req("rows module.row").get("rows", [])]
+        said = a.wait("the refusal", lambda: any("cable" in text or "itself" in text for text in texts()), 60, 0.5)
+        check("a cable from a port to itself is refused on its module's row", said and "[[cable]]" not in read(), texts())
         shot("modules-refused")
         act("module.remove.001i17")
         gone = a.wait("the file", lambda: "001i17" not in read(), 60, 0.5)
@@ -1368,6 +1369,12 @@ def engines():
         time.sleep(1)
         close()
         file = os.path.join(lib, "octane2", "machine.toml")
+        disk = os.path.join(work, "shared.img")
+        with open(disk, "wb") as f:
+            f.truncate(4 << 20)
+        r = sh(origami, "drive", "attach", "-m", os.path.join(lib, "octane2"), disk, "--type", "disk", "--target", "2", "--overlay")
+        check("a disk with its changes kept apart is attached", r.returncode == 0, r.stderr)
+        plain = open(file).read()
         with open(file, "a") as f:
             f.write('\n[[part]]\nat = "processor/0"\nrevision = "9.9"\n')
         recorded = open(file).read()
@@ -1383,6 +1390,20 @@ def engines():
         a.req("alerts off")
         a.req("invoke machine.force-quit octane2")
         a.wait("down", lambda: (a.machine("octane2") or {}).get("state") == "Stopped", 60, 0.5)
+
+        with open(file, "w") as f:
+            f.write(plain)
+        a.req("alerts on")
+        a.req("invoke machine.settings octane2")
+        a.wait("the button", lambda: a.req("activate settings.fold.iris").get("ok"), 30, 0.5)
+        asked = a.wait("the alert", lambda: a.req("alert") if a.req("alert").get("found") else None, 10, 0.2) or {}
+        check("moving with changes kept apart from a disk asks first", "Iris" in json.dumps(asked), asked)
+        shot("engines-fold")
+        a.req("activate alert.dialog 1")
+        moved = a.wait("the move", lambda: engine() == "iris", 60, 0.5)
+        folder = os.path.join(lib, "octane2", "drives")
+        check("the disk is copied and the machine moves", moved and any("folded" in name for name in os.listdir(folder)), machine_files(os.path.join(lib, "octane2")))
+        a.req("alerts off")
     finally:
         a.stop()
 

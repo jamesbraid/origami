@@ -156,12 +156,14 @@ internal fun AndroidMachineSettings(
     engines: List<OrigamiEngineOption> = emptyList(),
     onEngine: (String) -> Unit = {},
     onStartWithStandIns: (OrigamiEngineOption) -> Unit = {},
+    onFoldAndMove: (OrigamiEngineOption) -> Unit = {},
     modules: OrigamiModulePane? = null,
     onModules: (OrigamiModuleAction) -> Unit = {},
 ) {
     val panes = MachineSettingsPane.entries.filter { it != MachineSettingsPane.MODULES || modules != null }
     val access = AndroidSettingsAccess(locked, busy)
     var standIns by remember(name, engines) { mutableStateOf<OrigamiEngineOption?>(null) }
+    var fold by remember(name, engines) { mutableStateOf<OrigamiEngineOption?>(null) }
     var detach by rememberSaveable(name) { mutableStateOf<String?>(null) }
     var addShare by rememberSaveable(name) { mutableStateOf(false) }
     LaunchedEffect(access.hardware) {
@@ -204,6 +206,13 @@ internal fun AndroidMachineSettings(
                     SettingValue(needs.name, needs.problems.joinToString("\n") { it.message }, trailing = {
                         TextButton(onClick = { standIns = needs }, enabled = access.hardware) {
                             Text(settingText(OrigamiUiString.START_WITH_STAND_INS))
+                        }
+                    })
+                }
+                engines.filter { it.drivesToFold.isNotEmpty() }.forEach { needs ->
+                    SettingValue(needs.name, trailing = {
+                        TextButton(onClick = { fold = needs }, enabled = access.hardware) {
+                            Text(settingText(OrigamiUiString.COPY_THE_DISKS_AND_MOVE))
                         }
                     })
                 }
@@ -369,6 +378,12 @@ internal fun AndroidMachineSettings(
         CoreAlertDialog(OrigamiAlertKind.StandIns(needs.name, needs.standInsNeeded), onDismiss = { standIns = null }, onConfirm = {
             standIns = null
             onStartWithStandIns(needs)
+        })
+    }
+    fold?.takeIf { access.hardware }?.let { needs ->
+        CoreAlertDialog(OrigamiAlertKind.FoldDrives(needs.name, needs.drivesToFold), onDismiss = { fold = null }, onConfirm = {
+            fold = null
+            onFoldAndMove(needs)
         })
     }
     detach?.takeIf { access.hardware }?.let { drive ->

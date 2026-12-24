@@ -2537,6 +2537,7 @@ class MainActivity : ComponentActivity() {
                             driveRows = page.driveRows,
                             engine = page.engine, engines = page.engines,
                             onEngine = { engine -> editSettings(page.key) { it.setEngine(engine) } },
+                            onFoldAndMove = { to -> editSettings(page.key) { it.foldAndMove(to.engine, to.drivesToFold) } },
                             onStartWithStandIns = { engine ->
                                 closeDetail()
                                 requestStartOn(page.key, engine)

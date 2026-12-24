@@ -35,6 +35,17 @@ impl EngineOption {
         parts.dedup();
         parts
     }
+
+    /// The drives to fold before it can run the machine; none where that is
+    /// not needed or not enough.
+    pub fn drives_to_fold(&self) -> Vec<String> {
+        let name = |p: &Problem| {
+            let drive = p.part.strip_prefix("drive/")?;
+            (p.code == Problem::UNFOLDED).then(|| drive.to_string())
+        };
+        let drives: Option<_> = self.problems.iter().map(name).collect();
+        drives.unwrap_or_default()
+    }
 }
 
 /// What each of `engines` makes of the stopped machine in `dir`, taking its
@@ -219,6 +230,7 @@ impl<'a> View<'a> {
             let format = disk_format(&image);
             let held_by = self.held_by_another(engine, drive);
             let name = &drive.name;
+            let mut code = "drive";
             let message = match (formats, held_by) {
                 (None, _) => format!("{id} has no {} drive for {name}", drive.kind),
                 (Some(_), _) if drive.image.is_empty() => missing_image(drive),
@@ -231,12 +243,13 @@ impl<'a> View<'a> {
                 ),
                 // Refused only on a move, which would leave the writes behind.
                 (_, Some(message)) if !option.remembered => {
+                    code = Problem::UNFOLDED;
                     format!("{message}; `origami drive fold {name}` puts it in a new image that both read")
                 }
                 _ => continue,
             };
             let part = format!("drive/{name}");
-            option.problems.push(Problem::new("drive", &part, message));
+            option.problems.push(Problem::new(code, &part, message));
         }
     }
 

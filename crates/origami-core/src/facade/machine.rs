@@ -801,6 +801,16 @@ impl Machine {
         self.inner.on_engine(Some(engine), &[], || Ok(()))
     }
 
+    /// Fold `drives`, which [`EngineOption::drives_to_fold`] names, and move
+    /// the stopped machine to `engine`. Copies each whole disk.
+    pub fn fold_and_move(&self, engine: &str, drives: &[String]) -> CoreResult<()> {
+        let folds: Vec<_> = drives.iter().cloned().map(Change::FoldDrive).collect();
+        for fold in &folds {
+            self.apply_change(fold)?;
+        }
+        self.set_engine(engine)
+    }
+
     /// [`start`](Self::start) on `engine`, and stay there if it succeeds, taking
     /// another part for each that `stand_ins` names.
     pub fn start_on(&self, engine: Option<&str>, stand_ins: &[String]) -> CoreResult<Operation> {

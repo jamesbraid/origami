@@ -310,6 +310,10 @@ fn engine_group(
         if !parts.is_empty() {
             row.add_suffix(&stand_ins_button(app, parent, m, dialog, option, parts));
         }
+        let drives = option.drives_to_fold();
+        if !drives.is_empty() {
+            row.add_suffix(&fold_button(app, parent, m, dialog, option, drives));
+        }
         g.add(&row);
     }
     let current = options.iter().position(|option| option.remembered);
@@ -363,6 +367,43 @@ fn stand_ins_button(
         alerts::confirm(&app, &parent, kind, move || {
             dialog.close();
             crate::app::start_on(&a, &m, Some(&engine), &parts);
+        });
+    });
+    button
+}
+
+/// Copies `drives` with the guest's writes and moves the machine, once the person agrees.
+fn fold_button(
+    app: &Rc<App>,
+    parent: &adw::ApplicationWindow,
+    m: &Rc<MachineUi>,
+    dialog: &Prefs,
+    option: &EngineOption,
+    drives: Vec<String>,
+) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .label(UiString::CopyTheDisksAndMove.text())
+        .valign(gtk::Align::Center)
+        .build();
+    button.set_widget_name(&format!("settings.fold.{}", option.engine));
+    let (app, parent, m, dialog) = (app.clone(), parent.clone(), m.clone(), dialog.clone());
+    let engine = option.engine.clone();
+    button.connect_clicked(move |button| {
+        let kind = AlertKind::FoldDrives {
+            engine: engine_name(&engine),
+            drives: drives.clone(),
+        };
+        let (a, p, m, dialog) = (app.clone(), parent.clone(), m.clone(), dialog.clone());
+        let (engine, drives, button) = (engine.clone(), drives.clone(), button.clone());
+        alerts::confirm(&app, &parent, kind, move || {
+            button.set_sensitive(false);
+            let edit = move |machine: &origami_core::facade::Machine| {
+                let moved = machine.fold_and_move(&engine, &drives);
+                moved.map(|()| Default::default())
+            };
+            apply_with(&a, &p, &m, &dialog, edit, move || {
+                button.set_sensitive(true)
+            });
         });
     });
     button

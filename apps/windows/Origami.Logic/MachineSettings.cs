@@ -42,8 +42,8 @@ public sealed record MachineSettings(
     string Engine = "");
 
 /// <summary>What one engine makes of a stopped machine. <c>Problems</c> say why it cannot run it, <c>Differences</c> what it leaves out or replaces,
-/// and <c>StandInsNeeded</c> names the parts a person has to accept its own in place of.</summary>
-public sealed record EngineChoice(string Id, string Name, bool Current, IReadOnlyList<string> Problems, IReadOnlyList<string> Differences, IReadOnlyList<string> StandInsNeeded)
+/// <c>StandInsNeeded</c> names the parts a person has to accept its own in place of, and <c>DrivesToFold</c> the drives to copy before a move.</summary>
+public sealed record EngineChoice(string Id, string Name, bool Current, IReadOnlyList<string> Problems, IReadOnlyList<string> Differences, IReadOnlyList<string> StandInsNeeded, IReadOnlyList<string> DrivesToFold)
 {
     /// <summary>Whether it can be picked: it can run the machine, or the machine is on it.</summary>
     public bool Selectable => Current || Problems.Count == 0;

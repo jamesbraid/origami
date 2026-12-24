@@ -579,6 +579,8 @@ pub struct Problem {
 impl Problem {
     /// The code of a problem that goes once a stand-in for its part is accepted.
     pub const STAND_IN: &'static str = "stand-in";
+    /// The code of a problem that goes once the drive in its part is folded.
+    pub const UNFOLDED: &'static str = "unfolded";
 
     pub fn new(code: &str, part: &str, message: impl ToString) -> Self {
         Self {
