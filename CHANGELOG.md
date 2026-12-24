@@ -53,6 +53,8 @@ Fixes:
   shared display say to restart it with `run --display shm`.
 - A `guest boot` timeout says which step it was waiting for and what the
   console last showed.
+- A `guest exec` timeout with no prompt on the console says so, and that an
+  earlier command may still be running.
 - `guest cp` names the local file it cannot read or write.
 - `run -d` says that a signal cancelled the start. A slow start under a
   caller's time limit looked as if Origami had given up.

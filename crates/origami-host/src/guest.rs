@@ -759,7 +759,9 @@ pub fn normalize_shell<S: InputSink>(
                     session.send_str("\r")?;
                     probed_enter = true;
                 }
-                let _ = session.wait_change(h, POLL_STEP.min(remaining(deadline)?));
+                let left = deadline.saturating_duration_since(Instant::now());
+                let _ = session.wait_change(h, POLL_STEP.min(left));
+                remaining(deadline).map_err(|_| GuestError::Timeout(NO_PROMPT.into()))?;
             }
             fw => {
                 return Err(GuestError::Protocol(format!(
@@ -950,6 +952,7 @@ pub fn exec<S: InputSink>(
 
 pub(crate) const NEEDS_DISPLAY: &str = "guest boot --to desktop needs a shared display: stop the machine, then start it with `origami run -d --display shm`";
 const TIMED_OUT: &str = "guest operation timed out";
+const NO_PROMPT: &str = "guest operation timed out: no shell or login prompt on the console; an earlier command may still be running";
 
 /// Display and HID input handles used by `boot_to_with_desktop`.
 pub struct DesktopDriver<'a> {
@@ -1990,5 +1993,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(desk["wm_process"], "4Dwm");
+    }
+
+    #[test]
+    fn a_console_without_a_prompt_is_named_in_the_timeout() {
+        let (broker, _state) = setup_broker("busy", b"still compiling\r\n");
+        let mut session = LeaseSession::acquire(&broker, None, false).unwrap();
+        let error = exec(
+            &mut session,
+            "ps -ef",
+            &LoginOpts::default(),
+            Duration::from_millis(300),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("no shell or login prompt"), "{error}");
     }
 }
