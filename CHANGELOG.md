@@ -7,8 +7,8 @@ A machine is defined by its hardware, and runs on whichever engine can build it.
 New:
 - **Move a machine between QEMU and iris.** `origami run --engine` and
   `config set --engine` run a machine on the other engine with its disks, flash
-  and NVRAM. `origami info` says why an engine cannot run it. On Linux the choice
-  is also in the machine's settings, under General.
+  and NVRAM. `origami info` says why an engine cannot run it. In the app the
+  choice is in the machine's settings, under General.
 - **Create a machine by its product.** `origami create DIR --product origin200`
   takes the processors, memory and graphics you name, where a preset fixed
   them. A wrong choice lists the right ones.

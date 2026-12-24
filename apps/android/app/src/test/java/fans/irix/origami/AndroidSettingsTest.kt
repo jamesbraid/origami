@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.origami_ffi.OrigamiEngineNote
+import uniffi.origami_ffi.OrigamiEngineOption
 
 class AndroidSettingsTest {
     @Test fun liveCdAndInputStayAvailableWhileHardwareChangesAreLocked() {
@@ -11,6 +13,19 @@ class AndroidSettingsTest {
         assertTrue(AndroidSettingsAccess(locked = true, busy = false).live)
         assertTrue(AndroidSettingsAccess(locked = false, busy = false).hardware)
         assertFalse(AndroidSettingsAccess(locked = false, busy = true).live)
+    }
+
+    @Test fun anEngineThatCannotRunTheMachineSaysWhyAndCannotBePicked() {
+        val notes = { text: String -> listOf(OrigamiEngineNote("processor/0", text)) }
+        val iris = OrigamiEngineOption("iris", "Iris", false, notes("no such processor"), notes("no L1"), emptyList())
+        val qemu = iris.copy(engine = "qemu", name = "QEMU", current = true)
+        val able = iris.copy(problems = emptyList())
+        assertEquals(listOf(
+            SettingOption("iris", "Iris", false, "no such processor"),
+            SettingOption("qemu", "QEMU", true, "no such processor"),
+            SettingOption("iris", "Iris", true, "no L1"),
+        ), engineChoices(listOf(iris, qemu, able)))
+        assertEquals(null, engineChoices(listOf(able.copy(differences = emptyList()))).single().detail)
     }
 
     @Test fun machineInheritsTouchPreferenceUntilGivenAnOverride() {

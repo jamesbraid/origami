@@ -11,6 +11,10 @@ final class SettingsModel: ObservableObject {
     @Published private(set) var working = false
     /// The Drives list as the core words it: a title and a caption for each drive, read in the background.
     @Published private(set) var driveRows: [OrigamiDriveRow] = []
+    /// What each engine makes of the machine; empty while it runs.
+    @Published private(set) var engines: [OrigamiEngineOption] = []
+    /// The engine the machine is on, as a person knows it.
+    @Published private(set) var engine: String?
     /// Where the startup messages show, as the core words it: Screen or Console.
     @Published private(set) var startup: String?
     /// The copy's progress, while one runs.
@@ -94,16 +98,21 @@ final class SettingsModel: ObservableObject {
         }
     }
 
-    /// Read the Drives list: titles and captions, with the OS where the core knows it. Off the main actor.
+    /// Read the Drives list: titles and captions, with the OS where the core knows it, and the engines. Off the main actor.
     func readRows() {
-        let host = machine.coreHost, key = machine.record.key
+        let host = machine.coreHost, key = machine.record.key, stopped = !locked
         DispatchQueue.global(qos: .utility).async {
             let m = try? host.core.openMachine(key: key)
             let rows = (try? m?.driveRows()) ?? []
+            // A running machine cannot move, and asking may start the engines' programs.
+            let engines = stopped ? (try? m?.engineOptions(standIns: [])) ?? [] : []
+            let engine = m.map { m in let id = m.view().engine; return host.core.engines().first { $0.id == id }?.name ?? id }
             let console = (try? m?.bootConsole()).map { origamiStartupValue(console: $0) }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     if self.driveRows != rows { self.driveRows = rows }
+                    if self.engines != engines { self.engines = engines }
+                    if self.engine != engine { self.engine = engine }
                     if self.startup != console { self.startup = console }
                 }
             }
@@ -174,6 +183,13 @@ final class SettingsModel: ObservableObject {
     func setConsole(_ name: String) {
         let isDefault = settings?.consolePorts.first { $0.name == name }?.isDefault ?? false
         apply(.setConsole(port: isDefault ? nil : name))
+    }
+
+    /// Move the machine to `engine`, which can run it as it is.
+    func setEngine(_ engine: String) {
+        guard !working else { return }
+        if locked { error = ui(.powerOffToChangeHardwareSettings); return }
+        run { m in try m.setEngine(engine: engine); return (try m.settings(), []) }
     }
 
     func setHostGpu(_ on: Bool) { apply(.setHostGpu(on: on)) }

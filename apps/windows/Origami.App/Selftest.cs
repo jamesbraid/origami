@@ -347,6 +347,11 @@ public static class Selftest
             var back = await Until(() => core.SettingsAsync(made).Result.ConsolePort == "ttyS0", 3000);
             Check("console line: picking the default line puts the choice back", fresh && back, $"file {core.SettingsAsync(made).Result.ConsolePort}");
         }
+        await GoPage("general");
+        var onEngine = await Until(() => FindOpen<RadioButton>(w, "settings.engine.fake") is { IsChecked: true }, 3000);
+        var moveRefused = false;
+        try { await core.SetEngineAsync(made, "other"); } catch (Exception) { moveRefused = true; }
+        Check("engine: the General page marks the one the machine is on, and the core refuses one it does not have", onEngine && moveRefused, $"marked {onEngine}, refused {moveRefused}");
         // The fake machine's engine cannot draw on the host GPU: the Graphics page leaves the switch out and the core refuses the change.
         await GoPage("graphics");
         Check("gpu switch: left out where no board can draw on the host GPU", core.SettingsAsync(made).Result.HostGpu is null && FindOpen<ToggleSwitch>(w, "settings.gpu") is null, core.SettingsAsync(made).Result.HostGpu?.ToString() ?? "none");

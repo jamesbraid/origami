@@ -345,7 +345,7 @@ fn stand_ins_button(
     parts: Vec<String>,
 ) -> gtk::Button {
     let button = gtk::Button::builder()
-        .label("Start with stand-ins…")
+        .label(UiString::StartWithStandIns.text())
         .valign(gtk::Align::Center)
         .build();
     button.set_widget_name(&format!("settings.stand-ins.{}", option.engine));

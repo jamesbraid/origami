@@ -58,6 +58,10 @@ public interface ICoreClient : IDisposable
     Task<MachineSettings> SettingsAsync(string key);
     /// <summary>Edits a stopped machine; throws the core's Busy error while it runs. Read the settings again afterwards. The lines carry advice to show.</summary>
     Task<IReadOnlyList<ReportLine>> ApplyChangeAsync(string key, MachineChange change);
+    /// <summary>What each engine makes of a stopped machine. May start the engines' programs.</summary>
+    Task<IReadOnlyList<EngineChoice>> EngineChoicesAsync(string key);
+    /// <summary>Moves a stopped machine to an engine that can run it as it is.</summary>
+    Task SetEngineAsync(string key, string engine);
     /// <summary>The modes this computer can run, in picker order.</summary>
     IReadOnlyList<NetworkChoice> NetworkModes();
     BridgedSetup HostBridgedSetup();
@@ -101,7 +105,8 @@ public interface ICoreClient : IDisposable
 
     /// <summary>Why the core would refuse to start the machine now, in its words; null when it would not.</summary>
     string? StartProblem(string key);
-    Task StartAsync(string key, CancellationToken ct = default);
+    /// <summary>Starts the machine; with <paramref name="on"/>, on that engine, with its own part for each one it lacks, for this run.</summary>
+    Task StartAsync(string key, CancellationToken ct = default, EngineChoice? on = null);
     /// <summary>Clean stop. Can take minutes while a disk folds.</summary>
     Task PowerOffAsync(string key, CancellationToken ct = default);
     Task ForceQuitAsync(string key, CancellationToken ct = default);

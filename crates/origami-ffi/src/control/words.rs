@@ -162,6 +162,7 @@ mirror!(
     Start,
     StartAgain,
     StartOver,
+    StartWithStandIns,
     Started,
     StartingUpTheSystem,
     StartupFirmware,

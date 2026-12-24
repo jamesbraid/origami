@@ -1185,6 +1185,12 @@ impl OrigamiMachine {
         Ok(options.into_iter().map(Into::into).collect())
     }
 
+    /// Move the stopped machine to `engine`, which must be able to run it
+    /// without stand-ins. Runs the engine's program: off the UI thread.
+    pub fn set_engine(&self, engine: String) -> Res<()> {
+        Ok(self.0.set_engine(&engine)?)
+    }
+
     /// `start` on another engine, which the machine stays on if the start
     /// succeeds; none starts it on its own. Stand-ins are for this start only.
     pub fn start_on(

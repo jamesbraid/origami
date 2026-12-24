@@ -158,6 +158,7 @@ import uniffi.origami_ffi.origamiMachineReady
 import uniffi.origami_ffi.origamiSettingsLabel
 import uniffi.origami_ffi.origamiTransferLabel
 import uniffi.origami_ffi.origamiRequiresLocalProm
+import uniffi.origami_ffi.OrigamiEngineOption
 
 /** The machine's CD drive as the core says it can be changed. */
 private data class CdDetails(val key: String, val change: OrigamiCdChange) {
@@ -172,6 +173,10 @@ private data class SettingsPage(
     val bootConsole: OrigamiBootConsole?,
     val memoryOptions: List<OrigamiMemoryChoice>,
     val driveRows: List<OrigamiDriveRow>,
+    /** The engine the machine is on, as a person knows it. */
+    val engine: String,
+    /** What each engine makes of the machine; empty while it runs or if they could not be asked. */
+    val engines: List<OrigamiEngineOption>,
 )
 
 private val cleanedMediaStages = AtomicBoolean(false)
@@ -456,6 +461,8 @@ class MainActivity : ComponentActivity() {
         val fullScreen: Boolean, val serialReturnKey: String?)
     private var guestReturn: GuestReturn? = null
     private var settingsPage by mutableStateOf<SettingsPage?>(null)
+    /** The machine to start with stand-ins, and the engine, while the notices before a start are up. */
+    private var startOn: Pair<String, OrigamiEngineOption>? = null
     private var settingsBusy by mutableStateOf(false)
     private var upgradeKey by mutableStateOf<String?>(null)
     private var removeBusy by mutableStateOf(false)
@@ -1667,9 +1674,13 @@ class MainActivity : ComponentActivity() {
                     android.util.Log.w("Origami", "Could not read the drive titles", failure)
                     emptyList()
                 }
+                val stopped = view.state == OrigamiMachineState.NOT_RUNNING || view.state == OrigamiMachineState.EXITED
                 SettingsPage(key, view.name, settingsModelLabel(machines, key, view.product), settings,
                     runCatching { machine.bootConsole() }.getOrNull(),
-                    settings.memoryChoices, rows)
+                    settings.memoryChoices, rows,
+                    core.engines().firstOrNull { it.id == view.engine }?.name ?: view.engine,
+                    if (!stopped) emptyList() else runCatching { machine.engineOptions(emptyList()) }
+                        .onFailure { android.util.Log.w("Origami", "Could not ask the engines", it) }.getOrDefault(emptyList()))
             }
             runOnUiThread {
                 if (!isDestroyed && settingsKey == key) {
@@ -1782,7 +1793,11 @@ class MainActivity : ComponentActivity() {
             diskRepairKey != key && diskAddKey != key && firmwareRepairKey != key && firmwarePickerKey != key
     }
 
-    private fun requestStartFromLibrary(key: String) {
+    private fun requestStartFromLibrary(key: String) = requestStartOn(key, null)
+
+    /** A null [engine] starts the machine on its own; another start in between forgets the choice. */
+    private fun requestStartOn(key: String, engine: OrigamiEngineOption?) {
+        startOn = engine?.let { key to it }
         if (session == null) return
         val row = machines.firstOrNull { it.key == key } ?: return
         if ((row.state == OrigamiMachineState.NOT_RUNNING || row.state == OrigamiMachineState.EXITED) &&
@@ -1867,7 +1882,12 @@ class MainActivity : ComponentActivity() {
         startForegroundService(Intent(this, SessionService::class.java).apply {
             action = SessionService.ACTION_START
             putExtra(SessionService.EXTRA_MACHINE, key)
+            startOn?.takeIf { it.first == key }?.second?.let { on ->
+                putExtra(SessionService.EXTRA_ENGINE, on.engine)
+                putExtra(SessionService.EXTRA_STAND_INS, on.standInsNeeded.toTypedArray())
+            }
         })
+        startOn = null
     }
 
     private fun handleNotification(intent: Intent) {
@@ -2503,6 +2523,12 @@ class MainActivity : ComponentActivity() {
                             onAllowLocalNetwork = ::allowLocalNetwork,
                             memoryChoices = page.memoryOptions,
                             driveRows = page.driveRows,
+                            engine = page.engine, engines = page.engines,
+                            onEngine = { engine -> editSettings(page.key) { it.setEngine(engine) } },
+                            onStartWithStandIns = { engine ->
+                                closeDetail()
+                                requestStartOn(page.key, engine)
+                            },
                         )
                     }
                 }

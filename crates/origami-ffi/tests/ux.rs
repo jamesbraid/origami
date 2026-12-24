@@ -62,6 +62,14 @@ fn state_words_cards_and_alerts_come_from_the_core() {
     );
     assert_eq!(detach.title, "Detach Disk 2?");
     assert_eq!(detach.buttons[1].role, OrigamiButtonRole::Destructive);
+    let stand_ins = origami_alert(
+        OrigamiAlertKind::StandIns {
+            engine: "Iris".into(),
+            parts: vec!["processor/0".into()],
+        },
+        OrigamiPlatform::Linux,
+    );
+    assert!(stand_ins.body.contains("Iris's own parts"));
     assert_eq!(
         origami_toast(OrigamiToastKind::DiscEjected, OrigamiPlatform::Macos).text,
         "Disc ejected"

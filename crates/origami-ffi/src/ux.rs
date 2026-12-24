@@ -270,6 +270,10 @@ pub enum OrigamiAlertKind {
     RemoveDownload {
         name: String,
     },
+    StandIns {
+        engine: String,
+        parts: Vec<String>,
+    },
 }
 
 #[uniffi::export]
@@ -285,6 +289,7 @@ pub fn origami_alert(kind: OrigamiAlertKind, platform: OrigamiPlatform) -> Origa
         K::Remove { name, disk_left } => f::AlertKind::Remove { name, disk_left },
         K::DetachDrive { name } => f::AlertKind::DetachDrive { name },
         K::RemoveDownload { name } => f::AlertKind::RemoveDownload { name },
+        K::StandIns { engine, parts } => f::AlertKind::StandIns { engine, parts },
     };
     let a = f::alert(&kind, platform.into());
     OrigamiAlert {

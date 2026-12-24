@@ -205,6 +205,7 @@ ui_strings! {
     Start => "Start",
     StartAgain => "Start again",
     StartOver => "Start over",
+    StartWithStandIns => "Start with stand-ins…",
     Started => "Started",
     StartingUpTheSystem => "Starting up the system…",
     StartupFirmware => "Startup & firmware",

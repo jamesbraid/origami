@@ -370,12 +370,12 @@ subnet under Advanced. After a change that moves the machine to a different
 network, the page shows the command that makes the guest forget its old
 address. This is [`origami net set`](usage.md#join-a-real-network).
 
-On Linux the General page also lists the engines. Pick one to move a stopped
+The General page also lists the engines. Pick one to move a stopped
 machine to it. An engine that cannot run the machine is greyed out with the
 reason, and one that would build it differently says how. If the machine's file
 records a part number or revision, **Start with stand-ins…** asks before it
-starts the machine with the engine's own part instead, for that run. On the
-other platforms use [`origami config set --engine`](usage.md#choosing-the-engine).
+starts the machine with the engine's own part instead, for that run. This is
+[`origami config set --engine`](usage.md#choosing-the-engine).
 
 ![Settings at Network, with Bridged chosen and its fields open](images/app/linux-network.png)
 

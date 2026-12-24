@@ -154,6 +154,42 @@ struct MachineSettings: View {
 
     private var locked: Bool { model.isRunning }
 
+    /// The engines, with why each one that cannot run the machine cannot. Choosing one applies at once.
+    @ViewBuilder private var enginesSection: some View {
+        if edit.engines.isEmpty {
+            if let engine = edit.engine { LabeledContent(ui(.engine), value: engine) }
+        } else {
+            Section(ui(.engine)) {
+                ForEach(edit.engines, id: \.engine) { option in
+                    let able = option.problems.isEmpty
+                    HStack {
+                        Button { if !option.current { edit.setEngine(option.engine) } } label: {
+                            HStack(alignment: .firstTextBaseline) {
+                                Image(systemName: option.current ? "largecircle.fill.circle" : "circle")
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(option.name)
+                                    ForEach(able ? option.differences : option.problems, id: \.self) {
+                                        Text($0.message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                            }.contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).disabled(locked || edit.working || !(able || option.current))
+                        .accessibilityAddTraits(option.current ? .isSelected : [])
+                        Spacer()
+                        if !option.standInsNeeded.isEmpty {
+                            Button(ui(.startWithStandIns)) {
+                                guard app.confirmed(.standIns(engine: option.name, parts: option.standInsNeeded)) else { return }
+                                dismiss()
+                                model.start(on: option.engine, standIns: option.standInsNeeded)
+                            }.disabled(locked || edit.working)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var loadingRow: some View {
         if edit.error == nil { HStack { ProgressView().controlSize(.small); Text("Reading the machine file…").foregroundStyle(.secondary) } }
     }
@@ -331,6 +367,7 @@ struct MachineSettings: View {
             LabeledContent(ui(.model), value: r.product.name)
             if r.nodes > 1 { LabeledContent(ui(.nodes), value: "\(r.nodes)") }
             LabeledContent("Memory", value: r.memory)
+            enginesSection
         case .processor:
             if let s = edit.settings {
                 LabeledContent(ui(.processor), value: "\(s.processor) \(s.processorPart)")

@@ -342,6 +342,9 @@ internal class SessionRecord(
     @Volatile var audioError: String? = null
     /** The person's last mute request, for the focus-denied notice; the core's view is what menus show. */
     @Volatile var userMuted = false
+    /** The engine to start on and move to, none for the machine's own, with its part for each of [standIns] for this run. */
+    var engine: String? = null
+    var standIns = emptyList<String>()
 
     fun cancelRefreshes() {
         stateRefresh.cancel()
@@ -377,6 +380,8 @@ class SessionService : Service() {
         const val ACTION_STOP = "fans.irix.origami.STOP"
         const val ACTION_RESET = "fans.irix.origami.RESET"
         const val EXTRA_MACHINE = "machine"
+        const val EXTRA_ENGINE = "engine"
+        const val EXTRA_STAND_INS = "stand-ins"
         const val EXTRA_POWER_OFF = "power_off"
         const val EXTRA_STOP_FAILURE = "stop-failure"
         // HardwarePowerOffTest still reads this.
@@ -712,6 +717,8 @@ class SessionService : Service() {
             val begun = sessions.begin(key)
             if (begun == null) satisfyForegroundRequest()
             begun?.let { record ->
+                record.engine = intent.getStringExtra(EXTRA_ENGINE)
+                record.standIns = intent.getStringArrayExtra(EXTRA_STAND_INS).orEmpty().toList()
                 startFailures.begin(key, record.notificationId.toLong())
                 try {
                     refreshNotifications()
@@ -789,7 +796,7 @@ class SessionService : Service() {
                     record.interruptionCountBeforeStart = runCatching { machine.interruption()?.count ?: 0uL }
                         .onFailure(::logActionFailure).getOrNull()
                     record.network.start(machine.settings().network.hostDns) {
-                        if (record.cancelStart) null else machine.start()
+                        if (record.cancelStart) null else machine.startOn(record.engine, record.standIns)
                     }
                 }
                 if (operation == null) {

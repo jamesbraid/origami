@@ -278,7 +278,7 @@ public sealed class UniffiCoreClient : ICoreClient
             s.Forwards.Select(f => new Forward(f.Name, f.Protocol, f.HostPort, f.GuestPort)).ToList(),
             s.Shares.Select(x => new Share(x.Name, x.HostDir, x.MountLines.ToList(), x.MountProblem, x.NeedsAddress)).ToList(),
             s.ConsolePort, s.ConsolePorts.Select(c => new ConsoleLine(c.Name, c.Label, c.IsDefault)).ToList(),
-            (int?)s.DiskTarget, (int?)s.CdTarget, s.HostGpu);
+            (int?)s.DiskTarget, (int?)s.CdTarget, s.HostGpu, EngineName(M(key).View().Engine));
     });
 
     static string ModeName(OrigamiNetworkMode m) => m switch
@@ -293,6 +293,12 @@ public sealed class UniffiCoreClient : ICoreClient
         "tap" => OrigamiNetworkMode.Tap, "vmnet" => OrigamiNetworkMode.Vmnet,
         _ => throw new ArgumentException("unknown network mode " + name),
     };
+
+    public Task<IReadOnlyList<EngineChoice>> EngineChoicesAsync(string key) => Task.Run<IReadOnlyList<EngineChoice>>(() =>
+        M(key).EngineOptions(Array.Empty<string>()).Select(o => new EngineChoice(o.Engine, o.Name, o.Current,
+            o.Problems.Select(n => n.Message).ToList(), o.Differences.Select(n => n.Message).ToList(), o.StandInsNeeded)).ToList());
+
+    public Task SetEngineAsync(string key, string engine) => Task.Run(() => M(key).SetEngine(engine));
 
     public IReadOnlyList<NetworkChoice> NetworkModes() => OrigamiFfiMethods.OrigamiHostNetworkModes().Select(c => new NetworkChoice(ModeName(c.Mode), c.Label, c.Detail)).ToList();
 
@@ -565,7 +571,7 @@ public sealed class UniffiCoreClient : ICoreClient
         try { return M(key).StartProblem()?.Message; } catch (CoreException) { return null; } // a machine that will not open fails its start with the core's own error
     }
 
-    public Task StartAsync(string key, CancellationToken ct = default) => Run(() => M(key).Start(), ct);
+    public Task StartAsync(string key, CancellationToken ct = default, EngineChoice? on = null) => Run(() => M(key).StartOn(on?.Id, on?.StandInsNeeded.ToArray() ?? Array.Empty<string>()), ct);
     public Task PowerOffAsync(string key, CancellationToken ct = default) => Run(() => M(key).Stop(OrigamiStopKind.Clean), ct, ignoreEnded: true);
     public Task ForceQuitAsync(string key, CancellationToken ct = default)
     {

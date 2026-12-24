@@ -44,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -62,6 +63,7 @@ import uniffi.origami_ffi.OrigamiBootConsole
 import uniffi.origami_ffi.OrigamiChange
 import uniffi.origami_ffi.OrigamiMemoryChoice
 import uniffi.origami_ffi.OrigamiDriveRow
+import uniffi.origami_ffi.OrigamiEngineOption
 import uniffi.origami_ffi.OrigamiEmptyKind
 import uniffi.origami_ffi.OrigamiMachineSettings
 import uniffi.origami_ffi.OrigamiNetworkChoice
@@ -81,6 +83,13 @@ import uniffi.origami_ffi.origamiPortForwardSummary
 internal data class AndroidSettingsAccess(val locked: Boolean, val busy: Boolean) {
     val hardware get() = !locked && live
     val live get() = !busy
+}
+
+/** The engines to choose from, with why each one that cannot run the machine cannot. */
+internal fun engineChoices(engines: List<OrigamiEngineOption>) = engines.map { engine ->
+    val able = engine.problems.isEmpty()
+    val notes = if (able) engine.differences else engine.problems
+    SettingOption(engine.engine, engine.name, able || engine.current, notes.joinToString("\n") { it.message }.ifEmpty { null })
 }
 
 private enum class MachineSettingsPane {
@@ -139,8 +148,13 @@ internal fun AndroidMachineSettings(
     driveRows: List<OrigamiDriveRow> = emptyList(),
     canPowerOff: Boolean = locked,
     initialPane: Int? = null,
+    engine: String? = null,
+    engines: List<OrigamiEngineOption> = emptyList(),
+    onEngine: (String) -> Unit = {},
+    onStartWithStandIns: (OrigamiEngineOption) -> Unit = {},
 ) {
     val access = AndroidSettingsAccess(locked, busy)
+    var standIns by remember(name, engines) { mutableStateOf<OrigamiEngineOption?>(null) }
     var detach by rememberSaveable(name) { mutableStateOf<String?>(null) }
     var addShare by rememberSaveable(name) { mutableStateOf(false) }
     LaunchedEffect(access.hardware) {
@@ -175,6 +189,17 @@ internal fun AndroidMachineSettings(
                 SettingValue(settingText(OrigamiUiString.MODEL), model)
                 SettingValue(settingText(OrigamiUiString.NODES), settings.nodes.toString())
                 SettingValue(settingText(OrigamiUiString.MEMORY_PER_NODE), origamiMib(settings.memoryPerNodeMib))
+                engine?.let {
+                    if (engines.isEmpty()) SettingValue(settingText(OrigamiUiString.ENGINE), it)
+                    else SettingChoice(settingText(OrigamiUiString.ENGINE), it, engineChoices(engines), access.hardware, onEngine)
+                }
+                engines.filter { it.standInsNeeded.isNotEmpty() }.forEach { needs ->
+                    SettingValue(needs.name, needs.problems.joinToString("\n") { it.message }, trailing = {
+                        TextButton(onClick = { standIns = needs }, enabled = access.hardware) {
+                            Text(settingText(OrigamiUiString.START_WITH_STAND_INS))
+                        }
+                    })
+                }
             }
             MachineSettingsPane.PROCESSOR -> {
                 SettingValue(settingText(OrigamiUiString.PROCESSOR), settings.processorPart.ifBlank { settings.processor })
@@ -331,6 +356,12 @@ internal fun AndroidMachineSettings(
             addShare = false
             onShareFolder(shareName)
         }
+    }
+    standIns?.takeIf { access.hardware }?.let { needs ->
+        CoreAlertDialog(OrigamiAlertKind.StandIns(needs.name, needs.standInsNeeded), onDismiss = { standIns = null }, onConfirm = {
+            standIns = null
+            onStartWithStandIns(needs)
+        })
     }
     detach?.takeIf { access.hardware }?.let { drive ->
         val title = driveRows.firstOrNull { it.name == drive }?.title ?: drive

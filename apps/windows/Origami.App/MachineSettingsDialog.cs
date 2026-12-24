@@ -66,13 +66,16 @@ public static class MachineSettingsDialog
         (string Dir, string Name)? sharing = null; // a folder picked and waiting for its name
         bool bridgedOpen = false; // Bridged chosen but not applied: the core needs its device with the mode
         ImagePanel? adding = null; // an image being added, shown inline: a ContentDialog cannot open another
-        (OrigamiAlertKind Kind, Action Yes)? asking = null; // a drive about to be detached, asked inline for the same reason
+        (OrigamiAlertKind Kind, Action Yes)? asking = null; // a drive about to be detached or a start with stand-ins, asked inline for the same reason
 
         string PageNow() => (nav.SelectedItem as NavigationViewItem)?.Tag as string ?? "general";
         void ShowNote(string text) { note.Message = text; note.IsOpen = true; }
 
+        var built = 0; // the page can change while the engines are asked
+
         async Task Rebuild()
         {
+            var mine = ++built;
             MachineSettings s; MachineState state;
             try { s = await core.SettingsAsync(key); state = core.Status(key).State; }
             catch (Exception e) { body.Children.Clear(); body.Children.Add(Text(core.ProblemOf(e).Message)); return; }
@@ -100,6 +103,7 @@ public static class MachineSettingsDialog
                     body.Children.Add(Row(Ui.T(OrigamiUiString.Name), null, Value(name)));
                     foreach (var c in core.Machines().FirstOrDefault(m => m.Key == key)?.Cards ?? new List<SummaryCard>())
                         body.Children.Add(Row(c.Title, null, Value(c.Value)));
+                    await Engines(s, ok, () => mine == built);
                     break;
                 case "processor":
                     body.Children.Add(Row(Ui.T(OrigamiUiString.Processor), null, Value($"{s.Processor} {s.ProcessorPart}")));
@@ -157,6 +161,58 @@ public static class MachineSettingsDialog
 
         // ---- the pages with more than rows ----
 
+        // The engines, with why each one that cannot run the machine cannot. Choosing one applies at once.
+        async Task Engines(MachineSettings s, bool ok, Func<bool> current)
+        {
+            if (!ok) { body.Children.Add(Row(Ui.T(OrigamiUiString.Engine), null, Value(s.Engine))); return; }
+            IReadOnlyList<EngineChoice> engines;
+            try { engines = await core.EngineChoicesAsync(key); } catch (Exception e) { ShowNote(core.ProblemOf(e).Message); return; }
+            if (!current()) return;
+            async void Move(EngineChoice to)
+            {
+                try { await core.SetEngineAsync(key, to.Id); } catch (Exception e) { ShowNote(core.ProblemOf(e).Message); }
+                await Rebuild();
+            }
+            body.Children.Add(Heading(Ui.T(OrigamiUiString.Engine)));
+            foreach (var engine in engines)
+            {
+                var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                if (engine.StandInsNeeded.Count > 0)
+                    tools.Children.Add(Button(Ui.T(OrigamiUiString.StartWithStandIns), "settings.stand-ins." + engine.Id, true, async () =>
+                    {
+                        asking = (new OrigamiAlertKind.StandIns(engine.Name, engine.StandInsNeeded.ToArray()), () => { dlg.Hide(); _ = host.StartAsync(key, engine); });
+                        await Rebuild();
+                    }));
+                var pick = new RadioButton { GroupName = "settings.engine", IsChecked = engine.Current, IsEnabled = engine.Selectable, MinWidth = 0 };
+                AutomationProperties.SetAutomationId(pick, "settings.engine." + engine.Id);
+                AutomationProperties.SetName(pick, engine.Name);
+                pick.Checked += (_, _) => { if (!engine.Current) Move(engine); };
+                tools.Children.Add(pick);
+                body.Children.Add(Row(engine.Name, engine.Caption, tools));
+            }
+            Ask();
+        }
+
+        // The question in hand, inline: a ContentDialog cannot open another.
+        void Ask()
+        {
+            if (asking is not { } ask) return;
+            var (alert, buttons) = Ui.Alert(ask.Kind);
+            var answers = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            foreach (var b in buttons)
+            {
+                var yes = b.Role == ButtonRole.Destructive;
+                var answer = Button(b.Label, yes ? "settings.confirm.yes" : "settings.confirm.cancel", true, async () =>
+                {
+                    asking = null;
+                    if (yes) ask.Yes(); else await Rebuild();
+                });
+                if (yes && Ui.Destructive is { } bad) answer.Style = bad;
+                answers.Children.Add(answer);
+            }
+            body.Children.Add(Card(new StackPanel { Spacing = 8, Children = { Heading(alert.Title), Text(alert.Body), answers } }));
+        }
+
         async Task DrivesPage(MachineSettings s, bool ok, Action<MachineChange> apply)
         {
             IReadOnlyList<DriveRow> rows = Array.Empty<DriveRow>();
@@ -183,23 +239,7 @@ public static class MachineSettingsDialog
                 }));
                 body.Children.Add(Row(r.Title, r.Caption, tools));
             }
-            if (asking is { } ask)
-            {
-                var (alert, buttons) = Ui.Alert(ask.Kind);
-                var answers = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                foreach (var b in buttons)
-                {
-                    var yes = b.Role == ButtonRole.Destructive;
-                    var answer = Button(b.Label, yes ? "settings.confirm.yes" : "settings.confirm.cancel", true, async () =>
-                    {
-                        asking = null;
-                        if (yes) ask.Yes(); else await Rebuild();
-                    });
-                    if (yes && Ui.Destructive is { } bad) answer.Style = bad;
-                    answers.Children.Add(answer);
-                }
-                body.Children.Add(Card(new StackPanel { Spacing = 8, Children = { Heading(alert.Title), Text(alert.Body), answers } }));
-            }
+            Ask();
             int? diskTarget = ok ? s.DiskTarget : null, cdTarget = ok ? s.CdTarget : null;
             var adds = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             adds.Children.Add(Button(Ui.T(OrigamiUiString.AddADiskImage), "settings.addimage", diskTarget is not null, async () =>

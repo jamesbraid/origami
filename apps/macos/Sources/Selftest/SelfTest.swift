@@ -229,6 +229,9 @@ func runSelfTest(library: String, out: String) {
                   ["lines": sm.settings?.shares.first?.mountLines ?? [], "error": sm.error ?? "none"])
             sm.apply(.removeShare(name: "src"))
             check("share-removed-keeps-the-host-folder", waitFor(30) { sm.settings?.shares.isEmpty == true && !sm.working } && FileManager.default.fileExists(atPath: folder.path), [:])
+            check("engine-choice-lists-the-one-it-is-on", waitFor(30) { sm.engines.first { $0.current }?.engine == "fake" }, ["engines": sm.engines.map(\.engine)])
+            sm.setEngine("other")
+            check("engine-choice-says-why-it-cannot-move", waitFor(30) { sm.error != nil && !sm.working }, ["error": sm.error ?? "none"])
             // While the machine runs an edit is refused before it reaches the core.
             let wasLocked = sm.locked
             check("settings-locked-follows-the-machine", !wasLocked && victim.state == .stopped, ["locked_at_rest": wasLocked])

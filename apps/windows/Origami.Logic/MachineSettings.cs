@@ -37,7 +37,18 @@ public sealed record MachineSettings(
     /// <summary>The last free target there, for a CD-ROM.</summary>
     int? CdTarget = null,
     /// <summary>Whether the machine draws on the host GPU; null where no board it has can.</summary>
-    bool? HostGpu = null);
+    bool? HostGpu = null,
+    /// <summary>The engine the machine is on, as a person knows it.</summary>
+    string Engine = "");
+
+/// <summary>What one engine makes of a stopped machine. <c>Problems</c> say why it cannot run it, <c>Differences</c> what it leaves out or replaces,
+/// and <c>StandInsNeeded</c> names the parts a person has to accept its own in place of.</summary>
+public sealed record EngineChoice(string Id, string Name, bool Current, IReadOnlyList<string> Problems, IReadOnlyList<string> Differences, IReadOnlyList<string> StandInsNeeded)
+{
+    /// <summary>Whether it can be picked: it can run the machine, or the machine is on it.</summary>
+    public bool Selectable => Current || Problems.Count == 0;
+    public string Caption => string.Join("\n", Problems.Count == 0 ? Differences : Problems);
+}
 
 /// <summary>One edit to a stopped machine; the core refuses it with Busy while the machine runs.</summary>
 public abstract record MachineChange

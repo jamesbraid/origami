@@ -1307,6 +1307,7 @@
 "Start"
 "Start again"
 "Start over"
+"Start with stand-ins…"
 "Started"
 "Starting up the system…"
 "Startup & firmware"

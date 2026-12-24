@@ -388,7 +388,8 @@ final class MachineModel: ObservableObject, Identifiable {
         }
     }
 
-    func start(done: (@MainActor (Error?) -> Void)? = nil) {
+    /// `engine` is the one to start on and move to, with its own part for each of `standIns` for this run.
+    func start(on engine: String? = nil, standIns: [String] = [], done: (@MainActor (Error?) -> Void)? = nil) {
         guard canStart, busy == nil else { done?(nil); return }
         failure = nil
         startError = nil
@@ -404,7 +405,7 @@ final class MachineModel: ObservableObject, Identifiable {
             if let p = s.machine.startProblem() {
                 throw InfoError(info: OrigamiErrorInfo(kind: .busy, message: p.message, detail: nil, fix: OrigamiErrorFix.none))
             }
-            try Self.finish(try s.machine.start())
+            try Self.finish(try s.machine.startOn(engine: engine, standIns: standIns))
         }, done: done)
     }
 
