@@ -79,6 +79,8 @@ Fixes:
   halted while `info` said running.
 - External iris: a disk whose changes QEMU keeps in an overlay is refused
   with the file's name. It started from the older base image without saying so.
+- External iris, Origin 200, Origin 2000 and Onyx2: PROM settings saved under
+  iris are kept, and QEMU sees them. Each start overwrote them with QEMU's.
 
 These come with QEMU sgi-origami 11.1.90-18.
 

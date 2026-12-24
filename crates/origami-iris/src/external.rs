@@ -388,16 +388,50 @@ fn find_prom(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+fn is_ip27(spec: &ProfileSpec) -> bool {
+    matches!(
+        spec.profile,
+        "origin200_ip29" | "origin2000_ip27" | "onyx2_ip27"
+    )
+}
+
+/// After iris has saved the shared Timekeeper image, date QEMU's clock record to
+/// that save, or QEMU would count the time of the iris run twice.
+fn date_clock_record(image: &Path, before: SystemTime) -> Result<()> {
+    let record = image.with_file_name("nvram0-clock.raw");
+    let saved = image.metadata()?.modified()?;
+    if saved == before || !record.is_file() {
+        return Ok(());
+    }
+    // The M48T35 record both engines read: a tag and the host time of the save.
+    let mut bytes = *b"M48TREF1\0\0\0\0\0\0\0\0";
+    let seconds = saved.duration_since(UNIX_EPOCH)?.as_secs() as i64;
+    bytes[8..].copy_from_slice(&seconds.to_le_bytes());
+    fs::write(record, bytes)?;
+    Ok(())
+}
+
 fn prepare_store(dir: &Path, state_dir: &Path, spec: &ProfileSpec) -> Result<PathBuf> {
     let (target_name, candidates): (&str, &[&str]) = if spec.store_key == "nveeprom" {
         ("nveeprom.raw", &["nveeprom.raw"])
     } else {
         ("nvram.raw", &["nvram0.raw", "nvram.raw"])
     };
-    let target = state_dir.join("state").join(target_name);
+    let mut target = state_dir.join("state").join(target_name);
     for src_name in candidates {
         let src = dir.join("state").join(src_name);
         if src.is_file() {
+            if is_ip27(spec) && *src_name == "nvram0.raw" {
+                // Both engines model this chip, so a saved run uses QEMU's image in
+                // place. iris looks for the clock record under its own name.
+                if dir == state_dir {
+                    target = src.clone();
+                }
+                let record = dir.join("state/nvram0-clock.raw");
+                if record.is_file() {
+                    fs::copy(record, format!("{}.clock", target.display()))?;
+                }
+            }
             if src != target {
                 fs::copy(&src, &target)?;
             }
@@ -413,10 +447,7 @@ fn prepare_controller_store(
     state_dir: &Path,
     spec: &ProfileSpec,
 ) -> Result<Option<PathBuf>> {
-    if !matches!(
-        spec.profile,
-        "origin200_ip29" | "origin2000_ip27" | "onyx2_ip27"
-    ) {
+    if !is_ip27(spec) {
         return Ok(None);
     }
     let src = dir.join("state").join("module0-nvram.raw");
@@ -1007,6 +1038,11 @@ pub fn launch(
 
     let nvram_path = prepare_store(dir, state_dir, &spec)?;
     let controller_store = prepare_controller_store(dir, state_dir, &spec)?;
+    let shared_store = if nvram_path == dir.join("state/nvram0.raw") {
+        Some((nvram_path.clone(), nvram_path.metadata()?.modified()?))
+    } else {
+        None
+    };
     let prom_path = find_prom(dir);
     let toml_text = render_external_toml(&TomlInputs {
         file,
@@ -1139,6 +1175,12 @@ pub fn launch(
                 }
             };
             let code = status.and_then(|s| s.code());
+            // Before the exit is published: `stop` returns once it is.
+            if let Some((image, before)) = &shared_store {
+                if let Err(e) = date_clock_record(image, *before) {
+                    eprintln!("origami: could not date the clock record: {e}");
+                }
+            }
             let err = if code == Some(0) {
                 None
             } else {
@@ -1430,6 +1472,36 @@ mod tests {
             rtc: None,
             guest_stream: None,
         })
+    }
+
+    #[test]
+    fn an_origin_keeps_one_nvram_for_both_engines() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        for root in [dir.path(), other.path()] {
+            fs::create_dir(root.join("state")).unwrap();
+        }
+        let image = dir.path().join("state/nvram0.raw");
+        let record = dir.path().join("state/nvram0-clock.raw");
+        fs::write(&image, b"qemu settings").unwrap();
+        fs::write(&record, b"M48TREF1........").unwrap();
+        let spec = resolve_profile(&origin200_with_disk("disk.raw", false)).unwrap();
+
+        let used = prepare_store(dir.path(), dir.path(), &spec).unwrap();
+        assert_eq!(used, image);
+        let companion = dir.path().join("state/nvram0.raw.clock");
+        assert_eq!(fs::read(companion).unwrap(), b"M48TREF1........");
+        // A disposable run gets a copy.
+        let copy = prepare_store(dir.path(), other.path(), &spec).unwrap();
+        assert_eq!(copy, other.path().join("state/nvram.raw"));
+        assert_eq!(fs::read(copy).unwrap(), b"qemu settings");
+
+        date_clock_record(&image, image.metadata().unwrap().modified().unwrap()).unwrap();
+        assert_eq!(fs::read(&record).unwrap(), b"M48TREF1........");
+        date_clock_record(&image, UNIX_EPOCH).unwrap();
+        let saved = image.metadata().unwrap().modified().unwrap();
+        let seconds = saved.duration_since(UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(fs::read(&record).unwrap()[8..], seconds.to_le_bytes());
     }
 
     #[test]
