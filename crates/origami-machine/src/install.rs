@@ -153,7 +153,7 @@ pub fn release(name: &str) -> Option<&'static Release> {
 
 /// The releases a machine of `build` installs.
 pub fn releases_for(build: &Build) -> Vec<&'static Release> {
-    let listed = vocabulary::get().irix_releases(&build.product);
+    let listed = vocabulary::get().irix_releases(&build.product, &build.processor.id);
     RELEASES
         .iter()
         .filter(|r| listed.map_or(r.by_default, |names| names.iter().any(|n| n == r.name)))

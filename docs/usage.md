@@ -391,15 +391,15 @@ origami create my-r3000 --product indigo --processor r3000a-33-0m --prom ip12pro
 origami create my-magnum --product magnum --prom ntprom.raw
 ```
 
-Nobody publishes these PROMs, so `create` needs `--prom` with an image you have.
+Origami does not download these PROMs, so `create` needs `--prom`.
 QEMU reads it at every start. Origami keeps a copy in the machine's `state`
 directory, records its SHA-256 in `machine.toml`, and `origami config validate`
 refuses a copy that has changed. `origami config upgrade --prom FILE` puts back
 one that is lost.
 
-An Indigo gets XS24 graphics unless you choose another board or `none`. Its NVRAM keeps the
-Ethernet address it first started with, and QEMU refuses to start it with
-another. The MIPS Magnum R4000 runs Windows NT, and its display is on the
+An Indigo gets Entry graphics (LG1) unless you choose another board or `none`. Its
+NVRAM keeps the Ethernet address it first started with, and QEMU refuses to start it
+with another. The MIPS Magnum R4000 runs Windows NT, and its display is on the
 board. It needs `qemu-system-mips64el` beside `qemu-system-mips64`. QEMU
 sgi-origami 11.1.90-18 comes without it, and `create` then says so.
 
@@ -441,8 +441,9 @@ at start.
   `--profile minimal` installs the six overlay, foundation and NFS discs.
 - `--release 6.5.22` installs IRIX 6.5.22 instead, standard profile only. Use
   `6.5.22` where this guide says `6.5.30`, in paths and `--media-root`.
-- `--release 6.2` and `--release 5.3` install on the Indy and Indigo2, standard
-  profile only, with no add-ons. They differ from 6.5 at the steps below.
+- `--release 6.2` and `--release 5.3` install on the Indy, Indigo and Indigo2,
+  standard profile only, with no add-ons. An Indigo with an R3000 takes 5.3 alone.
+  They differ from 6.5 at the steps below.
 - `--media-root DIR` reads local discs from `DIR/6.5.30/` and
   `DIR/6.5-base/`, named `.image`.
 
@@ -545,7 +546,8 @@ window manager gives keyboard focus to the window under the pointer.
 
 ### IRIX 5.3 and 6.2
 
-On an Indy or Indigo2 the steps differ from the ones above:
+On an Indy, Indigo2 or an Indigo with an R4000 the steps differ from the ones above.
+Nobody has checked them on an Indigo with an R3000, whose formatter is `fx.IP12`:
 
 - The formatter is `boot -f bootp():/5.3/stand/fx.ARCS` (`/6.2/` for 6.2), and
   Remote Directory is menu entry `2`.

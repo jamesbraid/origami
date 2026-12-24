@@ -709,7 +709,8 @@ impl Core {
         })?;
         let loaded = crate::open(machine.engine().as_ref(), dir).map_err(CoreError::machine)?;
         let offering = loaded.build().map_err(CoreError::machine)?;
-        let (fx_name, source_choice) = vocabulary::get().installer_for(&offering.product);
+        let (fx_name, source_choice) =
+            vocabulary::get().installer_for(&offering.product, &offering.processor.id);
         let (host, guest, release) = (addresses.host(), addresses.guest(), media.release);
         let fx = format!("boot -f bootp():/{release}/stand/{fx_name}");
         let dist = format!("/{release}/dist");

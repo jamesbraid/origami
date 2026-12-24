@@ -15,8 +15,7 @@ pub struct Product {
     pub name: String,
     #[serde(default = "yes")]
     pub irix: bool,
-    #[serde(default)]
-    pub installer: Installer,
+    pub installer: Option<Installer>,
     /// The machine has no PS/2 ports, so keyboard and mouse are USB.
     #[serde(default)]
     pub usb_input_only: bool,
@@ -58,27 +57,32 @@ pub struct ModuleName {
 }
 
 /// A machine as Origami named it before a product could list its modules.
-/// Released QEMUs still use these names.
+/// Released QEMUs still use these names. One whose processor is on another
+/// system board says what differs from the product in installing IRIX.
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Topology {
     pub name: String,
     pub product: String,
     /// Its default processor, where the product has another.
     pub processor: Option<String>,
+    pub installer: Option<Installer>,
+    #[serde(default)]
+    pub irix_releases: Vec<String>,
+    pub board: Option<String>,
     #[serde(default)]
     pub modules: Vec<Module>,
     #[serde(default)]
     pub cables: Vec<Cable>,
 }
 
-/// The disk formatter a product's PROM boots.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+/// The disk formatter a machine's PROM boots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Installer {
-    #[default]
     Fx64,
     Arcs,
+    Ip12,
 }
 
 #[derive(Debug, Deserialize)]
@@ -573,14 +577,28 @@ impl Vocabulary {
         found.map_or(kind, |m| &m.name)
     }
 
+    /// The record of the system board `processor` is on in `product`, where it
+    /// is not the product's usual one.
+    fn other_board(&self, product: &str, processor: &str) -> Option<&Topology> {
+        let on = |t: &&Topology| t.product == product && t.processor.as_deref() == Some(processor);
+        self.topologies.iter().find(on)
+    }
+
     /// Whether a disk listed for `machines` and made on system board `board`
-    /// boots `product`.
-    pub fn takes_disk(&self, product: &str, machines: &[String], board: &str) -> bool {
+    /// boots `product` with `processor`.
+    pub fn takes_disk(
+        &self,
+        (product, processor): (&str, &str),
+        machines: &[String],
+        board: &str,
+    ) -> bool {
         let own = self.product(product);
         let wider = own.into_iter().flat_map(|p| [&p.model, &p.family]);
         let names = wider.flatten().map(String::as_str).chain([product]);
         let listed = |name: &str| machines.iter().any(|m| m.eq_ignore_ascii_case(name));
-        let made_on = own.and_then(|p| p.board.as_deref());
+        let other = self.other_board(product, processor);
+        let made_on = other.and_then(|other| other.board.as_deref());
+        let made_on = made_on.or(own.and_then(|p| p.board.as_deref()));
         names.into_iter().any(listed) && made_on.is_none_or(|own| own == board)
     }
 
@@ -623,10 +641,13 @@ impl Vocabulary {
     }
 
     /// The disk formatter and the PROM's "Remote Directory" choice.
-    pub fn installer_for(&self, product: &str) -> (&'static str, &'static str) {
-        match self.product(product).map(|p| p.installer) {
+    pub fn installer_for(&self, product: &str, processor: &str) -> (&'static str, &'static str) {
+        let other = self.other_board(product, processor);
+        let installer = other.and_then(|other| other.installer);
+        match installer.or(self.product(product).and_then(|p| p.installer)) {
+            Some(Installer::Ip12) => ("fx.IP12", "2"),
             Some(Installer::Arcs) => ("fx.ARCS", "2"),
-            _ => ("fx.64", "1"),
+            Some(Installer::Fx64) | None => ("fx.64", "1"),
         }
     }
 
@@ -651,11 +672,17 @@ impl Vocabulary {
         self.product(product)?.default_memory_mib
     }
 
-    /// The IRIX releases `product` is limited to, if it is.
-    pub fn irix_releases(&self, product: &str) -> Option<&[String]> {
-        self.product(product)
-            .map(|p| p.irix_releases.as_slice())
-            .filter(|releases| !releases.is_empty())
+    /// The IRIX releases `product` with `processor` is limited to, if it is.
+    pub fn irix_releases(&self, product: &str, processor: &str) -> Option<&[String]> {
+        let other = self.other_board(product, processor);
+        let own = self.product(product).map(|p| &p.irix_releases);
+        let mut limits = other
+            .map(|other| &other.irix_releases)
+            .into_iter()
+            .chain(own);
+        limits
+            .find(|releases| !releases.is_empty())
+            .map(Vec::as_slice)
     }
 
     /// The names engine `id` uses that differ from ours.
@@ -845,28 +872,43 @@ mod tests {
             let id = product.id.as_str();
             let other = ["prism", "magnum"].contains(&id) || id.starts_with("altix");
             assert_eq!(v.runs_irix(id), !other, "{id}");
-            let challenge = ["indy", "indigo2", "indigo2-ip28"].contains(&id);
-            let arcs = challenge || ["o2", "o2plus"].contains(&id);
+            let old = ["indy", "indigo", "indigo2", "indigo2-ip28"].contains(&id);
+            let arcs = old || ["o2", "o2plus"].contains(&id);
             let want = if arcs {
                 ("fx.ARCS", "2")
             } else {
                 ("fx.64", "1")
             };
-            assert_eq!(v.installer_for(id), want, "{id}");
+            assert_eq!(v.installer_for(id, ""), want, "{id}");
             let sn1 = ["origin3", "onyx3"].iter().any(|name| id.starts_with(name));
             let bricks = sn1 && !["origin300", "origin350", "onyx350"].contains(&id);
             assert_eq!(v.usb_input_only(id), bricks, "{id}");
             let memory = (id == "origin200").then_some(256);
             assert_eq!(v.default_memory_mib(id), memory, "{id}");
-            assert_eq!(v.irix_releases(id).is_some(), challenge, "{id}");
+            assert_eq!(v.irix_releases(id, "").is_some(), old, "{id}");
         }
+    }
+
+    #[test]
+    fn an_indigo_installs_what_its_processor_board_runs() {
+        let v = get();
+        let installs = |processor: &str| {
+            let takes = |board| v.takes_disk(("indigo", processor), &["indigo".into()], board);
+            let releases = v.irix_releases("indigo", processor).unwrap().join(" ");
+            let boards = [takes("ip12"), takes("ip20")];
+            (v.installer_for("indigo", processor).0, releases, boards)
+        };
+        let ip12 = installs("r3000a-33-0m");
+        assert_eq!(ip12, ("fx.IP12", "5.3".into(), [true, false]));
+        let ip20 = installs("r4000-100-1m");
+        assert_eq!(ip20, ("fx.ARCS", "6.2 5.3".into(), [false, true]));
     }
 
     #[test]
     fn a_disk_for_another_system_board_is_not_taken() {
         let v = get();
         let takes = |product: &str, listed: &str, board: &str| {
-            v.takes_disk(product, &[listed.into()], board)
+            v.takes_disk((product, ""), &[listed.into()], board)
         };
         assert!(takes("indigo2", "indigo2", "ip22") && !takes("indigo2", "indigo2", "ip28"));
         assert!(takes("indigo2-ip28", "indigo2", "ip28"));

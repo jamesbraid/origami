@@ -866,7 +866,7 @@ impl Core {
                 let ready_disk = match &request.system_disk {
                     Some(SystemDisk::Ready { name }) => Some(super::ready::acquire(
                         name,
-                        &offering.product,
+                        (&offering.product, &offering.processor.id),
                         &dir,
                         inner.config.cache_dir.as_deref(),
                         control,

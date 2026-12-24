@@ -433,9 +433,9 @@ gets everything ready, serves the discs and lists each step with the
 machine's own release and addresses in it.
 
 Choose the release and profile (IRIX 6.5.30 Standard or Minimal, or 6.5.22).
-An Indy or Indigo2 offers 6.5.22, its last release, then 6.2 and 5.3. Those
-two have the Standard profile only and take no extra software, so their
-Software step is skipped.
+An Indy or Indigo2 offers 6.5.22, its last release, then 6.2 and 5.3. An Indigo
+offers 6.2 and 5.3, or 5.3 alone with an R3000. Those two have the Standard profile
+only and take no extra software, so their Software step is skipped.
 
 Then choose where the discs come from: downloaded from the Origami server while the
 install runs, or a folder of disc images you already have, which the

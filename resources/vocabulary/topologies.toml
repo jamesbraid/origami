@@ -92,6 +92,9 @@ modules = [
 name = "indigo-ip12"
 product = "indigo"
 processor = "r3000a-33-0m"
+installer = "ip12"
+irix-releases = ["5.3"]
+board = "ip12"
 
 [[topology]]
 name = "onyx350-ip59"

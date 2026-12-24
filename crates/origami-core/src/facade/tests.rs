@@ -2865,8 +2865,8 @@ fn the_network_is_put_back_as_it_was_before_the_setup() {
 fn only_machines_that_run_irix_are_set_up_and_the_o2_family_uses_fx_arcs() {
     let names = origami_machine::vocabulary::get();
     assert!(names.runs_irix("origin200") && !names.runs_irix("altix350"));
-    assert_eq!(names.installer_for("o2"), ("fx.ARCS", "2"));
-    assert_eq!(names.installer_for("octane2"), ("fx.64", "1"));
+    assert_eq!(names.installer_for("o2", ""), ("fx.ARCS", "2"));
+    assert_eq!(names.installer_for("octane2", ""), ("fx.64", "1"));
 }
 
 #[test]
