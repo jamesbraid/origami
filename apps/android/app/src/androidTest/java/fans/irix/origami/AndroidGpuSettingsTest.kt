@@ -13,6 +13,7 @@ import uniffi.origami_ffi.OrigamiChange
 import uniffi.origami_ffi.OrigamiMachineSettings
 import uniffi.origami_ffi.OrigamiNetworkMode
 import uniffi.origami_ffi.OrigamiNetworkSetting
+import uniffi.origami_ffi.OrigamiScsiAddress
 import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.origamiUiString
 
@@ -25,7 +26,7 @@ class AndroidGpuSettingsTest {
 
     private fun settings(hostGpu: Boolean?) = OrigamiMachineSettings(
         1u, "r12000", "R12000", 1u, listOf(1u), 256u,
-        listOf(256u), emptyList(), emptyList(), 1u, 6u,
+        listOf(256u), emptyList(), emptyList(), OrigamiScsiAddress(0u, 1u), OrigamiScsiAddress(0u, 6u),
         OrigamiNetworkSetting(OrigamiNetworkMode.NONE, null, null, null, "", null, "", "", emptyList()),
         emptyList(), emptyList(), "a", emptyList(), hostGpu = hostGpu,
     )

@@ -1841,7 +1841,7 @@ func runSelfTest(library: String, out: String) {
                 sm.load(); _ = waitFor(30) { sm.settings != nil }
                 let (one, two) = (library + "/one.iso", library + "/two.iso")
                 for c in [one, two] { FileManager.default.createFile(atPath: c, contents: Data(count: 2048)) }
-                sm.attachCD(URL(fileURLWithPath: one), target: sm.settings?.cdTarget ?? 4)
+                sm.attachCD(URL(fileURLWithPath: one), target: sm.settings?.cdTarget ?? OrigamiScsiAddress(bus: 0, target: 4))
                 let cd = { sm.settings?.drives.first { $0.kind == "cdrom" } }
                 check("disk-cd-attached-while-stopped", waitFor(30) { cd() != nil && !sm.working }, ["error": sm.error ?? "none"])
                 let drive = cd()?.name ?? ""

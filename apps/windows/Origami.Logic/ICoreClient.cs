@@ -50,7 +50,7 @@ public interface ICoreClient : IDisposable
     /// <summary>A byte count as every app shows it, such as "3.3 GB".</summary>
     string SizeLabel(ulong bytes);
     /// <summary>Adds a disk image to a stopped machine, used where it is or copied into its folder.</summary>
-    Task ImportDriveAsync(string key, string path, int target, bool overlay, bool copy, IProgress<CopyProgress>? progress = null, CancellationToken ct = default);
+    Task ImportDriveAsync(string key, string path, ScsiAddress target, bool overlay, bool copy, IProgress<CopyProgress>? progress = null, CancellationToken ct = default);
     /// <summary>Puts <paramref name="image"/> in a CD-ROM drive, or ejects with null. A running machine changes at once; a stopped one's file changes.</summary>
     Task ChangeMediaAsync(string key, string drive, string? image);
 

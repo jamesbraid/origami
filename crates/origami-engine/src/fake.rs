@@ -188,6 +188,9 @@ fn machines() -> Description {
             }],
         }],
     });
+    let mut origin200 = one("origin200", 0);
+    let bus = json!({"bus": "scsi.1", "targets": [1, 2]});
+    origin200["scsi-buses"].as_array_mut().unwrap().push(bus);
     let mut big = one("fakebig", 1);
     big["engine"][ID]["size"] = json!([1280, 1024]);
     let names = ["fake", "fakeview", "fakeblind", "fakeblank", "fakebig"];
@@ -231,7 +234,7 @@ fn machines() -> Description {
             one("fakeblind", 0),
             blank,
             big,
-            one("origin200", 0),
+            origin200,
             configuration("indy", "r4400-150mhz", &[1], 0),
             rack(false, &["001c04"], json!([xio])),
             rack(true, &["001c04"], json!([xio])),

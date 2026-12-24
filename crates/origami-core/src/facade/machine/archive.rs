@@ -264,7 +264,7 @@ fn copy_dir(
                 .to_str()
                 .and_then(|name| name.strip_prefix(".android-live-cd-"))
             {
-                if suffix.parse::<u32>().is_err() {
+                if suffix.parse::<crate::ScsiAddress>().is_err() {
                     return Err(unsupported_entry(&from));
                 }
                 super::media::validate_live_folder(&from, root)?;
@@ -566,7 +566,7 @@ mod tests {
     fn export_omits_owned_live_cd_staging_and_rejects_unknown_entries() {
         let (root, _core, machine) = fixture();
         let source = std::path::Path::new(machine.key());
-        let live = source.join("drives/.android-live-cd-4");
+        let live = source.join("drives/.android-live-cd-1-4");
         fs::create_dir_all(live.join("a/drives")).unwrap();
         fs::write(live.join("owner"), b"origami-android-live-cd-v1\n").unwrap();
         fs::write(live.join("current"), b"a\n").unwrap();
@@ -577,7 +577,7 @@ mod tests {
             machine.export_snapshot(&exported).unwrap().wait(None),
             OperationState::Succeeded
         );
-        assert!(!exported.join("drives/.android-live-cd-4").exists());
+        assert!(!exported.join("drives/.android-live-cd-1-4").exists());
         assert!(live.join("a/drives/cd.iso").exists());
         fs::write(live.join("unexpected"), b"keep").unwrap();
         let failed = root.path().join("staged/Unsafe");

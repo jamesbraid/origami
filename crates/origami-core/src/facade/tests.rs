@@ -76,18 +76,12 @@ fn fixture_private() -> Fixture {
     })
 }
 
+fn at(bus: u32, target: u32) -> crate::ScsiAddress {
+    crate::ScsiAddress { bus, target }
+}
+
 fn cd_request(file: &Path, target: u32) -> crate::DriveRequest {
-    crate::DriveRequest {
-        file: file.into(),
-        kind: crate::DriveKind::Cdrom,
-        bus: 0,
-        target,
-        overlay: false,
-        vendor: None,
-        product: None,
-        serial: None,
-        vendor_specific: None,
-    }
+    crate::DriveRequest::new(file, crate::DriveKind::Cdrom, at(0, target))
 }
 
 fn fixture() -> Fixture {
@@ -1888,13 +1882,46 @@ impl Fixture {
 }
 
 #[test]
+fn a_drive_goes_on_the_next_bus_when_the_first_is_full() {
+    let f = fixture();
+    let machine = f
+        .core
+        .open_machine(&f.create("irix", "origin200.1"))
+        .unwrap();
+    let disk = f.root.path().join("d.img");
+    std::fs::write(&disk, vec![0u8; 1 << 20]).unwrap();
+    let place = || machine.settings().unwrap().disk_target.unwrap();
+    while place().bus == 0 {
+        let mut request = crate::DriveRequest::new(&disk, crate::DriveKind::Disk, place());
+        request.vendor = Some("SGI".into());
+        machine.apply_change(&Change::AttachDrive(request)).unwrap();
+    }
+    let cd = machine.settings().unwrap().cd_target.unwrap();
+    assert_eq!(cd.bus, 1);
+
+    // Another disc stays in the same drive, which keeps what it was told to be.
+    let mut request = crate::DriveRequest::new(&disk, crate::DriveKind::Cdrom, cd);
+    request.product = Some("CDU-76S".into());
+    machine.apply_change(&Change::AttachDrive(request)).unwrap();
+    let name = format!("cdrom{cd}");
+    machine.change_media(&name, Some(&disk)).unwrap();
+    let file = origami_machine::read_machine(Path::new(machine.key())).unwrap();
+    let drive = file.drive.iter().find(|d| d.name == name).unwrap();
+    assert_eq!((drive.bus, drive.target), (cd.bus, cd.target));
+    assert_eq!(drive.product.as_deref(), Some("CDU-76S"));
+}
+
+#[test]
 fn a_new_machine_gets_an_empty_disk_at_target_one() {
     let f = fixture();
     let (key, state) = f.create_with("empty", SystemDisk::Empty { gb: 1 });
     assert_eq!(state, OperationState::Succeeded);
     let s = f.core.open_machine(&key).unwrap().settings().unwrap();
     assert_eq!((s.drives.len(), s.drives[0].target), (1, 1));
-    assert_eq!((s.disk_target, s.cd_target), (Some(2), Some(4)));
+    assert_eq!(
+        (s.disk_target, s.cd_target),
+        (Some(at(0, 2)), Some(at(0, 4)))
+    );
 }
 
 #[test]
@@ -2084,7 +2111,7 @@ fn the_cd_drive_says_what_may_change_and_why_not() {
     let machine = f.core.open_machine(&key).unwrap();
     let state = |m: &Machine| m.cd_change().unwrap();
     let empty = state(&machine);
-    assert_eq!((empty.drive, empty.target), (None, Some(4)));
+    assert_eq!((empty.drive, empty.target), (None, Some(at(0, 4))));
     assert!(empty.can_insert && !empty.can_eject && empty.problem.is_none());
 
     machine.inner.run.lock().unwrap().phase = super::machine::Phase::Editing;

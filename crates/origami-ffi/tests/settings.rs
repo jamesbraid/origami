@@ -6,6 +6,10 @@ mod common;
 use common::*;
 use origami_ffi::*;
 
+fn at(target: u32) -> OrigamiScsiAddress {
+    OrigamiScsiAddress { bus: 0, target }
+}
+
 fn forward(name: &str) -> OrigamiForward {
     OrigamiForward {
         name: name.into(),
@@ -223,21 +227,21 @@ fn disks_are_imported_swapped_and_named() {
     let check = lab.core.check_disk_image(path.clone(), None).unwrap();
     assert_eq!((check.bytes, check.used_by), (512, None));
     let op = machine
-        .import_drive(path.clone(), OrigamiDriveKind::Disk, 2, false, true)
+        .import_drive(path.clone(), OrigamiDriveKind::Disk, at(2), false, true)
         .unwrap();
     assert_eq!(op.wait(Some(WAIT_MS)), OrigamiOperationState::Succeeded);
     assert_eq!(op.fraction(), Some(1.0));
     let s = machine.settings().unwrap();
     assert_eq!(
         (s.drives.len(), s.disk_target, s.cd_target),
-        (1, Some(1), Some(4))
+        (1, Some(at(1)), Some(at(4)))
     );
     assert_eq!(machine.drive_os("disk2".into()).unwrap(), None);
     machine
         .apply_change(OrigamiChange::AttachDrive {
             path,
             kind: OrigamiDriveKind::Cdrom,
-            target: 4,
+            target: at(4),
             overlay: false,
         })
         .unwrap();
@@ -251,7 +255,7 @@ fn disks_are_imported_swapped_and_named() {
         .is_none());
     assert_eq!(machine.settings().unwrap().drives.len(), 1);
     let none = machine.cd_change().unwrap();
-    assert_eq!((none.drive, none.target), (None, Some(4)));
+    assert_eq!((none.drive, none.target), (None, Some(at(4))));
 }
 
 #[test]

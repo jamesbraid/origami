@@ -322,17 +322,11 @@ pub enum SystemDisk {
     Ready { name: String },
 }
 
-pub(crate) fn attach_request(file: &Path, target: u32, overlay: bool) -> crate::DriveRequest {
+fn system_disk_request(file: &Path, overlay: bool) -> crate::DriveRequest {
+    let at = crate::ScsiAddress { bus: 0, target: 1 };
     crate::DriveRequest {
-        file: file.to_path_buf(),
-        kind: crate::DriveKind::Disk,
-        bus: 0,
-        target,
         overlay: overlay && origami_machine::is_chd(file),
-        vendor: None,
-        product: None,
-        serial: None,
-        vendor_specific: None,
+        ..crate::DriveRequest::new(file, crate::DriveKind::Disk, at)
     }
 }
 
@@ -928,7 +922,7 @@ impl Core {
                     overlay,
                 }) = &system_disk
                 {
-                    spec.drives.push(attach_request(file, 1, *overlay));
+                    spec.drives.push(system_disk_request(file, *overlay));
                 }
                 let mut stage = if atomic {
                     let stage = CreationStage::reserve(&dir)?;
@@ -990,7 +984,7 @@ impl Core {
                             crate::apply_change(
                                 engine.as_ref(),
                                 &dir,
-                                &crate::Change::AttachDrive(attach_request(&copied, 1, *overlay)),
+                                &crate::Change::AttachDrive(system_disk_request(&copied, *overlay)),
                             )
                             .map_err(CoreError::machine)?;
                             Ok(())

@@ -21,6 +21,7 @@ import org.junit.Test
 import uniffi.origami_ffi.OrigamiMachineState
 import uniffi.origami_ffi.OrigamiCdChange
 import uniffi.origami_ffi.OrigamiMachineSummary
+import uniffi.origami_ffi.OrigamiScsiAddress
 import uniffi.origami_ffi.OrigamiUiString
 import uniffi.origami_ffi.origamiUiString
 import uniffi.origami_ffi.OrigamiNetworkMode
@@ -135,7 +136,7 @@ class LibraryScreenTest {
             MachineLibrary(listOf(machine, other), expanded = false,
                 network = NetworkSetting("other", OrigamiNetworkMode.NONE, false, null), startBlockedKey = blockedKey.value,
                 removableMedia = { selected ->
-                    RemovableMedia(OrigamiCdChange(null, 4u, true, false, null), busy = false,
+                    RemovableMedia(OrigamiCdChange(null, OrigamiScsiAddress(0u, 4u), true, false, null), busy = false,
                         onChoose = { chosen = selected.key }, onDetach = {})
                 })
         }

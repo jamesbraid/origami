@@ -56,10 +56,10 @@ pub struct MachineSettings {
     pub memory_choices: Vec<super::MemoryChoice>,
     pub pipes: Vec<PipeSetting>,
     pub drives: Vec<DriveSetting>,
-    /// The first free target on the first SCSI bus, for a disk added in Settings.
-    pub disk_target: Option<u32>,
-    /// The last free target there, for a CD-ROM, so disks keep the low numbers.
-    pub cd_target: Option<u32>,
+    /// The first free place for a disk added in Settings, on any SCSI bus.
+    pub disk_target: Option<crate::ScsiAddress>,
+    /// The last free target of a bus, for a CD-ROM, so disks keep the low numbers.
+    pub cd_target: Option<crate::ScsiAddress>,
     pub network: NetworkSetting,
     pub forwards: Vec<PortForward>,
     pub shares: Vec<ShareSetting>,
@@ -150,11 +150,27 @@ fn port_label(name: &str) -> String {
     .into()
 }
 
-fn free_targets(file: &origami_machine::MachineFile, offer: &origami_machine::Build) -> Vec<u32> {
-    let used = |t: &u32| file.drive.iter().any(|d| d.bus == 0 && d.target == *t);
-    offer.scsi_bus(0).map_or_else(Vec::new, |b| {
-        b.targets.iter().copied().filter(|t| !used(t)).collect()
-    })
+/// The free places on the first bus that has any, of those `suits` takes.
+fn free_targets(
+    file: &origami_machine::MachineFile,
+    offer: &origami_machine::Build,
+    suits: impl Fn(&origami_machine::ScsiBus) -> bool,
+) -> Vec<crate::ScsiAddress> {
+    let used = |bus, target| {
+        file.drive
+            .iter()
+            .any(|d| (d.bus, d.target) == (bus, target))
+    };
+    (0..)
+        .zip(&offer.scsi_buses)
+        .filter(|(_, b)| suits(b))
+        .map(|(bus, b)| {
+            let free = b.targets.iter().filter(|t| !used(bus, **t));
+            free.map(|&target| crate::ScsiAddress { bus, target })
+                .collect::<Vec<_>>()
+        })
+        .find(|free| !free.is_empty())
+        .unwrap_or_default()
 }
 
 fn share_setting(
@@ -255,8 +271,10 @@ pub(crate) fn read(loaded: &Loaded) -> Result<MachineSettings> {
                 read_only: d.read_only,
             })
             .collect(),
-        disk_target: free_targets(file, &offer).first().copied(),
-        cd_target: free_targets(file, &offer).last().copied(),
+        disk_target: free_targets(file, &offer, |_| true).first().copied(),
+        cd_target: free_targets(file, &offer, |b| b.kind != "fc-loop")
+            .last()
+            .copied(),
         network: NetworkSetting::read(file, &offer)?,
         forwards: file.network.forward.clone(),
         shares: file.share.iter().map(|s| share_setting(file, s)).collect(),

@@ -80,6 +80,52 @@ pub struct DriveRequest {
     pub vendor_specific: Option<String>,
 }
 
+impl DriveRequest {
+    /// `file` at `at`, with the engine's own vendor, product and serial.
+    pub fn new(file: impl Into<PathBuf>, kind: DriveKind, at: ScsiAddress) -> Self {
+        Self {
+            file: file.into(),
+            kind,
+            bus: at.bus,
+            target: at.target,
+            overlay: false,
+            vendor: None,
+            product: None,
+            serial: None,
+            vendor_specific: None,
+        }
+    }
+}
+
+/// Where a drive is; bus 0 is the machine's first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScsiAddress {
+    pub bus: u32,
+    pub target: u32,
+}
+
+/// As it appears in a drive's name: `4`, or `1-4` on a bus other than the first.
+impl std::fmt::Display for ScsiAddress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.bus {
+            0 => write!(f, "{}", self.target),
+            bus => write!(f, "{bus}-{}", self.target),
+        }
+    }
+}
+
+impl std::str::FromStr for ScsiAddress {
+    type Err = std::num::ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (bus, target) = text.split_once('-').unwrap_or(("0", text));
+        Ok(Self {
+            bus: bus.parse()?,
+            target: target.parse()?,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NetworkMode {

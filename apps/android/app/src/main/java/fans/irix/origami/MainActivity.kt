@@ -99,6 +99,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import uniffi.origami_ffi.CoreException
 import uniffi.origami_ffi.OrigamiDiagnosticsGroup
+import uniffi.origami_ffi.OrigamiScsiAddress
 import uniffi.origami_ffi.origamiDiagnosticsGroups
 import uniffi.origami_ffi.origamiErrorInfo
 import uniffi.origami_ffi.OrigamiActionKind
@@ -385,7 +386,7 @@ class MainActivity : ComponentActivity() {
     private var diskRepairKey by mutableStateOf<String?>(null)
     private var diskAddKey by mutableStateOf<String?>(null)
     private var diskAddPickerKey: String? = null
-    private var diskAddPickerTarget: UInt? = null
+    private var diskAddPickerTarget: OrigamiScsiAddress? = null
     private val chooseAdditionalDisk = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val key = diskAddPickerKey
         val target = diskAddPickerTarget
@@ -3220,8 +3221,8 @@ class MainActivity : ComponentActivity() {
         }
         diskAddKey = machineImport.activeDiskAddKey()
         diskAddPickerKey = savedInstanceState?.getString("disk-add-picker-machine")
-        diskAddPickerTarget = savedInstanceState?.takeIf { it.containsKey("disk-add-picker-target") }
-            ?.getLong("disk-add-picker-target")?.toUInt()
+        diskAddPickerTarget = savedInstanceState?.getIntArray("disk-add-picker-target")
+            ?.let { (bus, target) -> OrigamiScsiAddress(bus.toUInt(), target.toUInt()) }
         diskRepairKey = machineImport.activeDiskRepairKey()
         firmwareRepairKey = machineImport.activeFirmwareRepairKey()
         firmwarePickerKey = savedInstanceState?.getString("firmware-picker-machine")
@@ -3472,7 +3473,7 @@ class MainActivity : ComponentActivity() {
         outState.putBoolean("archive-import-pending", archiveImportPending)
         outState.putBoolean("transfer-visible", transferVisible)
         outState.putString("disk-add-picker-machine", diskAddPickerKey)
-        diskAddPickerTarget?.let { outState.putLong("disk-add-picker-target", it.toLong()) }
+        diskAddPickerTarget?.let { outState.putIntArray("disk-add-picker-target", intArrayOf(it.bus.toInt(), it.target.toInt())) }
         outState.putString("repair-picker-machine", repairPickerKey)
         outState.putString("firmware-picker-machine", firmwarePickerKey)
         outState.putString("firmware-picker-boot", firmwareBootUri?.toString())

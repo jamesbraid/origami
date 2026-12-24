@@ -478,7 +478,7 @@ public static class Selftest
         Check("disks: Settings offers a CD-ROM when the machine has none", settingsOpen && insertEnabled, $"opened {settingsOpen}, enabled {insertEnabled}");
         FindOpen<ContentDialog>(w, null)?.Hide();
         await Until(() => FindOpen<ContentDialog>(w, null) == null, 2000);
-        var cdTarget = (await core.SettingsAsync(cdKey)).CdTarget ?? 4;
+        var cdTarget = (await core.SettingsAsync(cdKey)).CdTarget ?? new(0, 4);
         await core.ApplyChangeAsync(cdKey, new MachineChange.AttachCd(cdOne, cdTarget));
         Check("disks: a CD image is attached while stopped", (await core.SettingsAsync(cdKey)).Drives.Any(d => d.Kind == "cdrom"));
         var cdDrive = (await core.SettingsAsync(cdKey)).Drives.FirstOrDefault(d => d.Kind == "cdrom")?.Name ?? "cdrom4";

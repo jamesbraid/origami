@@ -1,7 +1,7 @@
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use origami_core::{
     FirmwareRequest, GraphicsRequest, IdentityRequest, MachineSpec, ModuleChange, ModuleEdit,
-    NetworkChange, ProductRequest,
+    NetworkChange, ProductRequest, ScsiAddress,
 };
 use origami_machine::{Cable, Module};
 use origami_qemu::runtime::{Display, GpuUuid};
@@ -1332,12 +1332,6 @@ fn parse_setting(text: &str) -> Result<(String, String), String> {
         return Err(format!("expected NAME=VALUE, got {text}"));
     }
     Ok((key.into(), value.into()))
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ScsiAddress {
-    pub bus: u32,
-    pub target: u32,
 }
 
 fn parse_scsi_address(text: &str) -> Result<ScsiAddress, String> {

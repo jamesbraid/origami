@@ -42,7 +42,7 @@ pub mod vocabulary;
 /// source.
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
-pub use describe::{Build, ConfigurationId, Description, Difference};
+pub use describe::{Build, ConfigurationId, Description, Difference, ScsiBus};
 pub use files::{read_machine, write_machine, TooNew, FORMAT_WITH_QEMU_TABLE, MACHINE_FORMAT};
 
 pub use modules::{Cable, Module};

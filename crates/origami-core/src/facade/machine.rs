@@ -147,7 +147,7 @@ pub struct CdChange {
     /// The CD drive's name, when the machine has one.
     pub drive: Option<String>,
     /// Where a CD drive could be added, when it has none.
-    pub target: Option<u32>,
+    pub target: Option<crate::ScsiAddress>,
     /// A CD can be inserted or swapped.
     pub can_insert: bool,
     pub can_eject: bool,
@@ -1006,7 +1006,7 @@ impl Machine {
     }
 
     /// Copy a raw CD into private storage and attach it to a stopped machine.
-    fn import_copied_cd(&self, source: &Path, target: u32) -> CoreResult<Operation> {
+    fn import_copied_cd(&self, source: &Path, target: crate::ScsiAddress) -> CoreResult<Operation> {
         media::valid_source(source)?;
         self.inner.claim_edit()?;
         let machine = self.inner.clone();
@@ -1037,7 +1037,7 @@ impl Machine {
                     std::fs::write(folder.join("owner"), b"origami-android-cd-v1\n")?;
                     let copied = super::disks::copy_into(&source, &folder, control)?;
                     copied_file = Some(copied.clone());
-                    let request = crate::DriveRequest { file: copied, kind: crate::DriveKind::Cdrom, bus: 0, target, overlay: false, vendor: None, product: None, serial: None, vendor_specific: None };
+                    let request = crate::DriveRequest::new(copied, crate::DriveKind::Cdrom, target);
                     control.publish(|| {
                         crate::apply_changes(machine.engine().as_ref(), machine.dir.path(), &[Change::AttachDrive(request)]).map_err(CoreError::machine)?;
                         committed = true;
@@ -1126,7 +1126,13 @@ impl Machine {
     /// copies media in always copies a CD, into a slot it can tell is its own.
     pub fn import_drive(&self, request: crate::DriveRequest, copy: bool) -> CoreResult<Operation> {
         if self.inner.shared.profile.media_copied_in && request.kind == crate::DriveKind::Cdrom {
-            return self.import_copied_cd(&request.file, request.target);
+            return self.import_copied_cd(
+                &request.file,
+                crate::ScsiAddress {
+                    bus: request.bus,
+                    target: request.target,
+                },
+            );
         }
         self.inner.claim_edit()?;
         let machine = self.inner.clone();
@@ -1663,7 +1669,10 @@ fn stop_within(session: Arc<dyn Session>, patience: Duration) -> CoreResult<()> 
     }
 }
 
-fn lock_android_cd(root: &Path, target: u32) -> CoreResult<origami_machine::control::HeldLock> {
+fn lock_android_cd(
+    root: &Path,
+    target: crate::ScsiAddress,
+) -> CoreResult<origami_machine::control::HeldLock> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -1687,7 +1696,7 @@ fn lock_android_cd(root: &Path, target: u32) -> CoreResult<origami_machine::cont
 
 /// Clear what an interrupted private CD import left in `target`'s slot, when
 /// no drive uses it. The caller holds the slot's lock.
-fn discard_leftover_cd(dir: &Path, root: &Path, target: u32) -> CoreResult<()> {
+fn discard_leftover_cd(dir: &Path, root: &Path, target: crate::ScsiAddress) -> CoreResult<()> {
     let folder = root.join(format!(".android-cd-{target}"));
     let meta = match std::fs::symlink_metadata(&folder) {
         Ok(meta) => meta,

@@ -125,6 +125,8 @@ public sealed class UniffiCoreClient : ICoreClient
     /// <summary>A machine's stored view, or null when it has none yet (it is new, or its view failed on the last pass).</summary>
     OrigamiMachineView? TryView(string key) => _snap.Views.GetValueOrDefault(key);
 
+    static ScsiAddress? Place(OrigamiScsiAddress? a) => a is null ? null : new(a.Bus, a.Target);
+
     public string EngineName(string id) => _core.Engines().FirstOrDefault(e => e.Id == id)?.Name ?? id;
     public string EngineIds => string.Join(",", _core.Engines().Select(e => e.Id));
 
@@ -252,10 +254,10 @@ public sealed class UniffiCoreClient : ICoreClient
 
     public string SizeLabel(ulong bytes) => OrigamiFfiMethods.OrigamiSizeLabel(bytes);
 
-    public Task ImportDriveAsync(string key, string path, int target, bool overlay, bool copy, IProgress<CopyProgress>? progress = null, CancellationToken ct = default) =>
+    public Task ImportDriveAsync(string key, string path, ScsiAddress target, bool overlay, bool copy, IProgress<CopyProgress>? progress = null, CancellationToken ct = default) =>
         Run(() =>
         {
-            var op = M(key).ImportDrive(path, OrigamiDriveKind.Disk, (uint)target, overlay, copy);
+            var op = M(key).ImportDrive(path, OrigamiDriveKind.Disk, new(target.Bus, target.Target), overlay, copy);
             Watch(op, progress);
             return op;
         }, ct);
@@ -278,7 +280,7 @@ public sealed class UniffiCoreClient : ICoreClient
             s.Forwards.Select(f => new Forward(f.Name, f.Protocol, f.HostPort, f.GuestPort)).ToList(),
             s.Shares.Select(x => new Share(x.Name, x.HostDir, x.MountLines.ToList(), x.MountProblem, x.NeedsAddress)).ToList(),
             s.ConsolePort, s.ConsolePorts.Select(c => new ConsoleLine(c.Name, c.Label, c.IsDefault)).ToList(),
-            (int?)s.DiskTarget, (int?)s.CdTarget, s.HostGpu, EngineName(M(key).View().Engine));
+            Place(s.DiskTarget), Place(s.CdTarget), s.HostGpu, EngineName(M(key).View().Engine));
     });
 
     static string ModeName(OrigamiNetworkMode m) => m switch
@@ -359,7 +361,7 @@ public sealed class UniffiCoreClient : ICoreClient
         MachineChange.DetachDrive c => new OrigamiChange.DetachDrive(c.Name),
         MachineChange.SetConsole c => new OrigamiChange.SetConsole(c.Port),
         MachineChange.SetHostGpu c => new OrigamiChange.SetHostGpu(c.On),
-        MachineChange.AttachCd c => new OrigamiChange.AttachDrive(c.Path, OrigamiDriveKind.Cdrom, (uint)c.Target, false),
+        MachineChange.AttachCd c => new OrigamiChange.AttachDrive(c.Path, OrigamiDriveKind.Cdrom, new(c.Target.Bus, c.Target.Target), false),
         MachineChange.CreateDisk c => new OrigamiChange.CreateDisk(c.SizeMib),
         _ => throw new ArgumentException("unknown change"),
     })).Select(l => new ReportLine(Enum.Parse<LineKind>(l.Kind.ToString()), l.Text, l.Shown, l.Copy)).ToList());

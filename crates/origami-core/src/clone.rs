@@ -580,10 +580,10 @@ mod tests {
             image: base.to_string_lossy().into_owned(),
             read_only: false,
             overlay: true,
-            vendor: None,
-            product: None,
-            serial: None,
-            vendor_specific: None,
+            vendor: Some("SGI".into()),
+            product: Some("ST39103LC".into()),
+            serial: Some("LS123".into()),
+            vendor_specific: Some("SGI-1".into()),
         });
         write_machine(&src, &file).unwrap();
 
@@ -606,7 +606,8 @@ mod tests {
         assert_eq!(engine.rebound.lock().unwrap().len(), 1);
         let cloned_file = read_machine(&dst).unwrap();
         assert_ne!(cloned_file.identity.as_ref().unwrap().mac, old_mac);
-        assert_eq!(cloned_file.drive[0].image, "drives/disk.raw");
+        file.drive[0].image = "drives/disk.raw".into();
+        assert_eq!(cloned_file.drive, file.drive);
 
         // Clone with --keep-mac preserves MAC and emu-id.
         clone_machine(&engine, &src, &kept, true).unwrap();

@@ -19,6 +19,7 @@ import org.junit.Rule
 import org.junit.Test
 import uniffi.origami_ffi.OrigamiCreateRequest
 import uniffi.origami_ffi.OrigamiOperationState
+import uniffi.origami_ffi.OrigamiScsiAddress
 
 class MachineChdChoiceForegroundTest {
     @get:Rule val service = ServiceTestRule()
@@ -38,7 +39,7 @@ class MachineChdChoiceForegroundTest {
         val prom = File(context.cacheDir, "$name.bin").apply { writeBytes(ByteArray(16)) }
         val ready = CountDownLatch(1)
         var machine: String? = null
-        var target: UInt? = null
+        var target: OrigamiScsiAddress? = null
         var failure: Exception? = null
         binder.withCore(onFailure = { failure = it; ready.countDown() }) { core ->
             try {
@@ -89,7 +90,7 @@ class MachineChdChoiceForegroundTest {
             } else {
                 assertTrue("disk add failed: ${(result as? MachineImportResult.Failed)?.message}", result is MachineImportResult.DiskAdded)
                 fun drives(file: String) = File(context.filesDir, "machines/$name/$file").readText().split("[[drive]]").drop(1)
-                val drive = drives("machine.toml").first { it.contains("target = $diskTarget") }.lines().first { it.startsWith("name = ") }
+                val drive = drives("machine.toml").first { it.contains("target = ${diskTarget.target}") }.lines().first { it.startsWith("name = ") }
                 assertEquals(overlay, drives("host.toml").first { drive in it.lines() }.contains("overlay = true"))
                 assertTrue(File(context.filesDir, "machines/$name/drives/disk.chd").isFile)
             }

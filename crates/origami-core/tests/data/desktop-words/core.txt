@@ -187,10 +187,16 @@ settings: MachineSettings {
     pipes: [],
     drives: [],
     disk_target: Some(
-        1,
+        ScsiAddress {
+            bus: 0,
+            target: 1,
+        },
     ),
     cd_target: Some(
-        4,
+        ScsiAddress {
+            bus: 0,
+            target: 4,
+        },
     ),
     network: NetworkSetting {
         mode: User,

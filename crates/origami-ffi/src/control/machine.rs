@@ -49,6 +49,22 @@ pub struct OrigamiPipeSetting {
     pub family: String,
 }
 
+/// Where a drive is; bus 0 is the machine's first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct OrigamiScsiAddress {
+    pub bus: u32,
+    pub target: u32,
+}
+
+impl From<origami_core::ScsiAddress> for OrigamiScsiAddress {
+    fn from(a: origami_core::ScsiAddress) -> Self {
+        Self {
+            bus: a.bus,
+            target: a.target,
+        }
+    }
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct OrigamiDriveSetting {
     pub name: String,
@@ -102,10 +118,10 @@ pub struct OrigamiMachineSettings {
     pub memory_allowed_mib: Vec<u32>,
     pub pipes: Vec<OrigamiPipeSetting>,
     pub drives: Vec<OrigamiDriveSetting>,
-    /// The first free target on the first SCSI bus, for a disk added in Settings.
-    pub disk_target: Option<u32>,
-    /// The last free target there, for a CD-ROM.
-    pub cd_target: Option<u32>,
+    /// The first free place for a disk added in Settings, on any SCSI bus.
+    pub disk_target: Option<OrigamiScsiAddress>,
+    /// Where a CD-ROM drive would go.
+    pub cd_target: Option<OrigamiScsiAddress>,
     pub network: OrigamiNetworkSetting,
     pub forwards: Vec<OrigamiForward>,
     pub shares: Vec<OrigamiShare>,
@@ -154,8 +170,8 @@ impl From<f::MachineSettings> for OrigamiMachineSettings {
                     read_only: d.read_only,
                 })
                 .collect(),
-            disk_target: s.disk_target,
-            cd_target: s.cd_target,
+            disk_target: s.disk_target.map(Into::into),
+            cd_target: s.cd_target.map(Into::into),
             network: s.network.into(),
             forwards: s
                 .forwards
@@ -372,7 +388,7 @@ pub enum OrigamiChange {
     AttachDrive {
         path: String,
         kind: OrigamiDriveKind,
-        target: u32,
+        target: OrigamiScsiAddress,
         overlay: bool,
     },
     SetConsole {
@@ -424,23 +440,21 @@ impl From<OrigamiChange> for origami_core::Change {
 pub(super) fn drive_request(
     path: String,
     kind: OrigamiDriveKind,
-    target: u32,
+    target: OrigamiScsiAddress,
     overlay: bool,
 ) -> origami_core::DriveRequest {
+    let kind = match kind {
+        OrigamiDriveKind::Disk => origami_core::DriveKind::Disk,
+        OrigamiDriveKind::Cdrom => origami_core::DriveKind::Cdrom,
+        OrigamiDriveKind::Tape => origami_core::DriveKind::Tape,
+    };
+    let at = origami_core::ScsiAddress {
+        bus: target.bus,
+        target: target.target,
+    };
     origami_core::DriveRequest {
-        file: PathBuf::from(path),
-        kind: match kind {
-            OrigamiDriveKind::Disk => origami_core::DriveKind::Disk,
-            OrigamiDriveKind::Cdrom => origami_core::DriveKind::Cdrom,
-            OrigamiDriveKind::Tape => origami_core::DriveKind::Tape,
-        },
-        bus: 0,
-        target,
         overlay,
-        vendor: None,
-        product: None,
-        serial: None,
-        vendor_specific: None,
+        ..origami_core::DriveRequest::new(path, kind, at)
     }
 }
 

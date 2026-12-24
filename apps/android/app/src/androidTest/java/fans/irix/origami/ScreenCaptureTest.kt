@@ -48,6 +48,7 @@ import java.io.File
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import uniffi.origami_ffi.OrigamiScsiAddress
 import uniffi.origami_ffi.origamiMachineIdCaption
 import uniffi.origami_ffi.OrigamiMachineState
 import uniffi.origami_ffi.OrigamiMachineSummary
@@ -87,7 +88,7 @@ class ScreenCaptureTest {
     private val offering = OrigamiOffering("indy.1", "Indy", "iris", "indy", "indy", "Indy",
         true, true, 1u, 1u, 128u, listOf(128u))
     private val settings = OrigamiMachineSettings(1u, "r4400", "R4400", 1u, listOf(1u), 128u,
-        listOf(128u), emptyList(), emptyList(), 1u, 6u,
+        listOf(128u), emptyList(), emptyList(), OrigamiScsiAddress(0u, 1u), OrigamiScsiAddress(0u, 6u),
         OrigamiNetworkSetting(OrigamiNetworkMode.NONE, null, null, null, "", null, "", "", emptyList()),
         emptyList(), emptyList(), "a", emptyList(), hostGpu = false)
     private val fakeGuestInput = GuestInput(OrigamiMachine(NoHandle))
@@ -170,7 +171,7 @@ class ScreenCaptureTest {
                                 storageUsage = AndroidStorageUsage(100uL, 200uL, 300uL),
                                 onCheckNow = {})
                             "cd-empty", "cd-inserted", "cd-busy" -> RemovableMedia(
-                                OrigamiCdChange(if (state == "cd-inserted") "install.iso" else null, 4u, true, state == "cd-inserted", null),
+                                OrigamiCdChange(if (state == "cd-inserted") "install.iso" else null, OrigamiScsiAddress(0u, 4u), true, state == "cd-inserted", null),
                                 busy = state == "cd-busy", onChoose = {}, onDetach = {})
                             else -> MediaSetup(
                                 if (state == "setup-loading" || state == "setup-catalogue-error") emptyList() else listOf(setupOffering(state)),

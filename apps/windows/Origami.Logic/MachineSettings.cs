@@ -3,6 +3,9 @@ namespace Origami.Logic;
 public sealed record Forward(string Name, string Protocol, int HostPort, int GuestPort);
 /// <summary>A shared folder; <c>MountLines</c> are what to run as root in IRIX, empty when <c>MountProblem</c> says why not.</summary>
 public sealed record Share(string Name, string HostDir, IReadOnlyList<string>? MountLines = null, string? MountProblem = null, bool NeedsAddress = false);
+/// <summary>Where a drive is; bus 0 is the machine's first.</summary>
+public sealed record ScsiAddress(uint Bus, uint Target);
+
 public sealed record Drive(string Name, string Kind, int Bus, int Target, string Image, bool ReadOnly);
 public sealed record Pipe(string Slot, string Product, string Family);
 public sealed record ConsoleLine(string Name, string Label, bool IsDefault);
@@ -32,10 +35,10 @@ public sealed record MachineSettings(
     IReadOnlyList<Pipe> Pipes, IReadOnlyList<Drive> Drives,
     NetworkSetting Network, IReadOnlyList<Forward> Forwards, IReadOnlyList<Share> Shares,
     string ConsolePort, IReadOnlyList<ConsoleLine> ConsoleLines,
-    /// <summary>The first free target on the first SCSI bus, for a disk added in Settings.</summary>
-    int? DiskTarget = null,
-    /// <summary>The last free target there, for a CD-ROM.</summary>
-    int? CdTarget = null,
+    /// <summary>The first free place for a disk added in Settings.</summary>
+    ScsiAddress? DiskTarget = null,
+    /// <summary>Where a CD-ROM drive would go.</summary>
+    ScsiAddress? CdTarget = null,
     /// <summary>Whether the machine draws on the host GPU; null where no board it has can.</summary>
     bool? HostGpu = null,
     /// <summary>The engine the machine is on, as a person knows it.</summary>
@@ -85,7 +88,7 @@ public abstract record MachineChange
     public sealed record SetConsole(string? Port) : MachineChange;
     public sealed record SetHostGpu(bool On) : MachineChange;
     /// <summary>A CD-ROM image in a new drive at <c>Target</c>.</summary>
-    public sealed record AttachCd(string Path, int Target) : MachineChange;
+    public sealed record AttachCd(string Path, ScsiAddress Target) : MachineChange;
     /// <summary>A new, empty system disk.</summary>
     public sealed record CreateDisk(ulong SizeMib) : MachineChange;
 }

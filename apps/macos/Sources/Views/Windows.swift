@@ -554,7 +554,7 @@ struct ShareNameSheet: View {
 struct AddDiskSheet: View {
     @ObservedObject var choice: ImageChoice
     @ObservedObject var edit: SettingsModel
-    let target: UInt32
+    let target: OrigamiScsiAddress
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {

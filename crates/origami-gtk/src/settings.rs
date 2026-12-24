@@ -54,8 +54,8 @@ struct Loaded {
     console_port: String,
     console_ports: Vec<origami_core::facade::ConsolePortSetting>,
     host_gpu: Option<bool>,
-    disk_target: Option<u32>,
-    cd_target: Option<u32>,
+    disk_target: Option<origami_core::ScsiAddress>,
+    cd_target: Option<origami_core::ScsiAddress>,
     network: NetworkSetting,
     shares: Vec<origami_core::facade::ShareSetting>,
     /// Each drive's title and caption, as the core words them.
@@ -686,19 +686,8 @@ fn build_machine_dialog(
                         let (app, parent, m, dlg) =
                             (app.clone(), parent.clone(), m.clone(), dlg.clone());
                         disks::pick_path(&parent.clone(), "Choose a CD-ROM image", move |path| {
-                            let file = path;
                             let kind = origami_core::DriveKind::Cdrom;
-                            let request = origami_core::DriveRequest {
-                                file,
-                                kind,
-                                bus: 0,
-                                target: t,
-                                overlay: false,
-                                vendor: None,
-                                product: None,
-                                serial: None,
-                                vendor_specific: None,
-                            };
+                            let request = origami_core::DriveRequest::new(path, kind, t);
                             apply(&app, &parent, &m, &dlg, Change::AttachDrive(request));
                         });
                     }
@@ -1462,7 +1451,7 @@ fn add_image(
     parent: &adw::ApplicationWindow,
     m: &Rc<MachineUi>,
     settings: &Prefs,
-    target: u32,
+    target: origami_core::ScsiAddress,
 ) {
     let go_ok = Rc::new(std::cell::RefCell::new(None::<gtk::Button>));
     let form = {
@@ -1487,15 +1476,8 @@ fn add_image(
             };
             go.set_sensitive(false);
             let request = origami_core::DriveRequest {
-                file,
-                kind: origami_core::DriveKind::Disk,
-                bus: 0,
-                target,
                 overlay,
-                vendor: None,
-                product: None,
-                serial: None,
-                vendor_specific: None,
+                ..origami_core::DriveRequest::new(file, origami_core::DriveKind::Disk, target)
             };
             match m.machine.import_drive(request, copy) {
                 Ok(op) => {

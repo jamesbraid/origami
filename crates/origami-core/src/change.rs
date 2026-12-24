@@ -371,10 +371,13 @@ impl Staged<'_> {
                     None => path.display().to_string(),
                 };
                 let drive = Drive {
-                    name: match request.bus {
-                        0 => format!("{kind}{}", request.target),
-                        bus => format!("{kind}{bus}-{}", request.target),
-                    },
+                    name: format!(
+                        "{kind}{}",
+                        crate::ScsiAddress {
+                            bus: request.bus,
+                            target: request.target,
+                        }
+                    ),
                     kind: kind.into(),
                     bus: request.bus,
                     target: request.target,

@@ -15,6 +15,7 @@ import uniffi.origami_ffi.OrigamiBootConsole
 import uniffi.origami_ffi.OrigamiChange
 import uniffi.origami_ffi.OrigamiMachineSettings
 import uniffi.origami_ffi.OrigamiNetworkSetting
+import uniffi.origami_ffi.OrigamiScsiAddress
 import uniffi.origami_ffi.OrigamiSettingsLabel
 import uniffi.origami_ffi.origamiSettingsLabel
 import uniffi.origami_ffi.OrigamiNetworkMode
@@ -25,7 +26,7 @@ class AndroidMachineSettingsMemoryTest {
     @Test fun processorOptionsUseCoreAdmissionAndKeepTheAllowedChoiceUsable() {
         val settings = OrigamiMachineSettings(
             1u, "r4400", "R4400", 1u, listOf(1u), 128u,
-            listOf(64u, 128u), emptyList(), emptyList(), 1u, 6u,
+            listOf(64u, 128u), emptyList(), emptyList(), OrigamiScsiAddress(0u, 1u), OrigamiScsiAddress(0u, 6u),
             OrigamiNetworkSetting(OrigamiNetworkMode.NONE, null, null, null, "", null, "", "", emptyList()),
             emptyList(), emptyList(), "a", emptyList(), hostGpu = false,
         )
@@ -63,7 +64,7 @@ class AndroidMachineSettingsMemoryTest {
     @Test fun sharedNetworkShowsAllowOnlyWhenCoreReportsAccessIsOff() {
         val settings = OrigamiMachineSettings(
             1u, "r4400", "R4400", 1u, listOf(1u), 128u,
-            listOf(128u), emptyList(), emptyList(), 1u, 6u,
+            listOf(128u), emptyList(), emptyList(), OrigamiScsiAddress(0u, 1u), OrigamiScsiAddress(0u, 6u),
             OrigamiNetworkSetting(OrigamiNetworkMode.USER, null, null, null, "", null, "", "", emptyList()),
             emptyList(), emptyList(), "a", emptyList(), hostGpu = false,
         )

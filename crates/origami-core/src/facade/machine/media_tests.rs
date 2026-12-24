@@ -6,18 +6,11 @@ use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(60);
 
+const CD_AT: crate::ScsiAddress = crate::ScsiAddress { bus: 0, target: 4 };
+
 fn cd_request(file: &Path, target: u32) -> crate::DriveRequest {
-    crate::DriveRequest {
-        file: file.into(),
-        kind: crate::DriveKind::Cdrom,
-        bus: 0,
-        target,
-        overlay: false,
-        vendor: None,
-        product: None,
-        serial: None,
-        vendor_specific: None,
-    }
+    let at = crate::ScsiAddress { bus: 0, target };
+    crate::DriveRequest::new(file, crate::DriveKind::Cdrom, at)
 }
 
 /// Whether the core says a CD change must wait for the machine to stop.
@@ -347,7 +340,7 @@ fn a_cd_slot_lock_is_released_while_a_forked_child_holds_its_descriptor() {
     use std::io::{Read, Write};
     use std::os::unix::process::CommandExt;
     let root = tempfile::tempdir().unwrap();
-    let held = lock_android_cd(root.path(), 4).unwrap();
+    let held = lock_android_cd(root.path(), CD_AT).unwrap();
     let (mut forked, forked_tx) = std::io::pipe().unwrap();
     let (go_rx, mut go) = std::io::pipe().unwrap();
     let mut command = std::process::Command::new("true");
@@ -361,7 +354,7 @@ fn a_cd_slot_lock_is_released_while_a_forked_child_holds_its_descriptor() {
     let child = std::thread::spawn(move || command.status());
     forked.read_exact(&mut [0]).unwrap();
     drop(held);
-    let again = lock_android_cd(root.path(), 4);
+    let again = lock_android_cd(root.path(), CD_AT);
     go.write_all(b"x").unwrap();
     assert!(child.join().unwrap().unwrap().success());
     again.unwrap();
@@ -400,17 +393,11 @@ fn the_cd_change_says_why_there_is_no_drive_and_why_to_wait() {
             break;
         };
         machine
-            .apply_change(&Change::AttachDrive(crate::DriveRequest {
-                file: disk.clone(),
-                kind: crate::DriveKind::Disk,
-                bus: 0,
+            .apply_change(&Change::AttachDrive(crate::DriveRequest::new(
+                &disk,
+                crate::DriveKind::Disk,
                 target,
-                overlay: false,
-                vendor: None,
-                product: None,
-                serial: None,
-                vendor_specific: None,
-            }))
+            )))
             .unwrap();
     }
     let full = machine.cd_change().unwrap();

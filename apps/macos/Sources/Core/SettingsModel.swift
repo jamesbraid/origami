@@ -52,7 +52,7 @@ final class SettingsModel: ObservableObject {
     }
 
     /// Insert a CD-ROM image in a new drive at `target`, while stopped.
-    func attachCD(_ url: URL, target: UInt32) {
+    func attachCD(_ url: URL, target: OrigamiScsiAddress) {
         apply(.attachDrive(path: url.path, kind: .cdrom, target: target, overlay: false))
     }
 
@@ -63,7 +63,7 @@ final class SettingsModel: ObservableObject {
     }
 
     /// Add the chosen image as a disk at `target`; a copy shows progress and can be cancelled.
-    func addDisk(_ choice: ImageChoice, target: UInt32, done: @escaping @MainActor (Bool) -> Void) {
+    func addDisk(_ choice: ImageChoice, target: OrigamiScsiAddress, done: @escaping @MainActor (Bool) -> Void) {
         guard !working, let path = choice.path else { return }
         if locked { error = ui(.powerOffToChangeHardwareSettings); return }
         working = true

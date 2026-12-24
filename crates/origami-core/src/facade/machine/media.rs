@@ -1,4 +1,5 @@
 use super::*;
+use crate::ScsiAddress;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
@@ -31,12 +32,19 @@ pub(super) fn valid_source(source: &Path) -> CoreResult<()> {
     Ok(())
 }
 
-fn drive_target(dir: &Path, drive: &str) -> CoreResult<u32> {
+fn address(drive: &origami_machine::Drive) -> ScsiAddress {
+    ScsiAddress {
+        bus: drive.bus,
+        target: drive.target,
+    }
+}
+
+fn drive_target(dir: &Path, drive: &str) -> CoreResult<ScsiAddress> {
     let file = origami_machine::read_machine(dir).map_err(CoreError::machine)?;
     file.drive
         .iter()
         .find(|d| d.name == drive && d.kind == "cdrom")
-        .map(|d| d.target)
+        .map(address)
         .ok_or_else(|| CoreError::new(ErrorKind::NotFound, "There is no CD drive to change."))
 }
 
@@ -247,11 +255,11 @@ fn remove_candidate(folder: &Path, machine_dir: &Path) -> CoreResult<()> {
     Ok(())
 }
 
-fn live_folder(root: &Path, target: u32) -> PathBuf {
+fn live_folder(root: &Path, target: ScsiAddress) -> PathBuf {
     root.join(format!(".android-live-cd-{target}"))
 }
 
-fn prepare_live(root: &Path, target: u32) -> CoreResult<PathBuf> {
+fn prepare_live(root: &Path, target: ScsiAddress) -> CoreResult<PathBuf> {
     let folder = live_folder(root, target);
     if std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir())
         && !owned(&folder, OWNER)
@@ -370,7 +378,7 @@ pub(super) fn reconcile(dir: &Path) -> CoreResult<()> {
         let Some(target) = name
             .to_str()
             .and_then(|n| n.strip_prefix(".android-live-cd-"))
-            .and_then(|n| n.parse::<u32>().ok())
+            .and_then(|n| n.parse::<ScsiAddress>().ok())
         else {
             continue;
         };
@@ -395,7 +403,7 @@ pub(super) fn legacy_live(
         .iter()
         .find(|d| d.name == drive && d.kind == "cdrom")
     {
-        Some(drive) => drive.target,
+        Some(drive) => address(drive),
         None => {
             return machine
                 .session()?
@@ -463,15 +471,11 @@ impl Machine {
         let mut changes = vec![Change::DetachDrive(drive.into())];
         if let Some(image) = image {
             changes.push(Change::AttachDrive(crate::DriveRequest {
-                file: image.to_path_buf(),
-                kind: crate::DriveKind::Cdrom,
-                bus: 0,
-                target: found.target,
-                overlay: false,
-                vendor: None,
-                product: None,
-                serial: None,
-                vendor_specific: None,
+                vendor: found.vendor.clone(),
+                product: found.product.clone(),
+                serial: found.serial.clone(),
+                vendor_specific: found.vendor_specific.clone(),
+                ..crate::DriveRequest::new(image, crate::DriveKind::Cdrom, address(found))
             }));
         }
         self.edit(&changes).map(|_| ())

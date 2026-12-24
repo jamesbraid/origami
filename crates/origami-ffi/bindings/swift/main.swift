@@ -67,7 +67,7 @@ expect(origamiSuggestShareName(dir: "/x/My Code") == "My-Code", "a share name fr
 expect(origamiStateLabel(state: .running).word == "Running", "a state word from the core")
 expect(origamiShortcutGroups(platform: .macos).first?.title == "Mouse", "the release keys lead the shortcuts")
 expect(try stopped.settings().consolePort == "ttyS1", "the console line chosen")
-expect(try stopped.settings().diskTarget == 2, "an empty system disk at target 1")
+expect(try stopped.settings().diskTarget?.target == 2, "an empty system disk at target 1")
 expect(try stopped.driveOs(drive: "system") == nil, "a blank disk is not recognised")
 expect(try core.installPlan(key: key) == nil, "no install setup yet")
 expect(origamiInstallReleases().first?.release == "6.5.30", "the newest release first")

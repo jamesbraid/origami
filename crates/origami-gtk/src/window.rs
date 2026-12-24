@@ -734,23 +734,14 @@ fn change_cd(app: &Rc<App>, m: &Rc<MachineUi>, image: PathBuf) {
             match drive {
                 Some(name) => machine.change_media(&name, Some(&file)).map(|_| Some(name)),
                 None => {
-                    let target = machine.settings()?.cd_target;
-                    let request = origami_core::DriveRequest {
-                        file,
-                        kind: origami_core::DriveKind::Cdrom,
-                        bus: 0,
-                        target: target.ok_or_else(|| {
-                            CoreError::new(
-                                ErrorKind::Unsupported,
-                                UiString::ThisMachineHasNoCdDrive.text(),
-                            )
-                        })?,
-                        overlay: false,
-                        vendor: None,
-                        product: None,
-                        serial: None,
-                        vendor_specific: None,
-                    };
+                    let target = machine.settings()?.cd_target.ok_or_else(|| {
+                        CoreError::new(
+                            ErrorKind::Unsupported,
+                            UiString::ThisMachineHasNoCdDrive.text(),
+                        )
+                    })?;
+                    let kind = origami_core::DriveKind::Cdrom;
+                    let request = origami_core::DriveRequest::new(file, kind, target);
                     machine
                         .apply_change(&Change::AttachDrive(request))
                         .map(|_| None)

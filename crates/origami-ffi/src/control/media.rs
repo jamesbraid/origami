@@ -51,7 +51,7 @@ pub struct OrigamiCdChange {
     /// The CD drive's name, when the machine has one.
     pub drive: Option<String>,
     /// Where a CD drive could be added, when it has none.
-    pub target: Option<u32>,
+    pub target: Option<OrigamiScsiAddress>,
     pub can_insert: bool,
     pub can_eject: bool,
     pub problem: Option<OrigamiCdProblem>,
@@ -222,7 +222,7 @@ impl OrigamiMachine {
         let change = self.0.cd_change()?;
         Ok(OrigamiCdChange {
             drive: change.drive,
-            target: change.target,
+            target: change.target.map(Into::into),
             can_insert: change.can_insert,
             can_eject: change.can_eject,
             problem: change.problem.map(|p| OrigamiCdProblem {
@@ -242,7 +242,7 @@ impl OrigamiMachine {
         &self,
         path: String,
         kind: OrigamiDriveKind,
-        target: u32,
+        target: OrigamiScsiAddress,
         overlay: bool,
         copy: bool,
     ) -> Res<Arc<OrigamiOperation>> {

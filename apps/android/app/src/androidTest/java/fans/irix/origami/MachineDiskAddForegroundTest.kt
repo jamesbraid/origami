@@ -17,6 +17,7 @@ import org.junit.Rule
 import org.junit.Test
 import uniffi.origami_ffi.OrigamiCreateRequest
 import uniffi.origami_ffi.OrigamiOperationState
+import uniffi.origami_ffi.OrigamiScsiAddress
 
 class MachineDiskAddForegroundTest {
     @get:Rule val service = ServiceTestRule()
@@ -32,7 +33,7 @@ class MachineDiskAddForegroundTest {
         val prom = File(context.cacheDir, "$name.bin").apply { writeBytes(ByteArray(16)) }
         val created = CountDownLatch(1)
         var key: String? = null
-        var target: UInt? = null
+        var target: OrigamiScsiAddress? = null
         var failure: Exception? = null
         binder.withCore(onFailure = { failure = it; created.countDown() }) { core ->
             try {

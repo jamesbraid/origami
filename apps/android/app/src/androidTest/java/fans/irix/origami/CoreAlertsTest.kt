@@ -163,7 +163,7 @@ class DetachDriveAlertTest {
         val settings = OrigamiMachineSettings(
             1u, "r4400", "R4400", 1u, listOf(1u), 128u,
             listOf(64u, 128u), emptyList(), listOf(OrigamiDriveSetting("scsi0:2", "disk", 0u, 2u, "/x/second.img", false)),
-            1u, 6u,
+            OrigamiScsiAddress(0u, 1u), OrigamiScsiAddress(0u, 6u),
             OrigamiNetworkSetting(OrigamiNetworkMode.NONE, null, null, null, "", null, "", "", emptyList()),
             emptyList(), emptyList(), "a", emptyList(), hostGpu = false,
         )

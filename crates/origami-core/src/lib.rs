@@ -40,7 +40,7 @@ pub use origami_machine::PortForward;
 pub use report::{Incomplete, Kind, Line, Report, Stream};
 pub use spec::{
     DriveKind, DriveRequest, FirmwareRequest, GraphicsRequest, IdentityRequest, MachineSpec,
-    NetworkChange, NetworkMode, ProductRequest, Protocol,
+    NetworkChange, NetworkMode, ProductRequest, Protocol, ScsiAddress,
 };
 pub use status::Status;
 pub use upgrade::upgrade;

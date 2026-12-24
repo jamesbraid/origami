@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import uniffi.origami_ffi.OrigamiCore
 import uniffi.origami_ffi.OrigamiCreateRequest
 import uniffi.origami_ffi.OrigamiDriveKind
+import uniffi.origami_ffi.OrigamiScsiAddress
 import uniffi.origami_ffi.origamiImageVerdict
 import uniffi.origami_ffi.OrigamiIdentityRequest
 import uniffi.origami_ffi.OrigamiMachine
@@ -183,14 +184,14 @@ internal sealed interface MachineImportSource {
     data class ExternalStage(val reference: ExternalMediaReference) : MachineImportSource
     data class ExternalMachine(val prom: Uri?, val file: File) : MachineImportSource
     data class ExternalCd(val key: String, val drive: String?, val file: File) : MachineImportSource
-    data class ExternalDisk(val key: String, val target: UInt, val file: File) : MachineImportSource
+    data class ExternalDisk(val key: String, val target: OrigamiScsiAddress, val file: File) : MachineImportSource
     data class Ready(val name: String, val prom: Uri?) : MachineImportSource
     data class Archive(val tree: Uri) : MachineImportSource
     data class Export(val key: String, val tree: Uri) : MachineImportSource
     data class Cd(val key: String, val uri: Uri, val drive: String? = null) : MachineImportSource
     data class DiskCheck(val thorough: Boolean) : MachineImportSource
     data class DiskRepair(val key: String, val drive: String, val uri: Uri) : MachineImportSource
-    data class DiskAdd(val key: String, val target: UInt, val uri: Uri) : MachineImportSource
+    data class DiskAdd(val key: String, val target: OrigamiScsiAddress, val uri: Uri) : MachineImportSource
     data class FirmwareRepair(val key: String, val prom: Uri, val ioProm: Uri?) : MachineImportSource
 }
 
@@ -303,7 +304,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
     fun startExternalCdReplace(key: String, drive: String, selectionId: String): Boolean =
         startClaimed(selectionId) { file -> start("", "", "", MachineImportSource.ExternalCd(key, drive, file)) }
 
-    fun startExternalDiskAdd(key: String, target: UInt, selectionId: String): Boolean =
+    fun startExternalDiskAdd(key: String, target: OrigamiScsiAddress, selectionId: String): Boolean =
         startClaimed(selectionId) { file -> start("", "", "", MachineImportSource.ExternalDisk(key, target, file)) }
 
     @Synchronized private fun startClaimed(id: String, launch: (File) -> Boolean): Boolean {
@@ -329,7 +330,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
     fun startDiskRepair(key: String, drive: String, uri: Uri) =
         start("", "", "", MachineImportSource.DiskRepair(key, drive, uri))
 
-    fun startDiskAdd(key: String, target: UInt, uri: Uri) =
+    fun startDiskAdd(key: String, target: OrigamiScsiAddress, uri: Uri) =
         start("", "", "", MachineImportSource.DiskAdd(key, target, uri))
 
     fun startFirmwareRepair(key: String, prom: Uri, ioProm: Uri? = null): Boolean =
@@ -456,7 +457,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
         else -> OrigamiAndroidError.COULD_NOT_CREATE_THE_MACHINE
     }), (this as? CreateInputException)?.field)
 
-    private data class PendingDiskChoice(val binder: SessionService.LocalBinder, val key: String, val target: UInt, val file: File)
+    private data class PendingDiskChoice(val binder: SessionService.LocalBinder, val key: String, val target: OrigamiScsiAddress, val file: File)
 
     private inner class Import(
         private val runId: String,
@@ -546,7 +547,7 @@ internal class MachineImportViewModel private constructor(private val app: Appli
             }
         }
 
-        private fun launchDisk(core: OrigamiCore, key: String, target: UInt, file: File, overlay: Boolean) {
+        private fun launchDisk(core: OrigamiCore, key: String, target: OrigamiScsiAddress, file: File, overlay: Boolean) {
             val started = state.launchNative(
                 start = { core.openMachine(key).use { it.importDrive(file.absolutePath, OrigamiDriveKind.DISK, target, overlay, true) } },
                 cancel = { it.cancel() },

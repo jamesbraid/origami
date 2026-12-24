@@ -336,7 +336,7 @@ public static class MachineSettingsDialog
                 body.Children.Add(Row(r.Title, r.Caption, tools));
             }
             Ask();
-            int? diskTarget = ok ? s.DiskTarget : null, cdTarget = ok ? s.CdTarget : null;
+            ScsiAddress? diskTarget = ok ? s.DiskTarget : null, cdTarget = ok ? s.CdTarget : null;
             var adds = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             adds.Children.Add(Button(Ui.T(OrigamiUiString.AddADiskImage), "settings.addimage", diskTarget is not null, async () =>
             {
@@ -348,7 +348,7 @@ public static class MachineSettingsDialog
             if (!s.Drives.Any(d => d.Kind == "cdrom"))
                 adds.Children.Add(Button(Ui.T(OrigamiUiString.InsertACdImage), "settings.insertcd", cdTarget is not null, async () =>
                 {
-                    if (await PathPicker.PickFileAsync() is { } p) apply(new MachineChange.AttachCd(p, cdTarget!.Value));
+                    if (await PathPicker.PickFileAsync() is { } p) apply(new MachineChange.AttachCd(p, cdTarget!));
                 }));
             body.Children.Add(adds);
             if (adding is { } panel)
@@ -362,7 +362,7 @@ public static class MachineSettingsDialog
                 var go = Button("Add disk", "settings.adddisk", panel.Choice.Ready && diskTarget is not null, async () =>
                 {
                     var progress = new Progress<CopyProgress>(p => { bar.Visibility = line.Visibility = stop.Visibility = Visibility.Visible; bar.Value = p.Fraction; line.Text = p.Text; });
-                    try { await core.ImportDriveAsync(key, panel.Choice.Path!, diskTarget!.Value, panel.Choice.Overlay, panel.Choice.Copy, progress, copy.Token); adding = null; }
+                    try { await core.ImportDriveAsync(key, panel.Choice.Path!, diskTarget!, panel.Choice.Overlay, panel.Choice.Copy, progress, copy.Token); adding = null; }
                     catch (OperationCanceledException) { adding = null; }
                     catch (Exception e) { ShowNote(core.ProblemOf(e).Message); }
                     await Rebuild();

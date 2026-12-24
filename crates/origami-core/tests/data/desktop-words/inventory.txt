@@ -78,6 +78,10 @@
 "{} with {} takes {} CPUs per node, not {cpus}"
 
 == origami-core/src/clone.rs
+"LS123"
+"SGI"
+"SGI-1"
+"ST39103LC"
 "cloned {} to {} ({mode})"
 "destination already exists: {}"
 "destination cannot be inside the source machine directory"
