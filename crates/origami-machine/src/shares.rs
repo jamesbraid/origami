@@ -652,6 +652,12 @@ mod tests {
         );
         // Dropping the listener leaves the file, as a killed host does.
         drop(server);
+        // A program another test is starting holds a copy of the listener until it execs.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !dead_socket(&path) {
+            assert!(std::time::Instant::now() < deadline, "still listening");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let host = start(root.path(), &f).unwrap().expect("hosted");
         assert_eq!(host.hosted_endpoint().as_deref(), path.to_str());
         assert!(start(root.path(), &f).unwrap().is_none(), "a second host");
