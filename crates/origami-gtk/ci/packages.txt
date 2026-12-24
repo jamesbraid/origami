@@ -44,6 +44,8 @@ x11-apps
 x11-utils
 wmctrl
 python3
+# The stacks of an app that crashed.
+gdb
 libgtk-4-media-gstreamer
 fonts-dejavu-core
 tesseract-ocr

@@ -15,6 +15,8 @@ mod commands;
 mod config;
 mod console;
 mod cpu_panel;
+#[cfg(feature = "selftest")]
+mod crash;
 mod credits;
 mod crisp;
 mod cube;
@@ -40,6 +42,8 @@ mod window;
 use gtk::glib;
 
 fn main() -> glib::ExitCode {
+    #[cfg(feature = "selftest")]
+    crash::stop_on_crash();
     let cfg = match config::Config::from_args(std::env::args().skip(1)) {
         Ok(c) => c,
         Err(e) => {

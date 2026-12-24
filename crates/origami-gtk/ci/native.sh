@@ -15,7 +15,7 @@ set -eu
 S=$(mkdir -p "$1" && cd "$1" && pwd); shift
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
-SCEN=${*:-first-light settings layout upgrade popout sidebar diagnostics console headless hidpi forms remove shortcuts empty drops row-state cards captures-misc captures-alerts captures-saving captures-leftrunning restore stopped keys library-close install hinv versions stop-captured late-resize capture-refused}
+SCEN=${*:-first-light settings layout upgrade popout sidebar diagnostics console headless hidpi forms remove shortcuts empty drops row-state cards captures-misc captures-alerts captures-saving captures-leftrunning restore stopped keys library-close install hinv versions stop-captured late-resize capture-refused crash-report}
 mkdir -p "$S/cache" "$S/work" "$S/out"
 CHECKS=1
 [ -z "${SHOTS_ONLY:-}" ] || CHECKS=

@@ -8,7 +8,7 @@ usage: driver.py OUTDIR x11|wayland SCENARIO [app args]
 Environment: APP, WORK, ORIGAMI_BIN, plus DISPLAY or WAYLAND_DISPLAY.
 Writes OUTDIR/results.json and exits non-zero if any check failed.
 """
-import difflib, json, os, re, shutil, signal, socket, subprocess, sys, time
+import difflib, json, os, re, shutil, signal, socket, subprocess, sys, threading, time
 
 out, mode, scenario = sys.argv[1], sys.argv[2], sys.argv[3]
 extra = sys.argv[4:]
@@ -42,7 +42,8 @@ class App:
             os.remove(sock_path)
         self.proc = subprocess.Popen(
             [app, "--library", lib, "--config-dir", os.path.join(work, "config"), "--automation", sock_path] + extra,
-            stdout=self.log, stderr=subprocess.STDOUT, env=None if env is None else {**os.environ, **env})
+            stdout=self.log, stderr=subprocess.STDOUT, env={**os.environ, "ORIGAMI_STOP_ON_CRASH": "1", **(env or {})})
+        threading.Thread(target=self.report_crash, daemon=True).start()
         t = time.time()
         while not os.path.exists(sock_path):
             if self.proc.poll() is not None or time.time() - t > 30:
@@ -51,6 +52,23 @@ class App:
         self.s = socket.socket(socket.AF_UNIX)
         self.s.connect(sock_path)
         self.f = self.s.makefile("rw")
+
+    def report_crash(self):
+        """The app stops itself on a fatal signal: keep and print its stacks and log, then let it die."""
+        r = os.waitid(os.P_PID, self.proc.pid, os.WSTOPPED | os.WEXITED | os.WNOWAIT)
+        if r.si_code != os.CLD_STOPPED:
+            return
+        path = os.path.join(out, "backtrace.txt")
+        try:
+            with open(path, "w") as f:
+                subprocess.run(["gdb", "-nx", "-batch", "-iex", "set debuginfod enabled off", "-ex", "thread apply all bt 40", "-p", str(self.proc.pid)],
+                               stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, timeout=120)
+            for p in (path, os.path.join(out, "app.log")):
+                print("---- " + p, open(p, errors="replace").read(), sep="\n", flush=True)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print("no backtrace:", e, flush=True)
+        finally:
+            self.proc.send_signal(signal.SIGCONT)
 
     def req(self, line):
         try:
@@ -3124,7 +3142,22 @@ def capture_refused():
         a.stop()
 
 
-SCENARIOS = {"library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "versions": versions, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "sharp": sharp, "behaviour": behaviour, "late-resize": late_resize, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "stop-captured": stop_captured, "capture-refused": capture_refused, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True), "gpu-handoff": lambda: first_light(True, gpu=True)}
+def crash_report():
+    """A crash leaves every thread's stack and the app's log, and still ends the app with its signal."""
+    a = App({"LP_NUM_THREADS": "2"})
+    a.state()
+    a.proc.send_signal(signal.SIGSEGV)
+    try:
+        rc = a.proc.wait(timeout=180)
+    except subprocess.TimeoutExpired:
+        a.proc.kill()
+        rc = None
+    check("the app dies of the signal that hit it", rc == -signal.SIGSEGV, rc)
+    trace = open(os.path.join(out, "backtrace.txt")).read()
+    check("the backtrace shows the crash and every thread", "<signal handler called>" in trace and "origami_gtk::main" in trace and trace.count("\nThread ") > 1, trace[-2000:])
+
+
+SCENARIOS = {"crash-report": crash_report, "library-close": library_close, "stopped": stopped, "keys": keys, "restore": restore, "layout": layout, "docs": docs, "headless": headless, "cube": cube, "hinv": hinv, "versions": versions, "about": about, "credits": credits, "console": console, "diagnostics": diagnostics, "sidebar": sidebar, "frames": frames, "popout": popout, "settings": settings, "install": install, "library-folder": library_folder, "upgrade": upgrade, "hidpi": hidpi, "sharp": sharp, "behaviour": behaviour, "late-resize": late_resize, "actual-size-loop": actual_size_loop, "first-light": first_light, "captures-misc": captures_misc, "captures-alerts": captures_alerts, "captures-saving": captures_saving, "captures-leftrunning": captures_leftrunning, "stop-captured": stop_captured, "capture-refused": capture_refused, "cards": cards, "row-state": row_state, "drops": drops, "forms": forms, "remove": remove, "shortcuts": shortcuts, "empty": empty, "pointer": lambda: first_light(True), "gpu-handoff": lambda: first_light(True, gpu=True)}
 try:
     SCENARIOS[scenario]()
 finally:
