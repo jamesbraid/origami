@@ -434,6 +434,26 @@ impl Core {
         self.inner.dispatcher.shutdown();
     }
 
+    /// The machines whose disks are being copied for a move, which quitting would cut short.
+    pub fn copying(&self) -> Vec<String> {
+        let copies = self.copies().into_iter();
+        copies.map(|(machine, _)| machine.name().into()).collect()
+    }
+
+    /// Cancel those copies and wait until each has cleaned up. Not for a UI thread.
+    pub fn stop_copying(&self) {
+        for (_, copy) in self.copies() {
+            copy.cancel();
+            copy.wait(None);
+        }
+    }
+
+    fn copies(&self) -> Vec<(Machine, Operation)> {
+        let machines = self.inner.machines.lock().unwrap();
+        let copy = |machine: &Machine| Some((machine.clone(), machine.copying()?));
+        machines.values().filter_map(copy).collect()
+    }
+
     pub fn root(&self) -> PathBuf {
         self.inner.root()
     }

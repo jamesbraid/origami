@@ -276,7 +276,7 @@ fn two_overlays() -> (Fixture, PathBuf, facade::Core, facade::Machine) {
 #[test]
 fn disks_are_all_copied_before_a_move_or_none_is() {
     let wait = Some(std::time::Duration::from_secs(20));
-    let (f, overlay, _core, machine) = two_overlays();
+    let (f, overlay, core, machine) = two_overlays();
     let before = read_machine(&f.dir).unwrap();
     let rows = machine.engine_rows().unwrap();
     assert!(rows[0].selectable && !rows[1].selectable);
@@ -306,8 +306,11 @@ fn disks_are_all_copied_before_a_move_or_none_is() {
         assert!(!moving.state().is_finished(), "{:?}", moving.state());
         std::thread::yield_now();
     }
-    assert!(moving.fraction().unwrap() >= 0.5 && moving.cancel());
-    assert_eq!(moving.wait(wait), facade::OperationState::Cancelled);
+    assert!(moving.fraction().unwrap() >= 0.5);
+    assert_eq!(core.copying(), ["machine"]);
+    core.stop_copying();
+    assert_eq!(moving.state(), facade::OperationState::Cancelled);
+    assert!(core.copying().is_empty());
     assert_eq!(machine.view().start_error, None);
     assert!(read_machine(&f.dir).unwrap() == before);
     let left = fs::read_dir(f.dir.join("drives")).unwrap();
@@ -322,6 +325,65 @@ fn disks_are_all_copied_before_a_move_or_none_is() {
     for drive in &file.drive {
         assert!(fs::read(f.dir.join(&drive.image)).unwrap() == both);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cancel_after_the_last_block_is_refused_or_leaves_the_disks() {
+    let wait = Some(std::time::Duration::from_secs(20));
+    let (mut accepted, mut late) = (0, 0);
+    for _ in 0..20 {
+        let (f, _, _core, machine) = two_overlays();
+        let before = read_machine(&f.dir).unwrap();
+        let drives = ["system".to_string(), "second".to_string()];
+        let moving = machine.fold_and_move("other", &drives).unwrap();
+        while moving.fraction() != Some(1.0) && !moving.state().is_finished() {
+            std::hint::spin_loop();
+        }
+        let cancelled = moving.cancel();
+        let ended = moving.wait(wait);
+        let after = read_machine(&f.dir).unwrap();
+        if cancelled {
+            assert_eq!(ended, facade::OperationState::Cancelled);
+            assert!(after == before, "the disks were switched");
+            assert_eq!(fs::read_dir(f.dir.join("drives")).unwrap().count(), 0);
+            accepted += 1;
+        } else {
+            assert_eq!(ended, facade::OperationState::Succeeded);
+            assert_eq!(after.engine.id, "other");
+            late += 1;
+        }
+    }
+    eprintln!("{accepted} cancelled, {late} too late");
+}
+
+#[cfg(unix)]
+#[test]
+fn disks_copied_for_a_move_that_is_then_refused_are_in_use() {
+    let (f, _, _core, machine) = two_overlays();
+    f.edit(|file| {
+        file.part.push(Part {
+            at: "processor/0".into(),
+            revision: Some("9.9".into()),
+            ..Default::default()
+        })
+    });
+    let drives = ["system".to_string(), "second".to_string()];
+    let moving = machine.fold_and_move("other", &drives).unwrap();
+    let ended = moving.wait(Some(std::time::Duration::from_secs(20)));
+    let facade::OperationState::Failed(error) = ended else {
+        panic!("{ended:?}");
+    };
+    let said = "The machine now uses the copies of System disk, Disk 2, but it stays on ";
+    assert!(error.message.starts_with(said), "{error}");
+    let file = read_machine(&f.dir).unwrap();
+    assert_eq!(file.engine.id, "fake");
+    let both = [[b'B'; 1 << 16], [b'N'; 1 << 16]].concat();
+    for drive in &file.drive {
+        assert!(!drive.overlay);
+        assert!(fs::read(f.dir.join(&drive.image)).unwrap() == both);
+    }
+    assert!(machine.view().start_error.is_some());
 }
 
 #[cfg(unix)]

@@ -9,8 +9,8 @@ use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// In an overlay's folder, the image its writes went to. Written before the
-/// image gets its name, so a fold that was cut short can be told from a new one.
+/// The image an overlay's writes went to. Written before the image gets its
+/// name, so a fold that was cut short can be told from a new one.
 const RECEIPT: &str = "folded";
 const BLOCK: usize = 64 << 10;
 
@@ -26,20 +26,19 @@ impl Held {
     /// The image an earlier fold wrote and the machine now uses. One the
     /// machine never got to use is removed.
     pub fn finished(&self) -> Result<bool> {
-        let receipt = self.at.join(RECEIPT);
+        let receipt = self.receipt();
         let named = match fs::read_to_string(&receipt) {
             // The disk was full when it was made.
             Ok(named) if named.is_empty() => return Ok(false),
             Ok(named) => named,
-            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                return Ok(false)
-            }
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e.into()),
         };
-        if named == self.drive.image {
+        if named != self.drive.image {
+            remove_if_there(&self.dir.resolve(&named))?;
+        } else if self.at.is_dir() {
             return Ok(true);
         }
-        remove_if_there(&self.dir.resolve(&named))?;
         fs::remove_file(receipt)?;
         Ok(false)
     }
@@ -76,14 +75,13 @@ impl Held {
             })
             .find(|name| self.dir.path().join(name).symlink_metadata().is_err())
             .expect("an unused name");
-        if self.at.is_dir() {
-            let new = self.at.join(format!("{RECEIPT}.new"));
-            let mut receipt = File::create(&new)?;
-            receipt.write_all(name.as_bytes())?;
-            receipt.sync_all()?;
-            fs::rename(new, self.at.join(RECEIPT))?;
-            sync_dir(&self.at)?;
-        }
+        let receipt = self.receipt();
+        let new = receipt.with_extension("new");
+        let mut file = File::create(&new)?;
+        file.write_all(name.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(new, &receipt)?;
+        sync_dir(receipt.parent().expect("a file in a folder"))?;
         fs::rename(&partial, self.dir.path().join(&name))?;
         sync_dir(&drives)?;
         Ok(name)
@@ -93,7 +91,7 @@ impl Held {
     /// beside an image stays: the image may not be this machine's alone.
     pub fn retire(&self) -> Result<()> {
         if !self.at.is_dir() {
-            return Ok(());
+            return self.forget();
         }
         // Moved first: an engine refuses a folder with half its files.
         let retired = self.dir.path().join(format!(
@@ -106,6 +104,23 @@ impl Held {
         }
         fs::remove_dir_all(retired)?;
         Ok(())
+    }
+
+    /// Remove the note of a fold beside an image, which nothing uses now.
+    pub fn forget(&self) -> Result<()> {
+        match self.at.is_dir() {
+            true => Ok(()),
+            false => remove_if_there(&self.receipt()),
+        }
+    }
+
+    /// In an overlay's folder. The folder of an image may not be the machine's.
+    fn receipt(&self) -> PathBuf {
+        if self.at.is_dir() {
+            return self.at.join(RECEIPT);
+        }
+        let name = format!(".fold-{}-{}.{RECEIPT}", self.drive.bus, self.drive.target);
+        self.dir.path().join("drives").join(name)
     }
 
     fn source(&self, base: &Path) -> Result<Source> {
@@ -222,16 +237,22 @@ impl Source {
             copied(at, size)?;
         }
         if let Self::Sectors(overlay) = self {
-            copy_sectors(overlay, &mut to, size)?;
+            copy_sectors(overlay, &mut to, size, copied)?;
         }
         to.sync_all()?;
-        Ok(())
+        // Nothing was asked while the disk caught up.
+        copied(size, size)
     }
 }
 
 /// Copy the sectors iris's overlay holds: `.dirty` is a count, then sector
 /// numbers to the end of the file, all little-endian and eight bytes each.
-fn copy_sectors(overlay: &Path, to: &mut File, size: u64) -> Result<()> {
+fn copy_sectors(
+    overlay: &Path,
+    to: &mut File,
+    size: u64,
+    copied: &dyn Fn(u64, u64) -> Result<()>,
+) -> Result<()> {
     let mut list = overlay.as_os_str().to_owned();
     list.push(".dirty");
     let list = PathBuf::from(list);
@@ -244,7 +265,10 @@ fn copy_sectors(overlay: &Path, to: &mut File, size: u64) -> Result<()> {
         .split_at_checked(8)
         .ok_or_else(|| format!("{} is cut short", list.display()))?;
     let mut from = File::open(overlay)?;
-    for number in sectors.as_chunks::<8>().0 {
+    for (index, number) in sectors.as_chunks::<8>().0.iter().enumerate() {
+        if index.is_multiple_of(BLOCK / 512) {
+            copied(size, size)?;
+        }
         let at = u64::from_le_bytes(*number).saturating_mul(512);
         let mut sector = [0; 512];
         let sector = &mut sector[..size.saturating_sub(at).min(512) as usize];
@@ -307,6 +331,53 @@ mod tests {
         fs::write(dir.path().join("disk.raw.overlay.dirty"), list).unwrap();
         write().unwrap();
         let want = [[b'B'; 512], [b'N'; 512], [b'N'; 512]].concat();
-        assert_eq!(fs::read(new).unwrap(), want);
+        assert_eq!(fs::read(&new).unwrap(), want);
+
+        // A cancel is heard after the last block: at the sectors, and once they are on the disk.
+        for asked in [2, 3] {
+            fs::remove_file(&new).unwrap();
+            let times = std::cell::Cell::new(0);
+            let stop = |_, _| {
+                times.set(times.get() + 1);
+                match times.get() == asked {
+                    true => Err("cancelled".into()),
+                    false => Ok(()),
+                }
+            };
+            assert!(source.write_to(&base, &new, &stop).is_err(), "{asked}");
+        }
+    }
+
+    #[test]
+    fn a_copy_of_iriss_sectors_that_no_machine_uses_goes_at_the_next_fold() {
+        let root = tempfile::tempdir().unwrap();
+        let drives = root.path().join("drives");
+        fs::create_dir(&drives).unwrap();
+        fs::write(drives.join("disk.raw"), [b'B'; 512]).unwrap();
+        let at = drives.join("disk.raw.overlay");
+        fs::write(&at, [b'N'; 512]).unwrap();
+        fs::write(
+            drives.join("disk.raw.overlay.dirty"),
+            [1u64.to_le_bytes(), [0; 8]].concat(),
+        )
+        .unwrap();
+        let drive = serde_json::json!({
+            "name": "disk", "type": "disk", "image": "drives/disk.raw", "bus": 0, "target": 1,
+        });
+        let mut held = Held {
+            dir: MachineDir::new(root.path()),
+            drive: serde_json::from_value(drive).unwrap(),
+            at,
+        };
+        let copy = held.fold(&|_, _| Ok(())).unwrap();
+        assert!(root.path().join(&copy).exists());
+        assert!(!held.finished().unwrap());
+        assert!(!root.path().join(&copy).exists());
+
+        // The machine got to use this one, whose own overlay is another.
+        let copy = held.fold(&|_, _| Ok(())).unwrap();
+        held.drive.image = copy.clone();
+        assert!(!held.finished().unwrap());
+        assert!(root.path().join(copy).exists() && !held.receipt().exists());
     }
 }

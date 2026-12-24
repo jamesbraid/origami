@@ -194,9 +194,7 @@ pub struct MachineView {
     pub exit_detail: Option<String>,
     pub last_error: Option<String>,
     pub problem: Option<RunProblem>,
-    /// Why the last start failed, until the next start: what a "couldn't
-    /// start" card shows, so it survives a refresh.
-    /// Why the last start failed, or why the machine could not move.
+    /// Why the last start failed, or why the machine could not move, for its card.
     pub start_error: Option<CoreError>,
     /// One sentence for a status line.
     pub reason: String,
@@ -330,6 +328,8 @@ pub(crate) struct Run {
     /// Which run the frames are from; see `RUNS`.
     pub(crate) serial: u64,
     start_error: Option<CoreError>,
+    /// The last copy of its drives, which quitting would cut short.
+    copy: Option<Operation>,
 }
 
 #[derive(Default, Clone)]
@@ -494,6 +494,7 @@ impl Machine {
                     osview: None,
                     serial: 0,
                     start_error: None,
+                    copy: None,
                 }),
                 held: Mutex::default(),
                 hooks: Mutex::new(Arc::new(Vec::new())),
@@ -816,15 +817,13 @@ impl Machine {
         self.inner.on_engine(Some(engine), &[], || Ok(()))
     }
 
-    /// Copy `drives`, which [`EngineRow::drives`] names, with what the guest
-    /// wrote apart from them, and move the stopped machine to `engine`. Cancel
-    /// works while it copies. A failed or cancelled copy changes no drive, and
-    /// the view's `start_error` keeps a failure for the machine's card.
+    /// Copy the drives [`EngineRow::drives`] names with the guest's writes, and move the
+    /// stopped machine to `engine`. Until all are copied it can be cancelled and changes none.
     pub fn fold_and_move(&self, engine: &str, drives: &[String]) -> CoreResult<Operation> {
         self.inner.claim_edit()?;
         let machine = self.inner.clone();
         let (engine, drives) = (engine.to_string(), drives.to_vec());
-        Ok(self.spawn("Copy and move", true, move |control| {
+        let copy = self.spawn("Copy and move", true, move |control| {
             let _editing = Editing(&machine.run);
             let result = machine.fold_and_move(control, &engine, &drives);
             if let Err(error) = &result {
@@ -836,7 +835,15 @@ impl Machine {
             }
             machine.finish_operation();
             result.map(|()| None)
-        }))
+        });
+        self.inner.run.lock().unwrap().copy = Some(copy.clone());
+        Ok(copy)
+    }
+
+    /// The copy of its drives, while it runs.
+    pub(super) fn copying(&self) -> Option<Operation> {
+        let copy = self.inner.run.lock().unwrap().copy.clone();
+        copy.filter(|copy| !copy.state().is_finished())
     }
 
     /// [`start`](Self::start) on `engine`, and stay there if it succeeds, taking
@@ -1130,6 +1137,7 @@ impl Machine {
                     Err("There is no CD drive to remove.".into())
                 }
             },
+            || Ok(()),
             cleanup,
             &|_, _, _| Ok(()),
         )
@@ -2222,8 +2230,6 @@ impl MachineInner {
         self.on_engine(engine, stand_ins, || self.launch(control))
     }
 
-    /// Put the machine on its engine and do `then`. If that fails the machine
-    /// goes back, unless the guest wrote to it there.
     /// Each drive's name and the title a person knows it by.
     fn drive_titles(&self) -> CoreResult<Vec<Named>> {
         let dir = self.dir.path();
@@ -2262,20 +2268,29 @@ impl MachineInner {
         };
         let folds: Vec<_> = drives.iter().cloned().map(Change::FoldDrive).collect();
         let (current, dir) = (self.engine(), self.dir.path());
-        crate::change::apply_changes_with(&*current, dir, &folds, |_| Ok(()), |_| {}, &copied)
-            .map_err(|error| {
-                let mut error = CoreError::machine(error);
-                if control.is_cancelled() {
-                    error.kind = ErrorKind::Cancelled;
-                }
-                error.message = format!(
-                    "No disk was changed, and the machine stays on {from}: {}",
-                    error.message
-                );
-                error
-            })?;
+        // From here the disks are switched and Cancel is too late.
+        let ready = || Ok(control.publish(|| Ok(()))?);
+        crate::change::apply_changes_with(
+            &*current,
+            dir,
+            &folds,
+            |_| Ok(()),
+            ready,
+            |_| {},
+            &copied,
+        )
+        .map_err(|error| {
+            let mut error = CoreError::machine(error);
+            if control.is_cancelled() {
+                error.kind = ErrorKind::Cancelled;
+            }
+            error.message = format!(
+                "No disk was changed, and the machine stays on {from}: {}",
+                error.message
+            );
+            error
+        })?;
         self.reload()?;
-        control.publish(|| Ok(()))?;
         self.on_engine(Some(engine), &[], || Ok(()))
             .map_err(|mut error| {
                 let drives = titles.iter().filter(|drive| drives.contains(&drive.id));
@@ -2289,6 +2304,8 @@ impl MachineInner {
             })
     }
 
+    /// Put the machine on its engine and do `then`. If that fails the machine
+    /// goes back, unless the guest wrote to it there.
     fn on_engine(
         &self,
         engine: Option<&str>,

@@ -127,17 +127,20 @@ pub fn apply_change(engine: &dyn Engine, dir: &Path, change: &Change) -> Result<
 /// Apply `changes` in order to the stopped machine in `dir`. Either all of
 /// them take effect, or the machine file and its stores are untouched.
 pub fn apply_changes(engine: &dyn Engine, dir: &Path, changes: &[Change]) -> Result<Report> {
-    apply_changes_with(engine, dir, changes, |_| Ok(()), |_| {}, &|_, _, _| Ok(()))
+    let copied = &|_: &str, _, _| Ok(());
+    apply_changes_with(engine, dir, changes, |_| Ok(()), || Ok(()), |_| {}, copied)
 }
 
 /// Hears the drive being folded, the bytes copied and the size, and can stop it.
 pub(crate) type Copied<'a> = &'a dyn Fn(&str, u64, u64) -> Result<()>;
 
+/// `ready` runs once every change is prepared and none is made, and can still refuse.
 pub(crate) fn apply_changes_with(
     engine: &dyn Engine,
     dir: &Path,
     changes: &[Change],
     before: impl FnOnce(&origami_machine::MachineFile) -> Result<()>,
+    ready: impl FnOnce() -> Result<()>,
     after: impl FnOnce(&origami_machine::MachineFile),
     copied: Copied,
 ) -> Result<Report> {
@@ -165,6 +168,7 @@ pub(crate) fn apply_changes_with(
         for change in changes {
             staged.step(change)?;
         }
+        ready()?;
         staged.commit()
     })();
     match result {
@@ -182,6 +186,9 @@ pub(crate) fn apply_changes_with(
         Err(error) => {
             for path in &staged.created {
                 let _ = fs::remove_file(path);
+            }
+            for held in &staged.folded {
+                let _ = held.forget();
             }
             Err(error)
         }
