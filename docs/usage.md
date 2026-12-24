@@ -399,7 +399,7 @@ An Indigo has no graphics unless you choose a board. Its NVRAM keeps the
 Ethernet address it first started with, and QEMU refuses to start it with
 another. The MIPS Magnum R4000 runs Windows NT, and its display is on the
 board. It needs `qemu-system-mips64el` beside `qemu-system-mips64`. QEMU
-sgi-origami 11.1.90-16 comes without it, and `create` then says so.
+sgi-origami 11.1.90-18 comes without it, and `create` then says so.
 
 ## Install IRIX
 
@@ -796,7 +796,7 @@ run the two side by side.
 `[[board]]` entries in `machine.toml` put an option board in a slot. In a machine
 that lists its modules, or has several, a slot has its module's location first:
 `2/io5`. The board stays with that module when others come and go. Boards need a
-QEMU that describes its slots. sgi-origami 11.1.90-16 does not, so Origami
+QEMU that describes its slots. sgi-origami 11.1.90-18 does not, so Origami
 refuses the board with it.
 
 `[[peripheral]]` entries in `machine.toml` say what is plugged into a serial line:
@@ -894,7 +894,7 @@ it comes back. To swap two modules, move one to a free location first. A change
 that would leave a drive, a graphics pipe or a board in another module is refused.
 In the app the same is under Modules in the machine's settings.
 
-QEMU sgi-origami 11.1.90-16 and older build only the machines SGI sold, so they
+QEMU sgi-origami 11.1.90-18 and older build only the machines SGI sold, so they
 refuse a change of modules.
 
 ## Upgrading a machine

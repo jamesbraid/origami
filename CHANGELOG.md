@@ -16,20 +16,41 @@ New:
   --module 001c10=c-brick:4 ...` takes the bricks, node boards and cables, and
   `origami config modules` changes those of a stopped machine. In the app they are
   under Modules in the machine's settings. This needs a newer QEMU than
-  sgi-origami 11.1.90-16.
+  sgi-origami 11.1.90-18.
 - `origami info` says whether SGI sold the machine as it is.
 - **The Indigo and the MIPS Magnum.** `origami create DIR --product indigo --prom
   FILE` makes an R4000 or R3000 Indigo, and `--product magnum` a Magnum for
   Windows NT. You supply the PROM. The Magnum needs a QEMU that comes with
-  `qemu-system-mips64el`, which sgi-origami 11.1.90-16 does not.
+  `qemu-system-mips64el`, which sgi-origami 11.1.90-18 does not.
 - `origami drive fold` puts what a guest wrote to an `--overlay` disk in a new
   image that both engines read, so that machine can change engine too. In the app,
   Copy the disks and move… does both.
 - **An O2 moves between QEMU and iris too**, with its flash, NVRAM and clock. The
   processor they both build is `r12000-400mhz-2mb`, and a new O2 has an R10000.
   `origami config set --processor` now changes an O2's processor.
+- O2: guest time follows your computer's clock. It ran two to four times
+  fast. It can still fall behind while your computer is too busy to keep up.
+  A machine made with an earlier version keeps its old clock setting, so set
+  the date once as root and it stays right.
 - `machine.toml` can record a tablet, a dongle or a tape deck on a serial line. Neither
   engine runs them yet, so such a machine opens but does not start.
+- `input move --relative` moves the mouse by an amount, and `input button`
+  presses and releases a button as separate steps. Both work from the
+  `origami_input` MCP tool.
+- `serial wait` takes several patterns and reports which appeared first. It
+  exits 3 on a timeout and 4 when the machine ends, saying how, where both
+  used to exit 1.
+- `origami stop --halt` halts IRIX, waits for the machine to power off and
+  exits 0. Plain `stop` does not halt the guest and can lose recent writes.
+  On an `--ephemeral` machine a clean halt is reported as one.
+- Debugging: `origami debug gdb` works on a running machine started without
+  `--gdb`, so a hang can be debugged without a restart.
+- `debug status`, `pause`, `resume`, `regs`, `mem` and `hang` work on machines
+  that run on the built-in iris. `debug tlb` works on an external iris.
+- `run --icount off` runs a machine without instruction counting. On an O2 it
+  also turns on `timer-cpu-time`, which could not be used before.
+  `info --command` takes `--icount` too.
+- `--icount N` is refused when the machine does not list that shift.
 
 Changed:
 - A new O2 starts with QEMU's own board inputs. Origami used to set
@@ -43,7 +64,7 @@ Changed:
   GIGAchannel, lists its modules, and names its serial lines and the files in
   `state/` by them: `0/ioc3_b`. An upgrade renames both.
 - The node boards of an Origin 3900 with 12 or more Cx-bricks are numbered in brick
-  order. sgi-origami 11.1.90-16 and older count brick 10 before brick 2. An upgrade
+  order. sgi-origami 11.1.90-18 and older count brick 10 before brick 2. An upgrade
   renames the flash files and `l1_nodeN` lines so that each brick keeps its own.
 - `[qemu] extra-args` moves to `[engines.qemu] extra-args` in `host.toml`, and
   each engine's options in `[engine.private]` move to `[engines.ID]` there.
@@ -55,35 +76,6 @@ Fixed:
   put at a position. They reported the move as sent.
 - `origami console` always says when another client holds the console. It could
   miss that right after it connected.
-- A command that looks for running machines could take the console from another
-  client that held it.
-
-## Unreleased
-
-New:
-- `input move --relative` moves the mouse by an amount, and `input button`
-  presses and releases a button as separate steps. Both work from the
-  `origami_input` MCP tool.
-- `serial wait` takes several patterns and reports which appeared first. It
-  exits 3 on a timeout and 4 when the machine ends, saying how, where both
-  used to exit 1.
-- `origami stop --halt` halts IRIX, waits for the machine to power off and
-  exits 0. Plain `stop` does not halt the guest and can lose recent writes.
-  On an `--ephemeral` machine a clean halt is reported as one.
-- O2: guest time follows your computer's clock. It ran two to four times
-  fast. It can still fall behind while your computer is too busy to keep up.
-  A machine made with an earlier version keeps its old clock setting, so set
-  the date once as root and it stays right.
-- Debugging: `origami debug gdb` works on a running machine started without
-  `--gdb`, so a hang can be debugged without a restart.
-- `debug status`, `pause`, `resume`, `regs`, `mem` and `hang` work on machines
-  that run on the built-in iris. `debug tlb` works on an external iris.
-- `run --icount off` runs a machine without instruction counting. On an O2 it
-  also turns on `timer-cpu-time`, which could not be used before.
-  `info --command` takes `--icount` too.
-- `--icount N` is refused when the machine does not list that shift.
-
-Fixes:
 - `run --iris BIN` on a QEMU machine is refused without `--engine iris`. It
   used to start QEMU without saying so.
 - `origami logs --stream serial` works on machines that run on iris. No serial
@@ -101,21 +93,10 @@ Fixes:
   slow one as absent.
 - iris: `stop` and the console no longer give up on a busy runner after 2
   seconds.
-- An external iris refuses a drive on a SCSI bus other than 0. It attached
+- An external iris puts a drive of the second SCSI bus on that bus. It attached
   the drive to bus 0 without saying so.
 - `config upgrade` removes `timer-cpu-time` from a machine when QEMU no longer
   takes it, and refusals over that setting say to run it.
-- Origin 300, Origin 3000 and Onyx 3000: IOC3 serial ports A and B can be
-  read, bound to a socket or chosen as the console. Only the L1 line was
-  offered, so anything IRIX wrote to them was lost.
-  If you connected one yourself with `--engine-arg`, remove it: Origami's
-  connection wins and yours receives nothing.
-- `guest interact` scenarios and the MCP console no longer skip the output
-  right after a match.
-- Commands run at the same moment no longer say a running `--ephemeral`
-  machine is not running.
-- Starting or changing a stopped machine no longer fails with "stop the
-  machine before" because another command was looking at it.
 - O2: a new machine starts with the right date.
 - O2: `origami run` opens a window, as it does for other machines with
   graphics. `presets`, `show` and the apps said an O2 has no graphics.
@@ -139,6 +120,19 @@ Fixes:
 - Audio input: recordings on machines with RAD1 audio no longer have runs of
   silence when your computer is busy. A recording now starts with 50 ms of
   silence.
+- Windows: QEMU no longer hangs when a machine is stopped within a second or
+  two of starting.
+- Origin 300, Origin 3000 and Onyx 3000: IOC3 serial ports A and B can be
+  read, bound to a socket or chosen as the console. Only the L1 line was
+  offered, so anything IRIX wrote to them was lost.
+  If you connected one yourself with `--engine-arg`, remove it: Origami's
+  connection wins and yours receives nothing.
+- `guest interact` scenarios and the MCP console no longer skip the output
+  right after a match.
+- Commands run at the same moment no longer say a running `--ephemeral`
+  machine is not running.
+- Starting or changing a stopped machine no longer fails with "stop the
+  machine before" because another command was looking at it.
 - iris: `run --ephemeral` discards the guest's writes. It wrote to the
   machine's own disks and settings, and with `-d` it never returned. On Windows
   it is now refused.
@@ -146,8 +140,6 @@ Fixes:
 - iris: a disk attached with `--overlay` no longer gets files beside its image,
   except on Windows. The changes go in the machine directory; a machine that
   already has them beside the image keeps using them there.
-- Windows: QEMU no longer hangs when a machine is stopped within a second or
-  two of starting.
 - `guest boot --to desktop` and `input` on a machine started without a
   shared display say to restart it with `run --display shm`.
 - A `guest boot` timeout says which step it was waiting for and what the
@@ -183,7 +175,7 @@ Fixes:
   starts from them. For a raw image, `screen shot` and changing a CD do not
   work on those runs.
 
-These come with QEMU sgi-origami 11.1.90-18.
+This release comes with QEMU sgi-origami 11.1.90-18.
 
 ## 0.8.1 - 2026-12-23
 
