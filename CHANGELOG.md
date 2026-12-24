@@ -75,6 +75,8 @@ Fixes:
   prompt.
 - `guest boot --to desktop` says that windowsystem is off, and how to turn
   it on, instead of failing to start a display manager.
+- External iris: a machine runs again after `origami reset`. The CPU stayed
+  halted while `info` said running.
 
 These come with QEMU sgi-origami 11.1.90-18.
 

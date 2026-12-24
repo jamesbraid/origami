@@ -828,6 +828,10 @@ impl Session for ExternalIrisSession {
             }
             Control::Reset => {
                 send_monitor_cmd(port, "reset")?;
+                // iris leaves the CPU stopped after a reset.
+                if !*self.paused.lock().unwrap_or_else(|e| e.into_inner()) {
+                    send_monitor_cmd(port, "machine-start")?;
+                }
                 self.resets.fetch_add(1, Ordering::Release);
             }
             Control::PowerButton => return Err("iris does not model a power button".into()),
@@ -1275,6 +1279,46 @@ mod tests {
             "ephemeral must symlink into state_dir"
         );
         text.parse::<toml::Table>().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reset_starts_the_cpu_again_unless_paused() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming().map_while(|s| s.ok()) {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut stream = stream;
+                stream.write_all(b"> ").unwrap();
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                log.lock().unwrap().push(line.trim().to_owned());
+                stream.write_all(b"> ").unwrap();
+                let _ = reader.read_line(&mut line);
+            }
+        });
+        let session = ExternalIrisSession {
+            inner: Arc::new(Inner {
+                child: Mutex::new(Command::new("true").spawn().unwrap()),
+                exit: Mutex::new(None),
+                exited: Condvar::new(),
+            }),
+            monitor_port: Arc::new(AtomicU16::new(port)),
+            ci_socket: None,
+            removable: vec![],
+            paused: Mutex::new(false),
+            resets: AtomicU32::new(0),
+            wake: Arc::new(|_| {}),
+        };
+        session.control(Control::Reset).unwrap();
+        assert_eq!(*seen.lock().unwrap(), ["reset", "machine-start"]);
+        seen.lock().unwrap().clear();
+        session.control(Control::Pause).unwrap();
+        session.control(Control::Reset).unwrap();
+        assert_eq!(*seen.lock().unwrap(), ["machine-stop", "reset"]);
     }
 
     #[test]
