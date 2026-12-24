@@ -65,7 +65,7 @@ class App:
         path = os.path.join(out, "backtrace.txt")
         try:
             with open(path, "w") as f:
-                subprocess.run(["gdb", "-nx", "-batch", "-iex", "set debuginfod enabled off", "-ex", "thread apply all bt 40", "-p", str(self.proc.pid)],
+                subprocess.run(["gdb", "-nx", "-batch", "-iex", "set debuginfod enabled off", "-ex", "thread apply all bt 200", "-p", str(self.proc.pid)],
                                stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, timeout=120)
             for p in (path, os.path.join(out, "app.log")):
                 print("---- " + p, open(p, errors="replace").read(), sep="\n", flush=True)
