@@ -28,6 +28,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # Homebrew's Zig is patched for the SDKs that ziglang.org's 0.15 cannot link against.
+      - name: Zig, which builds the console's terminal library
+        run: |
+          brew install zig@0.15
+          echo "$(brew --prefix zig@0.15)/bin" >> "$GITHUB_PATH"
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal

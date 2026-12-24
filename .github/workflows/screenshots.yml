@@ -28,6 +28,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # The console's terminal library is built from source with Zig.
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.15.2
+          use-cache: false
       - name: Version from the tags, as the release build gets it
         env:
           VERSION: ${{ inputs.version }}
@@ -176,6 +181,15 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # Zig 0.15 cannot link against the SDK of Xcode 26.4 or newer.
+      - name: Xcode whose SDK Zig 0.15 can link
+        if: matrix.os == 'macos-26'
+        run: echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
+      # The console's terminal library is built from source with Zig.
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.15.2
+          use-cache: false
       - name: Version from the tags, as the release build gets it
         env:
           VERSION: ${{ inputs.version }}

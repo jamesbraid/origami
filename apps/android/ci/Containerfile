@@ -10,3 +10,9 @@ RUN test -n "$RUST_VERSION" || { echo "build with --build-arg RUST_VERSION=\$(ca
  && curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy,rustfmt \
     --default-toolchain "$RUST_VERSION" --target aarch64-linux-android \
  && chmod -R a+rX /opt/rustup /opt/cargo
+# Zig builds the console's terminal library.
+RUN curl -fsSLo /tmp/zig.tar.xz https://ziglang.org/download/0.15.2/zig-x86_64-linux-0.15.2.tar.xz \
+ && echo "02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239  /tmp/zig.tar.xz" | sha256sum -c - \
+ && mkdir /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1 \
+ && rm /tmp/zig.tar.xz
+ENV PATH=/opt/zig:$PATH

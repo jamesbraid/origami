@@ -10,3 +10,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends $(grep -v '^#' 
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
 RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy,rustfmt --default-toolchain stable \
  && chmod -R a+rX /opt/rustup /opt/cargo
+# Zig builds the console's terminal library.
+RUN arch=$(uname -m) \
+ && case $arch in \
+      x86_64) sha=02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239 ;; \
+      aarch64) sha=958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f ;; \
+      *) echo "no pinned Zig for $arch" >&2; exit 1 ;; \
+    esac \
+ && curl -fsSLo /tmp/zig.tar.xz https://ziglang.org/download/0.15.2/zig-$arch-linux-0.15.2.tar.xz \
+ && echo "$sha  /tmp/zig.tar.xz" | sha256sum -c - \
+ && mkdir /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1 \
+ && rm /tmp/zig.tar.xz
+ENV PATH=/opt/zig:$PATH

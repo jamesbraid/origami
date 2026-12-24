@@ -6,6 +6,8 @@
 # exists beside linux.sh.
 #
 # usage: native.sh SCRATCH [scenario...]     (default: first-light settings popout)
+# The build needs zig 0.15 on PATH; the jobs install it first.
+#
 # SHOTS_ONLY=1 skips the lint, the unit tests and the pointer scenario: the
 # screenshots workflow wants the build and the named scenario alone.
 # SHARD=I/N runs every Nth session from the Ith (counting from 0), so N jobs split

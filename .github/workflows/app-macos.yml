@@ -26,6 +26,21 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
+      # Zig 0.15 cannot link against the SDK of Xcode 26.4 or newer.
+      - name: Xcode whose SDK Zig 0.15 can link
+        if: matrix.os == 'macos-26' && github.server_url == 'https://github.com'
+        run: echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
+      # The console's terminal library is built from source with Zig.
+      - if: github.server_url == 'https://github.com'
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.15.2
+          use-cache: false
+      # Our own Mac has only the newest SDK, which Homebrew's Zig is patched for.
+      - if: github.server_url != 'https://github.com'
+        run: |
+          brew install zig@0.15
+          echo "$(brew --prefix zig@0.15)/bin" >> "$GITHUB_PATH"
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal --component clippy
