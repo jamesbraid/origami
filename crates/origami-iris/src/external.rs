@@ -497,18 +497,55 @@ fn qemu_writes(dir: &MachineDir, drive: &origami_machine::Drive) -> Result<Optio
     Ok(None)
 }
 
-fn stage_disk_link(state_dir: &Path, target: u32, image: &Path, ext: &str) -> Result<PathBuf> {
-    let disk_dir = state_dir.join("state").join("disks");
-    fs::create_dir_all(&disk_dir)?;
-    let link = disk_dir.join(format!("disk-{target}.{ext}"));
-    if link.exists() || link.symlink_metadata().is_ok() {
-        let _ = fs::remove_file(&link);
+/// The disks to give a separate iris, with their writes sent to `state_dir`.
+#[cfg(unix)]
+fn stage_disks(inp: &TomlInputs<'_>) -> Result<MachineFile> {
+    let machine = inp.dir.path();
+    if inp.ephemeral {
+        return Ok(crate::overlay::disposable(inp.state_dir, machine, inp.file, true)?.file);
     }
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(image, &link)?;
-    #[cfg(not(unix))]
-    fs::copy(image, &link)?;
-    Ok(link)
+    crate::overlay::external_disks(machine, inp.file)
+}
+
+#[cfg(not(unix))]
+fn stage_disks(inp: &TomlInputs<'_>) -> Result<MachineFile> {
+    let mut file = inp.file.clone();
+    let disk_dir = inp.state_dir.join("state/disks");
+    for drive in &mut file.drive {
+        if drive.kind != "disk" || !(inp.ephemeral || drive.overlay) {
+            continue;
+        }
+        let base = inp.dir.resolve(&drive.image);
+        let ext = base.extension().and_then(|e| e.to_str()).unwrap_or("raw");
+        fs::create_dir_all(&disk_dir)?;
+        let copy = disk_dir.join(format!("disk-{}.{ext}", drive.target));
+        fs::copy(&base, &copy)?;
+        drive.image = copy.to_string_lossy().into_owned();
+        drive.overlay = true;
+    }
+    Ok(file)
+}
+
+/// Whether a run must write, or start from, a raw disk's overlay. iris `--ci`
+/// gives each start a new one in TMPDIR instead.
+fn needs_own_overlay(
+    file: &MachineFile,
+    dir: &Path,
+    state_dir: &Path,
+    ephemeral: bool,
+) -> Result<bool> {
+    for drive in &file.drive {
+        let base = origami_machine::resolve(dir, &drive.image);
+        if drive.kind == "disk"
+            && drive.overlay
+            && !origami_machine::is_chd(&base)
+            && (!ephemeral
+                || !origami_machine::iris_disk_writes(state_dir, drive.target)?.is_empty())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub struct TomlInputs<'a> {
@@ -704,24 +741,20 @@ pub fn render_external_toml(inp: &TomlInputs<'_>) -> Result<String> {
                     .into());
                 }
             }
-            let use_overlay = drive.kind != "cdrom" && (inp.ephemeral || drive.overlay);
-            // Symlink inside state_dir so Iris writes `.overlay`/`.dirty`/`.lock` there.
-            let drive_path = if use_overlay {
-                let ext = base.extension().and_then(|e| e.to_str()).unwrap_or("raw");
-                stage_disk_link(inp.state_dir, drive.target, &base, ext)?
-            } else {
-                base
-            };
+        }
+        for drive in &stage_disks(inp)?.drive {
+            if drive.kind == "tape" {
+                continue;
+            }
             writeln!(
                 t,
                 "\n[scsi.{}]\npath = {}",
                 drive.target,
-                quote(&drive_path)
+                quote(&inp.dir.resolve(&drive.image))
             )?;
             if drive.kind == "cdrom" {
                 writeln!(t, "cdrom = true")?;
-            }
-            if use_overlay {
+            } else if inp.ephemeral || drive.overlay {
                 writeln!(t, "overlay = true")?;
             }
         }
@@ -1043,12 +1076,8 @@ pub fn launch(
     let (sock_dir, sock_tmp) = pick_socket_dir(state_dir)?;
     let serial_a = sock_dir.join("serial-a.sock");
     let serial_b = sock_dir.join("serial-b.sock");
-    let ci_socket = flags.has("--ci-socket").then(|| sock_dir.join("ci.sock"));
     for s in [&serial_a, &serial_b] {
         let _ = fs::remove_file(s);
-    }
-    if let Some(ci) = &ci_socket {
-        let _ = fs::remove_file(ci);
     }
 
     let nvram_path = prepare_store(dir, state_dir, &spec)?;
@@ -1080,6 +1109,17 @@ pub fn launch(
     })?;
     let config_path = state_dir.join("state/iris.toml");
     fs::write(&config_path, &toml_text)?;
+    let ci = opts.prom_only || !needs_own_overlay(file, dir, state_dir, opts.ephemeral)?;
+    if !ci {
+        eprintln!(
+            "origami: iris --ci would discard --overlay writes; running without it, \
+             so this run has no screenshot or media change"
+        );
+    }
+    let ci_socket = (ci && flags.has("--ci-socket")).then(|| sock_dir.join("ci.sock"));
+    if let Some(ci) = &ci_socket {
+        let _ = fs::remove_file(ci);
+    }
 
     // Allocate an ephemeral GDB port by default so `debug regs`/`mem` work out of the box.
     let gdb_port = if flags.has("--gdb-port") {
@@ -1105,7 +1145,7 @@ pub fn launch(
     if opts.no_audio && flags.has("--noaudio") {
         push("--noaudio".into());
     }
-    if flags.has("--ci") {
+    if ci && flags.has("--ci") {
         push("--ci".into());
     }
     if let (true, Some(ci)) = (flags.has("--ci-socket"), &ci_socket) {
@@ -1493,11 +1533,15 @@ mod tests {
 
     fn render(dir: &Path, file: &MachineFile) -> Result<String> {
         let state = tempfile::tempdir().unwrap();
+        render_in(dir, state.path(), file, false)
+    }
+
+    fn render_in(dir: &Path, state: &Path, file: &MachineFile, ephemeral: bool) -> Result<String> {
         render_external_toml(&TomlInputs {
             file,
             spec: &resolve_profile(file)?,
             dir: &MachineDir::new(dir),
-            state_dir: state.path(),
+            state_dir: state,
             serial_a: Path::new("/s/a.sock"),
             serial_b: Path::new("/s/b.sock"),
             nvram_path: Path::new("/s/nvram.raw"),
@@ -1505,7 +1549,7 @@ mod tests {
             prom_path: None,
             display: false,
             no_audio: true,
-            ephemeral: false,
+            ephemeral,
             prom_only: false,
             guest_stream: None,
         })
@@ -1601,6 +1645,92 @@ mod tests {
             .to_string();
         assert!(error.contains("exit status: 3"), "{error}");
         assert!(error.contains("no PROM here"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_overlay_writes_stay_with_their_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        fs::write(dir.join("a.raw"), [1u8; 512]).unwrap();
+        fs::write(dir.join("b.raw"), [2u8; 512]).unwrap();
+        let file = origin200_with_disk("a.raw", true);
+        render_in(dir, dir, &file, false).unwrap();
+        assert!(dir.join("state/disks/disk-1.raw.base/base.json").is_file());
+        let writes = dir.join("state/disks/disk-1.raw.overlay");
+        fs::write(&writes, b"saved").unwrap();
+        render_in(dir, dir, &file, false).unwrap();
+
+        let other = origin200_with_disk("b.raw", true);
+        for ephemeral in [false, true] {
+            let scratch = tempfile::tempdir().unwrap();
+            let state = if ephemeral { scratch.path() } else { dir };
+            let error = render_in(dir, state, &other, ephemeral).unwrap_err();
+            assert!(error.to_string().contains("a.raw"), "{error}");
+        }
+
+        let scratch = tempfile::tempdir().unwrap();
+        render_in(dir, scratch.path(), &file, true).unwrap();
+        let copy = scratch.path().join("state/disks/disk-1.raw.overlay");
+        assert_eq!(fs::read(&copy).unwrap(), b"saved");
+        fs::write(&copy, b"thrown away").unwrap();
+        assert_eq!(fs::read(&writes).unwrap(), b"saved");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chd_writes_of_the_built_in_engine_are_not_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        fs::create_dir(dir.join("state")).unwrap();
+        fs::write(dir.join("base.chd"), b"base").unwrap();
+        let file = origin200_with_disk("base.chd", true);
+        let built_in = crate::overlay::machine_disks(dir, &file, false).unwrap();
+        fs::write(&built_in.diffs[0].1, b"built-in").unwrap();
+        built_in.attached().unwrap();
+
+        let error = render_in(dir, dir, &file, false).unwrap_err();
+        assert!(error.to_string().contains("built-in"), "{error}");
+        let scratch = tempfile::tempdir().unwrap();
+        render_in(dir, scratch.path(), &file, true).unwrap();
+        let copy = scratch.path().join("state/disks/disk-1.chd.diff.chd");
+        assert_eq!(fs::read(copy).unwrap(), b"built-in");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_disk_that_keeps_writes_runs_without_ci_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("disk.raw"), [0u8; 512]).unwrap();
+        let bin = dir.path().join("iris");
+        let args = dir.path().join("args");
+        fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --help ]; then echo '  --ci'; echo '  --ci-socket <P>'; exit; fi\necho \"$@\" > {}\nexit 1\n",
+                args.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        let options = ExternalOptions {
+            bin,
+            display: false,
+            hold: false,
+            no_audio: true,
+            ephemeral: false,
+            prom_only: false,
+            gdb_port: None,
+            guest_stream: None,
+            extra_args: vec![],
+        };
+        for (overlay, ci) in [(true, false), (false, true)] {
+            let file = origin200_with_disk("disk.raw", overlay);
+            assert!(launch(dir.path(), dir.path(), &file, &options, Arc::new(|_| {})).is_err());
+            let passed = fs::read_to_string(&args).unwrap();
+            assert_eq!(passed.contains("--ci"), ci, "{passed}");
+        }
     }
 
     #[test]

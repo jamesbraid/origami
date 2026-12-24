@@ -1,6 +1,9 @@
 //! Where guest writes go when a disk image must not be written: Iris CHD diff
 //! paths with their initialization receipts, and links for disposable runs and raw disks.
 
+// A build without the built-in engine uses only what a separate iris program needs.
+#![cfg_attr(not(feature = "runner"), allow(dead_code))]
+
 use origami_machine::protected_media::BaseIdentity;
 use origami_machine::{Drive, MachineFile, Result};
 use std::io::Write;
@@ -328,11 +331,20 @@ fn raw_writes(machine: &Path, drive: &Drive, base: &Path) -> Result<PathBuf> {
     Ok(base.to_path_buf())
 }
 
+/// A separate iris program's diff of a CHD drive. The built-in engine keeps its own elsewhere.
+fn external_diff(machine: &Path, drive: &Drive, base: &Path) -> PathBuf {
+    beside(&link_path(machine, drive, base), ".diff.chd")
+}
+
 /// Refuse changes in `state/disks` for this target that a start would leave out.
-fn refuse_unused_writes(machine: &Path, drive: &Drive, base: &Path) -> Result<()> {
-    let own = beside(&link_path(machine, drive, base), ".overlay");
+fn refuse_unused_writes(machine: &Path, drive: &Drive, base: &Path, external: bool) -> Result<()> {
+    let own = if !origami_machine::is_chd(base) {
+        Some(beside(&link_path(machine, drive, base), ".overlay"))
+    } else {
+        external.then(|| external_diff(machine, drive, base))
+    };
     for writes in origami_machine::iris_disk_writes(machine, drive.target)? {
-        if origami_machine::is_chd(base) || writes != own {
+        if Some(&writes) != own.as_ref() {
             return Err(format!(
                 "{} holds changes to the disk at target {} that do not go with {}; attach \
                  the image they belong to, or move them away to start without them",
@@ -387,7 +399,7 @@ fn claim_raw_writes(machine: &Path, link: &Path, base: &Path) -> Result<()> {
 pub(crate) fn machine_disks(machine: &Path, file: &MachineFile, private: bool) -> Result<Disks> {
     for drive in file.drive.iter().filter(|drive| drive.overlay) {
         let base = origami_machine::resolve(machine, &drive.image);
-        refuse_unused_writes(machine, drive, &base)?;
+        refuse_unused_writes(machine, drive, &base, false)?;
     }
     let pending = prepare(machine, file, private)?;
     let mut disks = Disks {
@@ -412,11 +424,56 @@ pub(crate) fn machine_disks(machine: &Path, file: &MachineFile, private: bool) -
     Ok(disks)
 }
 
+/// The disks of a run by a separate iris program, which keeps all writes in `state/disks`.
+pub(crate) fn external_disks(machine: &Path, file: &MachineFile) -> Result<MachineFile> {
+    let mut file = file.clone();
+    for drive in &mut file.drive {
+        if drive.kind != "disk" || !drive.overlay {
+            continue;
+        }
+        let base = origami_machine::resolve(machine, &drive.image);
+        refuse_unused_writes(machine, drive, &base, true)?;
+        let path = if origami_machine::is_chd(&base) {
+            if let Some(diff) = saved_diff(machine, drive, &base)? {
+                return Err(format!(
+                    "{} holds changes to {} made by the built-in engine, which an external \
+                     iris does not read; run it without --iris, or move the changes away",
+                    diff.display(),
+                    base.display()
+                )
+                .into());
+            }
+            link_path(machine, drive, &base)
+        } else {
+            let path = raw_writes(machine, drive, &base)?;
+            if path != base {
+                claim_raw_writes(machine, &path, &base)?;
+            }
+            path
+        };
+        if path != base {
+            link_image(&path, &base)?;
+            drive.image = path.to_string_lossy().into_owned();
+        }
+    }
+    Ok(file)
+}
+
 /// Send every disk's writes to `scratch`, starting from the machine's saved ones.
 pub(crate) fn disposable_disks(
     scratch: &Path,
     machine: &Path,
     file: &MachineFile,
+) -> Result<Disks> {
+    disposable(scratch, machine, file, false)
+}
+
+/// `disposable_disks` for either engine; `external` is a separate iris program.
+pub(crate) fn disposable(
+    scratch: &Path,
+    machine: &Path,
+    file: &MachineFile,
+    external: bool,
 ) -> Result<Disks> {
     // A running machine is writing these disks, so nothing can be read from them.
     if file.drive.iter().any(|drive| drive.kind == "disk")
@@ -442,13 +499,26 @@ pub(crate) fn disposable_disks(
             continue;
         }
         if drive.overlay {
-            refuse_unused_writes(machine, drive, &base)?;
+            refuse_unused_writes(machine, drive, &base, external)?;
         }
         let link = link_path(scratch, drive, &base);
         link_image(&link, &base)?;
         if origami_machine::is_chd(&base) {
             let diff = beside(&link, ".diff.chd");
-            if let Some(saved) = saved_diff(machine, drive, &base)? {
+            let mut saved = saved_diff(machine, drive, &base)?;
+            let own = external_diff(machine, drive, &base);
+            if external && drive.overlay && present(&own)? {
+                if let Some(other) = saved.replace(own.clone()) {
+                    return Err(format!(
+                        "{} and {} both hold changes to {}; move one away",
+                        own.display(),
+                        other.display(),
+                        base.display()
+                    )
+                    .into());
+                }
+            }
+            if let Some(saved) = saved {
                 std::fs::copy(saved, &diff)?;
             }
             disks.diffs.push((drive.target, diff));

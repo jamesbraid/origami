@@ -197,9 +197,15 @@ instead keeps the `.diff.chd`.
 The built-in iris engine keeps `--overlay` writes in the machine directory too,
 with the same check: for a CHD in `state/iris-overlays/`, and for a raw image in
 `state/disks/`. It also refuses to start when the writes in `state/disks/` belong
-to another image, or were made by a separate iris program, which does not record
-the image. The writes stay where they are. On Windows it still writes
-beside the image, in a `.diff.chd` or `.overlay` file.
+to another image, or have no record of their image. The writes stay where they
+are. On Windows it still writes beside the image, in a `.diff.chd` or
+`.overlay` file.
+
+A separate iris program (`--iris`) records the image too, so either engine
+continues from the other's raw-image writes. CHD writes are not shared: each
+refuses a start that would leave out the other's. iris discards raw-image
+writes in its `--ci` mode, so a run that keeps or reads them goes without it,
+and has no screenshot or media change.
 
 Older versions kept the `--overlay` writes of a CHD in `irix.chd.diff.chd`. A
 machine that finds that file beside the image keeps using it, and iris does the

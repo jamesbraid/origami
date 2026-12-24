@@ -87,6 +87,9 @@ Fixes:
   listed them. A machine with shares cannot have both, and is refused.
 - External iris: a start that fails shows iris's exit status and last lines.
   It could say only that the process exited.
+- External iris: `--overlay` writes stay with their image, and a disposable run
+  starts from them. For a raw image, `screen shot` and changing a CD do not
+  work on those runs.
 
 These come with QEMU sgi-origami 11.1.90-18.
 
