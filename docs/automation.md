@@ -128,8 +128,9 @@ origami disk cat my-o200 /etc/hosts
 origami disk get my-o200 /unix ./unix
 ```
 
-For an IRIX disk that starts X, `disk info` also gives the login screen it will
-show: `clogin`, or `plain xdm` when the desktop is not fully installed.
+For an IRIX disk, `disk info` also gives the login screen it will show:
+`clogin`, `plain xdm` when the desktop is not fully installed, `none` when X is
+not installed or `windowsystem` is off, or `unknown` when it cannot tell.
 
 ## Built-in MCP server
 

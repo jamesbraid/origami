@@ -90,20 +90,29 @@ pub fn info(target: &Path) -> Result<(Value, String)> {
         })
         .collect();
     let os = detected.to_string();
-    let login = disk_detect::mount_any(&dev, img.size)
-        .ok()
-        .and_then(|(vols, _)| {
-            let flag = |name: &str| {
-                let mut text = Vec::new();
-                vols.copy_file(&format!("/etc/config/{name}"), &mut text)
-                    .is_ok_and(|_| text.trim_ascii() == b"on")
-            };
-            login_screen(
-                flag("windowsystem"),
-                vols.resolve("/usr/Cadmin/bin/clogin").is_ok(),
-                flag("visuallogin"),
-            )
-        });
+    // Always said for IRIX: people take a missing line to mean the greeter is fine.
+    let login = os.starts_with("IRIX").then(|| {
+        let (vols, _) = disk_detect::mount_any(&dev, img.size)
+            .map_err(|e| format!("cannot read the filesystem: {e}"))?;
+        let exists = |path: &str| vols.resolve(path).is_ok();
+        let flag = |name: &str| {
+            let path = format!("/etc/config/{name}");
+            let mut text = Vec::new();
+            if exists(&path) {
+                vols.copy_file(&path, &mut text)
+                    .map_err(|e| format!("cannot read {path}: {e}"))?;
+            }
+            Ok::<_, String>(text.trim_ascii() == b"on")
+        };
+        Ok::<_, String>(login_screen(
+            exists("/usr/bin/X11/xdm"),
+            // /usr/bin/X11/X refuses to run with this off, whatever starts xdm.
+            flag("windowsystem")?,
+            exists("/usr/Cadmin/bin/clogin"),
+            flag("visuallogin")?,
+        ))
+    });
+    let login = login.map(|found| found.unwrap_or_else(|why| format!("unknown ({why})")));
     let mut val = json!({
         "path": path.display().to_string(),
         "format": img.format.to_string(),
@@ -122,7 +131,7 @@ pub fn info(target: &Path) -> Result<(Value, String)> {
         os
     );
     if let Some(login) = login {
-        val["login_screen"] = json!(login);
+        val["login_screen"] = json!(&login);
         text.push_str(&format!("login screen: {login}\n"));
     }
     if !backing_chain.is_empty() {
@@ -145,14 +154,21 @@ pub fn info(target: &Path) -> Result<(Value, String)> {
     Ok((val, text))
 }
 
-/// What an IRIX disk that starts X puts up to log in. Its Xlogin script needs
-/// both clogin and the visuallogin flag, or leaves the plain xdm login up.
-fn login_screen(x: bool, clogin: bool, visuallogin: bool) -> Option<&'static str> {
-    match (x, clogin, visuallogin) {
-        (false, ..) => None,
-        (_, false, _) => Some("plain xdm (no /usr/Cadmin/bin/clogin: desktop not fully installed)"),
-        (_, _, false) => Some("plain xdm (visuallogin is off)"),
-        _ => Some("clogin"),
+/// What an IRIX disk puts up to log in. Its Xlogin script needs both clogin
+/// and the visuallogin flag, or leaves the plain xdm login up.
+fn login_screen(xdm: bool, starts: bool, clogin: bool, visuallogin: bool) -> String {
+    if !xdm {
+        return "none (X is not installed: no /usr/bin/X11/xdm)".into();
+    }
+    let greeter = match (clogin, visuallogin) {
+        (false, _) => "plain xdm (no /usr/Cadmin/bin/clogin: desktop not fully installed)",
+        (_, false) => "plain xdm (visuallogin is off)",
+        _ => "clogin",
+    };
+    if starts {
+        greeter.into()
+    } else {
+        format!("none (windowsystem is off; turned on it would show {greeter})")
     }
 }
 
@@ -324,15 +340,13 @@ mod tests {
     }
 
     #[test]
-    fn a_disk_without_clogin_is_reported_as_plain_xdm() {
-        assert_eq!(login_screen(true, true, true), Some("clogin"));
-        assert!(login_screen(true, false, true)
-            .unwrap()
-            .contains("no /usr/Cadmin"));
-        assert!(login_screen(true, true, false)
-            .unwrap()
-            .contains("visuallogin"));
-        assert_eq!(login_screen(false, false, false), None);
+    fn every_irix_disk_gets_a_plain_login_screen_answer() {
+        assert_eq!(login_screen(true, true, true, true), "clogin");
+        assert!(login_screen(true, true, false, true).contains("no /usr/Cadmin"));
+        assert!(login_screen(true, true, true, false).contains("visuallogin"));
+        let off = login_screen(true, false, true, true);
+        assert!(off.starts_with("none (windowsystem is off"), "{off}");
+        assert!(login_screen(false, false, false, false).contains("X is not installed"));
     }
 
     #[test]

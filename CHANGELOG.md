@@ -56,6 +56,8 @@ Fixes:
 - `guest cp` names the local file it cannot read or write.
 - `run -d` says that a signal cancelled the start. A slow start under a
   caller's time limit looked as if Origami had given up.
+- `disk info` gives a login screen line for every IRIX disk, saying so
+  when there is none or it cannot tell.
 
 These come with QEMU sgi-origami 11.1.90-18.
 
