@@ -713,7 +713,7 @@ the old disk.
 copy, edit and run. To append options instead, add them to `machine.toml`:
 
 ```toml
-[qemu]
+[engine.private]
 extra-args = ["-d", "guest_errors", "-D", "qemu.log"]
 ```
 
