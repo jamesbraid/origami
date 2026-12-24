@@ -394,6 +394,33 @@ fn start_refuses_a_machine_whose_on_disk_memory_changed_after_open() {
 // Private creation publishes with renameat2, which only Linux and Android have.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
+fn android_does_not_offer_an_engine_it_would_not_start_the_machine_on() {
+    let root = tempfile::tempdir().unwrap();
+    let (_, _, key) = shared_qemu_machine(root.path());
+    let iris = QemuTestEngine::with_engine("iris", "octane2");
+    let core = Core::new(
+        android_config(root.path()),
+        vec![Arc::new(QemuTestEngine::new()), Arc::new(iris)],
+        None,
+    )
+    .unwrap();
+    let options = core
+        .open_machine(&key)
+        .unwrap()
+        .engine_options(&[])
+        .unwrap();
+    let refused = |option: &crate::EngineOption| {
+        let unsupported = super::super::android_machines::unsupported_problem();
+        option.problems.iter().any(|p| p.message == unsupported)
+    };
+    assert_eq!(
+        options.iter().map(refused).collect::<Vec<_>>(),
+        [false, true]
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
 fn start_refuses_an_unapproved_product_changed_after_open() {
     let root = tempfile::tempdir().unwrap();
     let (first, second, key) = shared_qemu_machine(root.path());

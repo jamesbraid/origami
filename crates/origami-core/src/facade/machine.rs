@@ -781,8 +781,20 @@ impl Machine {
     /// would refuse, leave out or replace. May start the engines' programs.
     pub fn engine_options(&self, stand_ins: &[String]) -> CoreResult<Vec<crate::EngineOption>> {
         let engines: Vec<_> = self.inner.shared.engines.iter().map(|e| &**e).collect();
-        crate::engine_options(&engines, self.inner.dir.path(), stand_ins)
-            .map_err(CoreError::machine)
+        let mut options = crate::engine_options(&engines, self.inner.dir.path(), stand_ins)
+            .map_err(CoreError::machine)?;
+        let product = self.inner.model.lock().unwrap().product.clone();
+        for option in &mut options {
+            // Android would move the machine there and then refuse to start it.
+            let held = self.inner.shared.android_memory.enforces(&option.engine);
+            if held && !android_machines::is_supported_machine(&option.engine, &product) {
+                let message = android_machines::unsupported_problem();
+                option
+                    .problems
+                    .push(Problem::new("product", "system", message));
+            }
+        }
+        Ok(options)
     }
 
     /// Whether SGI sold the machine this way. May start the engine's program.
