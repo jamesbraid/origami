@@ -348,7 +348,9 @@ impl Engine for Listed {
 
 /// A machine of `preset` from the fixture list, made with its default pipes.
 fn listed_machine(root: &Path, engine: &Listed, preset: &str) -> PathBuf {
-    let offering = origami_machine::preset(&engine.machines, preset).unwrap();
+    let build = || engine.machines.configuration(&preset.parse().unwrap());
+    let offering = origami_machine::preset(&engine.machines, preset);
+    let offering = offering.ok().or_else(build).unwrap();
     let pipes = origami_machine::graphics::select(&offering, &Default::default()).unwrap();
     let prom = root.join("prom.bin");
     fs::write(&prom, vec![0; 1024 * 1024]).unwrap();
@@ -500,6 +502,76 @@ fn a_new_address_is_in_the_nvram_once_every_change_is_made() {
     };
     apply_change(&engine, &dir, &Change::SetNetwork(network)).unwrap();
     assert_eq!(nvram(), b"08:00:69:01:02:04");
+}
+
+#[test]
+fn what_is_in_the_first_module_stays_there_with_one_module_or_two() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Listed::new();
+    let dir = listed_machine(root.path(), &engine, "onyx2-rack.2-2");
+    set_mark(&dir, "io3-kona-flash", 3);
+    set_mark(&dir, "io7-kona-flash", 7);
+    let marks = || ["1-io3-kona-flash", "1-io7-kona-flash"].map(|name| mark(&dir, name));
+    let image = root.path().join("disk.img");
+    fs::write(&image, vec![0; 512]).unwrap();
+    apply_change(&engine, &dir, &attach(&image, 3)).unwrap();
+    let drive = || format!("{:?}", open(&engine, &dir).unwrap().file.drive);
+    let attached = drive();
+
+    let add = [ModuleEdit::Set(module("2", "onyx2", &[2, 2]))];
+    change_modules(&engine, &dir, &add).unwrap();
+    assert_eq!(marks(), [Some(3), Some(7)]);
+    assert_eq!(mark(&dir, "2-io3-kona-flash"), Some(0));
+    change_modules(&engine, &dir, &[ModuleEdit::Remove("2".into())]).unwrap();
+    assert_eq!(marks(), [Some(3), Some(7)]);
+    assert_eq!(drive(), attached);
+}
+
+#[test]
+fn a_new_module_takes_the_place_of_one_that_moves_in_the_same_change() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Listed::new();
+    let dir = listed_machine(root.path(), &engine, "origin3200");
+    let i_brick = |at: &str| ModuleEdit::Set(module(at, "i-brick", &[]));
+    let swap = [ModuleEdit::Remove("001i14".into()), i_brick("001i11")];
+    change_modules(&engine, &dir, &swap).unwrap();
+    set_mark(&dir, "001i11-nvram0", 9);
+    let (from, to) = ("001i11".into(), "001i17".into());
+    let change = [ModuleEdit::Move { from, to }, i_brick("001i11")];
+    change_modules(&engine, &dir, &change).unwrap();
+    assert_eq!(mark(&dir, "001i17-nvram0"), Some(9));
+    assert_eq!(mark(&dir, "001i11-nvram0"), Some(0));
+}
+
+#[test]
+fn a_setting_for_a_board_stays_with_its_module() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Listed::new();
+    let dir = listed_machine(root.path(), &engine, "origin300.2-2");
+    let record = |name: &str| {
+        let path = root.path().join(name);
+        fs::write(&path, vec![0; 512]).unwrap();
+        dunce::canonicalize(path).unwrap().display().to_string()
+    };
+    let (first, second) = (record("first"), record("second"));
+    let settings = [
+        ("board-eeprom.0", &first),
+        ("chassis-eeprom.0", &first),
+        ("board-eeprom.3", &second),
+        ("chassis-eeprom.3", &second),
+        ("spd-eeprom.2", &second),
+    ];
+    let settings = settings.map(|(name, value)| (name.to_string(), value.clone()));
+    apply_change(&engine, &dir, &Change::SetSettings(settings.into())).unwrap();
+
+    let report = change_modules(&engine, &dir, &[ModuleEdit::Remove("1".into())]).unwrap();
+    let inputs = open(&engine, &dir).unwrap().file.machine.inputs;
+    let kept = ["board-eeprom.1", "chassis-eeprom.1", "spd-eeprom.0"];
+    assert!(inputs.keys().eq(kept), "{inputs:?}");
+    assert!(inputs.values().all(|value| *value == second), "{inputs:?}");
+    let text: Vec<_> = report.lines.iter().map(|line| &*line.text).collect();
+    let gone = format!("board-eeprom.0={first} went with its module");
+    assert!(text.contains(&&*gone), "{text:?}");
 }
 
 #[test]

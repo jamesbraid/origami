@@ -662,11 +662,21 @@ fn numbered(name: &str) -> (&str, &str) {
 }
 
 /// Name `stores` by module and place in it. An engine numbers them through the
-/// machine, so its numbers follow the order the modules are listed in.
-fn place_stores(stores: &mut [Store]) {
+/// machine, so its numbers follow the order the modules are listed in; one of a
+/// board in `slots` has the slot's name, which has the slot's own number.
+fn place_stores(stores: &mut [Store], slots: &[String]) {
     let mut seen: Vec<(String, String)> = vec![];
     for store in stores {
         let Some(at) = &store.at else { continue };
+        let of_slot = |slot: &&String| {
+            let rest = store.name.strip_prefix(slot.as_str());
+            rest.is_some_and(|rest| rest.starts_with('-'))
+        };
+        if slots.iter().any(|slot| of_slot(&slot)) {
+            let own = counted(&store.name).map_or(&*store.name, |(_, own)| own);
+            store.place = Some(format!("{at}-{own}"));
+            continue;
+        }
         let (start, end) = numbered(&store.name);
         let kind = (at.clone(), format!("{start}#{end}"));
         let number = seen.iter().filter(|known| **known == kind).count();
@@ -797,12 +807,16 @@ impl Description {
             let stores = config.stores.iter_mut().map(|store| &mut store.at);
             let lines = config.serial_lines.iter_mut().map(|line| &mut line.at);
             let slots = slots(&mut config.graphics, &mut config.board_slots);
+            let buses = config.scsi_buses.iter_mut().map(|bus| &mut bus.at);
             stores
                 .chain(lines)
+                .chain(buses)
                 .chain(slots.map(|slot| slot.at))
                 .for_each(|at| *at = Some(only.at.clone()));
         }
-        place_stores(&mut config.stores);
+        let names = slots(&mut config.graphics, &mut config.board_slots);
+        let names: Vec<_> = names.map(|slot| slot.name.clone()).collect();
+        place_stores(&mut config.stores, &names);
         for slot in slots(&mut config.graphics, &mut config.board_slots) {
             // `m1-io5` is in the second module of the list.
             if counted(slot.name).is_some_and(|(kind, _)| kind == "m") {

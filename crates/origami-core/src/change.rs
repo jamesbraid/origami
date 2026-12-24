@@ -536,16 +536,25 @@ impl Staged<'_> {
         }
         let new = machines.build(&file.machine)?;
         let (old, new, moved) = (&old, &new, &moved);
-        Relocated { old, new, moved }.apply(&mut file)?;
+        for setting in (Relocated { old, new, moved }).apply(&mut file)? {
+            self.report.note(format!("{setting} went with its module"));
+        }
         self.file = file;
         self.moves.extend(stores::renames(old, moved));
-        let lacks = |store: &&describe::Store| {
+        let mut missing = vec![];
+        for store in &new.stores {
             let file = store.file();
-            !self.moves.iter().any(|(_, to)| *to == file)
-                && !self.dir.join("state").join(&file).is_file()
-        };
-        let missing: Vec<_> = new.stores.iter().filter(lacks).collect();
-        stores::add(
+            if self.moves.iter().any(|(_, to)| *to == file) {
+                continue;
+            }
+            // One that moves away frees its name only with the machine file.
+            if self.moves.iter().any(|(from, _)| *from == file) {
+                missing.push((store, format!("{file}.new")));
+            } else if !stores::state_path(self.dir, store).is_file() {
+                missing.push((store, file));
+            }
+        }
+        stores::add_as(
             &EngineStores(self.engine),
             self.dir,
             new,
@@ -553,9 +562,13 @@ impl Staged<'_> {
             "state.modules",
             (change.boot_prom.as_deref(), change.io_prom.as_deref()),
         )?;
-        for store in missing {
-            self.created.push(stores::state_path(self.dir, store));
-            self.report.detail(format!("made state/{}", store.file()));
+        for (store, made) in missing {
+            let file = store.file();
+            self.created.push(self.dir.join("state").join(&made));
+            self.report.detail(format!("made state/{file}"));
+            if made != file {
+                self.moves.push((made, file));
+            }
         }
         self.check()?;
         for store in &old.stores {

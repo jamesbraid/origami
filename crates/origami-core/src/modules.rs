@@ -6,7 +6,7 @@ use crate::Report;
 use origami_engine::Engine;
 use origami_machine::describe::{self, MachineType, ModuleType, Problem, SerialLine};
 use origami_machine::modules::{Cable, Module};
-use origami_machine::{vocabulary, Build, Error, MachineFile, Result};
+use origami_machine::{settings, vocabulary, Build, Error, MachineFile, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -321,6 +321,11 @@ impl Relocated<'_> {
     /// The node board that was called `name`.
     fn board(&self, name: &str) -> Option<String> {
         let place = self.old.board_names().iter().position(|b| b == name)?;
+        self.new.board_names().into_iter().nth(self.node(place)?)
+    }
+
+    /// The number the node board `place` has now.
+    fn node(&self, place: usize) -> Option<usize> {
         let mut left = place;
         let module = self.old.modules.iter().find(|module| {
             let here = left < module.nodes.len();
@@ -331,16 +336,61 @@ impl Relocated<'_> {
         let mut before = 0;
         for now in &self.new.modules {
             if now.at == at && left < now.nodes.len() {
-                return self.new.board_names().into_iter().nth(before + left);
+                return Some(before + left);
             }
             before += now.nodes.len();
         }
         None
     }
 
+    /// The name of the setting `key` for the part it is about, which may have
+    /// another number now; none where that part is gone.
+    fn setting(&self, key: &str) -> Result<Option<String>> {
+        let (name, slot) = settings::split(key);
+        let slots = |build: &Build| {
+            build
+                .setting(name)
+                .and_then(|setting| setting.slots.clone())
+        };
+        let (Some(slot), Some(old)) = (slot, slots(self.old)) else {
+            return Ok(Some(key.into()));
+        };
+        let label = old.keys.iter().position(|key| key == slot);
+        let label = label.and_then(|index| old.labels.get(index));
+        // As in `node 1 DIMM 0`.
+        let part = label.and_then(|label| label.strip_prefix("node ")?.split_once(' '));
+        let part = part.and_then(|(node, part)| Some((node.parse().ok()?, part)));
+        let Some((node, part)) = part else {
+            let places = |build: &'_ Build| build.modules.iter().map(|m| m.at.clone()).collect();
+            let (old, new): (Vec<String>, Vec<String>) = (places(self.old), places(self.new));
+            if old == new {
+                return Ok(Some(key.into()));
+            }
+            let error = "is for a part that a change of the modules would give another number";
+            let error = format!("the setting {key} {error}; take it out of machine.toml first");
+            return Err(refuse("module", "system", error));
+        };
+        let new = slots(self.new)
+            .zip(self.node(node))
+            .and_then(|(new, node)| {
+                let label = format!("node {node} {part}");
+                let index = new.labels.iter().position(|other| *other == label)?;
+                new.keys.get(index).cloned()
+            });
+        Ok(new.map(|slot| format!("{name}.{slot}")))
+    }
+
     /// Give what `file` says about a part the name the part has now, and refuse
-    /// what an engine's own numbers would put in another module.
-    pub fn apply(&self, file: &mut MachineFile) -> Result<()> {
+    /// what an engine's own numbers would put in another module. Returns the
+    /// settings of the parts that are gone.
+    pub fn apply(&self, file: &mut MachineFile) -> Result<Vec<String>> {
+        let mut gone = vec![];
+        for (key, value) in std::mem::take(&mut file.machine.inputs) {
+            match self.setting(&key)? {
+                Some(key) => _ = file.machine.inputs.insert(key, value),
+                None => gone.push(format!("{key}={value}")),
+            }
+        }
         if let Some(console) = &mut file.machine.console {
             *console = self.line(console).unwrap_or_else(|| console.clone());
         }
@@ -348,6 +398,9 @@ impl Relocated<'_> {
             port.name = self.line(&port.name).unwrap_or_else(|| port.name.clone());
         }
         for on in &mut file.peripheral {
+            on.line = self.line(&on.line).unwrap_or_else(|| on.line.clone());
+        }
+        for on in &mut file.number_file {
             on.line = self.line(&on.line).unwrap_or_else(|| on.line.clone());
         }
         for part in &mut file.part {
@@ -404,7 +457,7 @@ impl Relocated<'_> {
                 None => (),
             }
         }
-        Ok(())
+        Ok(gone)
     }
 
     /// What the slot that was called `name` is called now, or the module it
@@ -457,6 +510,8 @@ mod tests {
             [_] => json!({"name": "io5"}),
             _ => json!({"name": format!("m{index}-io5"), "at": at}),
         };
+        // One slot is in whichever module is listed first.
+        let first = json!({"name": "pci1", "at": places[0]});
         let pipe = |(index, at): (usize, &&str)| {
             let mut slot = slot((index, at));
             slot["name"] = slot["name"].as_str().unwrap().replace("io5", "io3").into();
@@ -489,7 +544,7 @@ mod tests {
                 "population": vec![2; places.len()],
                 "modules": modules.collect::<Vec<_>>(),
                 "serial-lines": places.iter().enumerate().map(line).collect::<Vec<_>>(),
-                "board-slots": places.iter().enumerate().map(slot).collect::<Vec<_>>(),
+                "board-slots": places.iter().enumerate().map(slot).chain([first]).collect::<Vec<_>>(),
                 "graphics": {
                     "max-pipes": 1, "headless": true,
                     "slots": places.iter().enumerate().map(pipe).collect::<Vec<_>>(),
@@ -544,5 +599,16 @@ mod tests {
         let error = change(&["1", "3", "4"], &["1", "3"], &[]).unwrap_err();
         assert!(error.to_string().contains("in the module at 4"), "{error}");
         assert_eq!(file.peripheral[0].line, "4/elsc");
+
+        file.board[0].slot = "4/pci1".into();
+        let (old, new) = (&rack(&["4"]), &rack(&["1", "4"]));
+        let error = Relocated {
+            old,
+            new,
+            moved: &[],
+        }
+        .apply(&mut file)
+        .unwrap_err();
+        assert!(error.to_string().contains("in the module at 4"), "{error}");
     }
 }

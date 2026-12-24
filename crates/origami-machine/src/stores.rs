@@ -103,6 +103,19 @@ pub fn add(
     build: &Build,
     missing: &[&Store],
     staging: &str,
+    proms: (Option<&Path>, Option<&Path>),
+) -> Result<()> {
+    let missing: Vec<_> = missing.iter().map(|item| (*item, item.file())).collect();
+    add_as(stores, dir, build, &missing, staging, proms)
+}
+
+/// [`add`], with the name under `state/` that each store gets.
+pub fn add_as(
+    stores: &dyn StorePreparer,
+    dir: &Path,
+    build: &Build,
+    missing: &[(&Store, String)],
+    staging: &str,
     (boot_prom, io_prom): (Option<&Path>, Option<&Path>),
 ) -> Result<()> {
     let staging = dir.join(staging);
@@ -117,8 +130,8 @@ pub fn add(
     let result = (|| -> Result<()> {
         stores.create_stores(build, &boot_prom, io_prom.as_deref(), &staging)?;
         std::fs::create_dir_all(dir.join("state"))?;
-        for item in missing {
-            let to = state_path(dir, item);
+        for (item, name) in missing {
+            let to = dir.join("state").join(name);
             std::fs::rename(staging.join(item.file()), to)?;
         }
         Ok(())
