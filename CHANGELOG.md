@@ -20,6 +20,8 @@ Fixes:
   right after a match.
 - Commands run at the same moment no longer say a running `--ephemeral`
   machine is not running.
+- Starting or changing a stopped machine no longer fails with "stop the
+  machine before" because another command was looking at it.
 - O2: a new machine starts with the right date.
 - O2: rebooting from IRIX reaches the PROM again. It stalled as IRIX went
   down, and the machine had to be reset.

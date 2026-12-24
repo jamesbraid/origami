@@ -195,15 +195,35 @@ pub fn try_lock_for_edit(dir: &Path) -> Result<Option<EditLock>> {
         .create(true)
         .truncate(false)
         .open(dir.join("state/machine.lock"))?;
-    if let Err(error) = file.try_lock() {
-        return match error {
-            std::fs::TryLockError::WouldBlock => Ok(None),
-            std::fs::TryLockError::Error(error) => Err(error.into()),
-        };
+    if !lock_past_askers(&file)? {
+        return Ok(None);
     }
     // Holding the lock proves any runner that named itself here is gone.
     let _ = fs::remove_file(dir.join("state/runner.pid"));
     Ok(Some(EditLock(file, Some(dunce::canonicalize(dir)?))))
+}
+
+/// Lock `file` exclusively unless a runner or an edit holds it. [`is_locked`]
+/// shares it for a moment: not every platform can ask about a lock without it.
+fn lock_past_askers(file: &fs::File) -> io::Result<bool> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(true),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+            Err(fs::TryLockError::WouldBlock) => {}
+        }
+        // An owner holds it exclusively, so sharing it fails too.
+        match file.try_lock_shared() {
+            Ok(()) => file.unlock()?,
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+            Err(fs::TryLockError::WouldBlock) => return Ok(false),
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 /// Summary of private runs that ended without an exit record.
@@ -864,6 +884,28 @@ mod tests {
         assert_eq!(held, 0);
         let _runner = lock_for_edit(dir.path(), "testing").unwrap();
         assert!(is_locked(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn asking_about_a_lock_does_not_make_an_edit_find_it_held() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(lock_for_edit(dir.path(), "testing").unwrap());
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let refused = std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                        is_locked(dir.path()).unwrap();
+                    }
+                });
+            }
+            let refused = (0..500)
+                .filter(|_| try_lock_for_edit(dir.path()).unwrap().is_none())
+                .count();
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            refused
+        });
+        assert_eq!(refused, 0);
     }
 
     #[cfg(target_os = "linux")]
