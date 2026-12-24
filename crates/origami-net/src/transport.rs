@@ -129,11 +129,23 @@ impl Conn {
     }
 
     pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
-        match self {
+        let done = match self {
             Conn::Tcp(s) => s.shutdown(how),
             #[cfg(unix)]
             Conn::Unix(s) => s.shutdown(how),
-        }
+        };
+        #[cfg(windows)]
+        self.cancel_io();
+        done
+    }
+
+    /// Windows' `shutdown` leaves a blocked send waiting for the peer to read.
+    #[cfg(windows)]
+    fn cancel_io(&self) {
+        use std::os::windows::io::AsRawSocket;
+        let Conn::Tcp(s) = self;
+        // SAFETY: the socket is open, and a null overlapped means all its I/O.
+        unsafe { winsock::CancelIoEx(s.as_raw_socket() as usize, std::ptr::null_mut()) };
     }
 }
 
@@ -152,6 +164,11 @@ mod winsock {
     #[link(name = "ws2_32")]
     extern "system" {
         pub fn WSAPoll(fds: *mut PollFd, count: u32, timeout_ms: i32) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        pub fn CancelIoEx(file: usize, overlapped: *mut std::ffi::c_void) -> i32;
     }
 }
 
