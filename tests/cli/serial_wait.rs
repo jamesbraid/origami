@@ -2,7 +2,9 @@
 
 use crate::support::{self, create, run, Running};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 /// A running machine whose guest plays `script`.
 fn started(root: &Path, script: &str, extra: &[&str]) -> (PathBuf, Running) {
@@ -62,4 +64,68 @@ fn a_guest_that_powers_off_ends_the_wait_with_exit_4() {
     assert_eq!(ended.status.code(), Some(4), "{ended:?}");
     let error = String::from_utf8_lossy(&ended.stderr);
     assert!(error.contains("the guest powered off"), "{error}");
+}
+
+/// A guest that says two words together once it hears from the host.
+const TWO_WORDS: &str = "in go\noutln onetwo\n";
+
+#[test]
+fn a_scenario_sees_output_right_after_a_match() {
+    let root = tempfile::tempdir().unwrap();
+    let (machine, _guard) = started(root.path(), TWO_WORDS, &[]);
+    let scenario = root.path().join("scenario.toml");
+    fs::write(
+        &scenario,
+        "[[step]]\nsend = \"go\"\nexpect = \"one\"\n\n\
+         [[step]]\nexpect = \"two\"\ntimeout_ms = 5000\n",
+    )
+    .unwrap();
+    support::ok(
+        root.path(),
+        &[
+            "guest",
+            "interact",
+            "-m",
+            machine.to_str().unwrap(),
+            scenario.to_str().unwrap(),
+        ],
+    );
+}
+
+#[test]
+fn the_mcp_console_cursor_stops_at_the_end_of_a_match() {
+    let root = tempfile::tempdir().unwrap();
+    let (machine, _guard) = started(root.path(), TWO_WORDS, &[]);
+    let call = |id: u32, mut arguments: serde_json::Value| {
+        arguments["machine"] = machine.to_str().unwrap().into();
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": "origami_console", "arguments": arguments },
+        })
+    };
+    let requests = [
+        call(1, serde_json::json!({ "action": "send", "data": "go" })),
+        call(
+            2,
+            serde_json::json!({ "action": "wait", "since": 0, "pattern": "one" }),
+        ),
+        call(
+            3,
+            serde_json::json!({ "action": "wait", "pattern": "two", "timeout_ms": 5000 }),
+        ),
+    ];
+    let mut mcp = support::origami(root.path())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = mcp.stdin.take().unwrap();
+    for request in requests {
+        writeln!(stdin, "{request}").unwrap();
+    }
+    drop(stdin);
+    let replies = String::from_utf8(mcp.wait_with_output().unwrap().stdout).unwrap();
+    let last = replies.lines().last().unwrap();
+    assert!(last.contains("\\\"pattern\\\": \\\"two\\\""), "{last}");
 }

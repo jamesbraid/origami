@@ -12,6 +12,8 @@ New:
   the date once as root and it stays right.
 
 Fixes:
+- `guest interact` scenarios and the MCP console no longer skip the output
+  right after a match.
 - O2: a new machine starts with the right date.
 - O2: rebooting from IRIX reaches the PROM again. It stalled as IRIX went
   down, and the machine had to be reset.

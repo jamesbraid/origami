@@ -376,9 +376,7 @@ impl McpServer {
                         None => error,
                     })?;
                 if let Some(offset) = data.get("offset").and_then(Value::as_u64) {
-                    let matched = data["pattern"].as_str().map_or(0, str::len);
-                    self.console_cursors
-                        .insert(cursor_key, offset.saturating_add(matched as u64));
+                    self.console_cursors.insert(cursor_key, offset);
                 }
                 Ok(text_result(&data))
             }

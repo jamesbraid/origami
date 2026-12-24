@@ -248,8 +248,9 @@ fn run_step(
             step.timeout_ms,
             *cursor,
         )?;
+        // The offset is just past the match.
         if let Some(off) = res["offset"].as_u64() {
-            *cursor = Some(off + pattern.len() as u64);
+            *cursor = Some(off);
         }
         return Ok(res);
     }
@@ -350,7 +351,7 @@ sleep_ms = 25
                         match b[s.min(b.len())..].find(&pattern.as_slice()[0]) {
                             Some(rel) => Outcome::Reply(Reply::data(json!({
                                 "line": "console",
-                                "offset": (s + rel) as u64,
+                                "offset": (s + rel + pattern.as_slice()[0].len()) as u64,
                             }))),
                             None => Outcome::Reply(Reply::err(
                                 origami_protocol::ErrorKind::Timeout,
