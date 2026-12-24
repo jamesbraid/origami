@@ -693,6 +693,11 @@ origami config set -m my-fuel --console default
 The second form returns to the default. An unknown name lists the lines the
 machine has.
 
+Fuel, Origin 300, Origin 3000 and Onyx 3000 also have IOC3 ports A and B
+(`ioc3_a`, `ioc3_b`) beside the L1. In a detached run, read one with
+`origami serial read -m DIR --line ioc3_a`, or give it a socket with
+`origami port bind -m DIR ioc3_a PATH` while the machine is stopped.
+
 ## Upgrading a machine
 
 A machine made by an older release must be upgraded once before other

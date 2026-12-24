@@ -19,6 +19,11 @@ New:
   `info --command` takes `--icount` too.
 
 Fixes:
+- Origin 300, Origin 3000 and Onyx 3000: IOC3 serial ports A and B can be
+  read, bound to a socket or chosen as the console. Only the L1 line was
+  offered, so anything IRIX wrote to them was lost.
+  If you connected one yourself with `--engine-arg`, remove it: Origami's
+  connection wins and yours receives nothing.
 - `guest interact` scenarios and the MCP console no longer skip the output
   right after a match.
 - Commands run at the same moment no longer say a running `--ephemeral`

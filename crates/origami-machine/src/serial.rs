@@ -2,11 +2,12 @@
 
 use crate::{Offering, Result};
 
-/// The serial lines a console can use, as (line index, name, whether it is
-/// the primary console). The machine list gives the lines in launch order,
-/// node 0 first; lines of other nodes are not offered.
+/// The serial lines a console can use, as (`-serial` index, name, whether it
+/// is the primary console); lines of other nodes are not offered.
 fn console_ports(offering: &Offering) -> impl Iterator<Item = (usize, &str, bool)> {
-    offering
+    // `consoles` leaves out the IOC3 ports on Origin 300, Origin 3000 and
+    // Onyx 3000; only older engines are read from it.
+    let listed = offering
         .consoles
         .iter()
         .enumerate()
@@ -16,6 +17,14 @@ fn console_ports(offering: &Offering) -> impl Iterator<Item = (usize, &str, bool
             let name = line.name.as_deref()?;
             Some((index, name, line.kind == "console"))
         })
+        .filter(|_| offering.serial_lines.is_empty());
+    let wired = offering
+        .serial_lines
+        .iter()
+        .filter(|line| line.node == 0)
+        .filter(|line| matches!(line.kind.as_str(), "console" | "second-port" | "tablet"))
+        .filter_map(|line| Some((line.serial?, line.chardev.as_str(), line.kind == "console")));
+    listed.chain(wired)
 }
 
 /// A serial line a console can use.
@@ -24,14 +33,17 @@ pub struct ConsolePort {
     pub name: String,
     /// Whether it is the machine's default console.
     pub primary: bool,
+    /// The `-serial` index the line takes.
+    pub index: usize,
 }
 
-/// The lines a console choice can name, in launch order.
+/// The lines a console choice can name, in `-serial` order.
 pub fn console_choices(offering: &Offering) -> Vec<ConsolePort> {
     console_ports(offering)
-        .map(|(_, name, primary)| ConsolePort {
+        .map(|(index, name, primary)| ConsolePort {
             name: name.into(),
             primary,
+            index,
         })
         .collect()
 }
@@ -44,7 +56,7 @@ pub fn default_console(offering: &Offering) -> Result<&str> {
         .ok_or_else(|| format!("{} lists no node 0 console", offering.topology).into())
 }
 
-/// The line index of a console port, by default the machine list's.
+/// The `-serial` index of a console port, by default the machine list's.
 pub fn console_line(offering: &Offering, port: Option<&str>) -> Result<usize> {
     let port = match port {
         Some(port) => port,
@@ -68,6 +80,16 @@ pub fn console_line(offering: &Offering, port: Option<&str>) -> Result<usize> {
 mod tests {
     use super::*;
     use crate::{preset, test_machines, Console};
+
+    #[test]
+    fn serial_lines_add_the_ports_the_console_list_leaves_out() {
+        let machines = test_machines();
+        let origin300 = preset(&machines, "origin300-2").unwrap();
+        assert_eq!(
+            console_ports(origin300).collect::<Vec<_>>(),
+            [(0, "l1", true), (1, "ioc3_a", false), (2, "ioc3_b", false)]
+        );
+    }
 
     #[test]
     fn console_line_follows_the_machine_list_and_choice() {

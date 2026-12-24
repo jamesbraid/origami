@@ -2607,7 +2607,13 @@ pub(crate) fn background_arguments(
     let primary = file.machine.console.as_deref().unwrap_or(primary_default);
     let mut extras = Vec::new();
     let mut idx = 0usize;
+    let mut next = 0;
     for line in origami_machine::serial::console_choices(offering) {
+        // `-serial` is positional, so skipped indexes are filled.
+        for _ in next..line.index {
+            args.extend(["-serial".into(), "none".into()]);
+        }
+        next = line.index + 1;
         let log = format!("logs/serial-{}.log", line.name);
         if line.name == primary {
             let serial = format!(
@@ -4241,6 +4247,41 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("ioc3_a or ioc3_b"), "{error}");
+    }
+
+    #[test]
+    fn a_background_run_wires_each_line_at_its_serial_index() {
+        let machines = test_machines();
+        let mut offering = preset(&machines, "origin300-2").unwrap().clone();
+        let serial = |offering: &Offering| -> Vec<String> {
+            let mut file = machine(offering);
+            file.machine.console = Some("ioc3_a".into());
+            let mut args = Vec::new();
+            let sockets = RunSockets::of(Path::new("/state")).unwrap();
+            background_arguments(
+                &mut args,
+                &file,
+                offering,
+                &[],
+                &sockets,
+                false,
+                "vm",
+                false,
+            )
+            .unwrap();
+            args.windows(2)
+                .filter(|p| p[0] == "-serial")
+                .map(|p| p[1].clone())
+                .collect()
+        };
+        let [l1, a, b] = [
+            "chardev:origami-serial-l1",
+            "chardev:origami-console",
+            "chardev:origami-serial-ioc3_b",
+        ];
+        assert_eq!(serial(&offering), [l1, a, b]);
+        offering.serial_lines[2].serial = Some(3);
+        assert_eq!(serial(&offering), [l1, a, "none", b]);
     }
 
     #[test]

@@ -152,6 +152,10 @@ pub struct Offering {
     /// Serial lines in launch order; the line of kind `console` is the
     /// primary console.
     pub consoles: Vec<Console>,
+    /// Every serial line, with the `-serial` index it takes; empty from an
+    /// engine that lists only `consoles`.
+    #[serde(rename = "serial-lines", default)]
+    pub serial_lines: Vec<SerialLine>,
     /// The onboard Ethernets.
     #[serde(default)]
     pub networks: Vec<NetworkAdapter>,
@@ -333,6 +337,18 @@ pub struct Console {
     /// the machine list does not name.
     #[serde(default)]
     pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SerialLine {
+    pub kind: String,
+    pub node: u32,
+    /// The console choice's name, such as `ioc3_a`.
+    #[serde(default)]
+    pub chardev: String,
+    /// Absent for a line that `-serial` cannot wire.
+    #[serde(default)]
+    pub serial: Option<usize>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
