@@ -125,8 +125,21 @@ fn held_install(joined: &Path, typed: &Path) -> String {
 /// Wait until the install has the console: it reports its first line only
 /// once connected, and polling the lease would take it.
 fn wait_for_lease_held(install: &Operation) {
-    wait_until("the installer to take the lease", TIMEOUT, || {
+    wait_on(install, "the installer to take the lease", || {
         !install.progress().is_empty()
+    });
+}
+
+/// [`wait_until`] for a running operation: one that ends first says why.
+fn wait_on(install: &Operation, what: &str, mut condition: impl FnMut() -> bool) {
+    wait_until(what, TIMEOUT, || {
+        let state = install.state();
+        let met = condition();
+        assert!(
+            met || state == OperationState::Running,
+            "the install ended while waiting for {what}: {state:?}"
+        );
+        met
     });
 }
 
@@ -225,7 +238,7 @@ fn cancelling_while_the_machine_powers_off_is_a_cancel_not_a_success() {
         at_prompt("in root\\n\nout TERM = (vt100)\\x20\nin \\n\nout #\\x20\nin halt -p\\n\n");
     let _running = run(&machine, &script, &[]);
     let install = core.install_apply_from(machine.to_str().unwrap()).unwrap();
-    wait_until("halt to be typed", TIMEOUT, || {
+    wait_on(&install, "halt to be typed", || {
         support::fake_log(&machine).contains(&"script finished".to_string())
     });
     assert!(install.cancel());
@@ -268,7 +281,7 @@ fn cancelling_an_install_releases_the_lease_and_leaves_the_machine_running() {
         .install_apply(machine.to_str().unwrap(), InstallStart::Attached)
         .unwrap();
     wait_for_lease_held(&install);
-    wait_until("the install to reach the guest", TIMEOUT, || {
+    wait_on(&install, "the install to reach the guest", || {
         install.progress().contains("Reading product descriptions")
     });
     assert!(install.cancel());
