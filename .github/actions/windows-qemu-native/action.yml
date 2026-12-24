@@ -18,12 +18,13 @@ runs:
         $SUDO apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
         if ! command -v rustup >/dev/null 2>&1; then
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
-          sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain stable
+          # Rust 1.101 needs Binutils 2.44 for windows-gnu; with Ubuntu 24.04's 2.41 its programs crash.
+          sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain 1.100.1
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.cargo/bin:$PATH"
         fi
-        rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu
-        rustup default stable
+        rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-gnu
+        rustup default 1.100.1
     - uses: ./.github/actions/cargo-cache
       with:
         name: ${{ inputs.cache-name }}

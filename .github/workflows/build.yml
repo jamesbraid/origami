@@ -254,8 +254,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
-          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu
-          rustup default stable
+          # Rust 1.101 needs Binutils 2.44 for windows-gnu; with Ubuntu 24.04's 2.41 its programs crash.
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-gnu
+          rustup default 1.100.1
           rustc -Vv
       - uses: ./.github/actions/cargo-cache
         with:
