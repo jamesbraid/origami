@@ -52,6 +52,7 @@ fn alert_slot(k: &AlertKind) -> usize {
         AlertKind::StandIns { .. } => 9,
         AlertKind::FoldDrives { .. } => 10,
         AlertKind::RemoveModule { .. } => 11,
+        AlertKind::QuitCopying { .. } => 12,
     }
 }
 
@@ -564,11 +565,16 @@ fn platform(p: Platform) -> String {
             title: "001c04 c-brick (4 CPUs)".into(),
             processors: 4,
             cables: 1,
+            remembers: true,
         },
         AlertKind::RemoveModule {
             title: "001r19 r-brick".into(),
             processors: 0,
             cables: 0,
+            remembers: false,
+        },
+        AlertKind::QuitCopying {
+            names: vec!["origin2000".into(), "octane".into()],
         },
     ];
     for disk_left in [
@@ -581,7 +587,7 @@ fn platform(p: Platform) -> String {
             disk_left,
         });
     }
-    covers(&kinds, alert_slot, 12);
+    covers(&kinds, alert_slot, 13);
     for kind in &kinds {
         w.item(&format!("{kind:?}"), alert(kind, p));
     }

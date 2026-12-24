@@ -75,11 +75,16 @@ pub enum AlertKind {
         engine: String,
         drives: Vec<String>,
     },
-    /// Taking a module out; `title`, `processors` and `cables` are its row's.
+    /// Quitting while the disks of these machines are copied for a move.
+    QuitCopying {
+        names: Vec<String>,
+    },
+    /// Taking a module out; the rest are its row's.
     RemoveModule {
         title: String,
         processors: u32,
         cables: u32,
+        remembers: bool,
     },
 }
 
@@ -119,6 +124,14 @@ pub fn alert(kind: &AlertKind, platform: Platform) -> Alert {
                 button("Power off all", Destructive),
                 cancel(),
             ],
+        ),
+        AlertKind::QuitCopying { names } => (
+            "Quit Origami while disks are being copied?".into(),
+            format!(
+                "Origami is copying the disks of {}. If you quit, the copy stops, and you can start it again later.",
+                names.join(", ")
+            ),
+            vec![cancel(), button("Stop and quit", Destructive)],
         ),
         AlertKind::PowerOff { name } => (
             format!("Power off {name}?"),
@@ -200,6 +213,7 @@ pub fn alert(kind: &AlertKind, platform: Platform) -> Alert {
             title,
             processors,
             cables,
+            remembers,
         } => {
             let count = |n: &u32, one: &str| match n {
                 0 => None,
@@ -208,16 +222,19 @@ pub fn alert(kind: &AlertKind, platform: Platform) -> Alert {
             };
             let goes = [count(processors, "CPU"), count(cables, "cable")];
             let goes: Vec<_> = goes.into_iter().flatten().collect();
-            let mut said = match goes.is_empty() {
-                true => String::new(),
-                false => format!("This also removes {}. ", goes.join(" and ")),
-            };
+            let mut said = vec![];
+            if !goes.is_empty() {
+                said.push(format!("This also removes {}.", goes.join(" and ")));
+            }
             if *cables > 0 {
-                said.push_str("Cables do not come back if you add the module again. ");
+                said.push("Cables do not come back if you add the module again.".into());
+            }
+            if *remembers {
+                said.push("What its firmware remembers stays in the machine's folder for a module at the same place.".into());
             }
             (
                 format!("Remove {title}?"),
-                format!("{said}What its firmware remembers stays in the machine's folder for a module at the same place."),
+                said.join(" "),
                 vec![cancel(), button(UiString::Remove.text(), Destructive)],
             )
         }

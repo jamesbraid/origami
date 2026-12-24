@@ -279,10 +279,14 @@ pub enum OrigamiAlertKind {
         engine: String,
         drives: Vec<String>,
     },
+    QuitCopying {
+        names: Vec<String>,
+    },
     RemoveModule {
         title: String,
         processors: u32,
         cables: u32,
+        remembers: bool,
     },
 }
 
@@ -309,14 +313,17 @@ pub fn origami_alert(kind: OrigamiAlertKind, platform: OrigamiPlatform) -> Origa
             moves,
         },
         K::FoldDrives { engine, drives } => f::AlertKind::FoldDrives { engine, drives },
+        K::QuitCopying { names } => f::AlertKind::QuitCopying { names },
         K::RemoveModule {
             title,
             processors,
             cables,
+            remembers,
         } => f::AlertKind::RemoveModule {
             title,
             processors,
             cables,
+            remembers,
         },
     };
     let a = f::alert(&kind, platform.into());

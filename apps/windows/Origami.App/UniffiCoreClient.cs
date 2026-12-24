@@ -328,7 +328,7 @@ public sealed class UniffiCoreClient : ICoreClient
     static OrigamiModuleEntry EntryOf(ModuleEntry e) => new(e.From, e.Kind, e.At, e.Counts);
 
     static ModulePane? PaneOf(OrigamiModulePane? p) => p is null ? null : new ModulePane(
-        p.Modules.Select(m => new ModuleRow(m.At, m.Kind, m.Title, m.Detail, m.Counts, m.Refused, m.Remove, (int)m.Processors, (int)m.Cables)).ToList(),
+        p.Modules.Select(m => new ModuleRow(m.At, m.Kind, m.Title, m.Detail, m.Counts, m.Refused, m.Remove, (int)m.Processors, (int)m.Cables, m.Remembers)).ToList(),
         p.Cables.Select(c => new CableRow(c.One, c.Other, c.Title, c.Detail, c.Refused, c.Remove)).ToList(),
         p.Kinds.Select(k => new ModuleKind(k.Id, k.Name, k.HasBoards)).ToList(), p.FreePorts.ToList(), p.StandardCables, p.CanAddCable, p.Problem, p.Notes.ToList());
 

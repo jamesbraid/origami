@@ -578,13 +578,23 @@ impl Staged<'_> {
             }
         }
         self.check()?;
+        let mut kept = vec![];
         for store in &old.stores {
             let had = store.file();
             let renamed = self.moves.iter().find(|(from, _)| *from == had);
             let file = renamed.map_or(had, |(_, to)| to.clone());
             if !new.stores.iter().any(|new| new.file() == file) {
-                let line = format!("state/{file} stays for when its module comes back");
-                self.report.note(line);
+                self.report.detail(format!("kept state/{file}"));
+                if let Some(at) = store
+                    .at
+                    .as_ref()
+                    .filter(|at| !store.read_only && !kept.contains(at))
+                {
+                    kept.push(at);
+                    self.report.note(format!(
+                        "what the firmware at {at} remembers stays in the machine's folder for when it comes back"
+                    ));
+                }
             }
         }
         self.report

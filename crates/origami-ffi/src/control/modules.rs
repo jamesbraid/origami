@@ -34,6 +34,8 @@ pub struct OrigamiModuleRow {
     /// What goes with the module, for the question before it is removed.
     pub processors: u32,
     pub cables: u32,
+    /// Whether its firmware keeps something in the machine's folder.
+    pub remembers: bool,
     pub refused: bool,
     /// What a screen reader says for its Remove button.
     pub remove: String,
@@ -88,6 +90,7 @@ impl From<f::ModulePane> for OrigamiModulePane {
             counts: row.counts,
             processors: row.processors,
             cables: row.cables,
+            remembers: row.remembers,
             refused: row.refused,
             remove: row.remove,
         };

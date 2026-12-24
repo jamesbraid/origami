@@ -64,6 +64,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let app = Shared.model!
+        let copying = app.host?.core.copying() ?? []
+        if let core = app.host?.core, !copying.isEmpty {
+            guard app.confirmed(.quitCopying(names: copying)) else { return .terminateCancel }
+            DispatchQueue.global(qos: .userInitiated).async {
+                core.stopCopying()
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        if self.quitInstalls(app) == .terminateCancel { AppDelegate.reply(false) }
+                    }
+                }
+            }
+            return .terminateLater
+        }
+        return quitInstalls(app)
+    }
+
+    @MainActor
+    private func quitInstalls(_ app: AppModel) -> NSApplication.TerminateReply {
         if app.installServing {
             guard app.confirmStopInstall(true) else { return .terminateCancel }
             app.stopInstalls { [weak self] in self?.planQuit(app) }

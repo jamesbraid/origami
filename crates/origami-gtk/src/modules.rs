@@ -121,6 +121,7 @@ impl Page {
                     title: m.title.clone(),
                     processors: m.processors,
                     cables: m.cables,
+                    remembers: m.remembers,
                 };
                 let (then, at) = (page.clone(), m.at.clone());
                 let remove = move || then.change(ModuleAction::Remove(at));

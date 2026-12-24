@@ -82,7 +82,7 @@ internal fun ModulesPane(pane: OrigamiModulePane, enabled: Boolean, onAction: (O
         onAction(OrigamiModuleAction.Connect(one, other))
     }
     remove?.let { row ->
-        CoreAlertDialog(OrigamiAlertKind.RemoveModule(row.title, row.processors, row.cables), onDismiss = { remove = null }, onConfirm = {
+        CoreAlertDialog(OrigamiAlertKind.RemoveModule(row.title, row.processors, row.cables, row.remembers), onDismiss = { remove = null }, onConfirm = {
             remove = null
             onAction(OrigamiModuleAction.Remove(row.at))
         })

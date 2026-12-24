@@ -296,7 +296,7 @@ impl<'a> View<'a> {
         Some(format!(
             "{} holds what the guest wrote to {} outside its image, where {name} would not see it",
             engine_name(&other.info().id),
-            drive.name
+            crate::facade::drive_title(&self.file, drive)
         ))
     }
 

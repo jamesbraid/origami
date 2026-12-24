@@ -553,7 +553,7 @@ FoldDrives { engine: "Iris", drives: ["System disk", "Disk 2"] }: Alert {
         },
     ],
 }
-RemoveModule { title: "001c04 c-brick (4 CPUs)", processors: 4, cables: 1 }: Alert {
+RemoveModule { title: "001c04 c-brick (4 CPUs)", processors: 4, cables: 1, remembers: true }: Alert {
     title: "Remove 001c04 c-brick (4 CPUs)?",
     body: "This also removes 4 CPUs and 1 cable. Cables do not come back if you add the module again. What its firmware remembers stays in the machine's folder for a module at the same place.",
     buttons: [
@@ -567,9 +567,9 @@ RemoveModule { title: "001c04 c-brick (4 CPUs)", processors: 4, cables: 1 }: Ale
         },
     ],
 }
-RemoveModule { title: "001r19 r-brick", processors: 0, cables: 0 }: Alert {
+RemoveModule { title: "001r19 r-brick", processors: 0, cables: 0, remembers: false }: Alert {
     title: "Remove 001r19 r-brick?",
-    body: "What its firmware remembers stays in the machine's folder for a module at the same place.",
+    body: "",
     buttons: [
         AlertButton {
             label: "Cancel",
@@ -577,6 +577,20 @@ RemoveModule { title: "001r19 r-brick", processors: 0, cables: 0 }: Alert {
         },
         AlertButton {
             label: "Remove",
+            role: Destructive,
+        },
+    ],
+}
+QuitCopying { names: ["origin2000", "octane"] }: Alert {
+    title: "Quit Origami while disks are being copied?",
+    body: "Origami is copying the disks of origin2000, octane. If you quit, the copy stops, and you can start it again later.",
+    buttons: [
+        AlertButton {
+            label: "Cancel",
+            role: Cancel,
+        },
+        AlertButton {
+            label: "Stop and quit",
             role: Destructive,
         },
     ],

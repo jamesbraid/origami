@@ -97,6 +97,7 @@ pub use new_machine::{
 pub use operation::{InstallFailure, Operation, OperationState};
 pub use osview::{Osview, OsviewBar, OsviewKey, OsviewSegment, CAPTION as OSVIEW_CAPTION};
 pub use ready::{CachedDisk, ReadyDisk};
+pub(crate) use settings::drive_title;
 pub use settings::{
     check_share_name, startup_value, suggest_share_name, ConsolePortSetting, DriveRow,
     DriveSetting, EngineRow, MachineSettings, Named, PipeSetting, ShareSetting,

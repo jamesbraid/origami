@@ -80,6 +80,8 @@ pub struct ModuleSettings {
     pub standard_cables: bool,
     /// The types it can have more of, each described as a person calls it.
     pub types: Vec<ModuleType>,
+    /// Where there are modules whose firmware keeps something in the machine's folder.
+    pub remembering: Vec<String>,
 }
 
 impl ModuleSettings {
@@ -98,7 +100,9 @@ impl ModuleSettings {
             description: vocabulary::get().module_label(&kind.name).into(),
             ..kind.clone()
         });
+        let stores = build.stores.iter().filter(|store| !store.read_only);
         Ok(Some(Self {
+            remembering: stores.filter_map(|store| store.at.clone()).collect(),
             modules: modules(file, &build),
             cables: build.cables.clone(),
             standard_cables: file.machine.cables.is_empty(),

@@ -54,7 +54,7 @@ public sealed record Named(string Id, string Title);
 public sealed record ModulePane(IReadOnlyList<ModuleRow> Modules, IReadOnlyList<CableRow> Cables, IReadOnlyList<ModuleKind> Kinds, IReadOnlyList<string> FreePorts, bool StandardCables, bool CanAddCable, string? Problem, IReadOnlyList<string> Notes);
 /// <summary>One module; <c>Detail</c> is the refusal where it is <c>Refused</c>, and <c>Counts</c> the processors on each node board, such as 4,2.
 /// <c>Processors</c> and <c>Cables</c> go with it when it is removed.</summary>
-public sealed record ModuleRow(string At, string Kind, string Title, string Detail, string Counts, bool Refused, string Remove, int Processors, int Cables);
+public sealed record ModuleRow(string At, string Kind, string Title, string Detail, string Counts, bool Refused, string Remove, int Processors, int Cables, bool Remembers);
 public sealed record CableRow(string One, string Other, string Title, string Detail, bool Refused, string Remove);
 public sealed record ModuleKind(string Id, string Name, bool HasBoards);
 /// <summary>What a person enters for a module; <c>From</c> is where the one being changed is now, null for a new one.</summary>

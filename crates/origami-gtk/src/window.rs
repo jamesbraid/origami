@@ -576,11 +576,7 @@ pub fn build(app: &Rc<App>, id: WindowId) -> Rc<Win> {
             // Closing the library window quits, machine windows included, and asks about
             // machines still running; closing a machine window returns its machine to the list.
             if w.has_library {
-                if app::running_machines(&app2).is_empty() {
-                    app2.app.quit();
-                } else {
-                    app::request_quit(&app2);
-                }
+                app::request_quit(&app2);
                 return glib::Propagation::Stop;
             }
             close_machine_window(&app2, &w)

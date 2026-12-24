@@ -30,6 +30,9 @@ public static class MachineSettingsDialog
     /// <summary>Done once the core has said whether the open dialog's machine has a Modules page, for the self-test.</summary>
     public static Task ModulesOffered { get; private set; } = Task.CompletedTask;
 
+    /// <summary>While drives are copied, asks on the page whether to stop that and quit, and stops it on a yes. No other dialog can open over this one.</summary>
+    public static Func<Task<bool>>? AskToQuit { get; private set; }
+
     public static async Task ShowAsync(MainWindow host, ICoreClient core, string key, string name, string? page = null)
     {
         var body = new StackPanel { Spacing = 8 };
@@ -208,12 +211,36 @@ public static class MachineSettingsDialog
                 body.Children.Clear();
                 body.Children.Add(Heading(Ui.T(OrigamiUiString.CopyTheDisksAndMove)));
                 body.Children.Add(bar); body.Children.Add(line);
+                var question = new StackPanel();
+                TaskCompletionSource<bool>? quit = null;
+                var quitting = false;
+                AskToQuit = () =>
+                {
+                    quit ??= new TaskCompletionSource<bool>();
+                    question.Children.Clear();
+                    question.Children.Add(Question(new OrigamiAlertKind.QuitCopying(new[] { name }), yes =>
+                    {
+                        question.Children.Clear();
+                        if (yes) { quitting = true; copying?.Cancel(); }
+                        else { quit?.TrySetResult(false); quit = null; }
+                        return Task.CompletedTask;
+                    }));
+                    return quit.Task;
+                };
+                var (done, preset) = (dlg.CloseButtonStyle, dlg.DefaultButton);
+                (dlg.CloseButtonStyle, dlg.DefaultButton) = (new Style(typeof(Button)) { Setters = { new Setter(Control.IsEnabledProperty, false) } }, ContentDialogButton.None);
                 body.Children.Add(Button(Ui.T(OrigamiUiString.Cancel), "settings.fold.cancel", true, () => { copying?.Cancel(); return Task.CompletedTask; }));
+                body.Children.Add(question);
                 var progress = new Progress<CopyProgress>(p => { bar.Value = p.Fraction; line.Text = p.Text; });
                 try { await core.FoldAndMoveAsync(key, to, progress, copying.Token); }
                 catch (OperationCanceledException) { }
                 catch (Exception e) { ShowNote(core.ProblemOf(e).Message); }
                 copying = null;
+                AskToQuit = null;
+                if (quitting) dlg.Hide();
+                quit?.TrySetResult(quitting);
+                if (quitting) return;
+                (dlg.CloseButtonStyle, dlg.DefaultButton) = (done, preset);
                 items.ForEach(i => i.IsEnabled = true);
                 await Rebuild();
                 await OfferModules();
@@ -272,7 +299,7 @@ public static class MachineSettingsDialog
                 var change = Button(Ui.T(OrigamiUiString.ChangeModule), "settings.module.change." + m.At, ok, async () => { module = new ModuleEntry(m.At, m.Kind, m.At, m.Counts); await Rebuild(); });
                 body.Children.Add(Row(m.Title, m.Detail, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { change, Remove(m.Remove, "settings.module.remove." + m.At, async () =>
                 {
-                    asking = (new OrigamiAlertKind.RemoveModule(m.Title, (uint)m.Processors, (uint)m.Cables), async () => await Change(new ModuleAction.Remove(m.At)));
+                    asking = (new OrigamiAlertKind.RemoveModule(m.Title, (uint)m.Processors, (uint)m.Cables, m.Remembers), async () => await Change(new ModuleAction.Remove(m.At)));
                     await Rebuild();
                 }) } }, m.Refused));
                 if (module?.From == m.At) body.Children.Add(ModuleCard(pane, module, ok, Change));
@@ -326,20 +353,25 @@ public static class MachineSettingsDialog
         void Ask()
         {
             if (asking is not { } ask) return;
-            var (alert, buttons) = Ui.Alert(ask.Kind);
+            body.Children.Add(Question(ask.Kind, async yes =>
+            {
+                asking = null;
+                if (yes) ask.Yes(); else await Rebuild();
+            }));
+        }
+
+        Border Question(OrigamiAlertKind kind, Func<bool, Task> then)
+        {
+            var (alert, buttons) = Ui.Alert(kind);
             var answers = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             foreach (var b in buttons)
             {
                 var yes = b.Role == ButtonRole.Destructive;
-                var answer = Button(b.Label, yes ? "settings.confirm.yes" : "settings.confirm.cancel", true, async () =>
-                {
-                    asking = null;
-                    if (yes) ask.Yes(); else await Rebuild();
-                });
+                var answer = Button(b.Label, yes ? "settings.confirm.yes" : "settings.confirm.cancel", true, () => then(yes));
                 if (yes && Ui.Destructive is { } bad) answer.Style = bad;
                 answers.Children.Add(answer);
             }
-            body.Children.Add(Card(new StackPanel { Spacing = 8, Children = { Heading(alert.Title), Text(alert.Body), answers } }));
+            return Card(new StackPanel { Spacing = 8, Children = { Heading(alert.Title), Text(alert.Body), answers } });
         }
 
         async Task DrivesPage(MachineSettings s, bool ok, Action<MachineChange> apply)

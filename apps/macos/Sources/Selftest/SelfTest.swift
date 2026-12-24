@@ -175,7 +175,7 @@ func runSelfTest(library: String, out: String) {
             let refused = waitFor(30) { sm.modules?.modules.first { $0.refused }?.at == "001c04" && !sm.working }
             check("module-in-a-taken-place-is-refused-on-its-row", refused && places().count == 3, ["modules": places()])
             if let row = sm.modules?.modules.first(where: { $0.at == "001c07" }) {
-                let question = origamiAlert(kind: .removeModule(title: row.title, processors: row.processors, cables: row.cables), platform: thisPlatform)
+                let question = origamiAlert(kind: .removeModule(title: row.title, processors: row.processors, cables: row.cables, remembers: row.remembers), platform: thisPlatform)
                 check("module-removal-says-what-goes", question.body.contains("1 CPU"), ["body": question.body])
             }
             sm.changeModules(.remove(at: "001c07"))

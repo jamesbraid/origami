@@ -98,6 +98,7 @@ final class SettingsModel: ObservableObject {
 
     private func watch(_ op: OrigamiOperation) {
         operation = op
+        progress = (0, op.progress())
         ticker = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 if let f = op.fraction() { self?.progress = (Double(f), op.progress()) }
@@ -253,6 +254,7 @@ final class SettingsModel: ObservableObject {
                     switch result {
                     case .success(let (pane, settings)):
                         self.settings = settings; self.error = nil
+                        self.modules = pane
                         // A read would lose why the change was refused, or what it left behind.
                         self.readRows(modules: pane)
                     case .failure(let e): self.error = Self.say(e)

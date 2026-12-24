@@ -2280,6 +2280,15 @@ public sealed partial class MainWindow : Window
         if (_closeApproved) return;
         if (!IsLibrary) { args.Cancel = true; await CloseMachineWindowAsync(); return; }
         if (_quitting) { args.Cancel = true; return; } // one prompt at a time, even if closed again while powering off
+        if (MachineSettingsDialog.AskToQuit is { } stopCopy)
+        {
+            args.Cancel = true;
+            _quitting = true;
+            try { if (!await stopCopy()) return; }
+            finally { _quitting = false; }
+            Close();
+            return;
+        }
         if (_installs.Values.Any(InstallRunning) && !_installQuitApproved)
         {
             args.Cancel = true;

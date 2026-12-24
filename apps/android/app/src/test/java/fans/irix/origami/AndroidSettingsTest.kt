@@ -30,7 +30,7 @@ class AndroidSettingsTest {
 
     @Test fun aModuleKeepsItsTypeWhenItIsChanged() {
         val kinds = listOf(OrigamiModuleKind("c-brick", "C-brick", true), OrigamiModuleKind("i-brick", "I-brick", false))
-        val row = OrigamiModuleRow("001c04", "c-brick", "C-brick at 001c04", "", "4", false, "Remove 001c04", 4u, 2u)
+        val row = OrigamiModuleRow("001c04", "c-brick", "C-brick at 001c04", "", "4", 4u, 2u, true, false, "Remove 001c04")
         assertEquals(kinds.take(1), moduleKinds(kinds, row.entry()))
         assertEquals(kinds, moduleKinds(kinds, row.entry().copy(from = null)))
     }

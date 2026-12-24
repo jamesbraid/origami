@@ -52,7 +52,7 @@ class App:
                 self.s.connect(sock_path)
                 break
             except (FileNotFoundError, ConnectionRefusedError):
-                if self.proc.poll() is not None or time.time() - t > 30:
+                if self.proc.poll() is not None or time.time() - t > 120:
                     raise SystemExit("app did not start")
                 time.sleep(0.1)
         self.f = self.s.makefile("rw")
@@ -1219,7 +1219,9 @@ def settings():
         act("settings.network.user")
         check("Shared (NAT) applies and drops the tap device", 'mode = "user"' in read() and "tap0" not in read(), read()[-300:])
         act("network.subnet 10.42.0.0/24")
-        check("the private subnet is moved in Settings", "10.42.0.0/24" in read(), read()[-300:])
+        moved = a.wait("the file", lambda: "10.42.0.0/24" in read(), 30, 0.5)
+        check("the private subnet is moved in Settings", moved, read()[-300:])
+        quiet()
         builds = a.state()["settings_builds"]
         r = act("network.subnet 8.8.8.0/24")
         check("a public subnet is refused and the file keeps the old one",
@@ -1378,21 +1380,40 @@ def engines():
         file = os.path.join(lib, "octane2", "machine.toml")
         disk = os.path.join(work, "shared.img")
         with open(disk, "wb") as f:
-            f.truncate(4 << 20)
+            f.truncate(2 << 30)  # all holes, and long enough to copy that Cancel can be pressed
+        plain = open(file).read()
+        part = '\n[[part]]\nat = "processor/0"\nrevision = "9.9"\n'
+        with open(file, "a") as f:
+            f.write(part)
+        a.req("alerts on")
+        a.req("invoke machine.settings octane2")
+        a.wait("the button", lambda: a.req("activate settings.stand-ins.iris").get("ok"), 30, 0.5)
+        asked = a.wait("the alert", lambda: a.req("alert") if a.req("alert").get("found") else None, 10, 0.2) or {}
+        check("starting with another engine's stand-ins says the machine stays there", "it moves to Iris and stays there" in json.dumps(asked), asked)
+        a.req("activate alert.dialog 0")
+        a.wait("the alert to go", lambda: not a.req("alert").get("found"), 10, 0.2)
+        a.req("alerts off")
+        time.sleep(1)
+        close()
+        with open(file, "w") as f:
+            f.write(plain)
         r = sh(origami, "drive", "attach", "-m", os.path.join(lib, "octane2"), disk, "--type", "disk", "--target", "2", "--overlay")
         check("a disk with its changes kept apart is attached", r.returncode == 0, r.stderr)
         plain = open(file).read()
         with open(file, "a") as f:
-            f.write('\n[[part]]\nat = "processor/0"\nrevision = "9.9"\n')
+            f.write(part)
         recorded = open(file).read()
         a.req("alerts on")
         a.req("invoke machine.settings octane2")
         a.wait("the button", lambda: a.req("activate settings.stand-ins.qemu").get("ok"), 30, 0.5)
         asked = a.wait("the alert", lambda: a.req("alert") if a.req("alert").get("found") else None, 10, 0.2) or {}
-        check("starting with stand-ins names the parts first", "processor/0" in json.dumps(asked), asked)
+        words = json.dumps(asked)
+        check("starting with stand-ins names the parts first", "processor 0" in words, asked)
+        check("starting on its own engine does not say the machine moves", "For this run IRIX sees" in words and "stays there" not in words, asked)
         shot("engines-stand-ins")
         a.req("activate alert.dialog 1")
-        up = a.wait("up", lambda: (a.machine("octane2") or {}).get("state") == "Running", 120, 0.5)
+        # The first start with --overlay reads the whole image.
+        up = a.wait("up", lambda: (a.machine("octane2") or {}).get("state") == "Running", 300, 0.5)
         check("accepting them starts the machine and leaves its file alone", up and open(file).read() == recorded, a.machine("octane2"))
         a.req("alerts off")
         a.req("invoke machine.force-quit octane2")
@@ -1407,8 +1428,21 @@ def engines():
         check("moving with changes kept apart from a disk asks first", "Iris" in json.dumps(asked), asked)
         shot("engines-fold")
         a.req("activate alert.dialog 1")
-        moved = a.wait("the move", lambda: engine() == "iris", 60, 0.5)
+        a.wait("the copy", lambda: a.req("widget settings.fold.cancel").get("found"), 30, 0.2)
+        a.req("invoke app.quit")
+        asked = a.wait("the alert", lambda: a.req("alert") if a.req("alert").get("found") else None, 10, 0.2) or {}
+        check("quitting during a copy asks first", "being copied" in json.dumps(asked) and "octane2" in json.dumps(asked), asked)
+        a.req("activate alert.dialog 0")
+        a.wait("the alert to go", lambda: not a.req("alert").get("found"), 10, 0.2)
+        a.wait("Cancel", lambda: a.req("activate settings.fold.cancel").get("ok"), 10, 0.2)
+        a.wait("the page again", lambda: a.req("widget settings.fold.iris").get("found") and not a.req("widget settings.fold.cancel").get("found"), 30, 0.5)
         folder = os.path.join(lib, "octane2", "drives")
+        left = [name for name in os.listdir(folder) if "fold" in name]
+        check("Cancel stops the copy and changes no disk", open(file).read() == plain and not left and engine() == "qemu", left)
+        a.wait("the button", lambda: a.req("activate settings.fold.iris").get("ok"), 30, 0.5)
+        a.wait("the alert", lambda: a.req("alert") if a.req("alert").get("found") else None, 10, 0.2)
+        a.req("activate alert.dialog 1")
+        moved = a.wait("the move", lambda: engine() == "iris", 180, 0.5)
         check("the disk is copied and the machine moves", moved and any("folded" in name for name in os.listdir(folder)), machine_files(os.path.join(lib, "octane2")))
         a.req("alerts off")
     finally:

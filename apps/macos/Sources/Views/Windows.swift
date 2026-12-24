@@ -147,10 +147,12 @@ struct MachineSettings: View {
                     Button(ui(.powerOff)) { dismiss(); app.invoke(.powerOff) }.controlSize(.small)
                 }
                 Spacer()
-                Button(ui(.done)) { dismiss() }.keyboardShortcut(.defaultAction)
+                Button(ui(.done)) { dismiss() }.keyboardShortcut(.defaultAction).disabled(edit.progress != nil)
             }.padding(10)
         }
         .frame(width: 700, height: Self.height)
+        // Closing it would lose the copy's progress and its Cancel.
+        .interactiveDismissDisabled(edit.progress != nil)
         .onAppear { edit.load() }
         .sheet(item: $edit.draft) { _ in ShareNameSheet(edit: edit) }
         .sheet(item: $module) { ModuleSheet(kinds: edit.modules?.kinds ?? [], edit: edit, draft: $0) }
@@ -214,7 +216,7 @@ struct MachineSettings: View {
                     Spacer()
                     Button("\(ui(.changeModule))…") { module = ModuleDraft(m) }.disabled(locked || edit.working).accessibilityLabel("\(ui(.changeModule)) \(m.at)")
                     removeButton(m.remove) {
-                        if app.confirmed(.removeModule(title: m.title, processors: m.processors, cables: m.cables)) { edit.changeModules(.remove(at: m.at)) }
+                        if app.confirmed(.removeModule(title: m.title, processors: m.processors, cables: m.cables, remembers: m.remembers)) { edit.changeModules(.remove(at: m.at)) }
                     }
                 }
             }

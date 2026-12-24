@@ -664,9 +664,26 @@ pub fn running_machines(app: &App) -> Vec<Rc<MachineUi>> {
         .collect()
 }
 
-/// Quit, first confirming when an install server is running, then asking
-/// what to do with machines still running.
+/// Quit, first confirming when disks are being copied or an install server is
+/// running, then asking what to do with machines still running.
 pub fn request_quit(app: &Rc<App>) {
+    let names = app.core.copying();
+    let win = app.windows.borrow().first().map(|w| w.win.clone());
+    let Some(win) = win.filter(|_| !names.is_empty()) else {
+        return quit_installs(app);
+    };
+    let app = app.clone();
+    glib::spawn_future_local(async move {
+        let kind = AlertKind::QuitCopying { names };
+        if alerts::ask(&win, &kind).await == ButtonRole::Destructive {
+            let core = app.core.clone();
+            let _ = gtk::gio::spawn_blocking(move || core.stop_copying()).await;
+            quit_installs(&app);
+        }
+    });
+}
+
+fn quit_installs(app: &Rc<App>) {
     let win = app.windows.borrow().first().map(|w| w.win.clone());
     let Some(win) = win.filter(|_| crate::install::install_running(None)) else {
         return quit_machines(app);

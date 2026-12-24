@@ -415,10 +415,10 @@ public static class Selftest
         var added = ModulesShown() && await AddModule("001c07") && await Until(() => FindOpen<Button>(w, "settings.module.remove.001c07") != null, 3000);
         Check("modules: one is added to a rack", added && Places() == 3, $"{Places()} modules");
         await Capture(w, dir, "settings-modules");
-        var before = Places();
+        var places = Places();
         await AddModule("001c04");
         var said = await Until(() => AllOpen<TextBlock>(w).Any(t => t.Text.Contains("there is a module at 001c04 already")), 3000);
-        Check("modules: a taken place is refused on the page", said && Places() == before, $"{Places()} modules");
+        Check("modules: a taken place is refused on the page", said && Places() == places, $"{Places()} modules");
         Press(FindOpen<Button>(w, "settings.module.remove.001c07"));
         var asked = await Until(() => FindOpen<Button>(w, "settings.confirm.yes") != null, 3000);
         Check("modules: removing one asks first", asked && Places() == 3, $"{Places()} modules");

@@ -38,6 +38,7 @@ pub struct ModuleRow {
     /// What goes with the module, for [`AlertKind::RemoveModule`](super::AlertKind::RemoveModule).
     pub processors: u32,
     pub cables: u32,
+    pub remembers: bool,
     pub refused: bool,
     /// What a screen reader says for its Remove button.
     pub remove: String,
@@ -100,7 +101,8 @@ impl ModuleSettings {
         let row = |module: &Module| {
             let its = |end: &String| end.split('/').next() == Some(&module.at);
             let cables = self.cables.iter().filter(|c| c.ends.iter().any(its));
-            row(module, cables.count() as u32)
+            let remembers = self.remembering.contains(&module.at);
+            row(module, cables.count() as u32, remembers)
         };
         let mut pane = ModulePane {
             modules: self.modules.iter().map(row).collect(),
@@ -201,7 +203,7 @@ impl ModulePane {
     }
 }
 
-fn row(module: &Module, cables: u32) -> ModuleRow {
+fn row(module: &Module, cables: u32, remembers: bool) -> ModuleRow {
     let counts: Vec<_> = module.nodes.iter().map(u32::to_string).collect();
     ModuleRow {
         at: module.at.clone(),
@@ -214,6 +216,7 @@ fn row(module: &Module, cables: u32) -> ModuleRow {
         counts: counts.join(","),
         processors: module.nodes.iter().sum(),
         cables,
+        remembers,
         refused: false,
         remove: format!("{} {}", UiString::Remove.text(), module.at),
     }

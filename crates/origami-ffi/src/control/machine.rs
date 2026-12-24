@@ -525,7 +525,6 @@ pub struct OrigamiMachineView {
     pub exit_detail: Option<String>,
     pub last_error: Option<String>,
     pub problem: Option<OrigamiRunProblem>,
-    /// Why the last start failed, until the next start.
     /// Why the last start failed, or why the machine could not move.
     pub start_error: Option<OrigamiErrorInfo>,
     pub reason: String,
@@ -1204,9 +1203,8 @@ impl OrigamiMachine {
         Ok(self.0.set_engine(&engine)?)
     }
 
-    /// Copy `drives` with what the guest wrote apart from them to new images,
-    /// and move to `engine`. Long: returns at once, and can be cancelled while
-    /// it copies. A failure is also the view's `start_error`.
+    /// Copy `drives` with the guest's writes to new images, and move to `engine`.
+    /// Returns at once. A failure is also the view's `start_error`.
     pub fn fold_and_move(&self, engine: String, drives: Vec<String>) -> Res<Arc<OrigamiOperation>> {
         let operation = self.0.fold_and_move(&engine, &drives)?;
         Ok(Arc::new(OrigamiOperation(operation)))

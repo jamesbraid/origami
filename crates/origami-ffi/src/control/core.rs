@@ -639,6 +639,16 @@ impl OrigamiCore {
             .collect()
     }
 
+    /// The machines whose disks are being copied for a move, for `QuitCopying`.
+    pub fn copying(&self) -> Vec<String> {
+        self.core.copying()
+    }
+
+    /// Cancel those copies and wait until each has cleaned up. Off the UI thread.
+    pub fn stop_copying(&self) {
+        self.core.stop_copying();
+    }
+
     /// Stop delivering events. Running guests keep running.
     pub fn shutdown(&self) {
         self.core.shutdown();

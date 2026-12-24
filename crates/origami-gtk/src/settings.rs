@@ -17,8 +17,8 @@ use gtk::glib;
 use origami_core::facade::NetworkSetting;
 use origami_core::facade::{empty_state, engine_name, AlertKind, EmptyKind, UiString};
 use origami_core::facade::{
-    CreateRequest, DiskChoice, EngineRow, IdentityField, ModulePane, Named, OperationState,
-    SystemDisk,
+    CreateRequest, DiskChoice, EngineRow, ErrorKind, IdentityField, ModulePane, Named,
+    OperationState, SystemDisk,
 };
 use origami_core::{Change, Line, NetworkMode};
 use std::cell::RefCell;
@@ -222,6 +222,12 @@ fn reopen_with(
     modules: Option<ModulePane>,
 ) {
     *m.entry.borrow_mut() = library::fresh(&app.core, &m.dir);
+    // The core drops this one when the machine changes.
+    if m.machine.view().start_error.is_none() {
+        m.error
+            .borrow_mut()
+            .take_if(|error| error.kind == ErrorKind::NotMoved);
+    }
     crate::window::rebuild_hero(m);
     crate::window::refresh(app);
     if dialog.dialog.root().is_none() {

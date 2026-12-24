@@ -440,6 +440,22 @@ fn set_mark(dir: &Path, name: &str, value: u8) {
 }
 
 #[test]
+fn only_a_module_that_keeps_state_says_so_when_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Listed::new();
+    let dir = listed_machine(root.path(), &engine, "origin3400");
+    let config = origami_core::facade::Config::new(root.path());
+    let core = origami_core::facade::Core::new(config, vec![Arc::new(engine)], None).unwrap();
+    let machine = core.open_machine(dir.to_str().unwrap()).unwrap();
+    let pane = machine.module_pane().unwrap().unwrap();
+    let keeps = |kind: &str| {
+        let row = pane.modules.iter().find(|row| row.kind == kind);
+        row.unwrap().remembers
+    };
+    assert!(keeps("c-brick") && keeps("i-brick") && !keeps("r-brick"));
+}
+
+#[test]
 fn what_a_module_held_comes_back_with_it() {
     let root = tempfile::tempdir().unwrap();
     let engine = Listed::new();
@@ -452,7 +468,7 @@ fn what_a_module_held_comes_back_with_it() {
     set_mark(&dir, "node2-flash", 8);
     let report = change_modules(&engine, &dir, &[remove("001c07")]).unwrap();
     let notes = report.lines.iter().filter(|line| line.kind == Kind::Note);
-    let kept = "state/001c07-node0-flash.raw stays for when its module comes back";
+    let kept = "what the firmware at 001c07 remembers stays in the machine's folder for when it comes back";
     assert!(notes.map(|line| &*line.text).any(|text| text == kept));
     assert_eq!(mark(&dir, "001c07-node0-flash"), Some(7));
     assert_eq!(mark(&dir, "001c10-node0-flash"), Some(8));

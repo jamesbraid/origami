@@ -136,20 +136,9 @@ pub(crate) fn drive_rows(
     file: &origami_machine::MachineFile,
     read: bool,
 ) -> Vec<DriveRow> {
-    let system = super::core::system_drive(file).map(|d| d.name.clone());
-    let mut disks = 1;
     file.drive
         .iter()
         .map(|d| {
-            let title = match d.kind.as_str() {
-                "cdrom" => "CD drive".to_string(),
-                "tape" => "Tape drive".to_string(),
-                _ if Some(&d.name) == system.as_ref() => "System disk".to_string(),
-                _ => {
-                    disks += 1;
-                    format!("Disk {disks}")
-                }
-            };
             let image = origami_machine::resolve(dir, &d.image);
             let mut parts = vec![image
                 .file_name()
@@ -167,11 +156,32 @@ pub(crate) fn drive_rows(
             }
             DriveRow {
                 name: d.name.clone(),
-                title,
+                title: drive_title(file, d),
                 caption: parts.join(", "),
             }
         })
         .collect()
+}
+
+/// What a person knows one of `file`'s drives by.
+pub(crate) fn drive_title(
+    file: &origami_machine::MachineFile,
+    drive: &origami_machine::Drive,
+) -> String {
+    let system = super::core::system_drive(file).map(|d| &d.name);
+    let other = |d: &&origami_machine::Drive| {
+        !matches!(d.kind.as_str(), "cdrom" | "tape") && Some(&d.name) != system
+    };
+    match drive.kind.as_str() {
+        "cdrom" => "CD drive".into(),
+        "tape" => "Tape drive".into(),
+        _ if Some(&drive.name) == system => "System disk".into(),
+        _ => {
+            let before = file.drive.iter().filter(other);
+            let before = before.take_while(|d| d.name != drive.name).count();
+            format!("Disk {}", before + 2)
+        }
+    }
 }
 
 /// What the startup line says: `Screen` or `Console`, after
