@@ -25,6 +25,7 @@ mod key_text;
 mod labels;
 mod lease;
 mod machine;
+mod modules;
 mod network;
 mod new_machine;
 mod operation;
@@ -85,6 +86,7 @@ pub use machine::{
     FrameHook, HeadView, HookId, Interruption, Machine, MachineNetworkChoice, MachineState,
     MachineView, StartProblem, StartProblemKind, StopKind,
 };
+pub use modules::{CableRow, ModuleAction, ModuleEntry, ModuleKind, ModulePane, ModuleRow};
 pub use network::{
     bridged_setup, bridged_setup_for, host_network_modes, host_network_modes_for, BridgedSetup,
     IdentityField, IdentityPreview, NetworkChoice, NetworkSetting,

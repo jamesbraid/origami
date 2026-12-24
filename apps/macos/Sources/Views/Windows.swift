@@ -98,6 +98,8 @@ struct MachineSettings: View {
     @State private var forwardGuest = ""
     @State private var forwardUDP = false
     @State private var adding: ImageChoice?
+    @State private var module: ModuleDraft?
+    @State private var cabling = false
 
     /// `edit` and `pane` let the documentation pictures open on a prepared pane.
     init(model: MachineModel, pane: Pane = .general, edit: SettingsModel? = nil) {
@@ -111,13 +113,14 @@ struct MachineSettings: View {
     static var height: CGFloat = 460
 
     enum Pane: String, CaseIterable, Identifiable {
-        case general = "General", processor = "Processor & memory", graphics = "Graphics",
+        case general = "General", processor = "Processor & memory", modules = "Modules", graphics = "Graphics",
              drives = "Drives", network = "Network", shares = "Shared folders", startup = "Startup & firmware", input = "Input"
         var id: String { rawValue }
         var symbol: String {
             switch self {
             case .general: return "slider.horizontal.3"
             case .processor: return "cpu"
+            case .modules: return "square.stack.3d.up"
             case .graphics: return "display"
             case .drives: return "internaldrive"
             case .network: return "network"
@@ -131,7 +134,7 @@ struct MachineSettings: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                List(Pane.allCases, selection: $pane) { p in Label(p.rawValue, systemImage: p.symbol).tag(p) }
+                List(Pane.allCases.filter { $0 != .modules || edit.modules != nil }, selection: $pane) { p in Label(p.rawValue, systemImage: p.symbol).tag(p) }
                     .listStyle(.sidebar).frame(width: Self.sidebarWidth)
                 Divider()
                 Form { detail }.formStyle(.grouped).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -188,6 +191,45 @@ struct MachineSettings: View {
                 }
             }
         }
+    }
+
+    /// The modules and the cables between them, with what the engine refused on the row it is about.
+    @ViewBuilder private func modulesPane(_ p: OrigamiModulePane) -> some View {
+        if let problem = p.problem { Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+        Section(ui(.modules)) {
+            ForEach(p.modules, id: \.at) { m in
+                HStack {
+                    moduleText(m.title, m.detail, refused: m.refused)
+                    Spacer()
+                    Button("\(ui(.changeModule))…") { module = ModuleDraft(m) }.disabled(locked || edit.working).accessibilityLabel("\(ui(.changeModule)) \(m.at)")
+                    removeButton(m.remove, .remove(at: m.at))
+                }
+            }
+            Button("\(ui(.addAModule))…") { module = ModuleDraft(p.kinds) }.disabled(locked || edit.working)
+        }
+        Section(ui(.cables)) {
+            ForEach(p.cables, id: \.title) { c in
+                HStack { moduleText(c.title, c.detail, refused: c.refused); Spacer(); removeButton(c.remove, .disconnect(one: c.one, other: c.other)) }
+            }
+            HStack {
+                Button("\(ui(.addACable))…") { cabling = true }.disabled(locked || edit.working || p.freePorts.count < 2)
+                if !p.standardCables { Button(ui(.useTheStandardCables)) { edit.changeModules(.standardCables) }.disabled(locked || edit.working) }
+            }
+        }
+        .sheet(item: $module) { ModuleSheet(kinds: p.kinds, edit: edit, draft: $0) }
+        .sheet(isPresented: $cabling) { CableSheet(ports: p.freePorts, edit: edit) }
+    }
+
+    private func moduleText(_ title: String, _ detail: String, refused: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+            if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(refused ? Color.red : Color.secondary).fixedSize(horizontal: false, vertical: true) }
+        }
+    }
+
+    private func removeButton(_ label: String, _ action: OrigamiModuleAction) -> some View {
+        Button { edit.changeModules(action) } label: { Image(systemName: "minus.circle") }
+            .buttonStyle(.borderless).help(ui(.remove)).accessibilityLabel(label).disabled(locked || edit.working)
     }
 
     @ViewBuilder private var loadingRow: some View {
@@ -379,6 +421,8 @@ struct MachineSettings: View {
                     ForEach(s.memoryAllowedMib.map { Int($0) }, id: \.self) { Text("\($0) MiB").tag($0) }
                 }.disabled(locked || edit.working)
             } else { loadingRow }
+        case .modules:
+            if let p = edit.modules { modulesPane(p) }
         case .graphics:
             if let s = edit.settings {
                 if let on = s.hostGpu {
@@ -416,6 +460,66 @@ struct MachineSettings: View {
             .pickerStyle(.radioGroup)
             Text("Press ⌃⌥ to give the mouse back after a capture.").foregroundStyle(.secondary)
         }
+    }
+}
+
+/// What the module sheet edits: a new module, or one the machine has.
+struct ModuleDraft: Identifiable {
+    var entry: OrigamiModuleEntry
+    var id: String { entry.from ?? "" }
+
+    init(_ row: OrigamiModuleRow) { entry = OrigamiModuleEntry(from: row.at, kind: row.kind, at: row.at, counts: row.counts) }
+    init(_ kinds: [OrigamiModuleKind]) { entry = OrigamiModuleEntry(from: nil, kind: kinds.first?.id ?? "", at: "", counts: "") }
+}
+
+/// Add a module, or change the location and processors of one.
+struct ModuleSheet: View {
+    let kinds: [OrigamiModuleKind]
+    @ObservedObject var edit: SettingsModel
+    @State var draft: ModuleDraft
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let kind = kinds.first { $0.id == draft.entry.kind }
+        let new = draft.entry.from == nil
+        VStack(alignment: .leading, spacing: 14) {
+            Text(ui(new ? .addAModule : .changeModule)).font(.headline)
+            // One type is not changed into another.
+            Picker(ui(.typeLabel), selection: $draft.entry.kind) { ForEach(kinds, id: \.id) { Text($0.name).tag($0.id) } }.disabled(!new)
+            TextField(ui(.moduleLocation), text: $draft.entry.at)
+            if kind?.hasBoards == true { TextField(ui(.processorsOnEachNodeBoard), text: $draft.entry.counts) }
+            HStack {
+                Spacer()
+                Button(ui(.cancel)) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(ui(new ? .add : .save)) { edit.changeModules(.save(entry: draft.entry)); dismiss() }.keyboardShortcut(.defaultAction)
+                    .disabled(edit.working || !(kind.map { origamiModuleComplete(kind: $0, entry: draft.entry) } ?? false))
+            }
+        }
+        .padding(20).frame(width: 440)
+    }
+}
+
+/// Join two ports with a cable.
+struct CableSheet: View {
+    let ports: [String]
+    @ObservedObject var edit: SettingsModel
+    @State private var one = ""
+    @State private var other = ""
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(ui(.addACable)).font(.headline)
+            Picker(ui(.cableFrom), selection: $one) { ForEach(ports, id: \.self) { Text($0).tag($0) } }
+            Picker(ui(.cableTo), selection: $other) { ForEach(ports, id: \.self) { Text($0).tag($0) } }
+            HStack {
+                Spacer()
+                Button(ui(.cancel)) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(ui(.add)) { edit.changeModules(.connect(one: one, other: other)); dismiss() }.keyboardShortcut(.defaultAction)
+                    .disabled(edit.working || one.isEmpty || other.isEmpty)
+            }
+        }
+        .padding(20).frame(width: 440)
     }
 }
 

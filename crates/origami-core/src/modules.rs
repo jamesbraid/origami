@@ -4,9 +4,9 @@
 use crate::inspect::{open, Loaded};
 use crate::Report;
 use origami_engine::Engine;
-use origami_machine::describe::{MachineType, ModuleType, SerialLine};
+use origami_machine::describe::{self, MachineType, ModuleType, Problem, SerialLine};
 use origami_machine::modules::{Cable, Module};
-use origami_machine::{vocabulary, Build, MachineFile, Result};
+use origami_machine::{vocabulary, Build, Error, MachineFile, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -140,6 +140,11 @@ pub fn describe_one(module: &Module) -> String {
     }
 }
 
+/// The error `message`, about the module at or the cable in `part`.
+fn refuse(code: &str, part: &str, message: String) -> Error {
+    describe::join(vec![Problem::new(code, part, message)])
+}
+
 fn at(end: &str) -> &str {
     end.split_once('/').map_or(end, |(at, _)| at)
 }
@@ -178,7 +183,8 @@ impl Edited {
         let index = self.modules.iter().position(|module| module.at == at);
         let known: Vec<_> = self.modules.iter().map(|m| m.at.as_str()).collect();
         index.ok_or_else(|| {
-            format!("there is no module at {at}; it has {}", known.join(", ")).into()
+            let error = format!("there is no module at {at}; it has {}", known.join(", "));
+            refuse("module", at, error)
         })
     }
 
@@ -190,7 +196,8 @@ impl Edited {
                 }
                 Ok(index) => {
                     let (at, kind) = (&module.at, &self.modules[index].kind);
-                    return Err(format!("the {kind} at {at} has to be removed first").into());
+                    let error = format!("the {kind} at {at} has to be removed first");
+                    return Err(refuse("module", at, error));
                 }
                 Err(_) => self.insert(module.clone()),
             },
@@ -208,7 +215,7 @@ impl Edited {
                 if self.find(to).is_ok() {
                     let error = format!("there is a module at {to} already");
                     let hint = "to swap them, move one to a free location first";
-                    return Err(format!("{error}; {hint}").into());
+                    return Err(refuse("module", to, format!("{error}; {hint}")));
                 }
                 self.modules[index].at.clone_from(to);
                 let cables = self.cables.iter_mut().flatten();
@@ -232,7 +239,8 @@ impl Edited {
                 cables.retain(|cable| !same_ends(cable, ends));
                 if cables.len() == count {
                     let [a, b] = ends;
-                    return Err(format!("no cable joins {a} and {b}").into());
+                    let error = format!("no cable joins {a} and {b}");
+                    return Err(refuse("cable", &format!("{a}-{b}"), error));
                 }
             }
             ModuleEdit::StandardCables => self.cables = None,
@@ -273,7 +281,8 @@ impl Edited {
     pub fn store(self, file: &mut MachineFile, build: &Build) -> Result<()> {
         if self.modules.len() > 1 && self.cables.as_ref().is_some_and(Vec::is_empty) {
             let error = "this would take out every cable, and a machine without any";
-            return Err(format!("{error} gets the standard ones").into());
+            let error = format!("{error} gets the standard ones");
+            return Err(refuse("cable", "system", error));
         }
         let cables = self.cables.unwrap_or_default();
         if self.modules != modules(file, build) || cables != file.machine.cables {
@@ -351,21 +360,26 @@ impl Relocated<'_> {
         };
         let elsewhere = |what: String, old: Option<&Option<String>>| {
             let at = old.and_then(|at| at.as_deref()).unwrap_or_default();
-            format!("{what} is in the module at {at} and would not stay there; take it out first")
+            let error = "and would not stay there; take it out first";
+            refuse(
+                "module",
+                at,
+                format!("{what} is in the module at {at} {error}"),
+            )
         };
         for drive in &file.drive {
             let bus = |build: &'_ Build| build.scsi_bus(drive.bus).map(|bus| bus.at.clone());
             let (old, new) = (bus(self.old), bus(self.new));
             if !same(old.as_ref(), new.as_ref()) {
                 let what = format!("the drive {}", drive.name);
-                return Err(elsewhere(what, old.as_ref()).into());
+                return Err(elsewhere(what, old.as_ref()));
             }
         }
         for pipe in &file.pipe {
             let (old, new) = (slot(self.old, &pipe.slot), slot(self.new, &pipe.slot));
             if !same(old.as_ref(), new.as_ref()) {
                 let what = format!("the {} in {}", pipe.product, pipe.slot);
-                return Err(elsewhere(what, old.as_ref()).into());
+                return Err(elsewhere(what, old.as_ref()));
             }
         }
         for board in &file.board {
@@ -376,7 +390,7 @@ impl Relocated<'_> {
             let (old, new) = (at(self.old), at(self.new));
             if !same(old.as_ref(), new.as_ref()) {
                 let what = format!("the board in {}", board.slot);
-                return Err(elsewhere(what, old.as_ref()).into());
+                return Err(elsewhere(what, old.as_ref()));
             }
         }
         Ok(())
@@ -387,4 +401,32 @@ fn slot(build: &Build, name: &str) -> Option<Option<String>> {
     let slots = &build.graphics.as_ref()?.slots;
     let slot = slots.iter().find(|slot| slot.name == name);
     slot.map(|slot| slot.at.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbered_modules_stay_in_number_order() {
+        let mut machine = Edited {
+            modules: vec![],
+            cables: None,
+            standard: vec![],
+            moved: vec![],
+        };
+        for at in ["1", "10", "2", "9"] {
+            let (at, kind) = (at.into(), "origin2000".into());
+            let (nodes, partition) = (vec![2, 2], None);
+            let module = Module {
+                at,
+                kind,
+                nodes,
+                partition,
+            };
+            machine.apply(&ModuleEdit::Set(module)).unwrap();
+        }
+        let places: Vec<_> = machine.modules.iter().map(|m| m.at.as_str()).collect();
+        assert_eq!(places, ["1", "2", "9", "10"]);
+    }
 }

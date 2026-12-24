@@ -35,9 +35,7 @@ pub use engines::{
 pub use first_boot::apply_first_boot;
 pub use inspect::{check, directory, listing, open, show, validate, Loaded};
 pub use install::{install_addon, install_check, install_init, InstallAddon, InstallInit};
-pub use modules::{
-    describe_one as describe_module, module_list, modules, ModuleChange, ModuleEdit, ModuleSettings,
-};
+pub use modules::{module_list, modules, ModuleChange, ModuleEdit};
 pub use origami_machine::PortForward;
 pub use report::{Incomplete, Kind, Line, Report, Stream};
 pub use spec::{

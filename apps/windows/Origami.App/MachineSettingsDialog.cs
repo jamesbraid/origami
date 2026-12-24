@@ -6,7 +6,7 @@ using Origami.Logic;
 
 namespace Origami.App;
 
-/// <summary>One machine's settings as pages: a navigation list of eight, each laid out as Fluent settings rows. Edits apply at once and the page is rebuilt
+/// <summary>One machine's settings as pages: a navigation list, each laid out as Fluent settings rows. Edits apply at once and the page is rebuilt
 /// from the file; a running machine shows its hardware pages locked, with the core's line and a Power off button.</summary>
 public static class MachineSettingsDialog
 {
@@ -15,6 +15,7 @@ public static class MachineSettingsDialog
     {
         ("general", Ui.T(OrigamiUiString.General), ""),
         ("processor", Labels.Settings.ProcessorMemory, ""),
+        ("modules", Ui.T(OrigamiUiString.Modules), "\uE74C"),
         ("graphics", Labels.Settings.Graphics, ""),
         ("drives", Labels.Settings.Drives, ""),
         ("network", Labels.Settings.Network, ""),
@@ -49,6 +50,7 @@ public static class MachineSettingsDialog
         foreach (var (id, title, glyph) in Pages())
         {
             var item = new NavigationViewItem { Content = title, Tag = id, Icon = new FontIcon { Glyph = glyph } };
+            if (id == "modules") item.Visibility = Visibility.Collapsed;
             AutomationProperties.SetAutomationId(item, "settings.page." + id);
             nav.MenuItems.Add(item);
         }
@@ -68,10 +70,22 @@ public static class MachineSettingsDialog
         ImagePanel? adding = null; // an image being added, shown inline: a ContentDialog cannot open another
         (OrigamiAlertKind Kind, Action Yes)? asking = null; // a drive about to be detached or a start with stand-ins, asked inline for the same reason
 
+        ModulePane? refused = null; // the Modules page with why the last change was refused, shown once
+        ModuleEntry? module = null; // a module being added or changed, and a cable being added, inline for the same reason
+        bool cabling = false;
+
         string PageNow() => (nav.SelectedItem as NavigationViewItem)?.Tag as string ?? "general";
         void ShowNote(string text) { note.Message = text; note.IsOpen = true; }
 
         var built = 0; // the page can change while the engines are asked
+
+        // The Modules page is there only for a machine whose engine can change its modules.
+        async Task OfferModules()
+        {
+            var item = nav.MenuItems.OfType<NavigationViewItem>().First(i => (string)i.Tag == "modules");
+            try { item.Visibility = await core.ModulePaneAsync(key) is null ? Visibility.Collapsed : Visibility.Visible; }
+            catch (Exception) { item.Visibility = Visibility.Collapsed; }
+        }
 
         async Task Rebuild()
         {
@@ -88,7 +102,7 @@ public static class MachineSettingsDialog
             }
             body.Children.Clear();
             var page = PageNow();
-            locked.Visibility = !ok && (page is "processor" or "drives" or "network" or "shares" or "startup" || page is "graphics" && s.HostGpu is not null) ? Visibility.Visible : Visibility.Collapsed;
+            locked.Visibility = !ok && (page is "processor" or "modules" or "drives" or "network" or "shares" or "startup" || page is "graphics" && s.HostGpu is not null) ? Visibility.Visible : Visibility.Collapsed;
             body.Children.Add(note);
             foreach (var (text, copy) in notes)
             {
@@ -112,6 +126,9 @@ public static class MachineSettingsDialog
                         i => Apply(new MachineChange.SetCpus(s.CpusAllowed[i])))));
                     body.Children.Add(Row(Ui.T(OrigamiUiString.MemoryPerNode), null, Combo("settings.memory", s.MemoryAllowed.Select(m => m + " MiB").ToList(), s.MemoryAllowed.ToList().IndexOf(s.MemoryMiB), ok,
                         i => Apply(new MachineChange.SetMemory(s.MemoryAllowed[i])))));
+                    break;
+                case "modules":
+                    await Modules(ok, () => mine == built);
                     break;
                 case "graphics":
                     if (s.HostGpu is { } gpu)
@@ -172,6 +189,7 @@ public static class MachineSettingsDialog
             {
                 try { await core.SetEngineAsync(key, to.Id); } catch (Exception e) { ShowNote(core.ProblemOf(e).Message); }
                 await Rebuild();
+                await OfferModules();
             }
             body.Children.Add(Heading(Ui.T(OrigamiUiString.Engine)));
             foreach (var engine in engines)
@@ -191,6 +209,76 @@ public static class MachineSettingsDialog
                 body.Children.Add(Row(engine.Name, engine.Caption, tools));
             }
             Ask();
+        }
+
+        async Task Modules(bool ok, Func<bool> current)
+        {
+            ModulePane? pane;
+            try { pane = refused ?? await core.ModulePaneAsync(key); } catch (Exception e) { ShowNote(core.ProblemOf(e).Message); return; }
+            refused = null;
+            if (pane is null || !current()) return;
+            async Task Change(ModuleAction action)
+            {
+                (module, cabling) = (null, false);
+                try { refused = await core.ChangeModulesAsync(key, action); } catch (Exception e) { ShowNote(core.ProblemOf(e).Message); }
+                await Rebuild();
+            }
+            Button Remove(string label, string id, ModuleAction action)
+            {
+                var b = Button(Ui.T(OrigamiUiString.Remove), id, ok, () => Change(action));
+                AutomationProperties.SetName(b, label);
+                return b;
+            }
+            if (pane.Problem is { } problem) body.Children.Add(new TextBlock { Text = problem, TextWrapping = TextWrapping.Wrap, Foreground = Ui.ToneBrush(Tone.Critical) });
+            body.Children.Add(Heading(Ui.T(OrigamiUiString.Modules)));
+            foreach (var m in pane.Modules)
+            {
+                var change = Button(Ui.T(OrigamiUiString.ChangeModule), "settings.module.change." + m.At, ok, async () => { module = new ModuleEntry(m.At, m.Kind, m.At, m.Counts); await Rebuild(); });
+                body.Children.Add(Row(m.Title, m.Detail, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { change, Remove(m.Remove, "settings.module.remove." + m.At, new ModuleAction.Remove(m.At)) } }, m.Refused));
+                if (module?.From == m.At) body.Children.Add(ModuleCard(pane, module, ok, Change));
+            }
+            if (module is { From: null }) body.Children.Add(ModuleCard(pane, module, ok, Change));
+            else body.Children.Add(Button(Ui.T(OrigamiUiString.AddAModule), "settings.module.add", ok, async () => { module = new ModuleEntry(null, pane.Kinds[0].Id, "", ""); await Rebuild(); }));
+            body.Children.Add(Heading(Ui.T(OrigamiUiString.Cables)));
+            foreach (var c in pane.Cables)
+                body.Children.Add(Row(c.Title, c.Detail, Remove(c.Remove, "settings.cable.remove." + c.One, new ModuleAction.Disconnect(c.One, c.Other)), c.Refused));
+            if (cabling)
+            {
+                var one = new ComboBox { Header = Ui.T(OrigamiUiString.CableFrom), ItemsSource = pane.FreePorts, MinWidth = 160 };
+                var other = new ComboBox { Header = Ui.T(OrigamiUiString.CableTo), ItemsSource = pane.FreePorts, MinWidth = 160 };
+                var add = Button(Ui.T(OrigamiUiString.Add), "settings.cable.done", false, () => Change(new ModuleAction.Connect((string)one.SelectedItem, (string)other.SelectedItem)));
+                foreach (var end in new[] { one, other }) end.SelectionChanged += (_, _) => add.IsEnabled = ok && one.SelectedItem is not null && other.SelectedItem is not null;
+                var cancel = Button(Ui.T(OrigamiUiString.Cancel), "settings.cable.cancel", true, async () => { cabling = false; await Rebuild(); });
+                body.Children.Add(Card(new StackPanel { Spacing = 8, Children = { new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { one, other } }, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { add, cancel } } } }));
+            }
+            else body.Children.Add(Button(Ui.T(OrigamiUiString.AddACable), "settings.cable.add", ok && pane.FreePorts.Count > 1, async () => { cabling = true; await Rebuild(); }));
+            if (!pane.StandardCables) body.Children.Add(Button(Ui.T(OrigamiUiString.UseTheStandardCables), "settings.cable.standard", ok, () => Change(new ModuleAction.StandardCables())));
+        }
+
+        // The fields of a module being added or changed. One type is not changed into another.
+        Border ModuleCard(ModulePane pane, ModuleEntry entry, bool ok, Func<ModuleAction, Task> change)
+        {
+            var isNew = entry.From is null;
+            var kinds = pane.Kinds.Where(k => isNew || k.Id == entry.Kind).ToList();
+            var kind = new ComboBox { Header = Ui.T(OrigamiUiString.TypeLabel), ItemsSource = kinds.Select(k => k.Name).ToList(), SelectedIndex = 0, MinWidth = 160 };
+            var at = new TextBox { Header = Ui.T(OrigamiUiString.ModuleLocation), Text = entry.At };
+            var counts = new TextBox { Header = Ui.T(OrigamiUiString.ProcessorsOnEachNodeBoard), Text = entry.Counts };
+            AutomationProperties.SetAutomationId(kind, "settings.module.type");
+            AutomationProperties.SetAutomationId(at, "settings.module.at");
+            AutomationProperties.SetAutomationId(counts, "settings.module.processors");
+            ModuleEntry Entered() => new(entry.From, kinds[kind.SelectedIndex].Id, at.Text, counts.Text);
+            var done = Button(Ui.T(isNew ? OrigamiUiString.Add : OrigamiUiString.Save), "settings.module.done", false, () => change(new ModuleAction.Save(Entered())));
+            void Check()
+            {
+                counts.Visibility = kinds[kind.SelectedIndex].HasBoards ? Visibility.Visible : Visibility.Collapsed;
+                done.IsEnabled = ok && core.ModuleComplete(kinds[kind.SelectedIndex], Entered());
+            }
+            kind.SelectionChanged += (_, _) => Check();
+            at.TextChanged += (_, _) => Check();
+            counts.TextChanged += (_, _) => Check();
+            Check();
+            var cancel = Button(Ui.T(OrigamiUiString.Cancel), "settings.module.cancel", true, async () => { module = null; await Rebuild(); });
+            return Card(new StackPanel { Spacing = 8, Children = { kind, at, counts, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { done, cancel } } } });
         }
 
         // The question in hand, inline: a ContentDialog cannot open another.
@@ -411,11 +499,12 @@ public static class MachineSettingsDialog
             }
         }
 
-        nav.SelectionChanged += async (_, _) => { adding = null; sharing = null; asking = null; note.IsOpen = false; await Rebuild(); };
+        nav.SelectionChanged += async (_, _) => { adding = null; sharing = null; asking = null; module = null; cabling = false; note.IsOpen = false; await Rebuild(); };
         lockOff.Click += (_, _) => { dlg.Hide(); host.DispatcherQueue.TryEnqueue(() => host.Invoke("machine.stop")); };
         var want = page ?? "general";
         nav.SelectedItem = nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(i => (string)i.Tag == want) ?? (NavigationViewItem)nav.MenuItems[0];
         await Rebuild();
+        _ = OfferModules();
         Current = nav;
         try { await host.ShowDialogAsync(dlg); }
         finally { Current = null; }
@@ -430,12 +519,12 @@ public static class MachineSettingsDialog
         Background = Ui.CardFill, BorderBrush = Ui.CardStroke, BorderThickness = new Thickness(1),
     };
 
-    /// <summary>A settings row: the title and an optional caption on the left, the control on the right.</summary>
-    static Border Row(string title, string? caption, FrameworkElement control)
+    /// <summary>A settings row: the title and an optional caption on the left, in red where it is a refusal, the control on the right.</summary>
+    static Border Row(string title, string? caption, FrameworkElement control, bool refused = false)
     {
         var text = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Children = { new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap } } };
         if (!string.IsNullOrEmpty(caption))
-            text.Children.Add(new TextBlock { Text = caption, TextWrapping = TextWrapping.Wrap, Foreground = Ui.Secondary, Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"] });
+            text.Children.Add(new TextBlock { Text = caption, TextWrapping = TextWrapping.Wrap, Foreground = refused ? Ui.ToneBrush(Tone.Critical) : Ui.Secondary, Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"] });
         var g = new Grid { ColumnSpacing = 16, ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }, new ColumnDefinition { Width = GridLength.Auto } } };
         g.Children.Add(text);
         Grid.SetColumn(control, 1);

@@ -15,6 +15,8 @@ final class SettingsModel: ObservableObject {
     @Published private(set) var engines: [OrigamiEngineOption] = []
     /// The engine the machine is on, as a person knows it.
     @Published private(set) var engine: String?
+    /// The Modules page; nil where the machine's modules cannot be changed.
+    @Published private(set) var modules: OrigamiModulePane?
     /// Where the startup messages show, as the core words it: Screen or Console.
     @Published private(set) var startup: String?
     /// The copy's progress, while one runs.
@@ -107,12 +109,14 @@ final class SettingsModel: ObservableObject {
             // A running machine cannot move, and asking may start the engines' programs.
             let engines = stopped ? (try? m?.engineOptions(standIns: [])) ?? [] : []
             let engine = m.map { m in let id = m.view().engine; return host.core.engines().first { $0.id == id }?.name ?? id }
+            let modules = (try? m?.modulePane()) ?? nil
             let console = (try? m?.bootConsole()).map { origamiStartupValue(console: $0) }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     if self.driveRows != rows { self.driveRows = rows }
                     if self.engines != engines { self.engines = engines }
                     if self.engine != engine { self.engine = engine }
+                    if self.modules != modules { self.modules = modules }
                     if self.startup != console { self.startup = console }
                 }
             }
@@ -190,6 +194,29 @@ final class SettingsModel: ObservableObject {
         guard !working else { return }
         if locked { error = ui(.powerOffToChangeHardwareSettings); return }
         run { m in try m.setEngine(engine: engine); return (try m.settings(), []) }
+    }
+
+    /// Change the modules. A refusal comes back on the page, against the row it is about.
+    func changeModules(_ action: OrigamiModuleAction) {
+        guard !working else { return }
+        if locked { error = ui(.powerOffToChangeHardwareSettings); return }
+        let host = machine.coreHost, key = machine.record.key
+        working = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result {
+                let m = try host.core.openMachine(key: key)
+                return (try m.changeModules(action: action), try m.settings())
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self.working = false
+                    switch result {
+                    case .success(let (pane, settings)): self.modules = pane; self.settings = settings; self.error = nil
+                    case .failure(let e): self.error = Self.say(e)
+                    }
+                }
+            }
+        }
     }
 
     func setHostGpu(_ on: Bool) { apply(.setHostGpu(on: on)) }

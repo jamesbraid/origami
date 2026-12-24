@@ -14,6 +14,7 @@ mod core;
 mod display;
 mod machine;
 mod media;
+mod modules;
 mod words;
 
 pub use self::catalogue::*;
@@ -21,4 +22,5 @@ pub use self::core::*;
 pub use self::display::*;
 pub use self::machine::*;
 pub use self::media::*;
+pub use self::modules::*;
 pub use self::words::*;

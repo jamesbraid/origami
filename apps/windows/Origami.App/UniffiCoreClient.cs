@@ -300,6 +300,27 @@ public sealed class UniffiCoreClient : ICoreClient
 
     public Task SetEngineAsync(string key, string engine) => Task.Run(() => M(key).SetEngine(engine));
 
+    public Task<ModulePane?> ModulePaneAsync(string key) => Task.Run(() => PaneOf(M(key).ModulePane()));
+
+    public Task<ModulePane?> ChangeModulesAsync(string key, ModuleAction action) => Task.Run(() => PaneOf(M(key).ChangeModules(action switch
+    {
+        ModuleAction.Save a => new OrigamiModuleAction.Save(EntryOf(a.Entry)),
+        ModuleAction.Remove a => new OrigamiModuleAction.Remove(a.At),
+        ModuleAction.Connect a => new OrigamiModuleAction.Connect(a.One, a.Other),
+        ModuleAction.Disconnect a => new OrigamiModuleAction.Disconnect(a.One, a.Other),
+        _ => new OrigamiModuleAction.StandardCables(),
+    })));
+
+    public bool ModuleComplete(ModuleKind kind, ModuleEntry entry) =>
+        OrigamiFfiMethods.OrigamiModuleComplete(new OrigamiModuleKind(kind.Id, kind.Name, kind.HasBoards), EntryOf(entry));
+
+    static OrigamiModuleEntry EntryOf(ModuleEntry e) => new(e.From, e.Kind, e.At, e.Counts);
+
+    static ModulePane? PaneOf(OrigamiModulePane? p) => p is null ? null : new ModulePane(
+        p.Modules.Select(m => new ModuleRow(m.At, m.Kind, m.Title, m.Detail, m.Counts, m.Refused, m.Remove)).ToList(),
+        p.Cables.Select(c => new CableRow(c.One, c.Other, c.Title, c.Detail, c.Refused, c.Remove)).ToList(),
+        p.Kinds.Select(k => new ModuleKind(k.Id, k.Name, k.HasBoards)).ToList(), p.FreePorts.ToList(), p.StandardCables, p.Problem);
+
     public IReadOnlyList<NetworkChoice> NetworkModes() => OrigamiFfiMethods.OrigamiHostNetworkModes().Select(c => new NetworkChoice(ModeName(c.Mode), c.Label, c.Detail)).ToList();
 
     public BridgedSetup HostBridgedSetup()

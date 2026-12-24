@@ -111,7 +111,7 @@ asking. The machine's name and state head the page, with a command bar:
 Start, which becomes a Power off button with Pause, Reset and Force quit
 beside it, then Console, Capture mouse and Settings. More has CPU load,
 Diagnostics, Screenshot, Install IRIX, Keyboard shortcuts, Preferences and
-About. A toast takes the place of the status bar for a few seconds, so the picture never changes size. Settings has eight pages. While an install runs the pane shows its
+About. A toast takes the place of the status bar for a few seconds, so the picture never changes size. Settings has nine pages for a machine built from modules, and eight for any other. While an install runs the pane shows its
 steps instead of the machines. Drop a CD image on the page to change the CD,
 or a disk image on the pane to start a new machine from it.
 
@@ -377,6 +377,12 @@ reason, and one that would build it differently says how. If the machine's file
 records a part number or revision, **Start with stand-ins…** asks before it
 starts the machine with the engine's own part instead, for that run. This is
 [`origami config set --engine`](usage.md#choosing-the-engine).
+
+The Modules page is there for a machine built from modules, such as an Origin
+3400. It lists each module with the processors on its node boards, and each
+cable. You can add, move and remove both, or go back to the standard cables. A
+change the engine refuses is not made, and the reason is on the module or cable
+it is about. This is [`origami config modules`](usage.md#modules).
 
 ![Settings at Network, with Bridged chosen and its fields open](images/app/linux-network.png)
 

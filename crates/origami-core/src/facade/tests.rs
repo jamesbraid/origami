@@ -161,7 +161,10 @@ fn the_library_lists_created_machines_and_the_catalogue_lists_offerings() {
             "fakeblank.1",
             "fakebig.1",
             "origin200.1",
-            "indy.1"
+            "indy.1",
+            "fakerack.1",
+            "fakerack.1+001c04=fake-node+001i14=fake-io",
+            "fakerack.1-1+001c04=fake-node+001c07=fake-node+001i14=fake-io"
         ]
     );
     assert_eq!(offerings[0].engine, "fake");
@@ -4864,4 +4867,50 @@ fn a_start_on_another_engine_is_remembered_only_when_it_succeeds() {
     std::fs::remove_dir_all(overlay).unwrap();
     machine.set_engine("other").unwrap();
     assert_eq!(current(), ("other".into(), "other".into()));
+}
+
+#[test]
+fn a_change_of_modules_is_refused_on_the_row_it_is_about() {
+    let fixture = fixture_with(None, 1024);
+    let key = fixture.create("rack", "fakerack.1");
+    let machine = fixture.core.open_machine(&key).unwrap();
+    let pane = machine.module_pane().unwrap().unwrap();
+    let titles: Vec<_> = pane.modules.iter().map(|row| row.title.as_str()).collect();
+    assert_eq!(titles, ["001c04 fake-node (1 CPU)", "001i14 fake-io"]);
+    assert_eq!(pane.cables[0].title, "001c04/xio to 001i14/a");
+    assert_eq!(pane.free_ports, ["001c04/link"]);
+    assert!(pane.standard_cables && pane.problem.is_none());
+
+    let save = |from: Option<&str>, kind: &str, at: &str, counts: &str| {
+        machine.change_modules(ModuleAction::Save(ModuleEntry {
+            from: from.map(str::to_string),
+            kind: kind.into(),
+            at: at.into(),
+            counts: counts.into(),
+        }))
+    };
+    let pane = save(None, "fake-node", " 001c07 ", "1").unwrap().unwrap();
+    assert_eq!(pane.modules[1].at, "001c07");
+    assert!(save(None, "fake-node", "001c10", "one").is_err());
+
+    // Another module is there, and says so. The machine stays as it was.
+    let pane = save(Some("001c07"), "fake-node", "001c04", "1");
+    let pane = pane.unwrap().unwrap();
+    let refused = |row: &ModuleRow| row.refused.then(|| row.detail.clone());
+    let said = refused(&pane.modules[0]).unwrap();
+    assert!(
+        said.contains("there is a module at 001c04 already"),
+        "{said}"
+    );
+    assert!(refused(&pane.modules[1]).is_none() && pane.problem.is_none());
+
+    // No row is about a place where there is no module.
+    let pane = save(None, "fake-io", "001c10", "").unwrap().unwrap();
+    let said = pane.problem.unwrap();
+    assert!(said.contains("not 001c10"), "{said}");
+    assert_eq!(pane.modules.len(), 3);
+
+    let remove = ModuleAction::Remove("001c07".into());
+    let pane = machine.change_modules(remove).unwrap().unwrap();
+    assert_eq!(pane.modules.len(), 2);
 }

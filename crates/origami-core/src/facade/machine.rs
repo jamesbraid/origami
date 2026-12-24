@@ -40,6 +40,7 @@ use origami_engine::{
     FrameStats, InputEvent, Key, LaunchPlan, PointerButton, RunProblem, RunState, Session,
     StartMute, Stop, Wiring,
 };
+use origami_machine::describe::{Problem, Problems};
 use origami_machine::dir::MachineDir;
 use origami_machine::model;
 use origami_machine::vocabulary::{self, Shipped};
@@ -1226,10 +1227,10 @@ impl Machine {
     }
 
     /// The machine's modules and cables, or None where its engine cannot
-    /// change them. Off the UI thread.
-    pub fn modules(&self) -> CoreResult<Option<crate::ModuleSettings>> {
+    /// change them.
+    pub(super) fn modules(&self) -> CoreResult<Option<crate::modules::ModuleSettings>> {
         crate::open(self.inner.engine().as_ref(), self.inner.dir.path())
-            .and_then(|loaded| crate::ModuleSettings::read(&loaded))
+            .and_then(|loaded| crate::modules::ModuleSettings::read(&loaded))
             .map_err(CoreError::machine)
     }
 
@@ -1238,6 +1239,20 @@ impl Machine {
         self.inner.claim_edit()?;
         let _editing = Editing(&self.inner.run);
         self.inner.apply_locked(changes)
+    }
+
+    /// Change the modules, or say what is wrong with the machine that would make.
+    pub(super) fn edit_modules(&self, change: &Change) -> CoreResult<Vec<Problem>> {
+        self.inner.claim_edit()?;
+        let _editing = Editing(&self.inner.run);
+        let (engine, dir) = (self.inner.engine(), self.inner.dir.path());
+        match crate::apply_change(&*engine, dir, change) {
+            Ok(_) => self.inner.reload().map(|()| vec![]),
+            Err(error) => match error.downcast::<Problems>() {
+                Ok(problems) => Ok(problems.0),
+                Err(error) => Err(CoreError::machine(error)),
+            },
+        }
     }
 
     /// Where the PROM prints: the NVRAM's console variable, else the screen

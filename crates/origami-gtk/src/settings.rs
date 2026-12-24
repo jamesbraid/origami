@@ -16,8 +16,10 @@ use adw::prelude::*;
 use gtk::glib;
 use origami_core::facade::NetworkSetting;
 use origami_core::facade::{empty_state, engine_name, AlertKind, EmptyKind, UiString};
-use origami_core::facade::{CreateRequest, DiskChoice, IdentityField, OperationState, SystemDisk};
-use origami_core::{Change, EngineOption, Line, ModuleChange, ModuleSettings, NetworkMode};
+use origami_core::facade::{
+    CreateRequest, DiskChoice, IdentityField, ModulePane, OperationState, SystemDisk,
+};
+use origami_core::{Change, EngineOption, Line, NetworkMode};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -59,7 +61,7 @@ struct Loaded {
     /// Each drive's title and caption, as the core words them.
     rows: Vec<origami_core::facade::DriveRow>,
     /// None where they cannot be changed.
-    modules: Option<ModuleSettings>,
+    modules: Option<ModulePane>,
     /// Where the PROM prints its startup messages.
     boot: Option<origami_core::facade::BootConsole>,
 }
@@ -79,7 +81,7 @@ fn load(machine: &origami_core::facade::Machine, dir: &std::path::Path) -> Resul
         network: settings.network,
         shares: settings.shares,
         rows: machine.drive_rows().map_err(|e| e.to_string())?,
-        modules: machine.modules().map_err(|e| e.to_string())?,
+        modules: machine.module_pane().map_err(|e| e.to_string())?,
         boot: machine.boot_console().ok(),
         file,
     })
@@ -504,19 +506,33 @@ fn build_machine_dialog(
             dialog.add(&hw);
             if let Some(modules) = &l.modules {
                 let page = adw::PreferencesPage::builder()
-                    .title("Modules")
+                    .title(UiString::Modules.text())
                     .icon_name("view-grid-symbolic")
                     .build();
                 add_locked(app, &dialog, &page, running);
                 let (app, parent, m, d) = (app.clone(), parent.clone(), m.clone(), dialog.clone());
-                let edit = move |edits| {
-                    let change = ModuleChange {
-                        edits,
-                        ..Default::default()
-                    };
-                    apply(&app, &parent, &m, &d, Change::EditModules(change));
+                let change = move |action, refused: Box<dyn FnOnce(ModulePane)>| {
+                    let (machine, app, parent) = (m.machine.clone(), app.clone(), parent.clone());
+                    let (m, d) = (m.clone(), d.clone());
+                    glib::spawn_future_local(async move {
+                        let changed =
+                            gtk::gio::spawn_blocking(move || machine.change_modules(action)).await;
+                        match changed {
+                            Ok(Ok(Some(pane))) if pane.refused() => refused(pane),
+                            Ok(Ok(_)) => reopen(&app, &parent, &m, &d, vec![]),
+                            Ok(Err(e)) => d.add_toast(crate::window::new_toast(&e.to_string())),
+                            Err(_) => {}
+                        }
+                    });
                 };
-                crate::modules::fill(&page, &dialog, modules, running, Rc::new(edit));
+                let modules_page = Rc::new(crate::modules::Page {
+                    page: page.clone(),
+                    dialog: dialog.dialog.clone(),
+                    running,
+                    change: Box::new(change),
+                    groups: Default::default(),
+                });
+                modules_page.show(modules.clone());
                 dialog.add(&page);
             }
 

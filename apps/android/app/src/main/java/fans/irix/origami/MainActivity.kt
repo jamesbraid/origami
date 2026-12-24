@@ -159,6 +159,8 @@ import uniffi.origami_ffi.origamiSettingsLabel
 import uniffi.origami_ffi.origamiTransferLabel
 import uniffi.origami_ffi.origamiRequiresLocalProm
 import uniffi.origami_ffi.OrigamiEngineOption
+import uniffi.origami_ffi.OrigamiModuleAction
+import uniffi.origami_ffi.OrigamiModulePane
 
 /** The machine's CD drive as the core says it can be changed. */
 private data class CdDetails(val key: String, val change: OrigamiCdChange) {
@@ -177,6 +179,8 @@ private data class SettingsPage(
     val engine: String,
     /** What each engine makes of the machine; empty while it runs or if they could not be asked. */
     val engines: List<OrigamiEngineOption>,
+    /** Null where the machine's modules cannot be changed. */
+    val modules: OrigamiModulePane?,
 )
 
 private val cleanedMediaStages = AtomicBoolean(false)
@@ -1652,7 +1656,8 @@ class MainActivity : ComponentActivity() {
         loadSettings(key)
     }
 
-    private fun loadSettings(key: String) {
+    /** [modules] is the page a change of modules came back with, which says what was refused. */
+    private fun loadSettings(key: String, modules: OrigamiModulePane? = null) {
         session?.withCore(onFailure = { failure ->
             runOnUiThread {
                 if (!isDestroyed && settingsKey == key) {
@@ -1680,7 +1685,9 @@ class MainActivity : ComponentActivity() {
                     settings.memoryChoices, rows,
                     core.engines().firstOrNull { it.id == view.engine }?.name ?: view.engine,
                     if (!stopped) emptyList() else runCatching { machine.engineOptions(emptyList()) }
-                        .onFailure { android.util.Log.w("Origami", "Could not ask the engines", it) }.getOrDefault(emptyList()))
+                        .onFailure { android.util.Log.w("Origami", "Could not ask the engines", it) }.getOrDefault(emptyList()),
+                    modules ?: runCatching { machine.modulePane() }
+                        .onFailure { android.util.Log.w("Origami", "Could not read the modules", it) }.getOrNull())
             }
             runOnUiThread {
                 if (!isDestroyed && settingsKey == key) {
@@ -1692,7 +1699,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun editSettings(key: String, edit: (OrigamiMachine) -> Unit) {
+    private fun changeModules(key: String, action: OrigamiModuleAction) {
+        var modules: OrigamiModulePane? = null
+        editSettings(key, reload = { loadSettings(key, modules) }) { modules = it.changeModules(action) }
+    }
+
+    private fun editSettings(key: String, reload: () -> Unit = { loadSettings(key) }, edit: (OrigamiMachine) -> Unit) {
         val local = session ?: return
         if (settingsBusy) return
         settingsBusy = true
@@ -1705,7 +1717,7 @@ class MainActivity : ComponentActivity() {
             core.openMachine(key).use(edit)
             runOnUiThread {
                 settingsBusy = false
-                if (!isDestroyed && settingsKey == key) loadSettings(key)
+                if (!isDestroyed && settingsKey == key) reload()
             }
         }
     }
@@ -2529,6 +2541,7 @@ class MainActivity : ComponentActivity() {
                                 closeDetail()
                                 requestStartOn(page.key, engine)
                             },
+                            modules = page.modules, onModules = { changeModules(page.key, it) },
                         )
                     }
                 }

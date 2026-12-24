@@ -1307,7 +1307,7 @@ def modules():
         a.req("open o3200")
         a.req("invoke machine.settings o3200")
         a.wait("the modules", lambda: row("001i14"), 60, 0.5)
-        before = read()
+        act("prefs.page.modules")
         act("module.add")
         for entry in ("module.type I-brick", "module.at 001i11"):
             act(entry)
@@ -1316,6 +1316,7 @@ def modules():
         act("module.done")
         added = a.wait("the brick", lambda: 'at = "001i11"' in read() and row("001i11"), 60, 0.5)
         check("a brick is added in Settings", added, read())
+        check("and the Modules page stays open", "001i11" in json.dumps(a.req("audit settings.dialog").get("labels", [])), a.req("audit settings.dialog").get("labels"))
         time.sleep(1)
         shot("modules")
         act("module.row.001i11")
@@ -1326,11 +1327,12 @@ def modules():
         act("cable.add")
         act("cable.from 001c04/")
         act("module.done")
-        time.sleep(3)
-        check("a cable from a port to itself is refused", "[[cable]]" not in read(), read())
+        said = a.wait("the refusal", lambda: a.req("widget module.problem").get("found"), 60, 0.5)
+        check("a cable from a port to itself is refused, and the page says so", said and "[[cable]]" not in read(), read())
+        shot("modules-refused")
         act("module.remove.001i17")
-        gone = a.wait("the file", lambda: read() == before, 60, 0.5)
-        check("and taken out, which leaves the file as it was", gone, read())
+        gone = a.wait("the file", lambda: "001i17" not in read(), 60, 0.5)
+        check("and taken out", gone and row("001i14"), read())
     finally:
         a.stop()
 

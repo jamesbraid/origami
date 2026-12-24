@@ -196,8 +196,34 @@ fn machines() -> Description {
     machines.push(machine("origin200", "fake-cpu"));
     // An Indy, whose last IRIX is 6.5.22, with the processor its preset names.
     machines.push(machine("indy", "r4400-150mhz"));
+    // One of several modules, to change.
+    let mut rack = machine("fakerack", "fake-cpu");
+    rack["modules"] = json!(["fake-node", "fake-io"]);
+    machines.push(rack);
+    let rack = |listed: bool, places: &[&str], cables: serde_json::Value| {
+        let nodes = places.iter();
+        let nodes = nodes.map(|at| json!({"type": "fake-node", "at": at, "nodes": [1]}));
+        let io = json!({"type": "fake-io", "at": "001i14"});
+        let mut whole = configuration("fakerack", "fake-cpu", &vec![1; places.len()], 1);
+        whole["listed"] = json!(listed);
+        whole["modules"] = nodes.chain([io]).collect();
+        whole["cables"] = cables;
+        whole
+    };
+    let xio = json!({"ends": ["001c04/xio", "001i14/a"]});
+    let link = json!({"ends": ["001c04/link", "001c07/link"]});
+    let module = |name: &str, letter: &str, nodes: u32, ports: &[&str]| {
+        json!({
+            "name": name, "description": name, "letter": letter, "nodes": nodes,
+            "ports": ports, "processors": [],
+        })
+    };
     let reply = json!({
         "machines": machines,
+        "modules": [
+            module("fake-node", "c", 1, &["link", "xio"]),
+            module("fake-io", "i", 0, &["a"]),
+        ],
         "configurations": [
             one("fake", 1),
             configuration("fake", "fake-cpu", &[1, 1], 1),
@@ -207,6 +233,9 @@ fn machines() -> Description {
             big,
             one("origin200", 0),
             configuration("indy", "r4400-150mhz", &[1], 0),
+            rack(false, &["001c04"], json!([xio])),
+            rack(true, &["001c04"], json!([xio])),
+            rack(true, &["001c04", "001c07"], json!([xio, link])),
         ],
     });
     Description::read(ID, reply).expect("the fake description is well formed")

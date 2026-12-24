@@ -6,6 +6,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.origami_ffi.OrigamiEngineNote
 import uniffi.origami_ffi.OrigamiEngineOption
+import uniffi.origami_ffi.OrigamiModuleKind
+import uniffi.origami_ffi.OrigamiModuleRow
 
 class AndroidSettingsTest {
     @Test fun liveCdAndInputStayAvailableWhileHardwareChangesAreLocked() {
@@ -26,6 +28,13 @@ class AndroidSettingsTest {
             SettingOption("iris", "Iris", true, "no L1"),
         ), engineChoices(listOf(iris, qemu, able)))
         assertEquals(null, engineChoices(listOf(able.copy(differences = emptyList()))).single().detail)
+    }
+
+    @Test fun aModuleKeepsItsTypeWhenItIsChanged() {
+        val kinds = listOf(OrigamiModuleKind("c-brick", "C-brick", true), OrigamiModuleKind("i-brick", "I-brick", false))
+        val row = OrigamiModuleRow("001c04", "c-brick", "C-brick at 001c04", "", "4", false, "Remove 001c04")
+        assertEquals(kinds.take(1), moduleKinds(kinds, row.entry()))
+        assertEquals(kinds, moduleKinds(kinds, row.entry().copy(from = null)))
     }
 
     @Test fun machineInheritsTouchPreferenceUntilGivenAnOverride() {

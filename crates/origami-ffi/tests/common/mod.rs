@@ -4,6 +4,7 @@
 
 use origami_ffi::*;
 use std::ffi::{c_char, CString};
+use std::path::Path;
 use std::ptr;
 use std::sync::Arc;
 
@@ -17,27 +18,32 @@ pub struct Lab {
     pub key: String,
 }
 
+/// The key of a new machine in `core`, whose library is `root`.
+pub fn create(core: &OrigamiCore, root: &Path, name: &str, offering: &str) -> String {
+    let prom = root.join("prom.bin");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    let op = core
+        .create_machine(OrigamiCreateRequest {
+            name: name.into(),
+            offering: offering.into(),
+            memory_per_node_mib: None,
+            graphics: None,
+            boot_prom: Some(prom.to_str().unwrap().into()),
+            io_prom: None,
+            engine: None,
+            system_disk: None,
+            identity: None,
+        })
+        .unwrap();
+    assert_eq!(op.wait(Some(WAIT_MS)), OrigamiOperationState::Succeeded);
+    op.result_machine().unwrap()
+}
+
 impl Lab {
     pub fn new(observer: Option<Arc<dyn OrigamiObserver>>) -> Lab {
         let root = tempfile::tempdir().unwrap();
         let core = OrigamiCore::new(root.path().to_str().unwrap().into(), observer).unwrap();
-        let prom = root.path().join("prom.bin");
-        std::fs::write(&prom, [0u8; 16]).unwrap();
-        let op = core
-            .create_machine(OrigamiCreateRequest {
-                name: "m".into(),
-                offering: "fake.1".into(),
-                memory_per_node_mib: None,
-                graphics: None,
-                boot_prom: Some(prom.to_str().unwrap().into()),
-                io_prom: None,
-                engine: None,
-                system_disk: None,
-                identity: None,
-            })
-            .unwrap();
-        assert_eq!(op.wait(Some(WAIT_MS)), OrigamiOperationState::Succeeded);
-        let key = op.result_machine().unwrap();
+        let key = create(&core, root.path(), "m", "fake.1");
         let c_root = CString::new(root.path().to_str().unwrap()).unwrap();
         let mut c_core = ptr::null_mut();
         // SAFETY: valid NUL terminated string and out pointer.

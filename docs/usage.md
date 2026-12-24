@@ -858,17 +858,16 @@ Once you change a machine's modules, `machine.toml` lists them, and the files in
 go with it. Those of a module you take out stay in `state/` and are used again when
 it comes back. To swap two modules, move one to a free location first. A change
 that would leave a drive, a graphics pipe or a board in another module is refused.
-On Linux the same is under Modules in the machine's settings.
+In the app the same is under Modules in the machine's settings.
 
 QEMU sgi-origami 11.1.90-16 and older build only the machines SGI sold, so they
-refuse a change of modules. QEMU builds the Origin 2000, Onyx2, Origin 350,
-Onyx 350, Onyx4 and Tezro from one module only, so far.
+refuse a change of modules.
 
 ## Upgrading a machine
 
 A machine from Origami 0.3 or older must be upgraded once before other
-commands accept it, and so must a newer one that says so: its files in `state/` have
-other names now, or it recorded a node board. The rest open as they are. Stop
+commands accept it, and so must a newer one whose files in `state/` have other
+names now, or which recorded a node board. The rest open as they are. Stop
 the machine, then run the new release's CLI:
 
 ```sh

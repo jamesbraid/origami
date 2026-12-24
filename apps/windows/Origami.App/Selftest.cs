@@ -325,7 +325,7 @@ public static class Selftest
         w.OpenSettingsForTest(null);
         await Until(() => MachineSettingsDialog.Current is not null, 3000);
         var pageNames = MachineSettingsDialog.Current?.MenuItems.OfType<NavigationViewItem>().Select(i => (string)i.Content).ToList() ?? new List<string>();
-        Check("settings: eight pages in the order the other apps list them", pageNames.SequenceEqual(MachineSettingsDialog.Pages().Select(p => p.Title)) && pageNames.Count == 8, string.Join(",", pageNames));
+        Check("settings: nine pages in the order the other apps list them", pageNames.SequenceEqual(MachineSettingsDialog.Pages().Select(p => p.Title)) && pageNames.Count == 9, string.Join(",", pageNames));
         await Capture(w, dir, "settings-general");
         await GoPage("startup");
         ComboBox? line = null;
@@ -347,6 +347,7 @@ public static class Selftest
             var back = await Until(() => core.SettingsAsync(made).Result.ConsolePort == "ttyS0", 3000);
             Check("console line: picking the default line puts the choice back", fresh && back, $"file {core.SettingsAsync(made).Result.ConsolePort}");
         }
+        Check("modules: the page is left out for a machine of one box", MachineSettingsDialog.Current?.MenuItems.OfType<NavigationViewItem>().First(i => (string)i.Tag == "modules").Visibility == Visibility.Collapsed, "shown");
         await GoPage("general");
         var onEngine = await Until(() => FindOpen<RadioButton>(w, "settings.engine.fake") is { IsChecked: true }, 3000);
         var moveRefused = false;

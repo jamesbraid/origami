@@ -1168,16 +1168,28 @@ fn names_a_part(build: &Build, file: &MachineFile, at: &str) -> bool {
 
 /// The problems as one error.
 pub fn join(problems: Vec<Problem>) -> crate::Error {
-    let message = |p: Problem| match p.code.as_str() {
-        // An engine need not say again which module, port or cable it means.
-        "module" | "cable" if p.part != "system" && !p.message.contains(&p.part) => {
-            format!("{}: {}", p.part, p.message)
-        }
-        _ => p.message,
-    };
-    let messages: Vec<_> = problems.into_iter().map(message).collect();
-    messages.join("; ").into()
+    Box::new(Problems(problems))
 }
+
+/// [`join`]'s error, for a caller that shows each problem where it belongs.
+#[derive(Clone, Debug)]
+pub struct Problems(pub Vec<Problem>);
+
+impl std::fmt::Display for Problems {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let message = |p: &Problem| match p.code.as_str() {
+            // An engine need not say again which module, port or cable it means.
+            "module" | "cable" if p.part != "system" && !p.message.contains(&p.part) => {
+                format!("{}: {}", p.part, p.message)
+            }
+            _ => p.message.clone(),
+        };
+        let messages: Vec<_> = self.0.iter().map(message).collect();
+        f.write_str(&messages.join("; "))
+    }
+}
+
+impl std::error::Error for Problems {}
 
 /// The first three bytes of an address an engine generates for a NIC, SGI's
 /// own.

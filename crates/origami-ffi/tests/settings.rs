@@ -51,6 +51,33 @@ fn an_engine_is_offered_and_started_on_and_a_stand_in_named() {
 }
 
 #[test]
+fn a_modules_page_is_changed_and_says_what_it_refuses() {
+    let lab = Lab::new(None);
+    let machine = lab.core.open_machine(lab.key.clone()).unwrap();
+    assert_eq!(machine.module_pane().unwrap(), None);
+
+    let key = create(&lab.core, lab.root.path(), "rack", "fakerack.1");
+    let machine = lab.core.open_machine(key).unwrap();
+    let kind = machine.module_pane().unwrap().unwrap().kinds.remove(0);
+    let mut entry = OrigamiModuleEntry {
+        from: None,
+        kind: kind.id.clone(),
+        at: "001c07".into(),
+        counts: String::new(),
+    };
+    assert!(!origami_module_complete(kind.clone(), entry.clone()));
+    entry.counts = "1".into();
+    assert!(origami_module_complete(kind, entry.clone()));
+    let save = |entry| machine.change_modules(OrigamiModuleAction::Save { entry });
+    let pane = save(entry.clone()).unwrap().unwrap();
+    assert_eq!((pane.modules.len(), pane.cables.len()), (3, 2));
+
+    (entry.from, entry.at) = (Some("001c07".into()), "001c04".into());
+    let pane = save(entry).unwrap().unwrap();
+    assert!(pane.modules[0].refused && !pane.modules[1].refused);
+}
+
+#[test]
 fn every_change_kind_edits_the_stopped_machine() {
     let lab = Lab::new(None);
     let machine = lab.core.open_machine(lab.key.clone()).unwrap();

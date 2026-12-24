@@ -66,6 +66,8 @@ import uniffi.origami_ffi.OrigamiDriveRow
 import uniffi.origami_ffi.OrigamiEngineOption
 import uniffi.origami_ffi.OrigamiEmptyKind
 import uniffi.origami_ffi.OrigamiMachineSettings
+import uniffi.origami_ffi.OrigamiModuleAction
+import uniffi.origami_ffi.OrigamiModulePane
 import uniffi.origami_ffi.OrigamiNetworkChoice
 import uniffi.origami_ffi.OrigamiNetworkMode
 import uniffi.origami_ffi.OrigamiUiString
@@ -93,11 +95,12 @@ internal fun engineChoices(engines: List<OrigamiEngineOption>) = engines.map { e
 }
 
 private enum class MachineSettingsPane {
-    GENERAL, PROCESSOR, GRAPHICS, DRIVES, NETWORK, SHARES, STARTUP, INPUT;
+    GENERAL, PROCESSOR, MODULES, GRAPHICS, DRIVES, NETWORK, SHARES, STARTUP, INPUT;
 
     fun label(): String = when (this) {
         GENERAL -> settingText(OrigamiUiString.GENERAL)
         PROCESSOR -> settingText(OrigamiUiString.PROCESSOR_AND_MEMORY)
+        MODULES -> settingText(OrigamiUiString.MODULES)
         GRAPHICS -> settingText(OrigamiUiString.GRAPHICS)
         DRIVES -> settingText(OrigamiUiString.DRIVES)
         NETWORK -> origamiUiString(OrigamiUiString.NETWORK)
@@ -109,6 +112,7 @@ private enum class MachineSettingsPane {
     fun icon(): Int = when (this) {
         GENERAL -> R.drawable.ic_info
         PROCESSOR -> R.drawable.ic_memory
+        MODULES -> R.drawable.ic_storage
         GRAPHICS -> R.drawable.ic_desktop_windows
         DRIVES -> R.drawable.ic_hard_drive
         NETWORK -> R.drawable.ic_lan
@@ -152,7 +156,10 @@ internal fun AndroidMachineSettings(
     engines: List<OrigamiEngineOption> = emptyList(),
     onEngine: (String) -> Unit = {},
     onStartWithStandIns: (OrigamiEngineOption) -> Unit = {},
+    modules: OrigamiModulePane? = null,
+    onModules: (OrigamiModuleAction) -> Unit = {},
 ) {
+    val panes = MachineSettingsPane.entries.filter { it != MachineSettingsPane.MODULES || modules != null }
     val access = AndroidSettingsAccess(locked, busy)
     var standIns by remember(name, engines) { mutableStateOf<OrigamiEngineOption?>(null) }
     var detach by rememberSaveable(name) { mutableStateOf<String?>(null) }
@@ -168,8 +175,8 @@ internal fun AndroidMachineSettings(
         title = settingText(OrigamiUiString.SETTINGS),
         subtitle = name,
         expanded = expanded,
-        choices = MachineSettingsPane.entries.map { it.label() },
-        icons = MachineSettingsPane.entries.map { it.icon() },
+        choices = panes.map { it.label() },
+        icons = panes.map { it.icon() },
         onBack = onBack,
         initialPane = initialPane,
         banner = {
@@ -183,7 +190,7 @@ internal fun AndroidMachineSettings(
             }
         },
     ) { index ->
-        when (MachineSettingsPane.entries[index]) {
+        when (panes[index]) {
             MachineSettingsPane.GENERAL -> {
                 SettingValue(settingText(OrigamiUiString.NAME), name)
                 SettingValue(settingText(OrigamiUiString.MODEL), model)
@@ -224,6 +231,7 @@ internal fun AndroidMachineSettings(
                         Text(problem, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
                     }
             }
+            MachineSettingsPane.MODULES -> modules?.let { ModulesPane(it, access.hardware, onModules) }
             MachineSettingsPane.GRAPHICS -> {
                 settings.hostGpu?.let { on ->
                     PreferenceSwitch(

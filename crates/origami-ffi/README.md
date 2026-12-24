@@ -70,7 +70,7 @@ Running | Paused | Stopping | Exited`, exit code and last error, `heads`,
 `console`, `operation`, and once exited `exit_reason`: `GuestPoweredOff |
 HostStopped | Crashed | RunnerError`, and `exit_detail`), `start()`,
 `start_on(engine?, stand_ins)` with `engine_options(stand_ins)` to say what each engine makes of the machine,
-`set_engine(engine)` to move it there without a start,
+`set_engine(engine)` to move it there without a start, `module_pane()` and `change_modules(action)` for its modules and cables,
 `shipped()` (whether SGI sold it this way), `stop(Clean | Force)` (a clean stop cannot
 be cancelled and can take minutes), `control(Reset | PowerButton | Nmi | Pause |
 Resume)`, `change_media(drive, image?)` (returns the copy as an operation on a host

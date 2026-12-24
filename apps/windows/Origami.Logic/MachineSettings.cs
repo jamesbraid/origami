@@ -50,6 +50,25 @@ public sealed record EngineChoice(string Id, string Name, bool Current, IReadOnl
     public string Caption => string.Join("\n", Problems.Count == 0 ? Differences : Problems);
 }
 
+/// <summary>The Modules page as the core words it. <c>Problem</c> is why the last change was refused, where no row says it.</summary>
+public sealed record ModulePane(IReadOnlyList<ModuleRow> Modules, IReadOnlyList<CableRow> Cables, IReadOnlyList<ModuleKind> Kinds, IReadOnlyList<string> FreePorts, bool StandardCables, string? Problem);
+/// <summary>One module; <c>Detail</c> is the refusal where it is <c>Refused</c>, and <c>Counts</c> the processors on each node board, such as 4,2.</summary>
+public sealed record ModuleRow(string At, string Kind, string Title, string Detail, string Counts, bool Refused, string Remove);
+public sealed record CableRow(string One, string Other, string Title, string Detail, bool Refused, string Remove);
+public sealed record ModuleKind(string Id, string Name, bool HasBoards);
+/// <summary>What a person enters for a module; <c>From</c> is where the one being changed is now, null for a new one.</summary>
+public sealed record ModuleEntry(string? From, string Kind, string At, string Counts);
+
+/// <summary>One change made on the Modules page.</summary>
+public abstract record ModuleAction
+{
+    public sealed record Save(ModuleEntry Entry) : ModuleAction;
+    public sealed record Remove(string At) : ModuleAction;
+    public sealed record Connect(string One, string Other) : ModuleAction;
+    public sealed record Disconnect(string One, string Other) : ModuleAction;
+    public sealed record StandardCables : ModuleAction;
+}
+
 /// <summary>One edit to a stopped machine; the core refuses it with Busy while the machine runs.</summary>
 public abstract record MachineChange
 {
