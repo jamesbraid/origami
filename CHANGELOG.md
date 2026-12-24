@@ -64,6 +64,8 @@ Fixes:
   out although the login screen was up.
 - `guest boot --to desktop` no longer types a stray "x" before the user name
   when the login screen is slow to take keys.
+- `guest boot` no longer stalls when a kernel message is printed over the
+  prompt.
 
 These come with QEMU sgi-origami 11.1.90-18.
 

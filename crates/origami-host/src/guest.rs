@@ -32,6 +32,9 @@ const DESKTOP_POLL: Duration = Duration::from_secs(1);
 const ECHO_TIMEOUT: Duration = Duration::from_secs(1);
 const LOGIN_RETRY: Duration = Duration::from_secs(10);
 const PROBE_CLEAR: usize = 8;
+const NUDGE_QUIET: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
+const NUDGE_LIMIT: u32 = 3;
+const NUDGE_TAIL_BYTES: usize = 16 * 1024;
 const READ_CHUNK: usize = 64 * 1024;
 const SSH_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 
@@ -514,6 +517,26 @@ pub fn classify_broker<S: InputSink>(broker: &Broker<S>) -> ClassifiedPrompt {
     classify_console(&text)
 }
 
+/// Whether IRIX was at a prompt, or up, since it last started to boot or stop,
+/// so that Enter can only reach a getty or a shell.
+fn was_up(tail: &str) -> bool {
+    const UP: [&str; 3] = [NORMALIZED_PROMPT, "login:", "The system is ready."];
+    const NOT_UP: [&str; 5] = [
+        "Starting up the system",
+        "System Maintenance",
+        "The system is coming",
+        "The system is shutting down",
+        "The system is being restarted",
+    ];
+    tail.lines()
+        .rev()
+        .find_map(|line| {
+            let says = |marks: &[&str]| marks.iter().any(|m| line.contains(m));
+            (says(&UP) || says(&NOT_UP)).then(|| says(&UP))
+        })
+        .unwrap_or(false)
+}
+
 /// RAII lease holder over a brokered console line.
 pub struct LeaseSession<S: InputSink> {
     conn: Connection<S>,
@@ -565,6 +588,16 @@ impl<S: InputSink> LeaseSession<S> {
     pub fn read_tail(&self, max_bytes: usize) -> String {
         let head = self.ring_head();
         let start = head.saturating_sub(max_bytes as u64);
+        self.read_range(start, head)
+    }
+
+    /// The last `max_bytes` of console since the current boot began.
+    fn read_boot_tail(&self, max_bytes: usize) -> String {
+        let head = self.ring_head();
+        let start = head
+            .saturating_sub(max_bytes as u64)
+            .max(self.broker().live_from())
+            .max(self.broker().boot_offset());
         self.read_range(start, head)
     }
 
@@ -1022,6 +1055,8 @@ fn drive_boot<S: InputSink>(
     let mut sent_esc = false;
     let mut sent_menu_choice = false;
     let mut sent_boot = false;
+    let mut nudges = 0;
+    let (mut head, mut quiet_since) = (session.ring_head(), Instant::now());
 
     loop {
         let prompt = session.classify();
@@ -1143,6 +1178,19 @@ fn drive_boot<S: InputSink>(
                     GuestState::EfiShell if !sent_boot => {
                         session.send_str("exit\r")?;
                         sent_boot = true;
+                    }
+                    // A kernel message over the prompt: ask for it again.
+                    GuestState::Unknown => {
+                        if h != head {
+                            (head, quiet_since) = (h, Instant::now());
+                        } else if nudges < NUDGE_LIMIT
+                            && quiet_since.elapsed() >= NUDGE_QUIET
+                            && was_up(&session.read_boot_tail(NUDGE_TAIL_BYTES))
+                        {
+                            session.send_str("\r")?;
+                            nudges += 1;
+                            quiet_since = Instant::now();
+                        }
                     }
                     _ => {}
                 }
@@ -1529,6 +1577,8 @@ mod tests {
         dm_running: bool,
         wm_running: bool,
         x_server: &'static str,
+        window_off: bool,
+        lines: usize,
     }
 
     struct MockSink(Arc<Mutex<MockResponder>>);
@@ -1546,6 +1596,7 @@ mod tests {
             while let Some(pos) = r.pending.find(['\r', '\n']) {
                 let line = r.pending[..pos].to_owned();
                 r.pending.drain(..=pos);
+                r.lines += 1;
                 assert!(
                     line.len() < 256,
                     "guest line exceeded IRIX MAX_CANON=256 ({} bytes): {line:?}",
@@ -1574,7 +1625,9 @@ mod tests {
                         emit.push_str("iris# ");
                     }
                     "shell" => {
-                        if line.trim() == "/bin/sh" {
+                        if line.is_empty() {
+                            emit.push_str(NORMALIZED_PROMPT);
+                        } else if line.trim() == "/bin/sh" {
                             emit.push_str("$ ");
                         } else if line.contains("PS1='ORIGAMI''sh> '") {
                             let stripped = line.replace("''", "");
@@ -1658,6 +1711,8 @@ mod tests {
             dm_running: false,
             wm_running: false,
             x_server: "/usr/bin/X11/Xsgi",
+            window_off: false,
+            lines: 0,
         }));
         let (broker, mut writer) = Broker::new(Config::default(), b"", MockSink(state.clone()));
         writer.append(banner);
@@ -1691,6 +1746,8 @@ mod tests {
             dm_running: false,
             wm_running: false,
             x_server: "/usr/bin/X11/Xsgi",
+            window_off: false,
+            lines: 0,
         }));
         let (broker, mut writer) = Broker::new(Config::default(), b"ORIGAMIsh> ", MockSink(state));
         assert_eq!(classify_broker(&broker).state, GuestState::Unknown);
@@ -2079,5 +2136,42 @@ mod tests {
             *screen.screen.typed.lock().unwrap(),
             vec![Key::R, Key::O, Key::O, Key::T, Key::Enter, Key::Enter]
         );
+    }
+
+    #[test]
+    fn a_prompt_under_a_kernel_message_is_asked_for_again() {
+        let (broker, _state) = setup_broker(
+            "shell",
+            b"ORIGAMIsh> WARNING: CPU 0 hasn't seen a scheduler clock interrupt\r\n         Probably caused by splhi\r\n",
+        );
+        let mut sess = LeaseSession::acquire(&broker, None, false).unwrap();
+        let shell = boot_to(
+            &mut sess,
+            BootTarget::Shell,
+            &LoginOpts::default(),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(shell["state"], "unix-shell");
+    }
+
+    #[test]
+    fn a_quiet_console_that_is_not_up_gets_no_key() {
+        for banner in [
+            "Starting up the system...\r\n",
+            "IRIS console login: root\r\nThe system is shutting down.\r\n",
+            "The system is coming up.\r\nChecking filesystem\r\n",
+        ] {
+            let (broker, state) = setup_broker("busy", banner.as_bytes());
+            let mut sess = LeaseSession::acquire(&broker, None, false).unwrap();
+            boot_to(
+                &mut sess,
+                BootTarget::Shell,
+                &LoginOpts::default(),
+                Duration::from_millis(900),
+            )
+            .unwrap_err();
+            assert_eq!(state.lock().unwrap().lines, 0, "{banner}");
+        }
     }
 }
