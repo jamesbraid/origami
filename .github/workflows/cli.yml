@@ -21,6 +21,8 @@ jobs:
     if: github.server_url != 'https://github.com'
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,9 +34,10 @@ jobs:
             https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
           sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --component clippy,rustfmt --default-toolchain stable
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - uses: ./.github/actions/cargo-cache
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          name: cli-test
+          shared-key: cli-test
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: Record toolchain
         run: rustc -Vv
       - name: Check formatting
@@ -76,9 +79,10 @@ jobs:
           sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain stable \
             --target x86_64-pc-windows-gnu
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - uses: ./.github/actions/cargo-cache
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          name: cli-windows
+          shared-key: cli-windows
+          save-if: ${{ github.event_name != 'pull_request' }}
       # The runner feature links iris, whose CHD library has no MinGW build; it
       # needs the MSVC toolchain.
       - name: Check the iris engine and display producer for Windows

@@ -1,35 +1,8 @@
 name: Windows app natives (QEMU engine)
-description: Cross-build the Windows app's native pieces from Linux with mingw, with the QEMU engine and the runner, and leave them in out/ for the app build.
-inputs:
-  cache-name:
-    description: Distinguishes this caller's cargo cache
-    required: true
-  save:
-    description: "'true' saves the cargo cache when the job ends; anything else only restores it"
-    default: 'true'
+description: Cross-build the Windows app's native pieces from Linux with mingw, with the QEMU engine and the runner, and leave them in out/ for the app build. Run it after installing mingw and Rust with the x86_64-pc-windows-gnu target.
 runs:
   using: composite
   steps:
-    - name: Cross compiler and Rust
-      shell: bash
-      run: |
-        SUDO=; [ "$(id -u)" = 0 ] || SUDO=sudo
-        $SUDO apt-get update
-        $SUDO apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
-        if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
-          # Rust 1.101 needs Binutils 2.44 for windows-gnu; with Ubuntu 24.04's 2.41 its programs crash.
-          sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain 1.100.1
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/.cargo/bin:$PATH"
-        fi
-        rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-gnu
-        rustup default 1.100.1
-    - uses: ./.github/actions/cargo-cache
-      with:
-        name: ${{ inputs.cache-name }}
-        extra: apps/windows/native/target
-        save: ${{ inputs.save }}
     - name: Build the fallback presenter
       shell: bash
       working-directory: apps/windows/native

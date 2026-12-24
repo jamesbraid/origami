@@ -84,6 +84,7 @@ jobs:
       image: docker.io/library/node:22-trixie
     timeout-minutes: 60
     env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
       ANDROID_HOME: /root/android-sdk
     steps:
       - uses: actions/checkout@v4
@@ -119,9 +120,10 @@ jobs:
           restore-keys: android-sdk-
       - name: Android SDK, NDK and the pinned Rust
         run: cargo xtask setup android --default
-      - uses: ./.github/actions/cargo-cache
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          name: app-android
+          shared-key: app-android
+          save-if: ${{ github.event_name != 'pull_request' }}
       # Built apart, as the APK's are: together, iris's native-activity glue reaches the JNI library.
       - name: Lint the runner and the JNI library for Android
         run: |
@@ -159,6 +161,7 @@ jobs:
       image: docker.io/library/node:22-trixie
     timeout-minutes: 80
     env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
       ANDROID_HOME: /opt/android-rig/sdk
       ANDROID_AVD_HOME: /opt/android-rig/avd
       ANDROID_SERIAL: emulator-5554
@@ -191,9 +194,10 @@ jobs:
             ~/.gradle/wrapper
           key: android-gradle-${{ hashFiles('apps/android/gradle/wrapper/gradle-wrapper.properties', 'apps/android/app/gradle.lockfile') }}
           restore-keys: android-gradle-
-      - uses: ./.github/actions/cargo-cache
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          name: app-android-x86_64
+          shared-key: app-android-x86_64
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: Android SDK, emulator, system image and the pinned Rust
         run: |
           cargo xtask setup android --default sdk emulator rust
@@ -267,6 +271,8 @@ jobs:
     if: github.server_url == 'https://github.com'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
         with:
@@ -279,10 +285,10 @@ jobs:
         run: cargo xtask setup android --default
       - name: The launcher icon matches the app icon
         run: cargo xtask icons --check
-      - uses: ./.github/actions/cargo-cache
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          name: app-android
-          save: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: app-android
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Built apart, as the APK's are: together, iris's native-activity glue reaches the JNI library.
       - name: Lint the runner and the JNI library for Android
         run: |

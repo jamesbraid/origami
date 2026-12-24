@@ -11,7 +11,6 @@ on:
       - xtask/**
       - runtime.lock
       - .github/actions/android-release/**
-      - .github/actions/cargo-cache/**
       - .github/workflows/android-release-cache.yml
   schedule:
     - cron: '47 3 * * *'
@@ -29,12 +28,26 @@ jobs:
     if: github.server_url == 'https://github.com'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Android SDK, NDK and Rust
+        run: |
+          cargo xtask setup android --default
+          rustc -Vv
       # Saves only on main, so a dispatch from a branch restores and checks the build and writes nothing.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: app-android
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: ./.github/actions/android-release
         with:
           save: ${{ github.ref == 'refs/heads/main' }}

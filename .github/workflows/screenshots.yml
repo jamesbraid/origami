@@ -19,6 +19,7 @@ jobs:
       image: docker.io/library/node:22-trixie
     timeout-minutes: 150
     env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
       XVFB_SCREEN: 1440x960
       SHOTS_ONLY: '1'
       LIBRARY: /home/user/Machines
@@ -33,11 +34,6 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           echo "ORIGAMI_VERSION=${VERSION:-$(git describe --tags --match 'v[0-9]*' --always | sed 's/^v//')}" >> "$GITHUB_ENV"
-      - uses: ./.github/actions/cargo-cache
-        with:
-          name: screenshots-linux
-          target: ${{ runner.temp }}/shots/target
-          save: 'false'
       - name: Build the app and take the app's pictures
         run: sh crates/origami-gtk/ci/native.sh "$RUNNER_TEMP/shots" docs
       - name: Take the command line's pictures
@@ -75,14 +71,20 @@ jobs:
     if: github.server_url == 'https://github.com'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Cross compiler and Rust
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+          # Rust 1.101 needs Binutils 2.44 for windows-gnu; with Ubuntu 24.04's 2.41 its programs crash.
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-gnu
+          rustup default 1.100.1
       - uses: ./.github/actions/windows-qemu-native
-        with:
-          cache-name: screenshots-windows
-          save: 'false'
       - uses: actions/upload-artifact@v4
         with:
           name: windows-native-qemu

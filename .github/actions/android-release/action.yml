@@ -1,8 +1,8 @@
 name: Build the Android release APK
-description: Set up Java, the Gradle and cargo caches and the Android toolchain, then run the release's own `cargo xtask dist`. Run it after checkout. The Release build and the main-branch cache job share it, so both use the same cache keys.
+description: Set up the Gradle cache, then run the release's own `cargo xtask dist`. Run it after Java, `cargo xtask setup android` and the cargo cache. The Release build and the main-branch cache job share it, so both use the same cache keys.
 inputs:
   save:
-    description: "'true' saves the Gradle and cargo caches when the job ends; anything else only restores them. Only main saves, so a tag run cannot crowd main's caches out of the repository's 10 GB."
+    description: "'true' saves the Gradle cache when the job ends; anything else only restores it. Only main saves, so a tag run cannot crowd main's caches out of the repository's 10 GB."
     default: 'false'
   out:
     description: Where the APK goes
@@ -10,10 +10,6 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-java@v4
-      with:
-        distribution: temurin
-        java-version: '21'
     # The key covers the plugin versions, which the dependency lockfile does not.
     - id: gradle-save
       if: inputs.save == 'true'
@@ -34,15 +30,6 @@ runs:
           ~/.gradle/wrapper/dists
         key: gradle-release-${{ hashFiles('apps/android/gradle/verification-metadata.xml', 'apps/android/app/gradle.lockfile', 'apps/android/gradle/wrapper/gradle-wrapper.properties', 'apps/android/**/*.gradle.kts') }}
         restore-keys: gradle-release-
-    - name: Android SDK, NDK and Rust
-      shell: bash
-      run: |
-        cargo xtask setup android --default
-        rustc -Vv
-    - uses: ./.github/actions/cargo-cache
-      with:
-        name: app-android
-        save: ${{ inputs.save }}
     # An exact Gradle hit holds every artifact a build of this key needs, so go offline.
     - name: Package
       shell: bash

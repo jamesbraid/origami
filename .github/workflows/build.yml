@@ -248,6 +248,8 @@ jobs:
     if: github.server_url == 'https://github.com'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
         with:
@@ -261,10 +263,6 @@ jobs:
           rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-gnu
           rustup default 1.100.1
           rustc -Vv
-      - uses: ./.github/actions/cargo-cache
-        with:
-          name: package-windows
-          save: 'false'
       # The runner must not import libstdc++-6.dll, which a user's machine lacks: put only the
       # static archives where the linker looks first, so -lstdc++ and -lwinpthread resolve to them.
       - name: Static MinGW runtime
@@ -298,13 +296,27 @@ jobs:
     if: github.server_url == 'https://github.com'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Android SDK, NDK and Rust
+        run: |
+          cargo xtask setup android --default
+          rustc -Vv
       # On main this job and the two macOS app jobs save caches; the rest only restore. More would
       # push main past 10 GB, and a tag's own caches are unreadable elsewhere and evict main's.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: app-android
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: ./.github/actions/android-release
         with:
           save: ${{ github.ref == 'refs/heads/main' }}
@@ -381,6 +393,8 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
         with:
@@ -396,10 +410,6 @@ jobs:
         with:
           go-version: '1.27.1'
           cache: false
-      - uses: ./.github/actions/cargo-cache
-        with:
-          name: app-windows-arm64
-          save: 'false'
       - uses: ./.github/actions/windows-dotnet
         with:
           save: 'false'

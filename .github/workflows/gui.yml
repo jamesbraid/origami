@@ -26,6 +26,8 @@ jobs:
     if: github.server_url != 'https://github.com'
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,9 +39,10 @@ jobs:
             https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
           sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --component clippy,rustfmt --default-toolchain stable
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - uses: ./.github/actions/cargo-cache
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          name: gui-test
+          shared-key: gui-test
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: Lint
         run: cargo clippy --locked -p origami-render -p origami-gui --all-targets -- -D warnings
       - name: Test (the boot test stays ignored)

@@ -12,13 +12,29 @@ jobs:
     if: github.server_url != 'https://github.com'
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: ./.github/actions/windows-qemu-native
+      - name: Cross compiler and Rust
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+          # Rust 1.101 needs Binutils 2.44 for windows-gnu; with Ubuntu 24.04's 2.41 its programs crash.
+          sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain 1.100.1 \
+            --target x86_64-pc-windows-gnu
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          cache-name: app-windows-qemu
+          shared-key: app-windows-qemu
+          workspaces: |
+            .
+            apps/windows/native
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - uses: ./.github/actions/windows-qemu-native
       - uses: actions/upload-artifact@v3
         with:
           name: windows-native-qemu
