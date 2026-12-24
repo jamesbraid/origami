@@ -45,12 +45,16 @@ class App:
             stdout=self.log, stderr=subprocess.STDOUT, env={**os.environ, "ORIGAMI_STOP_ON_CRASH": "1", **(env or {})})
         threading.Thread(target=self.report_crash, daemon=True).start()
         t = time.time()
-        while not os.path.exists(sock_path):
-            if self.proc.poll() is not None or time.time() - t > 30:
-                raise SystemExit("app did not start")
-            time.sleep(0.1)
         self.s = socket.socket(socket.AF_UNIX)
-        self.s.connect(sock_path)
+        while True:
+            # The file appears when the app binds the socket; until it listens, a connection is refused.
+            try:
+                self.s.connect(sock_path)
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                if self.proc.poll() is not None or time.time() - t > 30:
+                    raise SystemExit("app did not start")
+                time.sleep(0.1)
         self.f = self.s.makefile("rw")
 
     def report_crash(self):
