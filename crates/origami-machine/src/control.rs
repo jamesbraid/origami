@@ -317,7 +317,8 @@ pub fn is_locked(dir: &Path) -> Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error.into()),
     };
-    if file.try_lock().is_err() {
+    // Shared, so commands asking at once do not take each other for a runner.
+    if file.try_lock_shared().is_err() {
         return Ok(true);
     }
     file.unlock()?;
@@ -846,6 +847,24 @@ pub fn machine_resources(file: &crate::MachineFile) -> Result<(u32, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Commands run side by side each ask; none may see another as a runner.
+    #[test]
+    fn asking_about_a_free_lock_together_does_not_find_it_held() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(lock_for_edit(dir.path(), "testing").unwrap());
+        let held = std::thread::scope(|scope| {
+            let askers: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| (0..2000).filter(|_| is_locked(dir.path()).unwrap()).count())
+                })
+                .collect();
+            askers.into_iter().map(|a| a.join().unwrap()).sum::<usize>()
+        });
+        assert_eq!(held, 0);
+        let _runner = lock_for_edit(dir.path(), "testing").unwrap();
+        assert!(is_locked(dir.path()).unwrap());
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

@@ -18,6 +18,8 @@ New:
 Fixes:
 - `guest interact` scenarios and the MCP console no longer skip the output
   right after a match.
+- Commands run at the same moment no longer say a running `--ephemeral`
+  machine is not running.
 - O2: a new machine starts with the right date.
 - O2: rebooting from IRIX reaches the PROM again. It stalled as IRIX went
   down, and the machine had to be reset.
