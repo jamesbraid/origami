@@ -68,7 +68,7 @@ pub fn dist(product: &Product, options: &crate::Options) -> Result<()> {
     crate::stills::run()?;
     match product.platform {
         "linux-x86_64" | "linux-arm64" => linux(product),
-        "macos-arm64" | "macos-x86_64" => macos(product),
+        "macos-arm64" | "macos-x86_64" => macos(product, options.target.as_deref()),
         "windows-x86_64" | "windows-arm64" => windows(product, options),
         other => Err(format!("no app for {other}").into()),
     }
@@ -159,7 +159,7 @@ fn linux(product: &Product) -> Result<()> {
     pack_app(product, product.stage)
 }
 
-fn macos(product: &Product) -> Result<()> {
+fn macos(product: &Product, target: Option<&str>) -> Result<()> {
     require("apps/macos/build.sh", "the macOS app")?;
     let triple = notices::triple(product.platform, None);
     let manifest = root().join("Cargo.toml");
@@ -173,7 +173,7 @@ fn macos(product: &Product) -> Result<()> {
             .join("share/origami/licenses/THIRD_PARTY_NOTICES"),
     );
     // The runner hosts iris machines, which the command-line package's does not.
-    run(cargo(&[
+    let mut runner = cargo(&[
         "build",
         "--release",
         "--locked",
@@ -181,9 +181,13 @@ fn macos(product: &Product) -> Result<()> {
         "origami",
         "--features",
         "iris",
-    ]))?;
+    ]);
+    runner.args(target.iter().flat_map(|t| ["--target", t]));
+    run(runner)?;
     archive::copy_file(
-        &target_dir().join("release/origami"),
+        &target_dir()
+            .join(target.unwrap_or_default())
+            .join("release/origami"),
         &product.stage.join("bin/origami"),
     )?;
     let work = target_dir().join("dist").join(product.platform);
@@ -196,6 +200,7 @@ fn macos(product: &Product) -> Result<()> {
         // Origami, as macOS file names ignore case.
         .env("ORIGAMI_PRODUCT", product.stage)
         .env("ORIGAMI_FFI_FEATURES", "iris")
+        .env("ORIGAMI_TARGET", target.unwrap_or_default())
         .env("CARGO_TARGET_DIR", target_dir());
     run(build)?;
     let plist = app.join("Contents/Info.plist");

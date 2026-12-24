@@ -1,8 +1,11 @@
 name: Mac
 
-# The Rust tests and the app build on our one Apple silicon Mac, before a pull request merges.
-# Not on pushes: build.yml covers main on GitHub's Macs, and this file does nothing there.
+# On our one Apple silicon Mac: the unit tests and the app build before a pull request merges,
+# the tests that start a real QEMU after. GitHub's Macs build the packages and test on Intel.
 on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**.md', 'apps/**']
   pull_request:
     branches: [main]
     paths-ignore: ['docs/**', '**.md', 'apps/android/**', 'apps/windows/**']
@@ -17,7 +20,7 @@ concurrency:
 
 jobs:
   test:
-    if: github.server_url != 'https://github.com'
+    if: github.server_url != 'https://github.com' && github.event_name != 'push'
     runs-on: macos-15
     timeout-minutes: 40
     steps:
@@ -29,8 +32,19 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-      # The tests that start a real QEMU run on GitHub's Mac after merge: some need all 8 GB this guest has.
       - name: Unit tests
         run: cargo xtask test --only unit
       - name: Build the app on the fake engine
         run: APP_OUT="$RUNNER_TEMP/Origami.app" ORIGAMI_FFI_FEATURES=fake apps/macos/build.sh
+
+  # On the Mac itself: some of these tests need all 8 GB a guest has.
+  runtime:
+    if: github.server_url != 'https://github.com' && github.event_name != 'pull_request'
+    runs-on: gpu
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: cargo xtask test --only runtime
