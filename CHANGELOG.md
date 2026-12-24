@@ -83,6 +83,8 @@ Fixed:
   another bus stays there. On iris, a CD change on the second bus went to the first.
 - iris refuses a drive with a vendor, product or serial of its own. It ignored them.
 - `origami ps` lists a machine that is too busy to answer.
+- A new Indigo, Tezro or Onyx 350 made by its product has graphics, and `create` says
+  when a machine has none.
 - An input that a machine takes per board, such as Prism's `l1-type-code`, reaches QEMU.
 - `run --iris BIN` on a QEMU machine is refused without `--engine iris`. It
   used to start QEMU without saying so.

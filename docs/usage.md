@@ -397,7 +397,7 @@ directory, records its SHA-256 in `machine.toml`, and `origami config validate`
 refuses a copy that has changed. `origami config upgrade --prom FILE` puts back
 one that is lost.
 
-An Indigo has no graphics unless you choose a board. Its NVRAM keeps the
+An Indigo gets XS24 graphics unless you choose another board or `none`. Its NVRAM keeps the
 Ethernet address it first started with, and QEMU refuses to start it with
 another. The MIPS Magnum R4000 runs Windows NT, and its display is on the
 board. It needs `qemu-system-mips64el` beside `qemu-system-mips64`. QEMU

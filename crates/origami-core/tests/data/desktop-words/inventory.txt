@@ -99,6 +99,7 @@
 " and "
 "--set {}{slot}"
 "created {}"
+"it has no graphics"
 "needs {}"
 "no engine here builds the product {product}; choose {products}"
 "the PROM console becomes the serial line when the PROM first initialises the NVRAM"

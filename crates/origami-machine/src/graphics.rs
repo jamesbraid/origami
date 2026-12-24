@@ -168,6 +168,25 @@ pub fn family_label(family: &str) -> &str {
         .unwrap_or(family)
 }
 
+impl Graphics {
+    /// Make `board` the pipe a new machine gets, if the engine names none.
+    pub(crate) fn fit_by_default(&mut self, board: Option<&str>) {
+        let Some(board) = board.filter(|_| self.slots.iter().all(|s| s.default.is_none())) else {
+            return;
+        };
+        let mut slots = self.slots.iter_mut();
+        let Some(slot) = slots.find(|slot| slot.offer(board).is_some()) else {
+            return;
+        };
+        let family = slot.offer(board).map(|(family, _)| family.family.clone());
+        slot.default = family.map(|family| DefaultPipe {
+            family,
+            product: board.into(),
+            settings: vec![],
+        });
+    }
+}
+
 impl Slot {
     /// Whether it is `name`, by its own name or the engine's.
     fn is(&self, name: &str) -> bool {
@@ -807,6 +826,15 @@ mod tests {
         };
         assert!(!has_io7(1) && has_io7(2));
         assert!(build("origin300", 1).graphics.is_none());
+    }
+
+    #[test]
+    fn a_product_that_shipped_with_a_screen_gets_a_board() {
+        for (product, board) in [("tezro", "v12"), ("onyx350", "v12"), ("octane2", "v12")] {
+            let build = build(product, 1);
+            let pipes = select(&build, &request(None, None, &[])).unwrap();
+            assert_eq!(pipes[0].product, board, "{product}");
+        }
     }
 
     #[test]

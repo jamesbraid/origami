@@ -805,6 +805,9 @@ impl Description {
                 slot.place();
             }
         }
+        if let Some(graphics) = &mut config.graphics {
+            graphics.fit_by_default(vocabulary::get().default_board(&config.machine));
+        }
         // `properties` may leave out a setting the engine would ignore.
         let defined = |name: &str| self.properties.iter().any(|p| p.name == name);
         config.properties.retain(|used| defined(&used.name));

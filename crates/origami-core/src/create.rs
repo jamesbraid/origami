@@ -5,6 +5,7 @@ use crate::spec::{MachineSpec, ProductRequest};
 use crate::{Change, Report};
 use origami_engine::{Engine, EngineStores};
 use origami_machine::describe::{Firmware, Request};
+use origami_machine::vocabulary;
 use origami_machine::{
     graphics, listing, nvram, preset, profiles, read_machine, validate_create_inputs,
     write_machine, Build, Description, Identity, MachineCreateOptions, MachineInit, Result,
@@ -354,6 +355,9 @@ fn create_from_inner(
     }
     let mut report = Report::default();
     report.result(format!("created {}", spec.dir.display()));
+    if pipe_count == 0 && !vocabulary::get().onboard_display(&offer.product) {
+        report.detail("it has no graphics");
+    }
     match console {
         Some(nvram::Console::Set) => report.detail("the PROM console is the serial line"),
         Some(nvram::Console::Deferred) => report.detail(

@@ -23,6 +23,8 @@ pub struct Product {
     /// The display is part of the machine, with no graphics board to choose.
     #[serde(default)]
     pub onboard_display: bool,
+    /// The graphics board a new machine gets where the engine names none.
+    pub default_board: Option<String>,
     /// The flash holds no record of the processor, so another can go in.
     #[serde(default)]
     pub replaceable_processor: bool,
@@ -630,6 +632,10 @@ impl Vocabulary {
 
     pub fn usb_input_only(&self, product: &str) -> bool {
         self.product(product).is_some_and(|p| p.usb_input_only)
+    }
+
+    pub fn default_board(&self, product: &str) -> Option<&str> {
+        self.product(product)?.default_board.as_deref()
     }
 
     pub fn onboard_display(&self, product: &str) -> bool {
