@@ -50,7 +50,7 @@ pub fn arguments(build: &Build, pipes: &[Pipe]) -> Result<Vec<String>> {
         }
         // Every pipe is named: the display arguments and screendump pick a
         // head by device id.
-        device.push_str(&format!(",id={}", pipe.slot));
+        device.push_str(&format!(",id={}", build.engine_slot(&pipe.slot)));
         args.extend(["-device".into(), device]);
     }
     Ok(args)

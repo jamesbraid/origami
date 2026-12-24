@@ -1330,7 +1330,8 @@ fn an_origin200_with_gigachannel_keeps_its_console_and_storage() {
     let dir = root.path().join("giga");
     let id = "origin200-gigachannel.1.r10000-180mhz-1mb";
     let console = "console = \"ioc3_b\"\n";
-    let toml = stored_machine(id, "origin200-gigachannel", None, None, console);
+    let mut toml = stored_machine(id, "origin200-gigachannel", None, None, console);
+    toml += "\n[[pipe]]\nslot = \"io6\"\nfamily = \"mgras\"\nproduct = \"si\"\n";
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("machine.toml"), toml).unwrap();
     catalogue_state(&dir, id);
@@ -1351,6 +1352,7 @@ fn an_origin200_with_gigachannel_keeps_its_console_and_storage() {
     );
     let text = fs::read_to_string(dir.join("machine.toml")).unwrap();
     assert!(text.contains("console = \"0/ioc3_b\""), "{text}");
+    assert!(text.contains("slot = \"0/io6\""), "{text}");
     let now = fs::read(dir.join("state/0-node0-flash.raw")).unwrap();
     assert_eq!(now, flash);
     let output = origami(root.path(), &["config", "validate", "-m", path]);

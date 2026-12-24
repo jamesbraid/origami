@@ -877,7 +877,7 @@ Settings (create --set NAME[.SLOT]=VALUE):
 Processor modules (create --processor ID): r10000-180mhz-1mb (default),
   r12000-270mhz-4mb, r10000-180mhz-2mb
 
-origin200-impact: Origin 200, 1 CPU, 256 MiB per node, SI (GIGAchannel) in io6
+origin200-impact: Origin 200, 1 CPU, 256 MiB per node, SI (GIGAchannel) in 0/io6
 
 Graphics (create --graphics PRODUCT [--graphics-slot SLOT]; * = default):
   si       Solid IMPACT (SI) (default)
@@ -892,7 +892,7 @@ Graphics (create --graphics PRODUCT [--graphics-slot SLOT]; * = default):
   rad4-km  RAD4-KM
   none
 
-Slots: io6, pci-5, pci-6, pci-7
+Slots: 0/io6, 0/pci-5, 0/pci-6, 0/pci-7
 
 Not offered:
   InfiniteReality: SGI did not offer InfiniteReality on the Origin 200, and the

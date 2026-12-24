@@ -436,7 +436,7 @@ impl From<&run_record::PrivatePaths> for RunSockets {
 pub fn head_devices(build: &Build, file: &MachineFile) -> Vec<(String, u32)> {
     origami_machine::graphics::heads(build, &file.pipe)
         .into_iter()
-        .map(|h| (h.slot, h.head))
+        .map(|h| (build.engine_slot(&h.slot).to_string(), h.head))
         .collect()
 }
 
@@ -1221,7 +1221,7 @@ fn launch_arguments(
                         format!(
                             "vnc=127.0.0.1:{},display={},head={}",
                             port - 5900,
-                            head.slot,
+                            build.engine_slot(&head.slot),
                             head.head
                         ),
                     ]);

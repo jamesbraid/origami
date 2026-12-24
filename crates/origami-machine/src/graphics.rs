@@ -34,6 +34,9 @@ pub struct MachineProperties {
 #[derive(Clone, Debug, Deserialize)]
 pub struct Slot {
     pub name: String,
+    /// The engine's own name, where `name` has the module instead of its number.
+    #[serde(skip)]
+    pub engine_name: Option<String>,
     /// As [`crate::describe::Store::at`].
     #[serde(default)]
     pub at: Option<String>,
@@ -166,6 +169,11 @@ pub fn family_label(family: &str) -> &str {
 }
 
 impl Slot {
+    /// Whether it is `name`, by its own name or the engine's.
+    fn is(&self, name: &str) -> bool {
+        self.name == name || self.engine_name.as_deref() == Some(name)
+    }
+
     pub fn offer(&self, product: &str) -> Option<(&Family, &Product)> {
         self.families.iter().find_map(|family| {
             family
@@ -285,16 +293,12 @@ fn select_first(build: &Build, request: &Request<'_>) -> Result<Vec<Pipe>> {
         return headless(&build.product, graphics);
     }
     let slot = match (request.slot, request.product) {
-        (Some(name), _) => graphics
-            .slots
-            .iter()
-            .find(|s| s.name == name)
-            .ok_or_else(|| {
-                format!(
-                    "{topology} has no graphics slot {name}; its slots are {}",
-                    slot_names(graphics)
-                )
-            })?,
+        (Some(name), _) => graphics.slots.iter().find(|s| s.is(name)).ok_or_else(|| {
+            format!(
+                "{topology} has no graphics slot {name}; its slots are {}",
+                slot_names(graphics)
+            )
+        })?,
         (None, product) => {
             let default = graphics.slots.iter().find(|s| s.default.is_some());
             match product {
@@ -694,7 +698,7 @@ pub fn from_legacy(
         let reason = build
             .graphics
             .as_ref()
-            .and_then(|g| g.slots.iter().find(|s| s.name == slot))
+            .and_then(|g| g.slots.iter().find(|s| s.is(slot)))
             .and_then(|s| s.refusals.iter().find(|r| r.family == "kona"))
             .map_or_else(String::new, |r| format!(": {}", r.reason));
         Err(format!(
@@ -989,13 +993,13 @@ mod tests {
                 "origin200-gigachannel",
                 1,
                 "si",
-                Ok(Some(pipe("io6", "mgras", "si"))),
+                Ok(Some(pipe("0/io6", "mgras", "si"))),
             ),
             (
                 "origin200-gigachannel",
                 1,
                 "esi",
-                Ok(Some(pipe("io6", "mgras", "esi"))),
+                Ok(Some(pipe("0/io6", "mgras", "esi"))),
             ),
             (
                 "origin200-gigachannel",

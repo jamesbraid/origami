@@ -793,7 +793,9 @@ with `origami drive attach`. A copied `machine.toml` keeps the MAC address,
 emu-id and serial number of the original, so give the copy its own before you
 run the two side by side.
 
-`[[board]]` entries in `machine.toml` put an option board in a slot. They need a
+`[[board]]` entries in `machine.toml` put an option board in a slot. In a machine
+that lists its modules, or has several, a slot has its module's location first:
+`2/io5`. The board stays with that module when others come and go. Boards need a
 QEMU that describes its slots. sgi-origami 11.1.90-16 does not, so Origami
 refuses the board with it.
 

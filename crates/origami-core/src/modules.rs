@@ -352,14 +352,17 @@ impl Relocated<'_> {
                 if let Some(name) = self.board(name) {
                     part.at = format!("{kind}/{name}");
                 }
+            } else if let Some((kind, name)) = part.at.split_once('/') {
+                if let Some(Ok(name)) = self.slot(name) {
+                    part.at = format!("{kind}/{name}");
+                }
             }
         }
         let same = |old: Option<&Option<String>>, new: Option<&Option<String>>| {
             let old = old.and_then(|at| at.as_deref()).map(|at| self.now(at));
             old.is_none() || old == new.and_then(|at| at.as_deref())
         };
-        let elsewhere = |what: String, old: Option<&Option<String>>| {
-            let at = old.and_then(|at| at.as_deref()).unwrap_or_default();
+        let elsewhere = |what: String, at: &str| {
             let error = "and would not stay there; take it out first";
             refuse(
                 "module",
@@ -372,40 +375,53 @@ impl Relocated<'_> {
             let (old, new) = (bus(self.old), bus(self.new));
             if !same(old.as_ref(), new.as_ref()) {
                 let what = format!("the drive {}", drive.name);
-                return Err(elsewhere(what, old.as_ref()));
+                return Err(elsewhere(
+                    what,
+                    old.flatten().as_deref().unwrap_or_default(),
+                ));
             }
         }
-        for pipe in &file.pipe {
-            let (old, new) = (slot(self.old, &pipe.slot), slot(self.new, &pipe.slot));
-            if !same(old.as_ref(), new.as_ref()) {
-                let what = format!("the {} in {}", pipe.product, pipe.slot);
-                return Err(elsewhere(what, old.as_ref()));
+        for pipe in &mut file.pipe {
+            match self.slot(&pipe.slot) {
+                Some(Ok(name)) => pipe.slot = name,
+                Some(Err(at)) => {
+                    let what = format!("the {} in {}", pipe.product, pipe.slot);
+                    return Err(elsewhere(what, &at));
+                }
+                None => (),
             }
         }
-        for board in &file.board {
-            let at = |build: &Build| {
-                let mut slots = build.board_slots.iter();
-                slots.find(|s| s.name == board.slot).map(|s| s.at.clone())
-            };
-            let (old, new) = (at(self.old), at(self.new));
-            if !same(old.as_ref(), new.as_ref()) {
-                let what = format!("the board in {}", board.slot);
-                return Err(elsewhere(what, old.as_ref()));
+        for board in &mut file.board {
+            match self.slot(&board.slot) {
+                Some(Ok(name)) => board.slot = name,
+                Some(Err(at)) => {
+                    let what = format!("the board in {}", board.slot);
+                    return Err(elsewhere(what, &at));
+                }
+                None => (),
             }
         }
         Ok(())
     }
-}
 
-fn slot(build: &Build, name: &str) -> Option<Option<String>> {
-    let slots = &build.graphics.as_ref()?.slots;
-    let slot = slots.iter().find(|slot| slot.name == name);
-    slot.map(|slot| slot.at.clone())
+    /// What the slot that was called `name` is called now, or the module it
+    /// was in where that has no such slot; none for a slot in no module.
+    fn slot(&self, name: &str) -> Option<std::result::Result<String, String>> {
+        let old = self.old.slots().find(|slot| slot.name == name)?;
+        let at = self.now(old.at?);
+        let mut new = self.new.slots().filter(|slot| slot.at == Some(at));
+        let same = new.find(|slot| slot.own() == old.own());
+        Some(match same {
+            Some(slot) => Ok(slot.name.into()),
+            None => Err(at.into()),
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn numbered_modules_stay_in_number_order() {
@@ -428,5 +444,98 @@ mod tests {
         }
         let places: Vec<_> = machine.modules.iter().map(|m| m.at.as_str()).collect();
         assert_eq!(places, ["1", "2", "9", "10"]);
+    }
+
+    /// An Origin 2000 of the modules at `places`, as QEMU describes it.
+    fn rack(places: &[&str]) -> Build {
+        let modules = places.iter();
+        let modules = modules.map(|at| json!({"at": at, "type": "origin2000", "nodes": [2]}));
+        let slot = |(index, at): (usize, &&str)| match places {
+            [_] => json!({"name": "io5"}),
+            _ => json!({"name": format!("m{index}-io5"), "at": at}),
+        };
+        let pipe = |(index, at): (usize, &&str)| {
+            let mut slot = slot((index, at));
+            slot["name"] = slot["name"].as_str().unwrap().replace("io5", "io3").into();
+            slot["description"] = "".into();
+            slot["placement"] = json!([]);
+            slot["changeable"] = false.into();
+            slot["families"] = json!([]);
+            slot
+        };
+        let line = |(index, at): (usize, &&str)| {
+            let name = match index {
+                0 => "elsc".to_string(),
+                _ => format!("elsc-node{index}"),
+            };
+            json!({"kind": "console", "node": index, "chardev": name, "serial": index, "at": at})
+        };
+        let processor = json!({
+            "id": "r10000", "default": true, "cpu-type": "r10000", "cpus-per-node": [2],
+            "clock-hz": 195000000, "cache-mib": 4,
+            "memory": {"accepted-mib": [256], "default-mib": 256},
+        });
+        let reply = json!({
+            "machines": [{
+                "name": "origin2000-rack", "description": "", "processors": [processor],
+                "sizes": [], "modules": ["origin2000"], "max-modules": 8,
+                "usb-input": false, "hostid-source": "",
+            }],
+            "configurations": [{
+                "machine": "origin2000-rack", "listed": true, "processor": "r10000",
+                "population": vec![2; places.len()],
+                "modules": modules.collect::<Vec<_>>(),
+                "serial-lines": places.iter().enumerate().map(line).collect::<Vec<_>>(),
+                "board-slots": places.iter().enumerate().map(slot).collect::<Vec<_>>(),
+                "graphics": {
+                    "max-pipes": 1, "headless": true,
+                    "slots": places.iter().enumerate().map(pipe).collect::<Vec<_>>(),
+                },
+            }],
+        });
+        let machines = origami_machine::Description::read("qemu", reply).unwrap();
+        machines.builds[0].clone()
+    }
+
+    #[test]
+    fn a_board_stays_in_its_module() {
+        let mut file = MachineFile::parse(
+            r#"
+            format = 6
+            product = "origin2000-rack"
+            processors = 2
+            processor = "r10000"
+            memory_per_node = "256MiB"
+            [[graphics]]
+            slot = "2/io3"
+            family = "mgras"
+            board = "si"
+            [[board]]
+            slot = "2/io5"
+            board = "030-1457"
+            [firmware.boot-prom]
+            kind = "ip27-prom"
+            sha256 = "00"
+            "#,
+        )
+        .unwrap();
+        let mut change = |from: &[&str], to: &[&str], moved: &[(String, String)]| {
+            let (old, new) = (rack(from), rack(to));
+            let (old, new) = (&old, &new);
+            Relocated { old, new, moved }.apply(&mut file)?;
+            let slots = [&file.board[0].slot, &file.pipe[0].slot];
+            Result::Ok(slots.map(|slot| format!("{slot} {}", new.engine_slot(slot))))
+        };
+        let lines = rack(&["1", "2"]).consoles;
+        assert_eq!(lines[1].chardev.as_deref(), Some("2/elsc"));
+        let after = change(&["1", "2"], &["2"], &[]).unwrap();
+        assert_eq!(after, ["2/io5 io5", "2/io3 io3"]);
+        let after = change(&["2"], &["1", "2", "3"], &[]).unwrap();
+        assert_eq!(after, ["2/io5 m1-io5", "2/io3 m1-io3"]);
+        let moved = [("2".to_string(), "4".to_string())];
+        let after = change(&["1", "2", "3"], &["1", "3", "4"], &moved).unwrap();
+        assert_eq!(after, ["4/io5 m2-io5", "4/io3 m2-io3"]);
+        let error = change(&["1", "3", "4"], &["1", "3"], &[]).unwrap_err();
+        assert!(error.to_string().contains("in the module at 4"), "{error}");
     }
 }

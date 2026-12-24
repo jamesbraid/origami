@@ -262,6 +262,9 @@ pub struct ScsiBus {
 #[serde(rename_all = "kebab-case")]
 pub struct BoardSlot {
     pub name: String,
+    /// As [`graphics::Slot::engine_name`].
+    #[serde(skip)]
+    pub engine_name: Option<String>,
     /// As [`Store::at`].
     #[serde(default)]
     pub at: Option<String>,
@@ -667,13 +670,72 @@ fn place_stores(stores: &mut [Store]) {
     }
 }
 
+/// The `m` and `io5` of `m1-io5`, or the `gbrick` and `pipe0-pipe` of
+/// `gbrick1-pipe0-pipe`: an engine counts the modules a slot can be in.
+fn counted(name: &str) -> Option<(&str, &str)> {
+    let (module, own) = name.split_once('-')?;
+    let kind = module.trim_end_matches(|c: char| c.is_ascii_digit());
+    (["m", "gbrick"].contains(&kind) && kind != module).then_some((kind, own))
+}
+
+/// A slot of a machine and the module it is in.
+pub struct SlotName<'a> {
+    pub name: &'a str,
+    engine_name: Option<&'a str>,
+    pub at: Option<&'a str>,
+}
+
+impl SlotName<'_> {
+    /// Its name within its module.
+    pub fn own(&self) -> &str {
+        let name = self.name.rsplit('/').next().unwrap_or(self.name);
+        counted(name).map_or(name, |(_, own)| own)
+    }
+}
+
+struct SlotNames<'a> {
+    at: &'a mut Option<String>,
+    name: &'a mut String,
+    engine_name: &'a mut Option<String>,
+}
+
+impl SlotNames<'_> {
+    /// Name the slot by its module and its place there: `2/io5`.
+    fn place(self) {
+        if let (Some(at), None) = (self.at, &self.engine_name) {
+            let own = counted(self.name).map_or(self.name.as_str(), |(_, own)| own);
+            let name = format!("{at}/{own}");
+            *self.engine_name = Some(std::mem::replace(self.name, name));
+        }
+    }
+}
+
+fn slots<'a>(
+    graphics: &'a mut Option<graphics::Graphics>,
+    boards: &'a mut [BoardSlot],
+) -> impl Iterator<Item = SlotNames<'a>> {
+    let pipes = graphics.iter_mut().flat_map(|graphics| &mut graphics.slots);
+    let pipes = pipes.map(|slot| SlotNames {
+        at: &mut slot.at,
+        name: &mut slot.name,
+        engine_name: &mut slot.engine_name,
+    });
+    pipes.chain(boards.iter_mut().map(|slot| SlotNames {
+        at: &mut slot.at,
+        name: &mut slot.name,
+        engine_name: &mut slot.engine_name,
+    }))
+}
+
 impl SerialLine {
     /// What it is called within its module: `ioc3_a`, where an engine that
     /// counts the node boards has `ioc3_a_node1`.
     pub fn own_name(&self) -> Option<String> {
         let name = self.chardev.as_deref()?;
         let name = name.rsplit_once('/').map_or(name, |(_, own)| own);
-        Some(match name.split_once("_node") {
+        let node = ["_node", "-node"].iter();
+        let split = node.filter_map(|node| name.split_once(node)).next();
+        Some(match split {
             Some((start, end)) => {
                 let end = end.trim_start_matches(|c: char| c.is_ascii_digit());
                 format!("{start}{end}")
@@ -725,11 +787,19 @@ impl Description {
         if let [only] = &config.modules[..] {
             let stores = config.stores.iter_mut().map(|store| &mut store.at);
             let lines = config.serial_lines.iter_mut().map(|line| &mut line.at);
+            let slots = slots(&mut config.graphics, &mut config.board_slots);
             stores
                 .chain(lines)
+                .chain(slots.map(|slot| slot.at))
                 .for_each(|at| *at = Some(only.at.clone()));
         }
         place_stores(&mut config.stores);
+        for slot in slots(&mut config.graphics, &mut config.board_slots) {
+            // `m1-io5` is in the second module of the list.
+            if counted(slot.name).is_some_and(|(kind, _)| kind == "m") {
+                slot.place();
+            }
+        }
         // `properties` may leave out a setting the engine would ignore.
         let defined = |name: &str| self.properties.iter().any(|p| p.name == name);
         config.properties.retain(|used| defined(&used.name));
@@ -1207,9 +1277,37 @@ impl Build {
                 line.chardev = Some(format!("{at}/{own}"));
             }
         }
+        for slot in slots(&mut self.graphics, &mut self.board_slots) {
+            slot.place();
+        }
         let modules = self.modules.iter();
         self.id.modules = modules.map(|m| format!("{}={}", m.at, m.kind)).collect();
         self
+    }
+
+    /// What the engine calls the slot machine.toml calls `name`.
+    pub fn engine_slot<'a>(&'a self, name: &'a str) -> &'a str {
+        let slot = self.slots().find(|slot| slot.name == name);
+        slot.and_then(|slot| slot.engine_name).unwrap_or(name)
+    }
+
+    /// What machine.toml calls the slot the engine calls `name`.
+    pub(crate) fn placed_slot(&self, name: &str) -> Option<&str> {
+        let slot = self.slots().find(|slot| slot.engine_name == Some(name))?;
+        Some(slot.name)
+    }
+
+    /// Every slot for a pipe or a board.
+    pub fn slots(&self) -> impl Iterator<Item = SlotName<'_>> {
+        let pipes = self.graphics.iter().flat_map(|graphics| &graphics.slots);
+        let pipes = pipes.map(|slot| (&slot.name, &slot.engine_name, &slot.at));
+        let boards = self.board_slots.iter();
+        let boards = boards.map(|slot| (&slot.name, &slot.engine_name, &slot.at));
+        pipes.chain(boards).map(|(name, engine_name, at)| SlotName {
+            name,
+            engine_name: engine_name.as_deref(),
+            at: at.as_deref(),
+        })
     }
 
     /// What a person calls each node board, in the guest's order.

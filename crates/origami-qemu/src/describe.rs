@@ -227,9 +227,9 @@ fn configuration(
 pub fn check(qemu: &Path, machine: &Machine, build: &Build) -> Vec<Problem> {
     let names = &vocabulary::get().qemu;
     let pipes = machine.graphics.iter();
-    let pipe = |pipe: &origami_machine::graphics::Pipe| json!({"slot": pipe.slot, "family": pipe.family, "product": pipe.product});
+    let pipe = |pipe: &origami_machine::graphics::Pipe| json!({"slot": build.engine_slot(&pipe.slot), "family": pipe.family, "product": pipe.product});
     let boards = machine.boards.iter();
-    let board = |board: &origami_machine::OptionBoard| json!({"slot": board.slot, "product": names.board_name(&board.board)});
+    let board = |board: &origami_machine::OptionBoard| json!({"slot": build.engine_slot(&board.slot), "product": names.board_name(&board.board)});
     let query = CheckSgiMachine {
         memory_per_node_mib: Some(machine.memory.per_node_mib),
         graphics: pipes.map(pipe).collect(),

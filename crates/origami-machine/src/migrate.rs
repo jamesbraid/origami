@@ -174,6 +174,7 @@ fn from_current(
     let mut notes = remove_retired(machines, &mut file)?;
     notes.extend(machine.changes()?);
     let build = &machines.build(&file.machine)?;
+    place_slots(&mut file, build);
     if build.listed || !notes.is_empty() {
         // The changed machine has to keep its storage: QEMU refuses a state
         // directory that lacks an item.
@@ -218,6 +219,25 @@ fn remove_retired(machines: &Description, file: &mut MachineFile) -> Result<Vec<
         }
     }
     Ok(notes)
+}
+
+/// Name the slots of a machine that lists its modules by them.
+fn place_slots(file: &mut MachineFile, build: &Build) {
+    let pipes = file.pipe.iter_mut().map(|pipe| &mut pipe.slot);
+    let boards = file.board.iter_mut().map(|board| &mut board.slot);
+    for slot in pipes.chain(boards) {
+        if let Some(name) = build.placed_slot(slot) {
+            *slot = name.into();
+        }
+    }
+    for part in &mut file.part {
+        let Some((kind @ ("graphics" | "board"), slot)) = part.at.split_once('/') else {
+            continue;
+        };
+        if let Some(name) = build.placed_slot(slot) {
+            part.at = format!("{kind}/{name}");
+        }
+    }
 }
 
 /// The stores of `build` the machine in `dir` has under neither the name an

@@ -691,7 +691,7 @@ impl Model {
             "machine": self.product,
             "population": population,
             "processor": processor.id,
-            "graphics": self.slot(iris == Iris::Linked),
+            "graphics": self.slot(iris == Iris::Linked, of_kind("v-brick")),
             "stores": stores.collect::<Vec<_>>(),
             "scsi-buses": buses,
             "serial-lines": lines.collect::<Vec<_>>(),
@@ -791,7 +791,7 @@ impl Model {
         }
     }
 
-    fn slot(&self, linked: bool) -> Value {
+    fn slot(&self, linked: bool, at: Option<&String>) -> Value {
         let Graphics::Slot {
             name,
             default,
@@ -831,6 +831,7 @@ impl Model {
             "headless-refused": "iris has no such machine without a board",
             "slots": [{
                 "name": name,
+                "at": at,
                 "description": "the graphics slot",
                 "placement": [],
                 "default": default,
