@@ -12,7 +12,7 @@ use origami_engine::{
 use origami_machine::dir::MachineDir;
 use origami_machine::{MachineFile, PortForward};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -1017,6 +1017,15 @@ impl Session for ExternalIrisSession {
     }
 }
 
+/// Keep the newest lines of iris's output.
+fn keep_line(tail: &Mutex<VecDeque<String>>, line: String) {
+    let mut tail = tail.lock().unwrap_or_else(|e| e.into_inner());
+    if tail.len() == 10 {
+        tail.pop_front();
+    }
+    tail.push_back(line);
+}
+
 /// Generate `iris.toml`, spawn the external `iris` binary, and wait for its sockets.
 pub fn launch(
     dir: &Path,
@@ -1128,10 +1137,14 @@ pub fn launch(
     let stderr = child.stderr.take();
     let monitor_port = Arc::new(AtomicU16::new(0));
     let last_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    // For the report of a failed start; iris may say why on either stream.
+    let tail: Arc<Mutex<VecDeque<String>>> = Arc::default();
+    let mut readers = Vec::new();
 
     if let Some(out) = stdout {
         let mon = monitor_port.clone();
-        thread::Builder::new()
+        let tail = tail.clone();
+        let reader = thread::Builder::new()
             .name("iris-stdout".into())
             .spawn(move || {
                 for line in BufReader::new(out).lines().map_while(|l| l.ok()) {
@@ -1139,13 +1152,16 @@ pub fn launch(
                         mon.store(p, Ordering::Release);
                     }
                     eprintln!("[iris] {line}");
+                    keep_line(&tail, line);
                 }
             })
             .ok();
+        readers.extend(reader);
     }
     if let Some(err) = stderr {
         let le = last_err.clone();
-        thread::Builder::new()
+        let tail = tail.clone();
+        let reader = thread::Builder::new()
             .name("iris-stderr".into())
             .spawn(move || {
                 for line in BufReader::new(err).lines().map_while(|l| l.ok()) {
@@ -1154,9 +1170,11 @@ pub fn launch(
                         *le.lock().unwrap_or_else(|e| e.into_inner()) = Some(trimmed.to_owned());
                     }
                     eprintln!("[iris] {line}");
+                    keep_line(&tail, line);
                 }
             })
             .ok();
+        readers.extend(reader);
     }
 
     let inner = Arc::new(Inner {
@@ -1220,12 +1238,25 @@ pub fn launch(
             .unwrap_or_else(|e| e.into_inner())
             .is_some()
         {
-            let msg = last_err
+            // Its last lines may still be in the pipes.
+            let drained = Instant::now() + Duration::from_secs(1);
+            while !readers.iter().all(|r| r.is_finished()) && Instant::now() < drained {
+                thread::sleep(Duration::from_millis(10));
+            }
+            let status = inner
+                .child
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-                .unwrap_or_else(|| "process exited before binding serial socket".into());
-            return Err(format!("external iris failed to start: {msg}").into());
+                .ok()
+                .and_then(|mut c| c.try_wait().ok().flatten())
+                .map_or_else(|| "unknown status".into(), |s| s.to_string());
+            let lines = tail.lock().unwrap_or_else(|e| e.into_inner());
+            let mut msg = format!(
+                "external iris failed to start: it ended ({status}) before binding its serial socket"
+            );
+            for line in lines.iter() {
+                write!(msg, "\n  {line}")?;
+            }
+            return Err(msg.into());
         }
         if Instant::now() >= deadline {
             if let Ok(mut c) = inner.child.lock() {
@@ -1537,6 +1568,39 @@ mod tests {
         assert!(error.contains("is not available"), "{error}");
         let error = resolve_forwards(&file, Some("unix:/s")).unwrap_err();
         assert!(error.to_string().contains("shares"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_start_reports_the_status_and_last_output() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("disk.raw"), [0u8; 512]).unwrap();
+        let bin = dir.path().join("iris");
+        fs::write(
+            &bin,
+            "#!/bin/sh\n[ \"$1\" = --help ] && exit 0\necho no PROM here\nexit 3\n",
+        )
+        .unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        let options = ExternalOptions {
+            bin,
+            display: false,
+            hold: false,
+            no_audio: true,
+            ephemeral: false,
+            prom_only: true,
+            gdb_port: None,
+            guest_stream: None,
+            extra_args: vec![],
+        };
+        let file = origin200_with_disk("disk.raw", false);
+        let error = launch(dir.path(), dir.path(), &file, &options, Arc::new(|_| {}))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("exit status: 3"), "{error}");
+        assert!(error.contains("no PROM here"), "{error}");
     }
 
     #[test]

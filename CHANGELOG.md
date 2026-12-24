@@ -85,6 +85,8 @@ Fixes:
   settings and iris did not act on them.
 - External iris: port forwards are connected. They were dropped while `ps`
   listed them. A machine with shares cannot have both, and is refused.
+- External iris: a start that fails shows iris's exit status and last lines.
+  It could say only that the process exited.
 
 These come with QEMU sgi-origami 11.1.90-18.
 
