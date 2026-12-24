@@ -239,6 +239,11 @@ fn runtime(platform: &str, qemu_archive: Option<&Path>) -> Result<PathBuf> {
     if tree.exists() {
         fs::remove_dir_all(&tree)?;
     }
+    // Origami starts no Itanium machine yet, and this program adds about 50 MB.
+    let itanium = qemu_dir.join("bin").join(exe("qemu-system-ia64", platform));
+    if itanium.exists() {
+        fs::remove_file(itanium)?;
+    }
     archive::copy_tree(&qemu_dir.join("bin"), &tree.join("libexec/origami"))?;
     archive::copy_tree(&keymaps, &tree.join("share/origami/qemu/keymaps"))?;
     let licenses = tree.join("share/origami/licenses");
