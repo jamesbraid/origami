@@ -2784,6 +2784,11 @@ mod multi_uart_tests {
                                         "{xb}\r\n{ps_out}{xe}0\r\n{}",
                                         crate::guest::NORMALIZED_PROMPT
                                     ));
+                                } else if line.contains("chkconfig windowsystem ||") {
+                                    out.push_str(&format!(
+                                        "{xb}\r\n{xe}0\r\n{}",
+                                        crate::guest::NORMALIZED_PROMPT
+                                    ));
                                 } else if line.contains("/etc/init.d/xdm start") {
                                     dm_running = true;
                                     out.push_str(&format!(

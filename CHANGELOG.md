@@ -66,6 +66,8 @@ Fixes:
   when the login screen is slow to take keys.
 - `guest boot` no longer stalls when a kernel message is printed over the
   prompt.
+- `guest boot --to desktop` says that windowsystem is off, and how to turn
+  it on, instead of failing to start a display manager.
 
 These come with QEMU sgi-origami 11.1.90-18.
 

@@ -1247,6 +1247,9 @@ fn wait_desktop_screen(
 /// leaves the plain xdm login up without a word.
 const GREETER_CHECK: &str = "[ -x /etc/chkconfig ] && { [ -x /usr/Cadmin/bin/clogin ] || echo NO_CLOGIN; /etc/chkconfig visuallogin || echo NO_VISUALLOGIN; }";
 
+const WINDOWSYSTEM_CHECK: &str =
+    "[ ! -x /etc/chkconfig ] || /etc/chkconfig windowsystem || echo NO_WINDOWSYSTEM";
+
 fn plain_greeter_setup(out: &str) -> Option<&'static str> {
     let says = |word| out.lines().any(|l| l.trim() == word);
     if says("NO_CLOGIN") {
@@ -1324,6 +1327,22 @@ fn boot_desktop<S: InputSink>(
     let first = format!("{check_cmd}; {GREETER_CHECK}");
     let mut ps = exec_inline(session, &first, &shell.os, remaining(deadline)?, false)?;
     let mut plain_greeter = plain_greeter_setup(&ps.stdout);
+    let no_x_yet = !has_proc(&ps.stdout, &["Xsgi", "Xradsgi", "Xorg"]);
+    if no_x_yet && find_wm_process(&ps.stdout).is_none() {
+        let flag = exec_inline(
+            session,
+            WINDOWSYSTEM_CHECK,
+            &shell.os,
+            remaining(deadline)?,
+            false,
+        )?;
+        if flag.stdout.lines().any(|l| l.trim() == "NO_WINDOWSYSTEM") {
+            return Err(GuestError::Unsupported(
+                "windowsystem is off, so IRIX will not start X: in the guest run `chkconfig windowsystem on` and `/etc/init.d/xdm stop`, then run this again"
+                    .into(),
+            ));
+        }
+    }
     let dm_procs = ["xdm", "gdm", "kdm", "Xsgi", "Xorg"];
     // PsiTech's RAD4 server replaces SGI's under its own name.
     let x_procs = ["Xsgi", "Xradsgi", "Xorg"];
@@ -1662,6 +1681,10 @@ mod tests {
                                 }
                                 emit.push_str(&format!(
                                     "{xb}\r\n{out}{xe}0\r\n{NORMALIZED_PROMPT}"
+                                ));
+                            } else if r.window_off && line.contains("chkconfig windowsystem ||") {
+                                emit.push_str(&format!(
+                                    "{xb}\r\nNO_WINDOWSYSTEM\r\n{xe}0\r\n{NORMALIZED_PROMPT}"
                                 ));
                             } else if line.contains("/etc/init.d/xdm start") {
                                 r.dm_running = true;
@@ -2173,5 +2196,37 @@ mod tests {
             .unwrap_err();
             assert_eq!(state.lock().unwrap().lines, 0, "{banner}");
         }
+    }
+
+    #[test]
+    fn desktop_boot_refuses_at_once_when_windowsystem_is_off() {
+        let (broker, state) = setup_broker("shell", b"ORIGAMIsh> ");
+        state.lock().unwrap().window_off = true;
+        let mut sess = LeaseSession::acquire(&broker, None, true).unwrap();
+        let screen = MockDesktopScreen {
+            state: state.clone(),
+            typed: Mutex::new(Vec::new()),
+            saw_enter: Mutex::new(0),
+            blank: Mutex::new(0),
+            field: Mutex::new(0),
+        };
+        let executor = fast_executor();
+        let error = boot_to_with_desktop(
+            &mut sess,
+            BootTarget::Desktop,
+            &LoginOpts::default(),
+            Some(DesktopDriver {
+                screen: &screen,
+                executor: &executor,
+                head: 0,
+                quiet_ms: 10,
+                poll_ms: 5,
+            }),
+            Duration::from_secs(5),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("windowsystem is off"), "{error}");
+        assert!(!state.lock().unwrap().dm_running);
     }
 }
