@@ -4,6 +4,7 @@
 use origami_engine::{InputEvent, Key, PointerButton};
 use serde_json::{json, Value};
 use std::io::Cursor;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -556,6 +557,8 @@ pub struct InputExecutor {
     pub wake_idle_after: Duration,
     last_input: Mutex<Option<Instant>>,
     pointer: Mutex<Option<Pointer>>,
+    /// Buttons left down by `button` steps, one bit each.
+    held: AtomicU8,
 }
 
 impl Default for InputExecutor {
@@ -566,11 +569,21 @@ impl Default for InputExecutor {
             wake_idle_after: Duration::from_secs(60),
             last_input: Mutex::new(None),
             pointer: Mutex::default(),
+            held: AtomicU8::new(0),
         }
     }
 }
 
 impl InputExecutor {
+    fn note_button(&self, button: PointerButton, down: bool) {
+        let bit = 1 << button as u8;
+        if down {
+            self.held.fetch_or(bit, Ordering::Relaxed);
+        } else {
+            self.held.fetch_and(!bit, Ordering::Relaxed);
+        }
+    }
+
     fn maybe_wake(&self, source: &dyn ScreenSource, for_pointer: bool) -> Result<bool, String> {
         let now = Instant::now();
         let should_wake = {
@@ -658,10 +671,40 @@ impl InputExecutor {
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| format!("step {idx}: missing 'action' field"))?;
             match kind {
+                "move" if step.get("dx").is_some() => {
+                    let dx = req_i32(step, "dx", idx)?;
+                    let dy = req_i32(step, "dy", idx)?;
+                    source.send_input(&[InputEvent::PointerMove { dx, dy }])?;
+                    events_sent += 1;
+                    cursor = source.cursor_pos(head);
+                    *self.last_input.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(Instant::now());
+                }
+                "button" => {
+                    let down = step
+                        .get("down")
+                        .and_then(|v| v.as_bool())
+                        .ok_or_else(|| format!("step {idx}: missing 'down'"))?;
+                    let button = step
+                        .get("button")
+                        .and_then(|v| v.as_str())
+                        .map(|b| parse_button(b).ok_or_else(|| format!("unknown button '{b}'")))
+                        .transpose()?
+                        .unwrap_or(PointerButton::Left);
+                    if down && self.maybe_wake(source, true)? {
+                        woken = true;
+                        events_sent += 2;
+                    }
+                    source.send_input(&[InputEvent::Button { button, down }])?;
+                    self.note_button(button, down);
+                    events_sent += 1;
+                }
                 "move" => {
                     let x = req_i32(step, "x", idx)?;
                     let y = req_i32(step, "y", idx)?;
-                    let (n, c) = self.point(source, head, (x, y), true)?;
+                    // The trip to the corner would drag whatever a held button holds.
+                    let free = self.held.load(Ordering::Relaxed) == 0;
+                    let (n, c) = self.point(source, head, (x, y), free)?;
                     events_sent += n;
                     cursor = c;
                     *self.last_input.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -692,6 +735,7 @@ impl InputExecutor {
                         button,
                         down: false,
                     }])?;
+                    self.note_button(button, false);
                     events_sent += 2;
                 }
                 "drag" => {
@@ -730,6 +774,7 @@ impl InputExecutor {
                         button,
                         down: false,
                     }])?;
+                    self.note_button(button, false);
                     events_sent += 1;
                 }
                 "key" => {
@@ -1102,6 +1147,43 @@ mod tests {
         RgbFrame::new(w, h, data).unwrap()
     }
 
+    fn sent(source: &MockScreen) -> Vec<InputEvent> {
+        source.events.lock().unwrap().iter().map(|e| e.1).collect()
+    }
+
+    #[test]
+    fn a_relative_move_sends_the_motion_as_given() {
+        let source = MockScreen::new(vec![solid_frame(2, 2, (0, 0, 0))], Some((100, 100)));
+        let step = serde_json::json!({ "action": "move", "dx": -5, "dy": 7 });
+        InputExecutor::default()
+            .execute(&source, 0, &[step])
+            .unwrap();
+        assert_eq!(sent(&source), [InputEvent::PointerMove { dx: -5, dy: 7 }]);
+    }
+
+    #[test]
+    fn a_held_button_is_not_dragged_to_the_corner_and_releases() {
+        let source = MockScreen::new(vec![solid_frame(2, 2, (0, 0, 0))], Some((100, 100)));
+        let executor = InputExecutor::default();
+        // Separate requests, as separate commands send them.
+        for step in [
+            serde_json::json!({ "action": "button", "down": true }),
+            serde_json::json!({ "action": "move", "x": 300, "y": 200 }),
+            serde_json::json!({ "action": "button", "down": false }),
+        ] {
+            executor.execute(&source, 0, &[step]).unwrap();
+        }
+        let events = sent(&source);
+        assert!(!events.contains(&InputEvent::PointerMove { dx: -127, dy: -127 }));
+        let button = |down| InputEvent::Button {
+            button: PointerButton::Left,
+            down,
+        };
+        assert!(events.contains(&button(true)));
+        assert_eq!(events.last(), Some(&button(false)));
+        assert_eq!(*source.cursor.lock().unwrap(), Some((300, 200)));
+    }
+
     #[test]
     fn crop_resize_pixel_and_hash_round_trip() {
         let mut data = Vec::new();
@@ -1161,6 +1243,7 @@ mod tests {
             wake_idle_after: Duration::from_secs(60),
             last_input: Mutex::new(None),
             pointer: Mutex::default(),
+            held: AtomicU8::new(0),
         };
 
         let res = exec

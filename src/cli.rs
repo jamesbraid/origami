@@ -886,14 +886,17 @@ pub enum InputAction {
         #[arg(long, default_value_t = 0)]
         head: u32,
     },
-    /// Move the pointer to (X, Y)
+    /// Move the pointer to (X, Y), or by (X, Y) with --relative
     Move {
         /// Pixels from the left edge of the screen
-        #[arg(value_name = "X")]
+        #[arg(value_name = "X", allow_negative_numbers = true)]
         x: i32,
         /// Pixels from the top edge of the screen
-        #[arg(value_name = "Y")]
+        #[arg(value_name = "Y", allow_negative_numbers = true)]
         y: i32,
+        /// Send X and Y as mouse motion, right and down being positive
+        #[arg(long)]
+        relative: bool,
         /// Display head index
         #[arg(long, default_value_t = 0)]
         head: u32,
@@ -912,6 +915,18 @@ pub enum InputAction {
         /// How long to hold it down, in milliseconds
         #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(..=origami_host::input::MAX_HOLD_MS))]
         hold_ms: Option<u64>,
+        /// Display head index
+        #[arg(long, default_value_t = 0)]
+        head: u32,
+    },
+    /// Press or release a pointer button; it stays down until released
+    Button {
+        /// Whether to press or release it
+        #[arg(value_name = "STATE")]
+        state: ButtonState,
+        /// Pointer button (left, middle, right)
+        #[arg(long, default_value = "left")]
+        button: String,
         /// Display head index
         #[arg(long, default_value_t = 0)]
         head: u32,
@@ -937,6 +952,12 @@ pub enum InputAction {
         #[arg(long, default_value_t = 0)]
         head: u32,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum ButtonState {
+    Down,
+    Up,
 }
 
 #[derive(Debug, Subcommand)]

@@ -852,7 +852,7 @@ pub fn tool_schemas() -> Value {
         },
         {
             "name": "origami_input",
-            "description": "Run a multi-step keyboard/mouse/wait sequence over a running shm VM. Steps by action: key {key, hold_ms?, down?}, type {text}, move {x, y}, click {x?, y?, button?, hold_ms?}, drag {from_x, from_y, to_x, to_y, button?}, wait_ms {ms}, wait_quiet {quiet_ms?, timeout_ms?}.",
+            "description": "Run a multi-step keyboard/mouse/wait sequence over a running shm VM. Steps by action: key {key, hold_ms?, down?}, type {text}, move {x, y} or {dx, dy} (relative motion), button {button?, down} (held until sent with down false), click {x?, y?, button?, hold_ms?}, drag {from_x, from_y, to_x, to_y, button?}, wait_ms {ms}, wait_quiet {quiet_ms?, timeout_ms?}.",
             "inputSchema": {
                 "type": "object",
                 "required": ["machine", "steps"],

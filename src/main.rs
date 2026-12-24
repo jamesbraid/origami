@@ -6,9 +6,9 @@ mod vnc;
 
 use clap::Parser;
 use cli::{
-    Action, ConfigAction, DebugAction, DiskAction, DriveAction, EngineChoice, ForwardAction,
-    GuestAction, InputAction, InstallAction, NetAction, NvramAction, PortAction, ScreenAction,
-    SerialAction, SerialEncodingArg, ShareAction,
+    Action, ButtonState, ConfigAction, DebugAction, DiskAction, DriveAction, EngineChoice,
+    ForwardAction, GuestAction, InputAction, InstallAction, NetAction, NvramAction, PortAction,
+    ScreenAction, SerialAction, SerialEncodingArg, ShareAction,
 };
 use origami_core::facade::{connect_install_console, InstallStart};
 use origami_core::{Change, DriveRequest, InstallAddon, InstallInit, Report, Status, Stream};
@@ -2351,9 +2351,31 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 InputAction::Type { text, head } => {
                     (head, json!({ "action": "type", "text": text }))
                 }
-                InputAction::Move { x, y, head } => {
-                    (head, json!({ "action": "move", "x": x, "y": y }))
+                InputAction::Move {
+                    x,
+                    y,
+                    relative,
+                    head,
+                } => {
+                    let step = if relative {
+                        json!({ "action": "move", "dx": x, "dy": y })
+                    } else {
+                        json!({ "action": "move", "x": x, "y": y })
+                    };
+                    (head, step)
                 }
+                InputAction::Button {
+                    state,
+                    button,
+                    head,
+                } => (
+                    head,
+                    json!({
+                        "action": "button",
+                        "button": button,
+                        "down": state == ButtonState::Down,
+                    }),
+                ),
                 InputAction::Click {
                     x,
                     y,

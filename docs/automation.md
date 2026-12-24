@@ -100,9 +100,18 @@ origami input key -m my-o200 enter
 origami input key -m my-o200 ctrl+c
 origami input click -m my-o200 320 240
 origami input click -m my-o200 320 240 --hold-ms 1500
+origami input move -m my-o200 --relative -40 10
+origami input button -m my-o200 down
+origami input move -m my-o200 400 300
+origami input button -m my-o200 up
 origami vnc -m my-o200 --listen 127.0.0.1:5900
 origami attach -m my-o200
 ```
+
+`input move --relative` sends mouse motion as given, for guests or screens
+where Origami cannot place the cursor. The guest's pointer acceleration
+applies to it. A button stays down after `input button down` until `input
+button up`, or a `click` or `drag` with the same button.
 
 `origami attach` opens the machine in the desktop app. Choose Keep running
 when you close it. Disconnecting a VNC client also leaves the guest running.

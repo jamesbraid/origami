@@ -680,12 +680,13 @@ Send keyboard and pointer input to a running shm VM
 Usage: origami input [OPTIONS] <COMMAND>
 
 Commands:
-  key    Press and release a key by name or single character, or a combination such as ctrl+c
-  type   Type text using PS/2-paced keystrokes
-  move   Move the pointer to (X, Y)
-  click  Click a pointer button (optionally moving to X Y first)
-  drag   Drag from (X1, Y1) to (X2, Y2)
-  help   Print this message or the help of the given subcommand(s)
+  key     Press and release a key by name or single character, or a combination such as ctrl+c
+  type    Type text using PS/2-paced keystrokes
+  move    Move the pointer to (X, Y), or by (X, Y) with --relative
+  click   Click a pointer button (optionally moving to X Y first)
+  button  Press or release a pointer button; it stays down until released
+  drag    Drag from (X1, Y1) to (X2, Y2)
+  help    Print this message or the help of the given subcommand(s)
 
 Options:
       --json                 Emit structured JSON on stdout

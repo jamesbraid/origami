@@ -3,6 +3,9 @@
 ## Unreleased
 
 New:
+- `input move --relative` moves the mouse by an amount, and `input button`
+  presses and releases a button as separate steps. Both work from the
+  `origami_input` MCP tool.
 - `serial wait` takes several patterns and reports which appeared first. It
   exits 3 on a timeout and 4 when the machine ends, saying how, where both
   used to exit 1.
