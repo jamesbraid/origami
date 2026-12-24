@@ -169,7 +169,6 @@ impl Link {
         if let Some(path) = &self.attached {
             let _ = fs::write(path, b"");
         }
-        g.stream = Some(stream);
         let log = g.keep_log.then(|| {
             if let Some(dir) = self.log.parent() {
                 fs::create_dir_all(dir)?;
@@ -179,7 +178,6 @@ impl Link {
                 .create(true)
                 .open(&self.log)
         });
-        drop(g);
         let log = log.transpose().unwrap_or_else(|e| {
             eprintln!("origami: cannot write {}: {e}", self.log.display());
             None
@@ -190,6 +188,8 @@ impl Link {
             .spawn(move || {
                 let _ = run_producer(writer, reader);
             })?;
+        // Kept only once something reads it: QEMU waits for a client that does not.
+        g.stream = Some(stream);
         Ok(())
     }
 

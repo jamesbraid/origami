@@ -708,7 +708,7 @@ fn last_line_since(path: &Path, start: u64) -> String {
 /// Copy this process's standard streams to and from QEMU's own console
 /// chardev, for a machine whose runner is gone. Nothing else shares it.
 pub fn console_direct(record: &Record) -> Result<()> {
-    let mut stream = if let Some(path) = &record.engine_socket {
+    let stream = if let Some(path) = &record.engine_socket {
         Stream::connect_unix(path, Duration::from_secs(2))?
     } else {
         let port = if record.engine_console != 0 {
@@ -723,17 +723,35 @@ pub fn console_direct(record: &Record) -> Result<()> {
     std::thread::spawn(move || {
         let _ = io::copy(&mut io::stdin(), &mut input);
     });
-    let mut out = io::stdout();
-    let mut buf = [0u8; 8192];
-    loop {
-        match io::Read::read(&mut stream, &mut buf)? {
-            0 => return Ok(()),
-            n => {
-                io::Write::write_all(&mut out, &buf[..n])?;
-                io::Write::flush(&mut out)?;
+    show_console(stream, &mut io::stdout())?;
+    Ok(())
+}
+
+/// Copy the console to `out` until it ends. QEMU drops what nobody reads, so a
+/// stopped terminal misses output, which `logs/` still has, and holds up nothing.
+fn show_console(
+    mut from: impl io::Read + Send + 'static,
+    out: &mut impl io::Write,
+) -> io::Result<()> {
+    let (send, chunks) = std::sync::mpsc::sync_channel(128);
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        loop {
+            let read = from.read(&mut buf).map(|n| buf[..n].to_vec());
+            let last = read.as_ref().map_or(true, Vec::is_empty);
+            if last {
+                let _ = send.send(read);
+                return;
             }
+            let _ = send.try_send(read);
         }
+    });
+    for chunk in chunks {
+        let chunk = chunk?;
+        out.write_all(&chunk)?;
+        out.flush()?;
     }
+    Ok(())
 }
 
 /// Connect to the console of the machine running from `dir`.
@@ -756,7 +774,28 @@ pub fn connect_console(dir: &Path) -> Result<Console> {
 pub(crate) mod private_qmp_tests {
     use super::*;
     use std::io::Write;
-    use std::os::unix::net::UnixListener;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    #[test]
+    fn a_stopped_terminal_does_not_hold_up_the_guest() {
+        struct Stopped(std::sync::mpsc::Receiver<()>);
+        impl Write for Stopped {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                let _ = self.0.recv();
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let (_stopped, wait) = std::sync::mpsc::channel();
+        let (mut guest, console) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || show_console(console, &mut Stopped(wait)));
+        guest
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        guest.write_all(&vec![b'x'; 4 << 20]).unwrap();
+    }
 
     #[test]
     fn private_force_stop_does_not_signal_a_stale_recorded_child() {
