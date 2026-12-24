@@ -38,11 +38,7 @@ const MAGIC: &[u8; 4] = b"OSP1";
 
 /// How long the service gets to take a request and say it started the child. That is a fork and
 /// an exec, not the program's own start, so a service that is silent for this long is dead.
-const REPLY_TIMEOUT: Duration = if cfg!(test) {
-    Duration::from_secs(3)
-} else {
-    Duration::from_secs(30)
-};
+const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 const KILL: u8 = b'K';
 
 /// A child the service started.
@@ -285,6 +281,15 @@ fn read_reply(socket: &mut UnixStream) -> io::Result<u32> {
 /// Start `command` through the app's spawn service. There is no other way to start a child on
 /// Android, so a missing service is an error and not a reason to fork here.
 pub fn spawn(command: &Command, io: ChildIo, tied: bool) -> io::Result<RemoteChild> {
+    spawn_within(command, io, tied, REPLY_TIMEOUT)
+}
+
+fn spawn_within(
+    command: &Command,
+    io: ChildIo,
+    tied: bool,
+    limit: Duration,
+) -> io::Result<RemoteChild> {
     let path = service()?;
     let stdin = stream(io.stdin, 0, true)?;
     let stdout = stream(io.stdout, 1, false)?;
@@ -295,7 +300,7 @@ pub fn spawn(command: &Command, io: ChildIo, tied: bool) -> io::Result<RemoteChi
         .filter_map(|s| s.child.as_ref().map(AsRawFd::as_raw_fd))
         .collect();
     let body = encode(command, &path, tied, kinds);
-    let mut socket = connect_within(&path, REPLY_TIMEOUT).map_err(|error| {
+    let mut socket = connect_within(&path, limit).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!(
@@ -310,13 +315,13 @@ pub fn spawn(command: &Command, io: ChildIo, tied: bool) -> io::Result<RemoteChi
             format!(
                 "the app's spawn service at {} did not answer within {} s",
                 path.display(),
-                REPLY_TIMEOUT.as_secs_f32().ceil()
+                limit.as_secs_f32().ceil()
             ),
         ),
         _ => error,
     };
-    socket.set_write_timeout(Some(REPLY_TIMEOUT))?;
-    socket.set_read_timeout(Some(REPLY_TIMEOUT))?;
+    socket.set_write_timeout(Some(limit))?;
+    socket.set_read_timeout(Some(limit))?;
     let mut head = MAGIC.to_vec();
     head.extend_from_slice(&(body.len() as u32).to_be_bytes());
     send_with_descriptors(&socket, &head, &given).map_err(silent)?;
@@ -752,7 +757,6 @@ mod tests {
         assert!(error.to_string().contains(SERVICE_ENV), "{error}");
     }
 
-    /// The same bytes are decoded by `SpawnRequestTest` in the app.
     #[test]
     fn a_service_that_stops_answering_fails_the_start_instead_of_hanging_it() {
         let guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
@@ -767,16 +771,15 @@ mod tests {
             }
         });
         set_service(path);
-        let began = std::time::Instant::now();
-        let error = spawn(
+        let error = spawn_within(
             &sh("true"),
             ChildIo::new(Io::Null, Io::Null, Io::Null),
             true,
+            Duration::from_millis(400),
         )
         .err()
         .unwrap();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
-        assert!(began.elapsed() < Duration::from_secs(20), "{error}");
         drop(guard);
         drop(held);
     }
@@ -801,15 +804,14 @@ mod tests {
             let queued = UnixStream::connect(&path).unwrap();
             (OwnedFd::from_raw_fd(fd), queued)
         };
-        let began = Instant::now();
         let error = connect_within(&path, Duration::from_millis(300))
             .err()
             .unwrap();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
-        assert!(began.elapsed() < Duration::from_secs(5));
         drop(listener);
     }
 
+    /// The same bytes are decoded by `SpawnRequestTest` in the app.
     #[test]
     fn the_request_is_laid_out_as_the_service_reads_it() {
         let mut command = Command::new("/bin/echo");

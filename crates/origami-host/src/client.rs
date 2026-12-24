@@ -17,7 +17,8 @@ const CONNECT: Duration = Duration::from_secs(2);
 /// How long a command waits for its machine's runner, which a busy host can
 /// hold back for seconds.
 const REPLY: Duration = Duration::from_secs(30);
-const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+/// A runner on a busy host can be slow to answer, and one left out looks stopped.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Summary row for one active runner discovered by `origami ps`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,18 +107,25 @@ pub fn list_sessions_in(runtime_dir: &Path) -> Result<Vec<SessionInfo>> {
             (id, p)
         })
         .collect();
-    let mut found: Vec<SessionInfo> = thread::scope(|scope| {
-        let handles: Vec<_> = candidates
+    let mut found = at_once(candidates, |(id, path)| probe_entry(&id, &path));
+    found.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(found)
+}
+
+/// What `probe` finds for each of `items`, all asked at the same time, so that
+/// runners that hang cost one timeout together.
+fn at_once<T: Send, R: Send>(items: Vec<T>, probe: impl Fn(T) -> Option<R> + Sync) -> Vec<R> {
+    let probe = &probe;
+    thread::scope(|scope| {
+        let handles: Vec<_> = items
             .into_iter()
-            .map(|(id, path)| scope.spawn(move || probe_entry(&id, &path)))
+            .map(|item| scope.spawn(move || probe(item)))
             .collect();
         handles
             .into_iter()
             .filter_map(|h| h.join().ok().flatten())
             .collect()
-    });
-    found.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(found)
+    })
 }
 
 #[cfg(unix)]
@@ -1311,6 +1319,21 @@ mod tests {
         }
         let error = CreateOnWrite(dir.path(), None).write(b"x").unwrap_err();
         assert!(error.to_string().contains(dir.path().to_str().unwrap()));
+    }
+
+    /// Each probe waits for the others, which would never come one at a time.
+    #[test]
+    fn runners_are_probed_at_the_same_time() {
+        let (started, all) = (std::sync::Mutex::new(0), std::sync::Condvar::new());
+        let met = at_once(vec![(); 3], |()| {
+            let mut count = started.lock().unwrap();
+            *count += 1;
+            all.notify_all();
+            let limit = Duration::from_secs(60);
+            let waited = all.wait_timeout_while(count, limit, |count| *count < 3);
+            (!waited.unwrap().1.timed_out()).then_some(())
+        });
+        assert_eq!(met.len(), 3);
     }
 }
 
