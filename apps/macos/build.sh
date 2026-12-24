@@ -2,11 +2,12 @@
 # Build Origami for macOS: the core's FFI library, its Swift bindings from
 # UniFFI, then the Swift app compiled against both and wrapped in Origami.app.
 # Needs only the command-line tools (swiftc); there is no Xcode project. It
-# builds for the host's architecture, arm64 or x86_64.
+# builds for the host's architecture, arm64 or x86_64, unless ORIGAMI_TARGET is set.
 #
 #   apps/macos/build.sh
 #   APP_OUT=/path/Origami.app          where to put the bundle (default: apps/macos/build)
 #   CARGO_TARGET_DIR=...               the Rust build directory (default: <repo>/target)
+#   ORIGAMI_TARGET=aarch64-apple-darwin   build for this Rust target instead of the host's
 #   ORIGAMI_PRODUCT=/path/to/product   an extracted product archive; its runner, QEMU
 #                                      and instigator are copied in so machines can run
 #   ORIGAMI_DEFAULT_LIBRARY=DIR        the library folder the app opens unless told otherwise
@@ -17,6 +18,9 @@ here=${0:A:h}
 root=${here:h:h}
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$root/target}
 features=${ORIGAMI_FFI_FEATURES:-}
+target=${ORIGAMI_TARGET:-}
+arch=${${target%%-*}:-$(uname -m)}
+arch=${arch/aarch64/arm64}
 out=$here/build
 mkdir -p $out
 cd $root
@@ -28,8 +32,8 @@ if [[ -n $features ]]; then
     # The header carries the fake engine's functions (and the self-test's hooks) only under ORIGAMI_FAKE.
     [[ $features == *fake* ]] && swift_defines=(-D FAKE -Xcc -DORIGAMI_FAKE)
 fi
-cargo build --release -p origami-ffi $cargo_features --lib
-dylib=$CARGO_TARGET_DIR/release/liborigami_ffi.dylib
+cargo build --release -p origami-ffi $cargo_features --lib ${target:+--target=$target}
+dylib=$CARGO_TARGET_DIR/${target:+$target/}release/liborigami_ffi.dylib
 gen=$out/gen; rm -rf $gen; mkdir -p $gen
 cargo run --release -q -p origami-ffi $cargo_features --bin uniffi-bindgen -- \
     generate --library $dylib --language swift --out-dir $gen
@@ -40,7 +44,7 @@ rm -rf $app; mkdir -p $app/Contents/MacOS $app/Contents/Resources $app/Contents/
 cp $dylib $app/Contents/Frameworks/liborigami_ffi.dylib
 install_name_tool -id @rpath/liborigami_ffi.dylib $app/Contents/Frameworks/liborigami_ffi.dylib
 include=$root/crates/origami-ffi/include
-swiftc -O -swift-version 5 -target $(uname -m)-apple-macos14.0 $swift_defines \
+swiftc -O -swift-version 5 -target $arch-apple-macos14.0 $swift_defines \
     -o $app/Contents/MacOS/OrigamiApp \
     -Xcc -fmodule-map-file=$gen/origami_ffiFFI.modulemap \
     -Xcc -fmodule-map-file=$include/module.modulemap -I $include \

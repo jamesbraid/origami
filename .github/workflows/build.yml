@@ -23,7 +23,8 @@ jobs:
         include:
           - { runner: ubuntu-24.04, platform: linux-x86_64 }
           - { runner: ubuntu-24.04-arm, platform: linux-arm64 }
-          - { runner: macos-15, platform: macos-arm64 }
+          # GitHub drops one Apple silicon job in four for want of a Mac, so Intel Macs build both.
+          - { runner: macos-15-intel, platform: macos-arm64, target: aarch64-apple-darwin }
           - { runner: macos-15-intel, platform: macos-x86_64 }
           # Windows runs its tests slowest, so its tests and package are separate jobs side by side.
           - { runner: windows-latest, platform: windows-x86_64, part: unit }
@@ -53,7 +54,7 @@ jobs:
           python-version: '3.12'
       - name: Install Rust
         run: |
-          rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
+          rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
           rustup default 1.100.1
           rustc -Vv
       - uses: ./.github/actions/qapi-schema-copies
@@ -69,13 +70,13 @@ jobs:
         if: startsWith(matrix.platform, 'linux')
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpulse0 libasound2t64
       - name: Test
-        if: matrix.part != 'package'
+        if: matrix.part != 'package' && !matrix.target
         run: cargo xtask test ${{ matrix.part && format('--only {0}', matrix.part) || '' }}
       - name: Package
         if: matrix.part == 'package' || !matrix.part
-        run: cargo xtask dist --out dist
+        run: cargo xtask dist --out dist ${{ matrix.target && format('--platform {0} --target {1}', matrix.platform, matrix.target) || '' }}
       - name: Start the extracted archive
-        if: matrix.part == 'package' || !matrix.part
+        if: (matrix.part == 'package' || !matrix.part) && !matrix.target
         # Run from a path with spaces, as a user's home may be.
         run: |
           python - <<'PY'
@@ -186,7 +187,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: macos-26, platform: macos-arm64 }
+          - { runner: macos-26-intel, platform: macos-arm64, target: aarch64-apple-darwin }
           - { runner: macos-26-intel, platform: macos-x86_64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
@@ -197,12 +198,13 @@ jobs:
           fetch-depth: 0
       - name: Install Rust
         run: |
-          rustup toolchain install 1.100.1 --profile minimal
+          rustup toolchain install 1.100.1 --profile minimal ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
           rustup default 1.100.1
           rustc -Vv
       # Only main saves; a tag's cache would be unreadable by the next tag.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          key: ${{ matrix.platform }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/download-artifact@v4
         with:
@@ -212,7 +214,7 @@ jobs:
       - name: Package
         env:
           ORIGAMI_STILLS_PREBUILT: '1'
-        run: cargo xtask dist --app --out dist
+        run: cargo xtask dist --app --out dist ${{ matrix.target && format('--platform {0} --target {1}', matrix.platform, matrix.target) || '' }}
       - name: Start the extracted package and check its signature
         run: |
           set -eu
@@ -221,6 +223,7 @@ jobs:
           ditto -x -k dist/origami-*-${{ matrix.platform }}.zip "$root"
           app="$root/Origami.app"
           codesign --verify --deep --strict "$app"
+          [ -z "${{ matrix.target }}" ] || exit 0 # it cannot start here
           out=$("$app/Contents/MacOS/origami" version)
           echo "$out"
           case $out in *unavailable*) exit 1 ;; esac
@@ -528,15 +531,11 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # The universal packages start on both kinds of Mac, as the thin ones start on theirs.
+  # mac-release.yml starts a published release's packages on our Apple silicon Mac.
   macos-universal-start:
     if: github.server_url == 'https://github.com'
     needs: macos-universal
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-26, macos-15-intel]
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -546,7 +545,6 @@ jobs:
         with:
           name: origami-macos-universal
           path: dist
-      # The join runs on Intel, so each slice of the signed QEMU boots under the hardened runtime here.
       - name: The QEMU in the package starts under the hardened runtime
         if: startsWith(github.ref, 'refs/tags/v')
         run: build/sign/macos-smoke.sh dist/origami-*-macos-universal.zip

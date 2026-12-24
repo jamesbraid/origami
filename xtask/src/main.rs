@@ -266,14 +266,20 @@ fn runtime(platform: &str, qemu_archive: Option<&Path>) -> Result<PathBuf> {
 }
 
 fn native(options: &Options) -> Result<&'static str> {
-    let host = lock::host_platform()?;
+    native_on(lock::host_platform()?, options)
+}
+
+fn native_on(host: &'static str, options: &Options) -> Result<&'static str> {
     if let Some(platform) = &options.platform {
+        let apple = host == "macos-x86_64"
+            && platform == "macos-arm64"
+            && options.target.as_deref() == Some("aarch64-apple-darwin");
         let cross = options.app
             && ((platform == "windows-x86_64"
                 && (options.target.is_some() || options.prebuilt.is_some()))
                 // The NDK's compilers run only on x86-64 Linux.
                 || (platform == lock::QEMU_ANDROID_PLATFORM && host == "linux-x86_64"));
-        if platform != host && !cross {
+        if platform != host && !cross && !apple {
             return Err(format!("this task builds for {host}, not {platform}").into());
         }
         if let Some(known) = PLATFORMS.iter().find(|p| **p == platform) {
@@ -444,13 +450,9 @@ fn dist(options: &Options) -> Result<()> {
         Some(dir) => dir.join(&name),
         None => {
             if !skip_plain {
-                run(cargo(&[
-                    "build",
-                    "--release",
-                    "--locked",
-                    "--bin",
-                    "origami",
-                ]))?;
+                let mut build = cargo(&["build", "--release", "--locked", "--bin", "origami"]);
+                build.args(options.target.iter().flat_map(|t| ["--target", t]));
+                run(build)?;
             }
             release.join(&name)
         }
@@ -815,6 +817,18 @@ mod tests {
         assert!(test_parts(Some("both")).is_err());
         let options = parse(&["--only".into(), "runtime".into()]).unwrap();
         assert_eq!(options.only.as_deref(), Some("runtime"));
+    }
+
+    #[test]
+    fn an_intel_mac_builds_for_apple_silicon_only_when_given_the_target() {
+        let mut options = Options {
+            platform: Some("macos-arm64".into()),
+            ..Options::default()
+        };
+        assert!(native_on("macos-x86_64", &options).is_err());
+        options.target = Some("aarch64-apple-darwin".into());
+        assert_eq!(native_on("macos-x86_64", &options).unwrap(), "macos-arm64");
+        assert!(native_on("linux-x86_64", &options).is_err());
     }
 
     #[test]

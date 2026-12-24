@@ -1,0 +1,57 @@
+name: Mac release
+
+# Starts a published release's macOS packages on our Apple silicon Mac: the signatures, the
+# app and command-line versions, and the signed QEMU. The release build does the same on Intel.
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: A published release tag, such as v0.8.2-rc1
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  start:
+    if: github.server_url != 'https://github.com'
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download and check against SHA256SUMS
+        env:
+          TAG: ${{ inputs.release }}
+        run: |
+          set -eu
+          v=${TAG#v}
+          mkdir dist
+          for f in SHA256SUMS "origami-$v-macos-universal.zip" "origami-cli-$v-macos-universal.tar.gz"; do
+            curl -fsSL --retry 5 -o "dist/$f" "https://github.com/jamesbraid/origami/releases/download/$TAG/$f"
+          done
+          cd dist
+          grep -- '-macos-universal\.' SHA256SUMS > want
+          test "$(wc -l < want)" -eq 2
+          shasum -a 256 -c want
+      - name: The signed QEMU starts under the hardened runtime
+        run: build/sign/macos-smoke.sh dist/origami-*-macos-universal.zip
+      - name: Start both packages
+        run: |
+          set -eu
+          test "$(uname -m)" = arm64
+          root="$RUNNER_TEMP/origami extract"
+          mkdir -p "$root"
+          ditto -x -k dist/origami-*-macos-universal.zip "$root"
+          codesign --verify --deep --strict "$root/Origami.app"
+          # The VM has Gatekeeper off, so spctl accepts any app; require the notarized source.
+          spctl --assess --type execute --verbose "$root/Origami.app" 2>&1 | tee spctl.txt
+          grep -Fx 'source=Notarized Developer ID' spctl.txt
+          tar -xzf dist/origami-cli-*-macos-universal.tar.gz -C "$root"
+          for exe in "$root/Origami.app/Contents/MacOS/origami" "$root"/origami-cli-*/bin/origami; do
+            out=$("$exe" --version)
+            echo "$out"
+            case $out in *unavailable*) exit 1 ;; esac
+          done

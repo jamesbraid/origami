@@ -25,10 +25,12 @@ impl Krate {
 /// name both Mac targets, comma-separated, so the two list the same crates
 /// and `xtask universal` can join them.
 pub fn triple<'a>(platform: &str, target: Option<&'a str>) -> &'a str {
+    if platform.starts_with("macos-") {
+        return "aarch64-apple-darwin,x86_64-apple-darwin";
+    }
     target.unwrap_or(match platform {
         "linux-arm64" => "aarch64-unknown-linux-gnu",
         "android-arm64" => "aarch64-linux-android",
-        "macos-arm64" | "macos-x86_64" => "aarch64-apple-darwin,x86_64-apple-darwin",
         "windows-x86_64" => "x86_64-pc-windows-msvc",
         "windows-arm64" => "aarch64-pc-windows-msvc",
         _ => "x86_64-unknown-linux-gnu",
