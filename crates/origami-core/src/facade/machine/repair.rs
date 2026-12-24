@@ -291,7 +291,7 @@ impl Machine {
                     ));
                 }
                 if found.overlay {
-                    let writes = origami_machine::iris_disk_writes(dir, found.target)
+                    let writes = origami_machine::iris_disk_writes(dir, found)
                         .map_err(CoreError::machine)?;
                     if let Some(writes) = writes
                         .iter()

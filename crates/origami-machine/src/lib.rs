@@ -421,14 +421,15 @@ pub fn is_chd(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("chd"))
 }
 
-/// The files in `state/disks` that hold iris's changes to the disk at SCSI `target`.
-pub fn iris_disk_writes(machine: &Path, target: u32) -> Result<Vec<PathBuf>> {
+/// The files in `state/disks` that hold iris's changes to `drive`, whatever image it had.
+pub fn iris_disk_writes(machine: &Path, drive: &Drive) -> Result<Vec<PathBuf>> {
     let entries = match fs::read_dir(machine.join("state/disks")) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
-    let prefix = format!("disk-{target}.");
+    // iris counts the second bus's targets on from 16.
+    let prefix = format!("disk-{}.", drive.bus * 16 + drive.target);
     let mut found = Vec::new();
     for entry in entries {
         let entry = entry?;

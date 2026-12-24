@@ -4,6 +4,7 @@
 // A build without the built-in engine uses only what a separate iris program needs.
 #![cfg_attr(not(feature = "runner"), allow(dead_code))]
 
+use crate::config::drive_id;
 use origami_machine::protected_media::BaseIdentity;
 use origami_machine::{Drive, MachineFile, Result};
 use std::io::Write;
@@ -106,7 +107,8 @@ fn reject_other_overlays(root: &Path, folder: &Path, stage: &Path, base: &Path) 
 }
 
 pub(crate) struct Pending {
-    pub target: u32,
+    /// As [`crate::config::drive_id`].
+    pub id: u32,
     pub diff: PathBuf,
     folder: PathBuf,
     base: PathBuf,
@@ -208,7 +210,7 @@ fn prepare_one(machine: &Path, key: &str, base: &Path) -> Result<Pending> {
     }
     regular(&diff)?;
     Ok(Pending {
-        target: 0,
+        id: 0,
         diff,
         folder,
         base: base.to_path_buf(),
@@ -272,7 +274,7 @@ fn prepare(machine: &Path, file: &MachineFile, private: bool) -> Result<Vec<Pend
             continue;
         }
         let mut entry = prepare_one(machine, &key, &base)?;
-        entry.target = drive.target;
+        entry.id = drive_id(drive);
         pending.push(entry);
     }
     Ok(pending)
@@ -282,7 +284,7 @@ fn prepare(machine: &Path, file: &MachineFile, private: bool) -> Result<Vec<Pend
 pub(crate) struct Disks {
     /// The machine, with the image paths to give Iris.
     pub file: MachineFile,
-    /// The diff of each CHD that has one named, by target.
+    /// The diff of each CHD that has one named, by [`drive_id`].
     pub diffs: Vec<(u32, PathBuf)>,
     pending: Vec<Pending>,
     links: Vec<PathBuf>,
@@ -306,7 +308,7 @@ impl Disks {
 /// The name of a drive's image in `state`, where an external iris also keeps its writes.
 fn link_path(state_dir: &Path, drive: &Drive, base: &Path) -> PathBuf {
     let ext = base.extension().and_then(|e| e.to_str()).unwrap_or("raw");
-    state_dir.join(format!("state/disks/disk-{}.{ext}", drive.target))
+    state_dir.join(format!("state/disks/disk-{}.{ext}", drive_id(drive)))
 }
 
 /// Link `base` at `link`: Iris writes beside the path it is given, link or not.
@@ -343,7 +345,7 @@ fn refuse_unused_writes(machine: &Path, drive: &Drive, base: &Path, external: bo
     } else {
         external.then(|| external_diff(machine, drive, base))
     };
-    for writes in origami_machine::iris_disk_writes(machine, drive.target)? {
+    for writes in origami_machine::iris_disk_writes(machine, drive)? {
         if Some(&writes) != own.as_ref() {
             return Err(format!(
                 "{} holds changes to the disk at target {} that do not go with {}; attach \
@@ -404,7 +406,7 @@ pub(crate) fn machine_disks(machine: &Path, file: &MachineFile, private: bool) -
     let pending = prepare(machine, file, private)?;
     let mut disks = Disks {
         file: file.clone(),
-        diffs: pending.iter().map(|p| (p.target, p.diff.clone())).collect(),
+        diffs: pending.iter().map(|p| (p.id, p.diff.clone())).collect(),
         pending,
         links: Vec::new(),
     };
@@ -521,7 +523,7 @@ pub(crate) fn disposable(
             if let Some(saved) = saved {
                 std::fs::copy(saved, &diff)?;
             }
-            disks.diffs.push((drive.target, diff));
+            disks.diffs.push((drive_id(drive), diff));
         } else {
             if drive.overlay {
                 let saved = raw_writes(machine, drive, &base)?;
@@ -606,7 +608,7 @@ mod tests {
         });
         let paths = prepare(dir.path(), &file, true).unwrap();
         assert_eq!(paths.len(), 1);
-        assert_eq!(paths[0].target, 1);
+        assert_eq!(paths[0].id, 1);
         assert_eq!(
             paths[0].diff,
             prepare(dir.path(), &file, true).unwrap()[0].diff

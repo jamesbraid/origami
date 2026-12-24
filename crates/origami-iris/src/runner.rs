@@ -286,7 +286,7 @@ pub fn serve_with_options(
         .drive
         .iter()
         .filter(|drive| drive.kind == "cdrom")
-        .map(|drive| (drive.name.clone(), drive.target as usize))
+        .map(|drive| (drive.name.clone(), config::drive_id(drive) as usize))
         .collect::<Vec<_>>();
     // A guest power-off ends the machine, not this process: the host reports it.
     iris::workstation::set_process_exit_enabled(false);

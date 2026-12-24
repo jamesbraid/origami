@@ -76,6 +76,7 @@ Fixed:
   put at a position. They reported the move as sent.
 - `origami console` always says when another client holds the console. It could
   miss that right after it connected.
+- iris refuses a drive with a vendor, product or serial of its own. It ignored them.
 - `run --iris BIN` on a QEMU machine is refused without `--engine iris`. It
   used to start QEMU without saying so.
 - `origami logs --stream serial` works on machines that run on iris. No serial

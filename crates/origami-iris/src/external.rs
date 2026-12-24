@@ -220,7 +220,7 @@ fn stage_disks(inp: &TomlInputs<'_>) -> Result<MachineFile> {
         let base = inp.dir.resolve(&drive.image);
         let ext = base.extension().and_then(|e| e.to_str()).unwrap_or("raw");
         fs::create_dir_all(&disk_dir)?;
-        let copy = disk_dir.join(format!("disk-{}.{ext}", drive.target));
+        let copy = disk_dir.join(format!("disk-{}.{ext}", config::drive_id(drive)));
         fs::copy(&base, &copy)?;
         drive.image = copy.to_string_lossy().into_owned();
         drive.overlay = true;
@@ -241,8 +241,7 @@ fn needs_own_overlay(
         if drive.kind == "disk"
             && drive.overlay
             && !origami_machine::is_chd(&base)
-            && (!ephemeral
-                || !origami_machine::iris_disk_writes(state_dir, drive.target)?.is_empty())
+            && (!ephemeral || !origami_machine::iris_disk_writes(state_dir, drive)?.is_empty())
         {
             return Ok(true);
         }
@@ -992,7 +991,7 @@ pub fn launch(
         .drive
         .iter()
         .filter(|d| d.kind == "cdrom")
-        .map(|d| (d.name.clone(), d.target))
+        .map(|d| (d.name.clone(), config::drive_id(d)))
         .collect();
     let session = Arc::new(ExternalIrisSession {
         inner,
@@ -1110,6 +1109,19 @@ mod tests {
             prom_only: false,
             guest_stream: None,
         })
+    }
+
+    #[test]
+    fn a_drive_with_its_own_identity_is_refused() {
+        let mut file = machine("origin200", &[2], "r10000-180mhz-1mb");
+        file.drive.push(drive(0, 1, Path::new("/disk.raw")));
+        resolve(&file).unwrap();
+        file.drive[0].product = Some("ST39103LC".into());
+        let refused = resolve(&file).unwrap_err().to_string();
+        assert!(
+            refused.contains("cannot give disk1 its own vendor"),
+            "{refused}"
+        );
     }
 
     #[test]
@@ -1363,6 +1375,26 @@ mod tests {
         assert_eq!(fs::read(&copy).unwrap(), b"saved");
         fs::write(&copy, b"thrown away").unwrap();
         assert_eq!(fs::read(&writes).unwrap(), b"saved");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn disks_with_one_id_on_two_buses_keep_their_writes_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        fs::write(dir.join("a.raw"), [1u8; 512]).unwrap();
+        fs::write(dir.join("b.raw"), [2u8; 512]).unwrap();
+        let mut file = origin200_with_disk("a.raw", true);
+        let mut second = origin200_with_disk("b.raw", true).drive.remove(0);
+        (second.name, second.bus) = ("disk2".into(), 1);
+        file.drive.push(second);
+        let text: toml::Table = render(&file, dir, dir, false).parse().unwrap();
+        // iris takes a key of 16 and the id as that id on its second controller.
+        for (key, image) in [("1", "a.raw"), ("17", "b.raw")] {
+            let path = Path::new(text["scsi"][key]["path"].as_str().unwrap());
+            assert_eq!(path, dir.join(format!("state/disks/disk-{key}.raw")));
+            assert_eq!(fs::read(path).unwrap(), fs::read(dir.join(image)).unwrap());
+        }
     }
 
     #[cfg(unix)]

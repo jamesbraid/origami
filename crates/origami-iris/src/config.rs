@@ -115,6 +115,20 @@ pub(crate) fn check_disk(model: &Model, drive: &Drive) -> Result<()> {
     if model.scsi == Scsi::Fibre && drive.kind != "disk" {
         return Err(format!("only disks go on a Fibre Channel loop ({})", drive.name).into());
     }
+    let identity = [
+        &drive.vendor,
+        &drive.product,
+        &drive.serial,
+        &drive.vendor_specific,
+    ];
+    if identity.iter().any(|value| value.is_some()) {
+        return Err(format!(
+            "iris cannot give {} its own vendor, product, serial or vendor-specific text; \
+             run this machine on QEMU, or attach the drive again without them",
+            drive.name
+        )
+        .into());
+    }
     Ok(())
 }
 
@@ -207,15 +221,16 @@ pub(crate) fn drives_table(iris: Iris, model: &Model) -> &'static str {
     }
 }
 
+/// iris's number for a drive: the second bus's targets start at 16.
+pub(crate) fn drive_id(drive: &Drive) -> u32 {
+    drive.bus * 16 + drive.target
+}
+
 /// The head of a drive's table.
 pub(crate) fn drive_table(iris: Iris, model: &Model, drive: &Drive, image: &Path) -> String {
     let (target, path) = (drive.target, quote(image));
     match (model.scsi, iris) {
-        // iris numbers the second bus's targets from 16.
-        (Scsi::Parallel(_), _) => {
-            let key = drive.bus * 16 + target;
-            format!("\n[scsi.{key}]\npath = {path}\n")
-        }
+        (Scsi::Parallel(_), _) => format!("\n[scsi.{}]\npath = {path}\n", drive_id(drive)),
         (Scsi::Fibre, Iris::Linked) => format!("\n[fibre_channel.disk.{target}]\npath = {path}\n"),
         (Scsi::Fibre, Iris::External) => {
             let at = format!("xio15/pci0/1/loop{target}");
@@ -452,7 +467,7 @@ fn iris_toml_for(
         }
         if drive.overlay {
             writeln!(t, "overlay = true")?;
-            match diffs.iter().find(|(target, _)| *target == drive.target) {
+            match diffs.iter().find(|(id, _)| *id == drive_id(drive)) {
                 Some((_, path)) => writeln!(t, "chd_diff_path = {}", quote(path))?,
                 None if serial_socket.is_some() => {
                     return Err("private CHD diff path is missing".into())
@@ -627,7 +642,7 @@ mod tests {
         file.drive.push(origami_machine::Drive {
             name: "disk1".into(),
             kind: "disk".into(),
-            bus: 0,
+            bus: 1,
             target: 1,
             image: "/base.chd".into(),
             read_only: false,
@@ -643,7 +658,7 @@ mod tests {
             third: 0,
             monitor: 0,
         };
-        let diffs = [(1, Path::new("/private/diff.chd").to_path_buf())];
+        let diffs = [(1, "/other.chd".into()), (17, "/private/diff.chd".into())];
         let text = iris_toml_private(
             &build,
             &file,
