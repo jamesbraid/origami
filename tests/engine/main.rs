@@ -113,9 +113,11 @@ impl Harness for QemuHarness {
     ) -> origami_engine::Result<Arc<dyn Session>> {
         // The fake reads this when it starts; the suite runs in one test, so
         // nothing else launches meanwhile.
-        std::env::set_var("ORIGAMI_FAKE", "crash-after=1");
+        let crash = self.root().join("crash-now");
+        std::env::set_var("ORIGAMI_FAKE", format!("crash-when={}", crash.display()));
         let session = self.engine.launch(plan, wake);
         std::env::remove_var("ORIGAMI_FAKE");
+        std::fs::write(crash, "")?;
         session
     }
 

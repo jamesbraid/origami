@@ -1225,7 +1225,7 @@ def settings():
         act("share.name src")
         act("share.add")
         check("a folder is shared through Settings", 'name = "src"' in read(), read()[-300:])
-        check("the shared folder's row carries its mount commands", a.req("activate share.mount.src").get("ok"), read()[-300:])
+        check("the shared folder's row carries its mount commands", act("share.mount.src").get("ok"), read()[-300:])
         a.req("pick " + lib)
         act("share.add-folder")
         act("share.name a/b")

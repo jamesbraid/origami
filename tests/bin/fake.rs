@@ -34,8 +34,8 @@
 //! - `ignore-term`: QEMU ignores SIGTERM, as a hung one does;
 //! - `starting=PATH`: QEMU stays busy and opens QMP only once PATH exists, or
 //!   exits with status 1 if PATH holds `exit`;
-//! - `crash-after=S`: QEMU says so on standard error and exits with status 70
-//!   S seconds after it first answers QMP;
+//! - `crash-when=PATH`: QEMU says so on standard error and exits with status 70
+//!   once the test creates PATH;
 //! - `fold=MS`: after `quit`, QEMU lingers MS milliseconds before it exits,
 //!   as it does while it folds a CHD disk's changes into the image;
 //! - `audio-drivers=a+b`: the backends `-audiodev help` lists;
@@ -427,7 +427,15 @@ fn qemu(args: &[String]) -> Result<(), String> {
         let events = events.clone();
         thread::spawn(move || serve_sequentially(listener, |stream| monitor(stream, &events)));
     }
-    let mut crash_after = switches.number("crash-after");
+    if let Some(path) = switches.text("crash-when").map(PathBuf::from) {
+        thread::spawn(move || {
+            while !path.exists() {
+                thread::sleep(Duration::from_millis(20));
+            }
+            eprintln!("qemu-system-mips64: crashing, as asked");
+            std::process::exit(70);
+        });
+    }
     log.line("ready");
     let name = parsed.name.unwrap_or_default();
     let hang = switches.has("hang");
@@ -441,7 +449,7 @@ fn qemu(args: &[String]) -> Result<(), String> {
             let mut stream = stream;
             while stream.read(&mut sink).is_ok_and(|count| count > 0) {}
         } else {
-            qmp_session(stream, &state, &name, fold, &log, &mut crash_after, &events);
+            qmp_session(stream, &state, &name, fold, &log, &events);
         }
     });
     Ok(())
@@ -564,7 +572,6 @@ fn qmp_session(
     name: &str,
     fold: Duration,
     log: &Log,
-    crash_after: &mut Option<u64>,
     events: &Events,
 ) {
     let Ok(mut writer) = stream.try_clone() else {
@@ -657,15 +664,6 @@ fn qmp_session(
                 "class": "CommandNotFound",
                 "desc": format!("The command {other} has not been found"),
             }})),
-        }
-        // Count from the first answer, not process start, so a slow host cannot
-        // crash the machine before the runner has seen it start.
-        if let Some(seconds) = crash_after.take() {
-            thread::spawn(move || {
-                thread::sleep(Duration::from_secs(seconds));
-                eprintln!("qemu-system-mips64: crashing, as asked");
-                std::process::exit(70);
-            });
         }
     }
 }

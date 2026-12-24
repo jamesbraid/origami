@@ -1069,7 +1069,13 @@ mod tests {
         assert!(clear_listen_path(&sock).is_err());
         assert!(sock.exists());
         drop(live);
-        clear_listen_path(&sock).unwrap();
+        // A child another test is forking holds the listener open until it execs.
+        for _ in 0..500 {
+            if clear_listen_path(&sock).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         assert!(!sock.exists());
         let plain = rt.join("keep.sock");
         fs::write(&plain, b"not a socket").unwrap();

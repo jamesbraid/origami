@@ -543,8 +543,9 @@ fn a_machine_whose_qemu_crashes_is_stopped_and_can_start_again() {
     let root = root.path();
     let machine = create(root, "machine", "origin200-1", &[]);
     let path = machine.to_str().unwrap();
+    let crash = root.join("crash");
     let output = support::origami(root)
-        .env("ORIGAMI_FAKE", "crash-after=3")
+        .env("ORIGAMI_FAKE", format!("crash-when={}", crash.display()))
         .args(["run", "-m", path, "-d", "--display", "none"])
         .output()
         .unwrap();
@@ -553,6 +554,7 @@ fn a_machine_whose_qemu_crashes_is_stopped_and_can_start_again() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    fs::write(&crash, "").unwrap();
     wait_until(
         "the crashed machine to read as stopped",
         Duration::from_secs(20),
