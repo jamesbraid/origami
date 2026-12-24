@@ -1,6 +1,37 @@
 # Changelog
 
-## 0.8.1 - 2026-12-DD
+## Unreleased
+
+## 0.8.2 - 2026-12-24
+
+Fixes for stopping and installing on Windows, for the O2 and for ready-made
+Indigo2 disks.
+
+Changed:
+- Audio input: a recording on a machine with RAD1 audio starts with 50 ms of
+  silence, the cost of the fix for gaps below.
+
+Fixes:
+- Windows: cancelling or finishing an install no longer leaves the machine's
+  console locked until Origami is closed.
+- Windows: QEMU no longer hangs when a machine is stopped within a second or
+  two of starting.
+- Windows: a machine's network closes even if something connected to it has
+  stopped reading.
+- macOS: a request that is answered quickly no longer fails with "Invalid
+  argument".
+- Indigo2: New Machine lists the ready-made IRIX disk.
+- O2: rebooting from IRIX reaches the PROM again. It stalled as IRIX went
+  down, and the machine had to be reset.
+- O2: a machine no longer stops with a QEMU crash when the guest changes the
+  display timing while the screen is being redrawn.
+- Audio input: recordings on machines with RAD1 audio no longer have runs of
+  silence when your computer is busy.
+- A guest reset straight after a machine starts is counted.
+
+This release uses QEMU sgi-origami 11.1.90-17.
+
+## 0.8.1 - 2026-12-23
 
 GPU-accelerated graphics now has a switch in every app.
 
