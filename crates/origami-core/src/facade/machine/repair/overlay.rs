@@ -123,7 +123,13 @@ fn overlay_entries(folder: &Path, root: &str) -> CoreResult<Vec<PathBuf>> {
     let allowed: &[&str] = if root == "overlays" {
         &["base.json", "disk.qcow2"]
     } else {
-        &["base.json", "diff.chd", "ready", "ready.pending"]
+        &[
+            "base.json",
+            "diff.chd",
+            "diff.chd.lock",
+            "ready",
+            "ready.pending",
+        ]
     };
     let entries: Vec<_> = std::fs::read_dir(folder)?.collect::<std::io::Result<_>>()?;
     if entries.iter().any(|e| {
@@ -187,6 +193,7 @@ fn remove_overlay(folder: &Path, root: &str) -> CoreResult<()> {
         &[
             "base.json",
             "diff.chd",
+            "diff.chd.lock",
             "ready",
             "ready.pending",
             "repair-owner",
@@ -378,6 +385,7 @@ pub(super) fn reconcile(dir: &Path) -> CoreResult<()> {
                         &[
                             "base.json",
                             "diff.chd",
+                            "diff.chd.lock",
                             "ready",
                             "ready.pending",
                             "repair-owner",

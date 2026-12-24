@@ -231,7 +231,13 @@ fn rebind_overlays(
                 ));
             }
             let allowed: &[&str] = if *kind == 0 {
-                &["base.json", "diff.chd", "ready", "ready.pending"]
+                &[
+                    "base.json",
+                    "diff.chd",
+                    "diff.chd.lock",
+                    "ready",
+                    "ready.pending",
+                ]
             } else {
                 &["base.json", "disk.qcow2"]
             };

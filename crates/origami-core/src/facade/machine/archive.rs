@@ -668,6 +668,7 @@ mod tests {
         .unwrap();
         fs::write(folder.join("diff.chd"), b"guest writes").unwrap();
         fs::write(folder.join("ready"), b"1\n").unwrap();
+        fs::write(folder.join("diff.chd.lock"), b"").unwrap();
         let exported = root.path().join("staged/Indy");
         assert_eq!(
             machine.export_snapshot(&exported).unwrap().wait(None),
@@ -742,6 +743,7 @@ mod tests {
         .unwrap();
         fs::write(folder.join("diff.chd"), b"guest writes").unwrap();
         fs::write(folder.join("ready"), b"1\n").unwrap();
+        fs::write(folder.join("diff.chd.lock"), b"").unwrap();
         let exported = root.path().join("staged/Indy");
         assert_eq!(
             machine.export_snapshot(&exported).unwrap().wait(None),

@@ -310,6 +310,7 @@ fn repairing_missing_chd_retains_iris_guest_writes_and_rejects_a_different_base(
     .unwrap();
     std::fs::write(overlay.join("diff.chd"), b"guest writes").unwrap();
     std::fs::write(overlay.join("ready"), b"1\n").unwrap();
+    std::fs::write(overlay.join("diff.chd.lock"), b"").unwrap();
     std::fs::remove_file(old).unwrap();
     let mut wrong = std::fs::read(&selected).unwrap();
     let last = wrong.len() - 1;
