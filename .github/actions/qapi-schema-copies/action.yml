@@ -21,6 +21,8 @@ runs:
             # -File would skip the links: they carry the Directory attribute.
             foreach ($f in Get-ChildItem $dir | Where-Object { $_.Name -like '*.json' }) {
               $rel = if ($f.LinkType) { @($f.Target)[0] } else { (Get-Content -Raw $f.FullName).Trim() }
+              # A persistent cargo home keeps an earlier run's copy, which holds the schema, not a path.
+              if (-not $f.LinkType -and ($rel -match '\s' -or $rel -notlike '*.json')) { continue }
               $src = [System.IO.Path]::GetFullPath((Join-Path $dir $rel))
               if (-not (Test-Path -PathType Leaf $src)) { throw "$($f.FullName): link target $src is missing" }
               $f.Delete()
