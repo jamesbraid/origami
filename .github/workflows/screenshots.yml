@@ -158,7 +158,7 @@ jobs:
           retention-days: 3
 
   macos:
-    # macos-26 and Rust 1.97.1 are what app-macos.yml builds this app with. The docs pictures come from macos-26;
+    # macos-26 and stable Rust are what app-macos.yml builds this app with. The docs pictures come from macos-26;
     # macos-15 is held against its own stored picture, to show what differs between the two systems.
     if: github.server_url == 'https://github.com'
     strategy:
@@ -182,8 +182,8 @@ jobs:
           echo "ORIGAMI_VERSION=${VERSION:-$(git describe --tags --match 'v[0-9]*' --always | sed 's/^v//')}" >> "$GITHUB_ENV"
       - name: Install Rust
         run: |
-          rustup toolchain install 1.97.1 --profile minimal
-          rustup default 1.97.1
+          rustup toolchain install stable --profile minimal
+          rustup default stable
       - name: Build the app on the QEMU engine and render its pictures
         run: apps/macos/screenshots.sh "$RUNNER_TEMP/macos-shots"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
