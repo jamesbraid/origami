@@ -26,7 +26,13 @@ enum DiskChoice: Int, CaseIterable, Identifiable {
 @MainActor
 final class NewMachineModel: ObservableObject {
     @Published private(set) var offerings: [OrigamiOffering] = []
-    @Published var selected = 0 { didSet { loadReady(); refreshIdentity() } }
+    @Published var selected = 0 {
+        didSet {
+            // A PROM fits one model, so another choice asks again.
+            if selected != oldValue { bootProm = nil }
+            loadReady(); refreshIdentity()
+        }
+    }
     /// The engine the machine will run on. It is always explicit; the catalogue's first engine until the person picks.
     @Published var engine: String? {
         didSet {
@@ -72,8 +78,9 @@ final class NewMachineModel: ObservableObject {
     @Published private(set) var creating = false
     @Published private(set) var loading = true
     private let app: AppModel
-    /// A firmware file for engines that need one named; the sheet leaves it unset.
-    var bootProm: String?
+    /// The boot PROM file the person picked, for a model whose PROM nobody can download.
+    @Published var bootProm: String?
+    var needsProm: Bool { offerings.indices.contains(selected) && offerings[selected].firmware == .userSupplied }
 
     init(app: AppModel) {
         self.app = app
@@ -97,6 +104,7 @@ final class NewMachineModel: ObservableObject {
         // the Advanced row and the buttons.
         var h: CGFloat = 270 + 40 + 52 * CGFloat(options.count) + 70 + 56 + 30
         if canPickEngine { h += 44 }
+        if needsProm { h += 44 }
         if disk == .ready || disk == .empty { h += 44 }
         if disk == .image { h += 150 }
         if advancedOpen { h += 300 }
@@ -132,7 +140,7 @@ final class NewMachineModel: ObservableObject {
 
     var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     var canCreate: Bool {
-        !trimmedName.isEmpty && !creating && offerings.indices.contains(selected) && (disk != .image || image.ready) && (disk != .ready || readyDisks.indices.contains(readyPick)) && identityProblem == nil
+        !trimmedName.isEmpty && !creating && offerings.indices.contains(selected) && (!needsProm || bootProm != nil) && (disk != .image || image.ready) && (disk != .ready || readyDisks.indices.contains(readyPick)) && identityProblem == nil
     }
 
     /// Why the ID or address cannot be used, in the core's words.

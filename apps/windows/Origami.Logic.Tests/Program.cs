@@ -210,6 +210,11 @@ Test("new machine: labels and when Create is offered", () =>
     Eq(false, NewMachine.CanCreate("   ", 0), "blank name");
     Eq(false, NewMachine.CanCreate("x", -1), "no model");
     Eq(true, NewMachine.CanCreate(" x ", 0), "name and model");
+    Eq(false, NewMachine.CanCreate("x", 0, needsProm: true), "no PROM");
+    Eq(true, NewMachine.CanCreate("x", 0, needsProm: true, prom: "ip12.bin"), "PROM picked");
+    var indigo = new[] { new Offering("indigo", "qemu", "Indigo", "", 1, 1, NeedsProm: true), new Offering("indigo", "iris", "Indigo", "", 1, 1) };
+    Eq(true, NewMachine.NeedsProm(indigo, "indigo", "qemu"), "QEMU's Indigo needs a PROM");
+    Eq(false, NewMachine.NeedsProm(indigo, "indigo", "iris"), "iris carries its own");
 });
 
 Test("settings: editable only when stopped, add rules, share name", () =>

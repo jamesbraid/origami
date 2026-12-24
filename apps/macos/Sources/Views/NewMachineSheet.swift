@@ -61,6 +61,13 @@ struct NewMachineSheet: View {
                 HStack { Spacer(); NewMachineCard(product: Product.withArt(of: o)); Spacer() }
                     .accessibilityHidden(true).id(product.name + o.topology)
             }
+            if model.needsProm {
+                LabeledContent(Labels.NewMachine.bootProm) {
+                    Button(model.bootProm.map { URL(fileURLWithPath: $0).lastPathComponent } ?? ui(.chooseFile)) {
+                        if let file = PathPicker.choose(ui(.choose)) { model.bootProm = file.path }
+                    }
+                }
+            }
             VStack(alignment: .leading, spacing: 4) {
                 TextField(Labels.NewMachine.name, text: $model.name).onSubmit { create() }
                 if let e = model.error { under(e, bad: true) }

@@ -46,8 +46,8 @@ Changed:
   each engine's options in `[engine.private]` move to `[engines.ID]` there.
 
 Fixed:
-- On Linux, New Machine asks for the boot PROM of a model that needs one of yours,
-  such as the Indigo.
+- New Machine on Linux, macOS and Windows asks for the boot PROM of a model that
+  needs one of yours, such as the Indigo.
 - `origami input move` and `click X Y` say so when the machine's pointer cannot be
   put at a position. They reported the move as sent.
 - `origami console` always says when another client holds the console. It could

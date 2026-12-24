@@ -169,14 +169,14 @@ public sealed class UniffiCoreClient : ICoreClient
 #endif
 
     public IReadOnlyList<Offering> Catalogue() => _core.Catalogue()
-        .Select(o => new Offering(o.Id, o.Engine, o.Product, o.Topology, (int)o.Nodes, (int)o.Cpus, o.RunsIrix, o.Label)).ToList();
+        .Select(o => new Offering(o.Id, o.Engine, o.Product, o.Topology, (int)o.Nodes, (int)o.Cpus, o.RunsIrix, o.Label, o.Firmware == OrigamiFirmwareSource.UserSupplied)).ToList();
 
-    public Task<string> CreateMachineAsync(string name, string offeringId, string? engine = null, CancellationToken ct = default, SystemDisk? disk = null, IProgress<CopyProgress>? progress = null, IdentityRequest? identity = null) => Task.Run(() =>
+    public Task<string> CreateMachineAsync(string name, string offeringId, string? engine = null, CancellationToken ct = default, SystemDisk? disk = null, IProgress<CopyProgress>? progress = null, IdentityRequest? identity = null, string? bootProm = null) => Task.Run(() =>
     {
 #if ORIGAMI_FAKE
-        var prom = _fakeProm;
+        var prom = bootProm ?? _fakeProm;
 #else
-        string? prom = null;
+        var prom = bootProm;
 #endif
         OrigamiSystemDisk? system = disk switch
         {

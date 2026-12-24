@@ -22,7 +22,7 @@ public interface ICoreClient : IDisposable
     IReadOnlyList<Offering> Catalogue();
     /// <summary>Creates a machine from an offering and returns its key; the core fetches any firmware. <paramref name="engine"/> null takes the first engine that offers it.</summary>
     /// <param name="disk">The system disk to start with; a copy reports <paramref name="progress"/> and stops when <paramref name="ct"/> is cancelled, leaving a machine with no disk.</param>
-    Task<string> CreateMachineAsync(string name, string offeringId, string? engine = null, CancellationToken ct = default, SystemDisk? disk = null, IProgress<CopyProgress>? progress = null, IdentityRequest? identity = null);
+    Task<string> CreateMachineAsync(string name, string offeringId, string? engine = null, CancellationToken ct = default, SystemDisk? disk = null, IProgress<CopyProgress>? progress = null, IdentityRequest? identity = null, string? bootProm = null);
     /// <summary>The ID and Ethernet address a new machine would get with the choices so far; reads the library folder, so call off the UI thread.</summary>
     Task<IdentityPreview> PreviewIdentityAsync(string offeringId, string? engine, string emuId, string? mac);
 

@@ -75,6 +75,15 @@ public static class NewMachineDialog
             engine.SelectedIndex = engines.Count > 0 ? 0 : -1;
             engine.Visibility = engines.Count > 1 ? Visibility.Visible : Visibility.Collapsed; // a choice of one is no choice
         }
+        // Only for a model whose PROM nobody can download.
+        string? prom = null;
+        var promFile = new TextBox { Header = Labels.NewMachine.BootProm, IsReadOnly = true, Width = 290 };
+        var promChoose = new Button { Content = Ui.T(OrigamiUiString.ChooseFile), VerticalAlignment = VerticalAlignment.Bottom };
+        var promRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Visibility = Visibility.Collapsed, Children = { promFile, promChoose } };
+        AutomationProperties.SetAutomationId(promFile, "new.prom");
+        AutomationProperties.SetAutomationId(promChoose, "new.prom.choose");
+        bool NeedsProm() => model.SelectedIndex >= 0 && engine.SelectedIndex >= 0 && NewMachine.NeedsProm(offerings, models[model.SelectedIndex].Id, engines[engine.SelectedIndex]);
+        void SetProm(string? path) { prom = path; promFile.Text = Path.GetFileName(path) ?? ""; }
         var name = new TextBox { Header = Labels.NewMachine.Name };
         var nameError = Note("new.name.error", "", Ui.ToneBrush(Tone.Critical));
 
@@ -157,7 +166,7 @@ public static class NewMachineDialog
         var stack = new StackPanel
         {
             Spacing = 10, Width = 420,
-            Children = { Heading(Ui.T(OrigamiUiString.Machine)), engine, model, name, nameError, Heading(Ui.T(OrigamiUiString.Disk)), disk, release, sizeRow, picture.Root, diskError, advanced, bar, line, stop },
+            Children = { Heading(Ui.T(OrigamiUiString.Machine)), engine, model, promRow, name, nameError, Heading(Ui.T(OrigamiUiString.Disk)), disk, release, sizeRow, picture.Root, diskError, advanced, bar, line, stop },
         };
         // Everything scrolls inside the dialog, so an error under a field further down is reached, never cut off.
         var scroll = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 12, 0),
@@ -173,7 +182,7 @@ public static class NewMachineDialog
             IsPrimaryButtonEnabled = false,
         };
         string? identityProblem = null;
-        void Sync() => dlg.IsPrimaryButtonEnabled = NewMachine.CanCreate(name.Text, model.SelectedIndex) && identityProblem is null
+        void Sync() => dlg.IsPrimaryButtonEnabled = NewMachine.CanCreate(name.Text, model.SelectedIndex, NeedsProm(), prom) && identityProblem is null
             && (Chosen() != OrigamiDiskChoice.Image || picture.Choice.Ready) && (Chosen() != OrigamiDiskChoice.Ready || release.SelectedIndex >= 0);
         int round = 0;
         bool writing = false;
@@ -210,13 +219,17 @@ public static class NewMachineDialog
         typed.TextChanged += (_, _) => RefreshIdentity();
         custom.Checked += (_, _) => { typed.IsEnabled = true; RefreshIdentity(); };
         fromId.Checked += (_, _) => { typed.IsEnabled = false; RefreshIdentity(); };
-        engine.SelectionChanged += (_, _) => RefreshIdentity();
+        // A PROM fits one model, so another choice asks again.
+        void AskProm() { SetProm(null); promRow.Visibility = NeedsProm() ? Visibility.Visible : Visibility.Collapsed; Sync(); }
+        promChoose.Click += async (_, _) => { if (await PathPicker.PickFileAsync() is { } p) { SetProm(p); Sync(); } };
+        engine.SelectionChanged += (_, _) => { AskProm(); RefreshIdentity(); };
         name.TextChanged += (_, _) => { Show(nameError, null); Sync(); };
         picture.Changed += Sync;
         disk.SelectionChanged += () => { if (!filling) picked = true; ShowDiskParts(); };
-        model.SelectionChanged += (_, _) => { SyncEngines(); SyncReady(); FillDisks(); Sync(); RefreshIdentity(); };
+        model.SelectionChanged += (_, _) => { SyncEngines(); AskProm(); SyncReady(); FillDisks(); Sync(); RefreshIdentity(); };
         release.SelectionChanged += (_, _) => Sync();
         SyncEngines();
+        AskProm();
         FillDisks();
         SyncReady();
         RefreshIdentity();
@@ -249,7 +262,7 @@ public static class NewMachineDialog
                     line.Text = p.Text;
                 });
                 openInstall = choice == OrigamiDiskChoice.Install;
-                created = await core.CreateMachineAsync(name.Text.Trim(), models[model.SelectedIndex].Id, engines[engine.SelectedIndex], copy.Token, system, progress, new IdentityRequest(id.Text, TypedAddress()));
+                created = await core.CreateMachineAsync(name.Text.Trim(), models[model.SelectedIndex].Id, engines[engine.SelectedIndex], copy.Token, system, progress, new IdentityRequest(id.Text, TypedAddress()), prom);
             }
             catch (OperationCanceledException)
             {

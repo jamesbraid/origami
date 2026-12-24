@@ -7,7 +7,7 @@ enum Labels {
 
     /// The New Machine fields in the order they appear; the IRIX release row only follows a ready-made disk.
     enum NewMachine {
-        static let engine = "Engine", model = "Model", name = "Name", disk = "Disk", advanced = "Advanced"
+        static let engine = "Engine", model = "Model", bootProm = "Boot PROM", name = "Name", disk = "Disk", advanced = "Advanced"
         static var release: String { origamiDiskLabels().release }
         static let fields = [engine, model, name, disk, advanced]
     }
