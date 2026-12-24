@@ -2,6 +2,7 @@
 
 [Contributing](../.github/CONTRIBUTING.md) covers changes and bug reports.
 The [user guide](../docs/usage.md) covers running downloaded archives.
+[Developer experience](developer-experience.md) says what the developer tools must do.
 
 ## Build identity
 
