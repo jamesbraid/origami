@@ -1269,7 +1269,8 @@ fn boot_desktop<S: InputSink>(
     let mut ps = exec_inline(session, &first, &shell.os, remaining(deadline)?, false)?;
     let mut plain_greeter = plain_greeter_setup(&ps.stdout);
     let dm_procs = ["xdm", "gdm", "kdm", "Xsgi", "Xorg"];
-    let x_procs = ["Xsgi", "Xorg"];
+    // PsiTech's RAD4 server replaces SGI's under its own name.
+    let x_procs = ["Xsgi", "Xradsgi", "Xorg"];
 
     let started_dm = if has_proc(&ps.stdout, &dm_procs) {
         false
@@ -1519,6 +1520,7 @@ mod tests {
         state: &'static str,
         dm_running: bool,
         wm_running: bool,
+        x_server: &'static str,
     }
 
     struct MockSink(Arc<Mutex<MockResponder>>);
@@ -1592,7 +1594,7 @@ mod tests {
                                 let mut out = String::from("root 1 0 0 init\r\n");
                                 if r.dm_running {
                                     out.push_str("root 100 1 0 /usr/bin/X11/xdm\r\n");
-                                    out.push_str("root 101 100 0 /usr/bin/X11/Xsgi -bs\r\n");
+                                    out.push_str(&format!("root 101 100 0 {} -bs\r\n", r.x_server));
                                 }
                                 if r.wm_running {
                                     out.push_str("root 200 100 0 /usr/bin/X11/4Dwm\r\n");
@@ -1647,6 +1649,7 @@ mod tests {
             state: initial,
             dm_running: false,
             wm_running: false,
+            x_server: "/usr/bin/X11/Xsgi",
         }));
         let (broker, mut writer) = Broker::new(Config::default(), b"", MockSink(state.clone()));
         writer.append(banner);
@@ -1679,6 +1682,7 @@ mod tests {
             state: "shell",
             dm_running: false,
             wm_running: false,
+            x_server: "/usr/bin/X11/Xsgi",
         }));
         let (broker, mut writer) = Broker::new(Config::default(), b"ORIGAMIsh> ", MockSink(state));
         assert_eq!(classify_broker(&broker).state, GuestState::Unknown);
@@ -1956,5 +1960,35 @@ mod tests {
         .to_string();
         assert!(error.contains("waiting for the greeter"), "{error}");
         assert!(error.contains("console last seen: unix-shell"), "{error}");
+    }
+
+    #[test]
+    fn desktop_boot_accepts_the_rad4_x_server() {
+        let (broker, state) = setup_broker("shell", b"ORIGAMIsh> ");
+        state.lock().unwrap().x_server = "/var/rad4/Xradsgi";
+        let mut sess = LeaseSession::acquire(&broker, None, true).unwrap();
+        let screen = MockDesktopScreen {
+            state,
+            typed: Mutex::new(Vec::new()),
+            saw_enter: Mutex::new(0),
+            blank: Mutex::new(0),
+            field: Mutex::new(0),
+        };
+        let executor = fast_executor();
+        let desk = boot_to_with_desktop(
+            &mut sess,
+            BootTarget::Desktop,
+            &LoginOpts::default(),
+            Some(DesktopDriver {
+                screen: &screen,
+                executor: &executor,
+                head: 0,
+                quiet_ms: 10,
+                poll_ms: 5,
+            }),
+            Duration::from_secs(3),
+        )
+        .unwrap();
+        assert_eq!(desk["wm_process"], "4Dwm");
     }
 }
