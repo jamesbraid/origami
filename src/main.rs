@@ -2613,10 +2613,7 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                     }
                 }
                 DebugAction::Gdb { elf, print } => {
-                    let st = origami_host::client::debug_status(&target.control_dir)?;
-                    let port = st["gdb_port"].as_u64().ok_or(
-                        "no GDB stub port is active on this runner; start with `origami run --gdb`",
-                    )? as u16;
+                    let port = origami_host::client::debug_gdb(&target.control_dir)?;
                     let target_cmd = format!("target remote 127.0.0.1:{port}");
                     if print {
                         if json_out {

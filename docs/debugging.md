@@ -4,6 +4,27 @@ Origami keeps live debugging separate from the guest GDB stub so you can inspect
 registers, memory, TLB entries, translation health, and screenshots while `gdb`
 is attached.
 
+## Attaching gdb to a running machine
+
+`debug gdb` works on any running QEMU machine, so a hang can be debugged where
+it is. If the machine has no GDB stub, it opens one on a free loopback port and
+leaves it open until the machine stops; `debug status` then shows the port.
+
+```sh
+origami debug gdb -m my-o200 --elf ./unix
+origami debug gdb -m my-o200 --print
+```
+
+Opening the stub does not pause the guest. Attaching gdb does, and `detach` or
+`quit` lets it run again, even if `debug pause` had stopped it before. If gdb is
+killed or fails to connect properly, the guest stays paused: run
+`origami debug resume`. Do not use gdb's `kill`, which ends the machine.
+
+Pass `--elf` with the guest's kernel. Without it gdb may reject the 64-bit
+registers of a running IRIX.
+
+iris cannot open a stub on a running machine.
+
 ## Starting with a GDB stub
 
 Pass `--gdb` to `origami run` or `origami serve` to enable QEMU's GDB stub on an
@@ -12,8 +33,6 @@ ephemeral loopback port with `wait=off` (the guest boots without stopping):
 ```sh
 origami run -m my-o200 -d --gdb
 origami debug status -m my-o200
-origami debug gdb -m my-o200 --print
-origami debug gdb -m my-o200 --elf ./unix
 ```
 
 `debug gdb` runs `gdb-multiarch`, or `gdb` if that one can debug MIPS. Many
@@ -21,8 +40,9 @@ distributions' plain `gdb` cannot; install `gdb-multiarch`, or use `--print`
 and connect from another machine.
 
 Pass `--gdb PORT` to request a specific loopback TCP port instead of letting
-the kernel choose one. `GET /v1/status` and `GET /v1/debug/status` report the
-bound `gdb_port` discovered from QEMU's `query-chardev`.
+the kernel choose one. `GET /v1/debug/status` reports the bound `gdb_port`
+discovered from QEMU's `query-chardev`; `GET /v1/status` reports only a stub
+opened at start.
 
 ## Live inspection commands
 

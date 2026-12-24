@@ -12,6 +12,8 @@ New:
   fast. It can still fall behind while your computer is too busy to keep up.
   A machine made with an earlier version keeps its old clock setting, so set
   the date once as root and it stays right.
+- Debugging: `origami debug gdb` works on a running machine started without
+  `--gdb`, so a hang can be debugged without a restart.
 
 Fixes:
 - `guest interact` scenarios and the MCP console no longer skip the output

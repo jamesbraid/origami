@@ -901,6 +901,24 @@ pub fn debug_status(dir: &Path) -> Result<serde_json::Value> {
         .map_err(|e| format!("debug status: {e}").into())
 }
 
+/// The loopback port of the machine's GDB stub. QEMU is asked directly, so
+/// one whose runner predates this can be debugged without a restart.
+pub fn debug_gdb(dir: &Path) -> Result<u16> {
+    let record = read(dir)?;
+    if record.qmp_port != 0 || record.qmp_socket.is_some() {
+        return qemu::gdb_stub(&record);
+    }
+    debug_status(dir)
+        .ok()
+        .and_then(|status| status["gdb_port"].as_u64())
+        .map(|port| port as u16)
+        .ok_or_else(|| {
+            "no GDB stub: iris cannot open one on a running machine; \
+             a machine on the QEMU engine can be attached to at any time"
+                .into()
+        })
+}
+
 /// Halt guest execution for debugging (`POST /v1/debug/pause`).
 pub fn debug_pause(dir: &Path) -> Result<serde_json::Value> {
     let mut client = guest_client(dir, Duration::from_secs(10))?;
@@ -1216,5 +1234,19 @@ mod private_stop_tests {
             "an unavailable private runner must fail closed"
         );
         assert!(survived, "an unrelated process was killed");
+    }
+}
+
+#[cfg(test)]
+mod gdb_tests {
+    use super::*;
+
+    #[test]
+    fn iris_without_a_gdb_stub_says_what_to_do() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("state")).unwrap();
+        origami_machine::control::write(dir.path(), &Record::default()).unwrap();
+        let error = debug_gdb(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("iris") && error.contains("QEMU"), "{error}");
     }
 }

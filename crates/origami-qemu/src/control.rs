@@ -248,6 +248,19 @@ pub fn discover_gdb_port(record: &Record) -> Option<u16> {
     parse_gdb_port(&chardevs)
 }
 
+/// The port of the machine's GDB stub, opening one on a free loopback port if
+/// it has none. QEMU serves one QMP client at a time, so two callers cannot
+/// both open it.
+pub fn gdb_stub(record: &Record) -> Result<u16> {
+    let mut qmp = RawQmp::connect(record, PROBE_TIMEOUT)?;
+    if let Some(port) = parse_gdb_port(&qmp.execute("query-chardev", None)?) {
+        return Ok(port);
+    }
+    let said = qmp.hmp("gdbserver tcp:127.0.0.1:0")?;
+    parse_gdb_port(&qmp.execute("query-chardev", None)?)
+        .ok_or_else(|| format!("QEMU could not open a GDB stub: {}", said.trim()).into())
+}
+
 #[derive(serde::Serialize)]
 struct HostAudioMute {
     path: &'static str,
@@ -1328,6 +1341,76 @@ pub(crate) mod private_qmp_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A QMP endpoint that answers one connection from a script.
+    #[cfg(unix)]
+    fn scripted_qmp(
+        dir: &Path,
+        script: &'static [(&str, &str)],
+    ) -> (Record, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{BufRead, Write};
+        let path = dir.join("qmp");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let record = Record {
+            name: "m".into(),
+            qmp_socket: Some(path),
+            ..Default::default()
+        };
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            stream.write_all(b"{\"QMP\":{}}\n").unwrap();
+            let mut seen = Vec::new();
+            let handshake = [
+                ("qmp_capabilities", r#"{"return":{}}"#),
+                ("query-name", r#"{"return":{"name":"m"}}"#),
+            ];
+            let mut line = String::new();
+            for (command, reply) in handshake.iter().chain(script) {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(request["execute"], *command);
+                seen.push(line.trim().to_owned());
+                writeln!(stream, "{reply}").unwrap();
+            }
+            line.clear();
+            assert_eq!(reader.read_line(&mut line).unwrap(), 0, "also sent {line}");
+            seen
+        });
+        (record, server)
+    }
+
+    #[cfg(unix)]
+    const GDB_CHARDEV: &str =
+        r#"{"return":[{"label":"gdb","filename":"disconnected:tcp:127.0.0.1:4321,server=on"}]}"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_running_machine_gets_a_loopback_gdb_stub() {
+        let dir = tempfile::tempdir().unwrap();
+        let (record, server) = scripted_qmp(
+            dir.path(),
+            &[
+                ("query-chardev", r#"{"return":[]}"#),
+                ("human-monitor-command", r#"{"return":""}"#),
+                ("query-chardev", GDB_CHARDEV),
+            ],
+        );
+        assert_eq!(gdb_stub(&record).unwrap(), 4321);
+        let seen = server.join().unwrap();
+        assert!(seen[3].contains("gdbserver tcp:127.0.0.1:0"), "{}", seen[3]);
+    }
+
+    /// Opening again would drop an attached gdb and move the port.
+    #[cfg(unix)]
+    #[test]
+    fn an_open_gdb_stub_is_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (record, server) = scripted_qmp(dir.path(), &[("query-chardev", GDB_CHARDEV)]);
+        assert_eq!(gdb_stub(&record).unwrap(), 4321);
+        server.join().unwrap();
+    }
 
     #[test]
     fn a_qmp_connection_sends_each_write_at_once() {
