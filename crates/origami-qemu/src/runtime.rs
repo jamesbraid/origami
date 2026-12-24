@@ -2595,7 +2595,7 @@ pub fn launch(
 }
 
 /// The options a background run adds to [`arguments_with`]: brokered
-/// chardevs for every node-0 serial line on Unix sockets, QMP endpoints
+/// chardevs for every serial line a console can use on Unix sockets, QMP endpoints
 /// (plus an events-only QMP when `events` is given), the process name, `-S`
 /// for a start paused, and the unsupported options last.
 #[allow(clippy::too_many_arguments)]
@@ -4383,6 +4383,16 @@ mod tests {
         assert!(args
             .iter()
             .any(|a| a.contains("logfile=logs/serial-ioc3_b.log")));
+
+        // A line that has no use here keeps its place.
+        let mut gap = fuel.clone();
+        gap.consoles[1].serial = Some(2);
+        gap.consoles[2].serial = Some(4);
+        let mut args = vec![];
+        background_arguments(&mut args, &file, &gap, &[], &sockets, true, "test", false).unwrap();
+        let serials = args.windows(2).filter(|p| p[0] == "-serial");
+        let unused = serials.map(|p| p[1] == "none").collect::<Vec<_>>();
+        assert_eq!(unused, [false, true, false, true, false]);
 
         // Bound secondary UART bypasses the broker socket and uses QEMU's native rfc2217 chardev.
         let mut bound = file.clone();

@@ -1,5 +1,6 @@
 //! The serial lines a machine's console can use.
 
+use crate::describe::SerialLine;
 use crate::{Build, Result};
 
 /// The file in `logs` of the serial line `line`. A line of a module is named
@@ -9,17 +10,36 @@ pub fn log_name(line: &str) -> String {
 }
 
 /// The serial lines a console can use, as (`-serial` index, name, whether it
-/// is the primary console); lines of other nodes are not offered.
+/// is the primary console); of other nodes, only the consoles of other
+/// partitions are offered.
 fn console_ports(build: &Build) -> impl Iterator<Item = (usize, &str, bool)> {
     build
         .consoles
         .iter()
-        .take_while(|line| line.node == 0)
-        .filter(|line| matches!(line.kind.as_str(), "console" | "second-port" | "tablet"))
+        .filter(|line| match line.kind.as_str() {
+            "console" | "second-port" | "tablet" => line.node == 0,
+            "system-controller" => starts_a_partition(build, line),
+            _ => false,
+        })
         .filter_map(|line| {
             let name = line.chardev.as_deref()?;
             Some((line.serial? as usize, name, line.kind == "console"))
         })
+}
+
+/// Whether `line` is of the first module of a partition the default console is not in.
+fn starts_a_partition(build: &Build, line: &SerialLine) -> bool {
+    let partition = |at: &Option<String>| {
+        let module = build.modules.iter().find(|m| Some(&m.at) == at.as_ref())?;
+        module.partition
+    };
+    let console = build.consoles.iter().find(|line| line.kind == "console");
+    let Some(own) = partition(&line.at) else {
+        return false;
+    };
+    let first = build.modules.iter().find(|m| m.partition == Some(own));
+    first.map(|m| &m.at) == line.at.as_ref()
+        && console.and_then(|line| partition(&line.at)) != Some(own)
 }
 
 /// A serial line a console can use.
@@ -74,7 +94,6 @@ pub fn console_line(build: &Build, port: Option<&str>) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::describe::SerialLine;
     use crate::{preset, test_machines};
 
     #[test]
@@ -116,5 +135,44 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("ioc3_a or ioc3_b"), "{error}");
+    }
+
+    #[test]
+    fn a_partitions_own_console_is_offered() {
+        let mut build = preset(&test_machines(), "fuel-1").unwrap();
+        let module = |at: &str, partition| crate::Module {
+            at: at.into(),
+            kind: "c-brick".into(),
+            nodes: vec![4],
+            partition,
+        };
+        for line in &mut build.consoles {
+            line.at = Some("001c04".into());
+        }
+        for (node, at) in [(1, "001c07"), (2, "001c10")] {
+            build.consoles.push(SerialLine {
+                kind: "system-controller".into(),
+                node,
+                chardev: Some(format!("{at}/l1")),
+                serial: Some(4 + node),
+                at: Some(at.into()),
+            });
+        }
+        let names = |build: &Build| -> Vec<_> {
+            let choices = console_choices(build).into_iter();
+            choices
+                .map(|port| (port.index, port.name))
+                .skip(3)
+                .collect()
+        };
+        build.modules = ["001c04", "001c07", "001c10"]
+            .map(|at| module(at, None))
+            .into();
+        assert_eq!(names(&build), []);
+        for (index, partition) in [1, 2, 2].into_iter().enumerate() {
+            build.modules[index].partition = Some(partition);
+        }
+        assert_eq!(names(&build), [(5, "001c07/l1".into())]);
+        assert_eq!(default_console(&build).unwrap(), "l1");
     }
 }

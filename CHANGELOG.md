@@ -36,6 +36,7 @@ New:
   that fails because the NVRAM holds another address names the command.
 - `machine.toml` can record a tablet, a dongle or a tape deck on a serial line. Neither
   engine runs them yet, so such a machine opens but does not start.
+- Each partition of a partitioned Origin has a console of its own.
 - `input move --relative` moves the mouse by an amount, and `input button`
   presses and releases a button as separate steps. Both work from the
   `origami_input` MCP tool.

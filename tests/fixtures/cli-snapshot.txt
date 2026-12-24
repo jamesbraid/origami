@@ -135,7 +135,7 @@ Options:
   -m, --machine <DIR_OR_ID>    Target machine directory, running session ID, or unique basename
       --nodes <N>              Node boards, each with the one number --processors gives or the usual one
       --processors <N,...>     Processors on each node board, such as 2,2
-      --module <AT=TYPE:CPUS>  A module the machine is made of, by its location, such as 001c04=c-brick:4; repeatable
+      --module <AT=TYPE:CPUS>  A module the machine is made of, by its location, such as 001c04=c-brick:4 or 001c07=c-brick:4,partition=2; repeatable
       --cable <PORT,PORT>      A cable, such as 001c04/link,001r19/2; repeatable, omit for the standard ones
       --engine <ENGINE>        Engine to create the machine for; omit for one that can build it [possible values: qemu, iris]
       --prom <FILE>            Local boot PROM instead of a download

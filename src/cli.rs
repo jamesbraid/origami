@@ -1155,7 +1155,7 @@ pub struct CreateArgs {
         requires = "product"
     )]
     pub processors: Option<Vec<u32>>,
-    /// A module the machine is made of, by its location, such as 001c04=c-brick:4; repeatable
+    /// A module the machine is made of, by its location, such as 001c04=c-brick:4 or 001c07=c-brick:4,partition=2; repeatable
     #[arg(long, value_name = MODULE, value_parser = parse_module, requires = "product",
           conflicts_with = "processors")]
     pub module: Vec<Module>,

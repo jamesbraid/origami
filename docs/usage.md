@@ -875,7 +875,9 @@ origami create my-o3400 --product origin3400 \
 
 A location is what IRIX prints: the rack, a letter for the kind of brick, and
 the height in the rack. An Origin 2000 module has a number instead.
-`,partition=2` after a brick puts it in that partition. The modules are cabled
+`--module 001c07=c-brick:4,partition=2` puts a brick in partition 2. Each partition
+starts by itself, and the system controller of its first brick is a serial line of
+the machine: `origami console -m my-o3400 -l 001c07/l1`. The modules are cabled
 the way SGI did unless you give every cable with `--cable`, such as
 `--cable 001c04/link,001r19/2`. QEMU says which module, port or cable is wrong.
 
