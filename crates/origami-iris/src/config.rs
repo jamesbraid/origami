@@ -110,6 +110,7 @@ pub fn iris_toml(
     file: &MachineFile,
     dir: &MachineDir,
     ports: Ports,
+    diffs: &[(u32, std::path::PathBuf)],
 ) -> Result<String> {
     iris_toml_for(
         offering,
@@ -121,7 +122,7 @@ pub fn iris_toml(
             guest: None,
         },
         true,
-        &[],
+        diffs,
     )
 }
 
@@ -170,6 +171,7 @@ pub(crate) fn iris_toml_switched(
     dir: &MachineDir,
     ports: Ports,
     guest: &str,
+    diffs: &[(u32, std::path::PathBuf)],
 ) -> Result<String> {
     iris_toml_for(
         offering,
@@ -181,7 +183,7 @@ pub(crate) fn iris_toml_switched(
             guest: Some(guest),
         },
         true,
-        &[],
+        diffs,
     )
 }
 
@@ -329,13 +331,12 @@ fn iris_toml_for(
         }
         if drive.overlay {
             writeln!(t, "overlay = true")?;
-            if serial_socket.is_some() {
-                let path = diffs
-                    .iter()
-                    .find(|(target, _)| *target == drive.target)
-                    .map(|(_, path)| path)
-                    .ok_or("private CHD diff path is missing")?;
-                writeln!(t, "chd_diff_path = {}", quote(path))?;
+            match diffs.iter().find(|(target, _)| *target == drive.target) {
+                Some((_, path)) => writeln!(t, "chd_diff_path = {}", quote(path))?,
+                None if serial_socket.is_some() => {
+                    return Err("private CHD diff path is missing".into())
+                }
+                None => (),
             }
         }
     }
@@ -363,7 +364,7 @@ mod tests {
             second: 1002,
             monitor: 1003,
         };
-        let text = iris_toml(&offering, &file, &MachineDir::new("/m"), ports).unwrap();
+        let text = iris_toml(&offering, &file, &MachineDir::new("/m"), ports, &[]).unwrap();
         assert!(text.contains("banks = [128, 0, 0, 0]"), "{text}");
         assert!(text.contains("serial_port_b = 1001"));
         assert!(text.contains("profile = \"indy_ip24\""));
@@ -388,7 +389,7 @@ mod tests {
             second: 2,
             monitor: 3,
         };
-        let text = iris_toml(&offering, &file, &MachineDir::new(dir.path()), ports).unwrap();
+        let text = iris_toml(&offering, &file, &MachineDir::new(dir.path()), ports, &[]).unwrap();
         assert!(text.contains(&format!("prom = {}", quote(&prom))), "{text}");
     }
 
@@ -528,6 +529,7 @@ mod tests {
                 monitor: 3,
             },
             "tcp:127.0.0.1:4000",
+            &[],
         )
         .unwrap();
         assert!(text.contains("serial_port_a"), "{text}");
@@ -595,7 +597,7 @@ mod tests {
             second: 2,
             monitor: 3,
         };
-        let error = iris_toml(&offering, &file, &MachineDir::new("/m"), ports).unwrap_err();
+        let error = iris_toml(&offering, &file, &MachineDir::new("/m"), ports, &[]).unwrap_err();
         assert!(
             error.to_string().contains("user or private networking"),
             "{error}"
@@ -610,7 +612,8 @@ mod tests {
             second: 2,
             monitor: 3,
         };
-        let toml = |file: &MachineFile| iris_toml(&offering, file, &MachineDir::new("/m"), ports);
+        let toml =
+            |file: &MachineFile| iris_toml(&offering, file, &MachineDir::new("/m"), ports, &[]);
         file.network.mode = "private".into();
         assert!(toml(&file)
             .unwrap_err()

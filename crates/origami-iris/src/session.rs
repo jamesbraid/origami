@@ -22,8 +22,6 @@ pub const CONSOLE: &str = "console";
 
 const POLL: Duration = Duration::from_millis(25);
 const CONNECT: Duration = Duration::from_secs(2);
-/// How long the runner has to build the machine and answer.
-const READY: Duration = Duration::from_secs(60);
 
 struct Exit {
     code: Option<i32>,
@@ -109,7 +107,7 @@ pub(crate) fn launch(
         let status = inner.child.lock().unwrap().try_wait().ok().flatten()?;
         Some(exit_text(&status, &log_path, log_start))
     };
-    let deadline = Instant::now() + READY;
+    // No deadline: the first start with an overlay reads the whole image.
     let (record, client) = loop {
         if let Ok(record) = read(dir) {
             if record.pid == pid && (record.control_port != 0 || record.control_socket.is_some()) {
@@ -131,13 +129,6 @@ pub(crate) fn launch(
             let _ = inner.child.lock().unwrap().kill();
             let _ = inner.child.lock().unwrap().wait();
             return Err("the start was cancelled".into());
-        }
-        if Instant::now() >= deadline {
-            let _ = inner.child.lock().unwrap().kill();
-            let _ = inner.child.lock().unwrap().wait();
-            return Err(
-                format!("the iris runner did not answer; see {}", log_path.display()).into(),
-            );
         }
         std::thread::sleep(Duration::from_millis(100));
     };

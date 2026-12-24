@@ -1158,6 +1158,8 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                             hold: args.hold,
                             display: shared,
                             no_audio: args.no_audio,
+                            ephemeral: args.ephemeral,
+                            ephemeral_dir: None,
                             runner: Default::default(),
                         },
                     )?;
@@ -1209,6 +1211,8 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         hold: args.hold,
                         display: shared,
                         no_audio: args.no_audio,
+                        ephemeral: args.ephemeral,
+                        ephemeral_dir: args.ephemeral_dir.clone(),
                         runner: args.runner_options(),
                     },
                 );
@@ -1281,6 +1285,8 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                         hold: args.hold,
                         display: shared,
                         no_audio: args.no_audio,
+                        ephemeral: args.ephemeral,
+                        ephemeral_dir: args.ephemeral_dir.clone(),
                         runner: args.runner_options(),
                     },
                 );

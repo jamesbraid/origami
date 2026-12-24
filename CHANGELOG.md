@@ -47,7 +47,13 @@ Fixes:
 - Audio input: recordings on machines with RAD1 audio no longer have runs of
   silence when your computer is busy. A recording now starts with 50 ms of
   silence.
+- iris: `run --ephemeral` discards the guest's writes. It wrote to the
+  machine's own disks and settings, and with `-d` it never returned. On Windows
+  it is now refused.
 - iris: a foreground `run` returns to the shell when the machine stops. It hung.
+- iris: a disk attached with `--overlay` no longer gets files beside its image,
+  except on Windows. The changes go in the machine directory; a machine that
+  already has them beside the image keeps using them there.
 - Windows: QEMU no longer hangs when a machine is stopped within a second or
   two of starting.
 - `guest boot --to desktop` and `input` on a machine started without a

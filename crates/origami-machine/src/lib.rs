@@ -761,6 +761,28 @@ pub fn is_chd(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("chd"))
 }
 
+/// The files in `state/disks` that hold iris's changes to the disk at SCSI `target`.
+pub fn iris_disk_writes(machine: &Path, target: u32) -> Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(machine.join("state/disks")) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let prefix = format!("disk-{target}.");
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(&prefix) && (name.ends_with(".overlay") || name.ends_with(".diff.chd"))
+        {
+            found.push(entry.path());
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
 /// Whether `path` names a qcow2 image.
 pub fn is_qcow2(path: &Path) -> bool {
     path.extension()

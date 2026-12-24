@@ -12,7 +12,9 @@ use origami_engine::{
     RunState, Session, Stop, Wake,
 };
 use origami_host::{Exit, Hosted};
-use origami_machine::control::lock_for_edit;
+use origami_machine::control::{
+    copy_stores_for_ephemeral, lock_for_edit, reap_orphaned_ephemerals, EphemeralDir,
+};
 use origami_machine::dir::MachineDir;
 use origami_machine::{read_machine, MachineFile};
 use std::path::Path;
@@ -42,6 +44,8 @@ pub fn serve(
             hold,
             display,
             no_audio: false,
+            ephemeral: false,
+            ephemeral_dir: None,
             runner: Default::default(),
         },
     )
@@ -59,6 +63,8 @@ pub fn serve_with_options(
         hold,
         display,
         no_audio,
+        ephemeral,
+        ephemeral_dir,
         runner,
     } = options;
     let socket_root = runner.sockets.private_dir();
@@ -70,6 +76,22 @@ pub fn serve_with_options(
     if socket_root.is_some() {
         return Err("private runner requires Unix sockets".into());
     }
+    let disposable = match &ephemeral_dir {
+        Some(path) => Some(EphemeralDir::attach(path)?),
+        None if ephemeral => {
+            reap_orphaned_ephemerals();
+            Some(EphemeralDir::create()?)
+        }
+        None => None,
+    };
+    #[cfg(not(unix))]
+    if disposable.is_some() {
+        return Err("disposable runs of iris machines need a Unix host".into());
+    }
+    if disposable.is_some() && socket_root.is_some() {
+        return Err("a private runner takes no disposable run".into());
+    }
+    let state_dir = disposable.as_ref().map_or(dir, |d| d.path.as_path());
     let (detect_disk_full, start_muted) = (runner.disk_full_detection, runner.start_muted);
     origami_host::apply_host_tuning();
     install_panic_exit();
@@ -84,15 +106,23 @@ pub fn serve_with_options(
     } else {
         config::check(&file)?;
     }
-    let lock = lock_for_edit(dir, "starting it again")?;
+    if disposable.is_some() {
+        origami_machine::stores::check_state(dir, offering)?;
+        copy_stores_for_ephemeral(dir, state_dir, &offering.storage)?;
+        let prom = dir.join("state/iris-prom.bin");
+        if prom.is_file() {
+            std::fs::copy(prom, state_dir.join("state/iris-prom.bin"))?;
+        }
+    }
+    let lock = lock_for_edit(state_dir, "starting it again")?;
     // A foreground run has no starter to clear what an earlier stop left.
     if foreground {
-        origami_qemu::runtime::clear_start_cancel(dir);
+        origami_qemu::runtime::clear_start_cancel(state_dir);
     }
-    let marker = origami_qemu::runtime::RunnerMarker::write(dir)?;
+    let marker = origami_qemu::runtime::RunnerMarker::write(state_dir)?;
     // Looked at between the steps of the start: building the machine cannot be interrupted.
     let check = || -> Result<()> {
-        if origami_qemu::runtime::start_cancelled(dir) {
+        if origami_qemu::runtime::start_cancelled(state_dir) {
             return Err("the start was cancelled".into());
         }
         Ok(())
@@ -121,7 +151,9 @@ pub fn serve_with_options(
         Some(root) if !file.share.is_empty() || file.network.mode == "private" => {
             origami_machine::shares::start_private(dir, &file, root)?
         }
-        None if !file.share.is_empty() => origami_machine::shares::start(dir, &file)?,
+        None if !file.share.is_empty() => {
+            origami_machine::shares::start_with_pcap(state_dir, dir, &file, None)?
+        }
         _ => None,
     };
     if shares.is_some() && !file.share.is_empty() {
@@ -155,7 +187,7 @@ pub fn serve_with_options(
     for item in &offering.storage {
         if let Some(kind) = crate::nvram::Kind::of(&item.initial) {
             crate::nvram::seed(
-                &origami_machine::stores::state_path(dir, item),
+                &origami_machine::stores::state_path(state_dir, item),
                 kind,
                 mac,
                 config::prom_console(&file),
@@ -163,16 +195,22 @@ pub fn serve_with_options(
         }
     }
     #[cfg(unix)]
-    let overlays = if private.is_some() {
-        crate::overlay::prepare(dir, &file)?
+    let disks = if disposable.is_some() {
+        crate::overlay::disposable_disks(state_dir, dir, &file)?
     } else {
-        Vec::new()
+        crate::overlay::machine_disks(dir, &file, private.is_some())?
     };
     #[cfg(unix)]
-    let diffs: Vec<_> = overlays
-        .iter()
-        .map(|entry| (entry.target, entry.diff.clone()))
-        .collect();
+    let (mut file, diffs) = (disks.file.clone(), disks.diffs.clone());
+    #[cfg(unix)]
+    if let Some(endpoint) = &mut file.network.endpoint {
+        if !endpoint.starts_with("tcp:") {
+            *endpoint = MachineDir::new(dir).resolve(endpoint).display().to_string();
+        }
+    }
+    // Iris keeps these diffs beside the image on Windows.
+    #[cfg(not(unix))]
+    let diffs = Vec::new();
     #[cfg(unix)]
     let ports = if private.is_some() {
         Ports {
@@ -195,7 +233,7 @@ pub fn serve_with_options(
         (Some(paths), Some(guest)) => config::iris_toml_shared(
             offering,
             &file,
-            &MachineDir::new(dir),
+            &MachineDir::new(state_dir),
             ports,
             config::SharedSockets {
                 serial: &paths.console,
@@ -207,23 +245,35 @@ pub fn serve_with_options(
         (Some(paths), None) => config::iris_toml_private(
             offering,
             &file,
-            &MachineDir::new(dir),
+            &MachineDir::new(state_dir),
             ports,
             &paths.console,
             no_audio,
             &diffs,
         )?,
-        (None, Some(guest)) => {
-            config::iris_toml_switched(offering, &file, &MachineDir::new(dir), ports, guest)?
+        (None, Some(guest)) => config::iris_toml_switched(
+            offering,
+            &file,
+            &MachineDir::new(state_dir),
+            ports,
+            guest,
+            &diffs,
+        )?,
+        (None, None) => {
+            config::iris_toml(offering, &file, &MachineDir::new(state_dir), ports, &diffs)?
         }
-        (None, None) => config::iris_toml(offering, &file, &MachineDir::new(dir), ports)?,
     };
     #[cfg(not(unix))]
     let text = match guest.as_deref() {
-        Some(guest) => {
-            config::iris_toml_switched(offering, &file, &MachineDir::new(dir), ports, guest)?
-        }
-        None => config::iris_toml(offering, &file, &MachineDir::new(dir), ports)?,
+        Some(guest) => config::iris_toml_switched(
+            offering,
+            &file,
+            &MachineDir::new(state_dir),
+            ports,
+            guest,
+            &diffs,
+        )?,
+        None => config::iris_toml(offering, &file, &MachineDir::new(state_dir), ports, &diffs)?,
     };
     let removable = file
         .drive
@@ -237,10 +287,10 @@ pub fn serve_with_options(
     let display = display.then(|| {
         private
             .as_ref()
-            .map_or_else(|| crate::display_socket(dir), |p| p.display.clone())
+            .map_or_else(|| crate::display_socket(state_dir), |p| p.display.clone())
     });
     #[cfg(not(unix))]
-    let display = display.then(|| crate::display_socket(dir));
+    let display = display.then(|| crate::display_socket(state_dir));
     if let Some(path) = display
         .as_ref()
         .filter(|p| p.as_os_str().len() > crate::SOCKET_PATH_MAX)
@@ -276,9 +326,7 @@ pub fn serve_with_options(
         }
         let machine = build(cfg)?;
         #[cfg(unix)]
-        for overlay in &overlays {
-            overlay.mark_attached()?;
-        }
+        disks.attached()?;
         let session = Arc::new(LocalSession::start(
             machine,
             removable.clone(),
@@ -318,7 +366,15 @@ pub fn serve_with_options(
     if let Some(paths) = private {
         return origami_host::host_private(dir, started_by, &paths.control, start);
     }
-    origami_host::host(dir, started_by, foreground, start)
+    origami_host::host_session(
+        dir,
+        state_dir,
+        disposable.is_some(),
+        started_by,
+        foreground,
+        false,
+        start,
+    )
 }
 
 type Published = origami_display_producer::Producer;
@@ -841,6 +897,8 @@ mod tests {
             hold: false,
             display: false,
             no_audio: true,
+            ephemeral: false,
+            ephemeral_dir: None,
             runner: Default::default(),
         };
         let error = serve_with_options(dir.path(), None, "cli", options)
@@ -861,6 +919,7 @@ mod tests {
             &machine.to_file(),
             &MachineDir::new("/m"),
             Ports::free().unwrap(),
+            &[],
         )
         .unwrap();
         let cfg: iris::config::MachineConfig = toml::from_str(&text).unwrap();

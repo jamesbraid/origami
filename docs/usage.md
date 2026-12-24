@@ -194,9 +194,17 @@ refuses to start if the image's contents have changed; if only its timestamps or
 device number have, it reads it all again to check. On Windows, `--overlay` on a CHD
 instead keeps the `.diff.chd`.
 
+The built-in iris engine keeps `--overlay` writes in the machine directory too,
+with the same check: for a CHD in `state/iris-overlays/`, and for a raw image in
+`state/disks/`. It also refuses to start when the writes in `state/disks/` belong
+to another image, or were made by a separate iris program, which does not record
+the image. The writes stay where they are. On Windows it still writes
+beside the image, in a `.diff.chd` or `.overlay` file.
+
 Older versions kept the `--overlay` writes of a CHD in `irix.chd.diff.chd`. A
-machine that finds that file beside the image keeps using it. Such a diff needs
-write access to the image and serves one machine at a time.
+machine that finds that file beside the image keeps using it, and iris does the
+same with a raw image's `.overlay`. Such a file needs write access to the image's
+folder and serves one machine at a time.
 
 The fold recompresses the whole image and needs room for a second copy of it,
 so it takes minutes for a multi-gigabyte disk. `origami stop` waits for it and
@@ -277,6 +285,10 @@ with the changes kept in `state/overlays/` or a `.diff.chd`, and discards what
 it writes. It reads those files, so it is refused while the machine is running,
 and the machine cannot start until the disposable run has stopped. Several
 disposable runs can run at once.
+
+With the built-in iris engine a disposable run copies the saved changes when it
+starts, and nothing stops you from starting the machine meanwhile: do not, if it
+writes to an image in place. Windows refuses a disposable run with this engine.
 
 On a cold start an installed guest boots straight to IRIX. Press Esc while
 the PROM prints "Starting up the system" to stop at its System Maintenance

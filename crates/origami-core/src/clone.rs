@@ -182,7 +182,11 @@ fn rebind_overlays_and_receipts(
     }
 
     let mut rebound_bases: HashSet<PathBuf> = HashSet::new();
-    for (root_rel, is_qemu_overlay) in [("state/overlays", true), ("state/iris-overlays", false)] {
+    for (root_rel, is_qemu_overlay) in [
+        ("state/overlays", true),
+        ("state/iris-overlays", false),
+        ("state/disks", false),
+    ] {
         let root = stage.join(root_rel);
         let Ok(entries) = fs::read_dir(&root) else {
             continue;
@@ -552,6 +556,11 @@ mod tests {
         let id = BaseIdentity::read(&base).unwrap();
         write_private_file(&slot.join("base.json"), &serde_json::to_vec(&id).unwrap()).unwrap();
         write_private_file(&slot.join("disk.qcow2"), b"overlay").unwrap();
+        // The built-in iris records the image of a raw disk's saved writes here.
+        let raw = src.join("state/disks/disk-1.raw.base");
+        fs::create_dir_all(&raw).unwrap();
+        fs::copy(slot.join("base.json"), raw.join("base.json")).unwrap();
+        fs::write(src.join("state/disks/disk-1.raw.overlay"), b"raw writes").unwrap();
 
         // Clone with fresh MAC, then verify it survives removing src.
         clone_machine(&engine, &src, &dst, false).unwrap();
@@ -573,9 +582,15 @@ mod tests {
         let dst_slot = dst
             .join("state/overlays")
             .join(origami_machine::sha256_hex(b"0:1"));
-        let rebound: BaseIdentity =
-            serde_json::from_slice(&fs::read(dst_slot.join("base.json")).unwrap()).unwrap();
-        assert!(rebound.matches(&dst_base).unwrap());
+        for folder in [dst_slot, dst.join("state/disks/disk-1.raw.base")] {
+            let rebound: BaseIdentity =
+                serde_json::from_slice(&fs::read(folder.join("base.json")).unwrap()).unwrap();
+            assert!(rebound.matches(&dst_base).unwrap());
+        }
+        assert_eq!(
+            fs::read(dst.join("state/disks/disk-1.raw.overlay")).unwrap(),
+            b"raw writes"
+        );
         assert!(BaseIdentity::read_managed(&dst, &dst_base)
             .unwrap()
             .is_some());

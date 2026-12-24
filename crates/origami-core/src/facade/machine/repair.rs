@@ -304,6 +304,24 @@ impl Machine {
                         "The disk is already available.",
                     ));
                 }
+                if found.overlay {
+                    let writes = origami_machine::iris_disk_writes(dir, found.target)
+                        .map_err(CoreError::machine)?;
+                    if let Some(writes) = writes
+                        .iter()
+                        .find(|path| path.extension().is_some_and(|ext| ext == "overlay"))
+                    {
+                        return Err(CoreError::new(
+                            ErrorKind::Invalid,
+                            format!(
+                                "{} holds changes that only fit the missing disk. Put the \
+                                 original image back at {} to keep them.",
+                                writes.display(),
+                                origami_machine::resolve(dir, &found.image).display()
+                            ),
+                        ));
+                    }
+                }
                 let format = format_of(&source)?;
                 let root = dir.join("drives");
                 if !std::fs::symlink_metadata(&root)?.is_dir() {

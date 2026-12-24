@@ -347,3 +347,83 @@ fn repairing_missing_chd_retains_iris_guest_writes_and_rejects_a_different_base(
     std::fs::remove_file(selected).unwrap();
     assert!(base.is_file());
 }
+
+#[test]
+fn repairing_a_disk_with_saved_raw_writes_is_refused_and_changes_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::new(
+        Config::new(root.path()),
+        vec![Arc::new(FakeEngine::new())],
+        None,
+    )
+    .unwrap();
+    let prom = root.path().join("prom.bin");
+    std::fs::write(&prom, [0u8; 16]).unwrap();
+    let wait = Some(Duration::from_secs(60));
+    let create = core
+        .create_machine(CreateRequest {
+            name: "missing-raw".into(),
+            offering: "fake.1".into(),
+            boot_prom: Some(prom),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(create.wait(wait), OperationState::Succeeded);
+    let key = create.result_machine().unwrap();
+    let machine = core.open_machine(&key).unwrap();
+    let dir = Path::new(&key);
+    let old = root.path().join("old.img");
+    let selected = root.path().join("selected");
+    std::fs::write(&selected, [7u8; 4096]).unwrap();
+    let mut file = origami_machine::read_machine(dir).unwrap();
+    file.drive.push(origami_machine::Drive {
+        name: "disk1".into(),
+        kind: "disk".into(),
+        bus: 0,
+        target: 1,
+        image: old.display().to_string(),
+        read_only: false,
+        overlay: true,
+        vendor: None,
+        product: None,
+        serial: None,
+        vendor_specific: None,
+    });
+    origami_machine::write_machine(dir, &file).unwrap();
+    let before = std::fs::read(dir.join("machine.toml")).unwrap();
+    let listing = || {
+        let mut names: Vec<_> = std::fs::read_dir(dir.join("drives"))
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let drives = listing();
+    let writes = dir.join("state/disks/disk-1.img.overlay");
+    std::fs::create_dir_all(writes.parent().unwrap()).unwrap();
+    std::fs::write(&writes, b"raw writes").unwrap();
+
+    let repair = || {
+        machine
+            .repair_missing_disk(&selected, "disk1")
+            .unwrap()
+            .wait(wait)
+    };
+    let OperationState::Failed(error) = repair() else {
+        panic!("the repair was not refused");
+    };
+    let message = format!("{error:?}");
+    assert!(message.contains("disk-1.img.overlay"), "{message}");
+    assert!(message.contains("old.img"), "{message}");
+    assert_eq!(std::fs::read(&writes).unwrap(), b"raw writes");
+    assert_eq!(std::fs::read(dir.join("machine.toml")).unwrap(), before);
+    assert_eq!(listing(), drives);
+
+    // Only Linux can repair a disk that has an overlay.
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        std::fs::remove_file(writes).unwrap();
+        assert_eq!(repair(), OperationState::Succeeded);
+    }
+}

@@ -68,6 +68,7 @@
 "invalid destination path: {}"
 "missing cloned overlay base: {}"
 "missing machine.toml in {}"
+"raw writes"
 "stop the machine before cloning it"
 
 == origami-core/src/create.rs
@@ -708,6 +709,7 @@
 "The source disk changed during copying."
 "There is not enough space for the disk copy."
 "repairing a disk"
+"{} holds changes that only fit the missing disk. Put the original image back at {} to keep them."
 "{} of {}"
 
 == origami-core/src/facade/machine.rs

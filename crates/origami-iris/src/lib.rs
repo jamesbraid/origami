@@ -34,6 +34,10 @@ pub struct ServeOptions {
     pub hold: bool,
     pub display: bool,
     pub no_audio: bool,
+    /// Discard what the guest writes, to its disks and its settings.
+    pub ephemeral: bool,
+    /// The directory a background starter made for the disposable run.
+    pub ephemeral_dir: Option<std::path::PathBuf>,
     pub runner: origami_engine::RunnerOptions,
 }
 

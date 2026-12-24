@@ -369,3 +369,170 @@ fn picture_arrives_over_display_protocol_4(root: &Path) {
         );
     }
 }
+
+/// A machine with a CHD and a raw disk in a folder of their own, run by the command line.
+#[cfg(unix)]
+struct DiskRig {
+    root: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl DiskRig {
+    fn new(attach: &[&str]) -> Self {
+        let rig = Self {
+            root: tempfile::tempdir().unwrap(),
+        };
+        for name in ["images", "ephemeral", "rt"] {
+            std::fs::create_dir(rig.path(name)).unwrap();
+            let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+            std::fs::set_permissions(rig.path(name), private).unwrap();
+        }
+        let chd = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crates/origami-qemu/tests/fixtures/synthetic.chd");
+        std::fs::copy(chd, rig.path("images/disk.chd")).unwrap();
+        std::fs::write(rig.path("images/disk.raw"), vec![7u8; 1 << 20]).unwrap();
+        let machine = rig.path("indy");
+        rig.origami(&["create", machine.to_str().unwrap(), "--preset", "indy"]);
+        for (target, name) in [("1", "images/disk.chd"), ("2", "images/disk.raw")] {
+            let image = rig.path(name);
+            let mut args = vec!["drive", "attach", image.to_str().unwrap()];
+            args.extend(["--type", "disk", "--target", target]);
+            args.extend(["-m", machine.to_str().unwrap()]);
+            args.extend(attach);
+            rig.origami(&args);
+        }
+        rig
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+
+    fn command(&self, args: &[&str]) -> std::process::Command {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_origami"));
+        command
+            .args(args)
+            .env_remove("ORIGAMI_IRIS")
+            .env_remove("ORIGAMI_RUNNER")
+            .env("XDG_RUNTIME_DIR", self.path("rt"))
+            .env("ORIGAMI_EPHEMERAL_DIR", self.path("ephemeral"));
+        command
+    }
+
+    fn origami(&self, args: &[&str]) {
+        let out = self.command(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn images(&self) -> Vec<(PathBuf, Vec<u8>)> {
+        files(&self.path("images"))
+    }
+
+    /// Whether a run has written its record, in the machine or in a disposable directory.
+    fn is_up(&self) -> bool {
+        std::fs::read_dir(self.path("ephemeral"))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .chain([self.path("indy")])
+            .any(|dir| origami_machine::control::read(&dir).is_ok())
+    }
+
+    /// Start the machine with `options`, wait until it is up, and stop it.
+    fn run_and_stop(&self, options: &[&str]) {
+        let machine = self.path("indy");
+        let machine = machine.to_str().unwrap();
+        let mut args = vec!["run", "-m", machine, "--display", "none"];
+        args.extend(options);
+        let log = self.path("run.log");
+        let mut run = self
+            .command(&args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        let detached = options.contains(&"-d");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let started = loop {
+            let ended = run.try_wait().unwrap();
+            if self.is_up() && (!detached || ended.is_some()) {
+                break true;
+            }
+            if ended.is_some_and(|status| !status.success()) || std::time::Instant::now() > deadline
+            {
+                break false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        self.origami(&["stop", "-m", machine]);
+        if !started {
+            let _ = run.kill();
+        }
+        let status = run.wait().unwrap();
+        let said = std::fs::read_to_string(log).unwrap();
+        assert!(started && status.success(), "{options:?}: {status}: {said}");
+    }
+}
+
+/// Every file under `dir` with its contents, in order.
+#[cfg(unix)]
+fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files(&path));
+        } else {
+            found.push((path.clone(), std::fs::read(&path).unwrap()));
+        }
+    }
+    found.sort();
+    found
+}
+
+#[cfg(unix)]
+#[test]
+fn an_overlay_writes_in_the_machine_and_not_beside_the_image() {
+    let rig = DiskRig::new(&["--overlay"]);
+    let before = rig.images();
+    rig.run_and_stop(&["-d"]);
+    assert!(rig.images() == before, "a detached run wrote by the images");
+    rig.run_and_stop(&[]);
+    assert!(
+        rig.images() == before,
+        "a foreground run wrote by the images"
+    );
+    let state = files(&rig.path("indy/state"));
+    for name in ["diff.chd", "disk-2.raw.overlay"] {
+        assert!(
+            state.iter().any(|(path, _)| path.ends_with(name)),
+            "the machine keeps no {name}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_disposable_run_leaves_the_images_and_the_machine_alone() {
+    let rig = DiskRig::new(&[]);
+    let (images, machine) = (rig.images(), files(&rig.path("indy")));
+    for options in [&["--ephemeral", "-d"][..], &["--ephemeral"]] {
+        rig.run_and_stop(options);
+        assert!(rig.images() == images, "{options:?} wrote by the images");
+        assert!(
+            files(&rig.path("indy")) == machine,
+            "{options:?} changed the machine"
+        );
+        assert_eq!(
+            std::fs::read_dir(rig.path("ephemeral")).unwrap().count(),
+            0,
+            "{options:?} left its directory"
+        );
+    }
+}
