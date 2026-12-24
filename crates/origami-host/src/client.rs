@@ -489,11 +489,21 @@ pub fn guest_cp_put(
     line: &str,
     take_lease: bool,
 ) -> Result<serde_json::Value> {
-    let mut file = std::fs::File::open(local_path)?;
+    // Opening a directory succeeds; only its metadata tells.
+    let mut file = std::fs::File::open(local_path)
+        .and_then(|file| match file.metadata()?.is_dir() {
+            true => Err(std::io::ErrorKind::IsADirectory.into()),
+            false => Ok(file),
+        })
+        .map_err(|e| local_error("read", local_path, e))?;
     let mut client = guest_client(dir, Duration::from_secs(120))?;
     client
         .guest_put_file(remote_path, via, line, take_lease, None, None, &mut file)
         .map_err(|e| format!("guest cp: {e}").into())
+}
+
+fn local_error(verb: &str, path: &Path, error: std::io::Error) -> String {
+    format!("cannot {verb} {}: {error}", path.display())
 }
 
 /// Creates its file at the first byte, so a refused copy leaves an old file alone.
@@ -502,7 +512,9 @@ struct CreateOnWrite<'a>(&'a Path, Option<std::fs::File>);
 impl CreateOnWrite<'_> {
     fn open(&mut self) -> std::io::Result<&mut std::fs::File> {
         if self.1.is_none() {
-            self.1 = Some(std::fs::File::create(self.0)?);
+            let file = std::fs::File::create(self.0)
+                .map_err(|e| std::io::Error::new(e.kind(), local_error("write", self.0, e)))?;
+            self.1 = Some(file);
         }
         Ok(self.1.as_mut().expect("just opened"))
     }
@@ -528,7 +540,7 @@ pub fn guest_cp_get(
     take_lease: bool,
 ) -> Result<serde_json::Value> {
     if let Some(parent) = local_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent).map_err(|e| local_error("create", parent, e))?;
     }
     let mut file = CreateOnWrite(local_path, None);
     let mut client = guest_client(dir, Duration::from_secs(120))?;
@@ -1249,5 +1261,24 @@ mod gdb_tests {
         origami_machine::control::write(dir.path(), &Record::default()).unwrap();
         let error = debug_gdb(dir.path()).unwrap_err().to_string();
         assert!(error.contains("iris") && error.contains("QEMU"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_local_file_error_in_guest_cp_names_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        for local in [missing.as_path(), dir.path()] {
+            let error = guest_cp_put(dir.path(), local, "/tmp/x", "serial", "", false)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(local.to_str().unwrap()), "{error}");
+        }
+        let error = CreateOnWrite(dir.path(), None).write(b"x").unwrap_err();
+        assert!(error.to_string().contains(dir.path().to_str().unwrap()));
     }
 }

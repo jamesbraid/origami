@@ -53,6 +53,7 @@ Fixes:
   shared display say to restart it with `run --display shm`.
 - A `guest boot` timeout says which step it was waiting for and what the
   console last showed.
+- `guest cp` names the local file it cannot read or write.
 
 These come with QEMU sgi-origami 11.1.90-18.
 
