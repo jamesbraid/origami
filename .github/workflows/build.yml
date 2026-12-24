@@ -53,8 +53,8 @@ jobs:
           python-version: '3.12'
       - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt
-          rustup default stable
+          rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
+          rustup default 1.100.1
           rustc -Vv
       - uses: ./.github/actions/qapi-schema-copies
         if: startsWith(matrix.platform, 'windows')
@@ -127,7 +127,7 @@ jobs:
             libxkbcommon-dev libssl-dev libpulse0 libasound2t64
           curl --fail --show-error --silent --proto '=https' --tlsv1.2 \
             https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
-          sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain stable
+          sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain 1.100.1
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: The checkout has a version
         run: |
@@ -168,8 +168,8 @@ jobs:
           persist-credentials: false
       - name: Rust
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
       - name: Scale the pictures
         run: cargo xtask stills
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -197,8 +197,8 @@ jobs:
           fetch-depth: 0
       - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
           rustc -Vv
       # Only main saves; a tag's cache would be unreadable by the next tag.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -254,8 +254,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
-          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu
-          rustup default stable
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-gnu
+          rustup default 1.100.1
           rustc -Vv
       - uses: ./.github/actions/cargo-cache
         with:
@@ -384,8 +384,8 @@ jobs:
           fetch-depth: 0
       - name: Rust
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
           rustc -Vv
       - uses: ./.github/actions/qapi-schema-copies
       - uses: actions/setup-go@v5
