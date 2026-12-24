@@ -129,7 +129,8 @@ fn the_guest_network_reaches_install_serve() {
             .args(["install", "serve", "-m", path])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            // Not captured: CI shows why it is not serving when the wait below fails.
+            .stderr(Stdio::inherit())
             .spawn()
             .unwrap(),
     );

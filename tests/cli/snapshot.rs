@@ -237,9 +237,29 @@ fn the_command_line_output_is_unchanged() {
         let actual = path.with_extension("txt.actual");
         fs::write(&actual, &text).unwrap();
         panic!(
-            "the command line's output changed; compare {} with {}",
+            "the command line's output changed; compare {} with {}\n{}",
             actual.display(),
-            path.display()
+            path.display(),
+            difference(&expected, &text)
         );
     }
+}
+
+/// The lines between what both texts start with and end with: CI keeps no files.
+fn difference(expected: &str, actual: &str) -> String {
+    let (old, new): (Vec<_>, Vec<_>) = (expected.lines().collect(), actual.lines().collect());
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let tail = old[head..]
+        .iter()
+        .rev()
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut report = format!("from line {}:", head + 1);
+    for (mark, lines) in [('-', &old), ('+', &new)] {
+        for line in lines[head..lines.len() - tail].iter().take(40) {
+            write!(report, "\n{mark} {line}").unwrap();
+        }
+    }
+    report
 }
