@@ -1,5 +1,6 @@
 //! `origami stop` returns when the machine has exited, not when it was asked to.
 
+use crate::support::{self, create, ok, Running};
 use origami_machine::control::{self, Record};
 use origami_qemu::control as qemu_control;
 use std::io::{BufRead, BufReader, Write};
@@ -171,4 +172,82 @@ fn force_stop_will_not_guess_at_a_record_that_does_not_name_qemu() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("older origami"), "{error}");
+}
+
+/// A running machine whose guest plays `script`.
+fn running(root: &std::path::Path, script: &str) -> (std::path::PathBuf, Running) {
+    let machine = create(root, "machine", "origin200-1", &[]);
+    let guest = root.join("guest.txt");
+    std::fs::write(&guest, script).unwrap();
+    let guard = Running::new(root, &machine);
+    let output = support::origami(root)
+        .env("ORIGAMI_FAKE", format!("guest-file={}", guest.display()))
+        .args(["run", "-d", "--display", "none", "-m"])
+        .arg(&machine)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    (machine, guard)
+}
+
+/// Run `stop --halt` and return its success and standard error.
+fn halt(root: &std::path::Path, machine: &std::path::Path, extra: &[&str]) -> (bool, String) {
+    let output = support::origami(root)
+        .args(["stop", "--halt", "-m"])
+        .arg(machine)
+        .args(extra)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    (output.status.success(), said)
+}
+
+const SHELL: &str = "out IRIS console login:\\x20\nin root\\r\nout \\r\\n#\\x20\n";
+
+#[test]
+fn halt_returns_once_the_guest_has_powered_off() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let script = format!("{SHELL}shell IRIX64\nin halt -p\\r\nwait 500\npoweroff\n");
+    let (machine, _guard) = running(root, &script);
+    let (halted, said) = halt(root, &machine, &[]);
+    assert!(halted, "{said}");
+    let info = ok(root, &["info", "-m", machine.to_str().unwrap()]);
+    assert!(info.contains("stopped (the guest powered off)"), "{info}");
+}
+
+/// Each guest that cannot be halted is left running, with the way out named.
+#[test]
+fn a_guest_that_cannot_be_halted_is_left_running() {
+    let cases = [
+        (
+            "no power-off",
+            format!("{SHELL}shell IRIX64\nin halt -p\\r\n"),
+            "did not power off",
+        ),
+        (
+            "password",
+            "out IRIS console login:\\x20\nin root\\r\nout \\r\\nPassword:\n".into(),
+            "password",
+        ),
+        // `halt -p` here would power the machine off, so it must not be sent.
+        (
+            "not IRIX",
+            format!("{SHELL}shell Linux\nin halt -p\\r\npoweroff\n"),
+            "not IRIX",
+        ),
+    ];
+    for (case, script, why) in cases {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let (machine, _guard) = running(root, &script);
+        let (halted, said) = halt(root, &machine, &["--timeout-ms", "5000"]);
+        assert!(!halted, "{case}");
+        assert!(said.contains(why), "{case}: {said}");
+        assert!(
+            said.contains("`origami stop` ends it at once"),
+            "{case}: {said}"
+        );
+        assert!(control::is_locked(&machine).unwrap(), "{case}");
+    }
 }

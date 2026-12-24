@@ -248,6 +248,15 @@ origami resume -m my-octane
 origami stop -m my-octane
 ```
 
+`stop` does not halt the guest system, so files IRIX has written but not yet
+synced can be lost. `origami stop --halt -m my-octane` halts it first: it logs
+in as root on the serial console, runs `halt -p` and returns 0 once the guest
+has powered the machine off. It works on QEMU and iris machines whose IRIX
+offers a login on the serial console, with or without graphics. If it cannot
+(no IRIX shell there, root needs a password, or no power-off within
+`--timeout-ms`, 300000 by default), it exits non-zero and
+leaves the machine running; halt the guest on its console, or run plain `stop`.
+
 `console` attaches to the detached run's serial console, and `stop` asks
 QEMU to quit and returns once it has exited, which can take minutes while a
 CHD disk folds its changes back into the image. Both need a detached run.

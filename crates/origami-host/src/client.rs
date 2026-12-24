@@ -11,7 +11,7 @@ use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::path::Path;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const CONNECT: Duration = Duration::from_secs(2);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -1032,6 +1032,41 @@ pub fn saving(dir: &Path) -> Option<Record> {
 pub fn stop(dir: &Path) -> Result<()> {
     // A stop that fails leaves the machine running; a later exit is not ours.
     qemu::stop(dir).inspect_err(|_| origami_machine::control::clear_exit(dir))
+}
+
+/// Run `halt -p` in IRIX and wait for the machine to power off. It never
+/// stops the engine itself: on an error the machine is left as it is.
+pub fn halt(dir: &Path, timeout: Duration) -> Result<()> {
+    let left_running = |why: String| {
+        format!(
+            "{why}; the machine is still running. Halt the guest on its console, \
+             or `origami stop` ends it at once without halting it"
+        )
+    };
+    let deadline = Instant::now() + timeout;
+    let ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+    // Logs in as root and proves there is an IRIX shell before anything is halted.
+    let os = guest_exec(dir, "uname -s", None, None, "", Some(ms), false)
+        .map_err(|e| left_running(format!("cannot halt the guest: {e}")))?;
+    if !os["stdout"].as_str().unwrap_or("").starts_with("IRIX") {
+        return Err(left_running("cannot halt the guest: it is not IRIX".into()).into());
+    }
+    // Typed, not run: a `guest exec` that times out sends Ctrl-C into the shutdown.
+    serial_send(dir, "halt -p\r").map_err(|e| left_running(e.to_string()))?;
+    while is_locked(dir)? {
+        // A QEMU that stopped answering is writing its disks out: it has powered off.
+        if Instant::now() >= deadline
+            && (saving(dir).is_none() || matches!(running(dir), Ok(Some(_))))
+        {
+            let why = format!("the guest did not power off within {ms} ms");
+            return Err(left_running(why).into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    match origami_machine::control::read_exit(dir) {
+        Some(exit) if exit.code == Some(0) && exit.requested.is_none() => Ok(()),
+        _ => Err("the machine ended, but not by the guest powering off; see `origami logs`".into()),
+    }
 }
 
 /// Connect this terminal to the machine's console. A lease notice from the

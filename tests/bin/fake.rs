@@ -61,6 +61,8 @@
 //!   consumes the input through it;
 //! - `wait MS`: pause;
 //! - `until PATH`: the guest writes dots until the test creates PATH;
+//! - `shell OS`: the guest is a shell of that `uname -s` which answers what
+//!   `origami guest exec` sends it, until it is sent `halt -p`;
 //! - `close`: the guest closes the console;
 //! - `poweroff`: the guest powers the machine off, which ends this program.
 //!
@@ -505,7 +507,7 @@ fn foreground(switches: &Switches) -> Result<(), String> {
                 let _ = sink.flush();
             }
             Step::Close | Step::Poweroff => break,
-            Step::In(_) | Step::Wait(_) | Step::Until(_) => {}
+            Step::In(_) | Step::Wait(_) | Step::Until(_) | Step::Shell(_) => {}
         }
     }
     Ok(())
@@ -834,6 +836,7 @@ enum Step {
     Until(PathBuf),
     Close,
     Poweroff,
+    Shell(String),
 }
 
 fn guest_script(switches: &Switches) -> Result<String, String> {
@@ -902,6 +905,7 @@ fn parse_script(script: &str) -> Result<Vec<Step>, String> {
             "until" => Step::Until(text.into()),
             "close" => Step::Close,
             "poweroff" => Step::Poweroff,
+            "shell" => Step::Shell(text.to_owned()),
             other => return Err(at(format!("unknown directive {other}"))),
         });
     }
@@ -962,6 +966,23 @@ fn play(mut stream: Sock, script: &str, log: &Log) {
                 log.line("powered off by the guest");
                 std::process::exit(0);
             }
+            Step::Shell(os) => loop {
+                let Some(at) = find(&pending, b"\r") else {
+                    if !read(&mut stream, &mut pending) {
+                        return;
+                    }
+                    continue;
+                };
+                // Left for the script to wait for.
+                if pending[..at] == *b"halt -p" {
+                    break;
+                }
+                let line: Vec<u8> = pending.drain(..=at).collect();
+                let reply = shell_reply(&String::from_utf8_lossy(&line), &os);
+                if stream.write_all(reply.as_bytes()).is_err() {
+                    return;
+                }
+            },
             Step::In(wanted) => {
                 let started = Instant::now();
                 loop {
@@ -984,6 +1005,25 @@ fn play(mut stream: Sock, script: &str, log: &Log) {
     while read(&mut stream, &mut pending) {
         pending.clear();
     }
+}
+
+/// The answer to one line of the shell session `guest exec` drives. Its
+/// markers arrive split by `''`, which a shell removes.
+fn shell_reply(line: &str, os: &str) -> String {
+    let echo = line.trim();
+    let line = echo.replace("''", "");
+    let marker = |prefix: &str| {
+        let rest = &line[line.find(prefix)?..];
+        let end = rest.find([';', '$']).unwrap_or(rest.len());
+        Some(&rest[..end])
+    };
+    let out = match (marker("_OB_"), marker("_OE_"), marker("_OP_")) {
+        (Some(begin), Some(end), _) => format!("{begin}\r\n{os}\r\n{end}0\r\n"),
+        (_, _, Some(ack)) => format!("{ack}\r\n"),
+        _ if line.starts_with("uname") => format!("{os}\r\n"),
+        _ => String::new(),
+    };
+    format!("{echo}\r\n{out}ORIGAMIsh> ")
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {

@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 const DEFAULT_SHOT_MAX_WIDTH: u32 = 1280;
@@ -230,7 +231,13 @@ impl McpServer {
             "stop" => {
                 let control_dir = resolve_control_dir(args)?;
                 let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
-                if force {
+                let halt = args.get("halt").and_then(Value::as_bool).unwrap_or(false);
+                if force && halt {
+                    return Err("choose one of force and halt".into());
+                } else if halt {
+                    let ms = args.get("timeout_ms").and_then(Value::as_u64);
+                    client::halt(&control_dir, Duration::from_millis(ms.unwrap_or(300_000)))?;
+                } else if force {
                     client::force_stop(&control_dir)?;
                 } else {
                     client::stop(&control_dir)?;
@@ -757,6 +764,8 @@ pub fn tool_schemas() -> Value {
                     "prom_only": { "type": "boolean" },
                     "gdb": { "type": "integer" },
                     "force": { "type": "boolean" },
+                    "halt": { "type": "boolean", "description": "stop: run `halt -p` in IRIX first and wait for power-off; plain stop does not halt the guest" },
+                    "timeout_ms": { "type": "integer" },
                     "drive": { "type": "string" },
                     "path": { "type": "string" },
                     "from": { "type": "string" },

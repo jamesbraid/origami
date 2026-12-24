@@ -1313,12 +1313,19 @@ fn command(action: Action, machine_arg: Option<&str>, json_out: bool) -> Result<
                 e.downcast_ref::<std::io::Error>()
                     .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
             });
-            let cancelled = if no_record && control::is_locked(dir)? {
+            let cancelled = if !args.halt && no_record && control::is_locked(dir)? {
                 Some(runtime::cancel_start(dir)?)
             } else {
                 None
             };
-            if no_record && cancelled.is_none() {
+            if args.halt {
+                if !control::is_locked(dir)? {
+                    emit(&Report::one("not running"), json_out);
+                } else {
+                    origami_host::client::halt(dir, Duration::from_millis(args.timeout_ms))?;
+                    emit(&Report::one("stopped"), json_out);
+                }
+            } else if no_record && cancelled.is_none() {
                 emit(&Report::one("not running"), json_out);
             } else if cancelled == Some(runtime::StartCancel::Edited) {
                 return Err("the machine is being changed; try again when that is done".into());

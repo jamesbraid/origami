@@ -64,6 +64,9 @@ pub enum Action {
     /// Host a guest in the foreground with its control socket
     Serve(Box<ServeArgs>),
     /// Stop a background guest
+    #[command(
+        after_help = "Without --halt this does not halt the guest system, which can lose recent writes."
+    )]
     Stop(StopArgs),
     /// Reset a running guest, as its reset button would
     Reset,
@@ -1026,6 +1029,12 @@ pub struct StopArgs {
     /// Kill the engine instead of asking it to quit
     #[arg(short = 'f', long)]
     pub force: bool,
+    /// Run `halt -p` in IRIX and wait for the machine to power off
+    #[arg(long, conflicts_with = "force")]
+    pub halt: bool,
+    /// How long --halt waits before giving up and leaving the machine running
+    #[arg(long, requires = "halt", default_value_t = 300_000)]
+    pub timeout_ms: u64,
 }
 
 #[derive(Debug, Args)]

@@ -380,10 +380,14 @@ Stop a background guest
 Usage: origami stop [OPTIONS]
 
 Options:
-  -f, --force                Kill the engine instead of asking it to quit
-      --json                 Emit structured JSON on stdout
-  -m, --machine <DIR_OR_ID>  Target machine directory, running session ID, or unique basename
-  -h, --help                 Print help
+  -f, --force                    Kill the engine instead of asking it to quit
+      --halt                     Run `halt -p` in IRIX and wait for the machine to power off
+      --json                     Emit structured JSON on stdout
+  -m, --machine <DIR_OR_ID>      Target machine directory, running session ID, or unique basename
+      --timeout-ms <TIMEOUT_MS>  How long --halt waits before giving up and leaving the machine running [default: 300000]
+  -h, --help                     Print help
+
+Without --halt this does not halt the guest system, which can lose recent writes.
 --- stderr
 === origami reset --help
 exit 0
